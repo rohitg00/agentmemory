@@ -228,7 +228,7 @@ async function handleProxy(
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   switch (v.tool) {
     case "memory_save": {
-      const saveAgentId = v.agentId ?? getAgentId();
+      const bridgeAgentId = getAgentId();
       const result = await handle.call("/agentmemory/remember", {
         method: "POST",
         body: JSON.stringify({
@@ -239,7 +239,8 @@ async function handleProxy(
           ...(v.ttlDays !== undefined && { ttlDays: v.ttlDays }),
           ...(v.sourceObservationIds !== undefined && { sourceObservationIds: v.sourceObservationIds }),
           ...(v.project !== undefined && { project: v.project }),
-          ...(saveAgentId !== undefined && { agentId: saveAgentId }),
+          ...(v.agentId !== undefined && { agentId: v.agentId }),
+          ...(bridgeAgentId !== undefined && { callerAgentId: bridgeAgentId }),
         }),
       });
       return textResponse(result);
@@ -252,8 +253,8 @@ async function handleProxy(
         targetLayer: v.targetLayer,
         project: v.project,
         cwd: v.cwd,
-        agentId: v.agentId ?? (isAgentScopeIsolated() ? getAgentId() : undefined),
-        callerAgentId: getAgentId(),
+        agentId: v.agentId,
+        callerAgentId: isAgentScopeIsolated() ? getAgentId() : undefined,
       };
       if (v.tokenBudget != null) body["token_budget"] = v.tokenBudget;
       const result = await handle.call("/agentmemory/search", {
@@ -268,8 +269,8 @@ async function handleProxy(
         limit: v.limit,
         targetLayer: v.targetLayer,
         project: v.project,
-        agentId: v.agentId ?? (isAgentScopeIsolated() ? getAgentId() : undefined),
-        callerAgentId: getAgentId(),
+        agentId: v.agentId,
+        callerAgentId: isAgentScopeIsolated() ? getAgentId() : undefined,
         expandIds: v.expandIds,
         sessionId: v.sessionId,
         source: v.source,
@@ -284,7 +285,7 @@ async function handleProxy(
     case "memory_sessions": {
       const sessionQuery = { ...v.sessionQuery };
       const bridgeAgentId = isAgentScopeIsolated() ? getAgentId() : undefined;
-      if (!sessionQuery["agentId"] && bridgeAgentId) sessionQuery["agentId"] = bridgeAgentId;
+      if (bridgeAgentId) sessionQuery["callerAgentId"] = bridgeAgentId;
       const result = await handle.call(
         `/agentmemory/sessions?${new URLSearchParams(sessionQuery)}`,
         { method: "GET" },

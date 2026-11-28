@@ -169,7 +169,8 @@ describe("MCP bridge proxy forwards agent identity", () => {
     process.env["AGENTMEMORY_AGENT_SCOPE"] = "shared";
     const sent = await bridgedRememberBody({ content: "reach the server tagged" });
     expect(sent).toBeDefined();
-    expect(sent!["agentId"]).toBe("agent-delta");
+    expect(sent!["agentId"]).toBeUndefined();
+    expect(sent!["callerAgentId"]).toBe("agent-delta");
   });
 
   it("bridged memory_save keeps an explicit per-call agentId", async () => {
@@ -185,13 +186,24 @@ describe("MCP bridge proxy forwards agent identity", () => {
     const sent = await bridgedRememberBody({ content: "legacy unscoped" });
     expect(sent).toBeDefined();
     expect(sent!["agentId"]).toBeUndefined();
+    expect(sent!["callerAgentId"]).toBeUndefined();
   });
 
   it("isolated scope scopes bridged recall to the bridge agent", async () => {
     process.env["AGENT_ID"] = "agent-delta";
     process.env["AGENTMEMORY_AGENT_SCOPE"] = "isolated";
     const sent = await bridgedSearchBody({ query: "auth bug" });
-    expect(sent!["agentId"]).toBe("agent-delta");
+    expect(sent!["agentId"]).toBeUndefined();
+    expect(sent!["callerAgentId"]).toBe("agent-delta");
+  });
+
+  it("a configured AGENT_ID of * is never sent as the explicit wildcard", async () => {
+    process.env["AGENT_ID"] = "*";
+    process.env["AGENTMEMORY_AGENT_SCOPE"] = "isolated";
+    const sent = await bridgedSearchBody({ query: "auth bug" });
+    expect(sent!["agentId"]).toBeUndefined();
+    const url = await bridgedSessionsUrl({});
+    expect(url!.searchParams.has("agentId")).toBe(false);
   });
 
   it("shared scope leaves bridged recall unfiltered like the local lane", async () => {
@@ -214,7 +226,8 @@ describe("MCP bridge proxy forwards agent identity", () => {
       },
     });
     expect(res.status_code).toBe(200);
-    expect(sdk.payloads[0]!["agentId"]).toBe("agent-delta");
+    expect(sdk.payloads[0]!["agentId"]).toBeUndefined();
+    expect(sdk.payloads[0]!["callerAgentId"]).toBe("agent-delta");
   });
 
   it("server-side mcp::tools::call keeps explicit arguments agentId over the proxied identity", async () => {
@@ -262,22 +275,16 @@ describe("MCP bridge proxy forwards agent identity", () => {
       },
     });
     expect(res.status_code).toBe(200);
-    expect(searches[0]!["agentId"]).toBe("agent-delta");
-  });
-
-  it("bridged recall names the bridge as caller without filtering under shared scope", async () => {
-    process.env["AGENT_ID"] = "agent-delta";
-    process.env["AGENTMEMORY_AGENT_SCOPE"] = "shared";
-    const sent = await bridgedSearchBody({ query: "auth bug" });
-    expect(sent!["agentId"]).toBeUndefined();
-    expect(sent!["callerAgentId"]).toBe("agent-delta");
+    expect(searches[0]!["agentId"]).toBeUndefined();
+    expect(searches[0]!["callerAgentId"]).toBe("agent-delta");
   });
 
   it("isolated scope scopes bridged memory_sessions to the bridge agent", async () => {
     process.env["AGENT_ID"] = "agent-delta";
     process.env["AGENTMEMORY_AGENT_SCOPE"] = "isolated";
     const url = await bridgedSessionsUrl({});
-    expect(url!.searchParams.get("agentId")).toBe("agent-delta");
+    expect(url!.searchParams.has("agentId")).toBe(false);
+    expect(url!.searchParams.get("callerAgentId")).toBe("agent-delta");
   });
 
   it("bridged memory_sessions keeps an explicit agentId and the wildcard", async () => {
@@ -292,9 +299,10 @@ describe("MCP bridge proxy forwards agent identity", () => {
     process.env["AGENTMEMORY_AGENT_SCOPE"] = "shared";
     const url = await bridgedSessionsUrl({});
     expect(url!.searchParams.has("agentId")).toBe(false);
+    expect(url!.searchParams.has("callerAgentId")).toBe(false);
   });
 
-  it("server-side mcp::tools::call passes the proxied identity to recall as caller", async () => {
+  it("server-side mcp::tools::call sends no caller filter for a shared bridge", async () => {
     const sdk = captureSdk();
     registerMcpEndpoints(sdk as never, kvStub as never);
     const searches: Payload[] = [];
@@ -313,7 +321,7 @@ describe("MCP bridge proxy forwards agent identity", () => {
     });
     expect(res.status_code).toBe(200);
     expect(searches[0]!["agentId"]).toBeUndefined();
-    expect(searches[0]!["callerAgentId"]).toBe("agent-delta");
+    expect(searches[0]!["callerAgentId"]).toBeUndefined();
   });
 
   it("server-side memory_action_create records the proxied identity as creator", async () => {

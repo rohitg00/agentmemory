@@ -11,7 +11,7 @@ import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { recordAudit } from "./audit.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
-import { getAgentId } from "../config.js";
+import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
 import { TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
 
@@ -38,6 +38,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       ttlDays?: number;
       sourceObservationIds?: string[];
       agentId?: string;
+      callerAgentId?: string;
       project?: string;
     }) => {
       if (
@@ -83,7 +84,9 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       const callAgentId =
         typeof data.agentId === "string" && data.agentId.trim().length > 0
           ? data.agentId.trim().slice(0, 128)
-          : getAgentId();
+          : (!isAgentScopeIsolated() && typeof data.callerAgentId === "string" && data.callerAgentId.trim()
+              ? data.callerAgentId.trim().slice(0, 128)
+              : undefined) ?? getAgentId();
 
       const { memory, supersededId, nearMatch } = await withKeyedLock("mem:remember", async () => {
         // Candidate generation: query the BM25 index with the new content

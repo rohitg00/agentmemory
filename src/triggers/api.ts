@@ -1500,10 +1500,14 @@ export function registerApiTriggers(
       const wildcardAgent = normalizedAgentId === "*";
       const explicitAgentId =
         normalizedAgentId && !wildcardAgent ? normalizedAgentId : undefined;
+      const callerAgentId =
+        typeof req.query_params?.["callerAgentId"] === "string" && req.query_params["callerAgentId"].trim()
+          ? req.query_params["callerAgentId"].trim().slice(0, 128)
+          : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
         : explicitAgentId ??
-          (isAgentScopeIsolated() ? getAgentId() : undefined);
+          (isAgentScopeIsolated() ? getAgentId() : callerAgentId);
       const listQuery = parseListQuery(req.query_params);
       const time = parseTimeBounds(req.query_params);
       if ("error" in time) return { status_code: 400, body: { error: time.error } };
@@ -1776,6 +1780,9 @@ export function registerApiTriggers(
           ...(req.body.project !== undefined && { project: req.body.project }),
           ...(typeof req.body.agentId === "string" && req.body.agentId.trim()
             ? { agentId: req.body.agentId.trim() }
+            : {}),
+          ...(typeof req.body.callerAgentId === "string" && req.body.callerAgentId.trim()
+            ? { callerAgentId: req.body.callerAgentId.trim() }
             : {}),
         },
       });

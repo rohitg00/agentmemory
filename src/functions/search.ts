@@ -1052,14 +1052,14 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
           ? data.agentId.trim()
           : undefined;
       const wildcardAgent = explicitAgentId === "*";
-      const envAgentId = isolated
-        ? typeof data.callerAgentId === "string" && data.callerAgentId.trim().length > 0
-            ? data.callerAgentId.trim().slice(0, 128)
-            : getAgentId()
-        : undefined;
+      const envAgentId = isolated ? getAgentId() : undefined;
+      const callerAgentId =
+        !isolated && typeof data.callerAgentId === "string" && data.callerAgentId.trim().length > 0
+          ? data.callerAgentId.trim().slice(0, 128)
+          : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
-        : explicitAgentId ?? envAgentId;
+        : explicitAgentId ?? envAgentId ?? callerAgentId;
       if (
         isolated &&
         !wildcardAgent &&
