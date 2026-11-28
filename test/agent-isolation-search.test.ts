@@ -201,3 +201,50 @@ describe("mem::search agent-scope isolation", () => {
     expect(ids).toContain("obs-b-public");
   });
 });
+
+describe("mem::search caller identity under an isolated server", () => {
+  let sdk: ReturnType<typeof makeMockSdk>;
+  let kv: ReturnType<typeof makeMockKV>;
+
+  beforeEach(() => {
+    sdk = makeMockSdk();
+    kv = makeMockKV();
+    setIndexPersistence(null);
+    (getSearchIndex() as unknown as { clear?: () => void }).clear?.();
+    configState.agentId = "agent_a";
+    configState.isolated = true;
+    registerSearchFunction(sdk as never, kv as never);
+  });
+
+  it("filters by the caller instead of the server identity", async () => {
+    await seedTwoAgents(kv);
+    const result = (await sdk.trigger("mem::search", {
+      query: "SECRET_MARKER",
+      limit: 10,
+      callerAgentId: "agent_b",
+    })) as { results: SearchResult[] };
+    expect(result.results.map((r) => r.observation.id)).toEqual(["obs-b-public"]);
+  });
+
+  it("an explicit agentId still wins over the caller", async () => {
+    await seedTwoAgents(kv);
+    const result = (await sdk.trigger("mem::search", {
+      query: "SECRET_MARKER",
+      limit: 10,
+      agentId: "agent_a",
+      callerAgentId: "agent_b",
+    })) as { results: SearchResult[] };
+    expect(result.results.map((r) => r.observation.id)).toEqual(["obs-a-secret"]);
+  });
+
+  it("a shared server ignores the caller", async () => {
+    configState.isolated = false;
+    await seedTwoAgents(kv);
+    const result = (await sdk.trigger("mem::search", {
+      query: "SECRET_MARKER",
+      limit: 10,
+      callerAgentId: "agent_b",
+    })) as { results: SearchResult[] };
+    expect(result.results).toHaveLength(2);
+  });
+});

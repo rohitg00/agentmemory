@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- The stdio MCP bridge sends its `AGENT_ID` and `AGENTMEMORY_AGENT_SCOPE` to the server. Memories, lessons and actions saved through the bridge carry the agent, an isolated bridge filters recall, smart search and sessions by its own agent, and a server that runs isolated filters a bridge's default recall by the bridge's agent, so the bridge finds what it saved. An explicit `agentId` in the call still wins (#1828, based on #1830 by @LuckVd).
+
 ## [0.9.34] — 2026-11-28
 
 ### Upgrade notes

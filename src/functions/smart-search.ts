@@ -95,6 +95,7 @@ export function registerSmartSearchFunction(
       // roles through one server. "*" opts out of the env-default
       // scope and returns hits from every agent.
       agentId?: string;
+      callerAgentId?: string;
       sessionId?: string;
       source?: string;
     }) => {
@@ -109,7 +110,11 @@ export function registerSmartSearchFunction(
           ? data.agentId.trim()
           : undefined;
       const wildcardAgent = explicitAgentId === "*";
-      const envAgentId = isolated ? getAgentId() : undefined;
+      const envAgentId = isolated
+        ? typeof data.callerAgentId === "string" && data.callerAgentId.trim().length > 0
+            ? data.callerAgentId.trim().slice(0, 128)
+            : getAgentId()
+        : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
         : explicitAgentId ?? envAgentId;

@@ -61,7 +61,12 @@ export function registerMcpEndpoints(
 
   const callTool =
     async (
-      req: HttpRequest<{ name: string; arguments: Record<string, unknown> }>,
+      req: HttpRequest<{
+        name: string;
+        arguments: Record<string, unknown>;
+        agentId?: string;
+        agentScope?: string;
+      }>,
     ): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
@@ -71,6 +76,13 @@ export function registerMcpEndpoints(
       }
 
       const { name, arguments: args = {} } = req.body;
+
+      const proxyAgentId =
+        typeof req.body.agentId === "string" && req.body.agentId.trim()
+          ? req.body.agentId.trim().slice(0, 128)
+          : undefined;
+      const proxyIsolated =
+        req.body.agentScope === "isolated" && proxyAgentId !== undefined;
 
       if (isSlotTool(name) && !slotsEnabled) return slotsDisabledResponse();
 
@@ -114,6 +126,8 @@ export function registerMcpEndpoints(
             const recallAgentId =
               typeof args.agentId === "string" && args.agentId.trim().length > 0
                 ? (args.agentId as string).trim()
+                : proxyIsolated
+                ? proxyAgentId
                 : undefined;
             const result = await sdk.trigger({ function_id: "mem::search", payload: {
               query: args.query,
@@ -121,6 +135,7 @@ export function registerMcpEndpoints(
               format,
               token_budget: tokenBudget,
               agentId: recallAgentId,
+              callerAgentId: proxyAgentId,
               project: asNonEmptyString(args.project),
               cwd: asNonEmptyString(args.cwd),
               targetLayer: args.targetLayer ?? "all",
@@ -173,7 +188,7 @@ export function registerMcpEndpoints(
             const saveAgentId =
               typeof args.agentId === "string" && args.agentId.trim().length > 0
                 ? (args.agentId as string).trim()
-                : undefined;
+                : proxyAgentId;
 
             const result = await sdk.trigger({ function_id: "mem::remember", payload: {
               content: args.content,
@@ -286,7 +301,9 @@ export function registerMcpEndpoints(
                 expandIds,
                 limit,
                 project: asNonEmptyString(args.project),
-                agentId: asNonEmptyString(args.agentId),
+                agentId:
+                  asNonEmptyString(args.agentId) ?? (proxyIsolated ? proxyAgentId : undefined),
+                callerAgentId: proxyAgentId,
                 sessionId: asNonEmptyString(args.sessionId),
                 source: asNonEmptyString(args.source),
                 includeLessons: typeof args.includeLessons === "boolean" ? args.includeLessons : undefined,
@@ -725,7 +742,7 @@ export function registerMcpEndpoints(
               tags,
               parentId: args.parentId,
               edges: edges.length > 0 ? edges : undefined,
-              createdBy: creatorId || getAgentId(),
+              createdBy: creatorId || proxyAgentId || getAgentId(),
             } });
             return {
               status_code: 200,
