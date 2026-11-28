@@ -1,17 +1,17 @@
 {
-  "version": "0.9.33",
+  "version": "0.9.34",
   "facts": {
     "mcpTools": [
       "54"
     ],
     "coreTools": [
-      "8"
+      "9"
     ],
     "fallbackTools": [
       "7"
     ],
     "restEndpoints": [
-      "147"
+      "148"
     ],
     "skills": [
       "17"
@@ -20,16 +20,16 @@
       "12"
     ],
     "tests": [
-      "5000+"
+      "5100+"
     ],
     "functions": [
-      "323"
+      "325"
     ],
     "sourceFiles": [
-      "263"
+      "264"
     ],
     "loc": [
-      "62000"
+      "63000"
     ],
     "kvScopes": [
       "66"

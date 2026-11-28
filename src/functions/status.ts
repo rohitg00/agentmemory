@@ -3,6 +3,7 @@ import type { VectorBackfillState } from "./search.js";
 import { describeGraphCompactBoot, type GraphCompactBootStatus } from "./graph-compact-boot.js";
 import type { CaptureStatus } from "./capture.js";
 import type { GraphIndexMigrationStatus } from "../state/graph-index-migration.js";
+import { RECENT_WINDOW } from "../eval/metrics-store.js";
 
 export type StatusLevel = "ok" | "info" | "warn" | "error";
 
@@ -19,6 +20,7 @@ export interface FunctionMetricInput {
   successCount: number;
   failureCount: number;
   avgLatencyMs: number;
+  recent?: string;
 }
 
 export interface StatusFlag {
@@ -79,6 +81,7 @@ export interface StatusInputs {
     keywordRebuildRunning?: boolean;
     pendingVectorBackfill: number;
     vectorBackfillState?: VectorBackfillState;
+    vectorBackfillReason?: string | null;
   };
   graph: GraphStatsInput | null;
   graphExtractionEnabled: boolean;
@@ -137,8 +140,20 @@ export interface StatusReport {
 }
 
 const FAILURE_RATE_THRESHOLD = 0.2;
+
+function failureWindow(m: FunctionMetricInput): { calls: number; failures: number } {
+  if (!m.recent) return { calls: m.totalCalls, failures: m.failureCount };
+  return { calls: m.recent.length, failures: m.recent.split("").filter((c) => c === "0").length };
+}
+
+function isFailing(m: FunctionMetricInput & { offWithoutLlm: boolean }): boolean {
+  if (m.offWithoutLlm) return false;
+  const { calls, failures } = failureWindow(m);
+  return calls >= FAILURE_MIN_CALLS && failures / calls >= FAILURE_RATE_THRESHOLD;
+}
 const FAILURE_MIN_CALLS = 5;
 const GRAPH_SNAPSHOT_STALE_SECONDS = 24 * 60 * 60;
+const STATE_SCOPE_SAVE_LIMIT_BYTES = 2 ** 30;
 const LEVEL_RANK: Record<StatusLevel, number> = { ok: 0, info: 1, warn: 2, error: 3 };
 
 const FUNCTION_FIXES: Record<string, string> = {
@@ -223,9 +238,9 @@ function secondsBetween(later: Date, earlierIso: string | undefined): number | n
   return Math.max(0, Math.round((later.getTime() - earlier) / 1000));
 }
 
-function describeBackfillState(state: VectorBackfillState): string {
+function describeBackfillState(state: VectorBackfillState, reason?: string | null): string {
   if (state === "waiting-for-opt-in") return "paused, waiting for opt-in";
-  if (state === "paused") return "paused, retried on the next start";
+  if (state === "paused") return reason ? `paused, retried on the next start. ${reason}` : "paused, retried on the next start";
   return state;
 }
 
@@ -236,12 +251,15 @@ function bm25RetryDetail(index: { bm25FailedSessions?: number; bm25NextRetryAt?:
   return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
-function vectorBackfillFix(state: VectorBackfillState | undefined): string {
+function vectorBackfillFix(state: VectorBackfillState | undefined, reason?: string | null): string {
   if (state === "waiting-for-opt-in") {
     return "Backfill is paused. Set AGENTMEMORY_VECTOR_BACKFILL=all and restart to opt in. This calls the embedding provider and is capped per boot by AGENTMEMORY_VECTOR_BACKFILL_MAX.";
   }
   if (state === "running") {
     return "Backfill is running in the background in batches of AGENTMEMORY_VECTOR_BACKFILL_MAX with a short pause between batches. If agentmemory stops first, it continues on the next start. Check the server log for embedding provider errors if progress stops.";
+  }
+  if (state === "paused" && reason) {
+    return `Backfill is paused. ${reason} Search still works by keyword. The remaining documents are retried on the next start; check the server log if the reason repeats.`;
   }
   if (state === "paused") {
     return "Backfill stopped because the embedding provider did not return vectors. Search still works by keyword. Check the embedding provider key and the server log; the remaining documents are retried on the next start.";
@@ -315,18 +333,18 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
   }
 
   const noLlm = input.provider === "noop";
-  const functions = markLlmFunctions(input.functionMetrics, input.provider).map((m) => ({
-    ...m,
-    failureRate: m.totalCalls > 0 ? m.failureCount / m.totalCalls : 0,
-  }));
+  const functions = markLlmFunctions(input.functionMetrics, input.provider).map((m) => {
+    const { calls, failures } = failureWindow(m);
+    return { ...m, failureRate: calls > 0 ? failures / calls : 0 };
+  });
   for (const fn of functions) {
-    if (fn.offWithoutLlm) continue;
-    if (fn.totalCalls < FAILURE_MIN_CALLS || fn.failureRate < FAILURE_RATE_THRESHOLD) continue;
+    if (!isFailing(fn)) continue;
+    const { calls, failures } = failureWindow(fn);
     problems.push({
       level: "warn",
       code: "function-failing",
-      message: `${fn.functionId} failed ${fn.failureCount} of ${fn.totalCalls} calls (${Math.round(fn.failureRate * 100)}%).`,
-      fix: FUNCTION_FIXES[fn.functionId] ?? "Look for this function id in the server log to see the error.",
+      message: `${fn.functionId} failed ${failures} of ${fn.recent ? "the last " : ""}${calls} calls (${Math.round(fn.failureRate * 100)}%).`,
+      fix: `${FUNCTION_FIXES[fn.functionId] ?? "Look for this function id in the server log to see the error."} The check uses the last ${RECENT_WINDOW} calls; POST /agentmemory/metrics/reset clears the counters after a fix.`,
     });
   }
 
@@ -369,7 +387,7 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
       level: "info",
       code: "index-vector-backfill-pending",
       message: `${input.index.pendingVectorBackfill} documents are waiting for a vector embedding.`,
-      fix: vectorBackfillFix(input.index.vectorBackfillState),
+      fix: vectorBackfillFix(input.index.vectorBackfillState, input.index.vectorBackfillReason),
     });
   }
 
@@ -408,7 +426,7 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
       level: "warn",
       code: "index-vector-count-shortfall",
       message: `Only ${loaded} of ${expected} vectors loaded from the last save.`,
-      fix: vectorBackfillFix(input.index.vectorBackfillState),
+      fix: vectorBackfillFix(input.index.vectorBackfillState, input.index.vectorBackfillReason),
     });
   }
 
@@ -454,6 +472,20 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
     });
   } else if (graphIndex?.coverage === "partial") {
     problems.push({ level: "warn", code: "graph-index-partial", message: `${graphIndex.incompleteRecords ?? "Some"} graph records exceed index limits; graph retrieval has partial coverage.`, fix: graphIndex.action });
+  }
+
+  const singleScopeBytes = graphIndex?.singleScopeBytes;
+  if (typeof singleScopeBytes === "number" && singleScopeBytes >= STATE_SCOPE_SAVE_LIMIT_BYTES / 2) {
+    const atLimit = singleScopeBytes >= STATE_SCOPE_SAVE_LIMIT_BYTES * 0.95;
+    const size = `${Math.round(singleScopeBytes / (1024 * 1024))} MiB`;
+    problems.push({
+      level: atLimit ? "error" : "warn",
+      code: "graph-index-scope-limit",
+      message: atLimit
+        ? `The graph index data file is ${size}, at or near the 1 GiB limit for one scope. The state worker cannot save a scope past that limit, and graph index changes that are not saved do not survive a restart.`
+        : `The graph index data file is ${size} and grows with the graph. The state worker cannot save one scope past 1 GiB.`,
+      fix: "Run agentmemory graph-index migrate --allow-legacy-scan during maintenance. It rebuilds the index across smaller scopes.",
+    });
   }
 
   const compaction = input.graphCompaction ?? null;
@@ -844,9 +876,9 @@ export function renderStatusHtml(
         .sort((a, b) => b.totalCalls - a.totalCalls)
         .map(
           (f) =>
-            `<tr${!f.offWithoutLlm && f.failureRate >= FAILURE_RATE_THRESHOLD && f.totalCalls >= FAILURE_MIN_CALLS ? ' class="bad"' : ""}>` +
+            `<tr${isFailing(f) ? ' class="bad"' : ""}>` +
             `<td>${escapeHtml(f.functionId)}</td><td>${f.totalCalls}</td><td>${f.offWithoutLlm ? "-" : f.failureCount}</td>` +
-            `<td>${f.offWithoutLlm ? "off, no LLM provider" : `${Math.round(f.failureRate * 100)}%`}</td><td>${Math.round(f.avgLatencyMs)} ms</td></tr>`,
+            `<td>${f.offWithoutLlm ? "off, no LLM provider" : `${Math.round(f.failureRate * 100)}%${f.recent ? ` of the last ${f.recent.length}` : ""}`}</td><td>${Math.round(f.avgLatencyMs)} ms</td></tr>`,
         )
         .join("")
     : `<tr><td colspan="5">No function calls recorded yet.</td></tr>`;
@@ -916,7 +948,7 @@ ${row("Missing from index", escapeHtml(idx.missingObservations ?? "not checked")
 ${row("Sessions", escapeHtml(idx.sessions ?? "unknown"))}
 ${row("Keyword index rebuild", idx.bm25Incomplete ? `<span class="warn">incomplete</span>${escapeHtml(bm25RetryDetail(idx))}` : "complete")}
 ${row("Pending vector backfill", escapeHtml(idx.pendingVectorBackfill))}
-${idx.vectorBackfillState ? row("Vector backfill", escapeHtml(describeBackfillState(idx.vectorBackfillState))) : ""}
+${idx.vectorBackfillState ? row("Vector backfill", escapeHtml(describeBackfillState(idx.vectorBackfillState, idx.vectorBackfillReason))) : ""}
 ${indexPersistenceRows(report)}
 </table>
 <h2>Capture</h2><table>
