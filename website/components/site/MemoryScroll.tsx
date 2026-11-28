@@ -1,6 +1,7 @@
 "use client";
 
 import { useScrollProgress } from "./client";
+import { TokenField } from "./TokenField";
 import s from "./MemoryScroll.module.css";
 
 const STEPS = [
@@ -98,12 +99,19 @@ export function MemoryScroll() {
                   </p>
                 ))}
               </div>
+              <div className={s.field} aria-hidden="true">
+                <span className={`mono ${s.fieldHead}`}>inside the index</span>
+                <div className={s.fieldBody}>
+                  <TokenField className={s.fieldCanvas} />
+                </div>
+                <span className={`mono ${s.fieldLegend}`}>tokens arrive · get ordered · merge into one memory</span>
+              </div>
             </div>
 
             <div className={s.figure} aria-hidden="true">
               <div className={`${s.pane} ${s.sessionPane}`}>
                 <div className={s.paneHead}>
-                  <span className="mono">agent session</span>
+                  <span className={`mono ${s.title}`}>agent session</span>
                   <span className={`mono ${s.day}`}>
                     <span className={`${s.k} ${s.monLabel}`} {...win(-1, 0, 0.8, 0.84)}>
                       monday 14:02
@@ -119,7 +127,7 @@ export function MemoryScroll() {
                       <li key={i} className={`${s.k} ${s.line}`} {...(i === 0 ? win(-1, 0) : win(0.015 + i * 0.03, 0.04 + i * 0.03))}>
                         <span className={m.tool === "user" ? s.user : s.tool}>{m.tool === "user" ? "›" : m.tool}</span>
                         <span className={s.arg}>{m.arg}</span>
-                        {m.out && <span className={s.out}>{m.out}</span>}
+                        {m.out && <span className={`${s.out} ${/failed/.test(m.out) ? s.bad : /passed/.test(m.out) ? s.good : ""}`}>{m.out}</span>}
                       </li>
                     ))}
                   </ul>
@@ -143,7 +151,7 @@ export function MemoryScroll() {
 
               <div className={`${s.pane} ${s.storePane}`}>
                 <div className={s.paneHead}>
-                  <span className="mono">local store</span>
+                  <span className={`mono ${s.title}`}>local store</span>
                   <span className={`mono ${s.k} ${s.hookTag}`} {...win(0.02, 0.05)}>
                     POST :3111/agentmemory/observe
                   </span>

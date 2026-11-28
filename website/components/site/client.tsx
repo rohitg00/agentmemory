@@ -154,6 +154,7 @@ export function useScrollProgress<T extends HTMLElement>(steps = 0) {
     };
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       el.dataset.step = "all";
+      el.dataset.progress = "1";
       paint(1);
       return;
     }
@@ -183,6 +184,7 @@ export function useScrollProgress<T extends HTMLElement>(steps = 0) {
       const span = rect.height - pinHeight;
       const p = span > 0 ? clamp((pinTop - rect.top) / span) : 1;
       paint(p);
+      el.dataset.progress = p.toFixed(3);
       if (steps > 0) {
         const step = String(Math.min(steps - 1, Math.floor(p * steps)));
         if (el.dataset.step !== step) el.dataset.step = step;
