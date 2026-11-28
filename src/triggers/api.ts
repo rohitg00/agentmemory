@@ -1016,6 +1016,7 @@ export function registerApiTriggers(
             : undefined,
         token_budget: body.token_budget as number | undefined,
         agentId: bodyAgentId ?? queryAgentId,
+        callerAgentId: typeof body.callerAgentId === "string" ? body.callerAgentId : undefined,
         targetLayer: body.targetLayer ?? "all",
       };
       const result = await sdk.trigger({ function_id: "mem::search", payload: payload });
@@ -1919,6 +1920,7 @@ export function registerApiTriggers(
         includeLessons?: boolean;
         targetLayer?: SearchLayer;
         agentId?: string;
+        callerAgentId?: string;
         sessionId?: string;
         source?: string;
       }>,
@@ -1929,7 +1931,7 @@ export function registerApiTriggers(
         return { status_code: 400, body: { error: "targetLayer must be one of: all, memory, observation" } };
       }
       const body = req.body ?? {};
-      for (const field of ["query", "project", "agentId", "sessionId", "source"] as const) {
+      for (const field of ["query", "project", "agentId", "callerAgentId", "sessionId", "source"] as const) {
         if (body[field] !== undefined && typeof body[field] !== "string") {
           return { status_code: 400, body: { error: `${field} must be a string` } };
         }
@@ -1973,6 +1975,7 @@ export function registerApiTriggers(
         includeLessons: req.body?.includeLessons,
         targetLayer: req.body?.targetLayer ?? "all",
         agentId: req.body?.agentId,
+        callerAgentId: req.body?.callerAgentId,
         sessionId: req.body?.sessionId,
         source: req.body?.source ?? sourceFromHeader,
       };

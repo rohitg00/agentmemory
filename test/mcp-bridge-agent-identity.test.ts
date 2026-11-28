@@ -15,20 +15,20 @@ import { resetHandleForTests } from "../src/mcp/rest-proxy.js";
 // is inert on bridged lanes.
 
 type Payload = Record<string, unknown>;
-type Response = { status_code: number; body: Record<string, unknown> };
+type McpResponse = { status_code: number; body: Record<string, unknown> };
 
 function captureSdk() {
-  const functions = new Map<string, (req: unknown) => Promise<Response>>();
+  const functions = new Map<string, (req: unknown) => Promise<McpResponse>>();
   const payloads: Payload[] = [];
   return {
     registerFunction: (
       id: string | { id: string },
-      handler: (req: unknown) => Promise<Response>,
+      handler: (req: unknown) => Promise<McpResponse>,
     ) => {
       functions.set(typeof id === "string" ? id : id.id, handler);
     },
     registerTrigger: () => {},
-    trigger: async (input: { function_id: string; payload: Payload }) => {
+    trigger: async (input: { function_id: string; payload: Payload }): Promise<unknown> => {
       if (input.function_id === "mem::remember") payloads.push(input.payload);
       return { success: true };
     },
@@ -86,6 +86,20 @@ async function bridgedRememberBody(args: Payload): Promise<Payload | undefined> 
   return sent;
 }
 
+async function bridgedSessionsUrl(args: Payload): Promise<URL | undefined> {
+  let sent: URL | undefined;
+  installFetch((url) => {
+    if (url.endsWith("/agentmemory/livez")) return new Response("ok", { status: 200 });
+    if (url.includes("/agentmemory/sessions")) {
+      sent = new URL(url);
+      return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  });
+  await handleToolCall("memory_sessions", args);
+  return sent;
+}
+
 async function bridgedSearchBody(args: Payload): Promise<Payload | undefined> {
   let sent: Payload | undefined;
   installFetch((url, init) => {
@@ -108,8 +122,8 @@ describe("MCP bridge proxy forwards agent identity (issue #1828)", () => {
     resetHandleForTests();
     process.env["AGENTMEMORY_URL"] = "http://localhost:3111";
     delete process.env["AGENTMEMORY_SECRET"];
-    delete process.env["AGENT_ID"];
-    delete process.env["AGENTMEMORY_AGENT_SCOPE"];
+    process.env["AGENT_ID"] = "";
+    process.env["AGENTMEMORY_AGENT_SCOPE"] = "";
   });
 
   afterEach(() => {
@@ -257,5 +271,74 @@ describe("MCP bridge proxy forwards agent identity (issue #1828)", () => {
     });
     expect(res.status_code).toBe(200);
     expect(searches[0]!["agentId"]).toBe("agent-delta");
+  });
+
+  it("bridged recall names the bridge as caller without filtering under shared scope", async () => {
+    process.env["AGENT_ID"] = "agent-delta";
+    process.env["AGENTMEMORY_AGENT_SCOPE"] = "shared";
+    const sent = await bridgedSearchBody({ query: "auth bug" });
+    expect(sent!["agentId"]).toBeUndefined();
+    expect(sent!["callerAgentId"]).toBe("agent-delta");
+  });
+
+  it("isolated scope scopes bridged memory_sessions to the bridge agent", async () => {
+    process.env["AGENT_ID"] = "agent-delta";
+    process.env["AGENTMEMORY_AGENT_SCOPE"] = "isolated";
+    const url = await bridgedSessionsUrl({});
+    expect(url!.searchParams.get("agentId")).toBe("agent-delta");
+  });
+
+  it("bridged memory_sessions keeps an explicit agentId and the wildcard", async () => {
+    process.env["AGENT_ID"] = "agent-delta";
+    process.env["AGENTMEMORY_AGENT_SCOPE"] = "isolated";
+    expect((await bridgedSessionsUrl({ agentId: "agent-gamma" }))!.searchParams.get("agentId")).toBe("agent-gamma");
+    expect((await bridgedSessionsUrl({ agentId: "*" }))!.searchParams.get("agentId")).toBe("*");
+  });
+
+  it("shared scope leaves bridged memory_sessions unfiltered", async () => {
+    process.env["AGENT_ID"] = "agent-delta";
+    process.env["AGENTMEMORY_AGENT_SCOPE"] = "shared";
+    const url = await bridgedSessionsUrl({});
+    expect(url!.searchParams.has("agentId")).toBe(false);
+  });
+
+  it("server-side mcp::tools::call passes the proxied identity to recall as caller", async () => {
+    const sdk = captureSdk();
+    registerMcpEndpoints(sdk as never, kvStub as never);
+    const searches: Payload[] = [];
+    sdk.trigger = async (input: { function_id: string; payload: Payload }) => {
+      if (input.function_id === "mem::search") searches.push(input.payload);
+      return { results: [] };
+    };
+    const res = await sdk.fn("mcp::tools::call")({
+      headers: {},
+      body: {
+        name: "memory_recall",
+        arguments: { query: "auth bug" },
+        agentId: "agent-delta",
+        agentScope: "shared",
+      },
+    });
+    expect(res.status_code).toBe(200);
+    expect(searches[0]!["agentId"]).toBeUndefined();
+    expect(searches[0]!["callerAgentId"]).toBe("agent-delta");
+  });
+
+  it("server-side memory_action_create records the proxied identity as creator", async () => {
+    const sdk = captureSdk();
+    registerMcpEndpoints(sdk as never, kvStub as never);
+    const actions: Payload[] = [];
+    sdk.trigger = async (input: { function_id: string; payload: Payload }) => {
+      if (input.function_id === "mem::action-create") actions.push(input.payload);
+      return { success: true, action: { id: "act_1" } };
+    };
+    const call = (args: Payload) => sdk.fn("mcp::tools::call")({
+      headers: {},
+      body: { name: "memory_action_create", arguments: args, agentId: "agent-delta", agentScope: "shared" },
+    });
+    expect((await call({ title: "ship the fix" })).status_code).toBe(200);
+    expect((await call({ title: "ship the fix", agentId: "agent-gamma" })).status_code).toBe(200);
+    expect(actions[0]!["createdBy"]).toBe("agent-delta");
+    expect(actions[1]!["createdBy"]).toBe("agent-gamma");
   });
 });

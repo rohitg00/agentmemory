@@ -77,11 +77,6 @@ export function registerMcpEndpoints(
 
       const { name, arguments: args = {} } = req.body;
 
-      // Identity forwarded by an MCP bridge proxy (issue #1828): the bridge
-      // process owns AGENT_ID / AGENTMEMORY_AGENT_SCOPE, not this server.
-      // Use it to attribute proxied writes and — only when the bridge runs
-      // scope=isolated — to scope proxied reads, mirroring the local lanes.
-      // Explicit per-call arguments still win over the forwarded identity.
       const proxyAgentId =
         typeof req.body.agentId === "string" && req.body.agentId.trim()
           ? req.body.agentId.trim().slice(0, 128)
@@ -140,6 +135,7 @@ export function registerMcpEndpoints(
               format,
               token_budget: tokenBudget,
               agentId: recallAgentId,
+              callerAgentId: proxyAgentId,
               project: asNonEmptyString(args.project),
               cwd: asNonEmptyString(args.cwd),
               targetLayer: args.targetLayer ?? "all",
@@ -307,6 +303,7 @@ export function registerMcpEndpoints(
                 project: asNonEmptyString(args.project),
                 agentId:
                   asNonEmptyString(args.agentId) ?? (proxyIsolated ? proxyAgentId : undefined),
+                callerAgentId: proxyAgentId,
                 sessionId: asNonEmptyString(args.sessionId),
                 source: asNonEmptyString(args.source),
                 includeLessons: typeof args.includeLessons === "boolean" ? args.includeLessons : undefined,
@@ -745,7 +742,7 @@ export function registerMcpEndpoints(
               tags,
               parentId: args.parentId,
               edges: edges.length > 0 ? edges : undefined,
-              createdBy: creatorId || getAgentId(),
+              createdBy: creatorId || proxyAgentId || getAgentId(),
             } });
             return {
               status_code: 200,
