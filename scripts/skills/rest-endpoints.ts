@@ -12,18 +12,52 @@ function literal(value: ts.Node | undefined): string | undefined {
   return value && ts.isStringLiteralLike(value) ? value.text : undefined;
 }
 
+function stringConstants(sources: ts.SourceFile[]): Map<string, string> {
+  const constants = new Map<string, string>();
+  for (const source of sources) {
+    for (const statement of source.statements) {
+      if (!ts.isVariableStatement(statement)) continue;
+      for (const declaration of statement.declarationList.declarations) {
+        const value = literal(declaration.initializer);
+        if (ts.isIdentifier(declaration.name) && value !== undefined) constants.set(declaration.name.text, value);
+      }
+    }
+  }
+  return constants;
+}
+
+function loopValues(node: ts.Node, name: string): string[] {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (!ts.isForOfStatement(parent) || !ts.isVariableDeclarationList(parent.initializer)) continue;
+    const variable = parent.initializer.declarations[0]?.name;
+    if (!variable || !ts.isIdentifier(variable) || variable.text !== name) continue;
+    const list = ts.isAsExpression(parent.expression) ? parent.expression.expression : parent.expression;
+    if (!ts.isArrayLiteralExpression(list)) return [];
+    return list.elements.flatMap((element) => literal(element) ?? []);
+  }
+  return [];
+}
+
+function methods(config: ts.ObjectLiteralExpression): string[] {
+  const shorthand = config.properties.find((item): item is ts.ShorthandPropertyAssignment =>
+    ts.isShorthandPropertyAssignment(item) && item.name.text === "http_method");
+  if (shorthand) return loopValues(config, "http_method");
+  return [literal(property(config, "http_method")) ?? "POST"];
+}
+
 export function collectRestEndpoints(...texts: string[]): { path: string; method: string }[] {
   const rows = new Map<string, { path: string; method: string }>();
-  const sources = texts.map((text, index) => ts.createSourceFile(`source-${index}.ts`, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS));
+  const sources = texts.map((text, index) => ts.createSourceFile(`source-${index}.ts`, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS));
+  const constants = stringConstants(sources);
   function visit(node: ts.Node): void {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerTrigger") {
       const registration = node.arguments[0];
       if (registration && ts.isObjectLiteralExpression(registration) && literal(property(registration, "type")) === "http") {
         const config = property(registration, "config");
         if (config && ts.isObjectLiteralExpression(config)) {
-          const path = literal(property(config, "api_path"));
-          const method = literal(property(config, "http_method")) ?? "POST";
-          if (path) rows.set(`${method} ${path}`, { path, method });
+          const value = property(config, "api_path");
+          const path = literal(value) ?? (value && ts.isIdentifier(value) ? constants.get(value.text) : undefined);
+          if (path) for (const method of methods(config)) rows.set(`${method} ${path}`, { path, method });
         }
       }
     }

@@ -37,6 +37,8 @@ Every endpoint except liveness requires `Authorization: Bearer <secret>`, includ
 
 - Save returns `201`, reads return `200`, validation errors return `400`.
 - Use documented fields only. A successful response does not prove an unsupported field was applied.
+- `GET /agentmemory/sessions` filters by `startedAfter`, `startedBefore`, `endedAfter` and `endedBefore`. `GET /agentmemory/status` reports `index.vectorBackfillReason` when the vector backfill is paused.
+- MCP clients that connect by URL use `POST /agentmemory/mcp` (MCP Streamable HTTP) with the same bearer secret.
 - The REST port defaults to `3111` and is configurable with `--port` or `--instance`. The viewer defaults to `3113`; the internal engine WebSocket defaults to `49134`.
 
 ## See also
@@ -46,4 +48,4 @@ Every endpoint except liveness requires `Authorization: Bearer <secret>`, includ
 
 ## Reference
 
-The full endpoint list with methods lives in REFERENCE.md, generated from `src/triggers/api.ts`.
+The full endpoint list with methods lives in REFERENCE.md, generated from `src/triggers/` and `src/mcp/`.
