@@ -99,6 +99,20 @@ function rest(): string {
   return lines.join("\n");
 }
 
+function mcpHttp(): string {
+  const rows = collectRestEndpointsInDirectory(join(SRC, "mcp"));
+  const lines = [
+    `MCP over HTTP is served by the same server and uses the same bearer secret. \`POST /agentmemory/mcp\` is the MCP Streamable HTTP endpoint: one JSON-RPC request in, one JSON response out, no session. \`GET\` and \`DELETE\` on that path answer \`405\`. The other routes are plain REST wrappers over the same tools, resources and prompts.`,
+    "",
+    `${rows.length} registered routes:`,
+    "",
+    "| Method | Path |",
+    "| --- | --- |",
+    ...rows.map((e) => `| ${e.method} | \`${e.path}\` |`),
+  ];
+  return lines.join("\n");
+}
+
 function env(): string {
   const files = walk(SRC);
   const vars = new Set<string>();
@@ -115,6 +129,51 @@ function env(): string {
     `Configuration is read from the environment and from \`~/.agentmemory/.env\` (no \`export\` prefix). ${sorted.length} recognized variables:`,
     "",
     ...sorted.map((v) => `- \`${v}\``),
+  ];
+  return lines.join("\n");
+}
+
+const DAEMON_CONFIG_FILES = ["config.ts", "index.ts", "auth.ts"].map((name) => join(SRC, name));
+
+function plainEnv(): string {
+  const vars = new Set<string>();
+  const add = (text: string, re: RegExp): void => {
+    for (const m of text.matchAll(re)) {
+      if (!m[1]!.startsWith("AGENTMEMORY_")) vars.add(m[1]!);
+    }
+  };
+  for (const f of walk(SRC)) {
+    const text = readFileSync(f, "utf8");
+    add(text, /getEnvVar\(\s*"([A-Z][A-Z0-9_]+)"/g);
+    if (DAEMON_CONFIG_FILES.includes(f)) add(text, /\benv(?:\.|\[")([A-Z][A-Z0-9_]+)/g);
+  }
+  const sorted = [...vars].sort();
+  const lines = [
+    `The daemon also reads ${sorted.length} variables that have no \`AGENTMEMORY_\` prefix: provider keys and models, search weights, and feature switches. They follow the same rules as the list above.`,
+    "",
+    ...sorted.map((v) => `- \`${v}\``),
+  ];
+  return lines.join("\n");
+}
+
+function cli(): string {
+  const source = readFileSync(join(SRC, "cli.ts"), "utf8");
+  const start = source.indexOf("\nCommands:\n");
+  const end = source.indexOf("\nEnvironment:\n", start);
+  if (start === -1 || end === -1) throw new Error("cli.ts help text: Commands or Environment heading not found");
+  const all = getAllTools();
+  const help = source
+    .slice(start + 1, end)
+    .replace("(${wrapList(knownAgents(), 21)}).", "(agent names are in the agentmemory-agents reference).")
+    .replace("${ALL_TOOLS_COUNT}", String(all.length))
+    .replace("${CORE_TOOLS_COUNT}", String(all.filter((t) => ESSENTIAL_TOOLS.has(t.name)).length));
+  if (help.includes("${")) throw new Error("cli.ts help text has an interpolation that scripts/skills/generate.ts does not resolve");
+  const lines = [
+    "`agentmemory [command] [options]`. With no command it starts the memory server. This is the text of `agentmemory --help`:",
+    "",
+    "```text",
+    clean(help).trimEnd(),
+    "```",
   ];
   return lines.join("\n");
 }
@@ -147,7 +206,10 @@ function hooks(): string {
 
 applyBlock(join(SKILLS, "agentmemory-mcp-tools", "REFERENCE.md"), "tools", tools());
 applyBlock(join(SKILLS, "agentmemory-rest-api", "REFERENCE.md"), "rest", rest());
+applyBlock(join(SKILLS, "agentmemory-rest-api", "REFERENCE.md"), "mcp-http", mcpHttp());
 applyBlock(join(SKILLS, "agentmemory-config", "REFERENCE.md"), "env", env());
+applyBlock(join(SKILLS, "agentmemory-config", "REFERENCE.md"), "plain-env", plainEnv());
+applyBlock(join(SKILLS, "agentmemory-config", "REFERENCE.md"), "cli", cli());
 applyBlock(join(SKILLS, "agentmemory-agents", "REFERENCE.md"), "agents", agents());
 applyBlock(join(SKILLS, "agentmemory-hooks", "REFERENCE.md"), "hooks", hooks());
 
