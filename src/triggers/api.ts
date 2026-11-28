@@ -1016,6 +1016,7 @@ export function registerApiTriggers(
             : undefined,
         token_budget: body.token_budget as number | undefined,
         agentId: bodyAgentId ?? queryAgentId,
+        callerAgentId: typeof body.callerAgentId === "string" ? body.callerAgentId : undefined,
         targetLayer: body.targetLayer ?? "all",
       };
       const result = await sdk.trigger({ function_id: "mem::search", payload: payload });
@@ -1499,10 +1500,14 @@ export function registerApiTriggers(
       const wildcardAgent = normalizedAgentId === "*";
       const explicitAgentId =
         normalizedAgentId && !wildcardAgent ? normalizedAgentId : undefined;
+      const callerAgentId =
+        typeof req.query_params?.["callerAgentId"] === "string" && req.query_params["callerAgentId"].trim()
+          ? req.query_params["callerAgentId"].trim().slice(0, 128)
+          : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
         : explicitAgentId ??
-          (isAgentScopeIsolated() ? getAgentId() : undefined);
+          (isAgentScopeIsolated() ? getAgentId() : callerAgentId);
       const listQuery = parseListQuery(req.query_params);
       const time = parseTimeBounds(req.query_params);
       if ("error" in time) return { status_code: 400, body: { error: time.error } };
@@ -1776,6 +1781,9 @@ export function registerApiTriggers(
           ...(typeof req.body.agentId === "string" && req.body.agentId.trim()
             ? { agentId: req.body.agentId.trim() }
             : {}),
+          ...(typeof req.body.callerAgentId === "string" && req.body.callerAgentId.trim()
+            ? { callerAgentId: req.body.callerAgentId.trim() }
+            : {}),
         },
       });
       return { status_code: 201, body: result };
@@ -1919,6 +1927,7 @@ export function registerApiTriggers(
         includeLessons?: boolean;
         targetLayer?: SearchLayer;
         agentId?: string;
+        callerAgentId?: string;
         sessionId?: string;
         source?: string;
       }>,
@@ -1929,7 +1938,7 @@ export function registerApiTriggers(
         return { status_code: 400, body: { error: "targetLayer must be one of: all, memory, observation" } };
       }
       const body = req.body ?? {};
-      for (const field of ["query", "project", "agentId", "sessionId", "source"] as const) {
+      for (const field of ["query", "project", "agentId", "callerAgentId", "sessionId", "source"] as const) {
         if (body[field] !== undefined && typeof body[field] !== "string") {
           return { status_code: 400, body: { error: `${field} must be a string` } };
         }
@@ -1973,6 +1982,7 @@ export function registerApiTriggers(
         includeLessons: req.body?.includeLessons,
         targetLayer: req.body?.targetLayer ?? "all",
         agentId: req.body?.agentId,
+        callerAgentId: req.body?.callerAgentId,
         sessionId: req.body?.sessionId,
         source: req.body?.source ?? sourceFromHeader,
       };

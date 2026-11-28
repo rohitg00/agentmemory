@@ -1022,6 +1022,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       token_budget?: number
       targetLayer?: SearchLayer
       agentId?: string
+      callerAgentId?: string
     }) => {
       const idx = getSearchIndex()
 
@@ -1052,9 +1053,13 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
           : undefined;
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
+      const callerAgentId =
+        !isolated && typeof data.callerAgentId === "string" && data.callerAgentId.trim().length > 0
+          ? data.callerAgentId.trim().slice(0, 128)
+          : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
-        : explicitAgentId ?? envAgentId;
+        : explicitAgentId ?? envAgentId ?? callerAgentId;
       if (
         isolated &&
         !wildcardAgent &&

@@ -61,7 +61,12 @@ export function registerMcpEndpoints(
 
   const callTool =
     async (
-      req: HttpRequest<{ name: string; arguments: Record<string, unknown> }>,
+      req: HttpRequest<{
+        name: string;
+        arguments: Record<string, unknown>;
+        agentId?: string;
+        agentScope?: string;
+      }>,
     ): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
@@ -71,6 +76,13 @@ export function registerMcpEndpoints(
       }
 
       const { name, arguments: args = {} } = req.body;
+
+      const proxyAgentId =
+        typeof req.body.agentId === "string" && req.body.agentId.trim()
+          ? req.body.agentId.trim().slice(0, 128)
+          : undefined;
+      const proxyIsolated =
+        req.body.agentScope === "isolated" && proxyAgentId !== undefined;
 
       if (isSlotTool(name) && !slotsEnabled) return slotsDisabledResponse();
 
@@ -121,6 +133,7 @@ export function registerMcpEndpoints(
               format,
               token_budget: tokenBudget,
               agentId: recallAgentId,
+              callerAgentId: proxyIsolated ? proxyAgentId : undefined,
               project: asNonEmptyString(args.project),
               cwd: asNonEmptyString(args.cwd),
               targetLayer: args.targetLayer ?? "all",
@@ -181,6 +194,7 @@ export function registerMcpEndpoints(
               ...normalizeRememberFields(args),
               ...(project !== undefined && { project }),
               ...(saveAgentId !== undefined && { agentId: saveAgentId }),
+              ...(proxyAgentId !== undefined && { callerAgentId: proxyAgentId }),
             } });
             return {
               status_code: 200,
@@ -249,7 +263,10 @@ export function registerMcpEndpoints(
             }
             const result = await sdk.trigger({
               function_id: "api::sessions",
-              payload: { headers: req.headers, query_params: query },
+              payload: {
+                headers: req.headers,
+                query_params: proxyIsolated ? { ...query, callerAgentId: proxyAgentId } : query,
+              },
             }) as McpResponse;
             if (result.status_code !== 200) return result;
             return {
@@ -287,6 +304,7 @@ export function registerMcpEndpoints(
                 limit,
                 project: asNonEmptyString(args.project),
                 agentId: asNonEmptyString(args.agentId),
+                callerAgentId: proxyIsolated ? proxyAgentId : undefined,
                 sessionId: asNonEmptyString(args.sessionId),
                 source: asNonEmptyString(args.source),
                 includeLessons: typeof args.includeLessons === "boolean" ? args.includeLessons : undefined,
@@ -725,7 +743,7 @@ export function registerMcpEndpoints(
               tags,
               parentId: args.parentId,
               edges: edges.length > 0 ? edges : undefined,
-              createdBy: creatorId || getAgentId(),
+              createdBy: creatorId || proxyAgentId || getAgentId(),
             } });
             return {
               status_code: 200,
