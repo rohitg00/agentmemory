@@ -197,6 +197,10 @@ export function registerObserveFunction(
           toolName,
           dedupInput,
           dedupOutput,
+          {
+            agentId: typeof d["agent_id"] === "string" && d["agent_id"] ? d["agent_id"] : undefined,
+            agentType: typeof d["agent_type"] === "string" && d["agent_type"] ? d["agent_type"] : undefined,
+          },
         );
         if (dedupMap.isDuplicate(dedupHash)) {
           recordDedupSkip();
@@ -230,6 +234,8 @@ export function registerObserveFunction(
 
       if (typeof sanitizedRaw === "object" && sanitizedRaw !== null) {
         const d = sanitizedRaw as Record<string, unknown>;
+        if (typeof d["agent_id"] === "string" && d["agent_id"]) raw.executionAgentId = d["agent_id"];
+        if (typeof d["agent_type"] === "string" && d["agent_type"]) raw.executionAgentType = d["agent_type"];
         if (TOOL_HOOKS.has(payload.hookType)) {
           raw.toolName = d["tool_name"] as string | undefined;
           raw.toolInput = d["tool_input"];
@@ -336,7 +342,7 @@ export function registerObserveFunction(
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
         const unbudgeted = buildSyntheticCompression(raw);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
-        const autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
+        let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();
         try {
           await kv.set(KV.observations(payload.sessionId), obsId, synthetic);
@@ -397,6 +403,10 @@ export function registerObserveFunction(
             if (JSON.stringify(rebudgeted.source) !== JSON.stringify(synthetic.source)) {
               if (rebudgeted.source) synthetic.source = rebudgeted.source;
               else delete synthetic.source;
+              if (autoCompress && compressionRaw(synthetic) === null) {
+                delete synthetic.compression;
+                autoCompress = false;
+              }
               await kv.set(KV.observations(payload.sessionId), obsId, synthetic).catch((err) => {
                 logger.warn("Session cap source re-budget write failed", {
                   sessionId: payload.sessionId,

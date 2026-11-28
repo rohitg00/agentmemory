@@ -1,6 +1,6 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { Memory, MemoryRelation } from "../types.js";
-import { memoryToObservation, observationEmbedText, supersededAt } from "../state/memory-utils.js";
+import { memoryToObservation, observationEmbedText, writeSuccessor } from "../state/memory-utils.js";
 import { memoryTitleFromContent } from "./remember.js";
 import {
   getSearchIndex,
@@ -61,11 +61,9 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
       type: MemoryRelation["type"];
       confidence?: number;
     }) => {
-      const [firstId, secondId] = [data.sourceId, data.targetId].sort();
-      const lockKey =
-        firstId === secondId ? `mem:${firstId}` : `mem:${firstId}:${secondId}`;
-
-      return withKeyedLock(lockKey, async () => {
+      // Shares the lock with remember/evolve: relate rewrites whole memory
+      // records, so any other writer of the same memory must be excluded.
+      return withKeyedLock("mem:remember", async () => {
         const source = await kv.get<Memory>(KV.memories, data.sourceId);
         const target = await kv.get<Memory>(KV.memories, data.targetId);
         if (!source || !target) {
@@ -200,9 +198,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           isLatest: true,
         };
 
-        existing.isLatest = false;
-        existing.updatedAt = supersededAt(existing.updatedAt, now);
-        await kv.set(KV.memories, existing.id, existing);
+        await writeSuccessor(kv, evolved, existing, now);
         try {
           getSearchIndex().remove(existing.id);
         } catch {}
@@ -213,7 +209,6 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           newId: evolved.id,
         });
 
-        await kv.set(KV.memories, evolved.id, evolved);
         try {
           getSearchIndex().add(memoryToObservation(evolved), "memory");
           scheduleIndexSave();

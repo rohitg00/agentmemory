@@ -16,7 +16,7 @@ import type {
   Memory,
   Session,
 } from "../types.js";
-import { recordAudit } from "./audit.js";
+import { auditQueryDetails, recordAudit } from "./audit.js";
 import { REFLECT_SYSTEM, buildReflectPrompt } from "../prompts/reflect.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { checkPayloadFrameSize, payloadByteLength } from "../state/frame-guard.js";
@@ -287,7 +287,7 @@ function buildGraphClusters(
   return clusters;
 }
 
-function buildJaccardClusters(
+export function buildJaccardClusters(
   semanticMemories: SemanticMemory[],
   lessons: Lesson[],
   maxClusters: number,
@@ -317,7 +317,8 @@ function buildJaccardClusters(
   const clusters: string[][] = [];
 
   for (const concept of conceptList) {
-    if (visited.has(concept) || clusters.length >= maxClusters) break;
+    if (clusters.length >= maxClusters) break;
+    if (visited.has(concept)) continue;
 
     const cluster = [concept];
     visited.add(concept);
@@ -658,7 +659,7 @@ export function registerReflectFunctions(
 
       try {
         await recordAudit(kv, "insight_search", "mem::insight-search", [], {
-          query: data.query,
+          ...auditQueryDetails(data.query),
           resultCount: scored.length,
         });
       } catch {}
