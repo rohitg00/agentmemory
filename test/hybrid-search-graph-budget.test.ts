@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HybridSearch } from "../src/state/hybrid-search.js";
+import { HybridSearch, graphBudgetMs, type HybridSearchRequest } from "../src/state/hybrid-search.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { KV } from "../src/state/schema.js";
 import { initializeGraphIndex, reconcileGraphIndexRecord } from "../src/state/graph-retrieval-index.js";
@@ -40,7 +40,10 @@ async function fixture(hold = true) {
   return { hybrid: new HybridSearch(index, null, null, kv as never), release, reads, kv, index };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  delete process.env.AGENTMEMORY_GRAPH_BUDGET_MS;
+});
 
 describe("optional graph retrieval budget", () => {
   it("returns ready keyword results while graph storage is still unresponsive", async () => {
@@ -94,5 +97,54 @@ describe("optional graph retrieval budget", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect((await hybrid.search("Cobalt"))[0].graphScore).toBeGreaterThan(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("tells the caller when the graph part was skipped", async () => {
+    vi.useFakeTimers();
+    const { hybrid, release } = await fixture();
+    const request: HybridSearchRequest = {};
+    const search = hybrid.search("Cobalt", 20, "all", undefined, request);
+    await vi.advanceTimersByTimeAsync(500);
+    await search;
+    expect(request.graphSkipped).toBe(true);
+    release([]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("does not flag a search whose graph part finished in time", async () => {
+    vi.useFakeTimers();
+    const { hybrid } = await fixture(false);
+    const request: HybridSearchRequest = {};
+    await hybrid.search("Cobalt", 20, "all", undefined, request);
+    expect(request.graphSkipped).toBeUndefined();
+  });
+
+  it("waits for the budget set in AGENTMEMORY_GRAPH_BUDGET_MS", async () => {
+    vi.useFakeTimers();
+    process.env.AGENTMEMORY_GRAPH_BUDGET_MS = "2000";
+    const { hybrid, release } = await fixture();
+    const request: HybridSearchRequest = {};
+    let done = false;
+    const search = hybrid.search("Cobalt", 20, "all", undefined, request).then((value) => { done = true; return value; });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(done).toBe(false);
+    release([]);
+    await vi.advanceTimersByTimeAsync(0);
+    const results = await search;
+    expect(request.graphSkipped).toBeUndefined();
+    expect(results[0].graphScore).toBeGreaterThan(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("uses the default for a value that is missing, not a whole number or out of range", () => {
+    for (const value of [undefined, "", "abc", "250.5", "-1", "99", "10001"]) {
+      if (value === undefined) delete process.env.AGENTMEMORY_GRAPH_BUDGET_MS;
+      else process.env.AGENTMEMORY_GRAPH_BUDGET_MS = value;
+      expect(graphBudgetMs(), String(value)).toBe(500);
+    }
+    process.env.AGENTMEMORY_GRAPH_BUDGET_MS = " 1500 ";
+    expect(graphBudgetMs()).toBe(1500);
+    process.env.AGENTMEMORY_GRAPH_BUDGET_MS = "100";
+    expect(graphBudgetMs()).toBe(100);
   });
 });

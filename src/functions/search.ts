@@ -1261,9 +1261,12 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         enriched.slice(0, response.results.length).map((result) => result.observation.id),
       )
 
+      if (hybridRequest.graphSkipped) response.graph_skipped = true
+
       logger.info('Search completed', {
         query,
         results: response.results.length,
+        ...(hybridRequest.graphSkipped && { graphSkipped: true }),
         hasProjectFilter: !!projectFilter,
         hasCwdFilter: !!cwdFilter,
       })

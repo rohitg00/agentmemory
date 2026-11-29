@@ -154,7 +154,7 @@ function environment(p) {
     ...(p.explicitSecret ? { AGENTMEMORY_SECRET: p.explicitSecret } : {}),
     III_REST_PORT: String(p.port), III_VIEWER_PORT: String(p.port + 2),
     III_ENGINE_PORT: String(p.port + 46023), III_ENGINE_URL: `ws://127.0.0.1:${p.port + 3}`, III_NAMESPACE: `agentmemory-${p.port}`, AGENTMEMORY_METRICS_PORT: String(p.port + 6353),
-    LLM_PROVIDER: "none", EMBEDDING_PROVIDER: "none", AGENTMEMORY_GRAPH_WEIGHT: "0.3",
+    LLM_PROVIDER: "none", EMBEDDING_PROVIDER: "none", AGENTMEMORY_GRAPH_WEIGHT: "0.3", AGENTMEMORY_GRAPH_BUDGET_MS: "5000",
     AGENTMEMORY_GRAPH_COMPACT_ON_BOOT: "true", AGENTMEMORY_AUTO_COMPRESS: "false", AGENTMEMORY_SESSION_SWEEP_ENABLED: "false", AGENTMEMORY_FINALIZE_IDLE_MS: "0",
     GRAPH_EXTRACTION_ENABLED: "false", CONSOLIDATION_ENABLED: "false", AGENTMEMORY_REFLECT: "false",
     SNAPSHOT_ENABLED: "true", SNAPSHOT_DIR: join(p.dir, "snapshots"), SNAPSHOT_INTERVAL: "3600",
