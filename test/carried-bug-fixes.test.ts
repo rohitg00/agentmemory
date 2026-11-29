@@ -9,7 +9,11 @@ vi.mock("../src/logger.js", () => ({
 
 import { parseJsonLenient, readJsonForUpdate, readJsonSafe } from "../src/cli/connect/util.js";
 import { createJsonMcpAdapter } from "../src/cli/connect/json-mcp-adapter.js";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { resolve } from "node:path";
 import { OpenAIProvider } from "../src/providers/openai.js";
+import { OpenRouterProvider } from "../src/providers/openrouter.js";
 import { resolveHookEndpoint } from "../src/hooks/_endpoint.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 
@@ -188,5 +192,112 @@ describe("REST errors name the real cause", () => {
     const res = await setup(() => ({ code: "TIMEOUT", message: "invocation timed out" }))("api::consolidate");
     expect(res.status_code).toBe(500);
     expect(res.body["error"]).toContain("invocation timed out");
+  });
+});
+
+describe("OpenRouter answers without content", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const answer = (choice: unknown) =>
+    vi.spyOn(globalThis, "fetch").mockImplementation((async () =>
+      new Response(JSON.stringify({ choices: [choice] }), { status: 200 })) as typeof fetch);
+  const provider = () => new OpenRouterProvider("key", "some/model", 256, "https://openrouter.ai/api/v1/chat/completions");
+
+  it("returns the content when there is some", async () => {
+    answer({ message: { content: "ok" } });
+    expect(await provider().compress("system", "user")).toBe("ok");
+  });
+
+  it("falls back to the reasoning text of a reasoning model", async () => {
+    answer({ message: { content: "", reasoning: "thought result" } });
+    expect(await provider().compress("system", "user")).toBe("thought result");
+    vi.restoreAllMocks();
+    answer({ message: { content: null, reasoning_content: "other field" } });
+    expect(await provider().compress("system", "user")).toBe("other field");
+  });
+
+  it("names the token limit when the answer was cut before any content", async () => {
+    answer({ finish_reason: "length", message: { content: "" } });
+    await expect(provider().compress("system", "user")).rejects.toThrow(/hit max_tokens \(256\)/);
+  });
+
+  it("still fails on an empty answer with nothing to use", async () => {
+    answer({ message: { content: "" } });
+    await expect(provider().compress("system", "user")).rejects.toThrow(/unexpected response/);
+  });
+});
+
+describe("PreToolUse enrichment for Codex apply_patch", () => {
+  const script = join(resolve(__dirname, ".."), "plugin", "scripts", "pre-tool-use.mjs");
+
+  async function enrichBody(payload: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+    let received: Record<string, unknown> | undefined;
+    const server = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => { raw += chunk; });
+      req.on("end", () => {
+        if (req.url?.endsWith("/agentmemory/enrich")) received = JSON.parse(raw);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ context: "" }));
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    try {
+      const child = spawn(process.execPath, [script], {
+        env: {
+          ...process.env,
+          AGENTMEMORY_URL: `http://127.0.0.1:${address.port}`,
+          AGENTMEMORY_SECRET: "",
+          AGENTMEMORY_INJECT_CONTEXT: "true",
+        },
+        stdio: ["pipe", "ignore", "ignore"],
+      });
+      child.stdin.end(JSON.stringify(payload));
+      await new Promise<void>((done, fail) => {
+        child.on("error", fail);
+        child.on("close", () => done());
+      });
+      return received;
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((done) => server.close(() => done()));
+    }
+  }
+
+  const patch = [
+    "*** Begin Patch",
+    "*** Update File: src/auth.ts",
+    "@@",
+    "-old",
+    "+new",
+    "*** Add File: test/auth.test.ts",
+    "+content",
+    "*** Update File: src/auth.ts",
+    "*** End Patch",
+  ].join("\n");
+
+  it("sends the files named in the patch", async () => {
+    const body = await enrichBody({
+      session_id: "ses-codex",
+      hook_event_name: "PreToolUse",
+      tool_name: "apply_patch",
+      tool_input: { input: patch },
+      cwd: process.cwd(),
+    });
+    expect(body?.["files"]).toEqual(["src/auth.ts", "test/auth.test.ts"]);
+    expect(body?.["toolName"]).toBe("apply_patch");
+  });
+
+  it("sends nothing for a patch that names no file", async () => {
+    const body = await enrichBody({
+      session_id: "ses-codex",
+      hook_event_name: "PreToolUse",
+      tool_name: "apply_patch",
+      tool_input: { input: "*** Begin Patch\n*** End Patch" },
+      cwd: process.cwd(),
+    });
+    expect(body).toBeUndefined();
   });
 });
