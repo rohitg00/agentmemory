@@ -133,23 +133,31 @@ function stripJsonComments(text: string): string {
   return out;
 }
 
+function closesAfter(text: string, from: number): boolean {
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") continue;
+    return ch === "}" || ch === "]";
+  }
+  return false;
+}
+
 function stripTrailingCommas(text: string): string {
   let out = "";
   let inString = false;
+  let last = "";
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
     if (inString) {
       out += ch;
       if (ch === "\\") out += text[++i] ?? "";
       else if (ch === '"') inString = false;
-    } else if (ch === '"') {
-      inString = true;
-      out += ch;
-    } else if (ch === "," && /^\s*[}\]]/.test(text.slice(i + 1)) && !/[[{,]\s*$/.test(out)) {
       continue;
-    } else {
-      out += ch;
     }
+    if (ch === "," && last !== "[" && last !== "{" && last !== "," && closesAfter(text, i + 1)) continue;
+    if (ch === '"') inString = true;
+    if (ch !== " " && ch !== "\t" && ch !== "\n" && ch !== "\r") last = ch;
+    out += ch;
   }
   return out;
 }

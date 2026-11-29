@@ -166,8 +166,7 @@ function errorText(err: unknown): string {
 
 function graphFailureResponse(err: unknown): Response {
   const message = errorText(err);
-  const code = (err as { code?: unknown } | null)?.code;
-  if (code === "function_not_found" || /function_not_found|mem::graph-(?:query|stats)\W+not found/i.test(message)) {
+  if (/mem::graph-(?:query|stats)\W+not found|function_not_found\W+mem::graph-(?:query|stats)/i.test(message)) {
     return graphDisabledResponse();
   }
   return { status_code: 500, body: { error: message } };
@@ -1847,10 +1846,17 @@ export function registerApiTriggers(
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
+      const { project, minObservations } = req.body ?? {};
+      if (project !== undefined && (typeof project !== "string" || !project.trim())) {
+        return { status_code: 400, body: { error: "project must be a non-empty string" } };
+      }
+      if (minObservations !== undefined && (!Number.isInteger(minObservations) || minObservations < 1)) {
+        return { status_code: 400, body: { error: "minObservations must be a positive integer" } };
+      }
       try {
         const result = await sdk.trigger({
           function_id: "mem::consolidate",
-          payload: { project: req.body?.project, minObservations: req.body?.minObservations },
+          payload: { project, minObservations },
         });
         return { status_code: 200, body: result };
       } catch (err) {

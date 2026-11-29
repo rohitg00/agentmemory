@@ -46,6 +46,15 @@ describe("agent config files with comments", () => {
       expect(() => parseJsonLenient(text), text).toThrow();
     }
     expect(parseJsonLenient('{"a":[1,/* c */],}')).toEqual({ a: [1] });
+    expect(parseJsonLenient('{"s":"a,]","n":{"x":1 , },}')).toEqual({ s: "a,]", n: { x: 1 } });
+  });
+
+  it("parses a large file with many trailing commas quickly", () => {
+    const rows = Array.from({ length: 20000 }, (_, i) => `"k${i}": [${i},],`).join("\n");
+    const started = Date.now();
+    const parsed = parseJsonLenient<Record<string, number[]>>(`{\n${rows}\n}`);
+    expect(parsed["k19999"]).toEqual([19999]);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it("treats a missing or empty file as no config", () => {
@@ -232,6 +241,21 @@ describe("REST errors name the real cause", () => {
     const res = await setup(() => new Error("Function state::get not found"))("api::graph-stats");
     expect(res.status_code).toBe(500);
     expect(res.body).toEqual({ error: "Function state::get not found" });
+  });
+
+  it("a function_not_found code for another function is a real error", async () => {
+    const err = Object.assign(new Error("worker for state::list is gone"), { code: "function_not_found" });
+    const res = await setup(() => err)("api::graph-query");
+    expect(res.status_code).toBe(500);
+  });
+
+  it("consolidate rejects values of the wrong type before it runs", async () => {
+    const call = setup(() => new Error("must not run"));
+    for (const body of [{ minObservations: "3" }, { minObservations: 0 }, { minObservations: 1.5 }, { project: " " }, { project: 7 }]) {
+      const res = await call("api::consolidate", body);
+      expect(res.status_code, JSON.stringify(body)).toBe(400);
+    }
+    expect(triggered).toHaveLength(0);
   });
 
   it("consolidate forwards only the fields it documents", async () => {
