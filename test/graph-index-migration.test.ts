@@ -288,6 +288,29 @@ describe("explicit graph index migration", () => {
     expect((await restarted.status()).jobId).not.toBe(original);
   });
 
+  it("reports a schema 3 index and rebuilds it in the compact layout after its files are removed", async () => {
+    const { controller, kv, rows } = setup();
+    rows.set(KV.graphNodes, new Map([["a", node("a")]]));
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    const first = await controller.status();
+    expect(first).toMatchObject({ ready: true, schema: 4 });
+    expect(first).not.toHaveProperty("action");
+    rows.get(KV.graphRetrievalControl)!.set("current", { ...(await getGraphIndexStatus(kv))!, schema: 3 });
+    expect((await controller.status()).action).toContain("0.9.34 layout");
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true, schema: 3, buildId: first.buildId });
+
+    for (const scope of [...rows.keys()]) if (scope.startsWith(KV.graphRetrievalData) || scope === KV.graphRetrievalControl) rows.delete(scope);
+    expect(await controller.status()).toMatchObject({ state: "needs-migration", ready: false });
+    await controller.resumeOnBoot(); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ state: "needs-migration", ready: false });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    const rebuilt = await controller.status();
+    expect(rebuilt).toMatchObject({ ready: true, schema: 4, nodes: 1, coverage: "complete" });
+    expect(rebuilt.buildId).not.toBe(first.buildId);
+    expect((await (await createGraphIndexReader(kv))!.posting("nodes")).ids).toEqual(["a"]);
+  });
+
   it("rebuilds a single-scope index only on an explicit migration and reports its file size", async () => {
     const { controller, kv, rows } = setup();
     rows.set(KV.graphNodes, new Map([["a", node("a")]]));
@@ -315,7 +338,7 @@ describe("explicit graph index migration", () => {
       expect(rebuilt).toMatchObject({ ready: true, nodes: 1 });
       expect(rebuilt).not.toHaveProperty("singleScopeBytes");
       expect(rebuilt.buildId).not.toBe(sharded.buildId);
-      expect(await getGraphIndexStatus(kv)).toMatchObject({ schema: 3, status: "ready" });
+      expect(await getGraphIndexStatus(kv)).toMatchObject({ schema: 4, status: "ready" });
       expect((await (await createGraphIndexReader(kv))!.posting("nodes")).ids).toEqual(["a"]);
 
       await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();

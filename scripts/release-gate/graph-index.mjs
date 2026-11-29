@@ -272,19 +272,24 @@ async function command(p, args, code = 0, extraEnv = {}) {
   return JSON.parse(result.output);
 }
 const state = (p, id, payload) => p.client.trigger({ function_id: id, payload });
+const indexDigest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("base64url").slice(0, 22);
 const indexScope = (key, generation) => {
-  const shard = `${scopes.index}:shard:${(parseInt(key.slice(-2), 16) % 64).toString(16).padStart(2, "0")}`;
+  const index = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".indexOf(key.slice(-1));
+  assert(index >= 0, "Index key does not end in a schema 4 digest");
+  const shard = `${scopes.index}:shard:${index.toString(16).padStart(2, "0")}`;
   return generation ? `${shard}:generation:${generation}` : shard;
 };
 async function assertEdgeKey(p, source, target, type, expectedIds) {
   const control = await rest(p, "/graph/index");
   assert(control.ready);
-  const posting = createHash("sha256").update(JSON.stringify(`edgeKey\0${JSON.stringify([source, target, type])}`)).digest("hex");
+  const stored = await state(p, "state::get", { scope: control.generation ? `${scopes.control}:generation:${control.generation}` : scopes.control, key: "current" });
+  assert.equal(stored?.schema, 4);
+  const posting = indexDigest(`edgeKey\0${JSON.stringify([source, target, type])}`);
   const key = `${control.buildId}:root:${posting}`;
   const root = await state(p, "state::get", { scope: indexScope(key, control.generation), key });
-  assert.equal(root?.count, expectedIds.length);
-  const ids = [];
-  let next = root.head;
+  assert.equal(root?.count ?? 0, expectedIds.length);
+  const ids = [...(root?.ids ?? [])];
+  let next = root?.head ?? null;
   while (next !== null) {
     assert(ids.length < expectedIds.length, "Exact edge posting contains extra or cyclic entries");
     const entryKey = `${control.buildId}:entry:${posting}:${next}`;
@@ -395,7 +400,7 @@ try {
     };
     return job?.processed === checkpointProcessed && control?.buildId === accepted.buildId && control.nodes === checkpointProcessed &&
       !control.pending && !control.batchPending && page?.ids?.length === checkpointProcessed && page.ids.every((id) =>
-        record(`${accepted.buildId}:record:node:${createHash("sha256").update(JSON.stringify(id)).digest("hex")}`)?.row?.id === id);
+        record(`${accepted.buildId}:record:node:${indexDigest(id)}`)?.row?.id === id);
   });
   assert.equal(primary.traceSummary.get(primary.phase).canonicalLists.length, 0);
   assert.equal(primary.traceSummary.get(primary.phase).snapshotOperations, 0);

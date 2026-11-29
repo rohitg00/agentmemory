@@ -56,6 +56,23 @@ For an index built by an earlier release this starts a new build even when the i
 
 The rebuild does not remove the old data file. After the new index is ready, stop AgentMemory and delete `mem%3Agraph%3Aretrieval-data.bin` from the `state_store.db` directory to reclaim its disk space and memory. After a graph reset the file name also ends with `%3Ageneration%3A` and the generation ID. Do not delete files whose names contain `%3Ashard%3A`. An older AgentMemory release rejects a shard-layout index and asks for a new migration.
 
+## Index size and memory use
+
+The file-backed state worker keeps every scope in memory as parsed data, so the index costs memory as well as disk. One report measured about 2.6 times the on-disk size in the worker. Check free memory before you migrate a large graph.
+
+Indexes built by 0.9.34 store one linked entry for every posting, about 460 bytes each. One reported graph of about 150,000 nodes and 225,000 edges produced 13.6 million postings: 6.3 GB of index data on disk and a state worker footprint of about 23 GB.
+
+Indexes built by later releases use a compact layout. A posting list of up to 16 records is stored inside its root, and digests are 22 characters instead of 64. On a synthetic graph where each record cites 32 observations, the index went from 20.2 KB to 6.7 KB per graph record. Lists longer than 16 records, mainly the per-character lists used for partial name search, still use linked entries.
+
+`agentmemory graph-index status --json` shows the layout as `schema`: `3` for the 0.9.34 layout and `4` for the compact one. A `schema` 3 index keeps working and is maintained in its own layout. `graph-index migrate` does not convert a ready `schema` 3 index, because a new build in the same shard scopes would leave the old data in place. To convert it on the file backend, during a maintenance window:
+
+1. Stop AgentMemory.
+2. In the `state_store.db` directory, delete or move away every file whose name starts with `mem%3Agraph%3Aretrieval-data` or `mem%3Agraph%3Aretrieval-control`.
+3. Start AgentMemory. `graph-index status` now reports `needs-migration`. Keyword search, vector search and capture keep working.
+4. Run `agentmemory graph-index migrate --allow-legacy-scan --json`.
+
+Canonical graph records are in other files and are not affected. To stop using the graph index instead, do steps 1 to 3 and skip step 4. Graph retrieval then reports `needs-migration` and the index uses no memory.
+
 The CLI honors `AGENTMEMORY_URL`, local `--port` and `--instance` selection, and the existing credential resolution. Named instances sharing a home directory share its saved API credential by default. To use separate credentials, set a different `AGENTMEMORY_SECRET` for each instance and its clients, or use separate home directories. Equivalent authenticated endpoints are `GET /agentmemory/graph/index`, `POST /agentmemory/graph/index/migrate`, and `POST /agentmemory/graph/index/resume`. Mutation bodies accept only the boolean `allowLegacyScan` flag. Repeated start requests join the running job. Use one AgentMemory graph worker per state store; the writer lock coordinates operations within that worker.
 
 The local packaged gate runs the installed CLI against the pinned native engine. It checks separate data directories for named instances sharing a home with explicit separate credentials, and generated credentials across separate homes:
