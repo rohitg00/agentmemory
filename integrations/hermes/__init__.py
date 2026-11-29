@@ -604,7 +604,11 @@ class AgentMemoryProvider(MemoryProvider):
         # Only IDs returned by this provider may be cleaned up after native replacement.
         try:
             self._bound_configuration()
-            import fcntl
+            try:
+                import fcntl
+            except ImportError:
+                fcntl = None
+                import msvcrt
             self._hermes_home.mkdir(parents=True, exist_ok=True)
             path = self._hermes_home / "agentmemory-mirrors.json"
             with self._write_lock, (self._hermes_home / "agentmemory-mirrors.lock").open("a") as lock:
@@ -613,9 +617,15 @@ class AgentMemoryProvider(MemoryProvider):
                 deadline = time.monotonic() + TIMEOUT
                 while True:
                     try:
-                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        if fcntl:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        else:
+                            lock.seek(0)
+                            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
                         break
-                    except BlockingIOError:
+                    except OSError as busy:
+                        if fcntl and not isinstance(busy, BlockingIOError):
+                            raise
                         if time.monotonic() >= deadline:
                             raise TimeoutError("native mirror lock deadline reached")
                         time.sleep(0.01)
@@ -654,7 +664,11 @@ class AgentMemoryProvider(MemoryProvider):
                     if replacing and not old_id:
                         print("agentmemory: native replacement saved; previous record ownership is unavailable, so the previous record could not be superseded.", file=sys.stderr)
                 finally:
-                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    if fcntl:
+                        fcntl.flock(lock, fcntl.LOCK_UN)
+                    else:
+                        lock.seek(0)
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             print(f"agentmemory: native memory mirroring could not complete ({type(error).__name__}); check the active Hermes home and retry.", file=sys.stderr)
 

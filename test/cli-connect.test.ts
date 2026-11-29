@@ -21,6 +21,8 @@ const EXPECTED_COPILOT_MCP_COMMAND =
         args: ["-y", "@agentmemory/mcp"],
       };
 
+const EXPECTED_MCP_COMMAND = process.platform === "win32" ? "cmd" : "npx";
+
 describe("agentmemory connect — dispatcher", () => {
   it("resolves every known agent by lowercase name", () => {
     for (const name of knownAgents()) {
@@ -140,7 +142,7 @@ describe("agentmemory connect — claude-code adapter (mock filesystem)", () => 
     expect(first.kind).toBe("installed");
 
     const config = JSON.parse(readFileSync(join(tmpHome, ".claude.json"), "utf-8"));
-    expect(config.mcpServers.agentmemory.command).toBe("npx");
+    expect(config.mcpServers.agentmemory.command).toBe(EXPECTED_MCP_COMMAND);
     expect(config.mcpServers.agentmemory.args).toContain("@agentmemory/mcp");
     expect(config.mcpServers.other.command).toBe("x");
 

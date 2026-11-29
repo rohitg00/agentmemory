@@ -122,7 +122,7 @@ describe("iii engine auto-installer", () => {
     );
   });
 
-  it("leaves no partial binary or archive behind when the download times out", () => {
+  it.skipIf(process.platform === "win32")("leaves no partial binary or archive behind when the download times out", () => {
     const dir = sandbox();
     const bin = fakeCurl(
       dir,
@@ -139,7 +139,7 @@ describe("iii engine auto-installer", () => {
     expect(readdirSync(binDir)).toEqual([]);
   });
 
-  it("installs the binary when the download matches the pinned SHA-256", () => {
+  it.skipIf(process.platform === "win32")("installs the binary when the download matches the pinned SHA-256", () => {
     const dir = sandbox();
     const tarball = buildTarball(dir);
     const { outcome, binDir, binPath } = runInstall(dir, curlServing(dir, tarball), sha256File(tarball));
@@ -149,7 +149,7 @@ describe("iii engine auto-installer", () => {
     expect(readdirSync(binDir)).toEqual(["iii"]);
   });
 
-  it("refuses to extract a download whose SHA-256 does not match", () => {
+  it.skipIf(process.platform === "win32")("refuses to extract a download whose SHA-256 does not match", () => {
     const dir = sandbox();
     const tarball = buildTarball(dir);
     const wrong = "f".repeat(64);
@@ -165,7 +165,7 @@ describe("iii engine auto-installer", () => {
     expect(readdirSync(binDir)).toEqual([]);
   });
 
-  it("passes paths to the shell as arguments, never as script text", () => {
+  it.skipIf(process.platform === "win32")("passes paths to the shell as arguments, never as script text", () => {
     const dir = sandbox();
     const tarball = buildTarball(dir);
     const tricky = join(dir, 'odd $(touch pwned) "dir"');
@@ -216,7 +216,7 @@ describe("iii engine auto-installer", () => {
     expect(iiiManualInstallCommand("https://x/iii.tar.gz", "/b", "/b/iii", null)).not.toContain("sha256sum");
   });
 
-  it("the manual command stops before extraction when the checksum does not match", () => {
+  it.skipIf(process.platform === "win32")("the manual command stops before extraction when the checksum does not match", () => {
     const dir = sandbox();
     const tarball = buildTarball(dir);
     const bin = curlServing(dir, tarball);

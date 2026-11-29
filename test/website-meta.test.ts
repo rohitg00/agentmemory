@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { EVALUATION, evaluationProse } from "../website/lib/bench.js";
 
 describe("website metadata", () => {
@@ -73,7 +74,7 @@ describe("website metadata", () => {
         sdk.registerTrigger({ type: "http", config: { api_path: "/agentmemory/counts", http_method: "GET" } });
       `);
 
-      execFileSync(process.execPath, ["--import", join(root, "offline.mjs"), join(scripts, "gen-meta.mjs")], { timeout: 10_000, stdio: "pipe" });
+      execFileSync(process.execPath, ["--import", pathToFileURL(join(root, "offline.mjs")).href, join(scripts, "gen-meta.mjs")], { timeout: 10_000, stdio: "pipe" });
 
       const meta = JSON.parse(readFileSync(join(root, "website", "lib", "generated-meta.json"), "utf8"));
       expect(meta.version).toBe("1.2.3");
@@ -85,7 +86,7 @@ describe("website metadata", () => {
       const generated = JSON.parse(readFileSync(join(root, "website", "lib", "generated-evaluation.json"), "utf8"));
       expect(generated.longmemeval).toEqual(JSON.parse(readFileSync(join(receipts, "longmemeval", "summary.json"), "utf8")));
 
-      const run = () => execFileSync(process.execPath, ["--import", join(root, "offline.mjs"), join(scripts, "gen-meta.mjs")], { timeout: 10_000, stdio: "pipe" });
+      const run = () => execFileSync(process.execPath, ["--import", pathToFileURL(join(root, "offline.mjs")).href, join(scripts, "gen-meta.mjs")], { timeout: 10_000, stdio: "pipe" });
       writeFileSync(join(root, receipts, "longmemeval", "summary.json"), JSON.stringify({ planned: 1000, completed: 999, failed: 0 }));
       expect(run).toThrow("incomplete longmemeval evaluation receipts");
       writeFileSync(join(root, "package.json"), JSON.stringify({ version: "1.2.4" }));

@@ -82,7 +82,12 @@ for (const [flavor, { mcp, hooks }] of Object.entries(FLAVORS)) {
   const archive = join(output, `${name}-${pkg.version}.zip`);
   rmSync(archive, { force: true });
   // Include dotfiles at the archive root; do not include other hosts' manifests.
-  execFileSync("zip", ["-q", "-r", archive, ...readdirSync(destination).sort()], { cwd: destination });
+  const entries = readdirSync(destination).sort();
+  if (process.platform === "win32") {
+    execFileSync(join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"), ["-a", "-c", "-f", archive, ...entries], { cwd: destination });
+  } else {
+    execFileSync("zip", ["-q", "-r", archive, ...entries], { cwd: destination });
+  }
   artifacts.push({ name, archive: archive.slice(output.length + 1), sha256: createHash("sha256").update(readFileSync(archive)).digest("hex") });
 }
 let revision = "unknown";

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import {
   buildMergedAntigravityHooks,
   containsSpaces,
@@ -16,6 +16,7 @@ import {
 } from "../src/hooks/antigravity-bridge.js";
 
 const PLUGIN_ROOT = resolve(__dirname, "..", "plugin");
+const COMMAND_ROOT = PLUGIN_ROOT.split(sep).join("/");
 
 function build(existing: AntigravityHookManifest | null = null) {
   return buildMergedAntigravityHooks(existing, findPluginRoot());
@@ -52,7 +53,7 @@ describe("buildMergedAntigravityHooks", () => {
     for (const bundle of Object.values(build())) {
       for (const command of allCommands(bundle)) {
         expect(command).not.toContain("${CLAUDE_PLUGIN_ROOT}");
-        expect(command).toContain(`${PLUGIN_ROOT}/scripts/`);
+        expect(command).toContain(`${COMMAND_ROOT}/scripts/`);
       }
     }
   });
@@ -202,7 +203,7 @@ describe("buildMergedAntigravityHooks", () => {
         "Stop",
       )[0]!.command;
 
-      expect(command).toContain(`${oddRoot}/scripts/`);
+      expect(command).toContain(`${oddRoot.split(sep).join("/")}/scripts/`);
       expect(command).not.toContain("${CLAUDE_PLUGIN_ROOT}");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
