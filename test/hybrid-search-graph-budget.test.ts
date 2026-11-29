@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { HybridSearch } from "../src/state/hybrid-search.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HybridSearch, graphBudgetMs, type HybridSearchRequest } from "../src/state/hybrid-search.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { KV } from "../src/state/schema.js";
 import { initializeGraphIndex, reconcileGraphIndexRecord } from "../src/state/graph-retrieval-index.js";
@@ -40,7 +40,17 @@ async function fixture(hold = true) {
   return { hybrid: new HybridSearch(index, null, null, kv as never), release, reads, kv, index };
 }
 
-afterEach(() => vi.useRealTimers());
+const inherited = process.env.AGENTMEMORY_GRAPH_BUDGET_MS;
+
+beforeEach(() => {
+  delete process.env.AGENTMEMORY_GRAPH_BUDGET_MS;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  if (inherited === undefined) delete process.env.AGENTMEMORY_GRAPH_BUDGET_MS;
+  else process.env.AGENTMEMORY_GRAPH_BUDGET_MS = inherited;
+});
 
 describe("optional graph retrieval budget", () => {
   it("returns ready keyword results while graph storage is still unresponsive", async () => {
@@ -94,5 +104,113 @@ describe("optional graph retrieval budget", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect((await hybrid.search("Cobalt"))[0].graphScore).toBeGreaterThan(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("tells the caller when the graph part was skipped", async () => {
+    vi.useFakeTimers();
+    const { hybrid, release } = await fixture();
+    const request: HybridSearchRequest = {};
+    const search = hybrid.search("Cobalt", 20, "all", undefined, request);
+    await vi.advanceTimersByTimeAsync(500);
+    await search;
+    expect(request.graphSkipped).toBe(true);
+    release([]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("spends the budget once when one request ranks more than one candidate pool", async () => {
+    vi.useFakeTimers();
+    const { hybrid, release, reads } = await fixture();
+    const request: HybridSearchRequest = {};
+    const first = hybrid.search("Cobalt", 20, "all", undefined, request);
+    await vi.advanceTimersByTimeAsync(500);
+    await first;
+    expect(request.graphSkipped).toBe(true);
+    release([]);
+    await vi.advanceTimersByTimeAsync(0);
+    reads.length = 0;
+    const wider = await hybrid.search("Cobalt", 200, "all", undefined, request);
+    expect(wider.map((result) => result.observation.id)).toEqual([observation.id]);
+    expect(wider[0].graphScore).toBe(0);
+    expect(reads.some((scope: string) => scope.startsWith("mem:graph"))).toBe(false);
+    expect(request.graphSkipped).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("counts the graph time of every pass of one request against one budget", async () => {
+    vi.useFakeTimers();
+    const { hybrid, release } = await fixture();
+    const request: HybridSearchRequest = { graphSpentMs: 400 };
+    let done = false;
+    const search = hybrid.search("Cobalt", 20, "all", undefined, request).then((value) => { done = true; return value; });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await search;
+    expect(request.graphSkipped).toBe(true);
+    expect(request.graphSpentMs).toBe(500);
+    release([]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("is not changed by a jump of the system clock during a pass", async () => {
+    vi.useFakeTimers();
+    const { hybrid, release } = await fixture();
+    const request: HybridSearchRequest = { graphSpentMs: 400 };
+    const search = hybrid.search("Cobalt", 20, "all", undefined, request);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(100);
+    await search;
+    expect(request.graphSpentMs).toBe(500);
+    release([]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("skips the graph part at once when earlier passes used the whole budget", async () => {
+    vi.useFakeTimers();
+    const { hybrid, reads } = await fixture(false);
+    const request: HybridSearchRequest = { graphSpentMs: 500 };
+    const results = await hybrid.search("Cobalt", 20, "all", undefined, request);
+    expect(results[0].graphScore).toBe(0);
+    expect(request.graphSkipped).toBe(true);
+    expect(reads.some((scope: string) => scope.startsWith("mem:graph"))).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not flag a search whose graph part finished in time", async () => {
+    vi.useFakeTimers();
+    const { hybrid } = await fixture(false);
+    const request: HybridSearchRequest = {};
+    await hybrid.search("Cobalt", 20, "all", undefined, request);
+    expect(request.graphSkipped).toBeUndefined();
+  });
+
+  it("waits for the budget set in AGENTMEMORY_GRAPH_BUDGET_MS", async () => {
+    vi.useFakeTimers();
+    process.env.AGENTMEMORY_GRAPH_BUDGET_MS = "2000";
+    const { hybrid, release } = await fixture();
+    const request: HybridSearchRequest = {};
+    let done = false;
+    const search = hybrid.search("Cobalt", 20, "all", undefined, request).then((value) => { done = true; return value; });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(done).toBe(false);
+    release([]);
+    await vi.advanceTimersByTimeAsync(0);
+    const results = await search;
+    expect(request.graphSkipped).toBeUndefined();
+    expect(results[0].graphScore).toBeGreaterThan(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("uses the default for a value that is missing, not a whole number or out of range", () => {
+    for (const value of [undefined, "", "abc", "250.5", "-1", "99", "10001"]) {
+      if (value === undefined) delete process.env.AGENTMEMORY_GRAPH_BUDGET_MS;
+      else process.env.AGENTMEMORY_GRAPH_BUDGET_MS = value;
+      expect(graphBudgetMs(), String(value)).toBe(500);
+    }
+    process.env.AGENTMEMORY_GRAPH_BUDGET_MS = " 1500 ";
+    expect(graphBudgetMs()).toBe(1500);
+    process.env.AGENTMEMORY_GRAPH_BUDGET_MS = "100";
+    expect(graphBudgetMs()).toBe(100);
   });
 });
