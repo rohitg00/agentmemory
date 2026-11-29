@@ -178,6 +178,11 @@ describe("hook token transport", () => {
   it("uses the local default when neither the option nor the environment names a URL", () => {
     expect(resolveHookEndpoint({ CLAUDE_PLUGIN_OPTION_AGENTMEMORY_URL: "" }).url).toBe("http://localhost:3111");
   });
+
+  it("removes trailing slashes from the configured hook base URL", () => {
+    expect(resolveHookEndpoint({ AGENTMEMORY_URL: "http://localhost:3111/" }).url).toBe("http://localhost:3111");
+    expect(resolveHookEndpoint({ AGENTMEMORY_URL: "http://localhost:3111/prefix///" }).url).toBe("http://localhost:3111/prefix");
+  });
 });
 
 describe("onboarding provider choice", () => {

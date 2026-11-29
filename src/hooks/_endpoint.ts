@@ -7,11 +7,10 @@ import { isLoopbackUrl, readEnvFileValue, resolveClientSecret } from "../secret-
 const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
 const DEFAULT_URL = "http://localhost:3111";
 
-function loopbackAddress(address: string): boolean {
-  const normalized = address.toLowerCase();
-  const ipv4 = normalized.startsWith("::ffff:") ? normalized.slice(7) : normalized;
-  return normalized === "::1" || /^127(?:\.\d{1,3}){3}$/.test(ipv4);
-}
+const LOCALHOST_ADDRESSES: LookupAddress[] = [
+  { address: "127.0.0.1", family: 4 },
+  { address: "::1", family: 6 },
+];
 
 const pinnedLoopbackLookup: LookupFunction = (hostname, options, callback) => {
   if (hostname !== "localhost.") {
@@ -22,21 +21,15 @@ const pinnedLoopbackLookup: LookupFunction = (hostname, options, callback) => {
     }
     return;
   }
-  systemLookup(hostname, { ...options, all: true }, (error, addresses) => {
-    if (error) {
-      callback(error, "", 0);
-      return;
-    }
-    const first = addresses[0];
-    if (!first || addresses.some((entry: LookupAddress) => !loopbackAddress(entry.address))) {
-      const failure = new Error("localhost. did not resolve to a loopback address") as NodeJS.ErrnoException;
-      failure.code = "ENOTFOUND";
-      callback(failure, "", 0);
-      return;
-    }
-    if (options.all) callback(null, addresses);
-    else callback(null, first.address, first.family);
-  });
+  const addresses = options.family === 4 || options.family === 6
+    ? LOCALHOST_ADDRESSES.filter((entry) => entry.family === options.family)
+    : LOCALHOST_ADDRESSES;
+  if (options.all) {
+    callback(null, addresses);
+    return;
+  }
+  const first = addresses[0] ?? LOCALHOST_ADDRESSES[0]!;
+  callback(null, first.address, first.family);
 };
 
 function requestBody(body: RequestInit["body"]): Buffer | string | undefined {
@@ -91,17 +84,18 @@ function pinnedLoopbackRequest(url: URL, init: RequestInit): Promise<Response> {
       response.on("data", (chunk: Buffer) => chunks.push(chunk));
       response.on("error", fail);
       response.on("end", () => {
-        cleanup();
         const status = response.statusCode ?? 0;
-        if (init.redirect === "error" && status >= 300 && status < 400) {
-          reject(new TypeError(`unexpected redirect: ${status}`));
-          return;
+        try {
+          const webResponse = new Response(status === 204 || status === 205 || status === 304 ? null : Buffer.concat(chunks), {
+            status,
+            statusText: response.statusMessage,
+            headers: responseHeaders(response.headers),
+          });
+          cleanup();
+          resolve(webResponse);
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error(String(error)));
         }
-        resolve(new Response(status === 204 || status === 304 ? null : Buffer.concat(chunks), {
-          status,
-          statusText: response.statusMessage,
-          headers: responseHeaders(response.headers),
-        }));
       });
     });
     request.on("error", fail);
@@ -110,6 +104,44 @@ function pinnedLoopbackRequest(url: URL, init: RequestInit): Promise<Response> {
     if (body !== undefined) request.write(body);
     request.end();
   });
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 20;
+
+function rewrittenRedirectInit(init: RequestInit, status: number): RequestInit {
+  const method = (init.method ?? "GET").toUpperCase();
+  const rewrite = status === 303 ? method !== "GET" && method !== "HEAD" : (status === 301 || status === 302) && method === "POST";
+  if (!rewrite) return init;
+  const headers = new Headers(init.headers);
+  headers.delete("content-length");
+  headers.delete("content-type");
+  return { ...init, method: "GET", body: undefined, headers };
+}
+
+function crossOriginRedirectInit(init: RequestInit): RequestInit {
+  const headers = new Headers(init.headers);
+  headers.delete("authorization");
+  headers.delete("cookie");
+  headers.delete("proxy-authorization");
+  return { ...init, headers };
+}
+
+async function pinnedLoopbackFetch(url: URL, init: RequestInit, redirectCount = 0): Promise<Response> {
+  const response = await pinnedLoopbackRequest(url, init);
+  if (!REDIRECT_STATUSES.has(response.status)) return response;
+  const mode = init.redirect ?? "follow";
+  if (mode === "manual") return response;
+  if (mode === "error") throw new TypeError(`unexpected redirect: ${response.status}`);
+  const location = response.headers.get("location");
+  if (!location) return response;
+  if (redirectCount >= MAX_REDIRECTS) throw new TypeError("maximum redirects reached");
+  const next = new URL(location, url);
+  if (!["http:", "https:"].includes(next.protocol)) throw new TypeError(`unsupported redirect protocol: ${next.protocol}`);
+  let nextInit = rewrittenRedirectInit(init, response.status);
+  if (next.origin !== url.origin) nextInit = crossOriginRedirectInit(nextInit);
+  if (next.hostname === "localhost.") return pinnedLoopbackFetch(next, nextInit, redirectCount + 1);
+  return fetch(next, nextInit);
 }
 
 export function fetchWithLoopbackPinning(input: string, init: RequestInit = {}): Promise<Response> {
@@ -122,7 +154,7 @@ export function fetchWithLoopbackPinning(input: string, init: RequestInit = {}):
   if (url.hostname !== "localhost." || !["http:", "https:"].includes(url.protocol)) {
     return fetch(input, init);
   }
-  return pinnedLoopbackRequest(url, init);
+  return pinnedLoopbackFetch(url, init);
 }
 
 export interface HookEndpoint {
@@ -176,10 +208,11 @@ export function pinLoopbackUrl(value: string): string {
 }
 
 export function resolveHookEndpoint(env: NodeJS.ProcessEnv = process.env): HookEndpoint {
-  const url =
+  const url = (
     hookSetting("AGENTMEMORY_URL", env) ||
     filled(readEnvFileValue("AGENTMEMORY_URL"))?.trim() ||
-    DEFAULT_URL;
+    DEFAULT_URL
+  ).replace(/\/+$/, "");
   const transportUrl = pinLoopbackUrl(url);
   const secret = resolveSettingSecret(transportUrl, env);
   const blocked = !secretTransportAllowed(transportUrl);
