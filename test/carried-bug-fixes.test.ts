@@ -148,6 +148,31 @@ describe("OpenAI token limit parameter", () => {
     expect(results).toEqual(["ok", "ok", "ok", "ok"]);
   });
 
+  it("gives the retry only the time that is left", async () => {
+    const saved = process.env["OPENAI_TIMEOUT_MS"];
+    process.env["OPENAI_TIMEOUT_MS"] = "200";
+    try {
+      vi.spyOn(globalThis, "fetch").mockImplementation((async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body));
+        if ("max_tokens" in body) {
+          await new Promise((done) => setTimeout(done, 150));
+          return reply(400, { error: { message: "Use 'max_completion_tokens' instead." } });
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+        });
+      }) as typeof fetch);
+      const provider = new OpenAIProvider("test-key", "some-model", 512);
+      const started = Date.now();
+      await expect(provider.compress("system", "user")).rejects.toThrow(/timed out/);
+      expect(Date.now() - started).toBeLessThan(330);
+    } finally {
+      if (saved === undefined) delete process.env["OPENAI_TIMEOUT_MS"];
+      else process.env["OPENAI_TIMEOUT_MS"] = saved;
+    }
+  });
+
   it("does not retry on another 400", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((async () =>
       reply(400, { error: { message: "model not found" } })) as typeof fetch);

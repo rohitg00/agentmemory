@@ -80,6 +80,7 @@ export class OpenAIProvider implements MemoryProvider {
     systemPrompt: string,
     userPrompt: string,
     tokenParam: "max_tokens" | "max_completion_tokens" = this.tokenParam,
+    deadline: number = Date.now() + this.timeoutMs,
   ): Promise<string> {
     const url = buildChatUrl(this.baseUrl, this.isAzure, this.azureApiVersion);
     const body: Record<string, unknown> = {
@@ -103,7 +104,7 @@ export class OpenAIProvider implements MemoryProvider {
           headers: buildAuthHeaders(this.apiKey, this.isAzure),
           body: JSON.stringify(body),
         },
-        this.timeoutMs,
+        Math.max(1, deadline - Date.now()),
       );
 
       if (!response.ok) {
@@ -114,7 +115,7 @@ export class OpenAIProvider implements MemoryProvider {
           text.includes("max_completion_tokens")
         ) {
           this.tokenParam = "max_completion_tokens";
-          return this.call(systemPrompt, userPrompt, "max_completion_tokens");
+          return this.call(systemPrompt, userPrompt, "max_completion_tokens", deadline);
         }
         throw new Error(`OpenAI API error (${response.status}): ${text}`);
       }
