@@ -55,8 +55,10 @@ describe("capture spool", () => {
   it("appends records to a private file in a private folder", () => {
     expect(appendSpool(URL, "evc_aaaaaaaaaaaa", body("m1"), "unreachable", { dir, policy }).spooled).toBe(true);
     const paths = spoolPaths(URL, dir);
-    expect(statSync(paths.file).mode & 0o777).toBe(0o600);
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") {
+      expect(statSync(paths.file).mode & 0o777).toBe(0o600);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
     const [rec] = lines(paths.file);
     expect(rec!.eventId).toBe("evc_aaaaaaaaaaaa");
     expect(rec!.reason).toBe("unreachable");

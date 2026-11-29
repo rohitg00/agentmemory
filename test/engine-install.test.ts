@@ -165,7 +165,7 @@ describe("iii engine auto-installer", () => {
     expect(readdirSync(binDir)).toEqual([]);
   });
 
-  it("passes paths to the shell as arguments, never as script text", () => {
+  it.skipIf(process.platform === "win32")("passes paths to the shell as arguments, never as script text", () => {
     const dir = sandbox();
     const tarball = buildTarball(dir);
     const tricky = join(dir, 'odd $(touch pwned) "dir"');
