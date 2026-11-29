@@ -456,7 +456,11 @@ describe("bounded graph retrieval index", () => {
     reader = (await createGraphIndexReader(kv))!;
     const page = await reader.posting("observation", "obs-shared", { limit: 128 });
     expect(page).toMatchObject({ total: 19, cursor: null });
-    expect(page.ids).toEqual(["n19", "n17", "n16", "late", ...Array.from({ length: 16 }, (_, i) => `n${15 - i}`).filter((id) => id !== "n3")]);
+    expect(page.ids).toEqual(["late", "n19", "n17", "n16", ...Array.from({ length: 16 }, (_, i) => `n${15 - i}`).filter((id) => id !== "n3")]);
+    expect((data.get(rootKey) as { ids: string[] }).ids).toHaveLength(15);
+    const boundary = await reader.posting("observation", "obs-shared", { limit: 4 });
+    expect(boundary).toMatchObject({ ids: ["late", "n19", "n17", "n16"], cursor: `${control.buildId}.${reader.status.revision}.${posting}.@0` });
+    expect((await reader.posting("observation", "obs-shared", { cursor: boundary.cursor, limit: 2 })).ids).toEqual(["n15", "n14"]);
     expect(await reader.finish()).toBe(true);
 
     const saved = (await reader.posting("observation", "obs-shared", { limit: 4 })).cursor!;

@@ -224,7 +224,7 @@ async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind
     const saved = root.head === null && control.schema === 4 ? null : await read<PostingEntry>(itemId);
     if (add) {
       if (saved) return;
-      if (control.schema === 4 && inline.length < INLINE_POSTING_IDS && bytes([...inline, id]) <= INLINE_POSTING_BYTES) {
+      if (control.schema === 4 && root.head === null && inline.length < INLINE_POSTING_IDS && bytes([...inline, id]) <= INLINE_POSTING_BYTES) {
         save(root.head, root.count + 1, [...inline, id]);
         return;
       }
