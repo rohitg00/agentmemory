@@ -100,6 +100,8 @@ def main(args):
     decoy = f'foreign canyon {random.randint(1000, 9999)} scarlet ibis'
     daemon_env = {'PATH': os.environ['PATH'], 'HOME': str(daemon_home), 'XDG_CONFIG_HOME': str(daemon_home / '.config'), 'AGENTMEMORY_URL': base, 'AGENTMEMORY_AUTO_COMPRESS': 'false', 'III_TELEMETRY_ENABLED': 'false', 'DO_NOT_TRACK': '1', 'NO_COLOR': '1', 'CI': 'true'}
     summary = {'model': args.model, 'provider': 'openai-codex', 'host': str(args.host.resolve()), 'package': str(package), 'project': project, 'cli_sha256_before': cli_hash, 'provider_sha256_before': provider_hash, 'sessions': {}}
+    if os.name == 'nt':
+        raise SystemExit('The live Hermes run needs a POSIX host: its daemon cleanup uses process groups and ps.')
     out.mkdir(parents=True, mode=0o700)
     engine.parent.mkdir(parents=True)
     shutil.copy2(args.engine, engine)
@@ -116,8 +118,6 @@ def main(args):
 
     def start():
         nonlocal backend, secret
-        if os.name == 'nt':
-            raise SystemExit('The live Hermes run needs a POSIX host: its daemon cleanup uses process groups and ps.')
         backend = subprocess.Popen([args.node, str(cli), '--port', str(port), '--data-dir', str(out / 'state')], cwd=out, env=daemon_env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(180):
             if backend.poll() is not None:
