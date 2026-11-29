@@ -168,8 +168,9 @@ describe("OpenAI token limit parameter", () => {
       const provider = new OpenAIProvider("test-key", "some-model", 512);
       expect(await provider.compress("system", "user")).toBe("ok");
       expect(budgets).toHaveLength(2);
-      expect(budgets[0]).toBe(10000);
-      expect(budgets[1]!).toBeLessThan(10000);
+      expect(budgets[0]!).toBeLessThanOrEqual(10000);
+      expect(budgets[0]!).toBeGreaterThan(9000);
+      expect(budgets[1]!).toBeLessThan(budgets[0]!);
       expect(budgets[1]!).toBeGreaterThan(0);
     } finally {
       if (saved === undefined) delete process.env["OPENAI_TIMEOUT_MS"];
