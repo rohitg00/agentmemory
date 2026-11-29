@@ -106,12 +106,80 @@ export function backupFile(
   return target;
 }
 
+function stripJsonComments(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (ch === "\\") out += text[++i] ?? "";
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+    } else if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end === -1 ? text.length : end + 1;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function stripTrailingCommas(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (ch === "\\") out += text[++i] ?? "";
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === "," && /^\s*[}\]]/.test(text.slice(i + 1))) {
+      continue;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+export function parseJsonLenient<T = unknown>(text: string): T {
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  try {
+    return JSON.parse(body) as T;
+  } catch {
+    return JSON.parse(stripTrailingCommas(stripJsonComments(body))) as T;
+  }
+}
+
 export function readJsonSafe<T = unknown>(path: string): T | null {
   if (!existsSync(path)) return null;
   try {
-    return JSON.parse(readFileSync(path, "utf-8")) as T;
+    return parseJsonLenient<T>(readFileSync(path, "utf-8"));
   } catch {
     return null;
+  }
+}
+
+export function readJsonForUpdate<T = unknown>(path: string): T | null {
+  if (!existsSync(path)) return null;
+  const text = readFileSync(path, "utf-8");
+  if (!text.trim()) return null;
+  try {
+    return parseJsonLenient<T>(text);
+  } catch {
+    throw new Error(
+      `${path} is not valid JSON, so it was left unchanged. Fix the file, then run the command again.`,
+    );
   }
 }
 

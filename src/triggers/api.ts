@@ -154,6 +154,22 @@ function flagDisabledResponse(opts: {
   };
 }
 
+function errorText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+function graphFailureResponse(err: unknown): Response {
+  const message = errorText(err);
+  if (/not found|not registered|no function/i.test(message)) return graphDisabledResponse();
+  return { status_code: 500, body: { error: message } };
+}
+
 function graphDisabledResponse(): Response {
   return flagDisabledResponse({
     error: "Knowledge graph not enabled",
@@ -1752,6 +1768,7 @@ export function registerApiTriggers(
         sourceObservationIds?: string[];
         project?: string;
         agentId?: string;
+        callerAgentId?: string;
       }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
@@ -1827,8 +1844,12 @@ export function registerApiTriggers(
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      const result = await sdk.trigger({ function_id: "mem::consolidate", payload: req.body });
-      return { status_code: 200, body: result };
+      try {
+        const result = await sdk.trigger({ function_id: "mem::consolidate", payload: req.body });
+        return { status_code: 200, body: result };
+      } catch (err) {
+        return { status_code: 500, body: { error: errorText(err) } };
+      }
     },
   );
   sdk.registerTrigger({
@@ -2294,8 +2315,8 @@ export function registerApiTriggers(
       try {
         const result = await sdk.trigger({ function_id: "mem::graph-query", payload });
         return { status_code: 200, body: result };
-      } catch {
-        return graphDisabledResponse();
+      } catch (err) {
+        return graphFailureResponse(err);
       }
     },
   );
@@ -2312,8 +2333,8 @@ export function registerApiTriggers(
       try {
         const result = await sdk.trigger({ function_id: "mem::graph-stats", payload: {} });
         return { status_code: 200, body: result };
-      } catch {
-        return graphDisabledResponse();
+      } catch (err) {
+        return graphFailureResponse(err);
       }
     },
   );

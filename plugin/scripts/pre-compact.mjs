@@ -132,7 +132,7 @@ function secretTransportAllowed(url) {
 	}
 }
 function resolveHookEndpoint(env = process.env) {
-	const url = hookSetting("AGENTMEMORY_URL", env) || DEFAULT_URL;
+	const url = hookSetting("AGENTMEMORY_URL", env) || readEnvFileValue("AGENTMEMORY_URL") || DEFAULT_URL;
 	const secret = resolveSettingSecret(url, env);
 	const blocked = !secretTransportAllowed(url);
 	return {

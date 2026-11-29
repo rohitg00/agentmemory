@@ -12,6 +12,7 @@ import {
   logAlreadyWired,
   logBackup,
   logInstalled,
+  readJsonForUpdate,
   readJsonSafe,
   writeJsonAtomic,
 } from "./util.js";
@@ -94,7 +95,7 @@ export const adapter: ConnectAdapter = {
         `CLAUDE_CONFIG_DIR is relative and resolves to ${JSON.stringify(resolve(configDir))} from this working directory. Set the same absolute path for agentmemory and Claude Code so they use the same profile.`,
       );
     }
-    const existing = readJsonSafe<ClaudeConfig>(CLAUDE_JSON);
+    const existing = readJsonForUpdate<ClaudeConfig>(CLAUDE_JSON);
     const next: ClaudeConfig = existing ? { ...existing } : {};
     const servers: Record<string, ClaudeMcpEntry> = {
       ...((next.mcpServers as Record<string, ClaudeMcpEntry>) ?? {}),
@@ -169,7 +170,7 @@ function installClaudeHooks(opts: ConnectOptions): ConnectResult {
   }
 
   type ClaudeSettings = { hooks?: HookManifest["hooks"]; [key: string]: unknown };
-  const existing = readJsonSafe<ClaudeSettings>(CLAUDE_SETTINGS) ?? {};
+  const existing = readJsonForUpdate<ClaudeSettings>(CLAUDE_SETTINGS) ?? {};
   const existingHooks: HookManifest | null = existing.hooks
     ? { hooks: existing.hooks }
     : null;

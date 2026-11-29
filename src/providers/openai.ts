@@ -54,6 +54,7 @@ export class OpenAIProvider implements MemoryProvider {
   private timeoutMs: number;
   private isAzure: boolean;
   private azureApiVersion: string;
+  private tokenParam: "max_tokens" | "max_completion_tokens" = "max_tokens";
 
   constructor(apiKey: string, model: string, maxTokens: number, baseURL?: string) {
     this.apiKey = apiKey;
@@ -79,7 +80,7 @@ export class OpenAIProvider implements MemoryProvider {
     const url = buildChatUrl(this.baseUrl, this.isAzure, this.azureApiVersion);
     const body: Record<string, unknown> = {
       model: this.model,
-      max_tokens: this.maxTokens,
+      [this.tokenParam]: this.maxTokens,
       stream: false,
       messages: [
         { role: "system", content: systemPrompt },
@@ -103,6 +104,14 @@ export class OpenAIProvider implements MemoryProvider {
 
       if (!response.ok) {
         const text = await response.text();
+        if (
+          response.status === 400 &&
+          this.tokenParam === "max_tokens" &&
+          text.includes("max_completion_tokens")
+        ) {
+          this.tokenParam = "max_completion_tokens";
+          return this.call(systemPrompt, userPrompt);
+        }
         throw new Error(`OpenAI API error (${response.status}): ${text}`);
       }
 

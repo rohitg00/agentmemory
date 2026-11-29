@@ -9,7 +9,7 @@ import {
   findPluginRoot,
   type HookManifest,
 } from "./codex-hooks.js";
-import { backupFile, logBackup, logInstalled, readJsonSafe, writeJsonAtomic } from "./util.js";
+import { backupFile, logBackup, logInstalled, readJsonForUpdate, writeJsonAtomic } from "./util.js";
 
 // Factory.ai's Droid CLI stores MCP server config at ~/.factory/mcp.json
 // with the canonical `mcpServers` wrapper. Project-scoped overrides live
@@ -58,7 +58,7 @@ function installDroidHooks(opts: ConnectOptions): ConnectResult {
     };
   }
 
-  const existing = readJsonSafe<HookManifest>(DROID_HOOKS);
+  const existing = readJsonForUpdate<HookManifest>(DROID_HOOKS);
   const merged = buildMergedHooks(existing, pluginRoot, "hooks.droid.json");
 
   if (opts.dryRun) {

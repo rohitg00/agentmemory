@@ -9,6 +9,7 @@ import {
   logAlreadyWired,
   logBackup,
   logInstalled,
+  readJsonForUpdate,
   readJsonSafe,
   writeJsonAtomic,
 } from "./util.js";
@@ -41,7 +42,7 @@ export const adapter: ConnectAdapter = {
   },
 
   async install(opts: ConnectOptions): Promise<ConnectResult> {
-    const existing = readJsonSafe<CopilotConfig>(COPILOT_MCP_JSON);
+    const existing = readJsonForUpdate<CopilotConfig>(COPILOT_MCP_JSON);
     const next: CopilotConfig = existing ? { ...existing } : {};
     const servers: Record<string, CopilotMcpEntry> = {
       ...((next.mcpServers as Record<string, CopilotMcpEntry>) ?? {}),
