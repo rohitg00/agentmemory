@@ -123,7 +123,7 @@ function secretTransportAllowed(url) {
 	}
 }
 function resolveHookEndpoint(env = process.env) {
-	const url = hookSetting("AGENTMEMORY_URL", env) || DEFAULT_URL;
+	const url = hookSetting("AGENTMEMORY_URL", env) || filled(readEnvFileValue("AGENTMEMORY_URL"))?.trim() || DEFAULT_URL;
 	const secret = resolveSettingSecret(url, env);
 	const blocked = !secretTransportAllowed(url);
 	return {
@@ -230,7 +230,7 @@ async function main() {
 	const toolName = typeof data.tool_name === "string" ? data.tool_name : typeof data.toolName === "string" ? data.toolName : void 0;
 	if (!toolName) return;
 	const normalizedToolName = toolName.toLowerCase();
-	if (![
+	const fileTools = [
 		"edit",
 		"write",
 		"create",
@@ -238,7 +238,9 @@ async function main() {
 		"view",
 		"glob",
 		"grep"
-	].includes(normalizedToolName)) return;
+	];
+	const isPatch = normalizedToolName === "apply_patch";
+	if (!isPatch && !fileTools.includes(normalizedToolName)) return;
 	const rawToolInput = data.tool_input ?? data.toolArgs;
 	const toolInput = typeof rawToolInput === "object" && rawToolInput !== null && !Array.isArray(rawToolInput) ? rawToolInput : {};
 	const files = [];
@@ -248,7 +250,18 @@ async function main() {
 		"file",
 		"pattern"
 	];
-	for (const key of fileKeys) {
+	if (isPatch) {
+		const patch = [
+			rawToolInput,
+			toolInput["patch"],
+			toolInput["input"],
+			toolInput["command"]
+		].find((value) => typeof value === "string");
+		for (const match of (patch ?? "").matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)) {
+			const file = match[1].trim();
+			if (file && !files.includes(file)) files.push(file);
+		}
+	} else for (const key of fileKeys) {
 		const val = toolInput[key];
 		if (typeof val === "string" && val.length > 0) files.push(val);
 	}

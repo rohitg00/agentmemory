@@ -11,7 +11,7 @@ import {
   logAlreadyWired,
   logBackup,
   logInstalled,
-  readJsonSafe,
+  tryReadJsonForUpdate,
   writeJsonAtomic,
 } from "./util.js";
 import {
@@ -247,7 +247,9 @@ function installCodexHooks(opts: ConnectOptions): ConnectResult {
     };
   }
 
-  const existing = readJsonSafe<HookManifest>(CODEX_HOOKS);
+  const hooksRead = tryReadJsonForUpdate<HookManifest>(CODEX_HOOKS);
+  if (!hooksRead.ok) return { kind: "skipped", reason: hooksRead.reason };
+  const existing = hooksRead.value;
   const merged = buildMergedHooks(existing, pluginRoot);
 
   if (opts.dryRun) {

@@ -54,6 +54,7 @@ export class OpenAIProvider implements MemoryProvider {
   private timeoutMs: number;
   private isAzure: boolean;
   private azureApiVersion: string;
+  private tokenParam: "max_tokens" | "max_completion_tokens" = "max_tokens";
 
   constructor(apiKey: string, model: string, maxTokens: number, baseURL?: string) {
     this.apiKey = apiKey;
@@ -75,11 +76,16 @@ export class OpenAIProvider implements MemoryProvider {
     return this.call(systemPrompt, userPrompt);
   }
 
-  private async call(systemPrompt: string, userPrompt: string): Promise<string> {
+  private async call(
+    systemPrompt: string,
+    userPrompt: string,
+    tokenParam: "max_tokens" | "max_completion_tokens" = this.tokenParam,
+    deadline: number = Date.now() + this.timeoutMs,
+  ): Promise<string> {
     const url = buildChatUrl(this.baseUrl, this.isAzure, this.azureApiVersion);
     const body: Record<string, unknown> = {
       model: this.model,
-      max_tokens: this.maxTokens,
+      [tokenParam]: this.maxTokens,
       stream: false,
       messages: [
         { role: "system", content: systemPrompt },
@@ -98,11 +104,19 @@ export class OpenAIProvider implements MemoryProvider {
           headers: buildAuthHeaders(this.apiKey, this.isAzure),
           body: JSON.stringify(body),
         },
-        this.timeoutMs,
+        Math.max(1, deadline - Date.now()),
       );
 
       if (!response.ok) {
         const text = await response.text();
+        if (
+          response.status === 400 &&
+          tokenParam === "max_tokens" &&
+          text.includes("max_completion_tokens")
+        ) {
+          this.tokenParam = "max_completion_tokens";
+          return this.call(systemPrompt, userPrompt, "max_completion_tokens", deadline);
+        }
         throw new Error(`OpenAI API error (${response.status}): ${text}`);
       }
 

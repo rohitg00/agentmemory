@@ -59,14 +59,26 @@ export class OpenRouterProvider implements MemoryProvider {
 
     const data = (await response.json()) as Record<string, unknown>;
     const choices = data.choices as
-      | Array<{ message: { content: string } }>
+      | Array<{
+          finish_reason?: string;
+          message?: { content?: string | null; reasoning?: string; reasoning_content?: string };
+        }>
       | undefined;
-    const content = choices?.[0]?.message?.content;
-    if (!content) {
+    const choice = choices?.[0];
+    const content = choice?.message?.content;
+    if (content?.trim()) return content;
+    if (choice?.finish_reason === "length") {
       throw new Error(
-        `${this.name} returned unexpected response: ${JSON.stringify(data).slice(0, 200)}`,
+        `${this.name} response hit max_tokens (${this.maxTokens}) before any content. Raise MAX_TOKENS.`,
       );
     }
-    return content;
+    if (choice?.message?.reasoning?.trim() || choice?.message?.reasoning_content?.trim()) {
+      throw new Error(
+        `${this.name} returned reasoning but no answer. Raise MAX_TOKENS or use a model that returns content.`,
+      );
+    }
+    throw new Error(
+      `${this.name} returned unexpected response: ${JSON.stringify(data).slice(0, 200)}`,
+    );
   }
 }

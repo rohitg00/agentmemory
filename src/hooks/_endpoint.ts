@@ -1,4 +1,4 @@
-import { isLoopbackUrl, resolveClientSecret } from "../secret-store.js";
+import { isLoopbackUrl, readEnvFileValue, resolveClientSecret } from "../secret-store.js";
 
 const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
 const DEFAULT_URL = "http://localhost:3111";
@@ -43,7 +43,10 @@ export function secretTransportAllowed(url: string): boolean {
 }
 
 export function resolveHookEndpoint(env: NodeJS.ProcessEnv = process.env): HookEndpoint {
-  const url = hookSetting("AGENTMEMORY_URL", env) || DEFAULT_URL;
+  const url =
+    hookSetting("AGENTMEMORY_URL", env) ||
+    filled(readEnvFileValue("AGENTMEMORY_URL"))?.trim() ||
+    DEFAULT_URL;
   const secret = resolveSettingSecret(url, env);
   const blocked = !secretTransportAllowed(url);
   return { url, secret: blocked ? "" : secret, blocked };

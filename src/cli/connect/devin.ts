@@ -13,7 +13,7 @@ import {
   backupFile,
   logBackup,
   logInstalled,
-  readJsonSafe,
+  tryReadJsonForUpdate,
   writeJsonAtomic,
 } from "./util.js";
 
@@ -51,7 +51,9 @@ function installDevinHooks(opts: ConnectOptions): ConnectResult {
     };
   }
 
-  const existing = readJsonSafe<Record<string, unknown>>(DEVIN_CONFIG) ?? {};
+  const configRead = tryReadJsonForUpdate<Record<string, unknown>>(DEVIN_CONFIG);
+  if (!configRead.ok) return { kind: "skipped", reason: configRead.reason };
+  const existing = configRead.value ?? {};
   const existingHooks = existing["hooks"]
     ? ({ hooks: existing["hooks"] } as HookManifest)
     : null;

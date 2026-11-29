@@ -70,7 +70,8 @@ async function main() {
 
   const normalizedToolName = toolName.toLowerCase();
   const fileTools = ["edit", "write", "create", "read", "view", "glob", "grep"];
-  if (!fileTools.includes(normalizedToolName)) return;
+  const isPatch = normalizedToolName === "apply_patch";
+  if (!isPatch && !fileTools.includes(normalizedToolName)) return;
 
   const rawToolInput = data.tool_input ?? data.toolArgs;
   const toolInput =
@@ -84,9 +85,19 @@ async function main() {
     normalizedToolName === "grep"
       ? ["path", "file"]
       : ["file_path", "path", "file", "pattern"];
-  for (const key of fileKeys) {
-    const val = toolInput[key];
-    if (typeof val === "string" && val.length > 0) files.push(val);
+  if (isPatch) {
+    const patch = [rawToolInput, toolInput["patch"], toolInput["input"], toolInput["command"]].find(
+      (value): value is string => typeof value === "string",
+    );
+    for (const match of (patch ?? "").matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)) {
+      const file = match[1]!.trim();
+      if (file && !files.includes(file)) files.push(file);
+    }
+  } else {
+    for (const key of fileKeys) {
+      const val = toolInput[key];
+      if (typeof val === "string" && val.length > 0) files.push(val);
+    }
   }
   if (files.length === 0) return;
 
