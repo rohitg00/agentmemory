@@ -3,6 +3,9 @@ import { execSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId } from "./_capture.mjs";
+import { lookup } from "node:dns";
+import { request } from "node:http";
+import { request as request$1 } from "node:https";
 //#region src/hooks/_project.ts
 function resolveProject(cwd) {
 	const explicit = process.env["AGENTMEMORY_PROJECT_NAME"];
@@ -38,6 +41,118 @@ function hookCwd(data) {
 	}
 	const projectDir = process.env["DEVIN_PROJECT_DIR"] || process.env["CLAUDE_PROJECT_DIR"];
 	if (projectDir && projectDir.trim()) return projectDir;
+}
+//#endregion
+//#region src/hooks/_endpoint.ts
+function loopbackAddress(address) {
+	const normalized = address.toLowerCase();
+	const ipv4 = normalized.startsWith("::ffff:") ? normalized.slice(7) : normalized;
+	return normalized === "::1" || /^127(?:\.\d{1,3}){3}$/.test(ipv4);
+}
+const pinnedLoopbackLookup = (hostname, options, callback) => {
+	if (hostname !== "localhost.") {
+		if (options.all) lookup(hostname, {
+			...options,
+			all: true
+		}, (error, addresses) => callback(error, addresses));
+		else lookup(hostname, {
+			...options,
+			all: false
+		}, (error, address, family) => callback(error, address, family));
+		return;
+	}
+	lookup(hostname, {
+		...options,
+		all: true
+	}, (error, addresses) => {
+		if (error) {
+			callback(error, "", 0);
+			return;
+		}
+		const first = addresses[0];
+		if (!first || addresses.some((entry) => !loopbackAddress(entry.address))) {
+			const failure = /* @__PURE__ */ new Error("localhost. did not resolve to a loopback address");
+			failure.code = "ENOTFOUND";
+			callback(failure, "", 0);
+			return;
+		}
+		if (options.all) callback(null, addresses);
+		else callback(null, first.address, first.family);
+	});
+};
+function requestBody(body) {
+	if (body === void 0 || body === null) return void 0;
+	if (typeof body === "string") return body;
+	if (body instanceof URLSearchParams) return body.toString();
+	if (body instanceof ArrayBuffer) return Buffer.from(body);
+	if (ArrayBuffer.isView(body)) return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+	throw new TypeError("unsupported request body for a pinned loopback request");
+}
+function responseHeaders(raw) {
+	const headers = new Headers();
+	for (const [name, value] of Object.entries(raw)) if (Array.isArray(value)) for (const entry of value) headers.append(name, entry);
+	else if (value !== void 0) headers.set(name, value);
+	return headers;
+}
+function pinnedLoopbackRequest(url, init) {
+	let body;
+	try {
+		body = requestBody(init.body);
+	} catch (error) {
+		return Promise.reject(error);
+	}
+	return new Promise((resolve, reject) => {
+		const headers = {};
+		new Headers(init.headers).forEach((value, name) => {
+			headers[name] = value;
+		});
+		let request$2;
+		const abort = () => {
+			request$2.destroy(new DOMException("The operation was aborted", "AbortError"));
+		};
+		const cleanup = () => init.signal?.removeEventListener("abort", abort);
+		const fail = (error) => {
+			cleanup();
+			reject(error);
+		};
+		request$2 = (url.protocol === "https:" ? request$1 : request)(url, {
+			method: init.method ?? "GET",
+			headers,
+			lookup: pinnedLoopbackLookup
+		}, (response) => {
+			const chunks = [];
+			response.on("data", (chunk) => chunks.push(chunk));
+			response.on("error", fail);
+			response.on("end", () => {
+				cleanup();
+				const status = response.statusCode ?? 0;
+				if (init.redirect === "error" && status >= 300 && status < 400) {
+					reject(/* @__PURE__ */ new TypeError(`unexpected redirect: ${status}`));
+					return;
+				}
+				resolve(new Response(status === 204 || status === 304 ? null : Buffer.concat(chunks), {
+					status,
+					statusText: response.statusMessage,
+					headers: responseHeaders(response.headers)
+				}));
+			});
+		});
+		request$2.on("error", fail);
+		if (init.signal?.aborted) queueMicrotask(abort);
+		else init.signal?.addEventListener("abort", abort, { once: true });
+		if (body !== void 0) request$2.write(body);
+		request$2.end();
+	});
+}
+function fetchWithLoopbackPinning(input, init = {}) {
+	let url;
+	try {
+		url = new URL(input);
+	} catch {
+		return fetch(input, init);
+	}
+	if (url.hostname !== "localhost." || !["http:", "https:"].includes(url.protocol)) return fetch(input, init);
+	return pinnedLoopbackRequest(url, init);
 }
 //#endregion
 //#region src/hooks/stop.ts
@@ -95,7 +210,7 @@ async function main() {
 	}
 	setTimeout(() => process.exit(0), END_CAP_MS).unref();
 	if (transportBlocked()) return;
-	fetch(`${REST_URL}/agentmemory/session/end`, {
+	fetchWithLoopbackPinning(`${REST_URL}/agentmemory/session/end`, {
 		method: "POST",
 		headers: authHeaders(),
 		body: JSON.stringify({

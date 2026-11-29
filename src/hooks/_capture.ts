@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { fetchWithLoopbackPinning, hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
 import { deriveEventId, hasHostIdentity } from "../capture/event-id.js";
 import {
   appendSpool,
@@ -61,7 +61,7 @@ export function withEventId(
 
 async function post(body: Record<string, unknown>, timeoutMs: number): Promise<{ outcome: SendOutcome; mark: SentMark | null; status: number }> {
   if (transportBlocked()) throw new Error("insecure transport");
-  const res = await fetch(`${REST_URL}/agentmemory/observe`, {
+  const res = await fetchWithLoopbackPinning(`${REST_URL}/agentmemory/observe`, {
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify(body),

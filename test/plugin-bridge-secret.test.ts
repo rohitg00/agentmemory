@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPluginBridge } from "../src/mcp/plugin-bridge.js";
@@ -33,12 +35,31 @@ function authorization() {
 }
 
 describe("plugin bridge uses the daemon's local credential resolution", () => {
-  it("pins localhost. to a literal loopback address before sending the local credential", async () => {
+  it("pins localhost. to loopback while preserving the configured hostname", async () => {
     store("secret", "generated-test-secret\n");
-    vi.stubEnv("AGENTMEMORY_URL", "http://LOCALHOST.:3111/prefix");
-    await createPluginBridge()("tools/list", {});
-    expect(requestedUrl()).toBe("http://127.0.0.1:3111/prefix/agentmemory/mcp/tools");
-    expect(authorization()).toBe("Bearer generated-test-secret");
+    const requests: Array<{ url: string | undefined; host: string | undefined; authorization: string | undefined }> = [];
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        requests.push({ url: req.url, host: req.headers.host, authorization: req.headers.authorization });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('{"tools":[]}');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      vi.stubEnv("AGENTMEMORY_URL", `http://LOCALHOST.:${port}/prefix`);
+      await createPluginBridge()("tools/list", {});
+      expect(requests).toEqual([{
+        url: "/prefix/agentmemory/mcp/tools",
+        host: `localhost.:${port}`,
+        authorization: "Bearer generated-test-secret",
+      }]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("reads the generated credential without an MCP environment override", async () => {

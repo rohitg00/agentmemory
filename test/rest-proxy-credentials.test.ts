@@ -89,22 +89,42 @@ describe("MCP proxy credential origins", () => {
     },
   );
 
-  it.each([false, true])("pins localhost. probes and requests to a literal loopback address (forced: %s)", async (forced) => {
-    vi.stubEnv("AGENTMEMORY_URL", "http://LOCALHOST.:3111/prefix");
-    vi.stubEnv("AGENTMEMORY_FORCE_PROXY", forced ? "1" : "");
-    const calls: Array<{ url: string; auth: string | null }> = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-      calls.push({ url, auth: new Headers(init?.headers).get("authorization") });
-      return new Response("{}");
-    }));
+  it.each([false, true])("pins localhost. probes and requests to loopback while preserving the hostname (forced: %s)", async (forced) => {
+    const requests: Array<{ url: string | undefined; host: string | undefined; auth: string | undefined }> = [];
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        requests.push({ url: req.url, host: req.headers.host, auth: req.headers.authorization });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("missing server address");
+      vi.stubEnv("AGENTMEMORY_URL", `http://LOCALHOST.:${address.port}/prefix`);
+      vi.stubEnv("AGENTMEMORY_FORCE_PROXY", forced ? "1" : "");
 
-    const handle = await resolveHandle();
-    if (handle.mode !== "proxy") throw new Error("expected proxy mode");
-    await handle.call("/agentmemory/sessions");
-    expect(calls).toEqual([
-      ...(forced ? [] : [{ url: "http://127.0.0.1:3111/prefix/agentmemory/livez", auth: "Bearer synthetic-local-secret" }]),
-      { url: "http://127.0.0.1:3111/prefix/agentmemory/sessions", auth: "Bearer synthetic-local-secret" },
-    ]);
+      const handle = await resolveHandle();
+      if (handle.mode !== "proxy") throw new Error("expected proxy mode");
+      await handle.call("/agentmemory/sessions");
+      expect(requests).toEqual([
+        ...(forced ? [] : [{
+          url: "/prefix/agentmemory/livez",
+          host: `localhost.:${address.port}`,
+          auth: "Bearer synthetic-local-secret",
+        }]),
+        {
+          url: "/prefix/agentmemory/sessions",
+          host: `localhost.:${address.port}`,
+          auth: "Bearer synthetic-local-secret",
+        },
+      ]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("rejects insecure reconfiguration before reusing or calling a cached handle", async () => {

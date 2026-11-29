@@ -309,7 +309,7 @@ describe("authenticated bridge URL policy", () => {
   });
 
   it.each([
-    "http://localhost:3111", "http://localhost.:3111", "http://127.0.0.1:3111",
+    "http://localhost:3111", "http://127.0.0.1:3111",
     "http://127.2.3.4:3111", "http://127.1:3111", "http://[::1]:3111", "https://memory.example",
   ])("allows authenticated loopback HTTP and remote HTTPS: %s", async (base) => {
     vi.stubEnv("AGENTMEMORY_URL", base);

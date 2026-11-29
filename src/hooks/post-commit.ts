@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { fetchWithLoopbackPinning, hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -84,7 +84,7 @@ async function main() {
 
   if (reportBlockedTransport(ENDPOINT)) return;
   try {
-    await fetch(`${REST_URL}/agentmemory/session/commit`, {
+    await fetchWithLoopbackPinning(`${REST_URL}/agentmemory/session/commit`, {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify(body),

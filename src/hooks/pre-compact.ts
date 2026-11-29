@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { preCompactBudget } from "./_capture-filter.js";
-import { hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { fetchWithLoopbackPinning, hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
 
 function isSdkChildContext(payload: unknown): boolean {
@@ -39,7 +39,7 @@ async function main() {
 
   if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") {
     try {
-      await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+      await fetchWithLoopbackPinning(`${REST_URL}/agentmemory/claude-bridge/sync`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({}),
@@ -55,7 +55,7 @@ async function main() {
   if (budget === 0) return;
 
   try {
-    const res = await fetch(`${REST_URL}/agentmemory/context`, {
+    const res = await fetchWithLoopbackPinning(`${REST_URL}/agentmemory/context`, {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({ sessionId, project, budget }),

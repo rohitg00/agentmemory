@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { fetchWithLoopbackPinning, hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
 
 // Inlined from ./sdk-guard so each hook bundles to a single self-contained
@@ -90,7 +90,7 @@ async function main() {
     // Pure telemetry path: caller never reads the response, so don't
     // block on it. AbortSignal.timeout caps the wait the event loop
     // gives the pending socket before exit.
-    fetch(url, {
+    fetchWithLoopbackPinning(url, {
       ...init,
       signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
     }).catch(() => {});
@@ -98,7 +98,7 @@ async function main() {
   }
 
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithLoopbackPinning(url, {
       ...init,
       signal: AbortSignal.timeout(INJECT_TIMEOUT_MS),
     });
