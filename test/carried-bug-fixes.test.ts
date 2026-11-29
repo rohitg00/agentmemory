@@ -171,7 +171,7 @@ describe("OpenAI token limit parameter", () => {
       expect(budgets[0]!).toBeLessThanOrEqual(10000);
       expect(budgets[0]!).toBeGreaterThan(9000);
       expect(budgets[1]!).toBeLessThan(budgets[0]!);
-      expect(budgets[1]!).toBeGreaterThan(0);
+      expect(budgets[1]!).toBeGreaterThan(8000);
     } finally {
       if (saved === undefined) delete process.env["OPENAI_TIMEOUT_MS"];
       else process.env["OPENAI_TIMEOUT_MS"] = saved;
