@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HybridSearch, graphBudgetMs, type HybridSearchRequest } from "../src/state/hybrid-search.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { KV } from "../src/state/schema.js";
@@ -40,9 +40,16 @@ async function fixture(hold = true) {
   return { hybrid: new HybridSearch(index, null, null, kv as never), release, reads, kv, index };
 }
 
+const inherited = process.env.AGENTMEMORY_GRAPH_BUDGET_MS;
+
+beforeEach(() => {
+  delete process.env.AGENTMEMORY_GRAPH_BUDGET_MS;
+});
+
 afterEach(() => {
   vi.useRealTimers();
-  delete process.env.AGENTMEMORY_GRAPH_BUDGET_MS;
+  if (inherited === undefined) delete process.env.AGENTMEMORY_GRAPH_BUDGET_MS;
+  else process.env.AGENTMEMORY_GRAPH_BUDGET_MS = inherited;
 });
 
 describe("optional graph retrieval budget", () => {
@@ -109,6 +116,25 @@ describe("optional graph retrieval budget", () => {
     expect(request.graphSkipped).toBe(true);
     release([]);
     await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("spends the budget once when one request ranks more than one candidate pool", async () => {
+    vi.useFakeTimers();
+    const { hybrid, release, reads } = await fixture();
+    const request: HybridSearchRequest = {};
+    const first = hybrid.search("Cobalt", 20, "all", undefined, request);
+    await vi.advanceTimersByTimeAsync(500);
+    await first;
+    expect(request.graphSkipped).toBe(true);
+    release([]);
+    await vi.advanceTimersByTimeAsync(0);
+    reads.length = 0;
+    const wider = await hybrid.search("Cobalt", 200, "all", undefined, request);
+    expect(wider.map((result) => result.observation.id)).toEqual([observation.id]);
+    expect(wider[0].graphScore).toBe(0);
+    expect(reads.some((scope: string) => scope.startsWith("mem:graph"))).toBe(false);
+    expect(request.graphSkipped).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("does not flag a search whose graph part finished in time", async () => {

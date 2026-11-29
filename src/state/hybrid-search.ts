@@ -281,6 +281,7 @@ export class HybridSearch {
     request?: HybridSearchRequest,
   ): Promise<GraphRetrievalResult[]> {
     if (!entities.length && !observations.length) return [];
+    if (request?.graphSkipped) return [];
     const budgetMs = graphBudgetMs();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
