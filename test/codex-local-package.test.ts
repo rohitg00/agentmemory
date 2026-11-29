@@ -106,7 +106,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (pluginOut) rmSync(pluginOut, { recursive: true, force: true });
-  child?.kill();
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.kill();
+    await exited;
+  }
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   if (extracted) rmSync(extracted, { recursive: true, force: true });
 });

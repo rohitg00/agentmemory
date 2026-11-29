@@ -58,7 +58,8 @@ def main(args):
     def interrupted(signum, frame):
         raise RuntimeError(f'Live test interrupted by signal {signum}.')
     signal.signal(signal.SIGTERM, interrupted)
-    signal.signal(signal.SIGHUP, interrupted)
+    if hasattr(signal, 'SIGHUP'):
+        signal.signal(signal.SIGHUP, interrupted)
     spec = importlib.util.spec_from_file_location('native_gate', Path(__file__).with_name('hermes-native-e2e.py'))
     native = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(native)
