@@ -497,10 +497,11 @@ export class GraphIndexReader {
     const inventoryCount = key === "" && (kind === "nodes" || kind === "edges" || kind === "historyEdges") ? this.status[kind] : undefined;
     if (!root) {
       if (!this.exhausted && inventoryCount) throw new GraphIndexError("Missing graph inventory root");
+      if (!this.exhausted && options.cursor) throw new GraphIndexError("Invalid or expired graph posting cursor");
       return { ids: [], cursor: null, total: 0 };
     }
     if (!finiteCount(root.count) || (root.head !== null && !digest.test(root.head))) throw new GraphIndexError("Invalid graph posting root");
-    const inline = inlineIds(this.status, root);
+    const inline = [...inlineIds(this.status, root)].reverse();
     if (root.count < inline.length || (root.count === inline.length) !== (root.head === null)) throw new GraphIndexError("Invalid graph posting root");
     if (inventoryCount !== undefined && (kind === "edges" ? root.count < inventoryCount : root.count !== inventoryCount)) {
       throw new GraphIndexError("Graph inventory count does not match index control");
@@ -508,14 +509,11 @@ export class GraphIndexReader {
     const prefix = `${this.status.buildId}.${this.status.revision}.${posting}.`;
     const position = options.cursor?.startsWith(prefix) ? options.cursor.slice(prefix.length) : null;
     const inlineOffset = position !== null && /^@\d{1,2}$/.test(position) ? Number(position.slice(1)) : null;
-    if (options.cursor && (position === null || (inlineOffset === null ? !digest.test(position) : inlineOffset === 0 || inlineOffset >= inline.length))) {
+    if (options.cursor && (position === null || (inlineOffset === null ? !digest.test(position) : inlineOffset >= inline.length))) {
       throw new GraphIndexError("Invalid or expired graph posting cursor");
     }
-    const limit = boundedOption(options.limit, 64, 128), seen = new Set<string>();
-    const start = position === null ? 0 : inlineOffset ?? inline.length;
-    const ids = inline.slice(start, start + limit);
-    if (start + ids.length < inline.length) return { ids, cursor: `${prefix}@${start + ids.length}`, total: root.count };
-    let current = position !== null && inlineOffset === null ? position : root.head;
+    const limit = boundedOption(options.limit, 64, 128), ids: string[] = [], seen = new Set<string>();
+    let current = inlineOffset !== null ? null : position ?? root.head;
     while (current && ids.length < limit) {
       if (seen.has(current)) throw new GraphIndexError("Cyclic graph posting entry");
       seen.add(current);
@@ -524,7 +522,12 @@ export class GraphIndexReader {
       if (!validId(value.id) || hash(value.id, schema) !== current || (value.next !== null && !digest.test(value.next))) throw new GraphIndexError("Invalid graph posting entry");
       ids.push(value.id); current = value.next;
     }
-    return { ids, cursor: current ? `${prefix}${current}` : null, total: root.count };
+    if (current) return { ids, cursor: `${prefix}${current}`, total: root.count };
+    const start = inlineOffset ?? 0;
+    const taken = inline.slice(start, start + limit - ids.length);
+    ids.push(...taken);
+    const next = start + taken.length;
+    return { ids, cursor: next < inline.length ? `${prefix}@${next}` : null, total: root.count };
   }
   async finish(options: { allowPartial?: boolean } = {}): Promise<boolean> {
     if (this.options.signal?.aborted || this.reads + 2 > this.maxReads) return false;

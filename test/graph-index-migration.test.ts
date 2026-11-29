@@ -296,7 +296,10 @@ describe("explicit graph index migration", () => {
     expect(first).toMatchObject({ ready: true, schema: 4 });
     expect(first).not.toHaveProperty("action");
     rows.get(KV.graphRetrievalControl)!.set("current", { ...(await getGraphIndexStatus(kv))!, schema: 3 });
-    expect((await controller.status()).action).toContain("0.9.34 layout");
+    expect((await controller.status()).action).toMatch(/^This index uses the 0\.9\.34 layout.*https:\/\/github\.com\/rohitg00\/agentmemory\/blob\/main\/docs\/reliability\/graph-index-migration\.md#index-size-and-memory-use$/);
+    rows.get(KV.graphRetrievalControl)!.set("current", { ...(await getGraphIndexStatus(kv))!, incompleteRecords: 1 });
+    expect(await controller.status()).toMatchObject({ coverage: "partial", action: expect.stringMatching(/^Some records exceed graph index limits\..* This index uses the 0\.9\.34 layout/) });
+    rows.get(KV.graphRetrievalControl)!.set("current", { ...(await getGraphIndexStatus(kv))!, incompleteRecords: 0 });
     await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
     expect(await controller.status()).toMatchObject({ ready: true, schema: 3, buildId: first.buildId });
 

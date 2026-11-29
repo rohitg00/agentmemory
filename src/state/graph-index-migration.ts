@@ -179,7 +179,9 @@ export async function getGraphIndexMigrationStatus(kv: StateKV): Promise<GraphIn
       ? "Run agentmemory graph-index resume to continue the saved migration."
       : "Run agentmemory graph-index migrate --allow-legacy-scan during maintenance; initial discovery reads complete legacy graph scopes.";
     else if (control.incompleteRecords > 0) result.action = "Some records exceed graph index limits. Canonical data is retained; graph results report partial coverage.";
-    else if (control.schema === 3) result.action = "This index uses the 0.9.34 layout, which needs several times more disk and memory than the current one. See docs/reliability/graph-index-migration.md to rebuild it.";
+    if (ready && control.schema === 3) {
+      result.action = [result.action, "This index uses the 0.9.34 layout, which needs several times more disk and memory than the current one. To rebuild it, see https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/graph-index-migration.md#index-size-and-memory-use"].filter(Boolean).join(" ");
+    }
     if (control?.schema === 2 && kv.backend !== "redis") {
       const size = await singleScopeFileBytes(generation);
       if (size !== null) result.singleScopeBytes = size;

@@ -236,10 +236,12 @@ describe("bounded graph retrieval index", () => {
   });
 
   it.each([
-    ["file", "rename"], ["file", "delete"], ["redis", "rename"], ["redis", "delete"],
-  ] as const)("recovers every durable %s %s write boundary before and after acknowledgement", async (backend, operation) => {
+    ["file", "rename", 0], ["file", "delete", 0], ["redis", "rename", 0], ["redis", "delete", 0], ["file", "rename", 16], ["file", "delete", 16],
+  ] as const)("recovers every durable %s %s write boundary before and after acknowledgement with %i inline members", async (backend, operation, inlineMembers) => {
     const f = fixture(backend); await initializeGraphIndex(f.kv, { status: "ready" });
-    for (const id of ["head", "middle", "tail"]) await f.kv.set(KV.graphNodes, id, node(id, "shared"));
+    const fillers = Array.from({ length: inlineMembers }, (_, i) => `filler${i}`);
+    for (const id of [...fillers, "head", "middle", "tail"]) await f.kv.set(KV.graphNodes, id, node(id, "shared"));
+    if (inlineMembers) expect(indexKeys(f.data, `:entry:${shortDigest("name\0shared")}:`)).toHaveLength(3);
     const saved = structuredClone(f.data);
     const mutate = (kv: StateKV) => operation === "rename" ? kv.set(KV.graphNodes, "middle", { ...node("middle", "renamed"), aliases: ["别名"] }) : kv.delete(KV.graphNodes, "middle");
     f.calls.length = 0; await mutate(f.kv);
@@ -257,8 +259,8 @@ describe("bounded graph retrieval index", () => {
       const canonical = f.data.get(`${KV.graphNodes}\0middle`) as GraphNode | undefined;
       const reader = (await createGraphIndexReader(restarted))!;
       expect(await reader.getNode("middle")).toEqual(canonical ?? null);
-      expect((await reader.posting("name", "shared")).ids.sort()).toEqual(canonical?.name === "shared" ? ["head", "middle", "tail"] : ["head", "tail"]);
-      expect((await reader.posting("nodes")).ids.sort()).toEqual(canonical ? ["head", "middle", "tail"] : ["head", "tail"]);
+      expect((await reader.posting("name", "shared")).ids.sort()).toEqual([...fillers, ...(canonical?.name === "shared" ? ["head", "middle", "tail"] : ["head", "tail"])].sort());
+      expect((await reader.posting("nodes")).ids.sort()).toEqual([...fillers, ...(canonical ? ["head", "middle", "tail"] : ["head", "tail"])].sort());
       expect(await reader.finish()).toBe(true);
     }
   });
@@ -441,9 +443,10 @@ describe("bounded graph retrieval index", () => {
       expect(page.total).toBe(20);
       all.push(...page.ids); cursor = page.cursor;
     } while (cursor);
-    expect(all).toEqual([...Array.from({ length: 16 }, (_, i) => `n${i}`), "n19", "n18", "n17", "n16"]);
+    expect(all).toEqual(Array.from({ length: 20 }, (_, i) => `n${19 - i}`));
     const prefix = `${control.buildId}.${reader.status.revision}.${posting}.`;
-    for (const invalid of [`${prefix}@0`, `${prefix}@16`, `${prefix}@1x`, `${prefix}${"a".repeat(64)}`]) {
+    expect((await reader.posting("observation", "obs-shared", { cursor: `${prefix}@14`, limit: 6 }))).toMatchObject({ ids: ["n1", "n0"], cursor: null });
+    for (const invalid of [`${prefix}@16`, `${prefix}@1x`, `${prefix}${"a".repeat(64)}`, `${control.buildId}.0.${posting}.@1`]) {
       await expect(reader.posting("observation", "obs-shared", { cursor: invalid })).rejects.toThrow("Invalid or expired graph posting cursor");
     }
 
@@ -453,11 +456,16 @@ describe("bounded graph retrieval index", () => {
     reader = (await createGraphIndexReader(kv))!;
     const page = await reader.posting("observation", "obs-shared", { limit: 128 });
     expect(page).toMatchObject({ total: 19, cursor: null });
-    expect(page.ids).toEqual([...Array.from({ length: 16 }, (_, i) => `n${i}`).filter((id) => id !== "n3"), "late", "n19", "n17", "n16"]);
+    expect(page.ids).toEqual(["n19", "n17", "n16", "late", ...Array.from({ length: 16 }, (_, i) => `n${15 - i}`).filter((id) => id !== "n3")]);
     expect(await reader.finish()).toBe(true);
 
+    const saved = (await reader.posting("observation", "obs-shared", { limit: 4 })).cursor!;
+    await expect(reader.posting("observation", "obs-missing", { cursor: saved })).rejects.toThrow("Invalid or expired graph posting cursor");
     for (const id of page.ids) await kv.delete(KV.graphNodes, id);
     expect(indexKeys(data, "")).toEqual([]);
+    reader = (await createGraphIndexReader(kv))!;
+    expect(await reader.posting("observation", "obs-shared")).toEqual({ ids: [], cursor: null, total: 0 });
+    await expect(reader.posting("observation", "obs-shared", { cursor: saved })).rejects.toThrow("Invalid or expired graph posting cursor");
     expect(await getGraphIndexStatus(kv)).toMatchObject({ nodes: 0 });
   });
 
