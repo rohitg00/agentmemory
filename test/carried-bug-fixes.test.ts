@@ -156,22 +156,20 @@ describe("OpenAI token limit parameter", () => {
       budgets.push(ms);
       return realTimeout(ms);
     });
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
     try {
       vi.spyOn(globalThis, "fetch").mockImplementation((async (_url: unknown, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body));
         if ("max_tokens" in body) {
-          await new Promise((done) => setTimeout(done, 40));
+          now += 1500;
           return reply(400, { error: { message: "Use 'max_completion_tokens' instead." } });
         }
         return reply(200, { choices: [{ message: { content: "ok" } }] });
       }) as typeof fetch);
       const provider = new OpenAIProvider("test-key", "some-model", 512);
       expect(await provider.compress("system", "user")).toBe("ok");
-      expect(budgets).toHaveLength(2);
-      expect(budgets[0]!).toBeLessThanOrEqual(10000);
-      expect(budgets[0]!).toBeGreaterThan(9000);
-      expect(budgets[1]!).toBeLessThan(budgets[0]!);
-      expect(budgets[1]!).toBeGreaterThan(8000);
+      expect(budgets).toEqual([10000, 8500]);
     } finally {
       if (saved === undefined) delete process.env["OPENAI_TIMEOUT_MS"];
       else process.env["OPENAI_TIMEOUT_MS"] = saved;
