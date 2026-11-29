@@ -72,8 +72,11 @@ export class OpenRouterProvider implements MemoryProvider {
         `${this.name} response hit max_tokens (${this.maxTokens}) before any content. Raise MAX_TOKENS.`,
       );
     }
-    const reasoning = choice?.message?.reasoning ?? choice?.message?.reasoning_content;
-    if (reasoning?.trim()) return reasoning;
+    if (choice?.message?.reasoning?.trim() || choice?.message?.reasoning_content?.trim()) {
+      throw new Error(
+        `${this.name} returned reasoning but no answer. Raise MAX_TOKENS or use a model that returns content.`,
+      );
+    }
     throw new Error(
       `${this.name} returned unexpected response: ${JSON.stringify(data).slice(0, 200)}`,
     );

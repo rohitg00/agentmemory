@@ -13,6 +13,7 @@ import {
   logBackup,
   logInstalled,
   readJsonForUpdate,
+  tryReadJsonForUpdate,
   readJsonSafe,
   writeJsonAtomic,
 } from "./util.js";
@@ -170,7 +171,9 @@ function installClaudeHooks(opts: ConnectOptions): ConnectResult {
   }
 
   type ClaudeSettings = { hooks?: HookManifest["hooks"]; [key: string]: unknown };
-  const existing = readJsonForUpdate<ClaudeSettings>(CLAUDE_SETTINGS) ?? {};
+  const settingsRead = tryReadJsonForUpdate<ClaudeSettings>(CLAUDE_SETTINGS);
+  if (!settingsRead.ok) return { kind: "skipped", reason: settingsRead.reason };
+  const existing = settingsRead.value ?? {};
   const existingHooks: HookManifest | null = existing.hooks
     ? { hooks: existing.hooks }
     : null;

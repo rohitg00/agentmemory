@@ -123,7 +123,7 @@ function secretTransportAllowed(url) {
 	}
 }
 function resolveHookEndpoint(env = process.env) {
-	const url = hookSetting("AGENTMEMORY_URL", env) || readEnvFileValue("AGENTMEMORY_URL") || DEFAULT_URL;
+	const url = hookSetting("AGENTMEMORY_URL", env) || filled(readEnvFileValue("AGENTMEMORY_URL"))?.trim() || DEFAULT_URL;
 	const secret = resolveSettingSecret(url, env);
 	const blocked = !secretTransportAllowed(url);
 	return {
@@ -257,7 +257,7 @@ async function main() {
 			toolInput["input"],
 			toolInput["command"]
 		].find((value) => typeof value === "string");
-		for (const match of (patch ?? "").matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) {
+		for (const match of (patch ?? "").matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)) {
 			const file = match[1].trim();
 			if (file && !files.includes(file)) files.push(file);
 		}

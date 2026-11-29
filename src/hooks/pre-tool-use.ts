@@ -89,7 +89,7 @@ async function main() {
     const patch = [rawToolInput, toolInput["patch"], toolInput["input"], toolInput["command"]].find(
       (value): value is string => typeof value === "string",
     );
-    for (const match of (patch ?? "").matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) {
+    for (const match of (patch ?? "").matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)) {
       const file = match[1]!.trim();
       if (file && !files.includes(file)) files.push(file);
     }

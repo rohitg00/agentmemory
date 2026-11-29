@@ -36,6 +36,18 @@ describe("agent config files with comments", () => {
     });
   });
 
+  it("rejects text that only looks valid once comments are removed", () => {
+    for (const text of [
+      '{"timeout":1/*gap*/2}',
+      '{"theme":"dark"}/* unfinished',
+      '{"models":[,]}',
+      '{,}',
+    ]) {
+      expect(() => parseJsonLenient(text), text).toThrow();
+    }
+    expect(parseJsonLenient('{"a":[1,/* c */],}')).toEqual({ a: [1] });
+  });
+
   it("treats a missing or empty file as no config", () => {
     const dir = tempDir();
     const empty = join(dir, "empty.json");
@@ -113,6 +125,20 @@ describe("OpenAI token limit parameter", () => {
     expect(bodies[1]!["max_completion_tokens"]).toBe(512);
   });
 
+  it("retries every call of a parallel batch that was sent before the switch", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      await new Promise((done) => setTimeout(done, 5));
+      if ("max_tokens" in body) {
+        return reply(400, { error: { message: "Use 'max_completion_tokens' instead." } });
+      }
+      return reply(200, { choices: [{ message: { content: "ok" } }] });
+    }) as typeof fetch);
+    const provider = new OpenAIProvider("test-key", "some-model", 512);
+    const results = await Promise.all([1, 2, 3, 4].map(() => provider.summarize("system", "user")));
+    expect(results).toEqual(["ok", "ok", "ok", "ok"]);
+  });
+
   it("does not retry on another 400", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((async () =>
       reply(400, { error: { message: "model not found" } })) as typeof fetch);
@@ -150,6 +176,13 @@ describe("hook server URL", () => {
     expect(resolveHookEndpoint({}).url).toBe("http://localhost:3111");
   });
 
+  it("ignores a blank or placeholder URL in the env file", () => {
+    writeFileSync(envFile, 'AGENTMEMORY_URL="   "\n');
+    expect(resolveHookEndpoint({}).url).toBe("http://localhost:3111");
+    writeFileSync(envFile, "AGENTMEMORY_URL=${AGENTMEMORY_URL}\n");
+    expect(resolveHookEndpoint({}).url).toBe("http://localhost:3111");
+  });
+
   it("still blocks a plain HTTP remote URL from the env file", () => {
     writeFileSync(envFile, "AGENTMEMORY_URL=http://memory.example.com:3111\n");
     const endpoint = resolveHookEndpoint({});
@@ -161,17 +194,24 @@ describe("hook server URL", () => {
 describe("REST errors name the real cause", () => {
   type Handler = (req: unknown) => Promise<{ status_code: number; body: Record<string, unknown> }>;
 
+  const triggered: Array<{ function_id: string; payload: unknown }> = [];
+
   function setup(fail: (functionId: string) => unknown) {
     const handlers = new Map<string, Handler>();
+    triggered.length = 0;
     const sdk = {
       registerFunction: (id: string, fn: Handler) => handlers.set(id, fn),
       registerTrigger: () => {},
-      trigger: vi.fn(async (input: { function_id: string }) => { throw fail(input.function_id); }),
+      trigger: vi.fn(async (input: { function_id: string; payload: unknown }) => {
+        triggered.push(input);
+        throw fail(input.function_id);
+      }),
       on: () => {},
     };
     const kv = { get: async () => null, set: async () => null, delete: async () => {}, list: async () => [] };
     registerApiTriggers(sdk as never, kv as never);
-    return (id: string) => handlers.get(id)!({ headers: {}, query_params: {}, body: {} });
+    return (id: string, body: Record<string, unknown> = {}) =>
+      handlers.get(id)!({ headers: {}, query_params: {}, body });
   }
 
   it("graph query and stats return 500 with the error", async () => {
@@ -186,6 +226,17 @@ describe("REST errors name the real cause", () => {
   it("graph endpoints still report a missing graph function as not enabled", async () => {
     const res = await setup(() => new Error("Function mem::graph-stats not found"))("api::graph-stats");
     expect(res.status_code).toBe(503);
+  });
+
+  it("a missing state function is a real error, not a disabled graph", async () => {
+    const res = await setup(() => new Error("Function state::get not found"))("api::graph-stats");
+    expect(res.status_code).toBe(500);
+    expect(res.body).toEqual({ error: "Function state::get not found" });
+  });
+
+  it("consolidate forwards only the fields it documents", async () => {
+    await setup(() => new Error("stop"))("api::consolidate", { project: "p", minObservations: 3, other: "x" });
+    expect(triggered[0]!.payload).toEqual({ project: "p", minObservations: 3 });
   });
 
   it("consolidate returns 500 with a readable message for a non-Error rejection", async () => {
@@ -208,12 +259,12 @@ describe("OpenRouter answers without content", () => {
     expect(await provider().compress("system", "user")).toBe("ok");
   });
 
-  it("falls back to the reasoning text of a reasoning model", async () => {
+  it("fails with a clear message when a reasoning model returns no answer", async () => {
     answer({ message: { content: "", reasoning: "thought result" } });
-    expect(await provider().compress("system", "user")).toBe("thought result");
+    await expect(provider().compress("system", "user")).rejects.toThrow(/reasoning but no answer/);
     vi.restoreAllMocks();
     answer({ message: { content: null, reasoning_content: "other field" } });
-    expect(await provider().compress("system", "user")).toBe("other field");
+    await expect(provider().compress("system", "user")).rejects.toThrow(/reasoning but no answer/);
   });
 
   it("names the token limit when the answer was cut before any content", async () => {
@@ -257,7 +308,10 @@ describe("PreToolUse enrichment for Codex apply_patch", () => {
       child.stdin.end(JSON.stringify(payload));
       await new Promise<void>((done, fail) => {
         child.on("error", fail);
-        child.on("close", () => done());
+        child.on("close", (code, signal) => {
+          if (code === 0) done();
+          else fail(new Error(`pre-tool-use exited with ${code ?? signal}`));
+        });
       });
       return received;
     } finally {
@@ -274,6 +328,8 @@ describe("PreToolUse enrichment for Codex apply_patch", () => {
     "+new",
     "*** Add File: test/auth.test.ts",
     "+content",
+    "*** Update File: src/old-name.ts",
+    "*** Move to: src/new-name.ts",
     "*** Update File: src/auth.ts",
     "*** End Patch",
   ].join("\n");
@@ -283,10 +339,10 @@ describe("PreToolUse enrichment for Codex apply_patch", () => {
       session_id: "ses-codex",
       hook_event_name: "PreToolUse",
       tool_name: "apply_patch",
-      tool_input: { input: patch },
+      tool_input: { command: patch },
       cwd: process.cwd(),
     });
-    expect(body?.["files"]).toEqual(["src/auth.ts", "test/auth.test.ts"]);
+    expect(body?.["files"]).toEqual(["src/auth.ts", "test/auth.test.ts", "src/old-name.ts", "src/new-name.ts"]);
     expect(body?.["toolName"]).toBe("apply_patch");
   });
 
@@ -295,7 +351,7 @@ describe("PreToolUse enrichment for Codex apply_patch", () => {
       session_id: "ses-codex",
       hook_event_name: "PreToolUse",
       tool_name: "apply_patch",
-      tool_input: { input: "*** Begin Patch\n*** End Patch" },
+      tool_input: { command: "*** Begin Patch\n*** End Patch" },
       cwd: process.cwd(),
     });
     expect(body).toBeUndefined();

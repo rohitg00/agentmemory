@@ -123,7 +123,9 @@ function stripJsonComments(text: string): string {
       out += "\n";
     } else if (ch === "/" && text[i + 1] === "*") {
       const end = text.indexOf("*/", i + 2);
-      i = end === -1 ? text.length : end + 1;
+      if (end === -1) throw new SyntaxError("unterminated block comment");
+      i = end + 1;
+      out += " ";
     } else {
       out += ch;
     }
@@ -143,7 +145,7 @@ function stripTrailingCommas(text: string): string {
     } else if (ch === '"') {
       inString = true;
       out += ch;
-    } else if (ch === "," && /^\s*[}\]]/.test(text.slice(i + 1))) {
+    } else if (ch === "," && /^\s*[}\]]/.test(text.slice(i + 1)) && !/[[{,]\s*$/.test(out)) {
       continue;
     } else {
       out += ch;
@@ -180,6 +182,16 @@ export function readJsonForUpdate<T = unknown>(path: string): T | null {
     throw new Error(
       `${path} is not valid JSON, so it was left unchanged. Fix the file, then run the command again.`,
     );
+  }
+}
+
+export function tryReadJsonForUpdate<T = unknown>(
+  path: string,
+): { ok: true; value: T | null } | { ok: false; reason: string } {
+  try {
+    return { ok: true, value: readJsonForUpdate<T>(path) };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
 }
 

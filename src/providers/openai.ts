@@ -76,11 +76,15 @@ export class OpenAIProvider implements MemoryProvider {
     return this.call(systemPrompt, userPrompt);
   }
 
-  private async call(systemPrompt: string, userPrompt: string): Promise<string> {
+  private async call(
+    systemPrompt: string,
+    userPrompt: string,
+    tokenParam: "max_tokens" | "max_completion_tokens" = this.tokenParam,
+  ): Promise<string> {
     const url = buildChatUrl(this.baseUrl, this.isAzure, this.azureApiVersion);
     const body: Record<string, unknown> = {
       model: this.model,
-      [this.tokenParam]: this.maxTokens,
+      [tokenParam]: this.maxTokens,
       stream: false,
       messages: [
         { role: "system", content: systemPrompt },
@@ -106,11 +110,11 @@ export class OpenAIProvider implements MemoryProvider {
         const text = await response.text();
         if (
           response.status === 400 &&
-          this.tokenParam === "max_tokens" &&
+          tokenParam === "max_tokens" &&
           text.includes("max_completion_tokens")
         ) {
           this.tokenParam = "max_completion_tokens";
-          return this.call(systemPrompt, userPrompt);
+          return this.call(systemPrompt, userPrompt, "max_completion_tokens");
         }
         throw new Error(`OpenAI API error (${response.status}): ${text}`);
       }

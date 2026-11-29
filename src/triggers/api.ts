@@ -166,7 +166,10 @@ function errorText(err: unknown): string {
 
 function graphFailureResponse(err: unknown): Response {
   const message = errorText(err);
-  if (/not found|not registered|no function/i.test(message)) return graphDisabledResponse();
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code === "function_not_found" || /function_not_found|mem::graph-(?:query|stats)\W+not found/i.test(message)) {
+    return graphDisabledResponse();
+  }
   return { status_code: 500, body: { error: message } };
 }
 
@@ -1845,7 +1848,10 @@ export function registerApiTriggers(
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       try {
-        const result = await sdk.trigger({ function_id: "mem::consolidate", payload: req.body });
+        const result = await sdk.trigger({
+          function_id: "mem::consolidate",
+          payload: { project: req.body?.project, minObservations: req.body?.minObservations },
+        });
         return { status_code: 200, body: result };
       } catch (err) {
         return { status_code: 500, body: { error: errorText(err) } };
