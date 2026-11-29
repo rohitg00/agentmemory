@@ -190,9 +190,10 @@ function llmProviderHasKey(env: Record<string, string | undefined>, name: LlmPro
 }
 
 export function envFileLabel(path: string = ENV_FILE): string {
-  if (path.split(/[\\/]/).includes("..")) return path;
+  const parts = sep === "\\" ? path.split(/[\\/]/) : path.split(sep);
+  if (parts.includes("..")) return path;
   const inside = relative(homedir(), path);
-  if (!inside || inside.startsWith("..") || isAbsolute(inside)) return path;
+  if (!inside || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return path;
   return `~/${inside.split(sep).join("/")}`;
 }
 

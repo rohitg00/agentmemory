@@ -116,6 +116,8 @@ def main(args):
 
     def start():
         nonlocal backend, secret
+        if os.name == 'nt':
+            raise SystemExit('The live Hermes run needs a POSIX host: its daemon cleanup uses process groups and ps.')
         backend = subprocess.Popen([args.node, str(cli), '--port', str(port), '--data-dir', str(out / 'state')], cwd=out, env=daemon_env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(180):
             if backend.poll() is not None:
@@ -279,10 +281,7 @@ def main(args):
             stop()
         finally:
             if backend and backend.poll() is None:
-                if hasattr(os, 'killpg'):
-                    os.killpg(backend.pid, signal.SIGKILL)
-                else:
-                    backend.kill()
+                os.killpg(backend.pid, signal.SIGKILL)
                 backend.wait(timeout=10)
             engine_pid_path = daemon_home / '.agentmemory/iii.pid'
             if engine_pid_path.exists():

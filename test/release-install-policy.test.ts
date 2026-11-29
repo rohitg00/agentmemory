@@ -1,13 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { expect, it } from "vitest";
 
 function npm(args: string[], cwd: string, env: NodeJS.ProcessEnv): string {
   const options = { cwd, env, encoding: "utf8" as const, timeout: 20_000 };
   if (process.platform !== "win32") return execFileSync("npm", args, options);
+  const cli = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+  if (existsSync(cli)) return execFileSync(process.execPath, [cli, ...args], options);
   const quoted = args.map((arg) => `"${arg.replace(/"/g, '\\"')}"`);
   return execFileSync("npm", quoted, { ...options, shell: true });
 }
