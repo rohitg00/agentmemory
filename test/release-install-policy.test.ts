@@ -20,11 +20,11 @@ it("publication dependency installs cannot execute root or dependency lifecycle 
   try {
     writeFileSync(join(dependency, "package.json"), JSON.stringify({ name: "release-install-fixture", version: "1.0.0", scripts: { postinstall: "node install.cjs" } }));
     writeFileSync(join(dependency, "install.cjs"), script);
-    const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", root], { cwd: dependency, env, encoding: "utf8", timeout: 20_000 }));
+    const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", root], { cwd: dependency, env, shell: process.platform === "win32", encoding: "utf8", timeout: 20_000 }));
     writeFileSync(join(root, "package.json"), JSON.stringify({ name: "release-policy-root", private: true, dependencies: { "release-install-fixture": `file:./${packed[0].filename}` }, scripts: { postinstall: "node install.cjs" } }));
     writeFileSync(join(root, "install.cjs"), script);
     for (const command of commands) {
-      execFileSync("npm", command.split(" ").slice(1), { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+      execFileSync("npm", command.split(" ").slice(1), { cwd: root, env, shell: process.platform === "win32", encoding: "utf8", timeout: 20_000 });
       expect(existsSync(marker), `${command} executed a lifecycle script`).toBe(false);
     }
     expect(existsSync(join(root, "node_modules/release-install-fixture/install.cjs"))).toBe(true);

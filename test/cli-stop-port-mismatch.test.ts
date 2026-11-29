@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 const sandboxes: string[] = [];
@@ -127,7 +128,7 @@ describe("configured status endpoint ownership", () => {
     };
     writeFileSync(join(runtime, "engine-state.json"), JSON.stringify(state));
 
-    const result = spawnSync(process.execPath, ["--import", preload, cli, "status"], {
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, cli, "status"], {
       cwd: process.cwd(),
       encoding: "utf8",
       env: {

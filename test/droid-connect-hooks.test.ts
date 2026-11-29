@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
 import {
   buildMergedHooks,
   findPluginRoot,
@@ -7,6 +7,7 @@ import {
 } from "../src/cli/connect/codex-hooks.js";
 
 const PLUGIN_ROOT = resolve(__dirname, "..", "plugin");
+const COMMAND_ROOT = PLUGIN_ROOT.split(sep).join("/");
 
 describe("buildMergedHooks (Droid manifest)", () => {
   it("rewrites ${CLAUDE_PLUGIN_ROOT} to absolute pluginRoot in every command", () => {
@@ -15,7 +16,7 @@ describe("buildMergedHooks (Droid manifest)", () => {
       for (const entry of entries) {
         for (const handler of entry.hooks) {
           expect(handler.command).not.toContain("${CLAUDE_PLUGIN_ROOT}");
-          expect(handler.command).toContain(`${PLUGIN_ROOT}/scripts/`);
+          expect(handler.command).toContain(`${COMMAND_ROOT}/scripts/`);
         }
       }
     }

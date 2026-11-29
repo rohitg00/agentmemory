@@ -9,8 +9,8 @@ const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path
 describe("engine state flush timing", () => {
   it("derives the interval from the Compose state config before the runtime file", () => {
     const paths = engineStateConfigPaths("/home/u/.agentmemory", "/data/iii-config.runtime.yaml");
-    expect(paths[0]).toBe("/home/u/.agentmemory/compose/worker-compose.yaml");
-    expect(paths).toContain("/home/u/.agentmemory/compose/config/state.yaml");
+    expect(paths[0]).toBe(join("/home/u/.agentmemory", "compose", "worker-compose.yaml"));
+    expect(paths).toContain(join("/home/u/.agentmemory", "compose", "config", "state.yaml"));
     expect(paths.some((path) => path.includes("iii-state.yaml"))).toBe(false);
     expect(paths.at(-1)).toBe("/data/iii-config.runtime.yaml");
     const persisted = "id: iii-state\\nvalue:\\n  adapter:\\n    config:\\n      save_interval_ms: 2000\\n      store_method: file_based\\n";
@@ -33,7 +33,7 @@ describe("Worker Compose runtime configuration", () => {
     expect(rendered).toContain("version: '0.22.22'");
     expect(rendered).toContain("version: '0.22.8'");
     expect(rendered).toContain("save_interval_ms: 2000");
-    expect(rendered).toContain("file_path: '/var/lib/agentmemory/state_store.db'");
+    expect(rendered).toContain(`file_path: '${join("/var/lib/agentmemory", "state_store.db")}'`);
     expect(rendered).not.toContain("iii-config.yaml");
     expect(read("docker-compose.yml")).toContain('MALLOC_ARENA_MAX: "2"');
     expect(read("deploy/runtime/entrypoint.sh")).toContain('export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"');

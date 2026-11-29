@@ -147,6 +147,7 @@ function runHook(
       env: {
         PATH: process.env["PATH"] ?? "",
         HOME: home,
+        USERPROFILE: home,
         AGENTMEMORY_URL: `http://127.0.0.1:${port}`,
         AGENTMEMORY_CAPTURE_SPOOL_DIR: join(home, "spool"),
         ...env,

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parsePackages, publicationPlan, verifyPublished, publishSelected } from "../scripts/release/registry.mjs";
 import { artifactDigest, assertGatedArtifacts, prepareArtifacts, releaseIdentity } from "../scripts/release/publish.mjs";
@@ -147,7 +147,7 @@ describe("exact packaged release artifacts", () => {
       const source = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
       const path = join(args[args.indexOf("--pack-destination") + 1], source.name.replace(/[@/]/g, "") + ".tgz");
       writeFileSync(path, source.name);
-      return JSON.stringify([{ name: source.name, version: source.version, filename: path.split("/").at(-1), integrity: artifactDigest(path).integrity }]);
+      return JSON.stringify([{ name: source.name, version: source.version, filename: basename(path), integrity: artifactDigest(path).integrity }]);
     });
   }
 

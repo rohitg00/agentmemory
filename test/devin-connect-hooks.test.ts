@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import {
   buildMergedHooks,
@@ -9,6 +9,7 @@ import {
 } from "../src/cli/connect/codex-hooks.js";
 
 const PLUGIN_ROOT = resolve(__dirname, "..", "plugin");
+const COMMAND_ROOT = PLUGIN_ROOT.split(sep).join("/");
 
 const DEVIN_EVENTS = [
   "SessionStart",
@@ -53,7 +54,7 @@ describe("buildMergedHooks (Devin manifest)", () => {
       for (const entry of entries) {
         for (const handler of entry.hooks) {
           expect(handler.command).not.toContain("${CLAUDE_PLUGIN_ROOT}");
-          expect(handler.command).toContain(`${PLUGIN_ROOT}/scripts/`);
+          expect(handler.command).toContain(`${COMMAND_ROOT}/scripts/`);
         }
       }
     }

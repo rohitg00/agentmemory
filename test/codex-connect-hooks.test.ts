@@ -8,7 +8,7 @@ import {
   rmSync,
   existsSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import {
   buildMergedHooks,
@@ -17,6 +17,7 @@ import {
 } from "../src/cli/connect/codex-hooks.js";
 
 const PLUGIN_ROOT = resolve(__dirname, "..", "plugin");
+const COMMAND_ROOT = PLUGIN_ROOT.split(sep).join("/");
 
 describe("findPluginRoot", () => {
   it("locates the bundled plugin/ directory from src/cli/connect/", () => {
@@ -32,7 +33,7 @@ describe("buildMergedHooks", () => {
       for (const entry of entries) {
         for (const handler of entry.hooks) {
           expect(handler.command).not.toContain("${CLAUDE_PLUGIN_ROOT}");
-          expect(handler.command).toContain(`${PLUGIN_ROOT}/scripts/`);
+          expect(handler.command).toContain(`${COMMAND_ROOT}/scripts/`);
         }
       }
     }
@@ -63,7 +64,7 @@ describe("buildMergedHooks", () => {
         join(oddRoot, "hooks", "hooks.codex.json"),
       );
       const command = buildMergedHooks(null, oddRoot).hooks["Stop"]![0]!.hooks[0]!.command;
-      expect(command).toContain(`${oddRoot}/scripts/`);
+      expect(command).toContain(`${oddRoot.split(sep).join("/")}/scripts/`);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -105,7 +106,7 @@ describe("buildMergedHooks", () => {
     );
     expect(userHook, "user's SessionStart hook should survive").toBeDefined();
     const ours = sessionStart.find((e) =>
-      e.hooks.some((h) => h.command.includes(`${PLUGIN_ROOT}/scripts/session-start.mjs`)),
+      e.hooks.some((h) => h.command.includes(`${COMMAND_ROOT}/scripts/session-start.mjs`)),
     );
     expect(ours, "agentmemory SessionStart hook should be appended").toBeDefined();
   });
