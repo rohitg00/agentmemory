@@ -153,6 +153,19 @@ describe("optional graph retrieval budget", () => {
     await vi.advanceTimersByTimeAsync(0);
   });
 
+  it("is not changed by a jump of the system clock during a pass", async () => {
+    vi.useFakeTimers();
+    const { hybrid, release } = await fixture();
+    const request: HybridSearchRequest = { graphSpentMs: 400 };
+    const search = hybrid.search("Cobalt", 20, "all", undefined, request);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(100);
+    await search;
+    expect(request.graphSpentMs).toBe(500);
+    release([]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
   it("skips the graph part at once when earlier passes used the whole budget", async () => {
     vi.useFakeTimers();
     const { hybrid, reads } = await fixture(false);

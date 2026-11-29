@@ -288,7 +288,7 @@ export class HybridSearch {
       if (request) request.graphSkipped = true;
       return [];
     }
-    const started = Date.now();
+    const started = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const work = Promise.all([
@@ -316,7 +316,7 @@ export class HybridSearch {
       }
       return results;
     } finally {
-      if (request) request.graphSpentMs = (request.graphSpentMs ?? 0) + (Date.now() - started);
+      if (request) request.graphSpentMs = (request.graphSpentMs ?? 0) + Math.max(0, performance.now() - started);
       clearTimeout(timer);
     }
   }
