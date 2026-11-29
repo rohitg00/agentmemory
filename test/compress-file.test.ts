@@ -158,7 +158,7 @@ describe("mem::compress-file", () => {
   });
 
   it("keeps the original file when writing the compressed version fails", async () => {
-    const path = "/tmp/notes.md";
+    const path = resolve("/tmp/notes.md");
     const original = "# Title\n\nVisit https://example.com\n\n```ts\nconst x = 1;\n```\n\nContent.";
     fileStore.set(path, original);
     summarize.mockResolvedValue("# Title\n\nVisit https://example.com\n\n```ts\nconst x = 1;\n```\n\nShort.");
@@ -166,8 +166,10 @@ describe("mem::compress-file", () => {
 
     const result = (await sdk.trigger("mem::compress-file", {
       filePath: path,
-    })) as { success: boolean };
+    })) as { success: boolean; error?: string };
     expect(result.success).toBe(false);
+    expect(result.error ?? "").not.toContain("not found");
+    expect(summarize).toHaveBeenCalled();
     expect(fileStore.get(path)).toBe(original);
     expect([...fileStore.keys()].filter((k) => k.endsWith(".tmp"))).toEqual([]);
   });

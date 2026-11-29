@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import pc from "picocolors";
 import type {
@@ -190,8 +190,9 @@ function llmProviderHasKey(env: Record<string, string | undefined>, name: LlmPro
 }
 
 export function envFileLabel(path: string = ENV_FILE): string {
-  const home = homedir();
-  return path.startsWith(`${home}${sep}`) ? `~${path.slice(home.length).split(sep).join("/")}` : path;
+  const inside = relative(homedir(), path);
+  if (!inside || inside.startsWith("..") || isAbsolute(inside)) return path;
+  return `~/${inside.split(sep).join("/")}`;
 }
 
 function embeddingClaimedKeys(env: Record<string, string | undefined>): readonly string[] {
