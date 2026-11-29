@@ -279,7 +279,10 @@ def main(args):
             stop()
         finally:
             if backend and backend.poll() is None:
-                os.killpg(backend.pid, signal.SIGKILL)
+                if hasattr(os, 'killpg'):
+                    os.killpg(backend.pid, signal.SIGKILL)
+                else:
+                    backend.kill()
                 backend.wait(timeout=10)
             engine_pid_path = daemon_home / '.agentmemory/iii.pid'
             if engine_pid_path.exists():
