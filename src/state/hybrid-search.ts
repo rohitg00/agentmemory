@@ -37,6 +37,7 @@ export interface HybridSearchRequest {
   embedding?: { query: string; value: Promise<Float32Array> };
   candidateCount?: number;
   graphSkipped?: boolean;
+  graphSpentMs?: number;
 }
 
 export class HybridSearch {
@@ -282,7 +283,12 @@ export class HybridSearch {
   ): Promise<GraphRetrievalResult[]> {
     if (!entities.length && !observations.length) return [];
     if (request?.graphSkipped) return [];
-    const budgetMs = graphBudgetMs();
+    const budgetMs = graphBudgetMs() - (request?.graphSpentMs ?? 0);
+    if (budgetMs <= 0) {
+      if (request) request.graphSkipped = true;
+      return [];
+    }
+    const started = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const work = Promise.all([
@@ -310,6 +316,7 @@ export class HybridSearch {
       }
       return results;
     } finally {
+      if (request) request.graphSpentMs = (request.graphSpentMs ?? 0) + (Date.now() - started);
       clearTimeout(timer);
     }
   }

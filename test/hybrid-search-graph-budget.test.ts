@@ -137,6 +137,33 @@ describe("optional graph retrieval budget", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("counts the graph time of every pass of one request against one budget", async () => {
+    vi.useFakeTimers();
+    const { hybrid, release } = await fixture();
+    const request: HybridSearchRequest = { graphSpentMs: 400 };
+    let done = false;
+    const search = hybrid.search("Cobalt", 20, "all", undefined, request).then((value) => { done = true; return value; });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await search;
+    expect(request.graphSkipped).toBe(true);
+    expect(request.graphSpentMs).toBe(500);
+    release([]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("skips the graph part at once when earlier passes used the whole budget", async () => {
+    vi.useFakeTimers();
+    const { hybrid, reads } = await fixture(false);
+    const request: HybridSearchRequest = { graphSpentMs: 500 };
+    const results = await hybrid.search("Cobalt", 20, "all", undefined, request);
+    expect(results[0].graphScore).toBe(0);
+    expect(request.graphSkipped).toBe(true);
+    expect(reads.some((scope: string) => scope.startsWith("mem:graph"))).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("does not flag a search whose graph part finished in time", async () => {
     vi.useFakeTimers();
     const { hybrid } = await fixture(false);
