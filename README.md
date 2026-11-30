@@ -705,7 +705,7 @@ The agentmemory entry is the **same MCP server block** across every host that us
 
 **Sandboxed MCP clients** (Flatpak / Snap / restrictive containers) that can't reach the host's `localhost`: also set `"AGENTMEMORY_FORCE_PROXY": "1"` in the `env` block, and point `AGENTMEMORY_URL` at a route the sandbox can reach. Non-loopback addresses, including LAN IPs, require HTTPS. Alternatively, run a tunnel inside the sandbox and use its loopback address.
 
-The `localhost.` alias is pinned to `127.0.0.1` before MCP and hook requests. Use `[::1]` explicitly for a daemon bound only to IPv6 loopback.
+The `localhost.` alias is pinned to loopback before MCP and hook requests. IPv4 `127.0.0.1` is preferred, with `::1` available when Node requests both address families. Use `[::1]` explicitly for a daemon bound only to IPv6 loopback.
 
 ### Programmatic access
 

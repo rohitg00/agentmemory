@@ -127,8 +127,17 @@ function crossOriginRedirectInit(init: RequestInit): RequestInit {
   return { ...init, headers };
 }
 
+function redirectTransportAllowed(url: URL): boolean {
+  return url.protocol === "https:" || url.hostname === "localhost." || isLoopbackUrl(url.href);
+}
+
+function redirectAwareRequest(url: URL, init: RequestInit): Promise<Response> {
+  if (url.hostname === "localhost.") return pinnedLoopbackRequest(url, init);
+  return fetch(url, { ...init, redirect: "manual" });
+}
+
 async function pinnedLoopbackFetch(url: URL, init: RequestInit, redirectCount = 0): Promise<Response> {
-  const response = await pinnedLoopbackRequest(url, init);
+  const response = await redirectAwareRequest(url, init);
   if (!REDIRECT_STATUSES.has(response.status)) return response;
   const mode = init.redirect ?? "follow";
   if (mode === "manual") return response;
@@ -138,10 +147,10 @@ async function pinnedLoopbackFetch(url: URL, init: RequestInit, redirectCount = 
   if (redirectCount >= MAX_REDIRECTS) throw new TypeError("maximum redirects reached");
   const next = new URL(location, url);
   if (!["http:", "https:"].includes(next.protocol)) throw new TypeError(`unsupported redirect protocol: ${next.protocol}`);
+  if (!redirectTransportAllowed(next)) throw new TypeError("redirect target must use HTTPS unless it is a loopback address");
   let nextInit = rewrittenRedirectInit(init, response.status);
   if (next.origin !== url.origin) nextInit = crossOriginRedirectInit(nextInit);
-  if (next.hostname === "localhost.") return pinnedLoopbackFetch(next, nextInit, redirectCount + 1);
-  return fetch(next, nextInit);
+  return pinnedLoopbackFetch(next, nextInit, redirectCount + 1);
 }
 
 export function fetchWithLoopbackPinning(input: string, init: RequestInit = {}): Promise<Response> {

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fetchWithLoopbackPinning } from "../src/hooks/_endpoint.js";
@@ -35,6 +35,10 @@ async function close(server: Server): Promise<void> {
 }
 
 describe("pinned loopback hook transport", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("does not depend on a DNS answer for localhost.", async () => {
     const server = createServer((req, res) => {
       res.writeHead(200, { "content-type": "text/plain" });
@@ -97,6 +101,49 @@ describe("pinned loopback hook transport", () => {
         { url: "/start", method: "POST" },
         { url: "/final", method: "POST" },
       ]);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it("rejects plaintext remote redirects before sending capture data", async () => {
+    const fetchMock = vi.fn(async (_target: unknown, _init?: RequestInit) => new Response("remote", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const server = createServer((req, res) => {
+      res.writeHead(307, { location: "http://memory.example.invalid/final" });
+      res.end();
+    });
+    const port = await listen(server);
+    try {
+      await expect(fetchWithLoopbackPinning(`http://localhost.:${port}/start`, {
+        method: "POST",
+        body: JSON.stringify({ sensitive: "capture" }),
+      })).rejects.toThrow(/HTTPS.*loopback|loopback.*HTTPS/i);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      await close(server);
+    }
+  });
+
+  it("keeps enforcing transport policy through remote redirect chains", async () => {
+    const fetchMock = vi.fn(async (_target: unknown, _init?: RequestInit) => new Response(null, {
+      status: 307,
+      headers: { location: "http://memory.example.invalid/plain" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const server = createServer((req, res) => {
+      res.writeHead(307, { location: "https://memory.example.invalid/secure" });
+      res.end();
+    });
+    const port = await listen(server);
+    try {
+      await expect(fetchWithLoopbackPinning(`http://localhost.:${port}/start`, {
+        method: "POST",
+        body: JSON.stringify({ sensitive: "capture" }),
+      })).rejects.toThrow(/HTTPS.*loopback|loopback.*HTTPS/i);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe("https://memory.example.invalid/secure");
+      expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe("manual");
     } finally {
       await close(server);
     }
