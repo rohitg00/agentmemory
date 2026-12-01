@@ -91,10 +91,72 @@ export function rawFromCompressed(obs: CompressedObservation): RawObservation {
   };
 }
 
-const LESSON_PATTERNS: RegExp[] = [
-  /\b(always|never|don'?t|do not|make sure|remember to|note:|caveat:|warning:)\b[^.\n]{10,200}[.!\n]/gi,
-  /\b(prefer|avoid)\s[^.\n]{10,200}[.!\n]/gi,
-];
+const LESSON_TRIGGER = /\b(?:always|never|don'?t|do not|make sure|remember to|prefer|avoid)\b|\b(?:note|caveat|warning):/i;
+const CLOSING_SENTENCE_CHARS = new Set(["'", '"', ")", "]", "}", "”", "’", "*", "_", "`"]);
+const TERMINAL_SENTENCE_CHARS = new Set([".", "!", "?"]);
+const CONTINUING_ABBREVIATIONS = new Set(["e.g", "i.e", "cf", "ca", "vs"]);
+const NEWLINE_CONTINUATION_WORDS = new Set([
+  "and", "or", "but", "if", "when", "whenever", "unless", "because", "since", "while",
+  "although", "though", "to", "for", "with", "without", "that", "which",
+]);
+
+type LessonSentence = { text: string; terminal: "." | "!" | "?" | "line" };
+
+function isContinuingAbbreviation(text: string, index: number): boolean {
+  const before = text.slice(0, index);
+  const match = before.match(/([A-Za-z]+(?:\.[A-Za-z]+)?)$/);
+  return match ? CONTINUING_ABBREVIATIONS.has(match[1]!.toLowerCase()) : false;
+}
+
+function continuesAcrossNewline(text: string, start: number, index: number): boolean {
+  const before = text.slice(start, index).trimEnd();
+  if (!before) return false;
+  if (/[,;:\-–—(]$/.test(before)) return true;
+  const match = before.match(/[A-Za-z']+$/);
+  return match ? NEWLINE_CONTINUATION_WORDS.has(match[0]!.toLowerCase()) : false;
+}
+
+function lessonSentences(text: string): LessonSentence[] {
+  const sentences: LessonSentence[] = [];
+  let start = 0;
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index];
+    if (char === "\n") {
+      const end = index + 1;
+      if (!continuesAcrossNewline(text, start, index)) {
+        if (end > start) sentences.push({ text: text.slice(start, end), terminal: "line" });
+        start = end;
+      }
+      index = end;
+      continue;
+    }
+    if (TERMINAL_SENTENCE_CHARS.has(char)) {
+      if (char === "." && isContinuingAbbreviation(text, index)) {
+        index++;
+        continue;
+      }
+      let end = index + 1;
+      let sawQuestion = char === "?";
+      let terminal = char as "." | "!" | "?";
+      while (end < text.length && TERMINAL_SENTENCE_CHARS.has(text[end]!)) {
+        sawQuestion ||= text[end] === "?";
+        terminal = text[end] as "." | "!" | "?";
+        end++;
+      }
+      while (end < text.length && CLOSING_SENTENCE_CHARS.has(text[end]!)) end++;
+      if (end === text.length || /\s/.test(text[end]!)) {
+        if (sawQuestion) terminal = "?";
+        if (end > start) sentences.push({ text: text.slice(start, end), terminal });
+        start = end;
+        index = end;
+        continue;
+      }
+    }
+    index++;
+  }
+  return sentences;
+}
 
 async function deriveCrystalAndLessons(
   kv: StateKV,
@@ -127,16 +189,15 @@ async function deriveCrystalAndLessons(
 
   const lessonMatches = new Map<string, string>();
   for (const text of assistantTexts.concat(userPrompts).slice(0, 200)) {
-    for (const pat of LESSON_PATTERNS) {
-      pat.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = pat.exec(text)) !== null && lessonMatches.size < 40) {
-        const snippet = m[0].replace(/\s+/g, " ").trim();
-        if (snippet.length >= 20 && snippet.length <= 220) {
-          const key = snippet.toLowerCase();
-          if (!lessonMatches.has(key)) lessonMatches.set(key, snippet);
-        }
+    if (lessonMatches.size >= 40) break;
+    for (const part of lessonSentences(text)) {
+      if (part.terminal === "?") continue;
+      const sentence = part.text.replace(/\s+/g, " ").trim();
+      if (sentence.length >= 20 && sentence.length <= 220 && LESSON_TRIGGER.test(sentence)) {
+        const key = sentence.toLowerCase();
+        if (!lessonMatches.has(key)) lessonMatches.set(key, sentence);
       }
+      if (lessonMatches.size >= 40) break;
     }
   }
 
