@@ -239,6 +239,40 @@ function ensureEngineTraceStorageConfig(configDir: string, dataDir: string): voi
   chmodSync(configFile, 0o600);
 }
 
+function stripEnvInlineComment(line: string): string {
+  const match = line.match(/^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=/);
+  if (!match) return line;
+  const equals = line.indexOf("=");
+  const rawValue = line.slice(equals + 1);
+  const leading = rawValue.match(/^\s*/)![0];
+  const value = rawValue.slice(leading.length);
+  const quote = value[0] === "'" || value[0] === '"' ? value[0] : "";
+  let kept = value;
+  if (quote) {
+    for (let index = 1; index < value.length; index++) {
+      if (value[index] !== quote) continue;
+      if (quote === '"') {
+        let slashes = 0;
+        for (let cursor = index - 1; cursor >= 0 && value[cursor] === "\\"; cursor--) slashes++;
+        if (slashes % 2 === 1) continue;
+      }
+      if (/^\s*(?:#.*)?$/.test(value.slice(index + 1))) {
+        kept = value.slice(0, index + 1);
+        break;
+      }
+    }
+  } else {
+    if (leading.length > 0 && value.startsWith("#")) {
+      kept = "";
+    } else {
+      const comment = value.search(/\s#/);
+      if (comment !== -1) kept = value.slice(0, comment);
+      kept = kept.trimEnd();
+    }
+  }
+  return kept ? `${line.slice(0, equals + 1)}${leading}${kept}` : line.slice(0, equals + 1);
+}
+
 export interface ComposeProjectOptions {
   ports: EngineRuntimePorts;
   dataDir: string;
@@ -431,7 +465,7 @@ export function writeWorkerCompose(options: ComposeProjectOptions): { file: stri
     const entries = readFileSync(options.envFile, "utf8").split(/\r?\n/).filter((line) => {
       const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/);
       return !match || !COMPOSE_RESERVED_ENV.has(match[1]!);
-    });
+    }).map(stripEnvInlineComment);
     writeFileSync(filteredPath, `${entries.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
     chmodSync(filteredPath, 0o600);
   }
