@@ -29,6 +29,9 @@ describe("replay lesson extraction", () => {
         "**Should we always skip the backup?!** Never skip the backup when restoring production.",
         "If the worker prints `DISCONNECTED!` never restart the watchdog.",
         "Always validate the certificate against the root CA.",
+        "Only in local development:\n- Never restart the watchdog during a migration.",
+        "Never increase worker concurrency to\n10.\nKeep the probe enabled.",
+        "In Markdown, escape a backtick as \\`. Never restart the watchdog before the probe passes. The escape is written as \\`.",
       ].join(" ");
       const longCodeLine = `const values=[${Array.from({ length: 12_000 }, (_, index) => index / 3).join(",")}]; values.map(String); always validate generated code.`;
       const entries = [
@@ -85,6 +88,11 @@ describe("replay lesson extraction", () => {
       expect(contents).toContain("- Always use the migration path you are instructed to");
       expect(contents).toContain("- Never restart the watchdog until the probe passes.");
       expect(contents.some((content) => content.includes("migration path") && content.includes("Never restart"))).toBe(false);
+      expect(contents).toContain("Only in local development: - Never restart the watchdog during a migration.");
+      expect(contents).toContain("Never increase worker concurrency to 10.");
+      expect(contents).not.toContain("Never increase worker concurrency to");
+      expect(contents).toContain("Never restart the watchdog before the probe passes.");
+      expect(contents.some((content) => content.includes("escape a backtick") && content.includes("Never restart"))).toBe(false);
       expect(contents).not.toContain("**Should we always skip the backup?!**");
       expect(contents).not.toContain("Should we always skip the backup?!");
       expect(contents.some((content) => content.length > 220)).toBe(false);

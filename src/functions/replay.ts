@@ -120,23 +120,38 @@ function startsListItem(text: string, index: number): boolean {
   if (!/[0-9]/.test(char || "")) return false;
   let digitsEnd = cursor;
   while (/[0-9]/.test(text[digitsEnd] || "")) digitsEnd++;
-  return (text[digitsEnd] === "." || text[digitsEnd] === ")") && /\s/.test(text[digitsEnd + 1] || "");
+  if ((text[digitsEnd] !== "." && text[digitsEnd] !== ")") || !/\s/.test(text[digitsEnd + 1] || "")) return false;
+  let content = digitsEnd + 1;
+  while (text[content] === " " || text[content] === "\t") content++;
+  return text[content] !== undefined && text[content] !== "\n" && text[content] !== "\r";
 }
 
 function continuesAcrossNewline(text: string, start: number, index: number): boolean {
-  if (startsListItem(text, index)) return false;
   const before = text.slice(start, index).trimEnd();
   if (!before) return false;
   if (/[,;:\-–—(]$/.test(before)) return true;
-  const match = before.match(/[A-Za-z']+$/);
-  return match ? NEWLINE_CONTINUATION_WORDS.has(match[0]!.toLowerCase()) : false;
+  if (startsListItem(text, index)) return false;
+  let wordStart = before.length;
+  while (wordStart > 0 && /[A-Za-z']/.test(before[wordStart - 1]!)) wordStart--;
+  if (wordStart === before.length) return false;
+  return NEWLINE_CONTINUATION_WORDS.has(before.slice(wordStart).toLowerCase());
+}
+
+function isEscapedBacktick(text: string, index: number): boolean {
+  let backslashes = 0;
+  let cursor = index - 1;
+  while (text[cursor] === "\\") {
+    backslashes++;
+    cursor--;
+  }
+  return backslashes % 2 === 1;
 }
 
 function lastBacktickRuns(text: string): Map<number, number> {
   const runs = new Map<number, number>();
   let index = 0;
   while (index < text.length) {
-    if (text[index] !== "`") {
+    if (text[index] !== "`" || isEscapedBacktick(text, index)) {
       index++;
       continue;
     }
@@ -164,6 +179,10 @@ function lessonSentences(text: string): LessonSentence[] {
   while (index < text.length) {
     const char = text[index];
     if (char === "`") {
+      if (isEscapedBacktick(text, index)) {
+        index++;
+        continue;
+      }
       let end = index + 1;
       while (text[end] === "`") end++;
       const runLength = end - index;
