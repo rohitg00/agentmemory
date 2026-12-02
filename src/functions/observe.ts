@@ -269,10 +269,6 @@ export function registerObserveFunction(
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
-        if (dedupHash && dedupMap?.isDuplicate(dedupHash)) {
-          recordDedupSkip();
-          return { deduplicated: true, sessionId: payload.sessionId };
-        }
         const direct = durable
           ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
           : null;
@@ -283,6 +279,10 @@ export function registerObserveFunction(
           if (livePrompt) await recordLivePrompt(kv, payload.sessionId, livePrompt, promptRef);
           await restoreIndexEntries(stored);
           return { observationId: obsId, deduplicated: true, existing: true };
+        }
+        if (dedupHash && dedupMap?.isDuplicate(dedupHash)) {
+          recordDedupSkip();
+          return { deduplicated: true, sessionId: payload.sessionId };
         }
         if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef))) {
           recordDedupSkip();
