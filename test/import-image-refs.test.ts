@@ -106,6 +106,17 @@ it("preserves files reused by a replace import", async () => {
   expect(existsSync(f.path)).toBe(true);
 });
 
+
+it("preserves a reused image whose legacy owner was never counted", async () => {
+  const f = await fixture();
+  await f.import();
+  await f.kv.delete(KV.imageRefs, f.path);
+  expect(await f.count()).toBe(0);
+  await f.import(f.data, "replace");
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+});
+
 it("accounts for imported memories sharing an observation's image", async () => {
   const f = await fixture();
   const memory: Memory = {

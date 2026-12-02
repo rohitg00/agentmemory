@@ -31,7 +31,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
     async (data: { dryRun?: boolean }): Promise<AutoForgetResult> => {
       const dryRun = data?.dryRun ?? false;
       const now = Date.now();
-      const { releaseImageRef } = await import("./image-refs.js");
+      const { imageReferencePaths, releaseImageRef } = await import("./image-refs.js");
 
       const result: AutoForgetResult = {
         ttlExpired: [],
@@ -53,7 +53,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
               if (!dryRun) {
                 const removed = await deleteMemoryUnderLock(kv, KV.memories, mem.id);
                 if (!removed) continue;
-                if (removed.imageRef) await releaseImageRef(kv, sdk, mem.id, removed.imageRef);
+                for (const imagePath of imageReferencePaths(removed)) await releaseImageRef(kv, sdk, mem.id, imagePath);
                 facetIds.add(mem.id);
                 await recordAudit(kv, "delete", "mem::auto-forget", [mem.id], {
                   resource: "memory",

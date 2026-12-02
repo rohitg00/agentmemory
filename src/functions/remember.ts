@@ -277,7 +277,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       let deletedSession = false;
       let deletedSummary = false;
       let indexCleaned = false;
-      const { decrementImageRef } = await import("./image-refs.js");
+      const { decrementImageRef, imageReferencePaths } = await import("./image-refs.js");
 
       const recordFailure = (id: string, err: unknown) => {
         logger.warn("Forget failed", {
@@ -353,7 +353,9 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           await cleanup(memoryId, async () => {
             await deleteAccessLog(kv, memoryId);
             await deleteFacetsForTargets(kv, [memoryId]);
-            if (mem.imageRef) await decrementImageRef(kv, sdk, mem.imageRef);
+            for (const imagePath of imageReferencePaths(mem)) {
+              await decrementImageRef(kv, sdk, imagePath);
+            }
           });
           return true;
         });

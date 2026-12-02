@@ -10,6 +10,8 @@ vi.mock("../src/state/keyed-mutex.js", () => ({
 
 vi.mock("../src/functions/image-refs.js", () => ({
   decrementImageRef: vi.fn(async () => {}),
+  imageReferencePaths: (row: { imageData?: string; imageRef?: string }) =>
+    [...new Set([row.imageData, row.imageRef].filter((path): path is string => typeof path === "string" && path.length > 0))],
 }));
 
 import {
