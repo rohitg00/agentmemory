@@ -1,15 +1,28 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync, openSync, closeSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync, openSync, closeSync, statSync, fstatSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 
 type Store = Map<string, Map<string, unknown>>;
 type Mutation = { kind: "set"; value: unknown } | { kind: "delete" };
+type Pending = Map<string, Map<string, Mutation>>;
+type Snapshot = { store: Store; stamp: string };
 
-function readStore(path: string): Store {
-  if (!existsSync(path)) return new Map();
-  const data: unknown = JSON.parse(readFileSync(path, "utf-8"));
-  const isRecord = (value: unknown): value is Record<string, unknown> =>
-    value !== null && typeof value === "object" && !Array.isArray(value);
+type TransactionKV = {
+  get<T = unknown>(scope: string, key: string): Promise<T | null>;
+  set<T = unknown>(scope: string, key: string, data: T): Promise<T>;
+  delete(scope: string, key: string): Promise<boolean>;
+  list<T = unknown>(scope: string): Promise<T[]>;
+};
+
+type TransactionResult<T> =
+  | { committed: true; result: T }
+  | { committed: false };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseStore(data: unknown): Store {
   if (!isRecord(data)) throw new Error("Fallback store must contain a JSON object");
   const store: Store = new Map();
   for (const [scope, entries] of Object.entries(data)) {
@@ -19,9 +32,85 @@ function readStore(path: string): Store {
   return store;
 }
 
+function fileStamp(stat: { dev: number; ino: number; mtimeMs: number; ctimeMs: number; size: number }): string {
+  return [stat.dev, stat.ino, stat.mtimeMs, stat.ctimeMs, stat.size].join(":");
+}
+
+function readStoreSnapshot(path: string): Snapshot {
+  if (!existsSync(path)) return { store: new Map(), stamp: "missing" };
+  const fd = openSync(path, "r");
+  try {
+    const stat = fstatSync(fd);
+    const data: unknown = JSON.parse(readFileSync(fd, "utf-8"));
+    return { store: parseStore(data), stamp: fileStamp(stat) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function cloneStore(store: Store): Store {
+  return new Map([...store].map(([scope, entries]) => [scope, new Map(entries)]));
+}
+
+function clonePending(pending: Pending): Pending {
+  return new Map([...pending].map(([scope, changes]) => [scope, new Map(changes)]));
+}
+
+function clearCommittedPending(pending: Pending, committed: Pending): void {
+  for (const [scope, changes] of committed) {
+    const current = pending.get(scope);
+    if (!current) continue;
+    for (const [key, change] of changes) {
+      if (current.get(key) === change) current.delete(key);
+    }
+    if (current.size === 0) pending.delete(scope);
+  }
+}
+
+function writeStoreAtomic(path: string, store: Store): void {
+  const dir = dirname(path);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const data = Object.fromEntries([...store].map(([scope, entries]) => [scope, Object.fromEntries(entries)]));
+  const tmpPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmpPath, JSON.stringify(data), { encoding: "utf-8", mode: 0o600 });
+    renameSync(tmpPath, path);
+  } catch (err) {
+    try { rmSync(tmpPath, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+function transactionKV(store: Store): TransactionKV {
+  const entriesFor = (scope: string): Map<string, unknown> => {
+    if (!store.has(scope)) store.set(scope, new Map());
+    return store.get(scope)!;
+  };
+  return {
+    async get<T = unknown>(scope: string, key: string): Promise<T | null> {
+      return (store.get(scope)?.get(key) as T) ?? null;
+    },
+    async set<T = unknown>(scope: string, key: string, data: T): Promise<T> {
+      entriesFor(scope).set(key, data);
+      return data;
+    },
+    async delete(scope: string, key: string): Promise<boolean> {
+      return store.get(scope)?.delete(key) ?? false;
+    },
+    async list<T = unknown>(scope: string): Promise<T[]> {
+      const entries = store.get(scope);
+      return entries ? (Array.from(entries.values()) as T[]) : [];
+    },
+  };
+}
+
 export class InMemoryKV {
   private store: Store = new Map();
-  private pending = new Map<string, Map<string, Mutation>>();
+  private diskStore: Store = new Map();
+  private diskStamp: string | null = null;
+  private diskLoaded = false;
+  private pending: Pending = new Map();
+  private memoryTransactionTail: Promise<void> = Promise.resolve();
 
   constructor(private persistPath?: string) {
     this.refresh();
@@ -41,9 +130,12 @@ export class InMemoryKV {
   private refresh(): void {
     if (!this.persistPath) return;
     try {
-      const latest = readStore(this.persistPath);
-      this.applyPending(latest);
-      this.store = latest;
+      const currentStamp = existsSync(this.persistPath) ? fileStamp(statSync(this.persistPath)) : "missing";
+      if (this.diskLoaded && currentStamp === this.diskStamp) return;
+      const latest = readStoreSnapshot(this.persistPath);
+      this.diskStore = latest.store;
+      this.diskStamp = latest.stamp;
+      this.diskLoaded = true;
     } catch {}
   }
 
@@ -53,59 +145,125 @@ export class InMemoryKV {
     this.pending.get(scope)!.set(key, change);
   }
 
-  async get<T = unknown>(scope: string, key: string): Promise<T | null> {
+  private logicalEntries(scope: string): Map<string, unknown> {
+    if (!this.persistPath) {
+      if (!this.store.has(scope)) this.store.set(scope, new Map());
+      return this.store.get(scope)!;
+    }
     this.refresh();
+    const base = this.diskStore.get(scope);
+    const changes = this.pending.get(scope);
+    if (!changes) return base ?? new Map();
+    const merged = new Map(base);
+    for (const [key, change] of changes) {
+      if (change.kind === "delete") merged.delete(key);
+      else merged.set(key, change.value);
+    }
+    return merged;
+  }
+
+  async get<T = unknown>(scope: string, key: string): Promise<T | null> {
+    if (this.persistPath) {
+      this.refresh();
+      const change = this.pending.get(scope)?.get(key);
+      if (change) return change.kind === "delete" ? null : ((change.value as T) ?? null);
+      return (this.diskStore.get(scope)?.get(key) as T) ?? null;
+    }
     return (this.store.get(scope)?.get(key) as T) ?? null;
   }
 
   async set<T = unknown>(scope: string, key: string, data: T): Promise<T> {
-    if (!this.store.has(scope)) this.store.set(scope, new Map());
-    this.store.get(scope)!.set(key, data);
+    if (!this.persistPath) {
+      if (!this.store.has(scope)) this.store.set(scope, new Map());
+      this.store.get(scope)!.set(key, data);
+      return data;
+    }
     this.record(scope, key, { kind: "set", value: data });
     return data;
   }
 
   async delete(scope: string, key: string): Promise<boolean> {
-    const deleted = this.store.get(scope)?.delete(key) ?? false;
+    if (!this.persistPath) {
+      return this.store.get(scope)?.delete(key) ?? false;
+    }
+    const existed = this.logicalEntries(scope).has(key);
     this.record(scope, key, { kind: "delete" });
-    return deleted;
+    return existed;
   }
 
   async list<T = unknown>(scope: string): Promise<T[]> {
-    this.refresh();
-    const entries = this.store.get(scope);
-    return entries ? (Array.from(entries.values()) as T[]) : [];
+    const entries = this.logicalEntries(scope);
+    return Array.from(entries.values()) as T[];
+  }
+
+  private acquireLock(lockPath: string): number {
+    let lockFd: number | undefined;
+    for (let attempt = 0; attempt <= 50; attempt++) {
+      try {
+        lockFd = openSync(lockPath, "wx", 0o600);
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        if (attempt < 50) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+    if (lockFd === undefined) {
+      throw new Error(`Fallback store is busy. Retry the save. If no MCP process is writing, remove ${lockPath}`);
+    }
+    writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
+    return lockFd;
+  }
+
+  private async acquireLockAsync(lockPath: string): Promise<number> {
+    let lockFd: number | undefined;
+    for (let attempt = 0; attempt <= 50; attempt++) {
+      try {
+        lockFd = openSync(lockPath, "wx", 0o600);
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        if (attempt < 50) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    }
+    if (lockFd === undefined) {
+      throw new Error(`Fallback store is busy. Retry the save. If no MCP process is writing, remove ${lockPath}`);
+    }
+    writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
+    return lockFd;
+  }
+
+  private releaseLock(lockPath: string, lockFd: number): void {
+    try { closeSync(lockFd); } catch {}
+    try { rmSync(lockPath, { force: true }); } catch (err) {
+      process.stderr.write(`[@agentmemory/mcp] Could not release fallback lock: ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+  }
+
+  private noteWrittenSnapshot(store: Store, committedPending?: Pending): void {
+    this.diskStore = store;
+    if (committedPending) clearCommittedPending(this.pending, committedPending);
+    else this.pending.clear();
+    if (!this.persistPath) return;
+    try {
+      this.diskStamp = fileStamp(statSync(this.persistPath));
+      this.diskLoaded = true;
+    } catch {
+      this.diskStamp = null;
+      this.diskLoaded = false;
+    }
   }
 
   persist(): boolean {
     if (!this.persistPath) return false;
+    if (this.pending.size === 0) return true;
     const lockPath = `${this.persistPath}.lock`;
     let lockFd: number | undefined;
-    let tmpPath: string | undefined;
     try {
-      const dir = dirname(this.persistPath);
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-      for (let attempt = 0; attempt <= 50; attempt++) {
-        try {
-          lockFd = openSync(lockPath, "wx", 0o600);
-          break;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-          if (attempt < 50) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-        }
-      }
-      if (lockFd === undefined) {
-        throw new Error(`Fallback store is busy. Retry the save. If no MCP process is writing, remove ${lockPath}`);
-      }
-      writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
-      const latest = readStore(this.persistPath);
+      lockFd = this.acquireLock(lockPath);
+      const latest = cloneStore(readStoreSnapshot(this.persistPath).store);
       this.applyPending(latest);
-      const data = Object.fromEntries([...latest].map(([scope, entries]) => [scope, Object.fromEntries(entries)]));
-      tmpPath = `${this.persistPath}.${process.pid}.${randomUUID()}.tmp`;
-      writeFileSync(tmpPath, JSON.stringify(data), { encoding: "utf-8", mode: 0o600 });
-      renameSync(tmpPath, this.persistPath);
-      this.store = latest;
-      this.pending.clear();
+      writeStoreAtomic(this.persistPath, latest);
+      this.noteWrittenSnapshot(latest);
       return true;
     } catch (err) {
       process.stderr.write(
@@ -113,15 +271,44 @@ export class InMemoryKV {
       );
       return false;
     } finally {
-      if (tmpPath) {
-        try { rmSync(tmpPath, { force: true }); } catch {}
-      }
-      if (lockFd !== undefined) {
-        try { closeSync(lockFd); } catch {}
-        try { rmSync(lockPath, { force: true }); } catch (err) {
-          process.stderr.write(`[@agentmemory/mcp] Could not release fallback lock: ${err instanceof Error ? err.message : String(err)}\n`);
+      if (lockFd !== undefined) this.releaseLock(lockPath, lockFd);
+    }
+  }
+
+  async transact<T>(fn: (tx: TransactionKV) => Promise<T>): Promise<TransactionResult<T>> {
+    if (!this.persistPath) {
+      const run = this.memoryTransactionTail.then(async (): Promise<TransactionResult<T>> => {
+        try {
+          return { committed: true, result: await fn(transactionKV(this.store)) };
+        } catch {
+          return { committed: false };
         }
-      }
+      });
+      this.memoryTransactionTail = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    }
+
+    const lockPath = `${this.persistPath}.lock`;
+    let lockFd: number | undefined;
+    try {
+      lockFd = await this.acquireLockAsync(lockPath);
+      const latest = cloneStore(readStoreSnapshot(this.persistPath).store);
+      const committedPending = clonePending(this.pending);
+      this.applyPending(latest);
+      const result = await fn(transactionKV(latest));
+      writeStoreAtomic(this.persistPath, latest);
+      this.noteWrittenSnapshot(latest, committedPending);
+      return { committed: true, result };
+    } catch (err) {
+      process.stderr.write(
+        `[@agentmemory/mcp] Persist failed: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      return { committed: false };
+    } finally {
+      if (lockFd !== undefined) this.releaseLock(lockPath, lockFd);
     }
   }
 }

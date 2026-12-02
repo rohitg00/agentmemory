@@ -345,18 +345,23 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
   const memories = await kvInstance.list<Memory>("mem:memories");
   const expired = memories.filter((memory) => memory.forgetAfter && Date.parse(memory.forgetAfter) <= now);
   if (expired.length === 0) return memories;
-  for (const memory of expired) {
-    if (!(await kvInstance.delete("mem:memories", memory.id))) continue;
-    await safeAudit(kvInstance as never, "delete", "mem::auto-forget", [memory.id], {
-      resource: "memory",
-      reason: "auto-forget TTL",
-      timestamp: memory.forgetAfter,
-      storage: "local",
-    });
-  }
-  kvInstance.persist();
-  const expiredSet = new Set(expired);
-  return memories.filter((memory) => !expiredSet.has(memory));
+  await kvInstance.transact(async (tx) => {
+    const removed: Memory[] = [];
+    for (const memory of expired) {
+      if (!(await tx.get("mem:memories", memory.id))) continue;
+      await tx.delete("mem:memories", memory.id);
+      await safeAudit(tx as never, "delete", "mem::auto-forget", [memory.id], {
+        resource: "memory",
+        reason: "auto-forget TTL",
+        timestamp: memory.forgetAfter,
+        storage: "local",
+      });
+      removed.push(memory);
+    }
+    return removed;
+  });
+  const expiredIds = new Set(expired.map((memory) => memory.id));
+  return memories.filter((memory) => !expiredIds.has(memory.id));
 }
 
 async function handleLocal(

@@ -13,6 +13,8 @@ vi.mock("node:fs", () => ({
   rmSync: vi.fn(),
   openSync: vi.fn(() => 1),
   closeSync: vi.fn(),
+  statSync: vi.fn(() => ({ dev: 1, ino: 1, mtimeMs: 1, ctimeMs: 1, size: 20 })),
+  fstatSync: vi.fn(() => ({ dev: 1, ino: 1, mtimeMs: 1, ctimeMs: 1, size: 20 })),
 }));
 
 vi.mock("../src/mcp/transport.js", () => ({
@@ -37,7 +39,7 @@ import {
   resetHandleForTests,
   setLivezProbe,
 } from "../src/mcp/rest-proxy.js";
-import { renameSync, writeFileSync } from "node:fs";
+import { existsSync, fstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 
 const instantLocalFallbackProbe = vi.fn(async () => ({
   ok: false,
@@ -131,6 +133,42 @@ describe("InMemoryKV", () => {
     const written = vi.mocked(writeFileSync).mock.calls.find(([target]) => typeof target === "string" && target.endsWith(".tmp"))![1] as string;
     const parsed = JSON.parse(written);
     expect(parsed.scope1.key1).toEqual({ data: "test" });
+  });
+
+  it("reuses an unchanged disk snapshot and refreshes after atomic replacement", async () => {
+    const stat = { dev: 1, ino: 1, mtimeMs: 1, ctimeMs: 1, size: 20 };
+    let contents = JSON.stringify({ scope1: { key1: "first" } });
+    vi.mocked(existsSync).mockReturnValue(true);
+    vi.mocked(fstatSync).mockImplementation(() => stat as never);
+    vi.mocked(statSync).mockImplementation(() => stat as never);
+    vi.mocked(readFileSync).mockImplementation(() => contents as never);
+    vi.mocked(readFileSync).mockClear();
+    try {
+      const cached = new InMemoryKV("/tmp/cache-test.json");
+      expect(await cached.get("scope1", "key1")).toBe("first");
+
+      vi.mocked(readFileSync).mockClear();
+      expect(await cached.get("scope1", "key1")).toBe("first");
+      expect(await cached.list("scope1")).toEqual(["first"]);
+      expect(vi.mocked(readFileSync).mock.calls).toHaveLength(0);
+
+      contents = JSON.stringify({ scope1: { key1: "second" } });
+      stat.ino = 2;
+      stat.mtimeMs = 2;
+      expect(await cached.get("scope1", "key1")).toBe("second");
+      expect(vi.mocked(readFileSync).mock.calls).toHaveLength(1);
+
+      vi.mocked(readFileSync).mockClear();
+      await cached.set("scope1", "pending", "local");
+      expect(await cached.get("scope1", "pending")).toBe("local");
+      expect(await cached.get("scope1", "key1")).toBe("second");
+      expect(vi.mocked(readFileSync).mock.calls).toHaveLength(0);
+    } finally {
+      vi.mocked(existsSync).mockReturnValue(false);
+      vi.mocked(readFileSync).mockReset();
+      vi.mocked(fstatSync).mockReset();
+      vi.mocked(statSync).mockReset();
+    }
   });
 
   it("set overwrites existing values", async () => {
@@ -515,6 +553,21 @@ describe("handleToolCall", () => {
       expect(renameSync).not.toHaveBeenCalled();
     });
 
+    it("memory_save says the memory is lost when the snapshot rename fails", async () => {
+      vi.mocked(renameSync).mockImplementationOnce(() => {
+        throw new Error("EPERM");
+      });
+      const kv = new InMemoryKV("/tmp/test-fallback.json");
+      const parsed = JSON.parse(
+        (await handleToolCall("memory_save", { content: "rename failure" }, kv)).content[0].text,
+      );
+      expect(parsed.storage).toBe("local");
+      expect(parsed.warning).toContain("lost when");
+      expect(
+        vi.mocked(rmSync).mock.calls.some(([target]) => String(target).includes(".tmp")),
+      ).toBe(true);
+    });
+
     it("memory_save marks the result local when the server stops answering mid-session", async () => {
       setLivezProbe(async () => ({ ok: true, status: 200, statusText: "OK" }));
       (globalThis as { fetch: typeof fetch }).fetch = vi.fn(async () => {
@@ -542,7 +595,7 @@ describe("handleToolCall", () => {
       expect(parsed.storage).toBe("local");
       expect(parsed.warning).toContain(serverUrl);
       expect(parsed.warning).not.toContain("lost");
-      expect(renameSync).toHaveBeenCalledTimes(1);
+      expect(renameSync).not.toHaveBeenCalled();
     });
 
     it("memory_governance_delete says the change is lost on exit when there is no local file", async () => {
