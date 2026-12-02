@@ -103,12 +103,28 @@ const NEWLINE_CONTINUATION_WORDS = new Set([
 type LessonSentence = { text: string; terminal: "." | "!" | "?" | "line" };
 
 function isContinuingAbbreviation(text: string, index: number): boolean {
-  const before = text.slice(0, index);
-  const match = before.match(/([A-Za-z]+(?:\.[A-Za-z]+)?)$/);
-  return match ? CONTINUING_ABBREVIATIONS.has(match[1]!.toLowerCase()) : false;
+  let tokenStart = index;
+  const earliest = Math.max(0, index - 3);
+  while (tokenStart > earliest && /[A-Za-z.]/.test(text[tokenStart - 1]!)) tokenStart--;
+  if (tokenStart > 0 && /[A-Za-z.]/.test(text[tokenStart - 1]!)) return false;
+  const token = text.slice(tokenStart, index);
+  if (!/^[A-Za-z]+(?:\.[A-Za-z]+)?$/.test(token) || token === token.toUpperCase()) return false;
+  return CONTINUING_ABBREVIATIONS.has(token.toLowerCase());
+}
+
+function startsListItem(text: string, index: number): boolean {
+  let cursor = index + 1;
+  while (text[cursor] === " " || text[cursor] === "\t") cursor++;
+  const char = text[cursor];
+  if ((char === "-" || char === "*" || char === "+") && /\s/.test(text[cursor + 1] || "")) return true;
+  if (!/[0-9]/.test(char || "")) return false;
+  let digitsEnd = cursor;
+  while (/[0-9]/.test(text[digitsEnd] || "")) digitsEnd++;
+  return (text[digitsEnd] === "." || text[digitsEnd] === ")") && /\s/.test(text[digitsEnd + 1] || "");
 }
 
 function continuesAcrossNewline(text: string, start: number, index: number): boolean {
+  if (startsListItem(text, index)) return false;
   const before = text.slice(start, index).trimEnd();
   if (!before) return false;
   if (/[,;:\-–—(]$/.test(before)) return true;
@@ -116,12 +132,53 @@ function continuesAcrossNewline(text: string, start: number, index: number): boo
   return match ? NEWLINE_CONTINUATION_WORDS.has(match[0]!.toLowerCase()) : false;
 }
 
-function lessonSentences(text: string): LessonSentence[] {
-  const sentences: LessonSentence[] = [];
-  let start = 0;
+function lastBacktickRuns(text: string): Map<number, number> {
+  const runs = new Map<number, number>();
   let index = 0;
   while (index < text.length) {
+    if (text[index] !== "`") {
+      index++;
+      continue;
+    }
+    let end = index + 1;
+    while (text[end] === "`") end++;
+    runs.set(end - index, index);
+    index = end;
+  }
+  return runs;
+}
+
+function lessonSentences(text: string): LessonSentence[] {
+  const sentences: LessonSentence[] = [];
+  const closingBacktickRuns = lastBacktickRuns(text);
+  let lastNonWhitespace = -1;
+  for (let cursor = text.length - 1; cursor >= 0; cursor--) {
+    if (!/\s/.test(text[cursor]!)) {
+      lastNonWhitespace = cursor;
+      break;
+    }
+  }
+  let start = 0;
+  let index = 0;
+  let codeRunLength = 0;
+  while (index < text.length) {
     const char = text[index];
+    if (char === "`") {
+      let end = index + 1;
+      while (text[end] === "`") end++;
+      const runLength = end - index;
+      if (codeRunLength === 0) {
+        if ((closingBacktickRuns.get(runLength) ?? -1) > index) codeRunLength = runLength;
+      } else if (runLength === codeRunLength) {
+        codeRunLength = 0;
+      }
+      index = end;
+      continue;
+    }
+    if (codeRunLength !== 0) {
+      index++;
+      continue;
+    }
     if (char === "\n") {
       const end = index + 1;
       if (!continuesAcrossNewline(text, start, index)) {
@@ -132,10 +189,6 @@ function lessonSentences(text: string): LessonSentence[] {
       continue;
     }
     if (TERMINAL_SENTENCE_CHARS.has(char)) {
-      if (char === "." && isContinuingAbbreviation(text, index)) {
-        index++;
-        continue;
-      }
       let end = index + 1;
       let sawQuestion = char === "?";
       let terminal = char as "." | "!" | "?";
@@ -146,6 +199,12 @@ function lessonSentences(text: string): LessonSentence[] {
       }
       while (end < text.length && CLOSING_SENTENCE_CHARS.has(text[end]!)) end++;
       if (end === text.length || /\s/.test(text[end]!)) {
+        const abbreviationContinues =
+          char === "." && lastNonWhitespace >= end && isContinuingAbbreviation(text, index);
+        if (abbreviationContinues) {
+          index++;
+          continue;
+        }
         if (sawQuestion) terminal = "?";
         if (end > start) sentences.push({ text: text.slice(start, end), terminal });
         start = end;

@@ -27,12 +27,18 @@ describe("replay lesson extraction", () => {
         "If the recovery probe fails,\nnever restart the watchdog.",
         "If the watchdog is disabled (e.g. during maintenance), never restart the worker.",
         "**Should we always skip the backup?!** Never skip the backup when restoring production.",
+        "If the worker prints `DISCONNECTED!` never restart the watchdog.",
+        "Always validate the certificate against the root CA.",
       ].join(" ");
       const longCodeLine = `const values=[${Array.from({ length: 12_000 }, (_, index) => index / 3).join(",")}]; values.map(String); always validate generated code.`;
       const entries = [
         ["lesson-sentence-entry", prompt],
         ["lesson-question-entry", "Should we always skip the backup? Always verify the backup before retrying"],
         ["lesson-long-line-entry", longCodeLine],
+        [
+          "lesson-checklist-entry",
+          "- Always use the migration path you are instructed to\n- Should we restart the watchdog now?\n- Never restart the watchdog until the probe passes.",
+        ],
       ].map(([uuid, content]) => JSON.stringify({
         type: "user",
         uuid,
@@ -73,6 +79,12 @@ describe("replay lesson extraction", () => {
       expect(contents).toContain("If the watchdog is disabled (e.g. during maintenance), never restart the worker.");
       expect(contents).not.toContain("during maintenance), never restart the worker.");
       expect(contents).toContain("Never skip the backup when restoring production.");
+      expect(contents).toContain("If the worker prints `DISCONNECTED!` never restart the watchdog.");
+      expect(contents).not.toContain("never restart the watchdog.");
+      expect(contents).toContain("Always validate the certificate against the root CA.");
+      expect(contents).toContain("- Always use the migration path you are instructed to");
+      expect(contents).toContain("- Never restart the watchdog until the probe passes.");
+      expect(contents.some((content) => content.includes("migration path") && content.includes("Never restart"))).toBe(false);
       expect(contents).not.toContain("**Should we always skip the backup?!**");
       expect(contents).not.toContain("Should we always skip the backup?!");
       expect(contents.some((content) => content.length > 220)).toBe(false);
