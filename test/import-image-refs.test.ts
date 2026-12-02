@@ -110,7 +110,7 @@ it("preserves files reused by a replace import", async () => {
 it("preserves a reused image whose legacy owner was never counted", async () => {
   const f = await fixture();
   await f.import();
-  for (const key of await f.kv.listKeys(KV.imageRefOwners)) await f.kv.delete(KV.imageRefOwners, key);
+  for (const key of await f.kv.listKeys(KV.imageRefOwners(f.path))) await f.kv.delete(KV.imageRefOwners(f.path), key);
   await f.kv.delete(KV.imageRefs, f.path);
   expect(await f.count()).toBe(0);
   await f.import(f.data, "replace");
@@ -122,7 +122,7 @@ it("preserves a reused image whose legacy owner was never counted", async () => 
 it("repairs a legacy merge owner whose image was never counted", async () => {
   const f = await fixture();
   await f.import();
-  for (const key of await f.kv.listKeys(KV.imageRefOwners)) await f.kv.delete(KV.imageRefOwners, key);
+  for (const key of await f.kv.listKeys(KV.imageRefOwners(f.path))) await f.kv.delete(KV.imageRefOwners(f.path), key);
   await f.kv.delete(KV.imageRefs, f.path);
   expect(await f.count()).toBe(0);
   await f.import(f.data, "merge");
@@ -144,10 +144,28 @@ it("protects a legacy zero-count image still referenced by a memory from quota c
   expect(await f.count()).toBe(1);
 });
 
+it("does not consume an adopted legacy count when a merge write fails", async () => {
+  const f = await fixture(2);
+  await f.import();
+  for (const key of await f.kv.listKeys(KV.imageRefOwners(f.path))) await f.kv.delete(KV.imageRefOwners(f.path), key);
+  expect(await f.count()).toBe(2);
+  const single = structuredClone(f.data);
+  single.observations[SESSION] = [single.observations[SESSION][0]];
+  const set = f.kv.set;
+  f.kv.set = async (scope, key, row) => {
+    if (scope === KV.observations(SESSION)) throw new Error("observation write failed");
+    return set(scope, key, row);
+  };
+  await expect(f.import(single, "merge")).rejects.toThrow("observation write failed");
+  expect(await f.count()).toBe(2);
+  expect(await f.rows()).toHaveLength(2);
+  expect(existsSync(f.path)).toBe(true);
+});
+
 it("adopts a healthy legacy count on merge and cleans up after the last owner is forgotten", async () => {
   const f = await fixture();
   await f.import();
-  for (const key of await f.kv.listKeys(KV.imageRefOwners)) await f.kv.delete(KV.imageRefOwners, key);
+  for (const key of await f.kv.listKeys(KV.imageRefOwners(f.path))) await f.kv.delete(KV.imageRefOwners(f.path), key);
   expect(await f.count()).toBe(1);
   await f.import(f.data, "merge");
   expect(await f.count()).toBe(1);
@@ -233,7 +251,7 @@ it("does not persist a count when quota reconciliation fails", async () => {
   const f = await fixture();
   const list = f.kv.list;
   f.kv.list = async (scope) => {
-    if (scope === KV.imageRefOwners) throw new Error("owner scan failed");
+    if (scope === KV.imageRefOwners(f.path)) throw new Error("owner scan failed");
     return list(scope);
   };
   age(f.path);

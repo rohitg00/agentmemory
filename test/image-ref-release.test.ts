@@ -10,7 +10,7 @@ import { KV } from "../src/state/schema.js";
 
 function kvWithFailingWrite(count: number) {
   return {
-    get: async (scope: string) => (scope === KV.imageRefs ? count : scope === KV.imageRefOwners ? { ownerId: "mem_1" } : null),
+    get: async (scope: string) => (scope === KV.imageRefs ? count : scope === KV.imageRefOwners("/tmp/img-a.png") ? { ownerId: "mem_1" } : null),
     set: async () => {
       throw new Error("image ref write failed");
     },
@@ -35,7 +35,7 @@ describe("releaseImageRef", () => {
   it("decrements the count when the write succeeds", async () => {
     const writes: Array<[string, string, unknown]> = [];
     const kv = {
-      get: async (scope: string) => scope === KV.imageRefs ? 3 : scope === KV.imageRefOwners ? { ownerId: "mem_2" } : null,
+      get: async (scope: string) => scope === KV.imageRefs ? 3 : scope === KV.imageRefOwners("/tmp/img-b.png") ? { ownerId: "mem_2" } : null,
       set: async (scope: string, key: string, value: unknown) => {
         writes.push([scope, key, value]);
         return value;

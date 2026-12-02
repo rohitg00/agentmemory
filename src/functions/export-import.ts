@@ -51,7 +51,7 @@ import {
 import { resetLessonIndex } from "./lessons.js";
 import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
-import { acquireImageRef, imageReferencePaths, releaseImageRef, releaseOwnedImageRef } from "./image-refs.js";
+import { acquireImageRef, imageReferencePaths, releaseImageRef, releaseOwnedImageRef, removeImageRefOwner, type ImageRefAcquisition } from "./image-refs.js";
 
 async function unpinImportedImages(kv: StateKV, sdk: IIIClient, ownerId: string, paths: string[]): Promise<void> {
   await runChunked(paths, async (path) => {
@@ -79,19 +79,21 @@ async function writeImportedImageOwner(
     if (strategy === "skip" && previous) return false;
     const before = imageReferencePaths(previous);
     const after = imageReferencePaths(row);
-    const added: string[] = [];
+    const added: Array<{ path: string; acquisition: ImageRefAcquisition }> = [];
     try {
       for (const path of after) {
-        if (await acquireImageRef(kv, id, path, { adoptLegacy: before.includes(path) })) added.push(path);
+        const acquisition = await acquireImageRef(kv, id, path, { adoptLegacy: before.includes(path) });
+        if (acquisition !== "existing") added.push({ path, acquisition });
       }
       await kv.set(scope, id, row);
     } catch (error) {
-      for (const path of added) {
+      for (const item of added) {
         try {
-          await releaseOwnedImageRef(kv, sdk, id, path, { unlinkUnused: false });
+          if (item.acquisition === "adopted") await removeImageRefOwner(kv, id, item.path);
+          else await releaseOwnedImageRef(kv, sdk, id, item.path, { unlinkUnused: false });
         } catch (releaseError) {
           logger.warn("Could not roll back imported image reference", {
-            imageRef: path,
+            imageRef: item.path,
             ownerId: id,
             error: releaseError instanceof Error ? releaseError.message : String(releaseError),
           });

@@ -11,8 +11,8 @@ export function imageReferencePaths(row: { imageData?: string; imageRef?: string
   return [...new Set([row?.imageData, row?.imageRef].filter((path): path is string => typeof path === "string" && path.length > 0))];
 }
 
-function imageRefOwnerKey(ownerId: string, filePath: string): string {
-  return createHash("sha256").update(`${ownerId}\0${filePath}`).digest("hex");
+function imageRefOwnerKey(ownerId: string): string {
+  return createHash("sha256").update(ownerId).digest("hex");
 }
 
 export async function getImageRefCount(kv: StateKV, filePath: string): Promise<number> {
@@ -28,33 +28,37 @@ export async function incrementImageRef(kv: StateKV, filePath: string): Promise<
   });
 }
 
-export async function acquireImageRef(kv: StateKV, ownerId: string, filePath: string, options?: { adoptLegacy?: boolean }): Promise<boolean> {
+export type ImageRefAcquisition = "existing" | "incremented" | "adopted";
+
+export async function acquireImageRef(kv: StateKV, ownerId: string, filePath: string, options?: { adoptLegacy?: boolean }): Promise<ImageRefAcquisition> {
   return withKeyedLock(`imgRef:${filePath}`, async () => {
-    const ownerKey = imageRefOwnerKey(ownerId, filePath);
-    if (await kv.get(KV.imageRefOwners, ownerKey)) {
+    const ownerKey = imageRefOwnerKey(ownerId);
+    if (await kv.get(KV.imageRefOwners(filePath), ownerKey)) {
       if ((await getImageRefCount(kv, filePath)) === 0) {
         await kv.set(KV.imageRefs, filePath, 1);
         await touchImage(filePath);
       }
-      return false;
+      return "existing";
     }
+    let adopted = false;
     try {
       const current = await getImageRefCount(kv, filePath);
-      const owners = await collectAll<ImageRefOwner>(kv, KV.imageRefOwners);
-      const recordedOwners = owners.filter((owner) => owner.imageRef === filePath).length;
-      await kv.set(KV.imageRefOwners, ownerKey, {
+      if (options?.adoptLegacy === true) {
+        const recordedOwners = (await collectAll<ImageRefOwner>(kv, KV.imageRefOwners(filePath))).length;
+        adopted = current - recordedOwners > 0;
+      }
+      await kv.set(KV.imageRefOwners(filePath), ownerKey, {
         ownerId,
         imageRef: filePath,
         createdAt: new Date().toISOString(),
       });
-      const adoptLegacy = options?.adoptLegacy === true && current - recordedOwners > 0;
-      if (!adoptLegacy) await kv.set(KV.imageRefs, filePath, current + 1);
+      if (!adopted) await kv.set(KV.imageRefs, filePath, current + 1);
     } catch (error) {
-      await kv.delete(KV.imageRefOwners, ownerKey).catch(() => {});
+      await kv.delete(KV.imageRefOwners(filePath), ownerKey).catch(() => {});
       throw error;
     }
     await touchImage(filePath);
-    return true;
+    return adopted ? "adopted" : "incremented";
   });
 }
 
@@ -68,8 +72,8 @@ export async function unpinImageRef(kv: StateKV, filePath: string): Promise<void
 
 
 export async function hasRemainingImageReference(kv: StateKV, filePath: string): Promise<boolean> {
-  const owners = await collectAll<ImageRefOwner>(kv, KV.imageRefOwners);
-  if (owners.some((owner) => owner.imageRef === filePath)) return true;
+  const owners = await collectAll<ImageRefOwner>(kv, KV.imageRefOwners(filePath));
+  if (owners.length > 0) return true;
   const [sessions, memories] = await Promise.all([
     collectAll<Session>(kv, KV.sessions),
     collectAll<Memory>(kv, KV.memories),
@@ -121,8 +125,7 @@ export async function decrementImageRef(kv: StateKV, sdk: IIIClient, filePath: s
 
 
 async function countUnrecordedImageReferences(kv: StateKV, filePath: string): Promise<{ owners: number; unrecordedRows: number }> {
-  const ownerRows = await collectAll<ImageRefOwner>(kv, KV.imageRefOwners);
-  const ownersForPath = ownerRows.filter((owner) => owner.imageRef === filePath);
+  const ownersForPath = await collectAll<ImageRefOwner>(kv, KV.imageRefOwners(filePath));
   const ownerIds = new Set(ownersForPath.map((owner) => owner.ownerId));
   let unrecordedRows = 0;
   const memories = await collectAll<Memory>(kv, KV.memories);
@@ -154,11 +157,18 @@ async function legacyReleaseContributed(kv: StateKV, filePath: string): Promise<
   }
 }
 
+
+export async function removeImageRefOwner(kv: StateKV, ownerId: string, filePath: string): Promise<void> {
+  return withKeyedLock(`imgRef:${filePath}`, async () => {
+    await kv.delete(KV.imageRefOwners(filePath), imageRefOwnerKey(ownerId));
+  });
+}
+
 export async function releaseOwnedImageRef(kv: StateKV, sdk: IIIClient, ownerId: string, filePath: string, options?: { unlinkUnused?: boolean }): Promise<void> {
   return withKeyedLock(`imgRef:${filePath}`, async () => {
-    const ownerKey = imageRefOwnerKey(ownerId, filePath);
-    const owned = Boolean(await kv.get(KV.imageRefOwners, ownerKey));
-    if (owned) await kv.delete(KV.imageRefOwners, ownerKey);
+    const ownerKey = imageRefOwnerKey(ownerId);
+    const owned = Boolean(await kv.get(KV.imageRefOwners(filePath), ownerKey));
+    if (owned) await kv.delete(KV.imageRefOwners(filePath), ownerKey);
     if (!owned && !(await legacyReleaseContributed(kv, filePath))) return;
     await decrementImageRefLocked(kv, sdk, filePath, options?.unlinkUnused ?? true);
   });
