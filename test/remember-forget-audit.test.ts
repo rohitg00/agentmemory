@@ -11,6 +11,9 @@ vi.mock("../src/state/keyed-mutex.js", () => ({
 const decrementImageRef = vi.fn(async () => {});
 vi.mock("../src/functions/image-refs.js", () => ({
   decrementImageRef,
+  releaseOwnedImageRefs: async (kv: unknown, sdk: unknown, _ownerId: string, paths: string[]) => {
+    for (const path of paths) await decrementImageRef(kv, sdk, path);
+  },
   imageReferencePaths: (row: { imageData?: string; imageRef?: string }) =>
     [...new Set([row.imageData, row.imageRef].filter((path): path is string => typeof path === "string" && path.length > 0))],
 }));

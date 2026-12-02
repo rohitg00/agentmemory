@@ -26,7 +26,7 @@ import type {
 } from "../types.js";
 import { importOrigin } from "../types.js";
 import { normalizeAccessLog } from "./access-tracker.js";
-import { KV } from "../state/schema.js";
+import { KV, generateId } from "../state/schema.js";
 import { checkPayloadFrameSize, oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import {
@@ -41,7 +41,8 @@ import { afterKeyedLock, withKeyedLock, withKeyedLocks } from "../state/keyed-mu
 import { VERSION } from "../version.js";
 import { recordAudit } from "./audit.js";
 import {
-  indexRecords,
+  indexRecordKeywords,
+  indexVectorJobs,
   getSearchIndex,
   vectorIndexRemove,
   flushIndexSave,
@@ -50,12 +51,12 @@ import {
 import { resetLessonIndex } from "./lessons.js";
 import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
-import { imageReferencePaths, incrementImageRef, releaseCountedImageRef, releaseImageRef, unpinImageRef } from "./image-refs.js";
+import { acquireImageRef, imageReferencePaths, releaseImageRef, releaseOwnedImageRef } from "./image-refs.js";
 
-async function unpinImportedImages(kv: StateKV, paths: string[]): Promise<void> {
+async function unpinImportedImages(kv: StateKV, sdk: IIIClient, ownerId: string, paths: string[]): Promise<void> {
   await runChunked(paths, async (path) => {
     try {
-      await unpinImageRef(kv, path);
+      await releaseOwnedImageRef(kv, sdk, ownerId, path, { unlinkUnused: false });
     } catch (error) {
       logger.warn("Could not release imported image pin", {
         imageRef: path,
@@ -81,13 +82,21 @@ async function writeImportedImageOwner(
     const added: string[] = [];
     try {
       for (const path of after) {
-        if (before.includes(path)) continue;
-        await incrementImageRef(kv, path);
-        added.push(path);
+        if (await acquireImageRef(kv, id, path)) added.push(path);
       }
       await kv.set(scope, id, row);
     } catch (error) {
-      await unpinImportedImages(kv, added);
+      for (const path of added) {
+        try {
+          await releaseOwnedImageRef(kv, sdk, id, path, { unlinkUnused: false });
+        } catch (releaseError) {
+          logger.warn("Could not roll back imported image reference", {
+            imageRef: path,
+            ownerId: id,
+            error: releaseError instanceof Error ? releaseError.message : String(releaseError),
+          });
+        }
+      }
       throw error;
     }
     for (const path of before) {
@@ -359,6 +368,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       }
       const strategy = data.strategy ?? "merge";
       const importData = data.exportData;
+      const imagePinOwnerId = generateId("import_pin");
 
       const supportedVersions = new Set(["0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.6.1", "0.7.0", "0.7.2", "0.7.3", "0.7.4", "0.7.5", "0.7.6", "0.7.7", "0.7.9", "0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5", "0.8.6", "0.8.7", "0.8.8", "0.8.9", "0.8.10", "0.8.11", "0.8.12", "0.8.13", "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8", "0.9.9", "0.9.10", "0.9.11", "0.9.12", "0.9.13", "0.9.14", "0.9.15", "0.9.16", "0.9.17", "0.9.18", "0.9.19", "0.9.20", "0.9.21", "0.9.22", "0.9.23", "0.9.24", "0.9.25", "0.9.26", "0.9.27", "0.9.28", "0.9.29", "0.9.30", "0.9.31", "0.9.32", "0.9.33", "0.9.34"]);
       if (!supportedVersions.has(importData.version)) {
@@ -534,14 +544,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           ...importData.memories.flatMap(imageReferencePaths),
         ]);
         await runChunked([...incomingImages], async (path) => {
-          await incrementImageRef(kv, path);
+          await acquireImageRef(kv, imagePinOwnerId, path);
           imagePins.push(path);
         });
-        const releaseRemovedImage = async (ownerId: string, path: string) => {
-          if (incomingImages.has(path)) await releaseCountedImageRef(kv, sdk, ownerId, path);
-          else await releaseImageRef(kv, sdk, ownerId, path);
-        };
-
         if (strategy === "replace") {
           const existing = replaceSessions;
           const obsBySession: Array<{ session: Session; obs: CompressedObservation[] }> = [];
@@ -588,14 +593,14 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await runChunked(obsDeletes, async (d) => {
             await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey });
             await kv.delete(KV.observations(d.sessionId), d.obsId);
-            for (const path of d.images) await releaseRemovedImage(d.obsId, path);
+            for (const path of d.images) await releaseImageRef(kv, sdk, d.obsId, path);
             await unindexObservationSession(kv, d.obsId).catch(() => {});
             getSearchIndex().remove(d.obsId);
             vectorIndexRemove(d.obsId);
           });
           await runChunked(memories, async (m) => {
             await kv.delete(KV.memories, m.id);
-            for (const path of imageReferencePaths(m)) await releaseRemovedImage(m.id, path);
+            for (const path of imageReferencePaths(m)) await releaseImageRef(kv, sdk, m.id, path);
             getSearchIndex().remove(m.id);
             vectorIndexRemove(m.id);
           });
@@ -705,7 +710,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
 
         return null;
-      }).finally(() => unpinImportedImages(kv, imagePins));
+      }).finally(() => unpinImportedImages(kv, sdk, imagePinOwnerId, imagePins));
       if (preflightError) return preflightError;
 
       if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
@@ -877,16 +882,24 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       // rather than one giant Promise.all over 500k docs. Indexing
       // failures are logged, not fatal — the KV writes already committed
       // and the restart rebuild is the backstop.
-      const indexImportedRecords = async () => {
+      let vectorJobs: Awaited<ReturnType<typeof indexRecordKeywords>>["vectorJobs"] = [];
+      try {
+        vectorJobs = (await indexRecordKeywords(indexObs, indexMems)).vectorJobs;
+      } catch (err) {
+        logger.warn("Import keyword indexing failed; restart rebuild will recover", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      const indexImportedVectors = async () => {
         try {
-          await indexRecords(indexObs, indexMems);
+          await indexVectorJobs(vectorJobs);
         } catch (err) {
-          logger.warn("Import indexing failed; restart rebuild will recover", {
+          logger.warn("Import vector indexing failed; restart rebuild will recover", {
             error: err instanceof Error ? err.message : String(err),
           });
         }
       };
-      if (!afterKeyedLock("mem:remember", indexImportedRecords)) await indexImportedRecords();
+      if (!afterKeyedLock("mem:remember", indexImportedVectors)) await indexImportedVectors();
 
       logger.info("Import complete", { strategy, ...stats });
       await recordAudit(kv, "import", "mem::import", [], {

@@ -62,7 +62,7 @@ async function fixture(owners = 1) {
   registerExportImportFunction(sdk as never, kv as never);
   registerImageQuotaCleanup(sdk as never, kv as never);
   return {
-    kv, path, data,
+    kv, sdk, path, data,
     import: (input = data, strategy: "merge" | "replace" | "skip" = "merge") =>
       sdk.trigger("mem::import", { exportData: structuredClone(input), strategy }),
     cleanup: () => sdk.trigger("mem::image-quota-cleanup", {}),
@@ -110,9 +110,51 @@ it("preserves files reused by a replace import", async () => {
 it("preserves a reused image whose legacy owner was never counted", async () => {
   const f = await fixture();
   await f.import();
+  for (const key of await f.kv.listKeys(KV.imageRefOwners)) await f.kv.delete(KV.imageRefOwners, key);
   await f.kv.delete(KV.imageRefs, f.path);
   expect(await f.count()).toBe(0);
   await f.import(f.data, "replace");
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+});
+
+
+it("repairs a legacy merge owner whose image was never counted", async () => {
+  const f = await fixture();
+  await f.import();
+  for (const key of await f.kv.listKeys(KV.imageRefOwners)) await f.kv.delete(KV.imageRefOwners, key);
+  await f.kv.delete(KV.imageRefs, f.path);
+  expect(await f.count()).toBe(0);
+  await f.import(f.data, "merge");
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+});
+
+it("protects a legacy zero-count image still referenced by a memory from quota cleanup", async () => {
+  const f = await fixture();
+  await f.kv.set(KV.memories, "mem_zero_count_image", {
+    id: "mem_zero_count_image", type: "fact", title: "Legacy image", content: "Legacy image",
+    concepts: [], files: [], sessionIds: [SESSION], strength: 5, version: 1, isLatest: true,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), imageData: f.path,
+  });
+  expect(await f.count()).toBe(0);
+  age(f.path);
+  expect(await f.cleanup()).toMatchObject({ evicted: 0 });
+  expect(existsSync(f.path)).toBe(true);
+  expect(await f.count()).toBe(1);
+});
+
+it("does not delete a counted observation image when forgetting an uncounted legacy memory", async () => {
+  const f = await fixture();
+  await f.import();
+  const { registerRememberFunction } = await import("../src/functions/remember.js");
+  registerRememberFunction(f.sdk as never, f.kv as never);
+  await f.kv.set(KV.memories, "mem_legacy_uncounted", {
+    id: "mem_legacy_uncounted", type: "fact", title: "Legacy image", content: "Legacy image",
+    concepts: [], files: [], sessionIds: [SESSION], strength: 5, version: 1, isLatest: true,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), imageData: f.path,
+  });
+  await f.sdk.trigger({ function_id: "mem::forget", payload: { memoryId: "mem_legacy_uncounted" } });
   expect(await f.count()).toBe(1);
   expect(existsSync(f.path)).toBe(true);
 });
