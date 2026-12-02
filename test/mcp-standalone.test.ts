@@ -657,22 +657,28 @@ describe("handleToolCall", () => {
       const recalled = JSON.parse((await handleToolCall("memory_recall", { query: "needle" }, kv)).content[0].text);
       expect(JSON.stringify(recalled)).not.toContain("pending expired needle");
 
+      const attemptedWrites = () => vi.mocked(writeFileSync).mock.calls
+        .filter(([target]) => typeof target === "string" && target.endsWith(".tmp"))
+        .map(([, contents]) => JSON.parse(contents as string) as Record<string, Record<string, Record<string, unknown>>>);
+      const expiryAuditsIn = (snapshot: Record<string, Record<string, Record<string, unknown>>>) => Object.entries(snapshot)
+        .filter(([scope]) => /^mem:audit:\d{4}-\d{2}$/.test(scope))
+        .flatMap(([, entries]) => Object.values(entries))
+        .filter((entry) => entry.functionId === "mem::auto-forget" && Array.isArray(entry.targetIds) && entry.targetIds.includes(memory.id));
+      const failedExpiryAudits = expiryAuditsIn(attemptedWrites().at(-1)!);
+      expect(failedExpiryAudits).toHaveLength(1);
+
       vi.mocked(writeFileSync).mockClear();
       const saved = JSON.parse((await handleToolCall("memory_save", { content: "ordinary replacement" }, kv)).content[0].text);
       expect(saved.storage).toBe("local");
       expect(saved.warning).not.toContain("lost");
 
-      const writes = vi.mocked(writeFileSync).mock.calls
-        .filter(([target]) => typeof target === "string" && target.endsWith(".tmp"))
-        .map(([, contents]) => JSON.parse(contents as string) as Record<string, Record<string, Record<string, unknown>>>);
-      const persisted = writes.at(-1)!;
+      const persisted = attemptedWrites().at(-1)!;
       expect(persisted["mem:memories"]?.[memory.id]).toBeUndefined();
       expect(Object.values(persisted["mem:memories"] ?? {}).some((entry) => entry.content === "ordinary replacement")).toBe(true);
-      const auditEntries = Object.entries(persisted)
-        .filter(([scope]) => /^mem:audit:\d{4}-\d{2}$/.test(scope))
-        .flatMap(([, entries]) => Object.values(entries));
-      const expiryAudits = auditEntries.filter((entry) => entry.functionId === "mem::auto-forget" && Array.isArray(entry.targetIds) && entry.targetIds.includes(memory.id));
+      const expiryAudits = expiryAuditsIn(persisted);
       expect(expiryAudits).toHaveLength(1);
+      expect(expiryAudits[0].id).toBe(failedExpiryAudits[0].id);
+      expect(expiryAudits[0].timestamp).toBe(failedExpiryAudits[0].timestamp);
       const auditMonth = String(expiryAudits[0].timestamp).slice(0, 7);
       expect((persisted["mem:audit:months"]?.index as { months?: string[] } | undefined)?.months).toContain(auditMonth);
     });
