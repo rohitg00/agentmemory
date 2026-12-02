@@ -32,6 +32,7 @@ import {
   CORE_TOOLS,
   V040_TOOLS,
 } from "../src/mcp/tools-registry.js";
+import { addAuditListener } from "../src/functions/audit.js";
 import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
 import { handleToolCall } from "../src/mcp/standalone.js";
 import { createStdioTransport } from "../src/mcp/transport.js";
@@ -608,15 +609,17 @@ describe("handleToolCall", () => {
         expect(JSON.stringify(recalled)).not.toContain("expired needle");
 
         vi.mocked(writeFileSync).mockClear();
+        vi.mocked(renameSync).mockClear();
         const saved = JSON.parse((await handleToolCall("memory_save", { content: "replacement" }, kv)).content[0].text);
         expect(saved.storage).toBe("local");
         expect(saved.warning).not.toContain("lost");
 
         const writes = vi.mocked(writeFileSync).mock.calls
           .filter(([target]) => typeof target === "string" && target.endsWith(".tmp"))
-          .map(([, contents]) => JSON.parse(contents as string) as Record<string, Record<string, Record<string, unknown>>>);
+          .map(([target, contents]) => [target, JSON.parse(contents as string)] as [string, Record<string, Record<string, Record<string, unknown>>>]);
         expect(writes.length).toBeGreaterThan(0);
-        const persisted = writes.at(-1)!;
+        const [tmpPath, persisted] = writes.at(-1)!;
+        expect(renameSync).toHaveBeenCalledWith(tmpPath, "/tmp/test-fallback.json");
         expect(persisted["mem:memories"]?.[memory.id]).toBeUndefined();
         expect(Object.values(persisted["mem:memories"] ?? {}).some((entry) => entry.content === "replacement")).toBe(true);
         const auditEntries = Object.entries(persisted)
@@ -659,20 +662,22 @@ describe("handleToolCall", () => {
 
       const attemptedWrites = () => vi.mocked(writeFileSync).mock.calls
         .filter(([target]) => typeof target === "string" && target.endsWith(".tmp"))
-        .map(([, contents]) => JSON.parse(contents as string) as Record<string, Record<string, Record<string, unknown>>>);
+        .map(([target, contents]) => [target, JSON.parse(contents as string)] as [string, Record<string, Record<string, Record<string, unknown>>>]);
       const expiryAuditsIn = (snapshot: Record<string, Record<string, Record<string, unknown>>>) => Object.entries(snapshot)
         .filter(([scope]) => /^mem:audit:\d{4}-\d{2}$/.test(scope))
         .flatMap(([, entries]) => Object.values(entries))
         .filter((entry) => entry.functionId === "mem::auto-forget" && Array.isArray(entry.targetIds) && entry.targetIds.includes(memory.id));
-      const failedExpiryAudits = expiryAuditsIn(attemptedWrites().at(-1)!);
+      const failedExpiryAudits = expiryAuditsIn(attemptedWrites().at(-1)![1]);
       expect(failedExpiryAudits).toHaveLength(1);
 
       vi.mocked(writeFileSync).mockClear();
+      vi.mocked(renameSync).mockClear();
       const saved = JSON.parse((await handleToolCall("memory_save", { content: "ordinary replacement" }, kv)).content[0].text);
       expect(saved.storage).toBe("local");
       expect(saved.warning).not.toContain("lost");
 
-      const persisted = attemptedWrites().at(-1)!;
+      const [tmpPath, persisted] = attemptedWrites().at(-1)!;
+      expect(renameSync).toHaveBeenCalledWith(tmpPath, "/tmp/test-fallback.json");
       expect(persisted["mem:memories"]?.[memory.id]).toBeUndefined();
       expect(Object.values(persisted["mem:memories"] ?? {}).some((entry) => entry.content === "ordinary replacement")).toBe(true);
       const expiryAudits = expiryAuditsIn(persisted);
@@ -681,6 +686,90 @@ describe("handleToolCall", () => {
       expect(expiryAudits[0].timestamp).toBe(failedExpiryAudits[0].timestamp);
       const auditMonth = String(expiryAudits[0].timestamp).slice(0, 7);
       expect((persisted["mem:audit:months"]?.index as { months?: string[] } | undefined)?.months).toContain(auditMonth);
+    });
+
+    it("does not delete a memory renewed before the expiry transaction reads the store", async () => {
+      const expiredAt = new Date(Date.now() - 60_000).toISOString();
+      const renewedAt = new Date().toISOString();
+      const memory = {
+        id: "mem_expired_renewed",
+        type: "fact",
+        title: "renewed needle",
+        content: "renewed needle",
+        createdAt: expiredAt,
+        updatedAt: expiredAt,
+        strength: 7,
+        version: 1,
+        isLatest: true,
+        sessionIds: [],
+        forgetAfter: expiredAt,
+      };
+      const renewed = {
+        ...memory,
+        updatedAt: renewedAt,
+        forgetAfter: new Date(Date.now() + 60_000).toISOString(),
+      };
+      vi.mocked(existsSync).mockReturnValue(true);
+      let reads = 0;
+      vi.mocked(readFileSync).mockImplementation((() => {
+        reads += 1;
+        const current = reads === 1 ? memory : renewed;
+        return JSON.stringify({ "mem:memories": { [memory.id]: current } });
+      }) as never);
+      try {
+        const kv = new InMemoryKV("/tmp/test-fallback.json");
+        await handleToolCall("memory_recall", { query: "needle" }, kv);
+        expect(renameSync).not.toHaveBeenCalled();
+        expect(reads).toBeGreaterThanOrEqual(2);
+      } finally {
+        vi.mocked(existsSync).mockReturnValue(false);
+        vi.mocked(readFileSync).mockReset();
+      }
+    });
+
+    it("notifies expiry audit listeners only after deferred cleanup commits", async () => {
+      const expiredAt = new Date(Date.now() - 60_000).toISOString();
+      const memory = {
+        id: "mem_expired_notify",
+        type: "fact",
+        title: "notify expired needle",
+        content: "notify expired needle",
+        createdAt: expiredAt,
+        updatedAt: expiredAt,
+        strength: 7,
+        version: 1,
+        isLatest: true,
+        sessionIds: [],
+        forgetAfter: expiredAt,
+      };
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFileSync).mockImplementation(() => JSON.stringify({ "mem:memories": { [memory.id]: memory } }) as never);
+      const listener = vi.fn();
+      const unsubscribe = addAuditListener(listener);
+      try {
+        vi.mocked(renameSync).mockImplementationOnce(() => {
+          throw new Error("EPERM");
+        });
+        const kv = new InMemoryKV("/tmp/test-fallback.json");
+        await handleToolCall("memory_recall", { query: "needle" }, kv);
+        expect(listener).not.toHaveBeenCalled();
+
+        vi.mocked(renameSync).mockImplementationOnce(() => {
+          throw new Error("EPERM");
+        });
+        const failed = JSON.parse((await handleToolCall("memory_save", { content: "failed retry" }, kv)).content[0].text);
+        expect(failed.warning).toContain("lost");
+        expect(listener).not.toHaveBeenCalled();
+
+        const saved = JSON.parse((await handleToolCall("memory_save", { content: "successful retry" }, kv)).content[0].text);
+        expect(saved.warning).not.toContain("lost");
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(listener.mock.calls[0][0].targetIds).toEqual([memory.id]);
+      } finally {
+        unsubscribe();
+        vi.mocked(existsSync).mockReturnValue(false);
+        vi.mocked(readFileSync).mockReset();
+      }
     });
 
     it("memory_save marks the result local when the server stops answering mid-session", async () => {

@@ -26,11 +26,14 @@ export type DeferredMutation = {
   key: string;
   condition: (value: unknown) => boolean;
   apply: (tx: SyncTransactionKV) => void;
+  onCommitted?: () => void;
 };
 
 type DeferredOutcome = {
+  evaluated: DeferredMutation[];
   retainOnFailure: DeferredMutation[];
   retainOnSuccess: DeferredMutation[];
+  postCommit: Array<() => void>;
   changed: boolean;
 };
 
@@ -74,6 +77,22 @@ function cloneStore(store: Store): Store {
 
 function clonePending(pending: Pending): Pending {
   return new Map([...pending].map(([scope, changes]) => [scope, new Map(changes)]));
+}
+
+function replaceStoreContents(target: Store, source: Store): void {
+  target.clear();
+  for (const [scope, entries] of source) target.set(scope, new Map(entries));
+}
+
+function applyPendingChanges(store: Store, pending: Pending): void {
+  for (const [scope, changes] of pending) {
+    if (!store.has(scope)) store.set(scope, new Map());
+    const entries = store.get(scope)!;
+    for (const [key, change] of changes) {
+      if (change.kind === "delete") entries.delete(key);
+      else entries.set(key, change.value);
+    }
+  }
 }
 
 function clearCommittedPending(pending: Pending, committed: Pending): void {
@@ -160,14 +179,7 @@ export class InMemoryKV {
   }
 
   private applyPending(store: Store): void {
-    for (const [scope, changes] of this.pending) {
-      if (!store.has(scope)) store.set(scope, new Map());
-      const entries = store.get(scope)!;
-      for (const [key, change] of changes) {
-        if (change.kind === "delete") entries.delete(key);
-        else entries.set(key, change.value);
-      }
-    }
+    applyPendingChanges(store, this.pending);
   }
 
   private refresh(): void {
@@ -245,21 +257,48 @@ export class InMemoryKV {
   }
 
   private applyDeferredMutations(store: Store): DeferredOutcome {
-    const outcome: DeferredOutcome = { retainOnFailure: [], retainOnSuccess: [], changed: false };
-    if (this.deferredMutations.length === 0) return outcome;
+    const outcome: DeferredOutcome = {
+      evaluated: [...this.deferredMutations],
+      retainOnFailure: [],
+      retainOnSuccess: [],
+      postCommit: [],
+      changed: false,
+    };
+    if (outcome.evaluated.length === 0) return outcome;
     const tx = syncTransactionKV(store);
-    for (const mutation of this.deferredMutations) {
+    for (const mutation of outcome.evaluated) {
       try {
         if (!mutation.condition(tx.get(mutation.scope, mutation.key))) continue;
-        mutation.apply(tx);
+        const staged = cloneStore(store);
+        mutation.apply(syncTransactionKV(staged));
+        replaceStoreContents(store, staged);
         outcome.changed = true;
         outcome.retainOnFailure.push(mutation);
+        if (mutation.onCommitted) outcome.postCommit.push(mutation.onCommitted);
       } catch {
         outcome.retainOnFailure.push(mutation);
         outcome.retainOnSuccess.push(mutation);
       }
     }
     return outcome;
+  }
+
+  private reconcileDeferredMutations(outcome: DeferredOutcome, retained: DeferredMutation[]): void {
+    const evaluated = new Set(outcome.evaluated);
+    const keep = new Set(retained);
+    this.deferredMutations = this.deferredMutations.filter(
+      (mutation) => !evaluated.has(mutation) || keep.has(mutation),
+    );
+  }
+
+  private runDeferredCommitHooks(outcome: DeferredOutcome): void {
+    for (const hook of outcome.postCommit) {
+      try {
+        hook();
+      } catch (err) {
+        process.stderr.write(`[@agentmemory/mcp] Deferred commit hook failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
   }
 
   deferMutation(mutation: DeferredMutation): void {
@@ -283,7 +322,7 @@ export class InMemoryKV {
       }
     }
     if (lockFd === undefined) {
-      throw new Error(`Fallback store is busy. Retry the save. If no MCP process is writing, remove ${lockPath}`);
+      throw new Error(`Fallback store is busy. Retry the save. If the lock is orphaned, stop all affected MCP hosts before removing only ${lockPath}`);
     }
     try {
       writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
@@ -308,7 +347,7 @@ export class InMemoryKV {
       }
     }
     if (lockFd === undefined) {
-      throw new Error(`Fallback store is busy. Retry the save. If no MCP process is writing, remove ${lockPath}`);
+      throw new Error(`Fallback store is busy. Retry the save. If the lock is orphaned, stop all affected MCP hosts before removing only ${lockPath}`);
     }
     try {
       writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
@@ -354,10 +393,11 @@ export class InMemoryKV {
       deferredOutcome = this.applyDeferredMutations(latest);
       writeStoreAtomic(this.persistPath, latest);
       this.noteWrittenSnapshot(latest);
-      this.deferredMutations = deferredOutcome.retainOnSuccess;
+      this.reconcileDeferredMutations(deferredOutcome, deferredOutcome.retainOnSuccess);
+      this.runDeferredCommitHooks(deferredOutcome);
       return true;
     } catch (err) {
-      if (deferredOutcome) this.deferredMutations = deferredOutcome.retainOnFailure;
+      if (deferredOutcome) this.reconcileDeferredMutations(deferredOutcome, deferredOutcome.retainOnFailure);
       process.stderr.write(
         `[@agentmemory/mcp] Persist failed: ${err instanceof Error ? err.message : String(err)}\n`,
       );
@@ -370,8 +410,30 @@ export class InMemoryKV {
   async transact<T>(fn: (tx: TransactionKV) => Promise<T>): Promise<TransactionResult<T>> {
     if (!this.persistPath) {
       const run = this.memoryTransactionTail.then(async (): Promise<TransactionResult<T>> => {
+        const staged = cloneStore(this.store);
+        const changes: Pending = new Map();
+        const tx = transactionKV(staged);
+        const trackedTx: TransactionKV = {
+          get: (scope, key) => tx.get(scope, key),
+          set: (scope, key, data) => {
+            if (!changes.has(scope)) changes.set(scope, new Map());
+            changes.get(scope)!.set(key, { kind: "set", value: data });
+            return tx.set(scope, key, data);
+          },
+          delete: async (scope, key) => {
+            const deleted = await tx.delete(scope, key);
+            if (deleted) {
+              if (!changes.has(scope)) changes.set(scope, new Map());
+              changes.get(scope)!.set(key, { kind: "delete" });
+            }
+            return deleted;
+          },
+          list: (scope) => tx.list(scope),
+        };
         try {
-          return { committed: true, result: await fn(transactionKV(this.store)) };
+          const result = await fn(trackedTx);
+          applyPendingChanges(this.store, changes);
+          return { committed: true, result };
         } catch {
           return { committed: false };
         }
@@ -417,10 +479,11 @@ export class InMemoryKV {
         this.diskStamp = snapshot.stamp;
         this.diskLoaded = true;
       }
-      this.deferredMutations = deferredOutcome.retainOnSuccess;
+      this.reconcileDeferredMutations(deferredOutcome, deferredOutcome.retainOnSuccess);
+      this.runDeferredCommitHooks(deferredOutcome);
       return { committed: true, result };
     } catch (err) {
-      if (deferredOutcome) this.deferredMutations = deferredOutcome.retainOnFailure;
+      if (deferredOutcome) this.reconcileDeferredMutations(deferredOutcome, deferredOutcome.retainOnFailure);
       process.stderr.write(
         `[@agentmemory/mcp] Persist failed: ${err instanceof Error ? err.message : String(err)}\n`,
       );

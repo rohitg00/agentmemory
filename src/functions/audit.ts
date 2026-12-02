@@ -16,6 +16,7 @@ const AUDIT_MONTHS_LOCK = KV.auditMonths;
 const AUDIT_MIGRATION_LOCK = "mem:audit:migration-lock";
 export const AUDIT_MIGRATION_STATE_KEY = "migration";
 const AUDIT_MIGRATION_DELETE_WAIT_INTERVALS = 2;
+type AuditWriterKV = Pick<StateKV, "get" | "set">;
 const STATE_STORE_DIR_NAME = "state_store.db";
 
 export type AuditReplayKV = {
@@ -158,9 +159,9 @@ function monthNMonthsAgo(count: number): string {
   return cutoff.toISOString().slice(0, 7);
 }
 
-async function readAuditMonthIndex(kv: StateKV): Promise<string[]> {
-  const index = await kv.get<{ months: string[] }>(KV.auditMonths, "index");
-  return index?.months ?? [];
+async function readAuditMonthIndex(kv: AuditWriterKV): Promise<string[]> {
+  const index = await kv.get<{ months?: unknown }>(KV.auditMonths, "index");
+  return validAuditMonths(index?.months);
 }
 
 function withAuditMonth(months: string[], month: string): string[] {
@@ -172,7 +173,7 @@ function validAuditMonths(value: unknown): string[] {
   return value.filter((month): month is string => typeof month === "string");
 }
 
-async function markAuditMonth(kv: StateKV, month: string): Promise<void> {
+async function markAuditMonth(kv: AuditWriterKV, month: string): Promise<void> {
   await withKeyedLock(AUDIT_MONTHS_LOCK, async () => {
     const months = await readAuditMonthIndex(kv);
     const next = withAuditMonth(months, month);
@@ -229,6 +230,10 @@ export function prepareAuditEntry(
   return entry;
 }
 
+export function notifyAuditRecorded(entry: AuditEntry): void {
+  notifyAuditListeners(entry);
+}
+
 function notifyAuditListeners(entry: AuditEntry): void {
   if (notifiedAuditEntries.has(entry)) return;
   notifiedAuditEntries.add(entry);
@@ -249,19 +254,22 @@ export function replayRecordedAuditSync(kv: AuditReplayKV, entry: AuditEntry): v
   const months = validAuditMonths(index?.months);
   const next = withAuditMonth(months, month);
   if (next !== months) kv.set(KV.auditMonths, "index", { months: next });
-  notifyAuditListeners(entry);
 }
 
-export async function recordPreparedAudit(kv: StateKV, entry: AuditEntry): Promise<AuditEntry> {
+export async function recordPreparedAudit(
+  kv: AuditWriterKV,
+  entry: AuditEntry,
+  options: { notify?: boolean } = {},
+): Promise<AuditEntry> {
   const month = auditMonthOf(entry.timestamp);
   await kv.set(KV.auditMonth(month), entry.id, entry);
   await markAuditMonth(kv, month);
-  notifyAuditListeners(entry);
+  if (options.notify !== false) notifyAuditListeners(entry);
   return entry;
 }
 
 export async function recordAudit(
-  kv: StateKV,
+  kv: AuditWriterKV,
   operation: AuditEntry["operation"],
   functionId: string,
   targetIds: string[],
@@ -274,7 +282,7 @@ export async function recordAudit(
 }
 
 export async function safeAudit(
-  kv: StateKV,
+  kv: AuditWriterKV,
   operation: AuditEntry["operation"],
   functionId: string,
   targetIds: string[],

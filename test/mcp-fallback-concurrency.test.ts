@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
+import { InMemoryKV, type SyncTransactionKV } from "../src/mcp/in-memory-kv.js";
 import { handleToolCall } from "../src/mcp/standalone.js";
 import { resetHandleForTests, setLivezProbe } from "../src/mcp/rest-proxy.js";
 
@@ -66,6 +66,113 @@ describe("MCP local fallback concurrency", () => {
     const after = statSync(storePath);
     expect(after.ino).toBe(before.ino);
     expect(after.mtimeMs).toBe(before.mtimeMs);
+  });
+
+  it("rolls back failed memory-only transactions", async () => {
+    const kv = new InMemoryKV();
+    await kv.set("scope", "key", { value: "kept" });
+
+    const result = await kv.transact(async (tx) => {
+      await tx.delete("scope", "key");
+      throw new Error("transaction failed");
+    });
+
+    expect(result.committed).toBe(false);
+    expect(await kv.get("scope", "key")).toEqual({ value: "kept" });
+  });
+
+  it("commits memory-only transactions without losing concurrent writes", async () => {
+    const kv = new InMemoryKV();
+    let markEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    const transaction = kv.transact(async (tx) => {
+      markEntered();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await tx.set("scope", "transactional", { value: "transaction" });
+      return true;
+    });
+
+    await entered;
+    await kv.set("scope", "ordinary", { value: "ordinary" });
+    expect((await transaction).committed).toBe(true);
+    expect(await kv.get("scope", "transactional")).toEqual({ value: "transaction" });
+    expect(await kv.get("scope", "ordinary")).toEqual({ value: "ordinary" });
+  });
+
+  it("preserves deferred work registered during successful transactions", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const kv = new InMemoryKV(storePath);
+    const mutation = (key: string) => ({
+      scope: "deferred",
+      key,
+      condition: (value: unknown) => value === null,
+      apply: (tx: SyncTransactionKV) => tx.set("deferred", key, { key }),
+    });
+    kv.deferMutation(mutation("evaluated"));
+
+    const result = await kv.transact(async () => {
+      kv.deferMutation(mutation("registered-during-transaction"));
+      return true;
+    });
+
+    expect(result.committed).toBe(true);
+    let saved = readStore(storePath);
+    expect(saved["deferred"]?.["evaluated"]).toEqual({ key: "evaluated" });
+    expect(saved["deferred"]?.["registered-during-transaction"]).toBeUndefined();
+    expect(kv.persist()).toBe(true);
+    saved = readStore(storePath);
+    expect(saved["deferred"]?.["registered-during-transaction"]).toEqual({ key: "registered-during-transaction" });
+  });
+
+  it("preserves deferred work registered during failed transactions", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const kv = new InMemoryKV(storePath);
+    const mutation = (key: string) => ({
+      scope: "deferred",
+      key,
+      condition: (value: unknown) => value === null,
+      apply: (tx: SyncTransactionKV) => tx.set("deferred", key, { key }),
+    });
+    kv.deferMutation(mutation("evaluated-before-failure"));
+
+    const result = await kv.transact(async () => {
+      kv.deferMutation(mutation("registered-before-failure"));
+      throw new Error("transaction failed");
+    });
+
+    expect(result.committed).toBe(false);
+    expect(kv.persist()).toBe(true);
+    const saved = readStore(storePath);
+    expect(saved["deferred"]?.["evaluated-before-failure"]).toEqual({ key: "evaluated-before-failure" });
+    expect(saved["deferred"]?.["registered-before-failure"]).toEqual({ key: "registered-before-failure" });
+  });
+
+  it("discards partial changes when a deferred mutation throws", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const kv = new InMemoryKV(storePath);
+    await kv.set("scope", "target", { value: "kept" });
+    expect(kv.persist()).toBe(true);
+    let shouldThrow = true;
+    kv.deferMutation({
+      scope: "scope",
+      key: "target",
+      condition: (value) => value !== null,
+      apply: (tx) => {
+        tx.delete("scope", "target");
+        if (shouldThrow) throw new Error("audit write failed");
+      },
+    });
+
+    expect(kv.persist()).toBe(true);
+    expect(readStore(storePath)["scope"]?.["target"]).toEqual({ value: "kept" });
+    shouldThrow = false;
+    expect(kv.persist()).toBe(true);
+    expect(readStore(storePath)["scope"]?.["target"]).toBeUndefined();
   });
 
   it("merges independent writes from two fallback hosts", async () => {
@@ -170,6 +277,81 @@ describe("MCP local fallback concurrency", () => {
         return audit.functionId === "mem::auto-forget" && Array.isArray(audit.targetIds) && audit.targetIds.includes(memory.id);
       });
     expect(auditEntries).toHaveLength(1);
+  });
+
+  it("drops queued expiry cleanup when another host removes the memory first", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const seed = new InMemoryKV(storePath);
+    const expiredAt = new Date(Date.now() - 60_000).toISOString();
+    const memory = {
+      id: "mem_expired_superseded",
+      type: "fact",
+      title: "superseded expired needle",
+      content: "superseded expired needle",
+      createdAt: expiredAt,
+      updatedAt: expiredAt,
+      strength: 7,
+      version: 1,
+      isLatest: true,
+      sessionIds: [],
+      forgetAfter: expiredAt,
+    };
+    await seed.set("mem:memories", memory.id, memory);
+    expect(seed.persist()).toBe(true);
+
+    writeFileSync(`${storePath}.lock`, "other-process\n", { encoding: "utf-8", flag: "wx" });
+    const first = new InMemoryKV(storePath);
+    await handleToolCall("memory_recall", { query: "needle" }, first);
+    rmSync(`${storePath}.lock`, { force: true });
+
+    const second = new InMemoryKV(storePath);
+    await second.delete("mem:memories", memory.id);
+    expect(second.persist()).toBe(true);
+    const saved = JSON.parse((await handleToolCall("memory_save", { content: "after superseded expiry" }, first)).content[0].text);
+    expect(saved.storage).toBe("local");
+
+    const persisted = readStore(storePath);
+    expect(persisted["mem:memories"]?.[memory.id]).toBeUndefined();
+    const auditEntries = Object.entries(persisted)
+      .filter(([scope]) => /^mem:audit:\d{4}-\d{2}$/.test(scope))
+      .flatMap(([, entries]) => Object.values(entries))
+      .filter((entry) => {
+        const audit = entry as { functionId?: string; targetIds?: unknown };
+        return audit.functionId === "mem::auto-forget" && Array.isArray(audit.targetIds) && audit.targetIds.includes(memory.id);
+      });
+    expect(auditEntries).toHaveLength(0);
+  });
+
+  it("recovers expiry cleanup when the audit month index is malformed", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const expiredAt = new Date(Date.now() - 60_000).toISOString();
+    const memory = {
+      id: "mem_expired_bad_index",
+      type: "fact",
+      title: "bad index expired needle",
+      content: "bad index expired needle",
+      createdAt: expiredAt,
+      updatedAt: expiredAt,
+      strength: 7,
+      version: 1,
+      isLatest: true,
+      sessionIds: [],
+      forgetAfter: expiredAt,
+    };
+    writeFileSync(storePath, JSON.stringify({
+      "mem:memories": { [memory.id]: memory },
+      "mem:audit:months": { index: { months: 42 } },
+    }), { encoding: "utf-8", mode: 0o600 });
+
+    const kv = new InMemoryKV(storePath);
+    await handleToolCall("memory_recall", { query: "needle" }, kv);
+    const persisted = readStore(storePath);
+    expect(persisted["mem:memories"]?.[memory.id]).toBeUndefined();
+    const index = persisted["mem:audit:months"]?.["index"] as { months?: unknown } | undefined;
+    expect(Array.isArray(index?.months)).toBe(true);
+    expect(index?.months as string[]).toHaveLength(1);
   });
 
   it("records one auto-forget audit entry when two hosts expire the same memory", async () => {

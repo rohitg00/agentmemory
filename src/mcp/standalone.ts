@@ -15,7 +15,7 @@ import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
 import type { AuditEntry, Memory, SearchResult, Session } from "../types.js";
 import { VERSION } from "../version.js";
 import { generateId } from "../state/schema.js";
-import { prepareAuditEntry, queryAudit, recordPreparedAudit, replayRecordedAuditSync } from "../functions/audit.js";
+import { notifyAuditRecorded, prepareAuditEntry, queryAudit, recordPreparedAudit, replayRecordedAuditSync } from "../functions/audit.js";
 import {
   resolveHandle,
   invalidateHandle,
@@ -341,6 +341,14 @@ function localFallbackNotice(persisted: boolean) {
   };
 }
 
+function isUnchangedExpiredMemory(value: unknown, memory: Memory, now: number): boolean {
+  const current = value as Memory | null;
+  return current?.id === memory.id
+    && current.forgetAfter === memory.forgetAfter
+    && current.updatedAt === memory.updatedAt
+    && Date.parse(current.forgetAfter ?? "") <= now;
+}
+
 async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Promise<Memory[]> {
   const memories = await kvInstance.list<Memory>("mem:memories");
   const expired = memories.filter((memory) => memory.forgetAfter && Date.parse(memory.forgetAfter) <= now);
@@ -354,29 +362,31 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
       storage: "local",
     }),
   ]));
+  const processed: Memory[] = [];
   const transaction = await kvInstance.transact(async (tx) => {
     for (const memory of expired) {
-      if (!(await tx.get("mem:memories", memory.id))) continue;
+      if (!isUnchangedExpiredMemory(await tx.get("mem:memories", memory.id), memory, now)) continue;
       await tx.delete("mem:memories", memory.id);
-      await recordPreparedAudit(tx as never, auditEntries.get(memory.id)!);
+      await recordPreparedAudit(tx, auditEntries.get(memory.id)!, { notify: false });
+      processed.push(memory);
     }
   });
-  if (!transaction.committed) {
+  if (transaction.committed) {
+    for (const memory of processed) notifyAuditRecorded(auditEntries.get(memory.id)!);
+  } else {
     for (const memory of expired) {
       kvInstance.deferMutation({
         scope: "mem:memories",
         key: memory.id,
-        condition: (value) => {
-          const current = value as Memory | null;
-          return current?.id === memory.id
-            && current.forgetAfter === memory.forgetAfter
-            && current.updatedAt === memory.updatedAt
-            && Date.parse(current.forgetAfter ?? "") <= Date.now();
-        },
+        condition: (value) => isUnchangedExpiredMemory(value, memory, Date.now()),
         apply: (tx) => {
           tx.delete("mem:memories", memory.id);
           const auditEntry = auditEntries.get(memory.id);
           if (auditEntry) replayRecordedAuditSync(tx, auditEntry);
+        },
+        onCommitted: () => {
+          const auditEntry = auditEntries.get(memory.id);
+          if (auditEntry) notifyAuditRecorded(auditEntry);
         },
       });
     }
