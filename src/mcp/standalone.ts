@@ -15,7 +15,7 @@ import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
 import type { AuditEntry, Memory, SearchResult, Session } from "../types.js";
 import { VERSION } from "../version.js";
 import { generateId } from "../state/schema.js";
-import { queryAudit, recordAudit, replayRecordedAuditSync } from "../functions/audit.js";
+import { prepareAuditEntry, queryAudit, recordPreparedAudit, replayRecordedAuditSync } from "../functions/audit.js";
 import {
   resolveHandle,
   invalidateHandle,
@@ -345,24 +345,24 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
   const memories = await kvInstance.list<Memory>("mem:memories");
   const expired = memories.filter((memory) => memory.forgetAfter && Date.parse(memory.forgetAfter) <= now);
   if (expired.length === 0) return memories;
-  const removed: Memory[] = [];
-  const auditEntries = new Map<string, AuditEntry>();
+  const auditEntries = new Map<string, AuditEntry>(expired.map((memory) => [
+    memory.id,
+    prepareAuditEntry("delete", "mem::auto-forget", [memory.id], {
+      resource: "memory",
+      reason: "auto-forget TTL",
+      timestamp: memory.forgetAfter,
+      storage: "local",
+    }),
+  ]));
   const transaction = await kvInstance.transact(async (tx) => {
     for (const memory of expired) {
       if (!(await tx.get("mem:memories", memory.id))) continue;
       await tx.delete("mem:memories", memory.id);
-      const auditEntry = await recordAudit(tx as never, "delete", "mem::auto-forget", [memory.id], {
-        resource: "memory",
-        reason: "auto-forget TTL",
-        timestamp: memory.forgetAfter,
-        storage: "local",
-      });
-      auditEntries.set(memory.id, auditEntry);
-      removed.push(memory);
+      await recordPreparedAudit(tx as never, auditEntries.get(memory.id)!);
     }
   });
   if (!transaction.committed) {
-    for (const memory of removed) {
+    for (const memory of expired) {
       kvInstance.deferMutation({
         scope: "mem:memories",
         key: memory.id,

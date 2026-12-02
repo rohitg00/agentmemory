@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
@@ -129,6 +129,47 @@ describe("MCP local fallback concurrency", () => {
     expect(await reader.get("mem:memories", "mem_pending")).toEqual({ id: "mem_pending" });
     expect(await reader.get("mem:memories", "mem_other")).toEqual({ id: "mem_other" });
     expect(readStore(storePath)["mem:memories"]["mem_pending"]).toBeUndefined();
+  });
+
+  it("queues expiry cleanup when the fallback lock blocks the scan transaction", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const seed = new InMemoryKV(storePath);
+    const expiredAt = new Date(Date.now() - 60_000).toISOString();
+    const memory = {
+      id: "mem_expired_locked",
+      type: "fact",
+      title: "locked expired needle",
+      content: "locked expired needle",
+      createdAt: expiredAt,
+      updatedAt: expiredAt,
+      strength: 7,
+      version: 1,
+      isLatest: true,
+      sessionIds: [],
+      forgetAfter: expiredAt,
+    };
+    await seed.set("mem:memories", memory.id, memory);
+    expect(seed.persist()).toBe(true);
+
+    writeFileSync(`${storePath}.lock`, "other-process\n", { encoding: "utf-8", flag: "wx" });
+    const kv = new InMemoryKV(storePath);
+    const recalled = JSON.parse((await handleToolCall("memory_recall", { query: "needle" }, kv)).content[0].text);
+    expect(JSON.stringify(recalled)).not.toContain("locked expired needle");
+    rmSync(`${storePath}.lock`, { force: true });
+
+    const saved = JSON.parse((await handleToolCall("memory_save", { content: "after lock" }, kv)).content[0].text);
+    expect(saved.storage).toBe("local");
+    const persisted = readStore(storePath);
+    expect(persisted["mem:memories"]?.[memory.id]).toBeUndefined();
+    const auditEntries = Object.entries(persisted)
+      .filter(([scope]) => /^mem:audit:\d{4}-\d{2}$/.test(scope))
+      .flatMap(([, entries]) => Object.values(entries))
+      .filter((entry) => {
+        const audit = entry as { functionId?: string; targetIds?: unknown };
+        return audit.functionId === "mem::auto-forget" && Array.isArray(audit.targetIds) && audit.targetIds.includes(memory.id);
+      });
+    expect(auditEntries).toHaveLength(1);
   });
 
   it("records one auto-forget audit entry when two hosts expire the same memory", async () => {

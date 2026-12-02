@@ -190,6 +190,7 @@ export type AuditListener = (entry: AuditEntry) => void;
 
 let auditRecordedListener: AuditListener | null = null;
 const auditListeners = new Set<AuditListener>();
+const notifiedAuditEntries = new WeakSet<object>();
 
 export function setAuditRecordedListener(listener: AuditListener | null): void {
   auditRecordedListener = listener;
@@ -206,7 +207,7 @@ function reportListenerFailure(err: unknown): void {
   logger.warn("Audit listener failed", { error: err instanceof Error ? err.message : String(err) });
 }
 
-function createAuditEntry(
+export function prepareAuditEntry(
   operation: AuditEntry["operation"],
   functionId: string,
   targetIds: string[],
@@ -229,6 +230,8 @@ function createAuditEntry(
 }
 
 function notifyAuditListeners(entry: AuditEntry): void {
+  if (notifiedAuditEntries.has(entry)) return;
+  notifiedAuditEntries.add(entry);
   const listeners = auditRecordedListener ? [auditRecordedListener, ...auditListeners] : [...auditListeners];
   for (const listener of listeners) {
     try {
@@ -246,6 +249,15 @@ export function replayRecordedAuditSync(kv: AuditReplayKV, entry: AuditEntry): v
   const months = validAuditMonths(index?.months);
   const next = withAuditMonth(months, month);
   if (next !== months) kv.set(KV.auditMonths, "index", { months: next });
+  notifyAuditListeners(entry);
+}
+
+export async function recordPreparedAudit(kv: StateKV, entry: AuditEntry): Promise<AuditEntry> {
+  const month = auditMonthOf(entry.timestamp);
+  await kv.set(KV.auditMonth(month), entry.id, entry);
+  await markAuditMonth(kv, month);
+  notifyAuditListeners(entry);
+  return entry;
 }
 
 export async function recordAudit(
@@ -257,12 +269,8 @@ export async function recordAudit(
   qualityScore?: number,
   userId?: string,
 ): Promise<AuditEntry> {
-  const entry = createAuditEntry(operation, functionId, targetIds, details, qualityScore, userId);
-  const month = auditMonthOf(entry.timestamp);
-  await kv.set(KV.auditMonth(month), entry.id, entry);
-  await markAuditMonth(kv, month);
-  notifyAuditListeners(entry);
-  return entry;
+  const entry = prepareAuditEntry(operation, functionId, targetIds, details, qualityScore, userId);
+  return recordPreparedAudit(kv, entry);
 }
 
 export async function safeAudit(
