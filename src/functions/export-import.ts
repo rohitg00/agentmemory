@@ -527,7 +527,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         .map((id) => `obs:${id}`);
       const indexObs: CompressedObservation[] = [];
       const indexMems: Memory[] = [];
-      const vectorJobs: Awaited<ReturnType<typeof indexRecordKeywords>>["vectorJobs"] = [];
       const imagePins: string[] = [];
       const preflightError = await withKeyedLocks(sessionKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
@@ -698,8 +697,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           else indexMems.push(memory);
         });
 
+        let vectorJobs: Awaited<ReturnType<typeof indexRecordKeywords>>["vectorJobs"] = [];
         try {
-          vectorJobs.push(...(await indexRecordKeywords(indexObs, indexMems)).vectorJobs);
+          vectorJobs = (await indexRecordKeywords(indexObs, indexMems)).vectorJobs;
         } catch (err) {
           logger.warn("Import keyword indexing failed; restart rebuild will recover", {
             error: err instanceof Error ? err.message : String(err),
