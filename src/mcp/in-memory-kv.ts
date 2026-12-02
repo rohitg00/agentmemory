@@ -80,11 +80,6 @@ function clonePending(pending: Pending): Pending {
   return new Map([...pending].map(([scope, changes]) => [scope, new Map(changes)]));
 }
 
-function replaceStoreContents(target: Store, source: Store): void {
-  target.clear();
-  for (const [scope, entries] of source) target.set(scope, new Map(entries));
-}
-
 function applyPendingChanges(store: Store, pending: Pending): void {
   for (const [scope, changes] of pending) {
     if (!store.has(scope)) store.set(scope, new Map());
@@ -141,6 +136,58 @@ function syncTransactionKV(store: Store): SyncTransactionKV {
       return entries ? (Array.from(entries.values()) as T[]) : [];
     },
   };
+}
+
+function undoableSyncTransactionKV(store: Store): { tx: SyncTransactionKV; rollback: () => void } {
+  type Prior = { existed: boolean; value?: unknown };
+  const priors = new Map<string, Map<string, Prior>>();
+  const createdScopes = new Set<string>();
+  const capture = (scope: string, key: string): void => {
+    let keys = priors.get(scope);
+    if (!keys) {
+      keys = new Map();
+      priors.set(scope, keys);
+    }
+    if (keys.has(key)) return;
+    const entries = store.get(scope);
+    keys.set(key, entries?.has(key) ? { existed: true, value: entries.get(key) } : { existed: false });
+  };
+  const entriesFor = (scope: string): Map<string, unknown> => {
+    if (!store.has(scope)) {
+      store.set(scope, new Map());
+      createdScopes.add(scope);
+    }
+    return store.get(scope)!;
+  };
+  const tx: SyncTransactionKV = {
+    get<T = unknown>(scope: string, key: string): T | null {
+      return (store.get(scope)?.get(key) as T) ?? null;
+    },
+    set<T = unknown>(scope: string, key: string, data: T): void {
+      capture(scope, key);
+      entriesFor(scope).set(key, data);
+    },
+    delete(scope: string, key: string): boolean {
+      capture(scope, key);
+      return store.get(scope)?.delete(key) ?? false;
+    },
+    list<T = unknown>(scope: string): T[] {
+      const entries = store.get(scope);
+      return entries ? (Array.from(entries.values()) as T[]) : [];
+    },
+  };
+  const rollback = (): void => {
+    for (const scope of createdScopes) store.delete(scope);
+    for (const [scope, keys] of priors) {
+      if (createdScopes.has(scope)) continue;
+      const entries = store.get(scope);
+      for (const [key, prior] of keys) {
+        if (prior.existed) entries?.set(key, prior.value);
+        else entries?.delete(key);
+      }
+    }
+  };
+  return { tx, rollback };
 }
 
 function transactionKV(store: Store): TransactionKV {
@@ -268,15 +315,16 @@ export class InMemoryKV {
     if (outcome.evaluated.length === 0) return outcome;
     const tx = syncTransactionKV(store);
     for (const mutation of outcome.evaluated) {
+      let isolated: ReturnType<typeof undoableSyncTransactionKV> | undefined;
       try {
         if (!mutation.condition(tx.get(mutation.scope, mutation.key))) continue;
-        const staged = cloneStore(store);
-        mutation.apply(syncTransactionKV(staged));
-        replaceStoreContents(store, staged);
+        isolated = undoableSyncTransactionKV(store);
+        mutation.apply(isolated.tx);
         outcome.changed = true;
         outcome.retainOnFailure.push(mutation);
         if (mutation.onCommitted) outcome.postCommit.push(mutation.onCommitted);
       } catch {
+        isolated?.rollback();
         outcome.retainOnFailure.push(mutation);
         outcome.retainOnSuccess.push(mutation);
       }

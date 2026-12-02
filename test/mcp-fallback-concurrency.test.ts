@@ -175,6 +175,59 @@ describe("MCP local fallback concurrency", () => {
     expect(readStore(storePath)["scope"]?.["target"]).toBeUndefined();
   });
 
+  it("rolls back scopes created by a deferred mutation that throws", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const kv = new InMemoryKV(storePath);
+    await kv.set("scope", "target", { value: "kept" });
+    expect(kv.persist()).toBe(true);
+    let shouldThrow = true;
+    kv.deferMutation({
+      scope: "scope",
+      key: "target",
+      condition: (value) => value !== null,
+      apply: (tx) => {
+        tx.set("brand-new-scope", "audit", { id: "audit" });
+        if (shouldThrow) throw new Error("audit write failed");
+      },
+    });
+
+    expect(kv.persist()).toBe(true);
+    expect(readStore(storePath)["brand-new-scope"]).toBeUndefined();
+    shouldThrow = false;
+    expect(kv.persist()).toBe(true);
+    expect(readStore(storePath)["brand-new-scope"]?.["audit"]).toEqual({ id: "audit" });
+  });
+
+  it("replays many deferred mutations without rescanning the store per mutation", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const kv = new InMemoryKV(storePath);
+    for (let i = 0; i < 5000; i++) await kv.set("mem:memories", `live_${i}`, { id: `live_${i}` });
+    for (let i = 0; i < 500; i++) await kv.set("mem:memories", `expired_${i}`, { id: `expired_${i}` });
+    expect(kv.persist()).toBe(true);
+
+    for (let i = 0; i < 500; i++) {
+      const key = `expired_${i}`;
+      kv.deferMutation({
+        scope: "mem:memories",
+        key,
+        condition: (value) => value !== null,
+        apply: (tx) => {
+          tx.delete("mem:memories", key);
+          tx.set("mem:audit:2026-12", `audit_${key}`, { id: `audit_${key}` });
+        },
+      });
+    }
+
+    const start = performance.now();
+    expect(kv.persist()).toBe(true);
+    expect(performance.now() - start).toBeLessThan(250);
+    const saved = readStore(storePath);
+    expect(Object.keys(saved["mem:memories"])).toHaveLength(5000);
+    expect(Object.keys(saved["mem:audit:2026-12"] ?? {})).toHaveLength(500);
+  });
+
   it("merges independent writes from two fallback hosts", async () => {
     const dir = tempDir();
     const storePath = join(dir, "standalone.json");
