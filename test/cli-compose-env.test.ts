@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import dotenv from "dotenv";
 import { parse } from "yaml";
 import { III_PINNED_VERSION } from "../src/version.js";
 import { writeWorkerCompose } from "../src/cli/compose-project.js";
@@ -59,6 +60,12 @@ describe("CLI Compose env serialization", () => {
         EMPTY_VALUE: "",
         TABBED_VALUE: "value",
         WINDOWS_SINGLE_QUOTED: "C:\\capture\\",
+      });
+      expect(dotenv.parse(text)).toMatchObject({
+        QUOTED_VALUE: "keeps # inside quotes",
+        WINDOWS_SINGLE_QUOTED: "C:\\capture\\",
+        SINGLE_QUOTED: "http://localhost/team's/v1",
+        DOUBLE_QUOTED: 'say "hi" cleanly',
       });
     } finally {
       rmSync(root, { recursive: true, force: true });
