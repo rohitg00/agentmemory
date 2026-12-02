@@ -350,8 +350,8 @@ export class InMemoryKV {
     try {
       lockFd = this.acquireLock(lockPath);
       const latest = cloneStore(readStoreSnapshot(this.persistPath).store);
-      deferredOutcome = this.applyDeferredMutations(latest);
       this.applyPending(latest);
+      deferredOutcome = this.applyDeferredMutations(latest);
       writeStoreAtomic(this.persistPath, latest);
       this.noteWrittenSnapshot(latest);
       this.deferredMutations = deferredOutcome.retainOnSuccess;
@@ -390,9 +390,9 @@ export class InMemoryKV {
       lockFd = await this.acquireLockAsync(lockPath);
       const snapshot = readStoreSnapshot(this.persistPath);
       const latest = cloneStore(snapshot.store);
-      deferredOutcome = this.applyDeferredMutations(latest);
       const committedPending = clonePending(this.pending);
       this.applyPending(latest);
+      deferredOutcome = this.applyDeferredMutations(latest);
       const tx = transactionKV(latest);
       let mutated = false;
       const trackedTx: TransactionKV = {

@@ -629,6 +629,54 @@ describe("handleToolCall", () => {
       }
     });
 
+    it("replays expiry cleanup for an expired memory left pending by a failed save", async () => {
+      const expiredAt = new Date(Date.now() - 60_000).toISOString();
+      const memory = {
+        id: "mem_expired_pending",
+        type: "fact",
+        title: "pending expired needle",
+        content: "pending expired needle",
+        createdAt: expiredAt,
+        updatedAt: expiredAt,
+        strength: 7,
+        version: 1,
+        isLatest: true,
+        sessionIds: [],
+        forgetAfter: expiredAt,
+      };
+      const kv = new InMemoryKV("/tmp/test-fallback.json");
+      await kv.set("mem:memories", memory.id, memory);
+      vi.mocked(renameSync).mockImplementationOnce(() => {
+        throw new Error("EPERM");
+      });
+      expect(kv.persist()).toBe(false);
+
+      vi.mocked(renameSync).mockImplementationOnce(() => {
+        throw new Error("EPERM");
+      });
+      const recalled = JSON.parse((await handleToolCall("memory_recall", { query: "needle" }, kv)).content[0].text);
+      expect(JSON.stringify(recalled)).not.toContain("pending expired needle");
+
+      vi.mocked(writeFileSync).mockClear();
+      const saved = JSON.parse((await handleToolCall("memory_save", { content: "ordinary replacement" }, kv)).content[0].text);
+      expect(saved.storage).toBe("local");
+      expect(saved.warning).not.toContain("lost");
+
+      const writes = vi.mocked(writeFileSync).mock.calls
+        .filter(([target]) => typeof target === "string" && target.endsWith(".tmp"))
+        .map(([, contents]) => JSON.parse(contents as string) as Record<string, Record<string, Record<string, unknown>>>);
+      const persisted = writes.at(-1)!;
+      expect(persisted["mem:memories"]?.[memory.id]).toBeUndefined();
+      expect(Object.values(persisted["mem:memories"] ?? {}).some((entry) => entry.content === "ordinary replacement")).toBe(true);
+      const auditEntries = Object.entries(persisted)
+        .filter(([scope]) => /^mem:audit:\d{4}-\d{2}$/.test(scope))
+        .flatMap(([, entries]) => Object.values(entries));
+      const expiryAudits = auditEntries.filter((entry) => entry.functionId === "mem::auto-forget" && Array.isArray(entry.targetIds) && entry.targetIds.includes(memory.id));
+      expect(expiryAudits).toHaveLength(1);
+      const auditMonth = String(expiryAudits[0].timestamp).slice(0, 7);
+      expect((persisted["mem:audit:months"]?.index as { months?: string[] } | undefined)?.months).toContain(auditMonth);
+    });
+
     it("memory_save marks the result local when the server stops answering mid-session", async () => {
       setLivezProbe(async () => ({ ok: true, status: 200, statusText: "OK" }));
       (globalThis as { fetch: typeof fetch }).fetch = vi.fn(async () => {

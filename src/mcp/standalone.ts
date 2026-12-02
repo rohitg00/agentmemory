@@ -12,10 +12,10 @@ import { parseSearchExpansionIds, type SearchExpansionId } from "./search-argume
 import { parseSessionArguments } from "./session-arguments.js";
 import { normalizeRememberFields, normalizeStringList, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
-import type { Memory, SearchResult, Session } from "../types.js";
+import type { AuditEntry, Memory, SearchResult, Session } from "../types.js";
 import { VERSION } from "../version.js";
 import { generateId } from "../state/schema.js";
-import { queryAudit, safeAudit, writeAuditSync } from "../functions/audit.js";
+import { queryAudit, recordAudit, replayRecordedAuditSync } from "../functions/audit.js";
 import {
   resolveHandle,
   invalidateHandle,
@@ -346,16 +346,18 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
   const expired = memories.filter((memory) => memory.forgetAfter && Date.parse(memory.forgetAfter) <= now);
   if (expired.length === 0) return memories;
   const removed: Memory[] = [];
+  const auditEntries = new Map<string, AuditEntry>();
   const transaction = await kvInstance.transact(async (tx) => {
     for (const memory of expired) {
       if (!(await tx.get("mem:memories", memory.id))) continue;
       await tx.delete("mem:memories", memory.id);
-      await safeAudit(tx as never, "delete", "mem::auto-forget", [memory.id], {
+      const auditEntry = await recordAudit(tx as never, "delete", "mem::auto-forget", [memory.id], {
         resource: "memory",
         reason: "auto-forget TTL",
         timestamp: memory.forgetAfter,
         storage: "local",
       });
+      auditEntries.set(memory.id, auditEntry);
       removed.push(memory);
     }
   });
@@ -373,12 +375,8 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
         },
         apply: (tx) => {
           tx.delete("mem:memories", memory.id);
-          writeAuditSync(tx, "delete", "mem::auto-forget", [memory.id], {
-            resource: "memory",
-            reason: "auto-forget TTL",
-            timestamp: memory.forgetAfter,
-            storage: "local",
-          });
+          const auditEntry = auditEntries.get(memory.id);
+          if (auditEntry) replayRecordedAuditSync(tx, auditEntry);
         },
       });
     }
