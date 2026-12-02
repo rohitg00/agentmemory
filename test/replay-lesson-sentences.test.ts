@@ -42,6 +42,14 @@ describe("replay lesson extraction", () => {
           "lesson-checklist-entry",
           "- Always use the migration path you are instructed to\n- Should we restart the watchdog now?\n- Never restart the watchdog until the probe passes.",
         ],
+        [
+          "lesson-inline-backslash-entry",
+          "Always verify the path `C:\\logs\\` before retrying. Never deploy without a backup. Use `status` to check progress.",
+        ],
+        [
+          "lesson-nested-checklist-entry",
+          "- Always verify the backup before restoring:\n  - Does the backup include the latest migration?\n  - Never restart the watchdog until the probe passes.",
+        ],
       ].map(([uuid, content]) => JSON.stringify({
         type: "user",
         uuid,
@@ -92,6 +100,11 @@ describe("replay lesson extraction", () => {
       expect(contents).toContain("Never increase worker concurrency to 10.");
       expect(contents).not.toContain("Never increase worker concurrency to");
       expect(contents).toContain("Never restart the watchdog before the probe passes.");
+      expect(contents).toContain("Always verify the path `C:\\logs\\` before retrying.");
+      expect(contents).toContain("Never deploy without a backup.");
+      expect(contents.some((content) => content.includes("C:\\logs\\") && content.includes("Never deploy"))).toBe(false);
+      expect(contents).toContain("- Always verify the backup before restoring:");
+      expect(contents).not.toContain("Does the backup include the latest migration?");
       expect(contents.some((content) => content.includes("escape a backtick") && content.includes("Never restart"))).toBe(false);
       expect(contents).not.toContain("**Should we always skip the backup?!**");
       expect(contents).not.toContain("Should we always skip the backup?!");

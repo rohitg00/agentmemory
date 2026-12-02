@@ -112,9 +112,7 @@ function isContinuingAbbreviation(text: string, index: number): boolean {
   return CONTINUING_ABBREVIATIONS.has(token.toLowerCase());
 }
 
-function startsListItem(text: string, index: number): boolean {
-  let cursor = index + 1;
-  while (text[cursor] === " " || text[cursor] === "\t") cursor++;
+function isListMarkerAt(text: string, cursor: number): boolean {
   const char = text[cursor];
   if ((char === "-" || char === "*" || char === "+") && /\s/.test(text[cursor + 1] || "")) return true;
   if (!/[0-9]/.test(char || "")) return false;
@@ -126,12 +124,27 @@ function startsListItem(text: string, index: number): boolean {
   return text[content] !== undefined && text[content] !== "\n" && text[content] !== "\r";
 }
 
+function startsListItem(text: string, index: number): boolean {
+  let cursor = index + 1;
+  while (text[cursor] === " " || text[cursor] === "\t") cursor++;
+  return isListMarkerAt(text, cursor);
+}
+
+function currentLineStartsListItem(text: string, start: number, index: number): boolean {
+  let lineStart = index;
+  while (lineStart > start && text[lineStart - 1] !== "\n") lineStart--;
+  while (text[lineStart] === " " || text[lineStart] === "\t") lineStart++;
+  return isListMarkerAt(text, lineStart);
+}
+
 function continuesAcrossNewline(text: string, start: number, index: number): boolean {
   let end = index;
   while (end > start && /\s/.test(text[end - 1]!)) end--;
   if (end === start) return false;
+  const nextStartsList = startsListItem(text, index);
+  if (nextStartsList && currentLineStartsListItem(text, start, index)) return false;
   if (/[,;:\-–—(]/.test(text[end - 1]!)) return true;
-  if (startsListItem(text, index)) return false;
+  if (nextStartsList) return false;
   let wordStart = end;
   while (wordStart > start && /[A-Za-z']/.test(text[wordStart - 1]!)) wordStart--;
   if (wordStart === end) return false;
@@ -152,7 +165,7 @@ function lastBacktickRuns(text: string): Map<number, number> {
   const runs = new Map<number, number>();
   let index = 0;
   while (index < text.length) {
-    if (text[index] !== "`" || isEscapedBacktick(text, index)) {
+    if (text[index] !== "`") {
       index++;
       continue;
     }
@@ -180,15 +193,11 @@ function lessonSentences(text: string): LessonSentence[] {
   while (index < text.length) {
     const char = text[index];
     if (char === "`") {
-      if (isEscapedBacktick(text, index)) {
-        index++;
-        continue;
-      }
       let end = index + 1;
       while (text[end] === "`") end++;
       const runLength = end - index;
       if (codeRunLength === 0) {
-        if ((closingBacktickRuns.get(runLength) ?? -1) > index) codeRunLength = runLength;
+        if (!isEscapedBacktick(text, index) && (closingBacktickRuns.get(runLength) ?? -1) > index) codeRunLength = runLength;
       } else if (runLength === codeRunLength) {
         codeRunLength = 0;
       }
