@@ -49,6 +49,12 @@ export class AssetFeedEmbeddingProvider implements EmbeddingProvider {
       data: Array<{ index?: number; embedding: number[] }>;
     };
 
+    if (!Array.isArray(data.data) || data.data.length !== input.length) {
+      throw new Error(
+        `AssetFeed embedding returned ${data.data?.length ?? 0} vectors for ${input.length} inputs`,
+      );
+    }
+
     return [...data.data]
       .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
       .map((d) => new Float32Array(d.embedding));

@@ -35,6 +35,13 @@ describe("AssetFeedEmbeddingProvider", () => {
     await expect(new AssetFeedEmbeddingProvider("k").embed("x")).rejects.toThrow(/402/);
   });
 
+  it("rejects a response with the wrong number of vectors", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ data: [{ index: 0, embedding: [1] }] }), { status: 200 }),
+    );
+    await expect(new AssetFeedEmbeddingProvider("k").embedBatch(["a", "b"])).rejects.toThrow(/1 vectors for 2/);
+  });
+
   it("is selected by EMBEDDING_PROVIDER=assetfeed", () => {
     process.env["EMBEDDING_PROVIDER"] = "assetfeed";
     process.env["ASSETFEED_API_KEY"] = "k";
