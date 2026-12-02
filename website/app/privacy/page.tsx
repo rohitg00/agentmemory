@@ -93,7 +93,7 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>A cloud embedding provider.</strong> When <code>EMBEDDING_PROVIDER</code> is <code>gemini</code>,{" "}
-            <code>openai</code>, <code>voyage</code>, <code>cohere</code> or <code>openrouter</code>, the text of
+            <code>openai</code>, <code>voyage</code>, <code>cohere</code>, <code>assetfeed</code> or <code>openrouter</code>, the text of
             observations, memories and search queries is sent to that service to build search vectors.{" "}
             <code>EMBEDDING_PROVIDER=local</code> runs on your machine.
           </li>

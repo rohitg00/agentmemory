@@ -4,6 +4,7 @@ import { GeminiEmbeddingProvider } from "./gemini.js";
 import { OpenAIEmbeddingProvider } from "./openai.js";
 import { VoyageEmbeddingProvider } from "./voyage.js";
 import { CohereEmbeddingProvider } from "./cohere.js";
+import { AssetFeedEmbeddingProvider } from "./assetfeed.js";
 import { OpenRouterEmbeddingProvider } from "./openrouter.js";
 import { LocalEmbeddingProvider } from "./local.js";
 import { ClipEmbeddingProvider } from "./clip.js";
@@ -13,6 +14,7 @@ export {
   OpenAIEmbeddingProvider,
   VoyageEmbeddingProvider,
   CohereEmbeddingProvider,
+  AssetFeedEmbeddingProvider,
   OpenRouterEmbeddingProvider,
   LocalEmbeddingProvider,
   ClipEmbeddingProvider,
@@ -40,6 +42,8 @@ export function createEmbeddingProvider(): EmbeddingProvider | null {
       return withDimensionGuard(new VoyageEmbeddingProvider(getEnvVar("VOYAGE_API_KEY")!));
     case "cohere":
       return withDimensionGuard(new CohereEmbeddingProvider(getEnvVar("COHERE_API_KEY")!));
+    case "assetfeed":
+      return withDimensionGuard(new AssetFeedEmbeddingProvider(getEnvVar("ASSETFEED_API_KEY")!));
     case "openrouter":
       return withDimensionGuard(new OpenRouterEmbeddingProvider(getEnvVar("OPENROUTER_API_KEY")!));
     case "local":
