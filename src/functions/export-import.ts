@@ -82,7 +82,7 @@ async function writeImportedImageOwner(
     const added: string[] = [];
     try {
       for (const path of after) {
-        if (await acquireImageRef(kv, id, path)) added.push(path);
+        if (await acquireImageRef(kv, id, path, { adoptLegacy: before.includes(path) })) added.push(path);
       }
       await kv.set(scope, id, row);
     } catch (error) {

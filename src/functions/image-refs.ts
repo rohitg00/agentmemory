@@ -28,7 +28,7 @@ export async function incrementImageRef(kv: StateKV, filePath: string): Promise<
   });
 }
 
-export async function acquireImageRef(kv: StateKV, ownerId: string, filePath: string): Promise<boolean> {
+export async function acquireImageRef(kv: StateKV, ownerId: string, filePath: string, options?: { adoptLegacy?: boolean }): Promise<boolean> {
   return withKeyedLock(`imgRef:${filePath}`, async () => {
     const ownerKey = imageRefOwnerKey(ownerId, filePath);
     if (await kv.get(KV.imageRefOwners, ownerKey)) {
@@ -38,14 +38,17 @@ export async function acquireImageRef(kv: StateKV, ownerId: string, filePath: st
       }
       return false;
     }
-    await kv.set(KV.imageRefOwners, ownerKey, {
-      ownerId,
-      imageRef: filePath,
-      createdAt: new Date().toISOString(),
-    });
     try {
       const current = await getImageRefCount(kv, filePath);
-      await kv.set(KV.imageRefs, filePath, current + 1);
+      const owners = await collectAll<ImageRefOwner>(kv, KV.imageRefOwners);
+      const recordedOwners = owners.filter((owner) => owner.imageRef === filePath).length;
+      await kv.set(KV.imageRefOwners, ownerKey, {
+        ownerId,
+        imageRef: filePath,
+        createdAt: new Date().toISOString(),
+      });
+      const adoptLegacy = options?.adoptLegacy === true && current - recordedOwners > 0;
+      if (!adoptLegacy) await kv.set(KV.imageRefs, filePath, current + 1);
     } catch (error) {
       await kv.delete(KV.imageRefOwners, ownerKey).catch(() => {});
       throw error;

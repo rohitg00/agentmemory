@@ -144,6 +144,20 @@ it("protects a legacy zero-count image still referenced by a memory from quota c
   expect(await f.count()).toBe(1);
 });
 
+it("adopts a healthy legacy count on merge and cleans up after the last owner is forgotten", async () => {
+  const f = await fixture();
+  await f.import();
+  for (const key of await f.kv.listKeys(KV.imageRefOwners)) await f.kv.delete(KV.imageRefOwners, key);
+  expect(await f.count()).toBe(1);
+  await f.import(f.data, "merge");
+  expect(await f.count()).toBe(1);
+  const { registerRememberFunction } = await import("../src/functions/remember.js");
+  registerRememberFunction(f.sdk as never, f.kv as never);
+  await f.sdk.trigger({ function_id: "mem::forget", payload: { sessionId: SESSION, observationIds: [f.data.observations[SESSION][0].id] } });
+  expect(await f.count()).toBe(0);
+  expect(existsSync(f.path)).toBe(false);
+});
+
 it("does not delete a counted observation image when forgetting an uncounted legacy memory", async () => {
   const f = await fixture();
   await f.import();
