@@ -127,14 +127,15 @@ function startsListItem(text: string, index: number): boolean {
 }
 
 function continuesAcrossNewline(text: string, start: number, index: number): boolean {
-  const before = text.slice(start, index).trimEnd();
-  if (!before) return false;
-  if (/[,;:\-–—(]$/.test(before)) return true;
+  let end = index;
+  while (end > start && /\s/.test(text[end - 1]!)) end--;
+  if (end === start) return false;
+  if (/[,;:\-–—(]/.test(text[end - 1]!)) return true;
   if (startsListItem(text, index)) return false;
-  let wordStart = before.length;
-  while (wordStart > 0 && /[A-Za-z']/.test(before[wordStart - 1]!)) wordStart--;
-  if (wordStart === before.length) return false;
-  return NEWLINE_CONTINUATION_WORDS.has(before.slice(wordStart).toLowerCase());
+  let wordStart = end;
+  while (wordStart > start && /[A-Za-z']/.test(text[wordStart - 1]!)) wordStart--;
+  if (wordStart === end) return false;
+  return NEWLINE_CONTINUATION_WORDS.has(text.slice(wordStart, end).toLowerCase());
 }
 
 function isEscapedBacktick(text: string, index: number): boolean {
