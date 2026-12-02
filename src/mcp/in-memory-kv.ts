@@ -27,6 +27,7 @@ export type DeferredMutation = {
   condition: (value: unknown) => boolean;
   apply: (tx: SyncTransactionKV) => void;
   onCommitted?: () => void;
+  isEquivalentTo?: (existing: DeferredMutation) => boolean;
 };
 
 type DeferredOutcome = {
@@ -303,6 +304,12 @@ export class InMemoryKV {
 
   deferMutation(mutation: DeferredMutation): void {
     if (!this.persistPath) return;
+    const equivalent = this.deferredMutations.some(
+      (existing) => existing.scope === mutation.scope
+        && existing.key === mutation.key
+        && mutation.isEquivalentTo?.(existing),
+    );
+    if (equivalent) return;
     this.deferredMutations = this.deferredMutations.filter(
       (existing) => existing.scope !== mutation.scope || existing.key !== mutation.key,
     );

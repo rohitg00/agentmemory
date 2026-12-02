@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { InMemoryKV } from "./in-memory-kv.js";
+import { InMemoryKV, type DeferredMutation } from "./in-memory-kv.js";
 import { createStdioTransport } from "./transport.js";
 import { installCrashHandlers } from "./crash-log.js";
 import { getAllTools } from "./tools-registry.js";
@@ -341,6 +341,13 @@ function localFallbackNotice(persisted: boolean) {
   };
 }
 
+type ExpiryDeferredMutation = DeferredMutation & {
+  expiryRevision: {
+    forgetAfter?: string;
+    updatedAt?: string;
+  };
+};
+
 function isUnchangedExpiredMemory(value: unknown, memory: Memory, now: number): boolean {
   const current = value as Memory | null;
   return current?.id === memory.id
@@ -375,9 +382,17 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
     for (const memory of processed) notifyAuditRecorded(auditEntries.get(memory.id)!);
   } else {
     for (const memory of expired) {
-      kvInstance.deferMutation({
+      const mutation: ExpiryDeferredMutation = {
         scope: "mem:memories",
         key: memory.id,
+        expiryRevision: {
+          forgetAfter: memory.forgetAfter,
+          updatedAt: memory.updatedAt,
+        },
+        isEquivalentTo: (existing) => {
+          const revision = (existing as Partial<ExpiryDeferredMutation>).expiryRevision;
+          return revision?.forgetAfter === memory.forgetAfter && revision?.updatedAt === memory.updatedAt;
+        },
         condition: (value) => isUnchangedExpiredMemory(value, memory, Date.now()),
         apply: (tx) => {
           tx.delete("mem:memories", memory.id);
@@ -388,7 +403,8 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
           const auditEntry = auditEntries.get(memory.id);
           if (auditEntry) notifyAuditRecorded(auditEntry);
         },
-      });
+      };
+      kvInstance.deferMutation(mutation);
     }
   }
   const expiredIds = new Set(expired.map((memory) => memory.id));

@@ -688,6 +688,63 @@ describe("handleToolCall", () => {
       expect((persisted["mem:audit:months"]?.index as { months?: string[] } | undefined)?.months).toContain(auditMonth);
     });
 
+    it("preserves the queued audit identity across repeated failed expiry recalls", async () => {
+      const expiredAt = new Date(Date.now() - 60_000).toISOString();
+      const memory = {
+        id: "mem_expired_repeated",
+        type: "fact",
+        title: "repeated expired needle",
+        content: "repeated expired needle",
+        createdAt: expiredAt,
+        updatedAt: expiredAt,
+        strength: 7,
+        version: 1,
+        isLatest: true,
+        sessionIds: [],
+        forgetAfter: expiredAt,
+      };
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFileSync).mockImplementation(() => JSON.stringify({ "mem:memories": { [memory.id]: memory } }) as never);
+      const listener = vi.fn();
+      const unsubscribe = addAuditListener(listener);
+      const attemptedWrites = () => vi.mocked(writeFileSync).mock.calls
+        .filter(([target]) => typeof target === "string" && target.endsWith(".tmp"))
+        .map(([, contents]) => JSON.parse(contents as string) as Record<string, Record<string, Record<string, unknown>>>);
+      const expiryAuditsIn = (snapshot: Record<string, Record<string, Record<string, unknown>>>) => Object.entries(snapshot)
+        .filter(([scope]) => /^mem:audit:\d{4}-\d{2}$/.test(scope))
+        .flatMap(([, entries]) => Object.values(entries))
+        .filter((entry) => entry.functionId === "mem::auto-forget" && Array.isArray(entry.targetIds) && entry.targetIds.includes(memory.id));
+      try {
+        const kv = new InMemoryKV("/tmp/test-fallback.json");
+        vi.mocked(renameSync).mockImplementationOnce(() => {
+          throw new Error("EPERM");
+        });
+        await handleToolCall("memory_recall", { query: "needle" }, kv);
+        const firstAudits = expiryAuditsIn(attemptedWrites().at(-1)!);
+        expect(firstAudits).toHaveLength(1);
+
+        vi.mocked(renameSync).mockImplementationOnce(() => {
+          throw new Error("EPERM");
+        });
+        await handleToolCall("memory_recall", { query: "needle" }, kv);
+
+        vi.mocked(writeFileSync).mockClear();
+        vi.mocked(renameSync).mockClear();
+        const saved = JSON.parse((await handleToolCall("memory_save", { content: "successful retry" }, kv)).content[0].text);
+        expect(saved.warning).not.toContain("lost");
+        const finalAudits = expiryAuditsIn(attemptedWrites().at(-1)!);
+        expect(finalAudits).toHaveLength(1);
+        expect(finalAudits[0].id).toBe(firstAudits[0].id);
+        expect(finalAudits[0].timestamp).toBe(firstAudits[0].timestamp);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(listener.mock.calls[0][0].id).toBe(firstAudits[0].id);
+      } finally {
+        unsubscribe();
+        vi.mocked(existsSync).mockReturnValue(false);
+        vi.mocked(readFileSync).mockReset();
+      }
+    });
+
     it("does not delete a memory renewed before the expiry transaction reads the store", async () => {
       const expiredAt = new Date(Date.now() - 60_000).toISOString();
       const renewedAt = new Date().toISOString();
