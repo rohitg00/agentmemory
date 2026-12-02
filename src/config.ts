@@ -174,6 +174,7 @@ export const REMOTE_EMBEDDING_PROVIDER_KEYS: Record<string, readonly string[]> =
   openai: ["OPENAI_API_KEY", "OPENAI_EMBEDDING_API_KEY"],
   voyage: ["VOYAGE_API_KEY"],
   cohere: ["COHERE_API_KEY"],
+  assetfeed: ["ASSETFEED_API_KEY"],
   openrouter: ["OPENROUTER_API_KEY"],
 };
 
