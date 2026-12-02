@@ -382,6 +382,7 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
     for (const memory of processed) notifyAuditRecorded(auditEntries.get(memory.id)!);
   } else {
     for (const memory of expired) {
+      const auditEntry = auditEntries.get(memory.id);
       const mutation: ExpiryDeferredMutation = {
         scope: "mem:memories",
         key: memory.id,
@@ -396,11 +397,9 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
         condition: (value) => isUnchangedExpiredMemory(value, memory, Date.now()),
         apply: (tx) => {
           tx.delete("mem:memories", memory.id);
-          const auditEntry = auditEntries.get(memory.id);
           if (auditEntry) replayRecordedAuditSync(tx, auditEntry);
         },
         onCommitted: () => {
-          const auditEntry = auditEntries.get(memory.id);
           if (auditEntry) notifyAuditRecorded(auditEntry);
         },
       };
