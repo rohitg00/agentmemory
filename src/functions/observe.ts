@@ -194,7 +194,7 @@ export function registerObserveFunction(
             : undefined;
         dedupHash = dedupMap.computeHash(
           payload.sessionId,
-          toolName,
+          JSON.stringify([payload.hookType, toolName]),
           dedupInput,
           dedupOutput,
           {
@@ -202,10 +202,6 @@ export function registerObserveFunction(
             agentType: typeof d["agent_type"] === "string" && d["agent_type"] ? d["agent_type"] : undefined,
           },
         );
-        if (dedupMap.isDuplicate(dedupHash)) {
-          recordDedupSkip();
-          return { deduplicated: true, sessionId: payload.sessionId };
-        }
       }
 
       const serializedData = JSON.stringify(payload.data);
@@ -273,6 +269,10 @@ export function registerObserveFunction(
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+        if (dedupHash && dedupMap?.isDuplicate(dedupHash)) {
+          recordDedupSkip();
+          return { deduplicated: true, sessionId: payload.sessionId };
+        }
         const direct = durable
           ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
           : null;
