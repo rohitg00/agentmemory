@@ -121,8 +121,56 @@ async function requestAgentMemory(pathname: string, options: { method?: "GET" | 
       body: options.body !== undefined ? JSON.stringify(scrubRecord(options.body, { scrubKeys: true })) : undefined,
       signal: AbortSignal.timeout(options.timeoutMs ?? 3000),
     });
-    return { status: response.status, body: await response.json().catch(() => null) };
-  } catch { return { status: 0, body: null }; }
+    return { status: response.status, body: await response.json().catch(() => null), error: undefined as unknown };
+  } catch (error) { return { status: 0, body: null, error }; }
+}
+
+type HealthState = "healthy" | "auth-needed" | "wrong-route" | "server-error" | "timeout" | "dns-error" | "connection-error";
+type HealthProbe = { ok: boolean; state: HealthState; text: string; status: number; path: string; elapsedMs: number; health?: HealthResponse };
+
+const HEALTH_TIMEOUT_MS = 1500;
+
+// Names what happened to one probe request. An answered HTTP status never
+// reads as "unreachable": the server is up and the text says which status.
+function describeFailure(error: unknown, pathname: string, baseUrl: string): Pick<HealthProbe, "state" | "text"> {
+  const failure = error as { name?: string; message?: string; code?: string; cause?: { code?: string } } | undefined;
+  const code = failure?.cause?.code ?? failure?.code;
+  if (failure?.name === "TimeoutError") return { state: "timeout", text: `agentmemory gave no answer at ${baseUrl} within ${HEALTH_TIMEOUT_MS} ms (${pathname}).` };
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    let host = baseUrl;
+    try { host = new URL(baseUrl).hostname; } catch { /* keep the raw URL */ }
+    return { state: "dns-error", text: `agentmemory name ${host} does not resolve (AGENTMEMORY_URL ${baseUrl}).` };
+  }
+  return { state: "connection-error", text: `agentmemory connection to ${baseUrl} failed: ${code ?? failure?.message ?? String(error)} (${pathname}).` };
+}
+
+function describeStatus(status: number, pathname: string, baseUrl: string): Pick<HealthProbe, "state" | "text"> {
+  const up = `agentmemory is up at ${baseUrl}`;
+  if (status === 401 || status === 403) return { state: "auth-needed", text: `${up}, auth needed: ${pathname} answered HTTP ${status}. Check AGENTMEMORY_SECRET.` };
+  if (status === 404 && pathname.endsWith("/livez")) return { state: "wrong-route", text: `${up}, wrong route: ${pathname} answered HTTP 404. AGENTMEMORY_URL must be the host root, with no path.` };
+  return { state: "server-error", text: `${up}, server error: ${pathname} answered HTTP ${status}.` };
+}
+
+// livez needs no bearer, so it tells "server down" from "server up, auth
+// needed". health follows only when livez answered 2xx.
+async function probeHealth(): Promise<HealthProbe> {
+  const baseUrl = getBaseUrl();
+  const started = Date.now();
+  let health: HealthResponse | undefined;
+  let last = { path: "/agentmemory/livez", status: 0 };
+  for (const name of ["livez", "health"]) {
+    const pathname = `/agentmemory/${name}`;
+    const result = await requestAgentMemory(name, { method: "GET", timeoutMs: HEALTH_TIMEOUT_MS });
+    last = { path: pathname, status: result.status };
+    const found = result.status === 0 ? describeFailure(result.error, pathname, baseUrl)
+      : result.status < 200 || result.status >= 300 ? describeStatus(result.status, pathname, baseUrl) : undefined;
+    if (found) return { ok: false, ...found, ...last, elapsedMs: Date.now() - started };
+    if (name === "health") health = result.body as HealthResponse | undefined;
+  }
+  return {
+    ok: true, state: "healthy", ...last, elapsedMs: Date.now() - started, health,
+    text: `agentmemory status: ${health?.status || health?.health?.status || "unknown"}${health?.version ? ` (v${health.version})` : ""}`,
+  };
 }
 
 async function callAgentMemory<T>(pathname: string, options?: Parameters<typeof requestAgentMemory>[1]): Promise<T | null> {
@@ -245,10 +293,6 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   }
   const bounded = (value: unknown) => truncateCaptureOutput(cleanCapture(value), captureOutputMax());
 
-  async function getHealth() {
-    return await callAgentMemory<HealthResponse>("health", { method: "GET", timeoutMs: 1500 });
-  }
-
   async function refreshStatus(ctx: { ui: { setStatus: (key: string, text: string) => void } }) {
     // Bind before the await: ctx goes stale if the session is replaced.
     let setStatus: (key: string, text: string) => void;
@@ -258,13 +302,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     } catch {
       return;
     }
-    const health = await getHealth();
-    lastHealthOk =
-      !!health &&
-      (health.status === "ok" ||
-        health.status === "healthy" ||
-        health.status === "degraded" ||
-        health.health?.status === "healthy");
+    lastHealthOk = (await probeHealth()).state === "healthy";
     try {
       setStatus("agentmemory", lastHealthOk ? "🧠 agentmemory" : "🧠 agentmemory off");
     } catch {
@@ -278,13 +316,14 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
       await capture.replay();
       const queue = capture.status();
       ctx.ui.notify(`Capture queue: ${queue.records} pending, ${queue.retained} awaiting durability, ${queue.stats.dropped} dropped, ${queue.stats.rejected} rejected${queue.error ? `. ${queue.error}` : ""}`, queue.error || queue.stats.dropped || queue.stats.rejected ? "warning" : "info");
-      const health = await getHealth();
-      if (!health) {
-        ctx.ui.notify(`agentmemory is unreachable at ${getBaseUrl()}`, "warning");
+      const probe = await probeHealth();
+      if (!probe.ok) {
+        ctx.ui.notify(probe.text, "warning");
         return;
       }
+      const health = probe.health;
       ctx.ui.notify(
-        `agentmemory ${health.status || health.health?.status || "unknown"}${health.version ? ` v${health.version}` : ""}`,
+        `agentmemory ${health?.status || health?.health?.status || "unknown"}${health?.version ? ` v${health.version}` : ""}`,
         "info",
       );
     },
@@ -296,22 +335,8 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     description: "Check whether the local agentmemory server is reachable and healthy",
     parameters: Type.Object({}),
     async execute(): Promise<AgentToolResult<unknown>> {
-      const health = await getHealth();
-      if (!health) {
-        return {
-          content: [{ type: "text", text: `agentmemory is unreachable at ${getBaseUrl()}` }],
-          details: { ok: false },
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text: `agentmemory status: ${health.status || health.health?.status || "unknown"}${health.version ? ` (v${health.version})` : ""}`,
-          },
-        ],
-        details: health,
-      };
+      const { text, ...details } = await probeHealth();
+      return { content: [{ type: "text", text }], details };
     },
   });
 
