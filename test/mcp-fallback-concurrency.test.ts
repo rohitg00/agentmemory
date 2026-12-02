@@ -199,7 +199,7 @@ describe("MCP local fallback concurrency", () => {
     expect(readStore(storePath)["brand-new-scope"]?.["audit"]).toEqual({ id: "audit" });
   });
 
-  it("replays many deferred mutations correctly in one pass", async () => {
+  it("replays many deferred mutations correctly", async () => {
     const dir = tempDir();
     const storePath = join(dir, "standalone.json");
     const kv = new InMemoryKV(storePath);
