@@ -919,7 +919,7 @@ The normal npm install includes the optional `@huggingface/transformers` runtime
 | OpenAI | `text-embedding-3-small` | [Provider pricing](https://openai.com/api/pricing/) | Remote embeddings |
 | Voyage AI | `voyage-code-3` | Paid | Optimized for code |
 | Cohere | `embed-english-v3.0` | Free trial | General purpose |
-| [AssetFeed](https://assetfeed.com/models/embeddings) | `assetfeed/assetfeed-embed-v1` | [Pricing](https://assetfeed.com/pricing), 100 free credits a month | 1024 dims, up to 64 inputs per request (batched by the provider), key in `ASSETFEED_API_KEY` |
+| [AssetFeed](https://assetfeed.com/models/embeddings) | `assetfeed/assetfeed-embed-v1` | [Free tier](https://assetfeed.com/pricing), 100 credits a month | 1024 dims, up to 64 inputs per request (batched by the provider), key in `ASSETFEED_API_KEY` |
 | OpenRouter | Any model | Varies | Multi-model proxy |
 
 ---
