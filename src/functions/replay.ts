@@ -193,6 +193,10 @@ function lessonSentences(text: string): LessonSentence[] {
   while (index < text.length) {
     const char = text[index];
     if (char === "`") {
+      if (codeRunLength === 0 && isEscapedBacktick(text, index)) {
+        index++;
+        continue;
+      }
       let end = index + 1;
       while (text[end] === "`") end++;
       const runLength = end - index;
