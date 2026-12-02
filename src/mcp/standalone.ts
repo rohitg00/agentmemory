@@ -15,7 +15,7 @@ import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
 import type { Memory, SearchResult, Session } from "../types.js";
 import { VERSION } from "../version.js";
 import { generateId } from "../state/schema.js";
-import { queryAudit, safeAudit } from "../functions/audit.js";
+import { queryAudit, safeAudit, writeAuditSync } from "../functions/audit.js";
 import {
   resolveHandle,
   invalidateHandle,
@@ -345,8 +345,8 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
   const memories = await kvInstance.list<Memory>("mem:memories");
   const expired = memories.filter((memory) => memory.forgetAfter && Date.parse(memory.forgetAfter) <= now);
   if (expired.length === 0) return memories;
-  await kvInstance.transact(async (tx) => {
-    const removed: Memory[] = [];
+  const removed: Memory[] = [];
+  const transaction = await kvInstance.transact(async (tx) => {
     for (const memory of expired) {
       if (!(await tx.get("mem:memories", memory.id))) continue;
       await tx.delete("mem:memories", memory.id);
@@ -358,8 +358,31 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
       });
       removed.push(memory);
     }
-    return removed;
   });
+  if (!transaction.committed) {
+    for (const memory of removed) {
+      kvInstance.deferMutation({
+        scope: "mem:memories",
+        key: memory.id,
+        condition: (value) => {
+          const current = value as Memory | null;
+          return current?.id === memory.id
+            && current.forgetAfter === memory.forgetAfter
+            && current.updatedAt === memory.updatedAt
+            && Date.parse(current.forgetAfter ?? "") <= Date.now();
+        },
+        apply: (tx) => {
+          tx.delete("mem:memories", memory.id);
+          writeAuditSync(tx, "delete", "mem::auto-forget", [memory.id], {
+            resource: "memory",
+            reason: "auto-forget TTL",
+            timestamp: memory.forgetAfter,
+            storage: "local",
+          });
+        },
+      });
+    }
+  }
   const expiredIds = new Set(expired.map((memory) => memory.id));
   return memories.filter((memory) => !expiredIds.has(memory.id));
 }

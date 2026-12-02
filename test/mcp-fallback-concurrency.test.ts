@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
@@ -40,6 +40,32 @@ describe("MCP local fallback concurrency", () => {
     const kv = new InMemoryKV(storePath);
     expect(kv.persist()).toBe(true);
     expect(readStoreExists(storePath)).toBe(false);
+  });
+
+  it("creates a missing nested parent before taking the fallback lock", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "missing", "nested", "standalone.json");
+    const kv = new InMemoryKV(storePath);
+    await kv.set("mem:memories", "mem_saved", { id: "mem_saved" });
+    expect(kv.persist()).toBe(true);
+
+    const reopened = new InMemoryKV(storePath);
+    expect(await reopened.get("mem:memories", "mem_saved")).toEqual({ id: "mem_saved" });
+  });
+
+  it("does not rewrite the snapshot when a transaction makes no changes", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const kv = new InMemoryKV(storePath);
+    await kv.set("mem:memories", "mem_saved", { id: "mem_saved" });
+    expect(kv.persist()).toBe(true);
+    const before = statSync(storePath);
+
+    const result = await kv.transact(async (tx) => tx.get("mem:memories", "mem_saved"));
+    expect(result.committed).toBe(true);
+    const after = statSync(storePath);
+    expect(after.ino).toBe(before.ino);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
   });
 
   it("merges independent writes from two fallback hosts", async () => {

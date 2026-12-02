@@ -18,6 +18,11 @@ export const AUDIT_MIGRATION_STATE_KEY = "migration";
 const AUDIT_MIGRATION_DELETE_WAIT_INTERVALS = 2;
 const STATE_STORE_DIR_NAME = "state_store.db";
 
+export type AuditSyncKV = {
+  get<T = unknown>(scope: string, key: string): T | null;
+  set<T = unknown>(scope: string, key: string, data: T): void;
+};
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -192,15 +197,14 @@ function reportListenerFailure(err: unknown): void {
   logger.warn("Audit listener failed", { error: err instanceof Error ? err.message : String(err) });
 }
 
-export async function recordAudit(
-  kv: StateKV,
+function createAuditEntry(
   operation: AuditEntry["operation"],
   functionId: string,
   targetIds: string[],
-  details: Record<string, unknown> = {},
+  details: Record<string, unknown>,
   qualityScore?: number,
   userId?: string,
-): Promise<AuditEntry> {
+): AuditEntry {
   const entry: AuditEntry = {
     id: generateId("aud"),
     timestamp: new Date().toISOString(),
@@ -212,9 +216,10 @@ export async function recordAudit(
     qualityScore,
   };
   Object.freeze(entry);
-  const month = auditMonthOf(entry.timestamp);
-  await kv.set(KV.auditMonth(month), entry.id, entry);
-  await markAuditMonth(kv, month);
+  return entry;
+}
+
+function notifyAuditListeners(entry: AuditEntry): void {
   const listeners = auditRecordedListener ? [auditRecordedListener, ...auditListeners] : [...auditListeners];
   for (const listener of listeners) {
     try {
@@ -223,6 +228,43 @@ export async function recordAudit(
       reportListenerFailure(err);
     }
   }
+}
+
+export function writeAuditSync(
+  kv: AuditSyncKV,
+  operation: AuditEntry["operation"],
+  functionId: string,
+  targetIds: string[],
+  details: Record<string, unknown> = {},
+  qualityScore?: number,
+  userId?: string,
+): AuditEntry {
+  const entry = createAuditEntry(operation, functionId, targetIds, details, qualityScore, userId);
+  const month = auditMonthOf(entry.timestamp);
+  kv.set(KV.auditMonth(month), entry.id, entry);
+  const index = kv.get<{ months?: unknown }>(KV.auditMonths, "index");
+  const months = Array.isArray(index?.months) ? index.months.filter((value): value is string => typeof value === "string") : [];
+  if (!months.includes(month)) {
+    kv.set(KV.auditMonths, "index", { months: [...months, month].sort() });
+  }
+  notifyAuditListeners(entry);
+  return entry;
+}
+
+export async function recordAudit(
+  kv: StateKV,
+  operation: AuditEntry["operation"],
+  functionId: string,
+  targetIds: string[],
+  details: Record<string, unknown> = {},
+  qualityScore?: number,
+  userId?: string,
+): Promise<AuditEntry> {
+  const entry = createAuditEntry(operation, functionId, targetIds, details, qualityScore, userId);
+  const month = auditMonthOf(entry.timestamp);
+  await kv.set(KV.auditMonth(month), entry.id, entry);
+  await markAuditMonth(kv, month);
+  notifyAuditListeners(entry);
   return entry;
 }
 

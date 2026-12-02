@@ -14,6 +14,26 @@ type TransactionKV = {
   list<T = unknown>(scope: string): Promise<T[]>;
 };
 
+export type SyncTransactionKV = {
+  get<T = unknown>(scope: string, key: string): T | null;
+  set<T = unknown>(scope: string, key: string, data: T): void;
+  delete(scope: string, key: string): boolean;
+  list<T = unknown>(scope: string): T[];
+};
+
+export type DeferredMutation = {
+  scope: string;
+  key: string;
+  condition: (value: unknown) => boolean;
+  apply: (tx: SyncTransactionKV) => void;
+};
+
+type DeferredOutcome = {
+  retainOnFailure: DeferredMutation[];
+  retainOnSuccess: DeferredMutation[];
+  changed: boolean;
+};
+
 type TransactionResult<T> =
   | { committed: true; result: T }
   | { committed: false };
@@ -81,6 +101,28 @@ function writeStoreAtomic(path: string, store: Store): void {
   }
 }
 
+function syncTransactionKV(store: Store): SyncTransactionKV {
+  const entriesFor = (scope: string): Map<string, unknown> => {
+    if (!store.has(scope)) store.set(scope, new Map());
+    return store.get(scope)!;
+  };
+  return {
+    get<T = unknown>(scope: string, key: string): T | null {
+      return (store.get(scope)?.get(key) as T) ?? null;
+    },
+    set<T = unknown>(scope: string, key: string, data: T): void {
+      entriesFor(scope).set(key, data);
+    },
+    delete(scope: string, key: string): boolean {
+      return store.get(scope)?.delete(key) ?? false;
+    },
+    list<T = unknown>(scope: string): T[] {
+      const entries = store.get(scope);
+      return entries ? (Array.from(entries.values()) as T[]) : [];
+    },
+  };
+}
+
 function transactionKV(store: Store): TransactionKV {
   const entriesFor = (scope: string): Map<string, unknown> => {
     if (!store.has(scope)) store.set(scope, new Map());
@@ -110,6 +152,7 @@ export class InMemoryKV {
   private diskStamp: string | null = null;
   private diskLoaded = false;
   private pending: Pending = new Map();
+  private deferredMutations: DeferredMutation[] = [];
   private memoryTransactionTail: Promise<void> = Promise.resolve();
 
   constructor(private persistPath?: string) {
@@ -196,7 +239,39 @@ export class InMemoryKV {
     return Array.from(entries.values()) as T[];
   }
 
+  private ensureLockParent(lockPath: string): void {
+    const dir = dirname(lockPath);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  }
+
+  private applyDeferredMutations(store: Store): DeferredOutcome {
+    const outcome: DeferredOutcome = { retainOnFailure: [], retainOnSuccess: [], changed: false };
+    if (this.deferredMutations.length === 0) return outcome;
+    const tx = syncTransactionKV(store);
+    for (const mutation of this.deferredMutations) {
+      try {
+        if (!mutation.condition(tx.get(mutation.scope, mutation.key))) continue;
+        mutation.apply(tx);
+        outcome.changed = true;
+        outcome.retainOnFailure.push(mutation);
+      } catch {
+        outcome.retainOnFailure.push(mutation);
+        outcome.retainOnSuccess.push(mutation);
+      }
+    }
+    return outcome;
+  }
+
+  deferMutation(mutation: DeferredMutation): void {
+    if (!this.persistPath) return;
+    this.deferredMutations = this.deferredMutations.filter(
+      (existing) => existing.scope !== mutation.scope || existing.key !== mutation.key,
+    );
+    this.deferredMutations.push(mutation);
+  }
+
   private acquireLock(lockPath: string): number {
+    this.ensureLockParent(lockPath);
     let lockFd: number | undefined;
     for (let attempt = 0; attempt <= 50; attempt++) {
       try {
@@ -210,11 +285,18 @@ export class InMemoryKV {
     if (lockFd === undefined) {
       throw new Error(`Fallback store is busy. Retry the save. If no MCP process is writing, remove ${lockPath}`);
     }
-    writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
+    try {
+      writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
+    } catch (err) {
+      try { closeSync(lockFd); } catch {}
+      try { rmSync(lockPath, { force: true }); } catch {}
+      throw err;
+    }
     return lockFd;
   }
 
   private async acquireLockAsync(lockPath: string): Promise<number> {
+    this.ensureLockParent(lockPath);
     let lockFd: number | undefined;
     for (let attempt = 0; attempt <= 50; attempt++) {
       try {
@@ -228,7 +310,13 @@ export class InMemoryKV {
     if (lockFd === undefined) {
       throw new Error(`Fallback store is busy. Retry the save. If no MCP process is writing, remove ${lockPath}`);
     }
-    writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
+    try {
+      writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
+    } catch (err) {
+      try { closeSync(lockFd); } catch {}
+      try { rmSync(lockPath, { force: true }); } catch {}
+      throw err;
+    }
     return lockFd;
   }
 
@@ -255,17 +343,21 @@ export class InMemoryKV {
 
   persist(): boolean {
     if (!this.persistPath) return false;
-    if (this.pending.size === 0) return true;
+    if (this.pending.size === 0 && this.deferredMutations.length === 0) return true;
     const lockPath = `${this.persistPath}.lock`;
     let lockFd: number | undefined;
+    let deferredOutcome: DeferredOutcome | undefined;
     try {
       lockFd = this.acquireLock(lockPath);
       const latest = cloneStore(readStoreSnapshot(this.persistPath).store);
+      deferredOutcome = this.applyDeferredMutations(latest);
       this.applyPending(latest);
       writeStoreAtomic(this.persistPath, latest);
       this.noteWrittenSnapshot(latest);
+      this.deferredMutations = deferredOutcome.retainOnSuccess;
       return true;
     } catch (err) {
+      if (deferredOutcome) this.deferredMutations = deferredOutcome.retainOnFailure;
       process.stderr.write(
         `[@agentmemory/mcp] Persist failed: ${err instanceof Error ? err.message : String(err)}\n`,
       );
@@ -293,16 +385,42 @@ export class InMemoryKV {
 
     const lockPath = `${this.persistPath}.lock`;
     let lockFd: number | undefined;
+    let deferredOutcome: DeferredOutcome | undefined;
     try {
       lockFd = await this.acquireLockAsync(lockPath);
-      const latest = cloneStore(readStoreSnapshot(this.persistPath).store);
+      const snapshot = readStoreSnapshot(this.persistPath);
+      const latest = cloneStore(snapshot.store);
+      deferredOutcome = this.applyDeferredMutations(latest);
       const committedPending = clonePending(this.pending);
       this.applyPending(latest);
-      const result = await fn(transactionKV(latest));
-      writeStoreAtomic(this.persistPath, latest);
-      this.noteWrittenSnapshot(latest, committedPending);
+      const tx = transactionKV(latest);
+      let mutated = false;
+      const trackedTx: TransactionKV = {
+        get: (scope, key) => tx.get(scope, key),
+        set: (scope, key, data) => {
+          mutated = true;
+          return tx.set(scope, key, data);
+        },
+        delete: async (scope, key) => {
+          const deleted = await tx.delete(scope, key);
+          if (deleted) mutated = true;
+          return deleted;
+        },
+        list: (scope) => tx.list(scope),
+      };
+      const result = await fn(trackedTx);
+      if (mutated || deferredOutcome.changed || committedPending.size > 0) {
+        writeStoreAtomic(this.persistPath, latest);
+        this.noteWrittenSnapshot(latest, committedPending);
+      } else {
+        this.diskStore = latest;
+        this.diskStamp = snapshot.stamp;
+        this.diskLoaded = true;
+      }
+      this.deferredMutations = deferredOutcome.retainOnSuccess;
       return { committed: true, result };
     } catch (err) {
+      if (deferredOutcome) this.deferredMutations = deferredOutcome.retainOnFailure;
       process.stderr.write(
         `[@agentmemory/mcp] Persist failed: ${err instanceof Error ? err.message : String(err)}\n`,
       );
