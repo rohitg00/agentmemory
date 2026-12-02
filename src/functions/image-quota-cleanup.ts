@@ -74,7 +74,7 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
             }
 
             const { hasRemainingImageReference } = await import("./image-refs.js");
-            let stillReferenced = true;
+            let stillReferenced = false;
             try {
               stillReferenced = await hasRemainingImageReference(kv, f.filePath);
             } catch (err) {
@@ -82,6 +82,7 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
                 filePath: f.filePath,
                 error: err instanceof Error ? err.message : String(err),
               });
+              return;
             }
             if (stillReferenced) {
               await kv.set(KV.imageRefs, f.filePath, 1);

@@ -525,6 +525,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         .map((id) => `obs:${id}`);
       const indexObs: CompressedObservation[] = [];
       const indexMems: Memory[] = [];
+      const vectorJobs: Awaited<ReturnType<typeof indexRecordKeywords>>["vectorJobs"] = [];
       const imagePins: string[] = [];
       const preflightError = await withKeyedLocks(sessionKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
@@ -694,6 +695,24 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           if (memory.isLatest === false) unindexMemory(memory.id);
           else indexMems.push(memory);
         });
+
+        try {
+          vectorJobs.push(...(await indexRecordKeywords(indexObs, indexMems)).vectorJobs);
+        } catch (err) {
+          logger.warn("Import keyword indexing failed; restart rebuild will recover", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        const indexImportedVectors = async () => {
+          try {
+            await indexVectorJobs(vectorJobs);
+          } catch (err) {
+            logger.warn("Import vector indexing failed; restart rebuild will recover", {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        };
+        if (!afterKeyedLock("mem:remember", indexImportedVectors)) await indexImportedVectors();
 
         await runChunked(importData.summaries, async (summary) => {
           if (strategy === "skip") {
@@ -882,25 +901,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       // rather than one giant Promise.all over 500k docs. Indexing
       // failures are logged, not fatal — the KV writes already committed
       // and the restart rebuild is the backstop.
-      let vectorJobs: Awaited<ReturnType<typeof indexRecordKeywords>>["vectorJobs"] = [];
-      try {
-        vectorJobs = (await indexRecordKeywords(indexObs, indexMems)).vectorJobs;
-      } catch (err) {
-        logger.warn("Import keyword indexing failed; restart rebuild will recover", {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-      const indexImportedVectors = async () => {
-        try {
-          await indexVectorJobs(vectorJobs);
-        } catch (err) {
-          logger.warn("Import vector indexing failed; restart rebuild will recover", {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      };
-      if (!afterKeyedLock("mem:remember", indexImportedVectors)) await indexImportedVectors();
-
       logger.info("Import complete", { strategy, ...stats });
       await recordAudit(kv, "import", "mem::import", [], {
         strategy,

@@ -229,6 +229,39 @@ it.each([false, true])("preserves retained files and counts on a failed write (e
   expect(await f.rows()).toHaveLength(existing ? 1 : 0);
 });
 
+it("does not persist a count when quota reconciliation fails", async () => {
+  const f = await fixture();
+  const list = f.kv.list;
+  f.kv.list = async (scope) => {
+    if (scope === KV.imageRefOwners) throw new Error("owner scan failed");
+    return list(scope);
+  };
+  age(f.path);
+  expect(await f.cleanup()).toMatchObject({ evicted: 0 });
+  expect(existsSync(f.path)).toBe(true);
+  expect(await f.count()).toBe(0);
+});
+
+it("indexes committed memories when a later summary write fails", async () => {
+  const f = await fixture();
+  const memory: Memory = {
+    id: "mem_indexed_before_summary_failure", type: "fact", title: "zebrafact", content: "zebrafact",
+    concepts: [], files: [], sessionIds: [SESSION], strength: 5, version: 1, isLatest: true,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  f.data.memories = [memory];
+  f.data.summaries = [{ sessionId: SESSION, summary: "summary", createdAt: new Date().toISOString() } as never];
+  const set = f.kv.set;
+  f.kv.set = async (scope, key, row) => {
+    if (scope === KV.summaries) throw new Error("summary write failed");
+    return set(scope, key, row);
+  };
+  await expect(f.import()).rejects.toThrow("summary write failed");
+  expect(await f.kv.get(KV.memories, memory.id)).toMatchObject({ id: memory.id });
+  const { getSearchIndex } = await import("../src/functions/search.js");
+  expect(getSearchIndex().has(memory.id)).toBe(true);
+});
+
 it("keeps image ownership when replace cannot delete an old row", async () => {
   const f = await fixture();
   await f.import();
