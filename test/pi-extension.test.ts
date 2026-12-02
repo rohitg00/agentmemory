@@ -236,4 +236,134 @@ describe("Pi extension", () => {
     vi.stubEnv("AGENTMEMORY_CREDENTIAL_MODE", "explicit"); expect(resolveSecret("http://127.0.0.1")).toBe("");
     expect(resolveSecret("http://127.0.0.1", "explicit-fixture")).toBe("explicit-fixture");
   });
+
+  describe("health probe", () => {
+    const url = "http://127.0.0.1:43393";
+    const requested: string[] = [];
+    function answers(routes: Record<string, () => Response | Promise<Response>>) {
+      requested.length = 0;
+      vi.mocked(fetch).mockImplementation(async input => {
+        const route = new URL(String(input)).pathname;
+        requested.push(route);
+        const handler = routes[route];
+        if (!handler) throw new Error(`unexpected request ${route}`);
+        return handler();
+      });
+    }
+    const status = (code: number) => () => new Response(JSON.stringify({ error: { code: String(code) } }), { status: code });
+    const ok = (body: unknown = { status: "ok" }) => () => Response.json(body);
+    const failure = (code: string, message = "fetch failed") => () => { throw Object.assign(new TypeError(message), { cause: { code } }); };
+    async function memoryHealth() {
+      const { tools } = extension();
+      return await tools.get("memory_health").execute("health", {});
+    }
+
+    it("reports a healthy server", async () => {
+      answers({ "/agentmemory/livez": ok(), "/agentmemory/health": ok({ status: "healthy", version: "0.9.34" }) });
+      const result = await memoryHealth();
+      expect(requested).toEqual(["/agentmemory/livez", "/agentmemory/health"]);
+      expect(result.content[0].text).toBe("agentmemory status: healthy (v0.9.34)");
+      expect(result.details).toMatchObject({ ok: true, state: "healthy", status: 200, path: "/agentmemory/health", health: { status: "healthy", version: "0.9.34" } });
+      expect(result.details.elapsedMs).toEqual(expect.any(Number));
+    });
+
+    it("reports auth needed when health answers 401 or 403", async () => {
+      for (const code of [401, 403]) {
+        answers({ "/agentmemory/livez": ok(), "/agentmemory/health": status(code) });
+        const result = await memoryHealth();
+        expect(result.content[0].text).toBe(`agentmemory is up at ${url}, auth needed: /agentmemory/health answered HTTP ${code}. Check AGENTMEMORY_SECRET.`);
+        expect(result.details).toMatchObject({ ok: false, state: "auth-needed", status: code, path: "/agentmemory/health" });
+      }
+    });
+
+    it("reports auth needed on livez and skips health", async () => {
+      answers({ "/agentmemory/livez": status(401) });
+      const result = await memoryHealth();
+      expect(requested).toEqual(["/agentmemory/livez"]);
+      expect(result.content[0].text).toBe(`agentmemory is up at ${url}, auth needed: /agentmemory/livez answered HTTP 401. Check AGENTMEMORY_SECRET.`);
+      expect(result.details).toMatchObject({ ok: false, state: "auth-needed", status: 401, path: "/agentmemory/livez" });
+    });
+
+    it("reports a wrong route when livez answers 404", async () => {
+      answers({ "/agentmemory/livez": status(404) });
+      const result = await memoryHealth();
+      expect(requested).toEqual(["/agentmemory/livez"]);
+      expect(result.content[0].text).toBe(`agentmemory is up at ${url}, wrong route: /agentmemory/livez answered HTTP 404. AGENTMEMORY_URL must be the host root, with no path.`);
+      expect(result.details).toMatchObject({ ok: false, state: "wrong-route", status: 404, path: "/agentmemory/livez" });
+    });
+
+    it("reports a server error when livez answers 5xx", async () => {
+      answers({ "/agentmemory/livez": status(503) });
+      const result = await memoryHealth();
+      expect(result.content[0].text).toBe(`agentmemory is up at ${url}, server error: /agentmemory/livez answered HTTP 503.`);
+      expect(result.details).toMatchObject({ ok: false, state: "server-error", status: 503, path: "/agentmemory/livez" });
+    });
+
+    it("reports a server error when health answers 5xx", async () => {
+      answers({ "/agentmemory/livez": ok(), "/agentmemory/health": status(500) });
+      const result = await memoryHealth();
+      expect(result.content[0].text).toBe(`agentmemory is up at ${url}, server error: /agentmemory/health answered HTTP 500.`);
+      expect(result.details).toMatchObject({ ok: false, state: "server-error", status: 500, path: "/agentmemory/health" });
+    });
+
+    it("reports a timeout with the milliseconds used", async () => {
+      answers({ "/agentmemory/livez": ok(), "/agentmemory/health": () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); } });
+      const result = await memoryHealth();
+      expect(result.content[0].text).toBe(`agentmemory gave no answer at ${url} within 1500 ms (/agentmemory/health).`);
+      expect(result.details).toMatchObject({ ok: false, state: "timeout", status: 0, path: "/agentmemory/health" });
+    });
+
+    it("reports a name that does not resolve", async () => {
+      vi.stubEnv("AGENTMEMORY_URL", "http://memory.example.invalid:3111/");
+      for (const code of ["ENOTFOUND", "EAI_AGAIN"]) {
+        answers({ "/agentmemory/livez": failure(code) });
+        const result = await memoryHealth();
+        expect(result.content[0].text).toBe("agentmemory name memory.example.invalid does not resolve (AGENTMEMORY_URL http://memory.example.invalid:3111).");
+        expect(result.details).toMatchObject({ ok: false, state: "dns-error", status: 0, path: "/agentmemory/livez" });
+      }
+    });
+
+    it("reports a failed connection with the cause code, or the message without one", async () => {
+      answers({ "/agentmemory/livez": failure("ECONNREFUSED") });
+      let result = await memoryHealth();
+      expect(result.content[0].text).toBe(`agentmemory connection to ${url} failed: ECONNREFUSED (/agentmemory/livez).`);
+      expect(result.details).toMatchObject({ ok: false, state: "connection-error", status: 0, path: "/agentmemory/livez" });
+      answers({ "/agentmemory/livez": () => { throw new Error("socket closed"); } });
+      result = await memoryHealth();
+      expect(result.content[0].text).toBe(`agentmemory connection to ${url} failed: socket closed (/agentmemory/livez).`);
+    });
+
+    it("never says unreachable for a server that answered with an HTTP status", async () => {
+      for (const code of [401, 403, 404, 500, 502, 503]) {
+        for (const routes of [{ "/agentmemory/livez": status(code) }, { "/agentmemory/livez": ok(), "/agentmemory/health": status(code) }]) {
+          answers(routes);
+          const result = await memoryHealth();
+          expect(result.content[0].text).not.toMatch(/unreachable/i);
+          expect(result.details.status).toBe(code);
+        }
+      }
+    });
+
+    it("shows the status bar off only when the state is not healthy", async () => {
+      answers({ "/agentmemory/livez": ok(), "/agentmemory/health": ok({ status: "healthy" }) });
+      let { handlers, ctx } = extension();
+      await handlers.get("session_start")!({}, ctx);
+      expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("agentmemory", "🧠 agentmemory");
+      answers({ "/agentmemory/livez": ok(), "/agentmemory/health": status(401) });
+      ({ handlers, ctx } = extension());
+      await handlers.get("session_start")!({}, ctx);
+      expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("agentmemory", "🧠 agentmemory off");
+    });
+
+    it("prints the same classification from /agentmemory-status", async () => {
+      answers({ "/agentmemory/livez": ok(), "/agentmemory/health": status(401) });
+      let { commands, ctx } = extension();
+      await commands.get("agentmemory-status").handler("", ctx);
+      expect(ctx.ui.notify).toHaveBeenLastCalledWith(`agentmemory is up at ${url}, auth needed: /agentmemory/health answered HTTP 401. Check AGENTMEMORY_SECRET.`, "warning");
+      answers({ "/agentmemory/livez": ok(), "/agentmemory/health": ok({ status: "healthy", version: "0.9.34" }) });
+      ({ commands, ctx } = extension());
+      await commands.get("agentmemory-status").handler("", ctx);
+      expect(ctx.ui.notify).toHaveBeenLastCalledWith("agentmemory healthy v0.9.34", "info");
+    });
+  });
 });
