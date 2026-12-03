@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { KV } from "../src/state/schema.js";
+import type { CompressedObservation, Session } from "../src/types.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
 vi.mock("../src/logger.js", () => ({
@@ -19,6 +20,67 @@ async function setup() {
 describe("mem::remember supersession and recall hygiene", () => {
   beforeEach(() => {
     vi.resetModules();
+  });
+
+  describe("BM25 duplicate candidates", () => {
+    const sharedOpening = "canary gates protect releases ".repeat(10);
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function setupWithIndexedMemory(content: string) {
+      const { sdk, kv, search } = await setup();
+      const first = (await sdk.trigger("mem::remember", { content })) as {
+        memory: { id: string };
+      };
+      await search.rebuildIndex(kv as never);
+      expect(search.isMemoryIndexReady()).toBe(true);
+      return { sdk, kv, search, index: search.getSearchIndex(), firstId: first.memory.id };
+    }
+
+    it("supersedes a near-duplicate that observations crowd out of the top 50", async () => {
+      const content = sharedOpening + "Review each deployment after staging confirms steady response times.";
+      const { sdk, kv, search, index, firstId } = await setupWithIndexedMemory(content);
+      // A session observes its own saves, so the saved text comes back in the
+      // tool call and its result. Each observation here repeats the text of the
+      // next save, which makes every one of them score above the memory.
+      const sessionId = "sess-crowd";
+      await kv.set(KV.sessions, sessionId, {
+        id: sessionId,
+        project: "crowd",
+        cwd: "/tmp",
+        startedAt: new Date().toISOString(),
+        status: "completed",
+        observationCount: 60,
+      } as Session);
+      for (let i = 0; i < 60; i++) {
+        const id = `obs_crowd_${i}`;
+        await kv.set(KV.observations(sessionId), id, {
+          id,
+          sessionId,
+          timestamp: new Date().toISOString(),
+          type: "file_write",
+          title: "memory_save",
+          facts: [],
+          narrative: `${content} Record approval. `.repeat(3),
+          concepts: [],
+          files: [],
+          importance: 5,
+        } as CompressedObservation);
+      }
+      await search.rebuildIndex(kv as never);
+      expect(index.size).toBe(61);
+      const lookup = vi.spyOn(index, "search");
+
+      const result = await sdk.trigger("mem::remember", { content: content + " Record approval." });
+
+      expect(lookup.mock.results[0]?.value.map((hit) => hit.obsId)).toContain(firstId);
+      expect(result).toMatchObject({
+        success: true,
+        memory: { supersedes: [firstId], version: 2 },
+      });
+    });
   });
 
   it("removes the superseded version from the search index", async () => {
