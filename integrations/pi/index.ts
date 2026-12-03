@@ -1,6 +1,6 @@
 import { deriveEventId } from "../../src/capture/event-id.js";
 import { generateId } from "../../src/state/schema.js";
-import { scrubRecord } from "../../src/functions/privacy.js";
+import { scrubRecord, stripPrivateData } from "../../src/functions/privacy.js";
 import { cleanCapture, createCapture } from "../../src/capture/client.js";
 import { shouldCaptureTool, captureOutputMax, truncateCaptureOutput, preCompactBudget } from "../../src/hooks/_capture-filter.js";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
+import { validateHeaderValue } from "node:http";
 import { guardPlaintextBearerAuth, resolveSecret } from "./security.js";
 
 function repositoryRoot(dir: string, top: string, gitDir?: string, commonDir?: string): string {
@@ -109,68 +110,142 @@ function formatLessons(lessons: NonNullable<SmartSearchResponse["lessons"]>): st
   ].join("\n");
 }
 
-async function requestAgentMemory(pathname: string, options: { method?: "GET" | "POST"; body?: unknown; timeoutMs?: number } = {}) {
-  const baseUrl = getBaseUrl();
-  const secret = resolveSecret(baseUrl, process.env.AGENTMEMORY_SECRET);
+async function requestAgentMemory(pathname: string, options: {
+  method?: "GET" | "POST";
+  body?: unknown;
+  timeoutMs?: number;
+  probe?: { baseUrl: string; secret: string };
+} = {}) {
+  const baseUrl = options.probe?.baseUrl ?? getBaseUrl();
+  const secret = options.probe?.secret ?? resolveSecret(baseUrl, process.env.AGENTMEMORY_SECRET);
   try {
     guardPlaintextBearerAuth(baseUrl, secret);
     const response = await fetch(`${baseUrl}/agentmemory/${pathname}`, {
       method: options.method || "POST",
-      redirect: "error",
+      redirect: options.probe ? "manual" : "error",
       headers: { ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}), ...(secret ? { Authorization: `Bearer ${secret}` } : {}) },
       body: options.body !== undefined ? JSON.stringify(scrubRecord(options.body, { scrubKeys: true })) : undefined,
       signal: AbortSignal.timeout(options.timeoutMs ?? 3000),
     });
-    return { status: response.status, body: await response.json().catch(() => null), error: undefined as unknown };
-  } catch (error) { return { status: 0, body: null, error }; }
+    return {
+      status: response.status,
+      body: await response.json().catch(() => null),
+      contentType: options.probe ? response.headers.get("content-type") : null,
+    };
+  } catch (error) {
+    return { status: 0, body: null, error };
+  }
 }
 
-type HealthState = "healthy" | "auth-needed" | "wrong-route" | "server-error" | "timeout" | "dns-error" | "connection-error";
+type HealthState = "healthy" | "auth-needed" | "wrong-route" | "server-error" | "timeout" | "dns-error" | "connection-error" | "invalid-credential" | "bad-response" | "redirect";
 type HealthProbe = { ok: boolean; state: HealthState; text: string; status: number; path: string; elapsedMs: number; health?: HealthResponse };
+type ProbeMessage = Pick<HealthProbe, "state" | "text">;
 
 const HEALTH_TIMEOUT_MS = 1500;
+const CONNECTION_CAUSE_CODES = new Set([
+  "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "EPIPE",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
 
-// Names what happened to one probe request. An answered HTTP status never
-// reads as "unreachable": the server is up and the text says which status.
-function describeFailure(error: unknown, pathname: string, baseUrl: string): Pick<HealthProbe, "state" | "text"> {
-  const failure = error as { name?: string; message?: string; code?: string; cause?: { code?: string } } | undefined;
+function validBearer(secret: string): boolean {
+  if (/\p{Cc}/u.test(secret)) return false;
+  try {
+    validateHeaderValue("Authorization", `Bearer ${secret}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function describeFailure(error: unknown, pathname: string, baseUrl: string, hostname: string): ProbeMessage {
+  const failure = error as { name?: string; code?: string; cause?: { code?: string } } | undefined;
   const code = failure?.cause?.code ?? failure?.code;
   if (failure?.name === "TimeoutError") return { state: "timeout", text: `agentmemory gave no answer at ${baseUrl} within ${HEALTH_TIMEOUT_MS} ms (${pathname}).` };
   if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
-    let host = baseUrl;
-    try { host = new URL(baseUrl).hostname; } catch { /* keep the raw URL */ }
-    return { state: "dns-error", text: `agentmemory name ${host} does not resolve (AGENTMEMORY_URL ${baseUrl}).` };
+    return { state: "dns-error", text: `agentmemory name ${hostname} does not resolve (AGENTMEMORY_URL ${baseUrl}).` };
   }
-  return { state: "connection-error", text: `agentmemory connection to ${baseUrl} failed: ${code ?? failure?.message ?? String(error)} (${pathname}).` };
+  const reason = code && CONNECTION_CAUSE_CODES.has(code) ? code : "network request failed";
+  return { state: "connection-error", text: `agentmemory connection to ${baseUrl} failed: ${reason} (${pathname}).` };
 }
 
-function describeStatus(status: number, pathname: string, baseUrl: string): Pick<HealthProbe, "state" | "text"> {
+function healthStatus(body: HealthResponse | null): string | undefined {
+  return [body?.status, body?.health?.status].find(
+    value => typeof value === "string" && /^[A-Za-z0-9 _-]{1,64}$/.test(value) && value.trim(),
+  );
+}
+
+function describeStatus(status: number, pathname: string, baseUrl: string, reportedStatus?: string): ProbeMessage {
   const up = `agentmemory is up at ${baseUrl}`;
   if (status === 401 || status === 403) return { state: "auth-needed", text: `${up}, auth needed: ${pathname} answered HTTP ${status}. Check AGENTMEMORY_SECRET.` };
   if (status === 404 && pathname.endsWith("/livez")) return { state: "wrong-route", text: `${up}, wrong route: ${pathname} answered HTTP 404. AGENTMEMORY_URL must be the host root, with no path.` };
-  return { state: "server-error", text: `${up}, server error: ${pathname} answered HTTP ${status}.` };
+  if (status >= 300 && status < 400) return { state: "redirect", text: `${up}, redirect: ${pathname} answered HTTP ${status}. Check AGENTMEMORY_URL.` };
+  return {
+    state: "server-error",
+    text: `${up}, server error: ${pathname} answered HTTP ${status}.${reportedStatus ? ` Status: ${reportedStatus}.` : ""}`,
+  };
 }
 
-// livez needs no bearer, so it tells "server down" from "server up, auth
-// needed". health follows only when livez answered 2xx.
 async function probeHealth(): Promise<HealthProbe> {
   const baseUrl = getBaseUrl();
-  const started = Date.now();
-  let health: HealthResponse | undefined;
-  let last = { path: "/agentmemory/livez", status: 0 };
-  for (const name of ["livez", "health"]) {
-    const pathname = `/agentmemory/${name}`;
-    const result = await requestAgentMemory(name, { method: "GET", timeoutMs: HEALTH_TIMEOUT_MS });
-    last = { path: pathname, status: result.status };
-    const found = result.status === 0 ? describeFailure(result.error, pathname, baseUrl)
-      : result.status < 200 || result.status >= 300 ? describeStatus(result.status, pathname, baseUrl) : undefined;
-    if (found) return { ok: false, ...found, ...last, elapsedMs: Date.now() - started };
-    if (name === "health") health = result.body as HealthResponse | undefined;
+  const secret = resolveSecret(baseUrl, process.env.AGENTMEMORY_SECRET);
+  const fragments = secret.split(/\p{Cc}+/u).filter(Boolean);
+  const redact = (text: string) => fragments.reduce((safe, fragment) => safe.replaceAll(fragment, "[REDACTED_SECRET]"), text);
+  let url: URL | undefined;
+  try { url = new URL(baseUrl); } catch { /* use the fixed invalid-URL label */ }
+  let displayUrl = "<invalid AGENTMEMORY_URL>";
+  if (url && (url.protocol === "http:" || url.protocol === "https:")) {
+    displayUrl = url.username || url.password || url.search || url.hash || /\p{Cc}/u.test(baseUrl)
+      ? `${url.origin}${url.pathname.replace(/\/+$/, "")}`
+      : baseUrl;
   }
-  return {
-    ok: true, state: "healthy", ...last, elapsedMs: Date.now() - started, health,
-    text: `agentmemory status: ${health?.status || health?.health?.status || "unknown"}${health?.version ? ` (v${health.version})` : ""}`,
-  };
+  const started = Date.now();
+  let path = "/agentmemory/livez";
+  let status = 0;
+  let health: HealthResponse | undefined;
+  const finish = ({ state, text }: ProbeMessage): HealthProbe => ({
+    ok: state === "healthy", state, text: redact(text), status, path, elapsedMs: Date.now() - started,
+    ...(health ? { health } : {}),
+  });
+
+  if (!validBearer(secret)) {
+    return finish({
+      state: "invalid-credential",
+      text: `agentmemory did not call ${displayUrl}: AGENTMEMORY_SECRET is not a valid header value (a line break or a control character). Check the secret.`,
+    });
+  }
+
+  for (const name of ["livez", "health"]) {
+    path = `/agentmemory/${name}`;
+    const result = await requestAgentMemory(name, { method: "GET", timeoutMs: HEALTH_TIMEOUT_MS, probe: { baseUrl, secret } });
+    status = result.status;
+    if (status === 0) return finish(describeFailure(result.error, path, displayUrl, url?.hostname ?? displayUrl));
+
+    const body = result.body as HealthResponse | null;
+    const reported = healthStatus(body);
+    const missingHealthRoute = name === "health" && status === 404;
+    if (!missingHealthRoute && (status < 200 || status >= 300)) {
+      return finish(describeStatus(status, path, displayUrl, status >= 500 && reported && redact(reported) === reported ? reported : undefined));
+    }
+    if (missingHealthRoute || body === null || (name === "health" && !reported)) {
+      const expected = body === null && !missingHealthRoute ? "valid JSON" : "an AgentMemory health body";
+      const mediaType = result.contentType?.split(";", 1)[0].trim();
+      const displayType = mediaType && /^[\w!#$&^.+-]{1,63}\/[\w!#$&^.+-]{1,63}$/.test(mediaType) && redact(mediaType) === mediaType
+        ? mediaType : (result.contentType ? "unrecognized" : "missing");
+      return finish({
+        state: "bad-response",
+        text: `agentmemory is up at ${displayUrl}, bad response: ${path} did not return ${expected} (Content-Type: ${displayType}).`,
+      });
+    }
+    if (name === "health") {
+      health = scrubRecord(body, { scrubKeys: true, strip: value => stripPrivateData(redact(value)) });
+    }
+  }
+
+  return finish({
+    state: "healthy",
+    text: `agentmemory status: ${healthStatus(health ?? null) ?? "unknown"}${typeof health?.version === "string" && health.version ? ` (v${health.version})` : ""}`,
+  });
 }
 
 async function callAgentMemory<T>(pathname: string, options?: Parameters<typeof requestAgentMemory>[1]): Promise<T | null> {
@@ -323,7 +398,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
       }
       const health = probe.health;
       ctx.ui.notify(
-        `agentmemory ${health?.status || health?.health?.status || "unknown"}${health?.version ? ` v${health.version}` : ""}`,
+        `agentmemory ${healthStatus(health ?? null) ?? "unknown"}${typeof health?.version === "string" && health.version ? ` v${health.version}` : ""}`,
         "info",
       );
     },
