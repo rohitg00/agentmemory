@@ -353,16 +353,15 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.34
+### What's new in 0.9.35
 
-- **Search sees every memory:** flow-compressed memories are indexed, superseded ones leave the index, and failed index sessions retry.
-- **Safer deletes:** governance delete, evict, auto-forget and retention deletes hold the remember lock, and auto-forget stays within one project and agent.
-- **Long sessions keep capturing:** the session cap evicts the lowest-value observations instead of refusing writes.
-- **Capture survives a restart:** a stop or restart no longer drops queued observations, and the Agent SDK fallback never overrides a provider key you set.
-- **Compression accepts real code:** shell and generic syntax such as `2>&1` and `Vec<Row>` no longer fails to parse.
-- **Orca plugin and native Windows connect:** a memory panel for Orca, and `agentmemory connect` on Windows.
+- **Smaller graph index:** new retrieval index builds need about a third of the disk and memory of the 0.9.34 layout.
+- **Graph budget you can raise:** `AGENTMEMORY_GRAPH_BUDGET_MS` sets how long search waits for the graph, and responses say when it was skipped.
+- **`connect` keeps your settings:** config files with comments, such as Zed's, are merged instead of replaced.
+- **Newer OpenAI models work:** calls retry with `max_completion_tokens` when `max_tokens` is rejected.
+- **Windows:** Hermes mirroring works, and CI runs the unit tests on Windows.
 
-[Release notes and contributor credits](https://github.com/rohitg00/agentmemory/releases/tag/v0.9.34).
+[Release notes and contributor credits](https://github.com/rohitg00/agentmemory/releases/tag/v0.9.35).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
