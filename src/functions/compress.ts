@@ -14,6 +14,7 @@ import { scoreCompression } from "../eval/quality.js";
 import { compressWithRetry } from "../eval/self-correct.js";
 import type { MetricsStore } from "../eval/metrics-store.js";
 import { logger } from "../logger.js";
+import { withLlmDeadline } from "../providers/_fetch.js";
 import { emitLiveEvent } from "../viewer/live-events.js";
 import { withoutObservationSource } from "./observation-source.js";
 import { budgetLiveObservationSource } from "./observation-source-budget.js";
@@ -80,7 +81,7 @@ export function registerCompressFunction(
       if (remaining <= 0) throw new Error("compression_timeout");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        return await Promise.race([work(), new Promise<never>((_, reject) => {
+        return await Promise.race([withLlmDeadline(deadline, work), new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("compression_timeout")), remaining);
         })]);
       } finally { clearTimeout(timer); }

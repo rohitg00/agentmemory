@@ -1,4 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { getEnvVar } from "../config.js";
+
+const callerDeadline = new AsyncLocalStorage<number>();
+
+export function withLlmDeadline<T>(deadline: number, work: () => Promise<T>): Promise<T> {
+  const outer = callerDeadline.getStore();
+  return callerDeadline.run(outer === undefined ? deadline : Math.min(outer, deadline), work);
+}
+
+export function llmCallerDeadline(): number | undefined {
+  return callerDeadline.getStore();
+}
 
 // Bounded retry for transient rate-limit / unavailable responses. Attempts is
 // total tries (initial + retries). Retries are bounded by a TOTAL elapsed

@@ -31,6 +31,7 @@ Output XML:
 
 import { getXmlTag, getXmlChildren } from "../prompts/xml.js";
 import { logger } from "../logger.js";
+import { withLlmDeadline } from "../providers/_fetch.js";
 
 function parseMemoryXml(
   xml: string,
@@ -158,10 +159,10 @@ export function registerConsolidateFunction(
         try {
           llmCallCount++;
           const response = await Promise.race([
-            provider.compress(
+            withLlmDeadline(Date.now() + 30_000, () => provider.compress(
               CONSOLIDATION_SYSTEM,
               `Concept: "${concept}"\n\nObservations:\n${prompt}`,
-            ),
+            )),
             new Promise<never>((_, reject) => {
               timer = setTimeout(() => reject(new Error("compress timeout")), 30_000);
             }),

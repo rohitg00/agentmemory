@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { llmTimeoutBudgetMs } from "../src/providers/_fetch.js";
+import { llmCallerDeadline, llmTimeoutBudgetMs, withLlmDeadline } from "../src/providers/_fetch.js";
 import {
   OpenRouterProvider,
   incompleteRetryBudget,
@@ -52,15 +52,26 @@ function sentBodies(fetch: ReturnType<typeof respond>): Array<Record<string, unk
   );
 }
 
+const ISOLATED_ENV = [
+  "OPENROUTER_RETRY_INCOMPLETE",
+  "OPENROUTER_REASONING_EFFORT",
+  "AGENTMEMORY_LLM_TIMEOUT_MS",
+  "MAX_TOKENS",
+] as const;
+let savedEnv: Record<string, string | undefined> = {};
+
 beforeEach(() => {
+  savedEnv = Object.fromEntries(ISOLATED_ENV.map((key) => [key, process.env[key]]));
+  for (const key of ISOLATED_ENV) delete process.env[key];
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
-  delete process.env["OPENROUTER_RETRY_INCOMPLETE"];
-  delete process.env["OPENROUTER_REASONING_EFFORT"];
-  delete process.env["AGENTMEMORY_LLM_TIMEOUT_MS"];
+  for (const key of ISOLATED_ENV) {
+    if (savedEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedEnv[key];
+  }
 });
 
 describe("OpenRouter incomplete completion retry", () => {
@@ -115,6 +126,21 @@ describe("OpenRouter incomplete completion retry", () => {
     respond(cutMidAnswer, longer);
     const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
     expect(await provider.compress("s", "u")).toBe("<facts>longer partial");
+  });
+
+  it("keeps the first partial answer when the retry is shorter and still cut off", async () => {
+    const shorter = {
+      choices: [{ finish_reason: "length", message: { content: "<f" } }],
+    };
+    respond(cutMidAnswer, shorter);
+    const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
+    expect(await provider.compress("s", "u")).toBe("<facts>partial");
+  });
+
+  it("takes a complete retry answer even when it is shorter", async () => {
+    respond(cutMidAnswer, { choices: [{ finish_reason: "stop", message: { content: "<f/>" } }] });
+    const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
+    expect(await provider.compress("s", "u")).toBe("<f/>");
   });
 
   it("stops after one retry and reports the retry budget", async () => {
@@ -226,6 +252,63 @@ describe("OpenRouter retry deadline", () => {
     const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
     expect(await provider.compress("s", "u")).toBe("<facts>ok</facts>");
     expect(timeouts).toEqual([10_000, 3_000]);
+  });
+});
+
+describe("OpenRouter retry and the caller's deadline", () => {
+  it("nested caller deadlines keep the earliest one", async () => {
+    expect(llmCallerDeadline()).toBeUndefined();
+    await withLlmDeadline(5_000, () =>
+      withLlmDeadline(9_000, async () => {
+        expect(llmCallerDeadline()).toBe(5_000);
+      }),
+    );
+  });
+
+  it("skips the retry when the caller has too little time left", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const fetch = respond(cutMidAnswer);
+    const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
+    const result = await withLlmDeadline(now + 2_500, () => provider.compress("s", "u"));
+    expect(result).toBe("<facts>partial");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("limits the retry to the caller's remaining time minus a reserve", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timeouts: number[] = [];
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      timeouts.push(ms);
+      return realTimeout(ms);
+    });
+    respond(cutBeforeContent, complete);
+    const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
+    await withLlmDeadline(now + 10_000, () => provider.compress("s", "u"));
+    expect(timeouts).toEqual([60_000, 8_000]);
+  });
+
+  it("returns the first partial answer before the caller's timer when the retry hangs", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify(cutMidAnswer), { status: 200 }))
+      .mockImplementationOnce((_url, init) => new Promise<Response>((_, reject) => {
+        const signal = (init as RequestInit).signal!;
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }));
+    const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
+    const callerMs = 3_500;
+    const deadline = Date.now() + callerMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([
+      withLlmDeadline(deadline, () => provider.compress("s", "u")),
+      new Promise<string>((resolve) => {
+        timer = setTimeout(() => resolve("caller timed out"), callerMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    expect(result).toBe("<facts>partial");
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
 

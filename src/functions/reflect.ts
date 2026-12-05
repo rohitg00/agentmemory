@@ -20,6 +20,7 @@ import type {
 import { auditQueryDetails, recordAudit } from "./audit.js";
 import { REFLECT_SYSTEM, buildReflectPrompt } from "../prompts/reflect.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withLlmDeadline } from "../providers/_fetch.js";
 import { checkPayloadFrameSize, payloadByteLength } from "../state/frame-guard.js";
 
 export const INSIGHT_MAX_RESULTS = 500;
@@ -557,10 +558,12 @@ export function registerReflectFunctions(
         try {
           const prompt = buildReflectPrompt(cluster);
           callStart = Date.now();
-          const call = provider.summarize(REFLECT_SYSTEM, prompt);
           const response = deadline === undefined
-            ? await call
-            : await withinDeadline(call, deadline + REFLECT_CALL_GRACE_MS);
+            ? await provider.summarize(REFLECT_SYSTEM, prompt)
+            : await withinDeadline(
+              withLlmDeadline(deadline + REFLECT_CALL_GRACE_MS, () => provider.summarize(REFLECT_SYSTEM, prompt)),
+              deadline + REFLECT_CALL_GRACE_MS,
+            );
           slowestCallMs = Math.max(slowestCallMs, Date.now() - callStart);
           settled = true;
           clustersProcessed++;

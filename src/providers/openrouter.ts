@@ -1,10 +1,11 @@
 import { getEnvVar } from "../config.js";
 import type { MemoryProvider } from "../types.js";
-import { fetchWithTimeout, llmTimeoutBudgetMs } from "./_fetch.js";
+import { fetchWithTimeout, llmCallerDeadline, llmTimeoutBudgetMs } from "./_fetch.js";
 
 const RETRY_BUDGET_FLOOR = 4096;
 const RETRY_BUDGET_CEILING = 16384;
 const MIN_RETRY_WINDOW_MS = 1000;
+const CALLER_RESERVE_MS = 2000;
 const REASONING_EFFORTS = new Set([
   "max",
   "xhigh",
@@ -106,10 +107,13 @@ export class OpenRouterProvider implements MemoryProvider {
     const choice = first.choices?.[0];
     const partial = choice?.message?.content?.trim() ? choice.message.content : undefined;
     const retryBudget = this.retryBudgetFor(choice, partial);
+    const caller = llmCallerDeadline();
+    const retryDeadline =
+      caller === undefined ? deadline : Math.min(deadline, caller - CALLER_RESERVE_MS);
 
     if (
       retryBudget !== undefined &&
-      deadline - Date.now() >= MIN_RETRY_WINDOW_MS
+      retryDeadline - Date.now() >= MIN_RETRY_WINDOW_MS
     ) {
       console.warn(
         `[agentmemory] OpenRouter completion incomplete; retrying once ${JSON.stringify({
@@ -126,9 +130,9 @@ export class OpenRouterProvider implements MemoryProvider {
           systemPrompt,
           userPrompt,
           retryBudget,
-          deadline,
+          retryDeadline,
         );
-        if (second.choices?.[0]?.message?.content?.trim() || !partial) {
+        if (!partial || this.improves(second.choices?.[0], partial)) {
           return this.extract(second, retryBudget);
         }
       } catch (err) {
@@ -137,6 +141,12 @@ export class OpenRouterProvider implements MemoryProvider {
     }
 
     return this.extract(first, this.maxTokens);
+  }
+
+  private improves(retry: Choice | undefined, partial: string): boolean {
+    const content = retry?.message?.content;
+    if (!content?.trim()) return false;
+    return retry?.finish_reason !== "length" || content.length >= partial.length;
   }
 
   private retryBudgetFor(
