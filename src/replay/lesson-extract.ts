@@ -7,11 +7,11 @@ const LESSON_TRIGGER = new RegExp(
   `(?<![\\p{L}\\p{N}_\\-\\[\\]/|.\`'’@#])(?:${TRIGGER_WORDS})(?![\\p{L}\\p{N}_\\-\\[\\]/|\`]|\\.[\\p{L}\\p{N}])`,
   "iu",
 );
-const LEGACY_FRAGMENT_START = new RegExp(`^(?:${TRIGGER_WORDS})(?![\\p{L}\\p{N}_])`, "u");
+const LESSON_START = new RegExp(`^(?:${TRIGGER_WORDS})(?![\\p{L}\\p{N}_])`, "u");
 
 const BLOCK_MARKER = /^(?:[-*+•]|\d{1,3}[.)]|#{1,6}|>)\s+/;
 const HEADING_MARKER = /^#{1,6}\s/;
-const CODE_FENCE = /^(?:```|~~~)/;
+const CODE_FENCE = /^(`{3,}|~{3,})(.*)$/;
 const SENTENCE_END = new Set([".", "!", "?"]);
 const SENTENCE_CLOSERS = new Set([")", "]", "\"", "'", "”", "’", "*", "_", "`"]);
 const ABBREVIATIONS = new Set([
@@ -45,7 +45,7 @@ function splitBlocks(text: string): TextBlock[] {
   const blocks: TextBlock[] = [];
   let lines: string[] = [];
   let listItem = false;
-  let inFence = false;
+  let fence = "";
   const flush = () => {
     if (lines.length > 0) blocks.push({ text: lines.join(" "), listItem });
     lines = [];
@@ -53,12 +53,16 @@ function splitBlocks(text: string): TextBlock[] {
   };
   for (const line of text.split(/\r\n|\r|\n/)) {
     const trimmed = line.trim();
-    if (CODE_FENCE.test(trimmed)) {
-      flush();
-      inFence = !inFence;
+    const fenceMatch = CODE_FENCE.exec(trimmed);
+    if (fence) {
+      if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length && !fenceMatch[2].trim()) fence = "";
       continue;
     }
-    if (inFence) continue;
+    if (fenceMatch) {
+      flush();
+      fence = fenceMatch[1];
+      continue;
+    }
     if (!trimmed) {
       flush();
       continue;
@@ -76,13 +80,22 @@ function splitBlocks(text: string): TextBlock[] {
   return blocks;
 }
 
-function endsWithAbbreviation(text: string, start: number, dot: number): boolean {
+function abbreviationBeforeDot(text: string, start: number, dot: number): string | null {
   let from = dot;
   while (from > start && dot - from < 12 && !isSpace(text[from - 1])) from--;
-  if (from > start && !isSpace(text[from - 1])) return false;
+  if (from > start && !isSpace(text[from - 1])) return null;
   const token = text.slice(from, dot).replace(/^[("'“‘[]+/, "");
-  if (!token) return false;
-  return ABBREVIATIONS.has(token.toLowerCase()) || INITIALISM.test(token) || /^\p{Lu}$/u.test(token);
+  if (!token) return null;
+  const lower = token.toLowerCase();
+  return ABBREVIATIONS.has(lower) || INITIALISM.test(token) || /^\p{Lu}$/u.test(token) ? lower : null;
+}
+
+function continuesAfterAbbreviation(text: string, start: number, dot: number, next: number): boolean {
+  const abbreviation = abbreviationBeforeDot(text, start, dot);
+  if (!abbreviation) return false;
+  const following = text.slice(next, next + 24);
+  if (!/^\p{Lu}/u.test(following)) return true;
+  return abbreviation !== "etc" && !LESSON_START.test(following.replace(/^\p{Lu}/u, (c) => c.toLowerCase()));
 }
 
 function splitSentences(block: string): Sentence[] {
@@ -105,7 +118,7 @@ function splitSentences(block: string): Sentence[] {
     }
     let next = end;
     while (next < n && isSpace(block[next])) next++;
-    if (next < n && mark === "." && end === i + 1 && endsWithAbbreviation(block, start, i)) {
+    if (next < n && mark === "." && end === i + 1 && continuesAfterAbbreviation(block, start, i, next)) {
       i = next;
       continue;
     }
@@ -158,6 +171,3 @@ export function extractLessonSentences(text: string): string[] {
   return lessons;
 }
 
-export function isLegacyLessonFragment(content: string): boolean {
-  return LEGACY_FRAGMENT_START.test(content.trim()) || !isUsableLesson(content);
-}

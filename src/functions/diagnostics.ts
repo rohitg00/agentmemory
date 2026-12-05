@@ -7,7 +7,7 @@ import { recordAudit } from "./audit.js";
 import { findOrphanFacets, isFacetStillOrphan } from "./facets.js";
 import { collectAll } from "../state/kv.js";
 import { resetLessonIndex } from "./lessons.js";
-import { isLegacyLessonFragment } from "../replay/lesson-extract.js";
+import { isUsableLesson } from "../replay/lesson-extract.js";
 import type {
   Action,
   ActionEdge,
@@ -52,7 +52,7 @@ function pinnedLegacyLessonFragments(lessons: Lesson[]): Lesson[] {
       !l.deleted &&
       (l.reinforcements || 0) > 0 &&
       (l.tags || []).includes("auto-import") &&
-      isLegacyLessonFragment(l.content || ""),
+      !isUsableLesson(l.content || ""),
   );
 }
 
@@ -448,7 +448,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
             name: "lesson-legacy-fragments",
             category: "lessons",
             status: "warn",
-            message: `${pinnedFragments.length} auto-imported lessons look like sentence fragments from the old replay extractor and are pinned against decay. Run heal with categories ["lessons"] (dryRun first) to let decay retire them.`,
+            message: `${pinnedFragments.length} auto-imported lessons are broken fragments from the old replay extractor and are pinned against decay. Run heal with categories ["lessons"] (dryRun first) to let decay retire them.`,
             fixable: true,
           });
           lessonIssues++;

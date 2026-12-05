@@ -13,7 +13,7 @@ import type {
 } from "../types.js";
 import { importOrigin } from "../types.js";
 import type { StateKV } from "../state/kv.js";
-import { KV, generateId, fingerprintId } from "../state/schema.js";
+import { KV, fingerprintId } from "../state/schema.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
@@ -430,7 +430,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           continue;
         }
 
-        const parsed = parseJsonlText(text, generateId("sess"));
+        const parsed = parseJsonlText(text, fingerprintId("sess", file));
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 

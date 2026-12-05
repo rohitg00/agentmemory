@@ -16,11 +16,7 @@ vi.mock("../src/functions/search.js", () => ({
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { registerLessonsFunctions } from "../src/functions/lessons.js";
 import { registerDiagnosticsFunction } from "../src/functions/diagnostics.js";
-import {
-  extractLessonSentences,
-  isLegacyLessonFragment,
-  isUsableLesson,
-} from "../src/replay/lesson-extract.js";
+import { extractLessonSentences, isUsableLesson } from "../src/replay/lesson-extract.js";
 import { KV } from "../src/state/schema.js";
 import { currentAuditScope, mockKV, mockSdk } from "./helpers/mocks.js";
 import type { DiagnosticCheck, Lesson } from "../src/types.js";
@@ -61,6 +57,20 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences("We **never** push straight to the main branch.")).toEqual([
       "We **never** push straight to the main branch.",
     ]);
+  });
+
+  it("splits after an abbreviation that ends a sentence before a lesson", () => {
+    expect(extractLessonSentences("We ship builds, docs, etc. Always tag the release before publishing.")).toEqual([
+      "Always tag the release before publishing.",
+    ]);
+    expect(extractLessonSentences("The servers sit in the U.S. Never copy customer data out of that region.")).toEqual([
+      "Never copy customer data out of that region.",
+    ]);
+  });
+
+  it("keeps lessons after a longer fence that shows a shorter fence", () => {
+    const text = "````md\n```\nalways inside the example.\n````\nAlways close the outer fence first.";
+    expect(extractLessonSentences(text)).toEqual(["Always close the outer fence first."]);
   });
 
   it("skips questions and unfinished prose", () => {
@@ -104,15 +114,6 @@ describe("isUsableLesson", () => {
     "Never commit secrets to the repo",
   ])("accepts %j", (content) => {
     expect(isUsableLesson(content)).toBe(true);
-  });
-});
-
-describe("isLegacyLessonFragment", () => {
-  it("flags clauses the old extractor cut from mid-sentence and broken shapes", () => {
-    expect(isLegacyLessonFragment("never restart on ROUTE_MISSING_404.")).toBe(true);
-    expect(isLegacyLessonFragment("don't resurrect its framing.")).toBe(true);
-    expect(isLegacyLessonFragment("never]]")).toBe(true);
-    expect(isLegacyLessonFragment("Never push to main without a review.")).toBe(false);
   });
 });
 
@@ -205,6 +206,21 @@ describe("replay import lessons", () => {
     expect(lesson.lastReinforcedAt).toBeDefined();
   });
 
+  it("does not reinforce when a transcript without a session id is re-imported", async () => {
+    const path = join(folder, "no-id.jsonl");
+    const entry = (uuid: string, role: "user" | "assistant", text: string) => JSON.stringify({
+      type: role, uuid, timestamp: "2026-11-01T00:00:00Z",
+      message: { role, content: role === "user" ? text : [{ type: "text", text }] },
+    });
+    writeFileSync(path, [entry("u1", "user", "Please help."), entry("a1", "assistant", "Always run the smoke test before deploying.")].join("\n"));
+    await importJsonl({ path });
+    await importJsonl({ path });
+    const [lesson] = await lessons();
+    expect(lesson.reinforcements).toBe(0);
+    expect(lesson.confidence).toBe(0.4);
+    expect(lesson.sourceIds).toHaveLength(1);
+  });
+
   it("leaves a soft-deleted lesson alone when its source is imported again", async () => {
     const path = writeSession("deleted.jsonl", "sess-del", "Always run the smoke test before deploying.");
     await importJsonl({ path });
@@ -262,34 +278,34 @@ describe("retiring lessons pinned by the old importer", () => {
 
   it("diagnose reports pinned fragments and only an explicit lessons heal resets them", async () => {
     await kv.set(KV.lessons, "lesson_legacy", legacyLesson({}));
-    await kv.set(KV.lessons, "lesson_clause", legacyLesson({ id: "lesson_clause", content: "never restart on ROUTE_MISSING_404.", reinforcements: 3 }));
+    await kv.set(KV.lessons, "lesson_clause", legacyLesson({ id: "lesson_clause", content: "always run the smoke test before deploying.", reinforcements: 3 }));
     await kv.set(KV.lessons, "lesson_good", legacyLesson({ id: "lesson_good", content: "Never push to main without a review.", reinforcements: 4 }));
     await kv.set(KV.lessons, "lsn_manual", legacyLesson({ id: "lsn_manual", source: "manual", tags: [], reinforcements: 2 }));
 
     const diagnosis = (await sdk.trigger("mem::diagnose", { categories: ["lessons"] })) as { checks: DiagnosticCheck[] };
     const warning = diagnosis.checks.find((c) => c.name === "lesson-legacy-fragments");
     expect(warning).toMatchObject({ status: "warn", fixable: true });
-    expect(warning?.message).toMatch(/^2 auto-imported lessons/);
+    expect(warning?.message).toMatch(/^1 auto-imported lessons/);
 
     await sdk.trigger("mem::heal", {});
     expect((await kv.get<Lesson>(KV.lessons, "lesson_legacy"))?.reinforcements).toBe(225);
 
     const dryRun = (await sdk.trigger("mem::heal", { categories: ["lessons"], dryRun: true })) as { fixed: number; details: string[] };
-    expect(dryRun.fixed).toBe(2);
+    expect(dryRun.fixed).toBe(1);
     expect(dryRun.details.every((d) => d.startsWith("[dry-run]"))).toBe(true);
     expect((await kv.get<Lesson>(KV.lessons, "lesson_legacy"))?.reinforcements).toBe(225);
 
     const healed = (await sdk.trigger("mem::heal", { categories: ["lessons"] })) as { fixed: number };
-    expect(healed.fixed).toBe(2);
+    expect(healed.fixed).toBe(1);
     expect((await kv.get<Lesson>(KV.lessons, "lesson_legacy"))?.reinforcements).toBe(0);
-    expect((await kv.get<Lesson>(KV.lessons, "lesson_clause"))?.reinforcements).toBe(0);
+    expect((await kv.get<Lesson>(KV.lessons, "lesson_clause"))?.reinforcements).toBe(3);
     expect((await kv.get<Lesson>(KV.lessons, "lesson_good"))?.reinforcements).toBe(4);
     expect((await kv.get<Lesson>(KV.lessons, "lsn_manual"))?.reinforcements).toBe(2);
     expect((await kv.list<Lesson>(KV.lessons)).some((l) => l.deleted)).toBe(false);
 
     const audit = (await kv.list(currentAuditScope())) as Array<{ operation: string; targetIds: string[]; details: Record<string, unknown> }>;
     const healRows = audit.filter((row) => row.operation === "heal");
-    expect(healRows.map((row) => row.targetIds[0]).sort()).toEqual(["lesson_clause", "lesson_legacy"]);
+    expect(healRows.map((row) => row.targetIds[0])).toEqual(["lesson_legacy"]);
     expect(healRows[0].details).toMatchObject({ entityType: "lesson", action: "reset-reinforcements" });
   });
 
