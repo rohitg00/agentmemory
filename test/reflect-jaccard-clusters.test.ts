@@ -104,6 +104,29 @@ describe("buildJaccardClusters", () => {
     expect(await buildJaccardClustersYielding(semantic, lessons, 50)).toEqual(expected);
   });
 
+  it("yields while it indexes a store with many lessons", async () => {
+    const lessons = Array.from({ length: 600_000 }, (_, i) => ({
+      id: `lesson_${i}`,
+      tags: [`tag${i}`, `tag${i + 1}`, `group${i % 5000}`, `kind${i % 7}`],
+      content: "",
+    }) as unknown as Lesson);
+    let last = performance.now();
+    let longestGap = 0;
+    const tick = () => {
+      const now = performance.now();
+      longestGap = Math.max(longestGap, now - last);
+      last = now;
+    };
+    const ticker = setInterval(tick, 5);
+    try {
+      await buildJaccardClustersYielding([], lessons, 50);
+      tick();
+    } finally {
+      clearInterval(ticker);
+    }
+    expect(longestGap).toBeLessThan(500);
+  }, 60_000);
+
   it("clusters a large store in bounded time", () => {
     const { semantic, lessons } = corpus(7, 60_000, 30_000, 3);
     const started = performance.now();

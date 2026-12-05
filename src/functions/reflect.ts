@@ -359,21 +359,22 @@ function* jaccardClusterSteps(
     }
     if (i % JACCARD_STEP_DOCS === JACCARD_STEP_DOCS - 1) yield;
   }
-  for (const lesson of lessons) {
+  for (const [i, lesson] of lessons.entries()) {
     for (const tag of lesson.tags) index(lesson.id, tag.toLowerCase());
+    if (i % JACCARD_STEP_DOCS === JACCARD_STEP_DOCS - 1) yield;
   }
 
-  const names = [...termIds.keys()];
-  const termsOf: number[][] = Array.from({ length: docIds.size }, () => []);
+  const termsOf: number[][] = [];
   const concepts: number[] = [];
   for (const [term, docs] of docsOf.entries()) {
+    if (term % JACCARD_STEP_DOCS === JACCARD_STEP_DOCS - 1) yield;
     docs.sort((a, b) => a - b);
     let size = 0;
     for (const doc of docs) if (size === 0 || docs[size - 1] !== doc) docs[size++] = doc;
     docs.length = size;
     if (size < 2) continue;
     concepts.push(term);
-    for (const doc of docs) termsOf[doc].push(term);
+    for (const doc of docs) (termsOf[doc] ??= []).push(term);
   }
   yield;
 
@@ -398,10 +399,10 @@ function* jaccardClusterSteps(
     return count;
   };
 
-  const visited = new Uint8Array(names.length);
-  const shared = new Int32Array(names.length);
+  const visited = new Uint8Array(termIds.size);
+  const shared = new Int32Array(termIds.size);
   const touched: number[] = [];
-  const clusters: string[][] = [];
+  const clusters: number[][] = [];
 
   for (const concept of concepts) {
     if (clusters.length >= maxClusters) break;
@@ -447,11 +448,12 @@ function* jaccardClusterSteps(
     joined.sort((a, b) => a - b);
     for (const other of joined) visited[other] = 1;
 
-    if (joined.length > 0) clusters.push([concept, ...joined].map((term) => names[term]));
+    if (joined.length > 0) clusters.push([concept, ...joined]);
     yield;
   }
 
-  return clusters;
+  const names = [...termIds.keys()];
+  return clusters.map((cluster) => cluster.map((term) => names[term]));
 }
 
 export function buildJaccardClusters(
