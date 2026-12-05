@@ -7,7 +7,6 @@ const LESSON_TRIGGER = new RegExp(
   `(?<![\\p{L}\\p{N}_\\-\\[\\]/|.\`@#$])(?:${TRIGGER_WORDS})(?![\\p{L}\\p{N}_\\-\\[\\]/|\`$]|\\.[\\p{L}\\p{N}])`,
   "iu",
 );
-const LESSON_START = new RegExp(`^(?:${TRIGGER_WORDS})(?![\\p{L}\\p{N}_])`, "u");
 
 const BLOCK_MARKER = /^(?:[-*+•]|\d{1,3}[.)]|#{1,6}|>)\s+/;
 const HEADING_MARKER = /^#{1,6}\s/;
@@ -19,10 +18,6 @@ const LEADING_ABBREVIATIONS = new Set([
   "mr", "mrs", "ms", "dr", "prof", "st", "sr", "no", "fig",
 ]);
 const CLOSING_ABBREVIATIONS = new Set(["etc", "al", "jr", "inc", "ltd", "co", "corp"]);
-const SENTENCE_OPENERS = new Set([
-  "a", "an", "the", "this", "that", "these", "those", "it", "its", "we", "you", "i", "they", "he",
-  "she", "our", "your", "there", "then", "if", "when", "so", "but", "and", "also", "in", "on", "for",
-]);
 const INITIALISM = /^(?:\p{L}\.)+\p{L}$/u;
 const DANGLING_WORDS = new Set([
   "and", "or", "but", "nor", "to", "of", "the", "a", "an", "with", "for", "from", "into",
@@ -40,8 +35,11 @@ interface TextBlock {
 
 interface Sentence {
   text: string;
-  terminator: "." | "!" | "?" | null;
+  terminator: "." | "!" | "?" | "ambiguous" | null;
 }
+
+type Boundary = "continue" | "split" | "ambiguous";
+const INLINE_CODE = /`[^`]*`/g;
 
 function isSpace(ch: string): boolean {
   return /\s/.test(ch);
@@ -93,21 +91,16 @@ function tokenBeforeDot(text: string, start: number, dot: number): string {
   return text.slice(from, dot).replace(/^[("'“‘[]+/, "");
 }
 
-function opensSentence(following: string): boolean {
-  const lowered = following.replace(/^\p{Lu}/u, (c) => c.toLowerCase());
-  return LESSON_START.test(lowered) || SENTENCE_OPENERS.has(lowered.split(/[^\p{L}']/u)[0]);
-}
-
-function continuesAfterAbbreviation(text: string, start: number, dot: number, next: number): boolean {
+function boundaryAfterDot(text: string, start: number, dot: number, next: number): Boundary {
   const token = tokenBeforeDot(text, start, dot);
+  if (!token) return "split";
   const lower = token.toLowerCase();
-  if (!token) return false;
-  if (LEADING_ABBREVIATIONS.has(lower) || /^\p{Lu}$/u.test(token)) return true;
-  const closing = CLOSING_ABBREVIATIONS.has(lower);
-  if (!closing && !INITIALISM.test(token)) return false;
-  const following = text.slice(next, next + 24);
-  if (!/^\p{Lu}/u.test(following)) return true;
-  return !closing && !opensSentence(following);
+  const following = text[next];
+  if (lower === "no") return /\d/.test(following) ? "continue" : "split";
+  if (LEADING_ABBREVIATIONS.has(lower)) return "continue";
+  const abbreviated = CLOSING_ABBREVIATIONS.has(lower) || INITIALISM.test(token) || /^\p{Lu}$/u.test(token);
+  if (!abbreviated) return "split";
+  return /\p{Lu}/u.test(following) ? "ambiguous" : "continue";
 }
 
 function splitSentences(block: string): Sentence[] {
@@ -115,7 +108,14 @@ function splitSentences(block: string): Sentence[] {
   const n = block.length;
   let start = 0;
   let i = 0;
+  let unclosedCode = false;
   while (i < n) {
+    if (block[i] === "`" && !unclosedCode) {
+      const close = block.indexOf("`", i + 1);
+      if (close < 0) unclosedCode = true;
+      i = close < 0 ? i + 1 : close + 1;
+      continue;
+    }
     if (!SENTENCE_END.has(block[i])) {
       i++;
       continue;
@@ -130,12 +130,14 @@ function splitSentences(block: string): Sentence[] {
     }
     let next = end;
     while (next < n && isSpace(block[next])) next++;
-    if (next < n && mark === "." && end === i + 1 && continuesAfterAbbreviation(block, start, i, next)) {
+    const boundary = next < n && mark === "." && end === i + 1 ? boundaryAfterDot(block, start, i, next) : "split";
+    if (boundary === "continue") {
       i = next;
       continue;
     }
     const question = block.slice(i, end).includes("?");
-    sentences.push({ text: block.slice(start, end).trim(), terminator: question ? "?" : (mark as "." | "!") });
+    const terminator = boundary === "ambiguous" ? "ambiguous" : question ? "?" : (mark as "." | "!");
+    sentences.push({ text: block.slice(start, end).trim(), terminator });
     start = next;
     i = next;
   }
@@ -158,7 +160,7 @@ export function isUsableLesson(content: string): boolean {
   const text = content.trim();
   if (text.length < LESSON_MIN_LENGTH || text.length > LESSON_MAX_LENGTH) return false;
   if (text.split(/\s+/).length < LESSON_MIN_WORDS) return false;
-  if (QUESTION_END.test(text)) return false;
+  if (QUESTION_END.test(text.replace(INLINE_CODE, "code"))) return false;
   if (countOf(text, "**") % 2 !== 0) return false;
   if (countOf(text, "`") % 2 !== 0) return false;
   if (!balanced(text, "[[", "]]") || !balanced(text, "[", "]") || !balanced(text, "(", ")")) return false;
@@ -173,11 +175,11 @@ export function extractLessonSentences(text: string): string[] {
   const lessons: string[] = [];
   for (const block of splitBlocks(text)) {
     for (const sentence of splitSentences(block.text)) {
-      if (sentence.terminator === "?") continue;
+      if (sentence.terminator === "?" || sentence.terminator === "ambiguous") continue;
       if (sentence.terminator === null && !block.listItem) continue;
       if (sentence.text.length > LESSON_MAX_LENGTH * 2) continue;
       const candidate = sentence.text.replace(/\s+/g, " ");
-      if (LESSON_TRIGGER.test(candidate) && isUsableLesson(candidate)) lessons.push(candidate);
+      if (LESSON_TRIGGER.test(candidate.replace(INLINE_CODE, " ")) && isUsableLesson(candidate)) lessons.push(candidate);
     }
   }
   return lessons;

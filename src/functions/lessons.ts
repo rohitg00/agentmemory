@@ -93,6 +93,40 @@ function mergeSourceIds(existing: string[] | undefined, incoming: string[] | und
   return merged.slice(-LESSON_SOURCE_IDS_MAX);
 }
 
+interface DecayEvent {
+  id: string;
+  action: "decay" | "soft-delete";
+  beforeConfidence: number;
+  afterConfidence: number;
+  beforeDeleted: boolean;
+  afterDeleted: boolean;
+}
+
+function decayLesson(lesson: Lesson, now: number, timestamp: string): DecayEvent | null {
+  const baseline = lesson.lastDecayedAt || lesson.lastReinforcedAt || lesson.createdAt;
+  const weeksSinceBaseline = (now - new Date(baseline).getTime()) / (1000 * 60 * 60 * 24 * 7);
+  if (weeksSinceBaseline < 1) return null;
+
+  const newConfidence = Math.max(0.05, lesson.confidence - lesson.decayRate * weeksSinceBaseline);
+  const retirable = lesson.confidence <= 0.1 && lesson.reinforcements === 0;
+  if (newConfidence === lesson.confidence && !retirable) return null;
+
+  const beforeConfidence = lesson.confidence;
+  const beforeDeleted = !!lesson.deleted;
+  lesson.confidence = Math.round(newConfidence * 1000) / 1000;
+  lesson.lastDecayedAt = timestamp;
+  lesson.updatedAt = timestamp;
+  if (lesson.confidence <= 0.1 && lesson.reinforcements === 0) lesson.deleted = true;
+  return {
+    id: lesson.id,
+    action: lesson.deleted ? "soft-delete" : "decay",
+    beforeConfidence,
+    afterConfidence: lesson.confidence,
+    beforeDeleted,
+    afterDeleted: !!lesson.deleted,
+  };
+}
+
 export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::lesson-save", 
     async (data: {
@@ -109,72 +143,74 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
       }
 
       const fp = fingerprintId("lsn", data.content.trim().toLowerCase());
-      const existing = await kv.get<Lesson>(KV.lessons, fp);
+      return withKeyedLock(lessonLockKey(fp), async () => {
+        const existing = await kv.get<Lesson>(KV.lessons, fp);
 
-      if (existing && !existing.deleted) {
-        reinforceLesson(existing);
-        let indexedTextChanged = false;
-        if (data.context && !existing.context) {
-          existing.context = data.context;
-          indexedTextChanged = true;
+        if (existing && !existing.deleted) {
+          reinforceLesson(existing);
+          let indexedTextChanged = false;
+          if (data.context && !existing.context) {
+            existing.context = data.context;
+            indexedTextChanged = true;
+          }
+          if (data.sourceIds && data.sourceIds.length) {
+            existing.sourceIds = mergeSourceIds(existing.sourceIds, data.sourceIds);
+          }
+          await kv.set(KV.lessons, existing.id, existing);
+          lessonRecords.set(existing.id, existing);
+          if (indexedTextChanged && lessonIndex) {
+            lessonIndex.remove(existing.id);
+            lessonIndex.add(lessonToObservation(existing), "lesson");
+          }
+          noteLessonMutation();
+
+          try {
+            await recordAudit(kv, "lesson_strengthen", "mem::lesson-save", [
+              existing.id,
+            ]);
+          } catch {}
+
+          return {
+            success: true,
+            action: "strengthened",
+            lesson: existing,
+          };
         }
-        if (data.sourceIds && data.sourceIds.length) {
-          existing.sourceIds = mergeSourceIds(existing.sourceIds, data.sourceIds);
-        }
-        await kv.set(KV.lessons, existing.id, existing);
-        lessonRecords.set(existing.id, existing);
-        if (indexedTextChanged && lessonIndex) {
-          lessonIndex.remove(existing.id);
-          lessonIndex.add(lessonToObservation(existing), "lesson");
-        }
+
+        const confidence =
+          typeof data.confidence === "number" &&
+          data.confidence >= 0 &&
+          data.confidence <= 1
+            ? data.confidence
+            : 0.5;
+
+        const now = new Date().toISOString();
+        const lesson: Lesson = {
+          id: fp,
+          content: data.content.trim(),
+          context: data.context?.trim() || "",
+          confidence,
+          reinforcements: 0,
+          source: data.source || "manual",
+          sourceIds: data.sourceIds || [],
+          project: data.project,
+          tags: data.tags || [],
+          createdAt: now,
+          updatedAt: now,
+          decayRate: 0.05,
+        };
+
+        await kv.set(KV.lessons, lesson.id, lesson);
+        lessonRecords.set(lesson.id, lesson);
+        if (lessonIndex) lessonIndex.add(lessonToObservation(lesson), "lesson");
         noteLessonMutation();
 
         try {
-          await recordAudit(kv, "lesson_strengthen", "mem::lesson-save", [
-            existing.id,
-          ]);
+          await recordAudit(kv, "lesson_save", "mem::lesson-save", [lesson.id]);
         } catch {}
 
-        return {
-          success: true,
-          action: "strengthened",
-          lesson: existing,
-        };
-      }
-
-      const confidence =
-        typeof data.confidence === "number" &&
-        data.confidence >= 0 &&
-        data.confidence <= 1
-          ? data.confidence
-          : 0.5;
-
-      const now = new Date().toISOString();
-      const lesson: Lesson = {
-        id: fp,
-        content: data.content.trim(),
-        context: data.context?.trim() || "",
-        confidence,
-        reinforcements: 0,
-        source: data.source || "manual",
-        sourceIds: data.sourceIds || [],
-        project: data.project,
-        tags: data.tags || [],
-        createdAt: now,
-        updatedAt: now,
-        decayRate: 0.05,
-      };
-
-      await kv.set(KV.lessons, lesson.id, lesson);
-      lessonRecords.set(lesson.id, lesson);
-      if (lessonIndex) lessonIndex.add(lessonToObservation(lesson), "lesson");
-      noteLessonMutation();
-
-      try {
-        await recordAudit(kv, "lesson_save", "mem::lesson-save", [lesson.id]);
-      } catch {}
-
-      return { success: true, action: "created", lesson };
+        return { success: true, action: "created", lesson };
+      });
     },
   );
 
@@ -276,14 +312,17 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
         return { success: false, error: "lessonId is required" };
       }
 
-      const lesson = await kv.get<Lesson>(KV.lessons, data.lessonId);
-      if (!lesson || lesson.deleted) {
+      const lesson = await withKeyedLock(lessonLockKey(data.lessonId), async () => {
+        const current = await kv.get<Lesson>(KV.lessons, data.lessonId);
+        if (!current || current.deleted) return null;
+        reinforceLesson(current);
+        await kv.set(KV.lessons, current.id, current);
+        return current;
+      });
+      if (!lesson) {
         return { success: false, error: "lesson not found" };
       }
 
-      reinforceLesson(lesson);
-
-      await kv.set(KV.lessons, lesson.id, lesson);
       lessonRecords.set(lesson.id, lesson);
       noteLessonMutation();
 
@@ -338,55 +377,29 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
       const now = Date.now();
       const timestamp = new Date().toISOString();
       const dirty: Lesson[] = [];
-      const auditEvents: Array<{
-        id: string;
-        action: "decay" | "soft-delete";
-        beforeConfidence: number;
-        afterConfidence: number;
-        beforeDeleted: boolean;
-        afterDeleted: boolean;
-      }> = [];
+      const auditEvents: DecayEvent[] = [];
 
-      for (const lesson of lessons) {
-        if (lesson.deleted) continue;
-
-        const baseline = lesson.lastDecayedAt || lesson.lastReinforcedAt || lesson.createdAt;
-        const weeksSinceBaseline =
-          (now - new Date(baseline).getTime()) / (1000 * 60 * 60 * 24 * 7);
-
-        if (weeksSinceBaseline < 1) continue;
-
-        const decay = lesson.decayRate * weeksSinceBaseline;
-        const newConfidence = Math.max(0.05, lesson.confidence - decay);
-
-        const retirable = lesson.confidence <= 0.1 && lesson.reinforcements === 0;
-        if (newConfidence !== lesson.confidence || retirable) {
-          const beforeConfidence = lesson.confidence;
-          const beforeDeleted = !!lesson.deleted;
-          lesson.confidence = Math.round(newConfidence * 1000) / 1000;
-          lesson.lastDecayedAt = timestamp;
-          lesson.updatedAt = timestamp;
-
-          if (lesson.confidence <= 0.1 && lesson.reinforcements === 0) {
-            lesson.deleted = true;
-            softDeleted++;
-          } else {
-            decayed++;
-          }
-
-          dirty.push(lesson);
-          auditEvents.push({
-            id: lesson.id,
-            action: lesson.deleted ? "soft-delete" : "decay",
-            beforeConfidence,
-            afterConfidence: lesson.confidence,
-            beforeDeleted,
-            afterDeleted: !!lesson.deleted,
-          });
-        }
+      const swept = await Promise.all(
+        lessons
+          .filter((listed) => !listed.deleted && decayLesson({ ...listed }, now, timestamp))
+          .map((listed) =>
+            withKeyedLock(lessonLockKey(listed.id), async () => {
+              const lesson = await kv.get<Lesson>(KV.lessons, listed.id);
+              if (!lesson || lesson.deleted) return null;
+              const event = decayLesson(lesson, now, timestamp);
+              if (!event) return null;
+              await kv.set(KV.lessons, lesson.id, lesson);
+              return { lesson, event };
+            }),
+          ),
+      );
+      for (const result of swept) {
+        if (!result) continue;
+        dirty.push(result.lesson);
+        auditEvents.push(result.event);
+        if (result.lesson.deleted) softDeleted++;
+        else decayed++;
       }
-
-      await Promise.all(dirty.map((l) => kv.set(KV.lessons, l.id, l)));
       const softDeletedIds: string[] = [];
       for (const l of dirty) {
         if (l.deleted) {

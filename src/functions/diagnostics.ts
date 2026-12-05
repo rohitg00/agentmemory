@@ -51,7 +51,8 @@ function pinnedLegacyLessonFragments(lessons: Lesson[]): Lesson[] {
     (l) =>
       !l.deleted &&
       (l.reinforcements || 0) > 0 &&
-      (l.tags || []).includes("auto-import") &&
+      Array.isArray(l.tags) &&
+      l.tags.includes("auto-import") &&
       typeof l.content === "string" &&
       !isUsableLesson(l.content),
   );

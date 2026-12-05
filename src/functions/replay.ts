@@ -18,7 +18,7 @@ import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
-import { reinforceLesson, resetLessonIndex } from "./lessons.js";
+import { lessonLockKey, reinforceLesson, resetLessonIndex } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
@@ -139,41 +139,44 @@ async function deriveCrystalAndLessons(
     // giving a stable lesson_xxx for identical text.
     const lessonId = fingerprintId("lesson", content.trim().toLowerCase());
     try {
-      const existing = await kv.get<Lesson>(KV.lessons, lessonId);
-      if (existing?.deleted) continue;
-      if (existing) {
-        const existingSources = existing.sourceIds || [];
-        const existingTags = existing.tags || [];
-        const newEvidence = !existingSources.includes(sessionId);
-        if (newEvidence || !existingTags.includes("auto-import")) {
-          const merged: Lesson = {
-            ...existing,
-            sourceIds: newEvidence ? [...existingSources, sessionId] : existingSources,
-            tags: existingTags.includes("auto-import") ? existingTags : [...existingTags, "auto-import"],
-            reinforcements: existing.reinforcements || 0,
+      const live = await withKeyedLock(lessonLockKey(lessonId), async () => {
+        const existing = await kv.get<Lesson>(KV.lessons, lessonId);
+        if (existing?.deleted) return false;
+        if (existing) {
+          const existingSources = existing.sourceIds || [];
+          const existingTags = existing.tags || [];
+          const newEvidence = !existingSources.includes(sessionId);
+          if (newEvidence || !existingTags.includes("auto-import")) {
+            const merged: Lesson = {
+              ...existing,
+              sourceIds: newEvidence ? [...existingSources, sessionId] : existingSources,
+              tags: existingTags.includes("auto-import") ? existingTags : [...existingTags, "auto-import"],
+              reinforcements: existing.reinforcements || 0,
+              updatedAt: createdAt,
+            };
+            if (newEvidence) reinforceLesson(merged);
+            await kv.set(KV.lessons, lessonId, merged);
+          }
+        } else {
+          const lesson: Lesson = {
+            id: lessonId,
+            content,
+            context: firstPrompt || project,
+            confidence: 0.4,
+            reinforcements: 0,
+            source: "consolidation",
+            sourceIds: [sessionId],
+            project,
+            tags: ["auto-import"],
+            createdAt,
             updatedAt: createdAt,
+            decayRate: 0.05,
           };
-          if (newEvidence) reinforceLesson(merged);
-          await kv.set(KV.lessons, lessonId, merged);
+          await kv.set(KV.lessons, lessonId, lesson);
         }
-      } else {
-        const lesson: Lesson = {
-          id: lessonId,
-          content,
-          context: firstPrompt || project,
-          confidence: 0.4,
-          reinforcements: 0,
-          source: "consolidation",
-          sourceIds: [sessionId],
-          project,
-          tags: ["auto-import"],
-          createdAt,
-          updatedAt: createdAt,
-          decayRate: 0.05,
-        };
-        await kv.set(KV.lessons, lessonId, lesson);
-      }
-      lessonIds.push(lessonId);
+        return true;
+      });
+      if (live) lessonIds.push(lessonId);
     } catch {}
   }
   if (lessonIds.length > 0) resetLessonIndex();
