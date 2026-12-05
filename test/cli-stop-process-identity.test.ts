@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -47,48 +47,72 @@ describe("engine process identity", () => {
 });
 
 describe("worker process identity", () => {
-  const npxEntry = "/home/u/.npm/_npx/1/node_modules/@agentmemory/agentmemory/dist/index.mjs";
-  const installed = new Set([npxEntry, "/usr/local/bin/agentmemory"]);
-  const exists = (path: string) => installed.has(path);
+  const checkout = join(tmpdir(), "agentmemory-checkout");
+  const checkoutEntries = [join(checkout, "dist", "cli.mjs")];
+  const npxEntry = resolve("/home/u/.npm/_npx/1/node_modules/@agentmemory/agentmemory/dist/index.mjs");
+  const globalEntry = resolve("/usr/lib/node_modules/@agentmemory/agentmemory/dist/cli.mjs");
+  const files = new Map<string, string>([
+    [npxEntry, npxEntry],
+    [resolve("/usr/local/bin/agentmemory"), globalEntry],
+    [resolve("/srv/tools/agentmemory"), resolve("/srv/tools/agentmemory")],
+    [resolve(checkout, "node_modules/.bin/agentmemory"), resolve(checkout, "node_modules/@agentmemory/agentmemory/dist/cli.mjs")],
+  ]);
+  const resolveFile = (path: string) => files.get(path) ?? null;
 
   it("accepts the agentmemory worker entry and installed CLI", () => {
     expect(classifyWorkerProcess(proc(`node ${WORKER_ENTRY}`), [WORKER_ENTRY])).toBe("owned");
     expect(classifyWorkerProcess(proc(`node --import tsx ${WORKER_ENTRY} --verbose`), [WORKER_ENTRY])).toBe("owned");
-    expect(classifyWorkerProcess(proc(`node ${npxEntry}`), [], exists)).toBe("owned");
-    expect(classifyWorkerProcess(proc("node /usr/local/bin/agentmemory stop"), [], exists)).toBe("owned");
+    expect(classifyWorkerProcess(proc(`node ${npxEntry}`), [], resolveFile)).toBe("owned");
+    expect(classifyWorkerProcess(proc("node /usr/local/bin/agentmemory stop"), [], resolveFile)).toBe("owned");
+  });
+
+  it("accepts a relative npm launcher that resolves into the package", () => {
+    expect(classifyWorkerProcess({ command: "node ./node_modules/.bin/agentmemory", executable: "", cwd: checkout }, [], resolveFile)).toBe("owned");
+  });
+
+  it("does not accept a script that is merely named agentmemory", () => {
+    expect(classifyWorkerProcess(proc("node /srv/tools/agentmemory"), [], resolveFile)).toBe("unknown");
+  });
+
+  it("uses the inspected argv so a path with spaces stays one argument", () => {
+    const entry = resolve("/tmp/agent memory/src/index.ts");
+    const command = `node --import tsx ${entry}`;
+    expect(classifyWorkerProcess({ command, executable: "", argv: ["node", "--import", "tsx", entry] }, [entry])).toBe("owned");
+    expect(classifyWorkerProcess(proc(command), [entry])).toBe("unknown");
+  });
+
+  it("keeps the runtime token boundary when the executable is an alias target", () => {
+    expect(classifyWorkerProcess(proc(`/usr/bin/nodejs ${WORKER_ENTRY}`, "/usr/bin/node"), [WORKER_ENTRY])).toBe("owned");
+  });
+
+  it("keeps a quoted script operand whole", () => {
+    const command = '"C:\\Program Files\\nodejs\\node.exe" "C:\\work\\agentmemory dashboard\\server.js"';
+    expect(classifyWorkerProcess(proc(command), [], (path) => (/agentmemory$/i.test(path) ? path : null))).toBe("unknown");
   });
 
   it.skipIf(process.platform !== "win32")("accepts a quoted Windows install path", () => {
     const entry = "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@agentmemory\\agentmemory\\dist\\index.mjs";
-    expect(classifyWorkerProcess(proc(`"C:\\Program Files\\nodejs\\node.exe" "${entry}"`), [], (path) => path === entry)).toBe("owned");
-  });
-
-  it("keeps a worker path that contains spaces in one piece", () => {
-    const entry = "/tmp/agent memory/src/index.ts";
-    expect(classifyWorkerProcess(proc(`node --import tsx ${entry}`), [entry])).toBe("owned");
+    expect(classifyWorkerProcess(proc(`"C:\\Program Files\\nodejs\\node.exe" "${entry}"`), [], (path) => (path.toLowerCase() === entry.toLowerCase() ? entry : null))).toBe("owned");
   });
 
   it("resolves a relative entry against the worker's working directory", () => {
-    const checkout = join(tmpdir(), "agentmemory-checkout");
-    const entries = [join(checkout, "dist", "cli.mjs")];
-    expect(classifyWorkerProcess({ command: "node dist/cli.mjs --no-engine", executable: "", cwd: checkout }, entries)).toBe("owned");
-    expect(classifyWorkerProcess({ command: "node ./dist/cli.mjs", executable: "", cwd: checkout }, entries)).toBe("owned");
-    expect(classifyWorkerProcess({ command: "node dist/cli.mjs --no-engine", executable: "", cwd: join(tmpdir(), "other-app") }, entries)).toBe("unknown");
-    expect(classifyWorkerProcess(proc("node dist/cli.mjs --no-engine"), entries)).toBe("unknown");
+    for (const operand of ["dist/cli.mjs", "./dist/cli.mjs", "dist/../dist/cli.mjs"]) {
+      expect(classifyWorkerProcess({ command: `node ${operand} --no-engine`, executable: "", cwd: checkout }, checkoutEntries)).toBe("owned");
+    }
+    expect(classifyWorkerProcess({ command: "node dist/cli.mjs --no-engine", executable: "", cwd: join(tmpdir(), "other-app") }, checkoutEntries)).toBe("unknown");
+    expect(classifyWorkerProcess(proc("node dist/cli.mjs --no-engine"), checkoutEntries)).toBe("unknown");
   });
 
   it("does not trust a relative install path when the working directory is unknown", () => {
-    const always = () => true;
+    const always = (path: string) => path;
     expect(classifyWorkerProcess(proc("node ./node_modules/@agentmemory/agentmemory/dist/index.mjs"), [], always)).toBe("unknown");
     expect(classifyWorkerProcess(proc("node ./agentmemory"), [], always)).toBe("unknown");
   });
 
   it("only looks at the script the runtime runs, not its arguments", () => {
-    const checkout = join(tmpdir(), "agentmemory-checkout");
-    const entries = [join(checkout, "dist", "cli.mjs")];
-    expect(classifyWorkerProcess({ command: "node server.js dist/cli.mjs", executable: "", cwd: checkout }, entries)).toBe("unknown");
+    expect(classifyWorkerProcess({ command: "node server.js dist/cli.mjs", executable: "", cwd: checkout }, checkoutEntries)).toBe("unknown");
     expect(classifyWorkerProcess(proc(`node /srv/app.js ${WORKER_ENTRY}`), [WORKER_ENTRY])).toBe("unknown");
-    expect(classifyWorkerProcess(proc(`node /srv/app.js ${npxEntry}`), [], exists)).toBe("unknown");
+    expect(classifyWorkerProcess(proc(`node /srv/app.js ${npxEntry}`), [], resolveFile)).toBe("unknown");
   });
 
   it("rejects a reused pid that belongs to a different program", () => {
@@ -99,12 +123,13 @@ describe("worker process identity", () => {
 
   it("leaves an unrelated node process unverified rather than owned", () => {
     expect(classifyWorkerProcess(proc("node /srv/other-app/server.js"), [WORKER_ENTRY])).toBe("unknown");
-    expect(classifyWorkerProcess(proc("node /srv/agentmemory-dashboard/server.js"), [WORKER_ENTRY], () => true)).toBe("unknown");
+    expect(classifyWorkerProcess(proc("node /srv/agentmemory-dashboard/server.js"), [WORKER_ENTRY], (path) => path)).toBe("unknown");
     expect(classifyWorkerProcess(proc(`node ${WORKER_ENTRY}.bak`), [WORKER_ENTRY])).toBe("unknown");
-    expect(classifyWorkerProcess(proc(`node ${npxEntry}`), [], () => false)).toBe("unknown");
+    expect(classifyWorkerProcess(proc(`node ${npxEntry}`), [], () => null)).toBe("unknown");
     expect(classifyWorkerProcess(null, [WORKER_ENTRY])).toBe("unknown");
   });
 });
+
 
 
 describe("stop signal policy", () => {

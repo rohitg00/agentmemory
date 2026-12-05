@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readlinkSync, realpathSync } from "node:fs";
+import { readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
 /**
@@ -88,5 +88,16 @@ export function readUnixProcessCwd(pid: number, os: "darwin" | "linux"): string 
     return readlinkSync(`/proc/${pid}/cwd`);
   } catch {
     return "";
+  }
+}
+
+export function readLinuxProcessArgv(pid: number): string[] | undefined {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  try {
+    const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    if (args.at(-1) === "") args.pop();
+    return args.length > 0 ? args : undefined;
+  } catch {
+    return undefined;
   }
 }

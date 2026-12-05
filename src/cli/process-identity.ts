@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { isAbsolute, relative } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 
 export type ProcessIdentity = "owned" | "foreign" | "unknown";
 
@@ -7,6 +7,7 @@ export interface InspectedProcess {
   command: string;
   executable: string;
   cwd?: string;
+  argv?: string[];
 }
 
 export interface SignalTarget {
@@ -40,42 +41,76 @@ export function classifyEngineProcess(inspected: InspectedProcess | null): Proce
 
 const JS_RUNTIME = /^(node|nodejs|bun|tsx)(\d[\w.-]*)?$/;
 const OPTION_WITH_VALUE = /^(--import|--require|-r|--loader|--experimental-loader|--conditions|-C|--env-file|--title)$/;
-const INSTALLED_ENTRY = /^"?(.+?(?:[\\/]@agentmemory[\\/]agentmemory[\\/]dist[\\/](?:index|cli)\.mjs|[\\/]agentmemory(?:\.cmd|\.js|\.mjs)?))"?(?=\s|$)/i;
+const INSTALLED_ENTRY = /[\\/]@agentmemory[\\/]agentmemory[\\/]dist[\\/](?:index|cli)\.mjs$/;
 
-function scriptOperand(inspected: InspectedProcess): string {
-  let rest = inspected.command.trimStart();
-  if (inspected.executable && rest.startsWith(inspected.executable)) rest = rest.slice(inspected.executable.length);
-  else if (rest.startsWith('"')) rest = rest.slice(rest.indexOf('"', 1) + 1);
-  else rest = rest.replace(/^\S+/, "");
-  for (;;) {
-    rest = rest.trimStart();
-    const option = rest.match(/^-\S*/)?.[0];
-    if (!option) return rest;
-    rest = rest.slice(option.length);
-    if (OPTION_WITH_VALUE.test(option)) rest = rest.trimStart().replace(/^("[^"]*"|\S+)/, "");
+export function splitCommandLine(command: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let quoted = false;
+  let started = false;
+  for (const char of command) {
+    if (char === '"') {
+      quoted = !quoted;
+      started = true;
+    } else if (!quoted && /\s/.test(char)) {
+      if (started) args.push(current);
+      current = "";
+      started = false;
+    } else {
+      current += char;
+      started = true;
+    }
   }
+  if (started) args.push(current);
+  return args;
 }
 
-function operandIs(operand: string, path: string): boolean {
-  return [path, `"${path}"`].some((form) => operand === form || operand.startsWith(`${form} `));
+function processArgv(inspected: InspectedProcess): string[] {
+  if (inspected.argv?.length) return inspected.argv;
+  const command = inspected.command.trimStart();
+  const executable = inspected.executable;
+  if (executable && command.startsWith(executable) && /^(\s|$)/.test(command.slice(executable.length))) {
+    return [executable, ...splitCommandLine(command.slice(executable.length))];
+  }
+  return splitCommandLine(command);
+}
+
+function scriptOperand(argv: readonly string[]): string | null {
+  let index = 1;
+  while (index < argv.length && argv[index]!.startsWith("-")) {
+    index += OPTION_WITH_VALUE.test(argv[index]!) ? 2 : 1;
+  }
+  return argv[index] ?? null;
+}
+
+function samePath(a: string, b: string): boolean {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function realFile(path: string): string | null {
+  try {
+    const real = realpathSync(path);
+    return statSync(real).isFile() ? real : null;
+  } catch {
+    return null;
+  }
 }
 
 export function classifyWorkerProcess(
   inspected: InspectedProcess | null,
   entryPaths: readonly string[],
-  exists: (path: string) => boolean = existsSync,
+  resolveFile: (path: string) => string | null = realFile,
 ): ProcessIdentity {
   if (!inspected || !inspected.command) return "unknown";
   if (!JS_RUNTIME.test(programName(inspected).toLowerCase())) return "foreign";
-  const operand = scriptOperand(inspected);
-  if (entryPaths.some((entry) => operandIs(operand, entry))) return "owned";
-  const cwd = inspected.cwd;
-  if (cwd && entryPaths.some((entry) => {
-    const fromCwd = relative(cwd, entry);
-    return !isAbsolute(fromCwd) && (operandIs(operand, fromCwd) || operandIs(operand, `./${fromCwd}`));
-  })) return "owned";
-  const installed = operand.match(INSTALLED_ENTRY)?.[1];
-  return installed && isAbsolute(installed) && exists(installed) ? "owned" : "unknown";
+  const operand = scriptOperand(processArgv(inspected));
+  if (!operand) return "unknown";
+  if (!isAbsolute(operand) && !inspected.cwd) return "unknown";
+  const script = resolve(inspected.cwd ?? "", operand);
+  const real = resolveFile(script);
+  const candidates = real ? [script, real] : [script];
+  if (entryPaths.some((entry) => candidates.some((candidate) => samePath(resolve(entry), candidate)))) return "owned";
+  return real && INSTALLED_ENTRY.test(real) ? "owned" : "unknown";
 }
 
 export function mayStopProcess(identity: ProcessIdentity, force: boolean): boolean {

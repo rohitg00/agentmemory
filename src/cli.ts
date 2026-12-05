@@ -86,7 +86,7 @@ import {
 } from "./cli/engine-config.js";
 import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from "./shutdown.js";
 import { processStatIsRunning } from "./cli/process-state.js";
-import { classifyComposeProcess, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
+import { classifyComposeProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
 import { runOnboarding } from "./cli/onboarding.js";
@@ -1178,6 +1178,7 @@ function inspectProcess(pid: number): InspectedProcess | null {
     let command = "";
     let executable = "";
     let cwd = "";
+    let argv: string[] | undefined;
     if (IS_WINDOWS) {
       // Preserve the existing PowerShell CIM ExecutablePath check on Windows;
       // if CIM does not provide a path, the process is not considered owned.
@@ -1194,8 +1195,9 @@ function inspectProcess(pid: number): InspectedProcess | null {
       command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
       executable = readUnixProcessExecutable(pid, "linux");
       cwd = readUnixProcessCwd(pid, "linux");
+      argv = readLinuxProcessArgv(pid);
     }
-    return { command, executable, cwd };
+    return { command, executable, cwd, argv };
   } catch {
     return null;
   }
