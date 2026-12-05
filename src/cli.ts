@@ -3835,7 +3835,7 @@ async function unknownCommand(): Promise<void> {
 // break a running daemon.
 const handler = commands[first] ?? (first && !first.startsWith("-") ? unknownCommand : main);
 async function runSelected(): Promise<void> {
-  if (shouldUseAgentmemoryUrl()) resolveClientSecret(getBaseUrl());
+  if (first !== "mcp" && shouldUseAgentmemoryUrl()) resolveClientSecret(getBaseUrl());
   await handler();
 }
 runSelected().catch(async (err) => {

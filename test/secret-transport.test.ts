@@ -208,7 +208,12 @@ describe("OpenCode capture plugin", () => {
   it("sends nothing and says why when the secret would cross plain HTTP to a LAN host", async () => {
     const { calls, messages } = await sessionCreated(LAN, BEARER);
     expect(calls).toEqual([]);
-    expect(messages.some((m) => m.includes("Refusing to send AGENTMEMORY_SECRET over plain HTTP"))).toBe(true);
+    expect(messages.some((m) => m.includes("Refusing to send AGENTMEMORY_SECRET over plain HTTP to http://192.168.1.231:47311."))).toBe(true);
+  });
+
+  it("does not log URL credentials in the refusal", async () => {
+    const { messages } = await sessionCreated("http://user:url-password@192.168.1.231:47311/base?q=1", BEARER);
+    expect(messages.join("\n")).not.toMatch(/user|url-password|base|q=1/);
   });
 
   it.each([HTTPS, LOOPBACK])("authenticates to %s", async (url) => {
@@ -255,6 +260,27 @@ describe("CLI", () => {
       await new Promise<void>((done) => server.close(() => done()));
     }
   }
+
+  it.each([
+    { AGENTMEMORY_URL: "${AGENTMEMORY_URL}" },
+    { AGENTMEMORY_URL: LAN, CLAUDE_PLUGIN_OPTION_AGENTMEMORY_URL: HTTPS },
+  ])("leaves the mcp command to the proxy's own URL resolution: %o", async (urls) => {
+    const child = spawn(process.execPath, [resolve("dist/cli.mjs"), "mcp"], {
+      env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, NO_COLOR: "1", AGENTMEMORY_SECRET: BEARER, ...urls },
+    });
+    let output = "";
+    child.stdout.on("data", (data) => { output += data; });
+    child.stderr.on("data", (data) => { output += data; });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } })}\n`);
+    try {
+      await vi.waitFor(() => expect(output).toContain('"id":1'), { timeout: 15000, interval: 100 });
+      expect(output).not.toContain("Refusing to send AGENTMEMORY_SECRET");
+    } finally {
+      const exited = new Promise((done) => child.once("exit", done));
+      child.kill();
+      await exited;
+    }
+  }, 20000);
 
   it("exits with an actionable error and sends nothing when the secret would cross plain HTTP", async () => {
     const result = await status("0.0.0.0", BEARER);

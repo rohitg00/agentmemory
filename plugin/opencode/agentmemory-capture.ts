@@ -73,8 +73,12 @@ function secretTransportAllowed(url: string): boolean {
 const SECRET = resolveSecret(API, process.env.AGENTMEMORY_SECRET);
 const TRANSPORT_REFUSED = Boolean(SECRET) && !secretTransportAllowed(API);
 if (TRANSPORT_REFUSED) {
+  let target = "AGENTMEMORY_URL";
+  try {
+    target = new URL(API).origin;
+  } catch {}
   console.error(
-    `[agentmemory] Refusing to send AGENTMEMORY_SECRET over plain HTTP to ${API}. ` +
+    `[agentmemory] Refusing to send AGENTMEMORY_SECRET over plain HTTP to ${target}. ` +
       "Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address " +
       "(for example an SSH tunnel to http://localhost:3111). Nothing will be sent.",
   );
