@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { createWriteStream, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -334,6 +334,109 @@ describe("session-end transcript prompt backfill", () => {
     expect(code).toBe(0);
     expect(posts.filter((p) => p.path.includes("/observe"))).toHaveLength(50);
   });
+
+  it("caps a single record with far more text blocks than the argument limit", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-wide.jsonl");
+    const blocks = Array.from({ length: 150_000 }, (_, i) => ({ type: "text", text: `wide ${i}` }));
+    writeFileSync(transcript, JSON.stringify({ role: "user", message: { content: blocks } }) + "\n");
+    expect(
+      await runHook({ session_id: "ses_wide", hook_event_name: "sessionEnd", transcript_path: transcript }),
+    ).toBe(0);
+    const prompts = posts
+      .filter((p) => p.path.includes("/observe"))
+      .map((p) => (p.body.data as { prompt: string }).prompt)
+      .sort((a, b) => Number(a.split(" ")[1]) - Number(b.split(" ")[1]));
+    expect(prompts).toEqual(Array.from({ length: 50 }, (_, i) => `wide ${i}`));
+  }, 15000);
+
+  async function backfilled(name: string, contents: string | Buffer): Promise<string[]> {
+    posts.length = 0;
+    const transcript = join(dir, name);
+    writeFileSync(transcript, contents);
+    expect(
+      await runHook({ session_id: `ses_${name}`, hook_event_name: "sessionEnd", transcript_path: transcript }),
+    ).toBe(0);
+    return posts
+      .filter((p) => p.path.includes("/observe"))
+      .map((p) => (p.body.data as { prompt: string }).prompt)
+      .sort();
+  }
+
+  it("keeps a prompt that holds literal U+2028 and U+2029 inside the JSON string", async () => {
+    const record = JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "first\u2028second\u2029third" });
+    expect(record).toContain("\u2028");
+    expect(await backfilled("t-sep.jsonl", record + "\n")).toEqual(["first\u2028second\u2029third"]);
+  });
+
+  it("keeps every prompt when an earlier record splits into a null fragment at U+2028", async () => {
+    const lines = [
+      JSON.stringify({ role: "assistant", message: { content: "x\u2028null\u2028y" } }),
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "after one" }),
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "after two" }),
+    ];
+    expect(await backfilled("t-null.jsonl", lines.join("\n") + "\n")).toEqual(["after one", "after two"]);
+  });
+
+  it("keeps a multibyte character that straddles a read chunk boundary", async () => {
+    const userPrefix = '{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"';
+    const wrapper = JSON.stringify({ role: "assistant", message: { content: "" } }) + "\n";
+    const pad = 65536 - 2 - Buffer.byteLength(wrapper) - Buffer.byteLength(userPrefix);
+    const first = JSON.stringify({ role: "assistant", message: { content: "a".repeat(pad) } }) + "\n";
+    const contents = first + userPrefix + "\u{1F642} straddle" + '"}\n';
+    expect(Buffer.from(contents).subarray(65534, 65538).toString("utf8")).toBe("\u{1F642}");
+    expect(await backfilled("t-straddle.jsonl", contents)).toEqual(["\u{1F642} straddle"]);
+  });
+
+  it("reads CRLF transcripts and a final record without a newline", async () => {
+    const lines = [
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "crlf one" }),
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "crlf two" }),
+    ];
+    expect(await backfilled("t-crlf.jsonl", lines.join("\r\n"))).toEqual(["crlf one", "crlf two"]);
+  });
+
+  it("keeps the first 50 prompts in transcript order", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-order.jsonl");
+    writeFileSync(
+      transcript,
+      Array.from({ length: 60 }, (_, i) =>
+        JSON.stringify({ type: "user", promptId: `p${i}`, message: { role: "user", content: `prompt ${i}` } }),
+      ).join("\n"),
+    );
+    expect(
+      await runHook({ session_id: "ses_order", hook_event_name: "sessionEnd", transcript_path: transcript }),
+    ).toBe(0);
+    const prompts = posts
+      .filter((p) => p.path.includes("/observe"))
+      .map((p) => (p.body.data as { prompt: string }).prompt)
+      .sort((a, b) => Number(a.split(" ")[1]) - Number(b.split(" ")[1]));
+    expect(prompts).toEqual(Array.from({ length: 50 }, (_, i) => `prompt ${i}`));
+  });
+
+  it.skipIf(process.platform === "win32")("stops reading the transcript once 50 prompts are collected", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-stream.jsonl");
+    execFileSync("mkfifo", [transcript]);
+    const hook = runHook({ session_id: "ses_stream", hook_event_name: "sessionEnd", transcript_path: transcript });
+    const writer = createWriteStream(transcript);
+    writer.on("error", () => {});
+    for (let i = 0; i < 50; i++) {
+      writer.write(JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: `streamed ${i}` }) + "\n");
+    }
+    writer.write(JSON.stringify({ role: "assistant", message: { content: "x".repeat(65536) } }) + "\n");
+    try {
+      const code = await Promise.race([
+        hook,
+        new Promise<string>((r) => setTimeout(() => r("still reading"), 8000)),
+      ]);
+      expect(code).toBe(0);
+      expect(posts.filter((p) => p.path.includes("/observe"))).toHaveLength(50);
+    } finally {
+      writer.destroy();
+    }
+  }, 15000);
 
   it("skips backfill cleanly when transcript_path is absent or unreadable", async () => {
     posts.length = 0;
