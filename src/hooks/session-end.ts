@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { truncateText } from "./_capture-filter.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.js";
+import { fetchWithLoopbackPinning } from "./_endpoint.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -163,7 +164,7 @@ async function main() {
     return;
   }
 
-  fetch(`${REST_URL}/agentmemory/session/end`, {
+  fetchWithLoopbackPinning(`${REST_URL}/agentmemory/session/end`, {
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify({ sessionId, final: true }),
@@ -171,7 +172,7 @@ async function main() {
   }).catch(() => {});
 
   if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") {
-    fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+    fetchWithLoopbackPinning(`${REST_URL}/agentmemory/claude-bridge/sync`, {
       method: "POST",
       headers: authHeaders(),
       signal: AbortSignal.timeout(30000),

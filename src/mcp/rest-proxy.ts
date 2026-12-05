@@ -1,4 +1,4 @@
-import { hookSetting, resolveSettingSecret } from "../hooks/_endpoint.js";
+import { fetchWithLoopbackPinning, hookSetting, pinLoopbackUrl, resolveSettingSecret, secretTransportAllowed } from "../hooks/_endpoint.js";
 import { readEnvFileValue } from "../secret-store.js";
 const DEFAULT_URL = "http://localhost:3111";
 const DEFAULT_HEALTH_PROBE_TIMEOUT_MS = 2_000;
@@ -73,14 +73,18 @@ function baseUrl(): string {
         parsed.username || parsed.password || /[?#\s]/.test(value)) {
       throw new Error();
     }
-    return value.replace(/\/+$/, "");
   } catch {
     throw new Error("AGENTMEMORY_URL must be an HTTP(S) URL without credentials, query, or fragment");
   }
+  const transportUrl = pinLoopbackUrl(value);
+  if (!secretTransportAllowed(transportUrl)) {
+    throw new Error("AGENTMEMORY_URL must use HTTPS unless it is a loopback address");
+  }
+  return value.replace(/\/+$/, "");
 }
 
 function authHeader(url: string): Record<string, string> {
-  const secret = resolveSettingSecret(url);
+  const secret = resolveSettingSecret(pinLoopbackUrl(url));
   return secret ? { authorization: `Bearer ${secret}` } : {};
 }
 
@@ -91,7 +95,7 @@ export type LivezProbe = (
 ) => Promise<{ ok: boolean; status?: number; statusText?: string }>;
 
 const defaultLivezProbe: LivezProbe = async (url, timeoutMs, headers) => {
-  const res = await fetch(`${url}/agentmemory/livez`, {
+  const res = await fetchWithLoopbackPinning(`${url}/agentmemory/livez`, {
     method: "GET",
     headers,
     signal: AbortSignal.timeout(timeoutMs),
@@ -166,7 +170,7 @@ export async function resolveHandle(): Promise<Handle> {
           if (baseUrl() !== url) {
             throw new Error("AgentMemory endpoint changed; resolve a new proxy handle before retrying.");
           }
-          const res = await fetch(`${url}${path}`, {
+          const res = await fetchWithLoopbackPinning(`${url}${path}`, {
             ...init,
             headers: {
               "content-type": "application/json",

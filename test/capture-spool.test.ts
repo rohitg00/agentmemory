@@ -48,6 +48,7 @@ describe("capture spool", () => {
 
   it("names the spool by host and port and treats loopback names alike", () => {
     expect(spoolTargetName("http://localhost:3111")).toBe("local-3111");
+    expect(spoolTargetName("http://localhost.:3111")).toBe("local-3111");
     expect(spoolTargetName("http://127.0.0.1:3111/")).toBe("local-3111");
     expect(spoolTargetName("https://mem.example.com")).toBe("mem.example.com-443");
   });

@@ -94,6 +94,18 @@ describe("embedding provider opt-in", () => {
 });
 
 describe("hook token transport", () => {
+  it.each(["http", "https"])("preserves the localhost. hostname for %s hook requests", (protocol) => {
+    const endpoint = resolveHookEndpoint({
+      AGENTMEMORY_URL: `${protocol}://LOCALHOST.:3111/prefix`,
+      AGENTMEMORY_SECRET: "synthetic-local-secret",
+    });
+    expect(endpoint).toEqual({
+      url: `${protocol}://LOCALHOST.:3111/prefix`,
+      secret: "synthetic-local-secret",
+      blocked: false,
+    });
+  });
+
   it("refuses to send a secret to a remote http URL", () => {
     const endpoint = resolveHookEndpoint({ AGENTMEMORY_URL: "http://memory.example.com", AGENTMEMORY_SECRET: "s3cret" });
     expect(endpoint.blocked).toBe(true);
@@ -165,6 +177,11 @@ describe("hook token transport", () => {
 
   it("uses the local default when neither the option nor the environment names a URL", () => {
     expect(resolveHookEndpoint({ CLAUDE_PLUGIN_OPTION_AGENTMEMORY_URL: "" }).url).toBe("http://localhost:3111");
+  });
+
+  it("removes trailing slashes from the configured hook base URL", () => {
+    expect(resolveHookEndpoint({ AGENTMEMORY_URL: "http://localhost:3111/" }).url).toBe("http://localhost:3111");
+    expect(resolveHookEndpoint({ AGENTMEMORY_URL: "http://localhost:3111/prefix///" }).url).toBe("http://localhost:3111/prefix");
   });
 });
 

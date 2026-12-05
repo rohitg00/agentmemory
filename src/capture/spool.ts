@@ -172,7 +172,7 @@ export function spoolReadDirs(env: NodeJS.ProcessEnv = process.env): string[] {
   return legacy !== current && existsSync(legacy) ? [current, legacy] : [current];
 }
 
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
+const LOOPBACK = new Set(["localhost", "localhost.", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
 
 export function spoolTargetName(url: string): string {
   try {

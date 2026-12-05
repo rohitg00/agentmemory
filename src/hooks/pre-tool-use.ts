@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { hookAuthHeaders, hookSetting, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { fetchWithLoopbackPinning, hookAuthHeaders, hookSetting, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
 
 function isSdkChildContext(payload: unknown): boolean {
@@ -122,7 +122,7 @@ async function main() {
   if (!project) return;
 
   try {
-    const res = await fetch(`${REST_URL}/agentmemory/enrich`, {
+    const res = await fetchWithLoopbackPinning(`${REST_URL}/agentmemory/enrich`, {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({
