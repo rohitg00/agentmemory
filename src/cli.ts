@@ -3424,7 +3424,8 @@ async function runStop(): Promise<void> {
   if (plan.workers.length > 0 && plan.engines.length > 0) {
     await waitForEngineFlush();
   }
-  for (const pid of plan.engines) {
+  const unverifiedWorker = plan.refused.some((target) => target.role === "worker" && target.identity === "unknown");
+  for (const pid of unverifiedWorker ? [] : plan.engines) {
     const s = p.spinner();
     s.start(`Stopping iii-engine (pid ${pid})...`);
     const ok = await signalAndWait(pid, "SIGTERM", 3000);

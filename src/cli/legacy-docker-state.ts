@@ -31,7 +31,9 @@ export function legacyDockerStateMessage(state: LegacyDockerEngineState): string
     `This installation was started by an older Docker-based agentmemory CLI (REST port ${port}); Docker lifecycle management is no longer part of this CLI.`,
     "Stop the old container explicitly before switching to Worker Compose:",
     `  ${legacyDockerStopCommand(state)}`,
-    `This stops only the ${LEGACY_ENGINE_SERVICE} service; other services in that Compose project are left running.`,
+    ...(state.composeFile?.trim() || state.projectName?.trim()
+      ? [`This stops only the ${LEGACY_ENGINE_SERVICE} service; other services in that Compose project are left running.`]
+      : []),
     "The legacy lifecycle state is preserved; no container or data was changed.",
   ].join("\n");
 }

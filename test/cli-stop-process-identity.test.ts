@@ -35,6 +35,7 @@ describe("engine process identity", () => {
     [proc("/usr/local/bin/iii --config x.yaml")],
     [proc('"C:\\Users\\u\\.agentmemory\\bin\\iii.exe" --config x.yaml', "C:\\Users\\u\\.agentmemory\\bin\\iii.exe")],
     [proc("iii-engine --config x.yaml")],
+    [proc("iii --config x.yaml", "/home/u/.agentmemory/bin/iii (deleted)")],
   ])("treats %o as the iii engine", (inspected) => {
     expect(classifyEngineProcess(inspected)).toBe("owned");
   });
@@ -49,15 +50,20 @@ describe("worker process identity", () => {
   it("accepts the agentmemory worker entry and installed CLI", () => {
     expect(classifyWorkerProcess(proc(`node ${WORKER_ENTRY}`), [WORKER_ENTRY])).toBe("owned");
     expect(classifyWorkerProcess(proc("node /home/u/.npm/_npx/1/node_modules/@agentmemory/agentmemory/dist/index.mjs"), [])).toBe("owned");
+    expect(classifyWorkerProcess(proc("node /usr/local/bin/agentmemory stop"), [])).toBe("owned");
+    expect(classifyWorkerProcess(proc(`"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@agentmemory\\agentmemory\\dist\\index.mjs"`), [])).toBe("owned");
   });
 
   it("rejects a reused pid that belongs to a different program", () => {
     expect(classifyWorkerProcess(proc(`${DOCKER_BACKEND} run`, DOCKER_BACKEND), [WORKER_ENTRY])).toBe("foreign");
     expect(classifyWorkerProcess(proc("/usr/bin/python3 agentmemory_notes.py"), [WORKER_ENTRY])).toBe("foreign");
+    expect(classifyWorkerProcess(proc(`/usr/bin/python3 /srv/analyze.py ${WORKER_ENTRY}`), [WORKER_ENTRY])).toBe("foreign");
   });
 
   it("leaves an unrelated node process unverified rather than owned", () => {
     expect(classifyWorkerProcess(proc("node /srv/other-app/server.js"), [WORKER_ENTRY])).toBe("unknown");
+    expect(classifyWorkerProcess(proc("node /srv/agentmemory-dashboard/server.js"), [WORKER_ENTRY])).toBe("unknown");
+    expect(classifyWorkerProcess(proc(`node ${WORKER_ENTRY}.bak`), [WORKER_ENTRY])).toBe("unknown");
     expect(classifyWorkerProcess(null, [WORKER_ENTRY])).toBe("unknown");
   });
 });
@@ -114,7 +120,10 @@ async function freePort(): Promise<number> {
 const DOCKER_PID = 424250;
 const WORKER_PID = 424251;
 
-async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "none"; force: boolean }) {
+async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "none"; force: boolean; portHolder?: "docker" | "iii"; workerCommand?: string }) {
+  const portHolderCommand = options.portHolder === "iii" ? "/home/u/.agentmemory/bin/iii --config x.yaml" : `${DOCKER_BACKEND} run`;
+  const portHolderExe = options.portHolder === "iii" ? "/home/u/.agentmemory/bin/iii" : DOCKER_BACKEND;
+  const workerCommand = options.workerCommand ?? `node ${join(process.cwd(), "src", "index.ts")}`;
   const root = mkdtempSync(join(tmpdir(), "agentmemory-stop-identity-"));
   sandboxes.push(root);
   const home = join(root, "home");
@@ -134,7 +143,7 @@ async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "no
 
   writeFileSync(join(bin, "lsof"), `#!/bin/sh
 case "$*" in
-  *"-p ${DOCKER_PID}"*) printf 'p${DOCKER_PID}\\nn${DOCKER_BACKEND}\\n' ;;
+  *"-p ${DOCKER_PID}"*) printf 'p${DOCKER_PID}\\nn${portHolderExe}\\n' ;;
   *"-p ${WORKER_PID}"*) printf 'p${WORKER_PID}\\nn/usr/local/bin/node\\n' ;;
   *":${port}"*) echo ${DOCKER_PID} ;;
   *) exit 1 ;;
@@ -142,8 +151,8 @@ esac
 `, { mode: 0o755 });
   writeFileSync(join(bin, "ps"), `#!/bin/sh
 case "$*" in
-  *"-p ${DOCKER_PID}"*) echo "${DOCKER_BACKEND} run" ;;
-  *"-p ${WORKER_PID}"*) echo "node ${WORKER_ENTRY}" ;;
+  *"-p ${DOCKER_PID}"*) echo "${portHolderCommand}" ;;
+  *"-p ${WORKER_PID}"*) echo "${workerCommand}" ;;
   *) exec /bin/ps "$@" ;;
 esac
 `, { mode: 0o755 });
@@ -202,5 +211,21 @@ describe.skipIf(process.platform === "win32")("agentmemory stop with Docker Desk
     expect(run.result.status).toBe(1);
     expect(run.output).toContain(`pid ${DOCKER_PID}  com.docker.backend  (not the agentmemory engine)`);
     expect(existsSync(run.pidfile)).toBe(false);
+  }, 30_000);
+});
+
+describe.skipIf(process.platform === "win32")("agentmemory stop with an unverifiable worker", () => {
+  it("keeps the engine running so the worker can still flush through it", async () => {
+    const run = await runStopAgainstDockerPortHolder({
+      pidfile: "none",
+      force: false,
+      portHolder: "iii",
+      workerCommand: "node /srv/other-app/server.js",
+    });
+
+    expect(run.signals).toEqual([]);
+    expect(run.result.status).toBe(1);
+    expect(run.output).toContain(`pid ${WORKER_PID}`);
+    expect(run.output).toContain("re-run with --force");
   }, 30_000);
 });

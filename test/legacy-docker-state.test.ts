@@ -38,10 +38,12 @@ describe("legacy Docker state migration notice", () => {
     expect(message).toContain("older Docker-based agentmemory CLI (REST port 3111)");
     expect(message).toContain(command);
     expect(message).toContain("no container or data was changed");
+    expect(message).toContain("stops only the iii-engine service");
   });
 
   it("falls back to the saved container ID only when Compose metadata is absent", () => {
     expect(legacyDockerStopCommand({ kind: "docker", containerId: "old-engine-1" })).toBe("docker stop 'old-engine-1'");
+    expect(legacyDockerStateMessage({ kind: "docker", containerId: "old-engine-1" })).not.toContain("iii-engine service");
   });
 });
 

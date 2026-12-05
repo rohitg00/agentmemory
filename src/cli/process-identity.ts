@@ -12,17 +12,12 @@ export interface SignalTarget {
   label: string;
 }
 
-function firstToken(command: string): string {
-  const trimmed = command.trim();
-  if (trimmed.startsWith('"')) {
-    const end = trimmed.indexOf('"', 1);
-    return end > 0 ? trimmed.slice(1, end) : trimmed.slice(1);
-  }
-  return trimmed.split(/\s+/)[0] ?? "";
+function commandTokens(command: string): string[] {
+  return [...command.matchAll(/"([^"]*)"|(\S+)/g)].map((match) => match[1] ?? match[2] ?? "");
 }
 
 export function programName(inspected: InspectedProcess): string {
-  const source = inspected.executable || firstToken(inspected.command);
+  const source = (inspected.executable || commandTokens(inspected.command)[0] || "").replace(/ \(deleted\)$/, "");
   const base = source.split(/[\\/]/).pop() ?? "";
   return base.replace(/\.exe$/i, "");
 }
@@ -39,15 +34,22 @@ export function classifyEngineProcess(inspected: InspectedProcess | null): Proce
 }
 
 const JS_RUNTIME = /^(node|nodejs|bun|tsx)(\d[\w.-]*)?$/;
+const PACKAGE_ENTRY = /[\\/]@agentmemory[\\/]agentmemory[\\/]dist[\\/](index|cli)\.mjs$/;
+const PACKAGE_BIN = /^agentmemory(\.cmd|\.js|\.mjs)?$/i;
+
+function isWorkerScript(token: string, entryPaths: readonly string[]): boolean {
+  if (entryPaths.includes(token) || PACKAGE_ENTRY.test(token)) return true;
+  return PACKAGE_BIN.test(token.split(/[\\/]/).pop() ?? "");
+}
 
 export function classifyWorkerProcess(
   inspected: InspectedProcess | null,
   entryPaths: readonly string[],
 ): ProcessIdentity {
   if (!inspected || !inspected.command) return "unknown";
-  if (entryPaths.some((entry) => entry && inspected.command.includes(entry))) return "owned";
   if (!JS_RUNTIME.test(programName(inspected).toLowerCase())) return "foreign";
-  return /agentmemory/i.test(inspected.command) ? "owned" : "unknown";
+  const scripts = commandTokens(inspected.command).slice(1);
+  return scripts.some((token) => isWorkerScript(token, entryPaths)) ? "owned" : "unknown";
 }
 
 export function mayStopProcess(identity: ProcessIdentity, force: boolean): boolean {
