@@ -223,6 +223,8 @@ describe("image refs are released only after the memory delete succeeds", () => 
       "mem_img",
       makeMemory({ id: "mem_img", forgetAfter: "2020-01-01T00:00:00Z", imageRef: "/tmp/img.png" }),
     );
+    const { acquireImageRef } = await import("../src/functions/image-refs.js");
+    await acquireImageRef(kv as never, "mem_img", "/tmp/img.png");
     await sdk.trigger("mem::auto-forget", {});
     expect(deleteImage).toHaveBeenCalledWith("/tmp/img.png");
     expect(await kv.get("mem:memories", "mem_img")).toBeNull();

@@ -277,7 +277,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       let deletedSession = false;
       let deletedSummary = false;
       let indexCleaned = false;
-      const { decrementImageRef } = await import("./image-refs.js");
+      const { imageReferencePaths, releaseOwnedImageRefs } = await import("./image-refs.js");
 
       const recordFailure = (id: string, err: unknown) => {
         logger.warn("Forget failed", {
@@ -326,10 +326,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         indexCleaned = true;
         await unindexObservationSession(kv, obsId).catch(() => {});
         await cleanup(obsId, async () => {
-          if (obs.imageData) await decrementImageRef(kv, sdk, obs.imageData);
-          if (obs.imageRef && obs.imageRef !== obs.imageData) {
-            await decrementImageRef(kv, sdk, obs.imageRef);
-          }
+          await releaseOwnedImageRefs(kv, sdk, obsId, imageReferencePaths(obs));
         });
         return true;
       };
@@ -353,7 +350,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           await cleanup(memoryId, async () => {
             await deleteAccessLog(kv, memoryId);
             await deleteFacetsForTargets(kv, [memoryId]);
-            if (mem.imageRef) await decrementImageRef(kv, sdk, mem.imageRef);
+            await releaseOwnedImageRefs(kv, sdk, memoryId, imageReferencePaths(mem));
           });
           return true;
         });

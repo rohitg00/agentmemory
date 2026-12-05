@@ -36,6 +36,10 @@ vi.mock("../src/functions/search.js", () => ({
 
 vi.mock("../src/functions/image-refs.js", () => ({
   incrementImageRef: async () => {},
+  acquireImageRef: async () => {},
+  releaseImageRef: async (_kv: unknown, _sdk: unknown, _ownerId: string, ref: string) => {
+    releasedImageRefs.push(ref);
+  },
   decrementImageRef: async (_kv: unknown, _sdk: unknown, ref: string) => {
     releasedImageRefs.push(ref);
   },

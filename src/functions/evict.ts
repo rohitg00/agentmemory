@@ -116,7 +116,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::evict", 
     async (data: { dryRun?: boolean }): Promise<EvictionStats> => {
       const dryRun = data?.dryRun ?? false;
-      const { releaseImageRef } = await import("./image-refs.js");
+      const { imageReferencePaths, releaseImageRef } = await import("./image-refs.js");
       let indexCleaned = false;
       const removeObservation = (
         sessionId: string,
@@ -364,7 +364,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
                 getSearchIndex().remove(mem.id);
                 vectorIndexRemove(mem.id);
                 indexCleaned = true;
-                if (deleted.imageRef) await releaseImageRef(kv, sdk, mem.id, deleted.imageRef);
+                for (const imagePath of imageReferencePaths(deleted)) await releaseImageRef(kv, sdk, mem.id, imagePath);
                 await recordAudit(kv, "delete", "mem::evict", [mem.id], {
                   resource: "memory",
                   reason: "expired_memory",
@@ -403,7 +403,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
                 getSearchIndex().remove(mem.id);
                 vectorIndexRemove(mem.id);
                 indexCleaned = true;
-                if (deleted.imageRef) await releaseImageRef(kv, sdk, mem.id, deleted.imageRef);
+                for (const imagePath of imageReferencePaths(deleted)) await releaseImageRef(kv, sdk, mem.id, imagePath);
                 await recordAudit(kv, "delete", "mem::evict", [mem.id], {
                   resource: "memory",
                   reason: "old_non_latest_memory",
