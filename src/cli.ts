@@ -2219,7 +2219,7 @@ function buildDoctorEffects(): DoctorEffects {
       if (!doctorTargetsManagedCompose() || state?.kind !== "compose") return null;
       const base = getBaseUrl();
       const health = await apiFetch<any>(base, "health");
-      if (!health) return null;
+      if (!health) return { ok: true, kind: "unverified", reason: `the health endpoint at ${base} did not answer` };
       return inspectManagedStateStore(state, base, Number(health.health?.uptimeSeconds) || 0);
     },
     workerConnection: async () => {
