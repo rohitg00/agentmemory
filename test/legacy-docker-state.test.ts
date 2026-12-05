@@ -13,7 +13,7 @@ const state = {
   restPort: 3111,
 };
 
-const command = `docker compose -p 'agentmemory-3111' -f '/tmp/old project'"'"'s/docker-compose.yml' stop`;
+const command = `docker compose -p 'agentmemory-3111' -f '/tmp/old project'"'"'s/docker-compose.yml' stop iii-engine`;
 
 async function freePort(): Promise<number> {
   const server = createServer();

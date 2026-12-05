@@ -1,0 +1,206 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  classifyEngineProcess,
+  classifyWorkerProcess,
+  mayStopProcess,
+  planSignalTargets,
+  type InspectedProcess,
+} from "../src/cli/process-identity.js";
+
+const DOCKER_BACKEND = "/Applications/Docker.app/Contents/MacOS/com.docker.backend";
+const WORKER_ENTRY = "/opt/agentmemory/dist/index.mjs";
+const proc = (command: string, executable = ""): InspectedProcess => ({ command, executable });
+
+describe("engine process identity", () => {
+  it.each([
+    [proc(`${DOCKER_BACKEND} run`, DOCKER_BACKEND)],
+    [proc("/usr/bin/docker-proxy -proto tcp -host-port 3111")],
+    [proc("vpnkit --ethernet fd:3")],
+    [proc("rootlessport")],
+    [proc('"C:\\Windows\\System32\\wslrelay.exe" --mode 1')],
+    [proc("ssh -N -L 3111:localhost:3111 host")],
+    [proc("node /srv/other-app/server.js")],
+  ])("treats %o as foreign", (inspected) => {
+    expect(classifyEngineProcess(inspected)).toBe("foreign");
+  });
+
+  it.each([
+    [proc("iii --config /home/u/.agentmemory/iii-config.runtime.yaml", "/home/u/.agentmemory/bin/iii")],
+    [proc("/usr/local/bin/iii --config x.yaml")],
+    [proc('"C:\\Users\\u\\.agentmemory\\bin\\iii.exe" --config x.yaml', "C:\\Users\\u\\.agentmemory\\bin\\iii.exe")],
+    [proc("iii-engine --config x.yaml")],
+  ])("treats %o as the iii engine", (inspected) => {
+    expect(classifyEngineProcess(inspected)).toBe("owned");
+  });
+
+  it("reports unknown when the process cannot be inspected", () => {
+    expect(classifyEngineProcess(null)).toBe("unknown");
+    expect(classifyEngineProcess(proc(""))).toBe("unknown");
+  });
+});
+
+describe("worker process identity", () => {
+  it("accepts the agentmemory worker entry and installed CLI", () => {
+    expect(classifyWorkerProcess(proc(`node ${WORKER_ENTRY}`), [WORKER_ENTRY])).toBe("owned");
+    expect(classifyWorkerProcess(proc("node /home/u/.npm/_npx/1/node_modules/@agentmemory/agentmemory/dist/index.mjs"), [])).toBe("owned");
+  });
+
+  it("rejects a reused pid that belongs to a different program", () => {
+    expect(classifyWorkerProcess(proc(`${DOCKER_BACKEND} run`, DOCKER_BACKEND), [WORKER_ENTRY])).toBe("foreign");
+    expect(classifyWorkerProcess(proc("/usr/bin/python3 agentmemory_notes.py"), [WORKER_ENTRY])).toBe("foreign");
+  });
+
+  it("leaves an unrelated node process unverified rather than owned", () => {
+    expect(classifyWorkerProcess(proc("node /srv/other-app/server.js"), [WORKER_ENTRY])).toBe("unknown");
+    expect(classifyWorkerProcess(null, [WORKER_ENTRY])).toBe("unknown");
+  });
+});
+
+describe("stop signal policy", () => {
+  it("never signals a foreign process, even with --force", () => {
+    expect(mayStopProcess("foreign", false)).toBe(false);
+    expect(mayStopProcess("foreign", true)).toBe(false);
+  });
+
+  it("signals an unverifiable process only with --force", () => {
+    expect(mayStopProcess("unknown", false)).toBe(false);
+    expect(mayStopProcess("unknown", true)).toBe(true);
+    expect(mayStopProcess("owned", false)).toBe(true);
+  });
+
+  it("plans the Docker Desktop port-holder scenario without touching Docker", () => {
+    const processes = new Map<number, InspectedProcess>([
+      [501, proc(`${DOCKER_BACKEND} run`, DOCKER_BACKEND)],
+      [502, proc(`node ${WORKER_ENTRY}`, "/usr/local/bin/node")],
+    ]);
+    for (const force of [false, true]) {
+      const plan = planSignalTargets([501, 503], [502], force, {
+        alive: (pid) => pid !== 503,
+        inspect: (pid) => processes.get(pid) ?? null,
+        workerEntryPaths: [WORKER_ENTRY],
+      });
+      expect(plan.workers).toEqual([502]);
+      expect(plan.engines).toEqual([]);
+      expect(plan.refused.map((target) => [target.pid, target.identity, target.label])).toEqual([
+        [501, "foreign", "com.docker.backend"],
+      ]);
+    }
+  });
+});
+
+const sandboxes: string[] = [];
+afterEach(() => {
+  for (const path of sandboxes.splice(0)) rmSync(path, { recursive: true, force: true });
+});
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("failed to allocate a free port");
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return address.port;
+}
+
+const DOCKER_PID = 424250;
+const WORKER_PID = 424251;
+
+async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "none"; force: boolean }) {
+  const root = mkdtempSync(join(tmpdir(), "agentmemory-stop-identity-"));
+  sandboxes.push(root);
+  const home = join(root, "home");
+  const runtime = join(home, ".agentmemory");
+  const bin = join(root, "bin");
+  const killLog = join(root, "kill.log");
+  const preload = join(root, "fake-processes.mjs");
+  const port = await freePort();
+  mkdirSync(runtime, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+
+  writeFileSync(join(runtime, "worker.pid"), `${WORKER_PID}\n`);
+  if (options.pidfile === "docker") {
+    writeFileSync(join(runtime, "iii.pid"), `${DOCKER_PID}\n`);
+    writeFileSync(join(runtime, "engine-state.json"), JSON.stringify({ kind: "native", configPath: "", attached: true, restPort: port }));
+  }
+
+  writeFileSync(join(bin, "lsof"), `#!/bin/sh
+case "$*" in
+  *"-p ${DOCKER_PID}"*) printf 'p${DOCKER_PID}\\nn${DOCKER_BACKEND}\\n' ;;
+  *"-p ${WORKER_PID}"*) printf 'p${WORKER_PID}\\nn/usr/local/bin/node\\n' ;;
+  *":${port}"*) echo ${DOCKER_PID} ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(bin, "ps"), `#!/bin/sh
+case "$*" in
+  *"-p ${DOCKER_PID}"*) echo "${DOCKER_BACKEND} run" ;;
+  *"-p ${WORKER_PID}"*) echo "node ${WORKER_ENTRY}" ;;
+  *) exec /bin/ps "$@" ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(preload, `import { appendFileSync } from "node:fs";
+const alive = new Set([${DOCKER_PID}, ${WORKER_PID}]);
+const originalKill = process.kill.bind(process);
+process.kill = (pid, signal) => {
+  if (!alive.has(pid) && pid !== ${DOCKER_PID} && pid !== ${WORKER_PID}) return originalKill(pid, signal);
+  if (signal !== 0) {
+    appendFileSync(process.env.KILL_LOG, pid + ":" + signal + "\\n");
+    if (pid === ${WORKER_PID}) alive.delete(pid);
+  }
+  if (!alive.has(pid)) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+  return true;
+};
+globalThis.fetch = async () => new Response("{}", { status: 404 });
+`);
+
+  const result = spawnSync(
+    process.execPath,
+    ["--import", pathToFileURL(preload).href, "--import", "tsx", "src/cli.ts", "stop", ...(options.force ? ["--force"] : []), "--port", String(port)],
+    {
+      cwd: process.cwd(),
+      encoding: "utf-8",
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        AGENTMEMORY_RUNTIME_DIR: runtime,
+        AGENTMEMORY_URL: "",
+        III_REST_PORT: String(port),
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        KILL_LOG: killLog,
+        CI: "1",
+      },
+    },
+  );
+  return {
+    result,
+    output: `${result.stdout}\n${result.stderr}`,
+    signals: existsSync(killLog) ? readFileSync(killLog, "utf-8").trim().split("\n") : [],
+    pidfile: join(runtime, "iii.pid"),
+  };
+}
+
+describe.skipIf(process.platform === "win32")("agentmemory stop with Docker Desktop holding the REST port (#1151)", () => {
+  it.each([
+    { pidfile: "none" as const, force: false },
+    { pidfile: "docker" as const, force: false },
+    { pidfile: "docker" as const, force: true },
+  ])("stops only the agentmemory worker (pidfile=$pidfile, force=$force)", async (options) => {
+    const run = await runStopAgainstDockerPortHolder(options);
+
+    expect(run.signals).toEqual([`${WORKER_PID}:SIGTERM`]);
+    expect(run.signals.some((line) => line.startsWith(`${DOCKER_PID}:`))).toBe(false);
+    expect(run.result.status).toBe(1);
+    expect(run.output).toContain(`pid ${DOCKER_PID}  com.docker.backend  (not the agentmemory engine)`);
+    expect(existsSync(run.pidfile)).toBe(false);
+  }, 30_000);
+});

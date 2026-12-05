@@ -107,6 +107,7 @@ import { bearerHeaders, resolveClientSecret } from "./secret-store.js";
 import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, composeStateRegistryFailure, composeWorkerFailureSummary, ownedComposeProject, readComposeLogFromOffset, startComposeDaemon, writeComposeState, type ComposeStatus } from "./cli/compose-control.js";
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
+import { classifyEngineProcess, describeRefusedTargets, planSignalTargets as planProcessSignals, type ProcessIdentity, type SignalPlan, type SignalTarget } from "./cli/process-identity.js";
 import { DEFAULT_START_COMMAND, engineOnlyLines, probeWorkerConnection, shellArg, tcpPortOpen, unrecognizedServiceLines, type WorkerConnection } from "./cli/worker-connection.js";
 import { NO_HOOK_CAPTURE, hookCaptureMissing } from "./functions/status.js";
 import type { CaptureStatus } from "./functions/capture.js";
@@ -231,8 +232,10 @@ Commands:
                      in one command (no second terminal).
   upgrade            Upgrade local deps + iii runtime (best effort)
   stop [--force]     Stop the running iii-engine started by this CLI.
-                     --force bypasses the native engine PID identity guard
-                     (use when the engine was started natively but state file is missing).
+                     Only processes verified as the iii engine or the agentmemory
+                     worker are signalled. --force also signals a PID whose identity
+                     cannot be read; a process known to be something else (e.g.
+                     Docker's port proxy) is never signalled.
   mcp                Start standalone MCP shim — opt-in surface for MCP-only clients
                      (Cursor, Gemini CLI, etc). REST always available at :3111.
   capture [--drain]  Show capture health: the local offline spool and the server
@@ -883,7 +886,7 @@ async function assertRuntimePortOwnership(): Promise<void> {
   let active = Boolean(
     (enginePid &&
       pidAlive(enginePid) &&
-      !isForeignPortHolder(pidCommand(enginePid))) ||
+      engineIdentity(enginePid) !== "foreign") ||
     (workerPid && pidAlive(workerPid)),
   );
   if (!active) {
@@ -1167,10 +1170,10 @@ function composePidMatches(pid: number, state: ComposeEngineState): boolean {
 }
 
 function composePidIdentity(pid: number, state: ComposeEngineState): ComposeProcessIdentity {
-  return classifyComposeProcess(inspectComposeProcess(pid), state, IS_WINDOWS);
+  return classifyComposeProcess(inspectProcess(pid), state, IS_WINDOWS);
 }
 
-function inspectComposeProcess(pid: number): { command: string; executable: string } | null {
+function inspectProcess(pid: number): { command: string; executable: string } | null {
   try {
     let command = "";
     let executable = "";
@@ -1509,7 +1512,7 @@ async function waitForEngine(timeoutMs = startupTimeouts().engineMs): Promise<bo
 async function waitForPersistedNativeEngine(): Promise<boolean> {
   const state = readEngineState();
   const pid = readEnginePidfile();
-  if (state?.kind !== "native" || !pid || !pidAlive(pid) || isForeignPortHolder(pidCommand(pid))) return false;
+  if (state?.kind !== "native" || !pid || !pidAlive(pid) || engineIdentity(pid) === "foreign") return false;
   if (!(await waitForEngine())) throw new Error(startupTimeoutMessage("engine", startupTimeouts().engineMs));
   return true;
 }
@@ -2286,8 +2289,15 @@ function buildDoctorEffects(): DoctorEffects {
         const candidates = new Set<number>();
         if (pidfilePid) candidates.add(pidfilePid);
         for (const pid of portPids) candidates.add(pid);
+        const plan = planSignalTargets(candidates, [], false);
+        if (plan.refused.length > 0) {
+          return {
+            ok: false,
+            message: `Refusing to signal process(es) not verified as the agentmemory iii-engine:\n${describeRefusedTargets(plan.refused)}`,
+          };
+        }
         let allStopped = true;
-        for (const pid of candidates) {
+        for (const pid of plan.engines) {
           const ok = await signalAndWait(pid, "SIGTERM", 3000);
           if (!ok) allStopped = false;
         }
@@ -3174,35 +3184,32 @@ type NativeRemovalStopResult =
   | { ok: true; stoppedEnginePids: number }
   | { ok: false; reason: string };
 
-async function stopNativeEngineForRemoval(): Promise<NativeRemovalStopResult> {
+async function stopNativeEngineForRemoval(force: boolean): Promise<NativeRemovalStopResult> {
   const port = getRestPort();
   const workerPid = readWorkerPidfile();
   const enginePids = new Set<number>(findEnginePidsByPort(port));
   const pidfilePid = readEnginePidfile();
   if (pidfilePid) enginePids.add(pidfilePid);
-  if (workerPid) enginePids.delete(workerPid);
 
-  const foreign = [...enginePids]
-    .map((pid) => ({ pid, comm: pidCommand(pid) }))
-    .filter(({ comm }) => isForeignPortHolder(comm));
-  if (foreign.length > 0) {
+  const plan = planSignalTargets(enginePids, workerPid ? [workerPid] : [], force);
+  if (plan.refused.length > 0) {
     return {
       ok: false,
-      reason: `refusing to signal non-iii process(es): ${foreign.map(({ pid, comm }) => `${pid} (${comm})`).join(", ")}`,
+      reason: `refusing to signal process(es) not verified as agentmemory's own:\n${describeRefusedTargets(plan.refused)}`,
     };
   }
 
-  if (workerPid) {
-    if (!(await stopWorkerPid(workerPid, 5000))) {
+  for (const pid of plan.workers) {
+    if (!(await stopWorkerPid(pid, 5000))) {
       return {
         ok: false,
-        reason: `worker pid ${workerPid} could not be stopped; no engine or files were removed`,
+        reason: `worker pid ${pid} could not be stopped; no engine or files were removed`,
       };
     }
-    clearWorkerPidfile();
   }
+  if (workerPid) clearWorkerPidfile();
 
-  for (const pid of enginePids) {
+  for (const pid of plan.engines) {
     const s = p.spinner();
     s.start(`Stopping iii-engine (pid ${pid})...`);
     const ok = await signalAndWait(pid, "SIGTERM", 3000);
@@ -3218,30 +3225,32 @@ async function stopNativeEngineForRemoval(): Promise<NativeRemovalStopResult> {
   clearEnginePidfile();
   clearEngineState();
   clearWorkerPidfile();
-  return { ok: true, stoppedEnginePids: enginePids.size };
+  return { ok: true, stoppedEnginePids: plan.engines.length };
 }
 
-function pidCommand(pid: number): string {
-  if (IS_WINDOWS) return "";
-  try {
-    return execFileSync("ps", ["-p", String(pid), "-o", "comm="], {
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch {
-    return "";
-  }
+const WORKER_ENTRY_PATHS = ["index.mjs", "cli.mjs", "index.ts", "cli.ts"].map((file) => join(__dirname, file));
+
+function engineIdentity(pid: number): ProcessIdentity {
+  return classifyEngineProcess(inspectProcess(pid));
 }
 
-// Positive identity beats a denylist: the engine is always the `iii`
-// binary (spawned from PATH or ~/.agentmemory/bin), so any other process
-// holding the port — an SSH forward or a stray dev server, for example —
-// must not be adopted or signaled. A denylist failed open for every name
-// it did not know.
-function isForeignPortHolder(comm: string): boolean {
-  if (!comm) return false;
-  const base = comm.split("/").pop() || comm;
-  return base !== "iii" && !base.startsWith("iii-");
+function planSignalTargets(enginePids: Iterable<number>, workerPids: Iterable<number>, force: boolean): SignalPlan {
+  return planProcessSignals(enginePids, workerPids, force, {
+    alive: pidAlive,
+    inspect: inspectProcess,
+    workerEntryPaths: WORKER_ENTRY_PATHS,
+  });
+}
+
+function refusedTargetsMessage(refused: readonly SignalTarget[], port: number): string {
+  const unverified = refused.some((target) => target.identity === "unknown");
+  return [
+    `Refused to signal process(es) on :${port} or in the pidfiles that are not verified as agentmemory's own:`,
+    describeRefusedTargets(refused),
+    "",
+    "A port published by Docker or another container runtime is held by that runtime's proxy (for example com.docker.backend, vpnkit or docker-proxy). Stop that container with the tool that started it; agentmemory never signals it.",
+    ...(unverified ? ["If you are certain an unverified process above is the agentmemory engine or worker, re-run with --force."] : []),
+  ].join("\n");
 }
 
 function findEnginePidsByPort(port: number): number[] {
@@ -3346,10 +3355,19 @@ async function runStop(): Promise<void> {
     if (workerPid !== null && portPids.length === 0 && pidfilePid === null) {
       // Engine already gone but worker is lingering — reap it directly
       // instead of preserving for manual cleanup.
-      const s = p.spinner();
-      s.start(`Stopping orphaned agentmemory worker (pid ${workerPid})...`);
-      const ok = await signalAndWait(workerPid, "SIGTERM", SHUTDOWN_HARD_EXIT_MS + 1000);
-      s.stop(ok ? `Stopped worker pid ${workerPid}` : `Failed to stop worker pid ${workerPid}`);
+      const orphanPlan = planSignalTargets([], [workerPid], force);
+      if (orphanPlan.refused.length > 0) {
+        if (orphanPlan.refused.every((target) => target.identity === "foreign")) clearWorkerPidfile();
+        p.log.error(refusedTargetsMessage(orphanPlan.refused, port));
+        process.exit(1);
+      }
+      let ok = true;
+      if (orphanPlan.workers.length > 0) {
+        const s = p.spinner();
+        s.start(`Stopping orphaned agentmemory worker (pid ${workerPid})...`);
+        ok = await signalAndWait(workerPid, "SIGTERM", SHUTDOWN_HARD_EXIT_MS + 1000);
+        s.stop(ok ? `Stopped worker pid ${workerPid}` : `Failed to stop worker pid ${workerPid}`);
+      }
       clearEnginePidfile();
       clearEngineState();
       clearWorkerPidfile();
@@ -3386,11 +3404,12 @@ async function runStop(): Promise<void> {
 
   if (candidates.size === 0 && workerCandidates.size === 0) {
     p.log.error(
-      `Could not locate engine process. Try:\n  ${IS_WINDOWS ? "netstat -ano | findstr :" + port : "lsof -i :" + port + " -t | xargs kill -9"}`,
+      `Could not locate engine process. Inspect what holds the port before stopping anything:\n  ${IS_WINDOWS ? "netstat -ano | findstr :" + port : "lsof -nP -i :" + port + " -sTCP:LISTEN"}`,
     );
     process.exit(1);
   }
 
+  const plan = planSignalTargets(candidates, workerCandidates, force);
   let allStopped = true;
   // stop worker first, then engine. The worker's shutdown
   // handler calls indexPersistence.save() -> kv.set() -> iii state::set
@@ -3399,22 +3418,13 @@ async function runStop(): Promise<void> {
   // observations end up as in-memory state the iii process never
   // persists. Worker SIGTERM grace bumped 3s -> 5s to give a large
   // index a real chance to commit before the engine goes away.
-  for (const pid of workerCandidates) {
+  for (const pid of plan.workers) {
     if (!(await stopWorkerPid(pid, SHUTDOWN_HARD_EXIT_MS + 1000))) allStopped = false;
   }
-  if (workerCandidates.size > 0 && [...candidates].some((pid) => !workerCandidates.has(pid))) {
+  if (plan.workers.length > 0 && plan.engines.length > 0) {
     await waitForEngineFlush();
   }
-  const skippedForeign: Array<{ pid: number; comm: string }> = [];
-  for (const pid of candidates) {
-    if (workerCandidates.has(pid)) continue;
-    // Last-line guard against a stale/poisoned pidfile or a port-forward
-    // holding :port — signaling its process could stop unrelated services.
-    const comm = pidCommand(pid);
-    if (!force && isForeignPortHolder(comm)) {
-      skippedForeign.push({ pid, comm });
-      continue;
-    }
+  for (const pid of plan.engines) {
     const s = p.spinner();
     s.start(`Stopping iii-engine (pid ${pid})...`);
     const ok = await signalAndWait(pid, "SIGTERM", 3000);
@@ -3422,16 +3432,13 @@ async function runStop(): Promise<void> {
     if (!ok) allStopped = false;
   }
 
-  clearEnginePidfile();
-  clearEngineState();
-  clearWorkerPidfile();
-  if (skippedForeign.length > 0) {
-    const list = skippedForeign
-      .map((sf) => `  pid ${sf.pid}  ${sf.comm}`)
-      .join("\n");
-    p.log.error(
-      `Refused to signal process(es) holding :${port} that are not the iii engine:\n${list}\n\nInspect those processes and stop the engine with its owning runtime.\nOr re-run with --force to signal them anyway.`,
-    );
+  if (!plan.refused.some((target) => target.identity === "unknown")) {
+    clearEnginePidfile();
+    clearEngineState();
+    clearWorkerPidfile();
+  }
+  if (plan.refused.length > 0) {
+    p.log.error(refusedTargetsMessage(plan.refused, port));
     process.exit(1);
   }
   if (!allStopped) {
@@ -3754,7 +3761,7 @@ async function runRemove(): Promise<void> {
     }
 
     if (item.id === "stop-engine") {
-      const stopped = await stopNativeEngineForRemoval();
+      const stopped = await stopNativeEngineForRemoval(force);
       if (!stopped.ok) {
         p.log.error(`Removal aborted: ${stopped.reason}.`);
         process.exit(1);
