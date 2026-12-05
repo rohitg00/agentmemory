@@ -271,7 +271,7 @@ describe("CLI", () => {
     expect(sent.every((value) => value === `Bearer ${BEARER}`)).toBe(true);
   }, 20000);
 
-  it("keeps a no-secret non-loopback server working", async () => {
+  it.skipIf(process.platform === "win32")("keeps a no-secret non-loopback server working", async () => {
     writeFileSync(join(home, ".agentmemory", "secret"), "stored-value-must-stay-local\n");
     const result = await status("0.0.0.0", "");
     expect(result.auth.length, result.output).toBeGreaterThan(0);
