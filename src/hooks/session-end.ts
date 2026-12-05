@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { StringDecoder } from "node:string_decoder";
 import { truncateText } from "./_capture-filter.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.js";
@@ -55,39 +56,67 @@ function turnTexts(content: string | TranscriptBlock[] | undefined): string[] {
   return texts;
 }
 
-function extractTranscriptPrompts(data: Record<string, unknown>): TranscriptPrompt[] {
+async function extractTranscriptPrompts(data: Record<string, unknown>): Promise<TranscriptPrompt[]> {
   const path = data.transcript_path;
   if (typeof path !== "string" || !path.endsWith(".jsonl")) return [];
-  let raw: string;
+  let file;
   try {
-    raw = readFileSync(path, "utf-8");
+    file = await open(path, "r");
   } catch {
     return [];
   }
   const prompts: TranscriptPrompt[] = [];
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
+  const consumeLine = (line: string) => {
+    if (!line.trim()) return;
     let msg: TranscriptLine;
     try {
       msg = JSON.parse(line);
     } catch {
-      continue;
+      return;
     }
     if (msg.type === "USER_INPUT" && msg.source === "USER_EXPLICIT" && typeof msg.content === "string") {
-      if (prompts.length >= 50) return prompts;
       const match = msg.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/);
       const text = (match ? match[1] : msg.content).trim();
       if (text) prompts.push({ prompt: truncateText(text, 8000) });
-      continue;
+      return;
     }
-    if (!isUserTurn(msg)) continue;
+    if (!isUserTurn(msg)) return;
     const texts = turnTexts(msg.message?.content).map(promptText).filter(Boolean);
     const promptId = typeof msg.promptId === "string" ? msg.promptId : undefined;
     const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : undefined;
     for (const text of promptId ? [texts.join("\n\n")].filter(Boolean) : texts) {
-      if (prompts.length >= 50) return prompts;
       prompts.push({ prompt: truncateText(text, 8000), promptId, timestamp });
+      if (prompts.length >= 50) break;
     }
+  };
+  try {
+    const decoder = new StringDecoder("utf8");
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let buffered = "";
+    let capped = false;
+    while (!capped) {
+      const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      buffered += decoder.write(chunk.subarray(0, bytesRead));
+      let newline = buffered.indexOf("\n");
+      while (newline !== -1) {
+        consumeLine(buffered.slice(0, newline));
+        buffered = buffered.slice(newline + 1);
+        if (prompts.length >= 50) {
+          capped = true;
+          break;
+        }
+        newline = buffered.indexOf("\n");
+      }
+    }
+    if (!capped) {
+      buffered += decoder.end();
+      if (buffered) consumeLine(buffered);
+    }
+  } catch {
+    return [];
+  } finally {
+    await file.close().catch(() => {});
   }
   return prompts;
 }
@@ -138,7 +167,7 @@ async function main() {
 
   const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
 
-  const transcriptPrompts = extractTranscriptPrompts(data);
+  const transcriptPrompts = await extractTranscriptPrompts(data);
   if (transcriptPrompts.length > 0) {
     const cwd = hookCwd(data) || process.cwd();
     const project = resolveProject(cwd);
