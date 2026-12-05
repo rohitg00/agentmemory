@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { createWriteStream, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -334,6 +334,48 @@ describe("session-end transcript prompt backfill", () => {
     expect(code).toBe(0);
     expect(posts.filter((p) => p.path.includes("/observe"))).toHaveLength(50);
   });
+
+  it("keeps the first 50 prompts in transcript order", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-order.jsonl");
+    writeFileSync(
+      transcript,
+      Array.from({ length: 60 }, (_, i) =>
+        JSON.stringify({ type: "user", promptId: `p${i}`, message: { role: "user", content: `prompt ${i}` } }),
+      ).join("\n"),
+    );
+    expect(
+      await runHook({ session_id: "ses_order", hook_event_name: "sessionEnd", transcript_path: transcript }),
+    ).toBe(0);
+    const prompts = posts
+      .filter((p) => p.path.includes("/observe"))
+      .map((p) => (p.body.data as { prompt: string }).prompt)
+      .sort((a, b) => Number(a.split(" ")[1]) - Number(b.split(" ")[1]));
+    expect(prompts).toEqual(Array.from({ length: 50 }, (_, i) => `prompt ${i}`));
+  });
+
+  it.skipIf(process.platform === "win32")("stops reading the transcript once 50 prompts are collected", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-stream.jsonl");
+    execFileSync("mkfifo", [transcript]);
+    const hook = runHook({ session_id: "ses_stream", hook_event_name: "sessionEnd", transcript_path: transcript });
+    const writer = createWriteStream(transcript);
+    writer.on("error", () => {});
+    for (let i = 0; i < 50; i++) {
+      writer.write(JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: `streamed ${i}` }) + "\n");
+    }
+    writer.write(JSON.stringify({ role: "assistant", message: { content: "x".repeat(65536) } }) + "\n");
+    try {
+      const code = await Promise.race([
+        hook,
+        new Promise<string>((r) => setTimeout(() => r("still reading"), 8000)),
+      ]);
+      expect(code).toBe(0);
+      expect(posts.filter((p) => p.path.includes("/observe"))).toHaveLength(50);
+    } finally {
+      writer.destroy();
+    }
+  }, 15000);
 
   it("skips backfill cleanly when transcript_path is absent or unreadable", async () => {
     posts.length = 0;

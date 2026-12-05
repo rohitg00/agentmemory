@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
 import { truncateText } from "./_capture-filter.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.js";
@@ -55,41 +56,51 @@ function turnTexts(content: string | TranscriptBlock[] | undefined): string[] {
   return texts;
 }
 
-function extractTranscriptPrompts(data: Record<string, unknown>): TranscriptPrompt[] {
-  const path = data.transcript_path;
-  if (typeof path !== "string" || !path.endsWith(".jsonl")) return [];
-  let raw: string;
+const MAX_BACKFILL_PROMPTS = 50;
+
+function linePrompts(line: string): TranscriptPrompt[] {
+  if (!line.trim()) return [];
+  let msg: TranscriptLine;
   try {
-    raw = readFileSync(path, "utf-8");
+    msg = JSON.parse(line);
   } catch {
     return [];
   }
-  const prompts: TranscriptPrompt[] = [];
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    let msg: TranscriptLine;
-    try {
-      msg = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (msg.type === "USER_INPUT" && msg.source === "USER_EXPLICIT" && typeof msg.content === "string") {
-      if (prompts.length >= 50) return prompts;
-      const match = msg.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/);
-      const text = (match ? match[1] : msg.content).trim();
-      if (text) prompts.push({ prompt: truncateText(text, 8000) });
-      continue;
-    }
-    if (!isUserTurn(msg)) continue;
-    const texts = turnTexts(msg.message?.content).map(promptText).filter(Boolean);
-    const promptId = typeof msg.promptId === "string" ? msg.promptId : undefined;
-    const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : undefined;
-    for (const text of promptId ? [texts.join("\n\n")].filter(Boolean) : texts) {
-      if (prompts.length >= 50) return prompts;
-      prompts.push({ prompt: truncateText(text, 8000), promptId, fullText: text, timestamp });
-    }
+  if (msg.type === "USER_INPUT" && msg.source === "USER_EXPLICIT" && typeof msg.content === "string") {
+    const match = msg.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/);
+    const text = (match ? match[1] : msg.content).trim();
+    return text ? [{ prompt: truncateText(text, 8000) }] : [];
   }
-  return prompts;
+  if (!isUserTurn(msg)) return [];
+  const texts = turnTexts(msg.message?.content).map(promptText).filter(Boolean);
+  const promptId = typeof msg.promptId === "string" ? msg.promptId : undefined;
+  const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : undefined;
+  return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).map((text) => ({
+    prompt: truncateText(text, 8000),
+    promptId,
+    fullText: text,
+    timestamp,
+  }));
+}
+
+async function extractTranscriptPrompts(data: Record<string, unknown>): Promise<TranscriptPrompt[]> {
+  const path = data.transcript_path;
+  if (typeof path !== "string" || !path.endsWith(".jsonl")) return [];
+  const stream = createReadStream(path, { encoding: "utf-8" });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  const prompts: TranscriptPrompt[] = [];
+  try {
+    for await (const line of lines) {
+      prompts.push(...linePrompts(line));
+      if (prompts.length >= MAX_BACKFILL_PROMPTS) break;
+    }
+  } catch {
+    return [];
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  return prompts.slice(0, MAX_BACKFILL_PROMPTS);
 }
 
 const WORKER_ENV = "AGENTMEMORY_SESSION_END_WORKER";
@@ -138,7 +149,7 @@ async function main() {
 
   const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
 
-  const transcriptPrompts = extractTranscriptPrompts(data);
+  const transcriptPrompts = await extractTranscriptPrompts(data);
   if (transcriptPrompts.length > 0) {
     const cwd = hookCwd(data) || process.cwd();
     const project = resolveProject(cwd);
