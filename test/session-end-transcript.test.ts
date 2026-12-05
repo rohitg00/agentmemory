@@ -350,6 +350,52 @@ describe("session-end transcript prompt backfill", () => {
     expect(prompts).toEqual(Array.from({ length: 50 }, (_, i) => `wide ${i}`));
   }, 15000);
 
+  async function backfilled(name: string, contents: string | Buffer): Promise<string[]> {
+    posts.length = 0;
+    const transcript = join(dir, name);
+    writeFileSync(transcript, contents);
+    expect(
+      await runHook({ session_id: `ses_${name}`, hook_event_name: "sessionEnd", transcript_path: transcript }),
+    ).toBe(0);
+    return posts
+      .filter((p) => p.path.includes("/observe"))
+      .map((p) => (p.body.data as { prompt: string }).prompt)
+      .sort();
+  }
+
+  it("keeps a prompt that holds literal U+2028 and U+2029 inside the JSON string", async () => {
+    const record = JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "first\u2028second\u2029third" });
+    expect(record).toContain("\u2028");
+    expect(await backfilled("t-sep.jsonl", record + "\n")).toEqual(["first\u2028second\u2029third"]);
+  });
+
+  it("keeps every prompt when an earlier record splits into a null fragment at U+2028", async () => {
+    const lines = [
+      JSON.stringify({ role: "assistant", message: { content: "x\u2028null\u2028y" } }),
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "after one" }),
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "after two" }),
+    ];
+    expect(await backfilled("t-null.jsonl", lines.join("\n") + "\n")).toEqual(["after one", "after two"]);
+  });
+
+  it("keeps a multibyte character that straddles a read chunk boundary", async () => {
+    const userPrefix = '{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"';
+    const wrapper = JSON.stringify({ role: "assistant", message: { content: "" } }) + "\n";
+    const pad = 65536 - 2 - Buffer.byteLength(wrapper) - Buffer.byteLength(userPrefix);
+    const first = JSON.stringify({ role: "assistant", message: { content: "a".repeat(pad) } }) + "\n";
+    const contents = first + userPrefix + "\u{1F642} straddle" + '"}\n';
+    expect(Buffer.from(contents).subarray(65534, 65538).toString("utf8")).toBe("\u{1F642}");
+    expect(await backfilled("t-straddle.jsonl", contents)).toEqual(["\u{1F642} straddle"]);
+  });
+
+  it("reads CRLF transcripts and a final record without a newline", async () => {
+    const lines = [
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "crlf one" }),
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "crlf two" }),
+    ];
+    expect(await backfilled("t-crlf.jsonl", lines.join("\r\n"))).toEqual(["crlf one", "crlf two"]);
+  });
+
   it("keeps the first 50 prompts in transcript order", async () => {
     posts.length = 0;
     const transcript = join(dir, "t-order.jsonl");

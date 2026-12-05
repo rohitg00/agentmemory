@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { execSync, spawn } from "node:child_process";
 import { createReadStream, realpathSync } from "node:fs";
-import { createInterface } from "node:readline";
 import { basename, dirname, resolve } from "node:path";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.mjs";
 //#region src/functions/privacy.ts
@@ -133,12 +132,14 @@ function turnTexts(content) {
 const MAX_BACKFILL_PROMPTS = 50;
 function linePrompts(line, limit) {
 	if (!line.trim()) return [];
-	let msg;
+	let parsed;
 	try {
-		msg = JSON.parse(line);
+		parsed = JSON.parse(line);
 	} catch {
 		return [];
 	}
+	if (!parsed || typeof parsed !== "object") return [];
+	const msg = parsed;
 	if (msg.type === "USER_INPUT" && msg.source === "USER_EXPLICIT" && typeof msg.content === "string") {
 		const match = msg.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/);
 		const text = (match ? match[1] : msg.content).trim();
@@ -155,25 +156,40 @@ function linePrompts(line, limit) {
 		timestamp
 	}));
 }
+function decodeRecord(parts) {
+	const text = Buffer.concat(parts).toString("utf8");
+	return text.endsWith("\r") ? text.slice(0, -1) : text;
+}
+async function* jsonlRecords(path) {
+	const stream = createReadStream(path);
+	let parts = [];
+	try {
+		for await (const chunk of stream) {
+			let start = 0;
+			for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+				parts.push(chunk.subarray(start, end));
+				yield decodeRecord(parts);
+				parts = [];
+				start = end + 1;
+			}
+			if (start < chunk.length) parts.push(chunk.subarray(start));
+		}
+		if (parts.length > 0) yield decodeRecord(parts);
+	} finally {
+		stream.destroy();
+	}
+}
 async function extractTranscriptPrompts(data) {
 	const path = data.transcript_path;
 	if (typeof path !== "string" || !path.endsWith(".jsonl")) return [];
-	const stream = createReadStream(path, { encoding: "utf-8" });
-	const lines = createInterface({
-		input: stream,
-		crlfDelay: Infinity
-	});
 	const prompts = [];
 	try {
-		for await (const line of lines) {
-			prompts.push(...linePrompts(line, MAX_BACKFILL_PROMPTS - prompts.length));
+		for await (const record of jsonlRecords(path)) {
+			prompts.push(...linePrompts(record, MAX_BACKFILL_PROMPTS - prompts.length));
 			if (prompts.length >= MAX_BACKFILL_PROMPTS) break;
 		}
 	} catch {
 		return [];
-	} finally {
-		lines.close();
-		stream.destroy();
 	}
 	return prompts;
 }

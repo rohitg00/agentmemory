@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { createInterface } from "node:readline";
 import { truncateText } from "./_capture-filter.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.js";
@@ -60,12 +59,14 @@ const MAX_BACKFILL_PROMPTS = 50;
 
 function linePrompts(line: string, limit: number): TranscriptPrompt[] {
   if (!line.trim()) return [];
-  let msg: TranscriptLine;
+  let parsed: unknown;
   try {
-    msg = JSON.parse(line);
+    parsed = JSON.parse(line);
   } catch {
     return [];
   }
+  if (!parsed || typeof parsed !== "object") return [];
+  const msg = parsed as TranscriptLine;
   if (msg.type === "USER_INPUT" && msg.source === "USER_EXPLICIT" && typeof msg.content === "string") {
     const match = msg.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/);
     const text = (match ? match[1] : msg.content).trim();
@@ -83,22 +84,42 @@ function linePrompts(line: string, limit: number): TranscriptPrompt[] {
   }));
 }
 
+function decodeRecord(parts: Buffer[]): string {
+  const text = Buffer.concat(parts).toString("utf8");
+  return text.endsWith("\r") ? text.slice(0, -1) : text;
+}
+
+async function* jsonlRecords(path: string): AsyncGenerator<string> {
+  const stream = createReadStream(path);
+  let parts: Buffer[] = [];
+  try {
+    for await (const chunk of stream as AsyncIterable<Buffer>) {
+      let start = 0;
+      for (let end = chunk.indexOf(0x0a); end !== -1; end = chunk.indexOf(0x0a, start)) {
+        parts.push(chunk.subarray(start, end));
+        yield decodeRecord(parts);
+        parts = [];
+        start = end + 1;
+      }
+      if (start < chunk.length) parts.push(chunk.subarray(start));
+    }
+    if (parts.length > 0) yield decodeRecord(parts);
+  } finally {
+    stream.destroy();
+  }
+}
+
 async function extractTranscriptPrompts(data: Record<string, unknown>): Promise<TranscriptPrompt[]> {
   const path = data.transcript_path;
   if (typeof path !== "string" || !path.endsWith(".jsonl")) return [];
-  const stream = createReadStream(path, { encoding: "utf-8" });
-  const lines = createInterface({ input: stream, crlfDelay: Infinity });
   const prompts: TranscriptPrompt[] = [];
   try {
-    for await (const line of lines) {
-      prompts.push(...linePrompts(line, MAX_BACKFILL_PROMPTS - prompts.length));
+    for await (const record of jsonlRecords(path)) {
+      prompts.push(...linePrompts(record, MAX_BACKFILL_PROMPTS - prompts.length));
       if (prompts.length >= MAX_BACKFILL_PROMPTS) break;
     }
   } catch {
     return [];
-  } finally {
-    lines.close();
-    stream.destroy();
   }
   return prompts;
 }
