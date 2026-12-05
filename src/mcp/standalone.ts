@@ -14,6 +14,7 @@ import { normalizeRememberFields, normalizeStringList, rememberFieldsError, ttlE
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
 import type { Memory, SearchResult, Session } from "../types.js";
 import { VERSION } from "../version.js";
+import { InsecureSecretTransportError } from "../secret-store.js";
 import { generateId } from "../state/schema.js";
 import { queryAudit, safeAudit } from "../functions/audit.js";
 import {
@@ -96,7 +97,8 @@ function textResponse(payload: unknown, pretty = false): {
 }
 
 function isAuthenticationError(error: unknown): boolean {
-  return error instanceof ProxyCallError && (error.status === 401 || error.status === 403);
+  return error instanceof InsecureSecretTransportError ||
+    (error instanceof ProxyCallError && (error.status === 401 || error.status === 403));
 }
 
 interface Validated {
