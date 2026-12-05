@@ -574,7 +574,7 @@ export interface GraphRetrievalIndexControl {
 
 export interface GraphRetrievalIndexRecord {
   row: (GraphNode | GraphEdge) & { indexIncomplete?: boolean } | null;
-  postings: string[];
+  postings?: string[];
   incomplete: boolean;
 }
 

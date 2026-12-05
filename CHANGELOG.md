@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Graph retrieval indexes use a compact layout (`schema` 4). On a synthetic graph where each record cites 32 observations, the index takes about 2.6 KB per graph record instead of 19.1 KB in the 0.9.34 layout. At startup, agentmemory rebuilds a ready or building index from 0.9.34 or earlier in the new layout without a command. It first removes the old index data record by record, without listing the index scopes, then builds the new index; graph retrieval is unavailable until the rebuild finishes, and an interrupted rebuild continues at the next start. A migration that replaces any earlier build now removes that build's data too. 0.9.34 and earlier cannot read the new layout, so a downgrade needs a rebuild. See `docs/reliability/graph-index-migration.md` (#1854).
+
 ## [0.9.34] — 2026-11-28
 
 ### Upgrade notes
