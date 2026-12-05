@@ -58,7 +58,7 @@ function turnTexts(content: string | TranscriptBlock[] | undefined): string[] {
 
 const MAX_BACKFILL_PROMPTS = 50;
 
-function linePrompts(line: string): TranscriptPrompt[] {
+function linePrompts(line: string, limit: number): TranscriptPrompt[] {
   if (!line.trim()) return [];
   let msg: TranscriptLine;
   try {
@@ -75,7 +75,7 @@ function linePrompts(line: string): TranscriptPrompt[] {
   const texts = turnTexts(msg.message?.content).map(promptText).filter(Boolean);
   const promptId = typeof msg.promptId === "string" ? msg.promptId : undefined;
   const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : undefined;
-  return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).map((text) => ({
+  return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => ({
     prompt: truncateText(text, 8000),
     promptId,
     fullText: text,
@@ -91,7 +91,7 @@ async function extractTranscriptPrompts(data: Record<string, unknown>): Promise<
   const prompts: TranscriptPrompt[] = [];
   try {
     for await (const line of lines) {
-      prompts.push(...linePrompts(line));
+      prompts.push(...linePrompts(line, MAX_BACKFILL_PROMPTS - prompts.length));
       if (prompts.length >= MAX_BACKFILL_PROMPTS) break;
     }
   } catch {
@@ -100,7 +100,7 @@ async function extractTranscriptPrompts(data: Record<string, unknown>): Promise<
     lines.close();
     stream.destroy();
   }
-  return prompts.slice(0, MAX_BACKFILL_PROMPTS);
+  return prompts;
 }
 
 const WORKER_ENV = "AGENTMEMORY_SESSION_END_WORKER";

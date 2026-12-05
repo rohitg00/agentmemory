@@ -335,6 +335,21 @@ describe("session-end transcript prompt backfill", () => {
     expect(posts.filter((p) => p.path.includes("/observe"))).toHaveLength(50);
   });
 
+  it("caps a single record with far more text blocks than the argument limit", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-wide.jsonl");
+    const blocks = Array.from({ length: 150_000 }, (_, i) => ({ type: "text", text: `wide ${i}` }));
+    writeFileSync(transcript, JSON.stringify({ role: "user", message: { content: blocks } }) + "\n");
+    expect(
+      await runHook({ session_id: "ses_wide", hook_event_name: "sessionEnd", transcript_path: transcript }),
+    ).toBe(0);
+    const prompts = posts
+      .filter((p) => p.path.includes("/observe"))
+      .map((p) => (p.body.data as { prompt: string }).prompt)
+      .sort((a, b) => Number(a.split(" ")[1]) - Number(b.split(" ")[1]));
+    expect(prompts).toEqual(Array.from({ length: 50 }, (_, i) => `wide ${i}`));
+  }, 15000);
+
   it("keeps the first 50 prompts in transcript order", async () => {
     posts.length = 0;
     const transcript = join(dir, "t-order.jsonl");

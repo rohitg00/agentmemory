@@ -131,7 +131,7 @@ function turnTexts(content) {
 	return texts;
 }
 const MAX_BACKFILL_PROMPTS = 50;
-function linePrompts(line) {
+function linePrompts(line, limit) {
 	if (!line.trim()) return [];
 	let msg;
 	try {
@@ -148,7 +148,7 @@ function linePrompts(line) {
 	const texts = turnTexts(msg.message?.content).map(promptText).filter(Boolean);
 	const promptId = typeof msg.promptId === "string" ? msg.promptId : void 0;
 	const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : void 0;
-	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).map((text) => ({
+	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => ({
 		prompt: truncateText(text, 8e3),
 		promptId,
 		fullText: text,
@@ -166,7 +166,7 @@ async function extractTranscriptPrompts(data) {
 	const prompts = [];
 	try {
 		for await (const line of lines) {
-			prompts.push(...linePrompts(line));
+			prompts.push(...linePrompts(line, MAX_BACKFILL_PROMPTS - prompts.length));
 			if (prompts.length >= MAX_BACKFILL_PROMPTS) break;
 		}
 	} catch {
@@ -175,7 +175,7 @@ async function extractTranscriptPrompts(data) {
 		lines.close();
 		stream.destroy();
 	}
-	return prompts.slice(0, MAX_BACKFILL_PROMPTS);
+	return prompts;
 }
 const WORKER_ENV = "AGENTMEMORY_SESSION_END_WORKER";
 function handOff(input) {
