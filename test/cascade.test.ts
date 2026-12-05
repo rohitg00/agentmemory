@@ -306,6 +306,23 @@ describe("Cascade Update Function", () => {
     expect(await replayDeferredCascades(sdk as never, legacy.kv)).toBe(0);
   });
 
+  it("waits for a ready index and replays progress saved by earlier releases without a memory ID", async () => {
+    const legacy = createGraphIndexState();
+    registerCascadeFunction(sdk as never, legacy.kv);
+    await legacy.kv.set(KV.memories, "superseded", memoryWithSources(["source"]));
+    await sdk.trigger("mem::cascade-update", { supersededMemoryId: "superseded" });
+    const progress = legacy.store.get(KV.graphControl)!;
+    const [key] = [...progress.keys()].filter((candidate) => candidate.startsWith("cascade:"));
+    const { supersededMemoryId: _, ...earlier } = progress.get(key!) as Record<string, unknown>;
+    progress.set(key!, earlier);
+    expect(await replayDeferredCascades(sdk as never, legacy.kv)).toBe(0);
+    await initializeGraphIndex(legacy.kv, { status: "ready" });
+    await legacy.kv.set(KV.graphNodes, "backed", graphNode("backed"));
+    expect(await replayDeferredCascades(sdk as never, legacy.kv)).toBe(1);
+    expect(legacy.store.get(KV.graphNodes)!.get("backed")).toMatchObject({ stale: true });
+    expect(progress.has(key!)).toBe(false);
+  });
+
   it("drains a high-degree cascade in yielding batches without whole graph reads", async () => {
     await kv.set(KV.memories, "superseded", memoryWithSources(["source"]));
     for (let i = 0; i < 80; i++) await kv.set(KV.graphNodes, `n${i}`, graphNode(`n${i}`));

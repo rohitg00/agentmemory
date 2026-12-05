@@ -443,8 +443,8 @@ export async function removeNextGraphIndexInventoryRecord(state: StateKV, build:
   return true;
 }
 
-export async function removeGraphIndexLeftovers(state: StateKV, build: GraphIndexBuild): Promise<number> {
-  if (compact(build.schema)) return 0;
+export async function removeGraphIndexLeftovers(state: StateKV, build: GraphIndexBuild, options: { unreachableWrites?: boolean } = {}): Promise<number> {
+  if (compact(build.schema) && !options.unreachableWrites) return 0;
   const kv = await pinGraphState(state);
   const scopes = build.schema === 2 ? [KV.graphRetrievalData] : Array.from({ length: GRAPH_INDEX_DATA_SHARDS }, (_, index) => KV.graphRetrievalDataShard(index));
   let unlisted = 0;

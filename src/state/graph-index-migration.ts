@@ -60,6 +60,7 @@ export interface GraphIndexMigration {
 
 export interface GraphIndexPreviousBuild extends GraphIndexBuild {
   swept: boolean;
+  unreachableWrites?: true;
 }
 
 export interface GraphIndexManifestPage {
@@ -109,7 +110,7 @@ function validId(value: unknown): value is string {
 function validPrevious(value: unknown): value is GraphIndexPreviousBuild {
   const build = value as GraphIndexPreviousBuild;
   return Boolean(build) && typeof build === "object" && typeof build.buildId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(build.buildId) &&
-    [2, 3, 4, 5].includes(build.schema) && typeof build.swept === "boolean";
+    [2, 3, 4, 5].includes(build.schema) && typeof build.swept === "boolean" && (build.unreachableWrites === undefined || build.unreachableWrites === true);
 }
 
 function retainedBuilds(builds: GraphIndexPreviousBuild[]): GraphIndexPreviousBuild[] {
@@ -281,10 +282,12 @@ export class GraphIndexMigrationController {
         (!options.resume && options.allowLegacyScan && control?.batchPending) || replaceSingleScope || upgrade) {
         if (options.resume) throw new GraphIndexMigrationError("invalid-state", "The graph index build changed. Start an explicit migration again.");
         if (!options.allowLegacyScan && !upgrade) throw new GraphIndexMigrationError("consent-required", "Initial discovery requires allowLegacyScan: true; complete legacy graph scopes are read during maintenance.");
+        let unreachableWrites = false;
         if (control?.pending) {
-          await recoverGraphIndex(state).catch((error) => { if (!options.allowLegacyScan) throw error; });
+          await recoverGraphIndex(state).catch((error) => { if (!options.allowLegacyScan) throw error; unreachableWrites = true; });
         }
-        const previous = retainedBuilds([...job?.previous ?? [], ...control ? [{ buildId: control.buildId, schema: control.schema, swept: false }] : []]);
+        const replaced: GraphIndexPreviousBuild[] = control ? [{ buildId: control.buildId, schema: control.schema, swept: false, ...unreachableWrites ? { unreachableWrites: true as const } : {} }] : [];
+        const previous = retainedBuilds([...job?.previous ?? [], ...replaced]);
         const now = new Date().toISOString();
         job = { schema: 1, jobId: randomUUID(), buildId: randomUUID(), generation, state: "discovering", sealed: false,
           phase: "nodes", page: 0, offset: 0, processed: 0, totals: { nodes: 0, edges: 0, history: 0 }, pages: { nodes: 0, edges: 0, history: 0 }, startedAt: now, updatedAt: now,
@@ -394,7 +397,7 @@ export class GraphIndexMigrationController {
           await yieldToEventLoop();
         }
       }
-      const unlisted = await removeGraphIndexLeftovers(state, build);
+      const unlisted = await removeGraphIndexLeftovers(state, build, { unreachableWrites: build.unreachableWrites });
       if (unlisted) job.unlistedScopes = (job.unlistedScopes ?? 0) + unlisted;
       await removeGraphIndexJournal(state, build.buildId);
       build.swept = true;

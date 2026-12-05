@@ -372,6 +372,23 @@ describe("explicit graph index migration", () => {
     expect(oldKeys(rows, old.buildId)).toEqual([]);
   });
 
+  it("lists the data scopes of a build whose half-done write cannot be finished, at startup only after an explicit migration", async () => {
+    const { controller, kv, rows, intercept } = setup();
+    const old = await legacyIndex(kv, rows, 4);
+    let writes = 0;
+    intercept((fn, payload) => { if (fn === "state::set" && payload.scope.startsWith(KV.graphRetrievalData) && ++writes === 3) throw new Error("crash"); });
+    await expect(kv.set(KV.graphNodes, "late", node("late"))).rejects.toThrow("crash");
+    intercept();
+    const journal = rows.get(KV.graphRetrievalControl)!.get(`journal:${old.buildId}`) as { writes: Array<{ key: string }> };
+    journal.writes[0]!.key = "not-this-build";
+    await expect(controller.resumeOnBoot()).rejects.toThrow("recovery write");
+    expect(await getGraphIndexStatus(kv)).toMatchObject({ schema: 4, buildId: old.buildId, pending: { id: "late" } });
+    expect(oldKeys(rows, old.buildId).length).toBeGreaterThan(0);
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true, schema: 5 });
+    expect(oldKeys(rows, old.buildId)).toEqual([]);
+  });
+
   it("keeps every replaced build that still holds data until it is removed", async () => {
     const { controller, kv, rows, intercept } = setup();
     const old = await legacyIndex(kv, rows, 3);

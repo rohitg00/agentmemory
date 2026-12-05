@@ -5,22 +5,35 @@ import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { KV } from "../state/schema.js";
-import { createGraphIndexReader, mutateIndexedGraphRecord } from "../state/graph-retrieval-index.js";
+import { createGraphIndexReader, getGraphIndexStatus, mutateIndexedGraphRecord } from "../state/graph-retrieval-index.js";
 import type { Memory, GraphCascadeProgress } from "../types.js";
 import { safeAudit } from "./audit.js";
 const CASCADE_PROGRESS_PREFIX = "cascade:";
+const cascadeProgressKey = (memoryId: string) => `${CASCADE_PROGRESS_PREFIX}${createHash("sha256").update(memoryId).digest("hex")}`;
 
 export async function replayDeferredCascades(sdk: IIIClient, state: StateKV): Promise<number> {
   const kv = await pinGraphState(state);
-  let replayed = 0;
+  const status = await getGraphIndexStatus(kv).catch(() => null);
+  if (!status || status.status !== "ready" || status.pending || status.batchPending) return 0;
+  const memoryIds = new Map<string, string>();
+  const unnamed = new Set<string>();
   for (const key of await kv.listKeys(KV.graphControl)) {
     if (!key.startsWith(CASCADE_PROGRESS_PREFIX)) continue;
     const progress = await kv.get<GraphCascadeProgress>(KV.graphControl, key);
-    if (typeof progress?.supersededMemoryId !== "string" || !progress.supersededMemoryId) continue;
-    await sdk.trigger({ function_id: "mem::cascade-update", payload: { supersededMemoryId: progress.supersededMemoryId } });
-    replayed++;
+    if (!progress) continue;
+    if (typeof progress.supersededMemoryId === "string" && progress.supersededMemoryId) memoryIds.set(key, progress.supersededMemoryId);
+    else unnamed.add(key);
   }
-  return replayed;
+  if (unnamed.size) {
+    for (const memoryId of await kv.listKeys(KV.memories)) {
+      const key = cascadeProgressKey(memoryId);
+      if (unnamed.has(key)) memoryIds.set(key, memoryId);
+    }
+  }
+  for (const memoryId of memoryIds.values()) {
+    await sdk.trigger({ function_id: "mem::cascade-update", payload: { supersededMemoryId: memoryId } });
+  }
+  return memoryIds.size;
 }
 
 export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
@@ -46,7 +59,7 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
       let graphReason: string | undefined;
       let graphTruncated = false;
       let progressSaved = true;
-      const progressKey = `${CASCADE_PROGRESS_PREFIX}${createHash("sha256").update(data.supersededMemoryId).digest("hex")}`;
+      const progressKey = cascadeProgressKey(data.supersededMemoryId);
       if (obsIds.size > 0) {
         const generation = await getGraphGeneration(kv);
         const sourceFingerprint = createHash("sha256").update(JSON.stringify(sourceIds)).digest("hex");
