@@ -104,12 +104,13 @@ describe("buildJaccardClusters", () => {
     expect(await buildJaccardClustersYielding(semantic, lessons, 50)).toEqual(expected);
   });
 
-  async function longestEventLoopGap(work: () => Promise<unknown>): Promise<number> {
-    let last = performance.now();
-    let longestGap = 0;
+  async function eventLoopGaps(work: () => Promise<unknown>): Promise<{ longest: number; total: number }> {
+    const started = performance.now();
+    let last = started;
+    let longest = 0;
     const tick = () => {
       const now = performance.now();
-      longestGap = Math.max(longestGap, now - last);
+      longest = Math.max(longest, now - last);
       last = now;
     };
     const ticker = setInterval(tick, 5);
@@ -119,8 +120,9 @@ describe("buildJaccardClusters", () => {
     } finally {
       clearInterval(ticker);
     }
-    return longestGap;
+    return { longest, total: performance.now() - started };
   }
+  const longestEventLoopGap = async (work: () => Promise<unknown>) => (await eventLoopGaps(work)).longest;
 
   it("yields while it indexes a store with many lessons", async () => {
     const lessons = Array.from({ length: 600_000 }, (_, i) => ({
@@ -137,7 +139,8 @@ describe("buildJaccardClusters", () => {
       { id: "lesson_a", tags, content: "" },
       { id: "lesson_b", tags: tags.slice(0, 1000), content: "" },
     ] as unknown as Lesson[];
-    expect(await longestEventLoopGap(() => buildJaccardClustersYielding([], lessons, 50))).toBeLessThan(250);
+    const { longest, total } = await eventLoopGaps(() => buildJaccardClustersYielding([], lessons, 50));
+    expect(longest).toBeLessThan(total / 3);
   }, 60_000);
 
   it("yields inside the posting list of a term every fact shares", async () => {

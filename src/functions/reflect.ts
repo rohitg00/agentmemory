@@ -347,17 +347,18 @@ function* jaccardClusterSteps(
     return true;
   };
   const termIds = new Map<string, number>();
+  const names: string[] = [];
   const docIds = new Map<string, number>();
-  const docsOf: number[][] = [];
+  const termsInDoc: number[][] = [];
   const index = (docKey: string, term: string) => {
     let doc = docIds.get(docKey);
     if (doc === undefined) docIds.set(docKey, doc = docIds.size);
     let id = termIds.get(term);
     if (id === undefined) {
-      termIds.set(term, id = termIds.size);
-      docsOf.push([]);
+      termIds.set(term, id = names.length);
+      names.push(term);
     }
-    docsOf[id].push(doc);
+    (termsInDoc[doc] ??= []).push(id);
   };
 
   for (const sem of semanticMemories) {
@@ -373,31 +374,41 @@ function* jaccardClusterSteps(
     }
   }
 
-  const termsOf: number[][] = [];
+  const docsOf: number[][] = [];
+  const lastDoc = new Int32Array(names.length).fill(-1);
+  for (const [doc, terms] of termsInDoc.entries()) {
+    for (const term of terms) {
+      if (lastDoc[term] !== doc) {
+        lastDoc[term] = doc;
+        (docsOf[term] ??= []).push(doc);
+      }
+      if (spend()) yield;
+    }
+  }
+
   const concepts: number[] = [];
   for (const [term, docs] of docsOf.entries()) {
-    let ordered = true;
-    for (let i = 1; i < docs.length && ordered; i++) {
-      ordered = docs[i - 1] <= docs[i];
-      if (spend()) yield;
-    }
-    if (!ordered) docs.sort((a, b) => a - b);
-    let size = 0;
-    for (const doc of docs) {
-      if (size === 0 || docs[size - 1] !== doc) docs[size++] = doc;
-      if (spend()) yield;
-    }
-    docs.length = size;
-    if (size < 2) continue;
-    concepts.push(term);
-    for (const doc of docs) {
+    if (docs.length >= 2) concepts.push(term);
+    if (spend()) yield;
+  }
+  const termsOf: number[][] = [];
+  for (const term of concepts) {
+    for (const doc of docsOf[term]) {
       (termsOf[doc] ??= []).push(term);
       if (spend()) yield;
     }
   }
 
-  const byFrequency = [...concepts].sort((a, b) => docsOf[a].length - docsOf[b].length);
-  yield;
+  const byDocCount: number[][] = [];
+  for (const term of concepts) {
+    (byDocCount[docsOf[term].length] ??= []).push(term);
+    if (spend()) yield;
+  }
+  const byFrequency: number[] = [];
+  for (const terms of byDocCount) {
+    for (const term of terms ?? []) byFrequency.push(term);
+    if (spend(1 + (terms?.length ?? 0))) yield;
+  }
   const firstWithMoreDocs = (size: number) => {
     let low = 0;
     let high = byFrequency.length;
@@ -475,7 +486,6 @@ function* jaccardClusterSteps(
     if (joined.length > 0) clusters.push([concept, ...joined]);
   }
 
-  const names = [...termIds.keys()];
   return clusters.map((cluster) => cluster.map((term) => names[term]));
 }
 
