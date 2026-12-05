@@ -6,6 +6,7 @@ import { SearchIndex } from "../state/search-index.js";
 import { lessonToObservation } from "../state/memory-utils.js";
 import { auditQueryDetails, recordAudit } from "./audit.js";
 import { deleteFacetsForTargets } from "./facets.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
 
 // Dedicated BM25 index for lessons, with the full records cached
 // alongside it. Recall previously listed every lesson from KV and
@@ -51,6 +52,10 @@ async function ensureLessonIndex(kv: StateKV): Promise<SearchIndex> {
   }
   await lessonIndexBuild;
   return lessonIndex ?? ensureLessonIndex(kv);
+}
+
+export function lessonLockKey(id: string): string {
+  return `mem:lesson:${id}`;
 }
 
 export function reinforceLesson(lesson: Lesson): void {
@@ -298,15 +303,18 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
         return { success: false, error: "lessonId is required" };
       }
 
-      const lesson = await kv.get<Lesson>(KV.lessons, data.lessonId);
-      if (!lesson || lesson.deleted) {
+      const lesson = await withKeyedLock(lessonLockKey(data.lessonId), async () => {
+        const current = await kv.get<Lesson>(KV.lessons, data.lessonId);
+        if (!current || current.deleted) return null;
+        current.deleted = true;
+        current.updatedAt = new Date().toISOString();
+        await kv.set(KV.lessons, current.id, current);
+        return current;
+      });
+      if (!lesson) {
         return { success: false, error: "lesson not found" };
       }
 
-      lesson.deleted = true;
-      lesson.updatedAt = new Date().toISOString();
-
-      await kv.set(KV.lessons, lesson.id, lesson);
       lessonRecords.delete(lesson.id);
       if (lessonIndex) lessonIndex.remove(lesson.id);
       noteLessonMutation();

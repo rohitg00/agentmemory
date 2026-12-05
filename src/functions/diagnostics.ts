@@ -6,7 +6,7 @@ import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { recordAudit } from "./audit.js";
 import { findOrphanFacets, isFacetStillOrphan } from "./facets.js";
 import { collectAll } from "../state/kv.js";
-import { resetLessonIndex } from "./lessons.js";
+import { lessonLockKey, resetLessonIndex } from "./lessons.js";
 import { isUsableLesson } from "../replay/lesson-extract.js";
 import type {
   Action,
@@ -52,7 +52,8 @@ function pinnedLegacyLessonFragments(lessons: Lesson[]): Lesson[] {
       !l.deleted &&
       (l.reinforcements || 0) > 0 &&
       (l.tags || []).includes("auto-import") &&
-      !isUsableLesson(l.content || ""),
+      typeof l.content === "string" &&
+      !isUsableLesson(l.content),
   );
 }
 
@@ -1109,7 +1110,6 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (data.categories?.includes("lessons")) {
         const timestamp = new Date().toISOString();
-        let demoted = 0;
         for (const lesson of pinnedLegacyLessonFragments(await kv.list<Lesson>(KV.lessons))) {
           const label = `auto-imported lesson ${lesson.id} "${lesson.content.slice(0, 60)}"`;
           if (dryRun) {
@@ -1117,12 +1117,17 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
             fixed++;
             continue;
           }
-          const fresh = await kv.get<Lesson>(KV.lessons, lesson.id);
-          if (!fresh || pinnedLegacyLessonFragments([fresh]).length === 0) {
+          const fresh = await withKeyedLock(lessonLockKey(lesson.id), async () => {
+            const current = await kv.get<Lesson>(KV.lessons, lesson.id);
+            if (!current || pinnedLegacyLessonFragments([current]).length === 0) return null;
+            await kv.set(KV.lessons, current.id, { ...current, reinforcements: 0, updatedAt: timestamp });
+            return current;
+          });
+          if (!fresh) {
             skipped++;
             continue;
           }
-          await kv.set(KV.lessons, fresh.id, { ...fresh, reinforcements: 0, updatedAt: timestamp });
+          resetLessonIndex();
           await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
             entityType: "lesson",
             reason: "legacy-lesson-fragment",
@@ -1131,10 +1136,8 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
             after: { reinforcements: 0 },
           });
           details.push(`Reset reinforcements on ${label}`);
-          demoted++;
           fixed++;
         }
-        if (demoted > 0) resetLessonIndex();
       }
 
       if (categories.includes("facets")) {

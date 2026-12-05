@@ -68,6 +68,40 @@ describe("extractLessonSentences", () => {
     ]);
   });
 
+  it("keeps an example introduced by e.g. inside its sentence", () => {
+    expect(extractLessonSentences("The alert can be any phrase, e.g. Never push directly to the main branch.")).toEqual([
+      "The alert can be any phrase, e.g. Never push directly to the main branch.",
+    ]);
+  });
+
+  it("splits after an initialism before an ordinary sentence opener but not before a proper noun", () => {
+    expect(extractLessonSentences("The servers sit in the U.S. The watchdog must never restart on failure.")).toEqual([
+      "The watchdog must never restart on failure.",
+    ]);
+    expect(extractLessonSentences("Never ship to the U.S. Army base without a compliance review.")).toEqual([
+      "Never ship to the U.S. Army base without a compliance review.",
+    ]);
+  });
+
+  it("treats unicode spaces as sentence gaps", () => {
+    expect(extractLessonSentences("Deployment is ready.\u2003Always run the smoke test before deploying.")).toEqual([
+      "Always run the smoke test before deploying.",
+    ]);
+  });
+
+  it("does not open a fence on a line that starts with inline triple-backtick code", () => {
+    const text = "```npm run build``` compiles the project.\n```npm test``` checks it.\nAlways run the smoke test before deployment.";
+    expect(extractLessonSentences(text)).toEqual(["Always run the smoke test before deployment."]);
+  });
+
+  it("keeps single-quoted rules and rejects $-prefixed identifiers", () => {
+    expect(extractLessonSentences("'Never commit secrets to the repository.'")).toEqual([
+      "'Never commit secrets to the repository.'",
+    ]);
+    expect(extractLessonSentences("Read the $never variable before updating configuration.")).toEqual([]);
+    expect(extractLessonSentences("Read the never$value field before updating configuration.")).toEqual([]);
+  });
+
   it("keeps lessons after a longer fence that shows a shorter fence", () => {
     const text = "````md\n```\nalways inside the example.\n````\nAlways close the outer fence first.";
     expect(extractLessonSentences(text)).toEqual(["Always close the outer fence first."]);
@@ -103,6 +137,7 @@ describe("isUsableLesson", () => {
     "Never use `rm -rf on the host.",
     "Always do it.",
     "Note: always check the following:",
+    "\"Should we always rebase before merging the branch?\"",
   ])("rejects %j", (content) => {
     expect(isUsableLesson(content)).toBe(false);
   });
@@ -307,6 +342,23 @@ describe("retiring lessons pinned by the old importer", () => {
     const healRows = audit.filter((row) => row.operation === "heal");
     expect(healRows.map((row) => row.targetIds[0])).toEqual(["lesson_legacy"]);
     expect(healRows[0].details).toMatchObject({ entityType: "lesson", action: "reset-reinforcements" });
+  });
+
+  it("diagnose and heal skip lessons whose stored content is not a string", async () => {
+    await kv.set(KV.lessons, "lesson_numeric", legacyLesson({ id: "lesson_numeric", content: 42 as unknown as string }));
+    const diagnosis = (await sdk.trigger("mem::diagnose", { categories: ["lessons"] })) as { checks: DiagnosticCheck[] };
+    expect(diagnosis.checks.some((c) => c.name === "lesson-legacy-fragments")).toBe(false);
+    const healed = (await sdk.trigger("mem::heal", { categories: ["lessons"] })) as { fixed: number };
+    expect(healed.fixed).toBe(0);
+  });
+
+  it("does not resurrect a lesson deleted while heal runs", async () => {
+    await kv.set(KV.lessons, "lesson_legacy", legacyLesson({}));
+    await Promise.all([
+      sdk.trigger("mem::heal", { categories: ["lessons"] }),
+      sdk.trigger("mem::lesson-delete", { lessonId: "lesson_legacy" }),
+    ]);
+    expect((await kv.get<Lesson>(KV.lessons, "lesson_legacy"))?.deleted).toBe(true);
   });
 
   it("lets a healed fragment decay out through the normal sweep", async () => {
