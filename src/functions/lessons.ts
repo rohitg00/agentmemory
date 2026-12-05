@@ -53,7 +53,7 @@ async function ensureLessonIndex(kv: StateKV): Promise<SearchIndex> {
   return lessonIndex ?? ensureLessonIndex(kv);
 }
 
-function reinforceLesson(lesson: Lesson): void {
+export function reinforceLesson(lesson: Lesson): void {
   const now = new Date().toISOString();
   lesson.reinforcements++;
   lesson.confidence = Math.min(
@@ -351,7 +351,8 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
         const decay = lesson.decayRate * weeksSinceBaseline;
         const newConfidence = Math.max(0.05, lesson.confidence - decay);
 
-        if (newConfidence !== lesson.confidence) {
+        const retirable = lesson.confidence <= 0.1 && lesson.reinforcements === 0;
+        if (newConfidence !== lesson.confidence || retirable) {
           const beforeConfidence = lesson.confidence;
           const beforeDeleted = !!lesson.deleted;
           lesson.confidence = Math.round(newConfidence * 1000) / 1000;
