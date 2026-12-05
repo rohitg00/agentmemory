@@ -1,8 +1,11 @@
+import { isAbsolute, resolve } from "node:path";
+
 export type ProcessIdentity = "owned" | "foreign" | "unknown";
 
 export interface InspectedProcess {
   command: string;
   executable: string;
+  cwd?: string;
 }
 
 export interface SignalTarget {
@@ -48,7 +51,9 @@ export function classifyWorkerProcess(
 ): ProcessIdentity {
   if (!inspected || !inspected.command) return "unknown";
   if (!JS_RUNTIME.test(programName(inspected).toLowerCase())) return "foreign";
-  const scripts = commandTokens(inspected.command).slice(1);
+  const scripts = commandTokens(inspected.command)
+    .slice(1)
+    .map((token) => (inspected.cwd && !isAbsolute(token) && /\.(m?js|ts)$/.test(token) ? resolve(inspected.cwd, token) : token));
   return scripts.some((token) => isWorkerScript(token, entryPaths)) ? "owned" : "unknown";
 }
 

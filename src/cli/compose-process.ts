@@ -8,9 +8,13 @@ import { isAbsolute } from "node:path";
  * names to text descriptors (the process executable).
  */
 export function readMacProcessExecutable(pid: number): string {
+  return readMacProcessDescriptorPath(pid, "txt");
+}
+
+function readMacProcessDescriptorPath(pid: number, descriptor: "txt" | "cwd"): string {
   if (!Number.isSafeInteger(pid) || pid <= 0) return "";
   try {
-    const output = execFileSync("lsof", ["-a", "-p", String(pid), "-d", "txt", "-Fpn"], {
+    const output = execFileSync("lsof", ["-a", "-p", String(pid), "-d", descriptor, "-Fpn"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -77,3 +81,12 @@ export function readUnixProcessExecutable(pid: number, os: "darwin" | "linux"): 
   }
 }
 
+export function readUnixProcessCwd(pid: number, os: "darwin" | "linux"): string {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return "";
+  if (os === "darwin") return readMacProcessDescriptorPath(pid, "cwd");
+  try {
+    return readlinkSync(`/proc/${pid}/cwd`);
+  } catch {
+    return "";
+  }
+}

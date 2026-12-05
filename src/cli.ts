@@ -86,7 +86,7 @@ import {
 } from "./cli/engine-config.js";
 import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from "./shutdown.js";
 import { processStatIsRunning } from "./cli/process-state.js";
-import { classifyComposeProcess, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
+import { classifyComposeProcess, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
 import { runOnboarding } from "./cli/onboarding.js";
@@ -107,7 +107,7 @@ import { bearerHeaders, resolveClientSecret } from "./secret-store.js";
 import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, composeStateRegistryFailure, composeWorkerFailureSummary, ownedComposeProject, readComposeLogFromOffset, startComposeDaemon, writeComposeState, type ComposeStatus } from "./cli/compose-control.js";
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
-import { classifyEngineProcess, describeRefusedTargets, planSignalTargets as planProcessSignals, type ProcessIdentity, type SignalPlan, type SignalTarget } from "./cli/process-identity.js";
+import { classifyEngineProcess, describeRefusedTargets, planSignalTargets as planProcessSignals, type InspectedProcess, type ProcessIdentity, type SignalPlan, type SignalTarget } from "./cli/process-identity.js";
 import { DEFAULT_START_COMMAND, engineOnlyLines, probeWorkerConnection, shellArg, tcpPortOpen, unrecognizedServiceLines, type WorkerConnection } from "./cli/worker-connection.js";
 import { NO_HOOK_CAPTURE, hookCaptureMissing } from "./functions/status.js";
 import type { CaptureStatus } from "./functions/capture.js";
@@ -1173,10 +1173,11 @@ function composePidIdentity(pid: number, state: ComposeEngineState): ComposeProc
   return classifyComposeProcess(inspectProcess(pid), state, IS_WINDOWS);
 }
 
-function inspectProcess(pid: number): { command: string; executable: string } | null {
+function inspectProcess(pid: number): InspectedProcess | null {
   try {
     let command = "";
     let executable = "";
+    let cwd = "";
     if (IS_WINDOWS) {
       // Preserve the existing PowerShell CIM ExecutablePath check on Windows;
       // if CIM does not provide a path, the process is not considered owned.
@@ -1188,11 +1189,13 @@ function inspectProcess(pid: number): { command: string; executable: string } | 
     } else if (platform() === "darwin") {
       command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
       executable = readUnixProcessExecutable(pid, "darwin");
+      cwd = readUnixProcessCwd(pid, "darwin");
     } else {
       command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
       executable = readUnixProcessExecutable(pid, "linux");
+      cwd = readUnixProcessCwd(pid, "linux");
     }
-    return { command, executable };
+    return { command, executable, cwd };
   } catch {
     return null;
   }

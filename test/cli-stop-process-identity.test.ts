@@ -54,6 +54,14 @@ describe("worker process identity", () => {
     expect(classifyWorkerProcess(proc(`"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@agentmemory\\agentmemory\\dist\\index.mjs"`), [])).toBe("owned");
   });
 
+  it("resolves a relative entry against the worker's working directory", () => {
+    const checkout = join(tmpdir(), "agentmemory-checkout");
+    const entries = [join(checkout, "dist", "cli.mjs")];
+    expect(classifyWorkerProcess({ command: "node dist/cli.mjs --no-engine", executable: "", cwd: checkout }, entries)).toBe("owned");
+    expect(classifyWorkerProcess({ command: "node dist/cli.mjs --no-engine", executable: "", cwd: join(tmpdir(), "other-app") }, entries)).toBe("unknown");
+    expect(classifyWorkerProcess(proc("node dist/cli.mjs --no-engine"), entries)).toBe("unknown");
+  });
+
   it("rejects a reused pid that belongs to a different program", () => {
     expect(classifyWorkerProcess(proc(`${DOCKER_BACKEND} run`, DOCKER_BACKEND), [WORKER_ENTRY])).toBe("foreign");
     expect(classifyWorkerProcess(proc("/usr/bin/python3 agentmemory_notes.py"), [WORKER_ENTRY])).toBe("foreign");
@@ -144,6 +152,7 @@ async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "no
   writeFileSync(join(bin, "lsof"), `#!/bin/sh
 case "$*" in
   *"-p ${DOCKER_PID}"*) printf 'p${DOCKER_PID}\\nn${portHolderExe}\\n' ;;
+  *"-p ${WORKER_PID} -d cwd"*) printf 'p${WORKER_PID}\\nn${process.cwd()}\\n' ;;
   *"-p ${WORKER_PID}"*) printf 'p${WORKER_PID}\\nn/usr/local/bin/node\\n' ;;
   *":${port}"*) echo ${DOCKER_PID} ;;
   *) exit 1 ;;
@@ -227,5 +236,13 @@ describe.skipIf(process.platform === "win32")("agentmemory stop with an unverifi
     expect(run.result.status).toBe(1);
     expect(run.output).toContain(`pid ${WORKER_PID}`);
     expect(run.output).toContain("re-run with --force");
+  }, 30_000);
+});
+
+describe.skipIf(process.platform !== "darwin")("agentmemory stop with a checkout worker started by npm start", () => {
+  it("verifies the relative dist entry against the worker's working directory", async () => {
+    const run = await runStopAgainstDockerPortHolder({ pidfile: "none", force: false, workerCommand: "node src/cli.ts --no-engine" });
+
+    expect(run.signals).toEqual([`${WORKER_PID}:SIGTERM`]);
   }, 30_000);
 });
