@@ -224,6 +224,13 @@ describe("Worker Compose environment", () => {
     const unset = parse(renderWorkerCompose({ ...base, workerEnvironment: {} }));
     expect(unset.containers.agentmemory.environment.XDG_DATA_HOME).toBeUndefined();
   });
+
+  it("hands an ignored legacy spool to the worker so boot drains it", () => {
+    const withLegacy = parse(renderWorkerCompose({ ...base, workerEnvironment: {}, legacySpoolDir: "/home/u/data/capture-spool" }));
+    expect(withLegacy.containers.agentmemory.environment.AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR).toBe("/home/u/data/capture-spool");
+    const injected = parse(renderWorkerCompose({ ...base, workerEnvironment: { AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR: "/tmp/x" } }));
+    expect(injected.containers.agentmemory.environment.AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR).toBeUndefined();
+  });
 });
 
 describe("Compose state from an earlier boot", () => {

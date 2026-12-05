@@ -1280,6 +1280,7 @@ async function startIiiBin(iiiBin: string): Promise<boolean> {
       ),
     } : {}),
     ...(workerBinDir ? { workerBinDir } : {}),
+    ...(dataDirResolution.ignoredLegacy ? { legacySpoolDir: join(dataDirResolution.ignoredLegacy, "capture-spool") } : {}),
     cwd: process.cwd(),
     stateBackend: { kind: getStateBackend() },
     ...(getStateBackend() === "redis" && getRedisUrl() ? { redisUrl: getRedisUrl() } : {}),
