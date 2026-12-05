@@ -12,6 +12,16 @@ export function llmCallerDeadline(): number | undefined {
   return callerDeadline.getStore();
 }
 
+const fallbackPending = new AsyncLocalStorage<boolean>();
+
+export function withFallbackPending<T>(pending: boolean, work: () => Promise<T>): Promise<T> {
+  return fallbackPending.run(pending, work);
+}
+
+export function llmFallbackPending(): boolean {
+  return fallbackPending.getStore() === true;
+}
+
 // Bounded retry for transient rate-limit / unavailable responses. Attempts is
 // total tries (initial + retries). Retries are bounded by a TOTAL elapsed
 // deadline — not per-attempt — so the worst case never blows past the caller's

@@ -299,7 +299,15 @@ describe("REST errors name the real cause", () => {
 });
 
 describe("OpenRouter answers without content", () => {
-  afterEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.stubEnv("OPENROUTER_RETRY_INCOMPLETE", "");
+    vi.stubEnv("OPENROUTER_REASONING_EFFORT", "");
+    vi.stubEnv("AGENTMEMORY_LLM_TIMEOUT_MS", "");
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
 
   const answer = (choice: unknown) =>
     vi.spyOn(globalThis, "fetch").mockImplementation((async () =>

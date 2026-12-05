@@ -1,6 +1,11 @@
 import { getEnvVar } from "../config.js";
 import type { MemoryProvider } from "../types.js";
-import { fetchWithTimeout, llmCallerDeadline, llmTimeoutBudgetMs } from "./_fetch.js";
+import {
+  fetchWithTimeout,
+  llmCallerDeadline,
+  llmFallbackPending,
+  llmTimeoutBudgetMs,
+} from "./_fetch.js";
 
 const RETRY_BUDGET_FLOOR = 4096;
 const RETRY_BUDGET_CEILING = 16384;
@@ -156,6 +161,7 @@ export class OpenRouterProvider implements MemoryProvider {
     if (!this.retryIncomplete || !choice || choice.message?.refusal) {
       return undefined;
     }
+    if (!partial && llmFallbackPending()) return undefined;
     const incomplete =
       choice.finish_reason === "length" ||
       (choice.finish_reason === "stop" && !partial);

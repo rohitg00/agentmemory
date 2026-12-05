@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { llmCallerDeadline, llmTimeoutBudgetMs, withLlmDeadline } from "../src/providers/_fetch.js";
+import { FallbackChainProvider } from "../src/providers/fallback-chain.js";
 import {
   OpenRouterProvider,
   incompleteRetryBudget,
 } from "../src/providers/openrouter.js";
+import type { MemoryProvider } from "../src/types.js";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const GEMINI_URL =
@@ -62,7 +64,7 @@ let savedEnv: Record<string, string | undefined> = {};
 
 beforeEach(() => {
   savedEnv = Object.fromEntries(ISOLATED_ENV.map((key) => [key, process.env[key]]));
-  for (const key of ISOLATED_ENV) delete process.env[key];
+  for (const key of ISOLATED_ENV) process.env[key] = "";
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
@@ -308,6 +310,55 @@ describe("OpenRouter retry and the caller's deadline", () => {
       }),
     ]).finally(() => clearTimeout(timer));
     expect(result).toBe("<facts>partial");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("OpenRouter retry inside a fallback chain", () => {
+  const backup = (): MemoryProvider & { calls: number } => {
+    const stub = {
+      name: "backup",
+      calls: 0,
+      compress: async () => {
+        stub.calls++;
+        return "<facts>backup</facts>";
+      },
+      summarize: async () => "<facts>backup</facts>",
+    };
+    return stub;
+  };
+
+  it("hands a blank answer to the next provider instead of retrying", async () => {
+    const fetch = respond(cutBeforeContent);
+    const next = backup();
+    const chain = new FallbackChainProvider([
+      new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL),
+      next,
+    ]);
+    expect(await chain.compress("s", "u")).toBe("<facts>backup</facts>");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(next.calls).toBe(1);
+  });
+
+  it("still retries a cut-off answer, since the chain would not fall back on it", async () => {
+    const fetch = respond(cutMidAnswer, complete);
+    const next = backup();
+    const chain = new FallbackChainProvider([
+      new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL),
+      next,
+    ]);
+    expect(await chain.compress("s", "u")).toBe("<facts>ok</facts>");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(next.calls).toBe(0);
+  });
+
+  it("retries a blank answer when OpenRouter is the last provider", async () => {
+    const fetch = respond(cutBeforeContent, complete);
+    const chain = new FallbackChainProvider([
+      { name: "down", compress: async () => { throw new Error("down"); }, summarize: async () => "" },
+      new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL),
+    ]);
+    expect(await chain.compress("s", "u")).toBe("<facts>ok</facts>");
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
