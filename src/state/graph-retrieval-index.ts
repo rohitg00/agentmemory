@@ -451,7 +451,7 @@ export async function removeGraphIndexLeftovers(state: StateKV, build: GraphInde
   for (const scope of scopes) {
     let keys: string[];
     try { keys = await kv.listKeys(scope); } catch { unlisted++; continue; }
-    const leftovers = keys.filter((key) => key.startsWith(`${build.buildId}:`));
+    const leftovers = keys.filter((key) => key.startsWith(`${keyPrefix(build)}:`));
     for (let start = 0; start < leftovers.length; start += REMOVAL_BATCH) {
       await Promise.all(leftovers.slice(start, start + REMOVAL_BATCH).map((key) => kv.delete(scope, key)));
     }

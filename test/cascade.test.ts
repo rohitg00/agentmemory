@@ -323,6 +323,18 @@ describe("Cascade Update Function", () => {
     expect(progress.has(key!)).toBe(false);
   });
 
+  it("replays named progress even when the lookup for unnamed progress fails", async () => {
+    await kv.set(KV.memories, "superseded", memoryWithSources(["source"]));
+    await kv.set(KV.graphNodes, "backed", graphNode("backed"));
+    await kv.set(KV.graphControl, "cascade:named", { schema: 1, generation: null, sourceFingerprint: "x", offset: 0, reason: "deferred", updatedAt: "now", supersededMemoryId: "superseded" });
+    await kv.set(KV.graphControl, "cascade:unnamed", { schema: 1, generation: null, sourceFingerprint: "x", offset: 0, reason: "deferred", updatedAt: "now" });
+    fixture.intercept(async (id, payload) => { if (id === "state::list_keys" && payload.scope === KV.memories) throw new Error("listing failed"); });
+    await expect(replayDeferredCascades(sdk as never, kv)).rejects.toThrow("listing failed");
+    fixture.intercept();
+    expect(fixture.store.get(KV.graphNodes)!.get("backed")).toMatchObject({ stale: true });
+    expect(fixture.store.get(KV.graphControl)!.has("cascade:unnamed")).toBe(true);
+  });
+
   it("drains a high-degree cascade in yielding batches without whole graph reads", async () => {
     await kv.set(KV.memories, "superseded", memoryWithSources(["source"]));
     for (let i = 0; i < 80; i++) await kv.set(KV.graphNodes, `n${i}`, graphNode(`n${i}`));

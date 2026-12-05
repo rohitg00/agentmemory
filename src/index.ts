@@ -692,8 +692,7 @@ async function main() {
 
   void graphIndexMigration.resumeOnBoot().catch(() => {
     bootWarn("Graph index migration could not resume. Run agentmemory graph-index status for recovery instructions.");
-  });
-  void replayDeferredCascades(sdk, kv).catch(() => {
+  }).then(() => replayDeferredCascades(sdk, kv)).catch(() => {
     bootWarn("Deferred graph cascades could not run. They are retried at the next start.");
   });
 

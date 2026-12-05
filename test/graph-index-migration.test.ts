@@ -25,7 +25,7 @@ function deferred() {
 const hexDigest = (value: string) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const keyPrefix = (buildId: string) => createHash("sha256").update(JSON.stringify(buildId)).digest("base64url").slice(0, 10);
 
-async function legacyIndex(kv: StateKV, rows: Map<string, Map<string, unknown>>, schema: 2 | 3 | 4) {
+async function legacyIndex(kv: StateKV, rows: Map<string, Map<string, unknown>>, schema: 2 | 3 | 4 | 5) {
   const control = await initializeGraphIndex(kv, { status: "ready" });
   rows.get(KV.graphRetrievalControl)!.set("current", { ...control, schema });
   await kv.set(KV.graphNodes, "a", node("a"));
@@ -38,7 +38,7 @@ async function legacyIndex(kv: StateKV, rows: Map<string, Map<string, unknown>>,
   const indexed = (await getGraphIndexStatus(kv))!;
   rows.get(KV.graphNodes)!.delete("gone");
   expect(indexed).toMatchObject({ schema, status: "ready", nodes: 3, edges: 1 });
-  expect(oldKeys(rows, control.buildId).length).toBeGreaterThan(20);
+  expect(oldKeys(rows, schema === 5 ? keyPrefix(control.buildId) : control.buildId).length).toBeGreaterThan(20);
   return indexed;
 }
 
@@ -372,9 +372,10 @@ describe("explicit graph index migration", () => {
     expect(oldKeys(rows, old.buildId)).toEqual([]);
   });
 
-  it("lists the data scopes of a build whose half-done write cannot be finished, at startup only after an explicit migration", async () => {
+  it.each([4, 5] as const)("lists the data scopes of a schema %i build whose half-done write cannot be finished, after an explicit migration", async (schema) => {
     const { controller, kv, rows, intercept } = setup();
-    const old = await legacyIndex(kv, rows, 4);
+    const old = await legacyIndex(kv, rows, schema);
+    const prefix = schema === 5 ? keyPrefix(old.buildId) : old.buildId;
     let writes = 0;
     intercept((fn, payload) => { if (fn === "state::set" && payload.scope.startsWith(KV.graphRetrievalData) && ++writes === 3) throw new Error("crash"); });
     await expect(kv.set(KV.graphNodes, "late", node("late"))).rejects.toThrow("crash");
@@ -382,11 +383,27 @@ describe("explicit graph index migration", () => {
     const journal = rows.get(KV.graphRetrievalControl)!.get(`journal:${old.buildId}`) as { writes: Array<{ key: string }> };
     journal.writes[0]!.key = "not-this-build";
     await expect(controller.resumeOnBoot()).rejects.toThrow("recovery write");
-    expect(await getGraphIndexStatus(kv)).toMatchObject({ schema: 4, buildId: old.buildId, pending: { id: "late" } });
-    expect(oldKeys(rows, old.buildId).length).toBeGreaterThan(0);
+    expect(await getGraphIndexStatus(kv)).toMatchObject({ schema, buildId: old.buildId, pending: { id: "late" } });
+    expect(oldKeys(rows, prefix).length).toBeGreaterThan(0);
     await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
-    expect(await controller.status()).toMatchObject({ ready: true, schema: 5 });
-    expect(oldKeys(rows, old.buildId)).toEqual([]);
+    const rebuilt = await controller.status();
+    expect(rebuilt).toMatchObject({ ready: true, schema: 5 });
+    expect(rebuilt.buildId).not.toBe(old.buildId);
+    expect(oldKeys(rows, prefix)).toEqual([]);
+  });
+
+  it("finishes an interrupted index write of a current index at startup so graph retrieval is available again", async () => {
+    const { controller, kv, rows, intercept } = setup();
+    const current = await legacyIndex(kv, rows, 5);
+    let writes = 0;
+    intercept((fn, payload) => { if (fn === "state::set" && payload.scope.startsWith(KV.graphRetrievalData) && ++writes === 3) throw new Error("crash"); });
+    await expect(kv.set(KV.graphNodes, "late", node("late"))).rejects.toThrow("crash");
+    intercept();
+    expect(await createGraphIndexReader(kv)).toBeNull();
+    await controller.resumeOnBoot(); await controller.waitForIdle();
+    expect(await getGraphIndexStatus(kv)).toMatchObject({ buildId: current.buildId, status: "ready", nodes: 4 });
+    expect(await getGraphIndexStatus(kv)).not.toHaveProperty("pending");
+    expect((await (await createGraphIndexReader(kv))!.posting("nodes")).ids).toContain("late");
   });
 
   it("keeps every replaced build that still holds data until it is removed", async () => {

@@ -24,16 +24,15 @@ export async function replayDeferredCascades(sdk: IIIClient, state: StateKV): Pr
     if (typeof progress.supersededMemoryId === "string" && progress.supersededMemoryId) memoryIds.set(key, progress.supersededMemoryId);
     else unnamed.add(key);
   }
-  if (unnamed.size) {
-    for (const memoryId of await kv.listKeys(KV.memories)) {
-      const key = cascadeProgressKey(memoryId);
-      if (unnamed.has(key)) memoryIds.set(key, memoryId);
-    }
-  }
-  for (const memoryId of memoryIds.values()) {
-    await sdk.trigger({ function_id: "mem::cascade-update", payload: { supersededMemoryId: memoryId } });
-  }
-  return memoryIds.size;
+  const replay = async (ids: Iterable<string>) => {
+    for (const memoryId of ids) await sdk.trigger({ function_id: "mem::cascade-update", payload: { supersededMemoryId: memoryId } });
+  };
+  await replay(memoryIds.values());
+  if (!unnamed.size) return memoryIds.size;
+  const legacy: string[] = [];
+  for (const memoryId of await kv.listKeys(KV.memories)) if (unnamed.has(cascadeProgressKey(memoryId))) legacy.push(memoryId);
+  await replay(legacy);
+  return memoryIds.size + legacy.length;
 }
 
 export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {

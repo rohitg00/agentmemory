@@ -20,7 +20,7 @@ The command returns a job ID after saving its intent. It runs in the background 
 
 Discovery writes an ID manifest with at most 128 entries and 32 KiB per page, then seals it. The build rereads each current canonical record under the graph writer lock before updating its index, and saves progress after the index write. Replaying an interrupted cursor is idempotent. Writes made after discovery are also indexed, and records removed during migration are not resurrected.
 
-After a restart, a sealed manifest resumes without listing a legacy scope or reading the old snapshot. If a pending legacy graph transaction needs snapshot recovery, the job pauses until you run an explicit resume. If that transaction has no recoverable journal, start a new `migrate --allow-legacy-scan` build. To resume immediately:
+After a restart, a sealed manifest resumes without listing a legacy scope or reading the old snapshot. Startup also finishes an index write that a restart interrupted on a ready index, so graph retrieval does not wait for the next graph write. If a pending legacy graph transaction needs snapshot recovery, the job pauses until you run an explicit resume. If that transaction has no recoverable journal, start a new `migrate --allow-legacy-scan` build. To resume immediately:
 
 ```sh
 agentmemory graph-index resume --json

@@ -123,7 +123,7 @@ function retainedBuilds(builds: GraphIndexPreviousBuild[]): GraphIndexPreviousBu
   return unique.filter((build) => build.swept && droppable > 0 ? (droppable--, false) : true);
 }
 
-function outdatedLayout(control: GraphRetrievalIndexControl | null): control is GraphRetrievalIndexControl {
+function outdatedLayout(control: GraphRetrievalIndexControl | null): boolean {
   return control !== null && control.schema !== CURRENT_SCHEMA && control.status !== "paused" && !control.batchPending;
 }
 
@@ -329,6 +329,7 @@ export class GraphIndexMigrationController {
       await this.accept({}, false);
       return;
     }
+    if (control?.pending && !control.batchPending) await recoverGraphIndex(state);
     const job = readJob(stored);
     if (!job || !(job.sealed || job.upgrade) || job.state === "ready" || job.state === "superseded") return;
     await this.accept({ resume: true }, false);
