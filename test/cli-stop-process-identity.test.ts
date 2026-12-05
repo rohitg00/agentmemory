@@ -47,19 +47,48 @@ describe("engine process identity", () => {
 });
 
 describe("worker process identity", () => {
+  const npxEntry = "/home/u/.npm/_npx/1/node_modules/@agentmemory/agentmemory/dist/index.mjs";
+  const installed = new Set([npxEntry, "/usr/local/bin/agentmemory"]);
+  const exists = (path: string) => installed.has(path);
+
   it("accepts the agentmemory worker entry and installed CLI", () => {
     expect(classifyWorkerProcess(proc(`node ${WORKER_ENTRY}`), [WORKER_ENTRY])).toBe("owned");
-    expect(classifyWorkerProcess(proc("node /home/u/.npm/_npx/1/node_modules/@agentmemory/agentmemory/dist/index.mjs"), [])).toBe("owned");
-    expect(classifyWorkerProcess(proc("node /usr/local/bin/agentmemory stop"), [])).toBe("owned");
-    expect(classifyWorkerProcess(proc(`"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@agentmemory\\agentmemory\\dist\\index.mjs"`), [])).toBe("owned");
+    expect(classifyWorkerProcess(proc(`node --import tsx ${WORKER_ENTRY} --verbose`), [WORKER_ENTRY])).toBe("owned");
+    expect(classifyWorkerProcess(proc(`node ${npxEntry}`), [], exists)).toBe("owned");
+    expect(classifyWorkerProcess(proc("node /usr/local/bin/agentmemory stop"), [], exists)).toBe("owned");
+  });
+
+  it.skipIf(process.platform !== "win32")("accepts a quoted Windows install path", () => {
+    const entry = "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@agentmemory\\agentmemory\\dist\\index.mjs";
+    expect(classifyWorkerProcess(proc(`"C:\\Program Files\\nodejs\\node.exe" "${entry}"`), [], (path) => path === entry)).toBe("owned");
+  });
+
+  it("keeps a worker path that contains spaces in one piece", () => {
+    const entry = "/tmp/agent memory/src/index.ts";
+    expect(classifyWorkerProcess(proc(`node --import tsx ${entry}`), [entry])).toBe("owned");
   });
 
   it("resolves a relative entry against the worker's working directory", () => {
     const checkout = join(tmpdir(), "agentmemory-checkout");
     const entries = [join(checkout, "dist", "cli.mjs")];
     expect(classifyWorkerProcess({ command: "node dist/cli.mjs --no-engine", executable: "", cwd: checkout }, entries)).toBe("owned");
+    expect(classifyWorkerProcess({ command: "node ./dist/cli.mjs", executable: "", cwd: checkout }, entries)).toBe("owned");
     expect(classifyWorkerProcess({ command: "node dist/cli.mjs --no-engine", executable: "", cwd: join(tmpdir(), "other-app") }, entries)).toBe("unknown");
     expect(classifyWorkerProcess(proc("node dist/cli.mjs --no-engine"), entries)).toBe("unknown");
+  });
+
+  it("does not trust a relative install path when the working directory is unknown", () => {
+    const always = () => true;
+    expect(classifyWorkerProcess(proc("node ./node_modules/@agentmemory/agentmemory/dist/index.mjs"), [], always)).toBe("unknown");
+    expect(classifyWorkerProcess(proc("node ./agentmemory"), [], always)).toBe("unknown");
+  });
+
+  it("only looks at the script the runtime runs, not its arguments", () => {
+    const checkout = join(tmpdir(), "agentmemory-checkout");
+    const entries = [join(checkout, "dist", "cli.mjs")];
+    expect(classifyWorkerProcess({ command: "node server.js dist/cli.mjs", executable: "", cwd: checkout }, entries)).toBe("unknown");
+    expect(classifyWorkerProcess(proc(`node /srv/app.js ${WORKER_ENTRY}`), [WORKER_ENTRY])).toBe("unknown");
+    expect(classifyWorkerProcess(proc(`node /srv/app.js ${npxEntry}`), [], exists)).toBe("unknown");
   });
 
   it("rejects a reused pid that belongs to a different program", () => {
@@ -70,11 +99,13 @@ describe("worker process identity", () => {
 
   it("leaves an unrelated node process unverified rather than owned", () => {
     expect(classifyWorkerProcess(proc("node /srv/other-app/server.js"), [WORKER_ENTRY])).toBe("unknown");
-    expect(classifyWorkerProcess(proc("node /srv/agentmemory-dashboard/server.js"), [WORKER_ENTRY])).toBe("unknown");
+    expect(classifyWorkerProcess(proc("node /srv/agentmemory-dashboard/server.js"), [WORKER_ENTRY], () => true)).toBe("unknown");
     expect(classifyWorkerProcess(proc(`node ${WORKER_ENTRY}.bak`), [WORKER_ENTRY])).toBe("unknown");
+    expect(classifyWorkerProcess(proc(`node ${npxEntry}`), [], () => false)).toBe("unknown");
     expect(classifyWorkerProcess(null, [WORKER_ENTRY])).toBe("unknown");
   });
 });
+
 
 describe("stop signal policy", () => {
   it("never signals a foreign process, even with --force", () => {

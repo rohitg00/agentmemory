@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { isAbsolute, relative } from "node:path";
 
 export type ProcessIdentity = "owned" | "foreign" | "unknown";
 
@@ -15,12 +16,13 @@ export interface SignalTarget {
   label: string;
 }
 
-function commandTokens(command: string): string[] {
-  return [...command.matchAll(/"([^"]*)"|(\S+)/g)].map((match) => match[1] ?? match[2] ?? "");
+function firstCommandToken(command: string): string {
+  const match = command.trim().match(/^"([^"]*)"|^(\S+)/);
+  return match?.[1] ?? match?.[2] ?? "";
 }
 
 export function programName(inspected: InspectedProcess): string {
-  const source = (inspected.executable || commandTokens(inspected.command)[0] || "").replace(/ \(deleted\)$/, "");
+  const source = (inspected.executable || firstCommandToken(inspected.command) || "").replace(/ \(deleted\)$/, "");
   const base = source.split(/[\\/]/).pop() ?? "";
   return base.replace(/\.exe$/i, "");
 }
@@ -37,24 +39,43 @@ export function classifyEngineProcess(inspected: InspectedProcess | null): Proce
 }
 
 const JS_RUNTIME = /^(node|nodejs|bun|tsx)(\d[\w.-]*)?$/;
-const PACKAGE_ENTRY = /[\\/]@agentmemory[\\/]agentmemory[\\/]dist[\\/](index|cli)\.mjs$/;
-const PACKAGE_BIN = /^agentmemory(\.cmd|\.js|\.mjs)?$/i;
+const OPTION_WITH_VALUE = /^(--import|--require|-r|--loader|--experimental-loader|--conditions|-C|--env-file|--title)$/;
+const INSTALLED_ENTRY = /^"?(.+?(?:[\\/]@agentmemory[\\/]agentmemory[\\/]dist[\\/](?:index|cli)\.mjs|[\\/]agentmemory(?:\.cmd|\.js|\.mjs)?))"?(?=\s|$)/i;
 
-function isWorkerScript(token: string, entryPaths: readonly string[]): boolean {
-  if (entryPaths.includes(token) || PACKAGE_ENTRY.test(token)) return true;
-  return PACKAGE_BIN.test(token.split(/[\\/]/).pop() ?? "");
+function scriptOperand(inspected: InspectedProcess): string {
+  let rest = inspected.command.trimStart();
+  if (inspected.executable && rest.startsWith(inspected.executable)) rest = rest.slice(inspected.executable.length);
+  else if (rest.startsWith('"')) rest = rest.slice(rest.indexOf('"', 1) + 1);
+  else rest = rest.replace(/^\S+/, "");
+  for (;;) {
+    rest = rest.trimStart();
+    const option = rest.match(/^-\S*/)?.[0];
+    if (!option) return rest;
+    rest = rest.slice(option.length);
+    if (OPTION_WITH_VALUE.test(option)) rest = rest.trimStart().replace(/^("[^"]*"|\S+)/, "");
+  }
+}
+
+function operandIs(operand: string, path: string): boolean {
+  return [path, `"${path}"`].some((form) => operand === form || operand.startsWith(`${form} `));
 }
 
 export function classifyWorkerProcess(
   inspected: InspectedProcess | null,
   entryPaths: readonly string[],
+  exists: (path: string) => boolean = existsSync,
 ): ProcessIdentity {
   if (!inspected || !inspected.command) return "unknown";
   if (!JS_RUNTIME.test(programName(inspected).toLowerCase())) return "foreign";
-  const scripts = commandTokens(inspected.command)
-    .slice(1)
-    .map((token) => (inspected.cwd && !isAbsolute(token) && /\.(m?js|ts)$/.test(token) ? resolve(inspected.cwd, token) : token));
-  return scripts.some((token) => isWorkerScript(token, entryPaths)) ? "owned" : "unknown";
+  const operand = scriptOperand(inspected);
+  if (entryPaths.some((entry) => operandIs(operand, entry))) return "owned";
+  const cwd = inspected.cwd;
+  if (cwd && entryPaths.some((entry) => {
+    const fromCwd = relative(cwd, entry);
+    return !isAbsolute(fromCwd) && (operandIs(operand, fromCwd) || operandIs(operand, `./${fromCwd}`));
+  })) return "owned";
+  const installed = operand.match(INSTALLED_ENTRY)?.[1];
+  return installed && isAbsolute(installed) && exists(installed) ? "owned" : "unknown";
 }
 
 export function mayStopProcess(identity: ProcessIdentity, force: boolean): boolean {
