@@ -4,7 +4,7 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { registerCascadeFunction } from "../src/functions/cascade.js";
+import { registerCascadeFunction, replayDeferredCascades } from "../src/functions/cascade.js";
 import type { Memory, GraphNode, GraphEdge } from "../src/types.js";
 import { mockSdk } from "./helpers/mocks.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
@@ -291,6 +291,19 @@ describe("Cascade Update Function", () => {
     expect(result).toMatchObject({ success: true, graphDeferred: true, retryable: true, progressSaved: true, total: 0 });
     expect(legacy.calls.some((c) => c.id === "state::list" || c.scope === KV.graphSnapshot)).toBe(false);
     expect([...legacy.store.get(KV.graphControl)!.keys()].some((key) => key.startsWith("cascade:"))).toBe(true);
+  });
+
+  it("replays a cascade that was deferred while the graph index was unavailable", async () => {
+    const legacy = createGraphIndexState();
+    registerCascadeFunction(sdk as never, legacy.kv);
+    await legacy.kv.set(KV.memories, "superseded", memoryWithSources(["source"]));
+    expect(await sdk.trigger("mem::cascade-update", { supersededMemoryId: "superseded" })).toMatchObject({ graphDeferred: true });
+    await initializeGraphIndex(legacy.kv, { status: "ready" });
+    await legacy.kv.set(KV.graphNodes, "backed", graphNode("backed"));
+    expect(await replayDeferredCascades(sdk as never, legacy.kv)).toBe(1);
+    expect(legacy.store.get(KV.graphNodes)!.get("backed")).toMatchObject({ stale: true });
+    expect([...legacy.store.get(KV.graphControl)!.keys()].some((key) => key.startsWith("cascade:"))).toBe(false);
+    expect(await replayDeferredCascades(sdk as never, legacy.kv)).toBe(0);
   });
 
   it("drains a high-degree cascade in yielding batches without whole graph reads", async () => {

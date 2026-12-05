@@ -443,6 +443,22 @@ export async function removeNextGraphIndexInventoryRecord(state: StateKV, build:
   return true;
 }
 
+export async function removeGraphIndexLeftovers(state: StateKV, build: GraphIndexBuild): Promise<number> {
+  if (compact(build.schema)) return 0;
+  const kv = await pinGraphState(state);
+  const scopes = build.schema === 2 ? [KV.graphRetrievalData] : Array.from({ length: GRAPH_INDEX_DATA_SHARDS }, (_, index) => KV.graphRetrievalDataShard(index));
+  let unlisted = 0;
+  for (const scope of scopes) {
+    let keys: string[];
+    try { keys = await kv.listKeys(scope); } catch { unlisted++; continue; }
+    const leftovers = keys.filter((key) => key.startsWith(`${build.buildId}:`));
+    for (let start = 0; start < leftovers.length; start += REMOVAL_BATCH) {
+      await Promise.all(leftovers.slice(start, start + REMOVAL_BATCH).map((key) => kv.delete(scope, key)));
+    }
+  }
+  return unlisted;
+}
+
 export async function removeGraphIndexJournal(state: StateKV, buildId: string): Promise<void> {
   const kv = await pinGraphState(state);
   if ((await getGraphIndexStatus(kv))?.buildId !== buildId) await kv.delete(KV.graphRetrievalControl, `journal:${buildId}`);

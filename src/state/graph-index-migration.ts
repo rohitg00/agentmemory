@@ -5,6 +5,7 @@ import type { IIIClient } from "iii-sdk";
 import type { GraphEdge, GraphNode, GraphRetrievalIndexControl } from "../types.js";
 import { getEnvVar } from "../config.js";
 import { safeAudit, stateScopeFilePath } from "../functions/audit.js";
+import { replayDeferredCascades } from "../functions/cascade.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { getGraphGeneration, pinGraphState } from "./graph-generation.js";
@@ -20,6 +21,7 @@ import {
   reconcileGraphIndexRecord,
   recoverGraphIndex,
   removeGraphIndexJournal,
+  removeGraphIndexLeftovers,
   removeGraphIndexRecord,
   removeNextGraphIndexInventoryRecord,
 } from "./graph-retrieval-index.js";
@@ -53,6 +55,7 @@ export interface GraphIndexMigration {
   error?: string;
   upgrade?: true;
   previous?: GraphIndexPreviousBuild[];
+  unlistedScopes?: number;
 }
 
 export interface GraphIndexPreviousBuild extends GraphIndexBuild {
@@ -136,6 +139,7 @@ function readJob(value: unknown): GraphIndexMigration | null {
     !Number.isFinite(Date.parse(job.startedAt)) || !Number.isFinite(Date.parse(job.updatedAt)) ||
     (job.error !== undefined && (typeof job.error !== "string" || job.error.length > 512)) ||
     (job.upgrade !== undefined && job.upgrade !== true) ||
+    (job.unlistedScopes !== undefined && !integer(job.unlistedScopes)) ||
     (job.previous !== undefined && (!Array.isArray(job.previous) || job.previous.length > MAX_PREVIOUS_BUILDS || !job.previous.every(validPrevious)))) {
     throw new GraphIndexMigrationError("invalid-state", "Graph index migration state is invalid; restore its saved metadata before resuming.");
   }
@@ -215,6 +219,9 @@ export async function getGraphIndexMigrationStatus(kv: StateKV): Promise<GraphIn
       ? "Run agentmemory graph-index resume to continue the saved migration."
       : "Run agentmemory graph-index migrate --allow-legacy-scan during maintenance; initial discovery reads complete legacy graph scopes.";
     else if (control.incompleteRecords > 0) result.action = "Some records exceed graph index limits. Canonical data is retained; graph results report partial coverage.";
+    if (ready && matching?.unlistedScopes) {
+      result.action = [result.action, `${matching.unlistedScopes} index data scope(s) of the replaced build could not be listed, so its empty posting roots there were not removed. They hold no records and are not read.`].filter(Boolean).join(" ");
+    }
     if (ready && control.schema !== CURRENT_SCHEMA) {
       result.action = [result.action, "This index uses an older layout that needs several times more disk and memory. agentmemory rebuilds it in the current layout when it starts; run agentmemory graph-index migrate --allow-legacy-scan to start now. See https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/graph-index-migration.md#index-size-and-memory-use"].filter(Boolean).join(" ");
     }
@@ -232,7 +239,7 @@ export class GraphIndexMigrationController {
   private running: { jobId: string; generation: string | null; promise: Promise<void> } | null = null;
   private stopped = false;
 
-  constructor(private readonly kv: StateKV) {}
+  constructor(private readonly kv: StateKV, private readonly onReady?: () => Promise<unknown>) {}
 
   status(): Promise<GraphIndexMigrationStatus> { return getGraphIndexMigrationStatus(this.kv); }
 
@@ -387,6 +394,9 @@ export class GraphIndexMigrationController {
           await yieldToEventLoop();
         }
       }
+      const unlisted = await removeGraphIndexLeftovers(state, build);
+      if (unlisted) job.unlistedScopes = (job.unlistedScopes ?? 0) + unlisted;
+      await removeGraphIndexJournal(state, build.buildId);
       build.swept = true;
       await this.save(state, job);
     }
@@ -433,9 +443,9 @@ export class GraphIndexMigrationController {
         await this.assertActive(state, job);
         if (job.processed !== PHASES.reduce((sum, phase) => sum + job.totals[phase], 0)) throw new GraphIndexMigrationError("invalid-state", "Graph index migration counts do not match its manifest.");
         await finishGraphIndexBuild(state, job.buildId);
-        for (const build of job.previous ?? []) await removeGraphIndexJournal(state, build.buildId);
         job.state = "ready"; job.error = undefined; delete job.previous; await this.save(state, job);
       });
+      await this.onReady?.().catch(() => {});
     } catch (error) {
       if (job.state !== "superseded") job.state = "paused";
       job.error = errorMessage(error);
@@ -445,7 +455,7 @@ export class GraphIndexMigrationController {
 }
 
 export function registerGraphIndexMigrationFunctions(sdk: IIIClient, kv: StateKV): GraphIndexMigrationController {
-  const controller = new GraphIndexMigrationController(kv);
+  const controller = new GraphIndexMigrationController(kv, () => replayDeferredCascades(sdk, kv));
   sdk.registerFunction("mem::graph-index-status", () => controller.status());
   const mutate = (resume: boolean) => async (data: { allowLegacyScan?: unknown }) => {
       try {

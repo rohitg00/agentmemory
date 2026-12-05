@@ -585,6 +585,7 @@ export interface GraphCascadeProgress {
   offset: number;
   reason: string;
   updatedAt: string;
+  supersededMemoryId?: string;
 }
 
 export type { GraphIndexMigration, GraphIndexManifestPage } from "./state/graph-index-migration.js";
