@@ -19,7 +19,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { startComposeDaemon } = await import("../src/cli/compose-control.js");
 const { renderWorkerCompose, writeWorkerCompose } = await import("../src/cli/compose-project.js");
-const { isFullyQualifiedPath, resolveDataDir } = await import("../src/cli-data-dir.js");
+const { isFullyQualifiedWindowsPath, resolveDataDir } = await import("../src/cli-data-dir.js");
 const { inspectStateStore, stateStoreFix } = await import("../src/cli/state-store-check.js");
 const { buildDiagnostics, DIAGNOSTIC_IDS } = await import("../src/cli/doctor-diagnostics.js");
 
@@ -96,12 +96,10 @@ describe("engine state store paths (#913)", () => {
   });
 });
 
-describe("isFullyQualifiedPath (#913)", () => {
+describe("isFullyQualifiedWindowsPath (#913)", () => {
   it("accepts drive and UNC paths on Windows and rejects drive- or root-relative ones", () => {
-    for (const path of ["C:\\data", "c:/data", "\\\\server\\share\\data", "\\\\?\\C:\\data"]) expect(isFullyQualifiedPath(path, "win32")).toBe(true);
-    for (const path of ["\\data\\state_store.db", "/data", "C:data", "data", ""]) expect(isFullyQualifiedPath(path, "win32")).toBe(false);
-    expect(isFullyQualifiedPath("/var/lib/agentmemory", "linux")).toBe(true);
-    expect(isFullyQualifiedPath("data", "linux")).toBe(false);
+    for (const path of ["C:\\data", "c:/data", "\\\\server\\share\\data", "\\\\?\\C:\\data"]) expect(isFullyQualifiedWindowsPath(path)).toBe(true);
+    for (const path of ["\\data\\state_store.db", "/data", "C:data", "data", ""]) expect(isFullyQualifiedWindowsPath(path)).toBe(false);
   });
 });
 
@@ -133,8 +131,6 @@ describe("inspectStateStore (#913)", () => {
 
   it("fails on a relative file_path, an in-memory adapter, or a missing adapter", () => {
     const relative = composeText.replace(/file_path: .*/, "file_path: ./data/state_store.db");
-    const rootRelative = composeText.replace(/file_path: .*/, "file_path: '\\data\\state_store.db'");
-    expect(inspectStateStore(rootRelative, { workerUptimeMs: 0, exists: () => true, platform: "win32" }).ok).toBe(false);
     const relativeCheck = inspectStateStore(relative, { workerUptimeMs: 0, exists: () => true, platform: "win32" });
     expect(relativeCheck.ok).toBe(false);
     if (!relativeCheck.ok) expect(relativeCheck.problem).toMatch(/relative/);

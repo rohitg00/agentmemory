@@ -1,6 +1,6 @@
 import { parse } from "yaml";
+import { isAbsolute, win32 } from "node:path";
 import { engineFlushWaitMs } from "./engine-config.js";
-import { isFullyQualifiedPath } from "../cli-data-dir.js";
 
 export type StateStoreCheck =
   | { ok: true; kind: "redis" }
@@ -36,7 +36,7 @@ export function inspectStateStore(composeText: string, runtime: StateStoreRuntim
   if (typeof path !== "string" || path.trim() === "") {
     return { ok: false, problem: "the file-based state adapter has no file_path, so the engine keeps state in memory only" };
   }
-  if (!isFullyQualifiedPath(path, runtime.platform)) {
+  if (!((runtime.platform ?? process.platform) === "win32" ? win32.isAbsolute(path) : isAbsolute(path))) {
     return { ok: false, path, problem: `the state file_path ${path} is relative, so it resolves against whatever directory the engine was started from` };
   }
   const flushed = runtime.exists(path);

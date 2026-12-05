@@ -236,19 +236,18 @@ function expandHome(pathValue, home) {
 	if (pathValue.startsWith("~/") || pathValue.startsWith("~\\")) return join(home, pathValue.slice(2));
 	return pathValue;
 }
-function isFullyQualifiedPath(pathValue, nodePlatform = platform()) {
-	if (nodePlatform !== "win32") return isAbsolute(pathValue);
+function isFullyQualifiedWindowsPath(pathValue) {
 	return /^[A-Za-z]:[\\/]/.test(pathValue) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(pathValue);
 }
 function absoluteDataDir(pathValue, cwd, home) {
 	const expanded = expandHome(pathValue, home);
-	return isFullyQualifiedPath(expanded) ? expanded : resolve(cwd, expanded);
+	return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
 function platformDefaultDataDir(env, home, nodePlatform, useXdg = true) {
 	if (nodePlatform === "darwin") return join(home, "Library", "Application Support", "agentmemory");
 	if (nodePlatform === "win32") {
 		const appData = env["APPDATA"];
-		return appData && isFullyQualifiedPath(appData, "win32") ? join(appData, "agentmemory") : join(home, ".agentmemory");
+		return appData && isFullyQualifiedWindowsPath(appData) ? join(appData, "agentmemory") : join(home, ".agentmemory");
 	}
 	const xdgDataHome = env["XDG_DATA_HOME"];
 	if (useXdg && xdgDataHome && isAbsolute(xdgDataHome)) return join(xdgDataHome, "agentmemory");

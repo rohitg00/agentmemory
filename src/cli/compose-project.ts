@@ -4,7 +4,6 @@ import { parse, stringify } from "yaml";
 import { MAX_STARTUP_TIMEOUT_MS } from "./readiness.js";
 import { getStateSaveIntervalMs } from "../config.js";
 import { parseOriginList } from "../auth.js";
-import { isFullyQualifiedPath } from "../cli-data-dir.js";
 
 export interface EngineRuntimePorts {
   restPort: number;
@@ -271,7 +270,7 @@ function corsAllowedOrigins(restPort: number, viewerPort: number, env: NodeJS.Pr
 }
 
 function assertAbsoluteDataDir(dataDir: string): void {
-  if (isFullyQualifiedPath(dataDir)) return;
+  if (isAbsolute(dataDir)) return;
   throw new Error(`The agentmemory data directory must be an absolute path so the engine state store does not depend on the working directory; got ${JSON.stringify(dataDir)}.`);
 }
 

@@ -37,14 +37,13 @@ function expandHome(pathValue: string, home: string): string {
   return pathValue;
 }
 
-export function isFullyQualifiedPath(pathValue: string, nodePlatform: NodeJS.Platform = platform()): boolean {
-  if (nodePlatform !== "win32") return isAbsolute(pathValue);
+export function isFullyQualifiedWindowsPath(pathValue: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(pathValue) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(pathValue);
 }
 
 function absoluteDataDir(pathValue: string, cwd: string, home: string): string {
   const expanded = expandHome(pathValue, home);
-  return isFullyQualifiedPath(expanded) ? expanded : resolve(cwd, expanded);
+  return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
 
 function platformDefaultDataDir(
@@ -58,7 +57,7 @@ function platformDefaultDataDir(
   }
   if (nodePlatform === "win32") {
     const appData = env["APPDATA"];
-    return appData && isFullyQualifiedPath(appData, "win32")
+    return appData && isFullyQualifiedWindowsPath(appData)
       ? join(appData, "agentmemory")
       : join(home, ".agentmemory");
   }
