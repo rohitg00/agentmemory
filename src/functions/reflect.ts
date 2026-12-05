@@ -330,62 +330,157 @@ function buildGraphClusters(
   return clusters;
 }
 
+const JACCARD_MIN_SIMILARITY = 0.3;
+const JACCARD_STEP_DOCS = 1024;
+const JACCARD_SLICE_MS = 20;
+
+function* jaccardClusterSteps(
+  semanticMemories: SemanticMemory[],
+  lessons: Lesson[],
+  maxClusters: number,
+): Generator<void, string[][]> {
+  const termIds = new Map<string, number>();
+  const docIds = new Map<string, number>();
+  const docsOf: number[][] = [];
+  const index = (docKey: string, term: string) => {
+    let doc = docIds.get(docKey);
+    if (doc === undefined) docIds.set(docKey, doc = docIds.size);
+    let id = termIds.get(term);
+    if (id === undefined) {
+      termIds.set(term, id = termIds.size);
+      docsOf.push([]);
+    }
+    docsOf[id].push(doc);
+  };
+
+  for (const [i, sem] of semanticMemories.entries()) {
+    for (const term of sem.fact.toLowerCase().split(/\s+/)) {
+      if (term.length > 3) index(sem.id, term);
+    }
+    if (i % JACCARD_STEP_DOCS === JACCARD_STEP_DOCS - 1) yield;
+  }
+  for (const lesson of lessons) {
+    for (const tag of lesson.tags) index(lesson.id, tag.toLowerCase());
+  }
+
+  const names = [...termIds.keys()];
+  const termsOf: number[][] = Array.from({ length: docIds.size }, () => []);
+  const concepts: number[] = [];
+  for (const [term, docs] of docsOf.entries()) {
+    docs.sort((a, b) => a - b);
+    let size = 0;
+    for (const doc of docs) if (size === 0 || docs[size - 1] !== doc) docs[size++] = doc;
+    docs.length = size;
+    if (size < 2) continue;
+    concepts.push(term);
+    for (const doc of docs) termsOf[doc].push(term);
+  }
+  yield;
+
+  const byFrequency = [...concepts].sort((a, b) => docsOf[a].length - docsOf[b].length);
+  const firstWithMoreDocs = (size: number) => {
+    let low = 0;
+    let high = byFrequency.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (docsOf[byFrequency[mid]].length > size) high = mid;
+      else low = mid + 1;
+    }
+    return low;
+  };
+  const intersect = (a: number[], b: number[]) => {
+    let count = 0;
+    for (let i = 0, j = 0; i < a.length && j < b.length;) {
+      if (a[i] < b[j]) i++;
+      else if (a[i] > b[j]) j++;
+      else { count++; i++; j++; }
+    }
+    return count;
+  };
+
+  const visited = new Uint8Array(names.length);
+  const shared = new Int32Array(names.length);
+  const touched: number[] = [];
+  const clusters: string[][] = [];
+
+  for (const concept of concepts) {
+    if (clusters.length >= maxClusters) break;
+    if (visited[concept]) continue;
+    visited[concept] = 1;
+
+    const docsA = docsOf[concept];
+    const minDocs = Math.max(1, Math.floor(docsA.length * JACCARD_MIN_SIMILARITY));
+    const maxDocs = Math.ceil(docsA.length / JACCARD_MIN_SIMILARITY);
+    const from = firstWithMoreDocs(minDocs);
+    const to = firstWithMoreDocs(maxDocs);
+    let postingCost = 0;
+    for (const doc of docsA) postingCost += termsOf[doc].length;
+
+    if ((to - from) * docsA.length < postingCost) {
+      for (let i = from; i < to; i++) {
+        const other = byFrequency[i];
+        if (visited[other]) continue;
+        const intersection = intersect(docsA, docsOf[other]);
+        if (intersection > 0) {
+          shared[other] = intersection;
+          touched.push(other);
+        }
+      }
+    } else {
+      for (const doc of docsA) {
+        for (const other of termsOf[doc]) {
+          const size = docsOf[other].length;
+          if (size <= minDocs || size > maxDocs || visited[other]) continue;
+          if (shared[other]++ === 0) touched.push(other);
+        }
+      }
+    }
+
+    const joined: number[] = [];
+    for (const other of touched) {
+      const intersection = shared[other];
+      shared[other] = 0;
+      const union = docsA.length + docsOf[other].length - intersection;
+      if (intersection / union > JACCARD_MIN_SIMILARITY) joined.push(other);
+    }
+    touched.length = 0;
+    joined.sort((a, b) => a - b);
+    for (const other of joined) visited[other] = 1;
+
+    if (joined.length > 0) clusters.push([concept, ...joined].map((term) => names[term]));
+    yield;
+  }
+
+  return clusters;
+}
+
 export function buildJaccardClusters(
   semanticMemories: SemanticMemory[],
   lessons: Lesson[],
   maxClusters: number,
 ): string[][] {
-  const allConcepts = new Map<string, Set<string>>();
+  const steps = jaccardClusterSteps(semanticMemories, lessons, maxClusters);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
 
-  for (const sem of semanticMemories) {
-    const terms = sem.fact.toLowerCase().split(/\s+/).filter((t) => t.length > 3);
-    for (const term of terms) {
-      if (!allConcepts.has(term)) allConcepts.set(term, new Set());
-      allConcepts.get(term)!.add(sem.id);
+export async function buildJaccardClustersYielding(
+  semanticMemories: SemanticMemory[],
+  lessons: Lesson[],
+  maxClusters: number,
+): Promise<string[][]> {
+  const steps = jaccardClusterSteps(semanticMemories, lessons, maxClusters);
+  let sliceStart = Date.now();
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    if (Date.now() - sliceStart >= JACCARD_SLICE_MS) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      sliceStart = Date.now();
     }
   }
-  for (const lesson of lessons) {
-    for (const tag of lesson.tags) {
-      const key = tag.toLowerCase();
-      if (!allConcepts.has(key)) allConcepts.set(key, new Set());
-      allConcepts.get(key)!.add(lesson.id);
-    }
-  }
-
-  const conceptList = [...allConcepts.keys()].filter(
-    (k) => (allConcepts.get(k)?.size || 0) >= 2,
-  );
-
-  const visited = new Set<string>();
-  const clusters: string[][] = [];
-
-  for (const concept of conceptList) {
-    if (clusters.length >= maxClusters) break;
-    if (visited.has(concept)) continue;
-
-    const cluster = [concept];
-    visited.add(concept);
-
-    const docsA = allConcepts.get(concept) || new Set();
-    for (const other of conceptList) {
-      if (visited.has(other)) continue;
-      const docsB = allConcepts.get(other) || new Set();
-      let intersection = 0;
-      for (const d of docsA) {
-        if (docsB.has(d)) intersection++;
-      }
-      const union = docsA.size + docsB.size - intersection;
-      const similarity = union > 0 ? intersection / union : 0;
-      if (similarity > 0.3) {
-        cluster.push(other);
-        visited.add(other);
-      }
-    }
-
-    if (cluster.length >= 2) clusters.push(cluster);
-  }
-
-  return clusters;
 }
 
 export function registerReflectFunctions(
@@ -447,7 +542,7 @@ export function registerReflectFunctions(
       const clusterStrategy = conceptClusters.length === 0 ? "jaccard" : "graph";
       const usedFallback = clusterStrategy === "jaccard";
       if (usedFallback) {
-        conceptClusters = buildJaccardClusters(
+        conceptClusters = await buildJaccardClustersYielding(
           semanticMemories,
           activeLessons,
           clusterLimit,
