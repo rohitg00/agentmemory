@@ -316,7 +316,7 @@ Muistot tallennetaan oletuksena repositorion ulkopuolelle:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instanssi 0 käyttää olemassa olevaa `./data/state_store.db`-tallennusta vain, jos alustan hakemistossa ei vielä ole istuntoja tai muistoja; jos molemmissa on dataa, käytetään alustan hakemistoa ja CLI varoittaa käynnistyksessä. Valitse toinen hakemisto valinnalla `--data-dir <path>` tai muuttujalla `AGENTMEMORY_DATA_DIR`. Säilytä sama hakemisto uudelleenkäynnistyksissä ja päivityksissä.
+Instanssi 0 käyttää olemassa olevaa `./data/state_store.db`-tallennusta vain niin kauan kuin alustan hakemistossa ei ole istuntoja tai muistoja; kun niitä on, käytetään alustan hakemistoa ja CLI varoittaa käynnistyksessä. Valitse toinen hakemisto valinnalla `--data-dir <path>` tai muuttujalla `AGENTMEMORY_DATA_DIR`. Säilytä sama hakemisto uudelleenkäynnistyksissä ja päivityksissä.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

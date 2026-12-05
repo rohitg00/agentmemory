@@ -314,7 +314,7 @@ Herinneringen worden standaard buiten je repository opgeslagen:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instantie 0 hergebruikt een bestaande `./data/state_store.db` alleen als de platformmap nog geen sessies of herinneringen bevat; als beide data bevatten, wint de platformmap en waarschuwt de CLI bij het opstarten. Kies een andere locatie met `--data-dir <path>` of `AGENTMEMORY_DATA_DIR` en behoud die bij herstarts en upgrades. `--instance 1` gebruikt de submap `instance-1`, API-poort `3211` en viewerpoort `3213`. Zie de [handleiding voor opslag en back-ups](../docs/reliability/state-storage.md) voor Redis en migraties.
+Instantie 0 hergebruikt een bestaande `./data/state_store.db` alleen zolang de platformmap geen sessies of herinneringen bevat; zodra dat wel zo is, wordt de platformmap gebruikt en waarschuwt de CLI bij het opstarten. Kies een andere locatie met `--data-dir <path>` of `AGENTMEMORY_DATA_DIR` en behoud die bij herstarts en upgrades. `--instance 1` gebruikt de submap `instance-1`, API-poort `3211` en viewerpoort `3213`. Zie de [handleiding voor opslag en back-ups](../docs/reliability/state-storage.md) voor Redis en migraties.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

@@ -314,7 +314,7 @@ Wspomnienia domyślnie trafiają poza repozytorium:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instancja 0 wykorzystuje istniejący `./data/state_store.db` tylko wtedy, gdy katalog platformy nie zawiera jeszcze sesji ani wspomnień; jeśli oba zawierają dane, używany jest katalog platformy, a CLI ostrzega przy starcie. Wybierz inny katalog przez `--data-dir <path>` lub `AGENTMEMORY_DATA_DIR`. Przy restarcie i aktualizacji zachowaj ten sam katalog.
+Instancja 0 wykorzystuje istniejący `./data/state_store.db` tylko dopóki katalog platformy nie zawiera sesji ani wspomnień; gdy je zawiera, używany jest katalog platformy, a CLI ostrzega przy starcie. Wybierz inny katalog przez `--data-dir <path>` lub `AGENTMEMORY_DATA_DIR`. Przy restarcie i aktualizacji zachowaj ten sam katalog.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

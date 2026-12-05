@@ -314,7 +314,7 @@ Az emlékek alapból a repozitóriumon kívül maradnak:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-A 0. példány csak akkor használja újra a meglévő `./data/state_store.db` tárolót, ha a platformkönyvtárban még nincs munkamenet vagy emlék; ha mindkettőben van adat, a platformkönyvtár nyer, és a CLI induláskor figyelmeztet. Másik könyvtárat a `--data-dir <path>` vagy `AGENTMEMORY_DATA_DIR` ad meg. Újraindításkor és frissítéskor tartsd meg ugyanazt a könyvtárat.
+A 0. példány csak addig használja újra a meglévő `./data/state_store.db` tárolót, amíg a platformkönyvtárban nincs munkamenet vagy emlék; amint van, a platformkönyvtár lesz használatban, és a CLI induláskor figyelmeztet. Másik könyvtárat a `--data-dir <path>` vagy `AGENTMEMORY_DATA_DIR` ad meg. Újraindításkor és frissítéskor tartsd meg ugyanazt a könyvtárat.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

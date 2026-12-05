@@ -316,7 +316,7 @@ Por predefinição, as memórias ficam fora do repositório:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-A instância 0 reutiliza um `./data/state_store.db` existente apenas quando o diretório da plataforma ainda não tem sessões nem memórias; se ambos tiverem dados, é usado o diretório da plataforma e a CLI avisa no arranque. Escolha outro caminho com `--data-dir <path>` ou `AGENTMEMORY_DATA_DIR` e mantenha-o ao reiniciar ou atualizar. `--instance 1` usa o subdiretório `instance-1`, a porta da API `3211` e o visualizador `3213`. Consulte [armazenamento e cópias de segurança](../docs/reliability/state-storage.md) para Redis e migrações.
+A instância 0 reutiliza um `./data/state_store.db` existente apenas enquanto o diretório da plataforma não tem sessões nem memórias; quando passa a ter, é usado o diretório da plataforma e a CLI avisa no arranque. Escolha outro caminho com `--data-dir <path>` ou `AGENTMEMORY_DATA_DIR` e mantenha-o ao reiniciar ou atualizar. `--instance 1` usa o subdiretório `instance-1`, a porta da API `3211` e o visualizador `3213`. Consulte [armazenamento e cópias de segurança](../docs/reliability/state-storage.md) para Redis e migrações.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

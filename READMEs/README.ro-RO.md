@@ -316,7 +316,7 @@ Memoria se păstrează implicit în afara depozitului:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instanța 0 reutilizează un `./data/state_store.db` existent doar dacă directorul platformei nu are încă sesiuni sau amintiri; dacă ambele conțin date, se folosește directorul platformei, iar CLI afișează un avertisment la pornire. Alege alt director cu `--data-dir <path>` sau `AGENTMEMORY_DATA_DIR`. Păstrează același director la repornire și actualizare.
+Instanța 0 reutilizează un `./data/state_store.db` existent doar cât timp directorul platformei nu are sesiuni sau amintiri; de îndată ce are, se folosește directorul platformei, iar CLI afișează un avertisment la pornire. Alege alt director cu `--data-dir <path>` sau `AGENTMEMORY_DATA_DIR`. Păstrează același director la repornire și actualizare.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

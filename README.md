@@ -340,7 +340,7 @@ Memories stay outside your repository by default:
 | Linux | `$XDG_DATA_HOME/agentmemory` or `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-For instance 0, an existing `./data/state_store.db` is reused when the platform directory has no sessions or memories yet. If both hold data, the platform directory wins and the CLI warns at startup. Choose another directory with `--data-dir <path>` or `AGENTMEMORY_DATA_DIR`. Keep the same directory when restarting or upgrading.
+For instance 0, an existing `./data/state_store.db` is reused only while the platform directory holds no sessions or memories. Once it does, the platform directory is used and the CLI warns at startup. Choose another directory with `--data-dir <path>` or `AGENTMEMORY_DATA_DIR`. Keep the same directory when restarting or upgrading.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main
