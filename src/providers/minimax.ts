@@ -22,11 +22,19 @@ export class MinimaxProvider implements MemoryProvider {
   private model: string
   private maxTokens: number
   private baseUrl: string
+  private reasoningEffort?: string
 
   constructor(apiKey: string, model: string, maxTokens: number) {
     this.apiKey = apiKey
     this.model = model
     this.maxTokens = maxTokens
+    if (model === 'MiniMax-M3.1-Flash') {
+      const effort = getEnvVar('MINIMAX_REASONING_EFFORT')
+      if (effort && !['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
+        throw new Error('MINIMAX_REASONING_EFFORT must be low, medium, high, xhigh, or max')
+      }
+      this.reasoningEffort = effort || undefined
+    }
     this.baseUrl =
       getEnvVar('MINIMAX_BASE_URL') || 'https://api.minimax.io/anthropic'
   }
@@ -51,6 +59,7 @@ export class MinimaxProvider implements MemoryProvider {
       body: JSON.stringify({
         model: this.model,
         max_tokens: this.maxTokens,
+        ...(this.reasoningEffort && { output_config: { effort: this.reasoningEffort } }),
         system: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
       }),
