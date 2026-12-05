@@ -296,12 +296,11 @@ describe("CLI", () => {
     expect(result.auth).toEqual([]);
   }, 20000);
 
-  it("doctor reports the refusal and still runs its local diagnostics", async () => {
-    const result = await status("0.0.0.0", BEARER, ["doctor", "--dry-run"]);
-    expect(result.output).toContain("Secret transport");
+  it("doctor refuses up front instead of running repairs against a refused target", async () => {
+    const result = await status("0.0.0.0", BEARER, ["doctor", "--all"]);
+    expect(result.code, result.output).toBe(1);
     expect(result.output).toContain("Refusing to send AGENTMEMORY_SECRET over plain HTTP");
-    expect(result.output).toContain("[env-missing]");
-    expect(result.auth.filter(Boolean)).toEqual([]);
+    expect(result.auth).toEqual([]);
   }, 60000);
 
   it("authenticates every request to a loopback URL", async () => {
