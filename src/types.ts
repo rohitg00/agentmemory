@@ -555,7 +555,7 @@ export interface GraphIndexMembership {
 }
 
 export interface GraphRetrievalIndexControl {
-  schema: 2 | 3 | 4;
+  schema: 2 | 3 | 4 | 5;
   buildId: string;
   status: "building" | "ready" | "paused";
   revision: number;

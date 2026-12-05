@@ -22,9 +22,10 @@ function deferred() {
   return { promise, resolve };
 }
 
+const hexDigest = (value: string) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const keyPrefix = (buildId: string) => createHash("sha256").update(JSON.stringify(buildId)).digest("base64url").slice(0, 10);
 
-async function legacyIndex(kv: StateKV, rows: Map<string, Map<string, unknown>>, schema: 2 | 3) {
+async function legacyIndex(kv: StateKV, rows: Map<string, Map<string, unknown>>, schema: 2 | 3 | 4) {
   const control = await initializeGraphIndex(kv, { status: "ready" });
   rows.get(KV.graphRetrievalControl)!.set("current", { ...control, schema });
   await kv.set(KV.graphNodes, "a", node("a"));
@@ -310,14 +311,14 @@ describe("explicit graph index migration", () => {
     expect((await restarted.status()).jobId).not.toBe(original);
   });
 
-  it.each([3, 2] as const)("upgrades a ready schema %i index on boot and removes every key of the old build", async (schema) => {
+  it.each([4, 3, 2] as const)("upgrades a ready schema %i index on boot and removes every key of the old build", async (schema) => {
     const { controller, kv, rows, calls, sdk } = setup();
     const old = await legacyIndex(kv, rows, schema);
     expect(await controller.status()).toMatchObject({ ready: true, schema, action: expect.stringMatching(/^This index uses an older layout.*rebuilds it in the current layout when it starts.*#index-size-and-memory-use$/) });
     calls.length = 0;
     await controller.resumeOnBoot(); await controller.waitForIdle();
     const upgraded = await controller.status();
-    expect(upgraded).toMatchObject({ ready: true, schema: 4, nodes: 2, edges: 1, coverage: "complete" });
+    expect(upgraded).toMatchObject({ ready: true, schema: 5, nodes: 2, edges: 1, coverage: "complete" });
     expect(upgraded).not.toHaveProperty("action");
     expect(calls.some((call) => call.fn.startsWith("state::list") && call.scope.startsWith(KV.graphRetrievalData))).toBe(false);
     expect(oldKeys(rows, old.buildId)).toEqual([]);
@@ -332,7 +333,7 @@ describe("explicit graph index migration", () => {
     expect((await controller.status()).buildId).toBe(upgraded.buildId);
   });
 
-  it.each(["discovery", "removal", "build"] as const)("resumes an upgrade interrupted during %s on the next boot without consent", async (stage) => {
+  it.each(["discovery", "removal", "inventory", "build"] as const)("resumes an upgrade interrupted during %s on the next boot without consent", async (stage) => {
     const { controller, kv, rows, intercept, sdk } = setup();
     const old = await legacyIndex(kv, rows, 3);
     let interrupted = false;
@@ -340,6 +341,7 @@ describe("explicit graph index migration", () => {
       if (interrupted) return;
       const hit = stage === "discovery" ? fn === "state::list_keys" && payload.scope === KV.graphEdges
         : stage === "removal" ? fn === "state::delete" && String(payload.key).startsWith(`${old.buildId}:entry:`)
+        : stage === "inventory" ? fn === "state::delete" && String(payload.key).startsWith(`${old.buildId}:entry:${hexDigest("nodes\0")}:`)
         : fn === "state::get" && payload.scope === KV.graphNodes && payload.key === "b";
       if (hit) { interrupted = true; throw new Error("power loss"); }
     });
@@ -347,9 +349,40 @@ describe("explicit graph index migration", () => {
     expect(await controller.status()).toMatchObject({ ready: false, state: "paused", error: expect.stringContaining("power loss") });
     const restarted = new GraphIndexMigrationController(new StateKV(sdk as never));
     await restarted.resumeOnBoot(); await restarted.waitForIdle();
-    expect(await restarted.status()).toMatchObject({ ready: true, schema: 4, nodes: 2, edges: 1, coverage: "complete" });
+    expect(await restarted.status()).toMatchObject({ ready: true, schema: 5, nodes: 2, edges: 1, coverage: "complete" });
     expect(oldKeys(rows, old.buildId)).toEqual([]);
     expect((await (await createGraphIndexReader(kv))!.posting("observation", "observation")).ids.sort()).toEqual(["a", "b"]);
+  });
+
+  it("finishes a pending write of the old build before it replaces the control, so none of its entries are left", async () => {
+    const { controller, kv, rows, intercept } = setup();
+    const old = await legacyIndex(kv, rows, 3);
+    let writes = 0;
+    intercept((fn, payload) => { if (fn === "state::set" && payload.scope.startsWith(KV.graphRetrievalData) && ++writes === 3) throw new Error("crash"); });
+    await expect(kv.set(KV.graphNodes, "late", node("late"))).rejects.toThrow("crash");
+    intercept();
+    expect(await getGraphIndexStatus(kv)).toMatchObject({ schema: 3, pending: { kind: "node", id: "late" } });
+    await controller.resumeOnBoot(); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true, schema: 5, nodes: 3 });
+    expect(oldKeys(rows, old.buildId)).toEqual([]);
+  });
+
+  it("keeps every replaced build that still holds data until it is removed", async () => {
+    const { controller, kv, rows, intercept } = setup();
+    const old = await legacyIndex(kv, rows, 3);
+    for (let round = 0; round < 6; round++) {
+      let interrupted = false;
+      intercept((fn, payload) => {
+        if (!interrupted && fn === "state::delete" && String(payload.key).startsWith(`${old.buildId}:entry:`)) { interrupted = true; throw new Error("stop"); }
+      });
+      await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+      expect(await controller.status()).toMatchObject({ state: "paused", error: expect.stringContaining("stop") });
+      rows.get(KV.graphRetrievalControl)!.set("current", { ...(await getGraphIndexStatus(kv))!, status: "paused" });
+    }
+    intercept();
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true, schema: 5, nodes: 2 });
+    expect(oldKeys(rows, old.buildId)).toEqual([]);
   });
 
   it("removes an abandoned build when an explicit migration replaces it", async () => {
@@ -382,7 +415,7 @@ describe("explicit graph index migration", () => {
       expect(await controller.status()).toMatchObject({ ready: true, singleScopeBytes: 4096 });
       await controller.resumeOnBoot(); await controller.waitForIdle();
       const rebuilt = await controller.status();
-      expect(rebuilt).toMatchObject({ ready: true, schema: 4, nodes: 2 });
+      expect(rebuilt).toMatchObject({ ready: true, schema: 5, nodes: 2 });
       expect(rebuilt).not.toHaveProperty("singleScopeBytes");
       expect(rebuilt.buildId).not.toBe(old.buildId);
       expect(rows.get(KV.graphRetrievalData)?.size ?? 0).toBe(0);

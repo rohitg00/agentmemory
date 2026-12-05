@@ -1,6 +1,6 @@
 # Bounded graph indexes and legacy migration
 
-Graph retrieval uses generation-scoped indexes maintained with canonical graph writes. Startup, graph search and graph-index status do not list legacy node, edge or history scopes. Any uninitialized store without an index, including a fresh installation, reports `needs-migration`; keyword search, vector search and capture remain available. Missing metadata cannot prove a store is empty without a scan, so the initialization command below is explicit for both fresh and existing stores.
+Graph retrieval uses generation-scoped indexes maintained with canonical graph writes. Graph search and graph-index status do not list legacy node, edge or history scopes. Startup lists them only to rebuild an index in an older layout; see [Index size and memory use](#index-size-and-memory-use). Any uninitialized store without an index, including a fresh installation, reports `needs-migration`; keyword search, vector search and capture remain available. Missing metadata cannot prove a store is empty without a scan, so the initialization command below is explicit for both fresh and existing stores.
 
 Inspect the selected server without starting it or modifying graph data:
 
@@ -14,7 +14,7 @@ To build indexes for existing graph data, schedule a maintenance window and expl
 agentmemory graph-index migrate --allow-legacy-scan --json
 ```
 
-**Initial discovery is not bounded.** The pinned engine cannot paginate its state listings. Migration reads each complete legacy node, edge and history scope once, including full record values. Large stores can consume substantial memory and delay other requests during those reads. An HTTP timeout does not cancel an engine allocation already in progress. No ordinary search, status request or startup silently authorizes this scan.
+**Initial discovery is not bounded.** The pinned engine cannot paginate its state listings. Migration reads each complete legacy node, edge and history scope once, including full record values. Large stores can consume substantial memory and delay other requests during those reads. An HTTP timeout does not cancel an engine allocation already in progress. No ordinary search or status request authorizes this scan. Startup runs it in one case: when an index that was already built uses an older layout, startup rebuilds it in the current layout, and that rebuild discovers the graph IDs this way. If that discovery is interrupted, the next start runs it again from the beginning.
 
 The command returns a job ID after saving its intent. It runs in the background in an isolated index build within the current graph generation; canonical records are preserved. Capture, imports, mesh updates, temporal changes and snapshot restores maintain that build while migration runs. Status reports discovered and processed totals, readiness and partial coverage.
 
@@ -38,7 +38,7 @@ Progress and recovery journals use the configured state backend. An acknowledged
 
 Oversized source fields remain in canonical storage. Bounded projections record partial coverage when they cannot represent a field fully, and status exposes the affected record count. A ready index with partial coverage does not claim every graph fact is searchable. Search budgets and pagination can also truncate a request; callers should check its graph diagnostics.
 
-Indexes add storage and write overhead. A replacement build isolates previous derived records by build ID. Before it indexes anything, it removes the build it replaces one record at a time: it walks the old build's node, edge and history inventory lists and deletes each record with its posting entries, then deletes any record of the old build that the new manifest names. It never lists an index data scope, so each request stays far below the engine frame limit, and the old data shrinks before the new build grows. The removal saves its progress with the job and resumes after a restart. Old graph generations are not removed. Bounded records and reads do not imply bounded total storage.
+Indexes add storage and write overhead. A replacement build isolates previous derived records by build ID. Before it discovers or indexes anything, it removes the build it replaces one record at a time: it walks the old build's node, edge and history inventory lists and deletes each record with its posting entries, then deletes any record of the old build that the new manifest names. It never lists an index data scope, so each request stays far below the engine frame limit, and the old data shrinks before the new build grows. The removal saves its progress with the job and resumes after a restart. Old graph generations are not removed. Bounded records and reads do not imply bounded total storage.
 
 ## Index data scopes and the 1 GiB save limit
 
@@ -56,7 +56,7 @@ The file-backed state worker keeps every scope in memory as parsed data, so the 
 
 Indexes built by 0.9.34 store one linked entry for every posting, about 460 bytes each. One reported graph of about 150,000 nodes and 225,000 edges produced 13.6 million postings: 6.3 GB of index data on disk and a state worker footprint of about 23 GB.
 
-Indexes built by 0.9.35 and later use a compact layout (`schema` 4):
+Indexes built by 0.9.35 and later use a compact layout (`schema` 5):
 
 - A posting list of up to 32 records (up to 4 KiB) is stored inside its root. Only longer lists write linked entries.
 - Digests are 22 characters instead of 64.
@@ -65,10 +65,10 @@ Indexes built by 0.9.35 and later use a compact layout (`schema` 4):
 
 On a synthetic graph of 1,500 nodes and 2,250 edges where each record cites 32 observations, the index takes 2.6 KB per graph record, against 19.1 KB in the 0.9.34 layout. Lists longer than 32 records, mainly the per-character lists used for partial name search, still use linked entries.
 
-`agentmemory graph-index status --json` shows the layout as `schema`: `2` for a single-scope index, `3` for the 0.9.34 layout and `4` for the compact one. At startup, AgentMemory rebuilds a `schema` 2 or 3 index that is ready or building in the compact layout, without a command and without `--allow-legacy-scan`. `agentmemory graph-index migrate` starts the same rebuild at once. The rebuild:
+`agentmemory graph-index status --json` shows the layout as `schema`: `2` for a single-scope index, `3` for the 0.9.34 layout, `4` for an interim layout that only development builds wrote, and `5` for the current one. At startup, AgentMemory rebuilds a `schema` 2, 3 or 4 index that is ready or building in the current layout, without a command. `agentmemory graph-index migrate --allow-legacy-scan` starts the same rebuild at once. The rebuild:
 
-1. replaces the index control, so graph retrieval reports the build as in progress and is unavailable until it finishes. Keyword search, vector search and capture keep working, and canonical graph records are not touched;
-2. removes the old index data as described above, so disk use and state worker memory go down before the new index is written;
+1. finishes any index write that the old build left half done, so all of its entries can be found, then replaces the index control. Graph retrieval reports the build as in progress and is unavailable until it finishes. Keyword search, vector search and capture keep working, and canonical graph records are not touched;
+2. removes the old index data as described above, so disk use and state worker memory go down before anything new is written;
 3. discovers the canonical graph IDs and builds the new index.
 
 Each step saves its progress. If AgentMemory stops during the rebuild, the next start continues it. A paused index, or one with an unrecovered graph transaction, is not rebuilt automatically; it still needs `graph-index migrate --allow-legacy-scan`.

@@ -20,7 +20,7 @@ export type GraphEdgeProjection = GraphEdge & { indexIncomplete?: boolean };
 type IndexSchema = GraphRetrievalIndexControl["schema"];
 type IndexFormat = Pick<GraphRetrievalIndexControl, "buildId" | "schema">;
 export type GraphIndexBuild = IndexFormat;
-type PostingRoot = { head: string | null; count: number; ids?: string[] };
+type PostingRoot = { head: string | null; count: number; ids?: string[]; removing?: string };
 type PostingEntry = { id: string; previous: string | null; next: string | null };
 type IndexWrite = { key: string; value: unknown };
 type IndexJournal = { schema: 1; buildId: string; revision: number; writes: IndexWrite[]; next: GraphRetrievalIndexControl };
@@ -32,10 +32,12 @@ const INLINE_POSTING_BYTES = 4096;
 const HEX_DIGEST = /^[a-f0-9]{64}$/;
 const SHORT_DIGEST = /^[A-Za-z0-9_-]{22}$/;
 const SHORT_DIGEST_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const digestPattern = (schema: IndexSchema) => schema === 4 ? SHORT_DIGEST : HEX_DIGEST;
+const compact = (schema: IndexSchema) => schema >= 4;
+const derivedPostings = (schema: IndexSchema) => schema === 5;
+const digestPattern = (schema: IndexSchema) => compact(schema) ? SHORT_DIGEST : HEX_DIGEST;
 function hash(value: string, schema: IndexSchema): string {
   const digest = createHash("sha256").update(JSON.stringify(value));
-  return schema === 4 ? digest.digest("base64url").slice(0, 22) : digest.digest("hex");
+  return compact(schema) ? digest.digest("base64url").slice(0, 22) : digest.digest("hex");
 }
 const validId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && Buffer.byteLength(value, "utf8") <= GRAPH_INDEX_MAX_ID_BYTES;
 const finiteCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
@@ -52,15 +54,15 @@ export const normalizeGraphIndexText = (value: string): string => value.normaliz
 export const graphEdgeLookupKey = (edge: Pick<GraphEdge, "sourceNodeId" | "targetNodeId" | "type">): string => JSON.stringify([edge.sourceNodeId, edge.targetNodeId, edge.type]);
 const token = (schema: IndexSchema, kind: GraphPostingKind, value: string) => hash(`${kind}\0${kind === "name" || kind === "character" ? normalizeGraphIndexText(value) : value}`, schema);
 const KIND_TAGS = { node: "n", edge: "e", history: "h" } as const;
-const keyPrefix = (format: IndexFormat) => format.schema === 4 ? hash(format.buildId, 4).slice(0, 10) : format.buildId;
-const recordKey = (format: IndexFormat, kind: GraphIndexRecordKind, id: string) => format.schema === 4
-  ? `${keyPrefix(format)}:r${KIND_TAGS[kind]}:${hash(id, 4)}` : `${format.buildId}:record:${kind}:${hash(id, format.schema)}`;
-const rootKey = (format: IndexFormat, posting: string) => format.schema === 4 ? `${keyPrefix(format)}:o:${posting}` : `${format.buildId}:root:${posting}`;
-const entryKey = (format: IndexFormat, posting: string, member: string) => format.schema === 4
+const keyPrefix = (format: IndexFormat) => derivedPostings(format.schema) ? hash(format.buildId, format.schema).slice(0, 10) : format.buildId;
+const recordKey = (format: IndexFormat, kind: GraphIndexRecordKind, id: string) => derivedPostings(format.schema)
+  ? `${keyPrefix(format)}:r${KIND_TAGS[kind]}:${hash(id, format.schema)}` : `${format.buildId}:record:${kind}:${hash(id, format.schema)}`;
+const rootKey = (format: IndexFormat, posting: string) => derivedPostings(format.schema) ? `${keyPrefix(format)}:o:${posting}` : `${format.buildId}:root:${posting}`;
+const entryKey = (format: IndexFormat, posting: string, member: string) => derivedPostings(format.schema)
   ? `${keyPrefix(format)}:e:${posting}:${member}` : `${format.buildId}:entry:${posting}:${member}`;
 function inlineIds(format: IndexFormat, root: PostingRoot): string[] {
   if (root.ids === undefined) return [];
-  if (format.schema !== 4 || !Array.isArray(root.ids) || root.ids.length > INLINE_POSTING_IDS || !root.ids.every(validId)) throw new GraphIndexError("Invalid graph posting root");
+  if (!compact(format.schema) || !Array.isArray(root.ids) || root.ids.length > INLINE_POSTING_IDS || !root.ids.every(validId)) throw new GraphIndexError("Invalid graph posting root");
   return root.ids;
 }
 const countKey = (kind: GraphIndexRecordKind) => kind === "node" ? "nodes" : kind === "edge" ? "edges" : "historyEdges";
@@ -68,7 +70,7 @@ export const GRAPH_INDEX_DATA_SHARDS = 64;
 // The file-backed state worker cannot save one scope past 1 GiB, so schema 3 spreads index data over fixed shards.
 function dataScope(control: Pick<GraphRetrievalIndexControl, "schema">, key: string): string {
   if (control.schema === 2) return KV.graphRetrievalData;
-  if (control.schema === 4) {
+  if (compact(control.schema)) {
     const index = SHORT_DIGEST_ALPHABET.indexOf(key.slice(-1));
     if (index < 0) throw new GraphIndexError("Invalid graph retrieval data key");
     return KV.graphRetrievalDataShard(index % GRAPH_INDEX_DATA_SHARDS);
@@ -79,7 +81,7 @@ function dataScope(control: Pick<GraphRetrievalIndexControl, "schema">, key: str
 }
 
 function validateControl(value: GraphRetrievalIndexControl): void {
-  if (bytes(value) > MAX_CONTROL_BYTES || ![2, 3, 4].includes(value.schema) || typeof value.buildId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(value.buildId) ||
+  if (bytes(value) > MAX_CONTROL_BYTES || ![2, 3, 4, 5].includes(value.schema) || typeof value.buildId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(value.buildId) ||
       !["building", "ready", "paused"].includes(value.status) ||
       ![value.revision, value.nodes, value.edges, value.historyEdges, value.incompleteRecords, value.otherTypes].every(finiteCount) ||
       !value.nodesByType || !value.edgesByType ||
@@ -100,7 +102,7 @@ export async function getGraphIndexStatus(state: StateKV): Promise<GraphRetrieva
 export async function initializeGraphIndex(state: StateKV, options: { status: "building" | "ready"; buildId?: string }): Promise<GraphRetrievalIndexControl> {
   const kv = await pinGraphState(state);
   return lock(kv, async () => {
-    const value: GraphRetrievalIndexControl = { schema: 4, buildId: options.buildId ?? randomUUID(), status: options.status,
+    const value: GraphRetrievalIndexControl = { schema: 5, buildId: options.buildId ?? randomUUID(), status: options.status,
       revision: 0, nodes: 0, edges: 0, historyEdges: 0, incompleteRecords: 0, nodesByType: {}, edgesByType: {}, otherTypes: 0, updatedAt: new Date().toISOString() };
     validateControl(value);
     const previous = await kv.get<GraphRetrievalIndexControl>(KV.graphRetrievalControl, CONTROL_KEY);
@@ -209,19 +211,19 @@ function postingsOf(schema: IndexSchema, kind: GraphIndexRecordKind, row: GraphR
 
 function validateRecord(value: GraphRetrievalIndexRecord, schema: IndexSchema): void {
   const digest = digestPattern(schema);
-  const postingsValid = schema === 4 ? value.postings === undefined
+  const postingsValid = derivedPostings(schema) ? value.postings === undefined
     : Array.isArray(value.postings) && value.postings.length <= MAX_POSTINGS && value.postings.every((p) => digest.test(p));
   if (bytes(value) > GRAPH_INDEX_MAX_RECORD_BYTES || !postingsValid || typeof value.incomplete !== "boolean") throw new GraphIndexError("Invalid graph retrieval record");
 }
 
 function storedPostings(format: IndexFormat, kind: GraphIndexRecordKind, record: GraphRetrievalIndexRecord): string[] {
-  return format.schema === 4 ? postingsOf(4, kind, record.row).postings : record.postings!;
+  return derivedPostings(format.schema) ? postingsOf(format.schema, kind, record.row).postings : record.postings!;
 }
 
 function storedRecord(format: IndexFormat, projection: Projection | null): GraphRetrievalIndexRecord | null {
   if (!projection) return null;
   const { row, postings, incomplete } = projection;
-  return format.schema === 4 ? { row, incomplete } : { row, postings, incomplete };
+  return derivedPostings(format.schema) ? { row, incomplete } : { row, postings, incomplete };
 }
 
 async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind: GraphIndexRecordKind, id: string, input: unknown): Promise<IndexJournal> {
@@ -241,15 +243,15 @@ async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind
     if (!finiteCount(root.count) || (root.head !== null && !digest.test(root.head))) throw new GraphIndexError("Invalid graph posting root");
     const inline = inlineIds(control, root);
     const save = (head: string | null, count: number, ids: string[]) =>
-      put(rootId, control.schema === 4 && count === 0 ? null : { head, count, ...(ids.length ? { ids } : {}) });
+      put(rootId, compact(control.schema) && count === 0 ? null : { head, count, ...(ids.length ? { ids } : {}) });
     if (inline.includes(id)) {
       if (!add) save(root.head, Math.max(0, root.count - 1), inline.filter((value) => value !== id));
       return;
     }
-    const saved = root.head === null && control.schema === 4 ? null : await read<PostingEntry>(itemId);
+    const saved = root.head === null && compact(control.schema) ? null : await read<PostingEntry>(itemId);
     if (add) {
       if (saved) return;
-      if (control.schema === 4 && root.head === null && inline.length < INLINE_POSTING_IDS && bytes([...inline, id]) <= INLINE_POSTING_BYTES) {
+      if (compact(control.schema) && root.head === null && inline.length < INLINE_POSTING_IDS && bytes([...inline, id]) <= INLINE_POSTING_BYTES) {
         save(root.head, root.count + 1, [...inline, id]);
         return;
       }
@@ -412,10 +414,17 @@ export async function removeNextGraphIndexInventoryRecord(state: StateKV, build:
   const root = await kv.get<PostingRoot>(scope, rootId);
   if (!root) return false;
   const ids = Array.isArray(root.ids) ? root.ids : [];
-  const head = typeof root.head === "string" && digestPattern(build.schema).test(root.head) ? root.head : null;
+  const digest = digestPattern(build.schema);
+  const memberOf = (value: unknown) => typeof value === "string" && digest.test(value) ? value : null;
+  const head = memberOf(root.head), removing = memberOf(root.removing);
+  if (removing) {
+    const consumedId = entryKey(build, inventory, removing);
+    await kv.delete(dataScope(build, consumedId), consumedId);
+  }
   const count = finiteCount(root.count) ? Math.max(0, root.count - 1) : 0;
-  const saveRoot = (nextHead: string | null, nextIds: string[]) => nextHead === null && nextIds.length === 0
-    ? kv.delete(scope, rootId) : kv.set(scope, rootId, { head: nextHead, count, ...(nextIds.length ? { ids: nextIds } : {}) });
+  const saveRoot = (nextHead: string | null, nextIds: string[], consumed: string | null = null) => nextHead === null && nextIds.length === 0 && consumed === null
+    ? kv.delete(scope, rootId)
+    : kv.set(scope, rootId, { head: nextHead, count, ...(nextIds.length ? { ids: nextIds } : {}), ...(consumed ? { removing: consumed } : {}) });
   const inlineId = ids.at(-1);
   if (validId(inlineId)) {
     await removeRecord(kv, build, kind, inlineId, inventory);
@@ -429,7 +438,7 @@ export async function removeNextGraphIndexInventoryRecord(state: StateKV, build:
     return false;
   }
   await removeRecord(kv, build, kind, entry.id, inventory);
-  await saveRoot(typeof entry.next === "string" && digestPattern(build.schema).test(entry.next) ? entry.next : null, []);
+  await saveRoot(memberOf(entry.next), [], head);
   await kv.delete(dataScope(build, headId!), headId!);
   return true;
 }

@@ -382,7 +382,7 @@ describe("bounded graph retrieval index", () => {
 
   it("spreads new index data over shard scopes within the pinned generation", async () => {
     const { kv, data } = fixture();
-    expect(await initializeGraphIndex(kv, { status: "ready" })).toMatchObject({ schema: 4 });
+    expect(await initializeGraphIndex(kv, { status: "ready" })).toMatchObject({ schema: 5 });
     for (let i = 0; i < 24; i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`, `name ${i}`));
     const scopes = () => new Set([...data.keys()].map((key) => key.split("\0")[0]).filter((scope) => scope.startsWith(KV.graphRetrievalData)));
     const shards = new Set(Array.from({ length: GRAPH_INDEX_DATA_SHARDS }, (_, index) => KV.graphRetrievalDataShard(index)));
@@ -394,7 +394,7 @@ describe("bounded graph retrieval index", () => {
     expect((await reader.posting("name", "name 7")).ids).toEqual(["n7"]);
     for (let i = 0; i < 24; i++) await kv.delete(KV.graphNodes, `n${i}`);
     expect([...data.keys()].filter((key) => key.startsWith(KV.graphRetrievalData))).toEqual([]);
-    expect(await getGraphIndexStatus(kv)).toMatchObject({ schema: 4, nodes: 0 });
+    expect(await getGraphIndexStatus(kv)).toMatchObject({ schema: 5, nodes: 0 });
     data.clear();
 
     await resetGraphGeneration(kv, { version: 1, dirty: false });

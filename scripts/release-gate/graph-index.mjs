@@ -276,7 +276,7 @@ const indexDigest = (value) => createHash("sha256").update(JSON.stringify(value)
 const indexPrefix = (buildId) => indexDigest(buildId).slice(0, 10);
 const indexScope = (key, generation) => {
   const index = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".indexOf(key.slice(-1));
-  assert(index >= 0, "Index key does not end in a schema 4 digest");
+  assert(index >= 0, "Index key does not end in a compact digest");
   const shard = `${scopes.index}:shard:${index.toString(16).padStart(2, "0")}`;
   return generation ? `${shard}:generation:${generation}` : shard;
 };
@@ -284,7 +284,7 @@ async function assertEdgeKey(p, source, target, type, expectedIds) {
   const control = await rest(p, "/graph/index");
   assert(control.ready);
   const stored = await state(p, "state::get", { scope: control.generation ? `${scopes.control}:generation:${control.generation}` : scopes.control, key: "current" });
-  assert.equal(stored?.schema, 4);
+  assert.equal(stored?.schema, 5);
   const posting = indexDigest(`edgeKey\0${JSON.stringify([source, target, type])}`);
   const key = `${indexPrefix(control.buildId)}:o:${posting}`;
   const root = await state(p, "state::get", { scope: indexScope(key, control.generation), key });
@@ -545,7 +545,7 @@ try {
   await start(primary, "automatic-layout-upgrade");
   const upgraded = await poll("older index layout upgraded on startup", async () => {
     const status = await rest(primary, "/graph/index");
-    return (status.ready && status.schema === 4) || status.state === "paused" ? status : null;
+    return (status.ready && status.schema === 5) || status.state === "paused" ? status : null;
   }, 300_000);
   assert(upgraded.ready, upgraded.error ?? upgraded.action);
   assert.equal(upgraded.nodes, nodeCount);

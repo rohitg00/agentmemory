@@ -32,8 +32,8 @@ type Phase = (typeof PHASES)[number];
 const SCOPES = { nodes: KV.graphNodes, edges: KV.graphEdges, history: KV.graphEdgeHistory };
 const KINDS = { nodes: "node", edges: "edge", history: "history" } as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const MAX_PREVIOUS_BUILDS = 4;
-const CURRENT_SCHEMA = 4;
+const MAX_PREVIOUS_BUILDS = 32;
+const CURRENT_SCHEMA = 5;
 
 export interface GraphIndexMigration {
   schema: 1;
@@ -106,7 +106,17 @@ function validId(value: unknown): value is string {
 function validPrevious(value: unknown): value is GraphIndexPreviousBuild {
   const build = value as GraphIndexPreviousBuild;
   return Boolean(build) && typeof build === "object" && typeof build.buildId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(build.buildId) &&
-    [2, 3, 4].includes(build.schema) && typeof build.swept === "boolean";
+    [2, 3, 4, 5].includes(build.schema) && typeof build.swept === "boolean";
+}
+
+function retainedBuilds(builds: GraphIndexPreviousBuild[]): GraphIndexPreviousBuild[] {
+  const unique = builds.filter((build, index) => builds.findIndex((other) => other.buildId === build.buildId) === index);
+  const unswept = unique.filter((build) => !build.swept).length;
+  if (unswept > MAX_PREVIOUS_BUILDS) {
+    throw new GraphIndexMigrationError("invalid-state", "Too many replaced index builds still hold data. Run graph-index resume so the saved job can remove them first.");
+  }
+  let droppable = Math.max(0, unique.length - MAX_PREVIOUS_BUILDS);
+  return unique.filter((build) => build.swept && droppable > 0 ? (droppable--, false) : true);
 }
 
 function outdatedLayout(control: GraphRetrievalIndexControl | null): control is GraphRetrievalIndexControl {
@@ -206,7 +216,7 @@ export async function getGraphIndexMigrationStatus(kv: StateKV): Promise<GraphIn
       : "Run agentmemory graph-index migrate --allow-legacy-scan during maintenance; initial discovery reads complete legacy graph scopes.";
     else if (control.incompleteRecords > 0) result.action = "Some records exceed graph index limits. Canonical data is retained; graph results report partial coverage.";
     if (ready && control.schema !== CURRENT_SCHEMA) {
-      result.action = [result.action, "This index uses an older layout that needs several times more disk and memory. agentmemory rebuilds it in the current layout when it starts; run agentmemory graph-index migrate to start now. See https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/graph-index-migration.md#index-size-and-memory-use"].filter(Boolean).join(" ");
+      result.action = [result.action, "This index uses an older layout that needs several times more disk and memory. agentmemory rebuilds it in the current layout when it starts; run agentmemory graph-index migrate --allow-legacy-scan to start now. See https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/graph-index-migration.md#index-size-and-memory-use"].filter(Boolean).join(" ");
     }
     if (control?.schema === 2 && kv.backend !== "redis") {
       const size = await singleScopeFileBytes(generation);
@@ -264,9 +274,11 @@ export class GraphIndexMigrationController {
         (!options.resume && options.allowLegacyScan && control?.batchPending) || replaceSingleScope || upgrade) {
         if (options.resume) throw new GraphIndexMigrationError("invalid-state", "The graph index build changed. Start an explicit migration again.");
         if (!options.allowLegacyScan && !upgrade) throw new GraphIndexMigrationError("consent-required", "Initial discovery requires allowLegacyScan: true; complete legacy graph scopes are read during maintenance.");
+        if (control?.pending) {
+          await recoverGraphIndex(state).catch((error) => { if (!options.allowLegacyScan) throw error; });
+        }
+        const previous = retainedBuilds([...job?.previous ?? [], ...control ? [{ buildId: control.buildId, schema: control.schema, swept: false }] : []]);
         const now = new Date().toISOString();
-        const previous = [...job?.previous ?? [], ...control ? [{ buildId: control.buildId, schema: control.schema, swept: false }] : []]
-          .filter((build, index, all) => all.findIndex((other) => other.buildId === build.buildId) === index).slice(-MAX_PREVIOUS_BUILDS);
         job = { schema: 1, jobId: randomUUID(), buildId: randomUUID(), generation, state: "discovering", sealed: false,
           phase: "nodes", page: 0, offset: 0, processed: 0, totals: { nodes: 0, edges: 0, history: 0 }, pages: { nodes: 0, edges: 0, history: 0 }, startedAt: now, updatedAt: now,
           ...upgrade || job?.upgrade ? { upgrade: true as const } : {}, ...previous.length ? { previous } : {} };
@@ -382,6 +394,7 @@ export class GraphIndexMigrationController {
 
   private async run(state: StateKV, job: GraphIndexMigration, allowSnapshotRecovery: boolean): Promise<void> {
     try {
+      await this.removePrevious(state, job);
       if (!job.sealed) await this.discover(state, job);
       await recoverGraphIndex(state, { allowSnapshotRecovery });
       if ((await getGraphIndexStatus(state))?.batchPending) {
@@ -389,7 +402,6 @@ export class GraphIndexMigrationController {
           ? "The legacy graph transaction cannot be recovered. Start a new build with graph-index migrate --allow-legacy-scan."
           : "Legacy graph transaction recovery requires an explicit graph-index resume command.");
       }
-      await this.removePrevious(state, job);
       for (const phase of PHASES) {
         if (PHASES.indexOf(phase) < PHASES.indexOf(job.phase)) continue;
         job.phase = phase;
