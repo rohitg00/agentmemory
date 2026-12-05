@@ -241,6 +241,7 @@ function isFullyQualifiedWindowsPath(pathValue) {
 }
 function absoluteDataDir(pathValue, cwd, home) {
 	const expanded = expandHome(pathValue, home);
+	if (platform() === "win32") return resolve(cwd, expanded);
 	return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
 function platformDefaultDataDir(env, home, nodePlatform, useXdg = true) {

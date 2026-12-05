@@ -84,6 +84,16 @@ describe("engine state store paths (#913)", () => {
     expect(spawnCalls).toHaveLength(0);
   });
 
+  it.runIf(process.platform === "win32")("qualifies a root-relative --data-dir with the drive of the working directory", () => {
+    const cwd = "D:\\work";
+    const resolved = resolveDataDir({ args: ["--data-dir", "\\agentmemory"], env: {}, cwd, home: "C:\\Users\\dave", platform: "win32" });
+    expect(resolved.dataDir).toBe("D:\\agentmemory");
+  });
+
+  it("renders a drive-qualified Windows data dir from any host", () => {
+    expect(() => renderWorkerCompose({ ...runtime("C:\\agentmemory"), nodeBin: "C:\\nodejs\\node.exe", windows: true })).not.toThrow();
+  });
+
   it("resolves the Windows default data dir to an absolute path from any working directory", () => {
     const home = "C:\\Users\\dave";
     const fromSystem32 = resolveDataDir({ args: [], env: { APPDATA: "C:\\Users\\dave\\AppData\\Roaming" }, cwd: "C:\\Windows\\System32", home, platform: "win32" });
@@ -126,7 +136,9 @@ describe("inspectStateStore (#913)", () => {
     const fix = stateStoreFix(check, { baseUrl: "http://localhost:3711", targetArgs: " --instance 2", startCommand: "agentmemory --instance 2" });
     expect(fix).toContain("http://localhost:3711/agentmemory/export");
     expect(fix).toContain("agentmemory stop --instance 2");
-    expect(fix).toContain("start again with: agentmemory --instance 2.");
+    expect(fix).toContain("start again with: agentmemory --instance 2,");
+    expect(fix).toContain("POST http://localhost:3711/agentmemory/import");
+    expect(fix).toContain("docs/reliability/state-storage.md");
   });
 
   it("fails on a relative file_path, an in-memory adapter, or a missing adapter", () => {
@@ -182,8 +194,8 @@ describe("doctor state-store-not-persistent (#913)", () => {
 
   it("keeps the inspected instance in the recovery commands", async () => {
     const status = await diagnostic(async () => ({ ok: false, problem: "in memory" })).check({ ...ctx, targetArgs: " --port 4111", startCommand: "npx -y @agentmemory/agentmemory@latest --port 4111" });
-    expect(status.manualFix).toContain("agentmemory stop --port 4111 ");
-    expect(status.manualFix).toContain("start again with: npx -y @agentmemory/agentmemory@latest --port 4111.");
+    expect(status.manualFix).toContain("agentmemory stop --port 4111,");
+    expect(status.manualFix).toContain("start again with: npx -y @agentmemory/agentmemory@latest --port 4111,");
   });
 
   it("passes and names the path when the store is on disk, and skips unmanaged engines", async () => {

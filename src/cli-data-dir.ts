@@ -43,6 +43,7 @@ export function isFullyQualifiedWindowsPath(pathValue: string): boolean {
 
 function absoluteDataDir(pathValue: string, cwd: string, home: string): string {
   const expanded = expandHome(pathValue, home);
+  if (platform() === "win32") return resolve(cwd, expanded);
   return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
 

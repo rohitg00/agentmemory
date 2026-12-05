@@ -56,5 +56,5 @@ export type StateStoreTarget = { baseUrl: string; targetArgs: string; startComma
 
 export function stateStoreFix(check: Extract<StateStoreCheck, { ok: false }>, target: StateStoreTarget): string {
   const writable = check.path ? ` Make sure ${check.path} is writable by the user running agentmemory, then` : " Then";
-  return `Before restarting, save what the engine holds with GET ${target.baseUrl}/agentmemory/export.${writable} run agentmemory stop${target.targetArgs} and start again with: ${target.startCommand}.`;
+  return `Before restarting, save what the engine holds with GET ${target.baseUrl}/agentmemory/export and check the backup is complete.${writable} run agentmemory stop${target.targetArgs}, start again with: ${target.startCommand}, and restore the backup with POST ${target.baseUrl}/agentmemory/import (strategy "merge"). Step-by-step export, import and paginated export for large stores: docs/reliability/state-storage.md.`;
 }

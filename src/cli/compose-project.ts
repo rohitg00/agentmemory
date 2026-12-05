@@ -269,8 +269,8 @@ function corsAllowedOrigins(restPort: number, viewerPort: number, env: NodeJS.Pr
   ])];
 }
 
-function assertAbsoluteDataDir(dataDir: string): void {
-  if (isAbsolute(dataDir)) return;
+function assertAbsoluteDataDir(dataDir: string, windows: boolean): void {
+  if (windows ? win32.isAbsolute(dataDir) : isAbsolute(dataDir)) return;
   throw new Error(`The agentmemory data directory must be an absolute path so the engine state store does not depend on the working directory; got ${JSON.stringify(dataDir)}.`);
 }
 
@@ -279,7 +279,7 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
   const paths = composeProjectPaths(options.dataDir);
   const namespace = composeNamespace(restPort);
   const windows = options.windows ?? process.platform === "win32";
-  assertAbsoluteDataDir(options.dataDir);
+  assertAbsoluteDataDir(options.dataDir, windows);
   const workerBinDir = options.workerBinDir
     ? options.workerBinDirIsAbsolute
       ? (windows ? win32.resolve(options.workerBinDir) : resolve(options.workerBinDir))
@@ -406,7 +406,7 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
 }
 
 export function writeWorkerCompose(options: ComposeProjectOptions): { file: string; stateDir: string; logFile: string; text: string } {
-  assertAbsoluteDataDir(options.dataDir);
+  assertAbsoluteDataDir(options.dataDir, options.windows ?? process.platform === "win32");
   const paths = composeProjectPaths(options.dataDir);
   mkdirSync(paths.directory, { recursive: true, mode: 0o700 });
   mkdirSync(paths.configDir, { recursive: true, mode: 0o700 });
