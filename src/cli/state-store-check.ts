@@ -1,16 +1,17 @@
-import { isAbsolute, win32 } from "node:path";
 import { parse } from "yaml";
 import { engineFlushWaitMs } from "./engine-config.js";
+import { isFullyQualifiedPath } from "../cli-data-dir.js";
 
 export type StateStoreCheck =
   | { ok: true; kind: "redis" }
   | { ok: true; kind: "file"; path: string; flushed: boolean }
+  | { ok: true; kind: "unverified"; reason: string }
   | { ok: false; path?: string; problem: string };
 
 export type StateStoreRuntime = {
   workerUptimeMs: number;
   exists: (path: string) => boolean;
-  windows?: boolean;
+  platform?: NodeJS.Platform;
 };
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -35,8 +36,7 @@ export function inspectStateStore(composeText: string, runtime: StateStoreRuntim
   if (typeof path !== "string" || path.trim() === "") {
     return { ok: false, problem: "the file-based state adapter has no file_path, so the engine keeps state in memory only" };
   }
-  const absolute = (runtime.windows ?? process.platform === "win32") ? win32.isAbsolute(path) : isAbsolute(path);
-  if (!absolute) {
+  if (!isFullyQualifiedPath(path, runtime.platform)) {
     return { ok: false, path, problem: `the state file_path ${path} is relative, so it resolves against whatever directory the engine was started from` };
   }
   const flushed = runtime.exists(path);
@@ -46,7 +46,15 @@ export function inspectStateStore(composeText: string, runtime: StateStoreRuntim
   return { ok: true, kind: "file", path, flushed };
 }
 
-export function stateStoreFix(check: Extract<StateStoreCheck, { ok: false }>, baseUrl: string): string {
-  const target = check.path ? ` Make sure ${check.path} is writable by the user running agentmemory, then` : " Then";
-  return `Before restarting, save what the engine holds with GET ${baseUrl}/agentmemory/export.${target} run agentmemory stop and start again.`;
+export function stateStoreLabel(check: Extract<StateStoreCheck, { ok: true }>): string {
+  if (check.kind === "redis") return "redis";
+  if (check.kind === "file") return check.path;
+  return `unverified (${check.reason})`;
+}
+
+export type StateStoreTarget = { baseUrl: string; targetArgs: string; startCommand: string };
+
+export function stateStoreFix(check: Extract<StateStoreCheck, { ok: false }>, target: StateStoreTarget): string {
+  const writable = check.path ? ` Make sure ${check.path} is writable by the user running agentmemory, then` : " Then";
+  return `Before restarting, save what the engine holds with GET ${target.baseUrl}/agentmemory/export.${writable} run agentmemory stop${target.targetArgs} and start again with: ${target.startCommand}.`;
 }

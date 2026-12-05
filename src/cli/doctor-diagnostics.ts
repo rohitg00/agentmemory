@@ -24,7 +24,7 @@ import {
   llmOptInHint,
   parseEnvContent,
 } from "../config.js";
-import { stateStoreFix, type StateStoreCheck } from "./state-store-check.js";
+import { stateStoreFix, stateStoreLabel, type StateStoreCheck } from "./state-store-check.js";
 import { DEFAULT_START_COMMAND, ENGINE_ONLY_DOCKER_GUIDE, engineOnlyFix, UNRECOGNIZED_DOCKER_NOTE, UNRECOGNIZED_SERVICE_FIX, type WorkerConnection } from "./worker-connection.js";
 
 export type DiagnosticStatus = {
@@ -360,8 +360,16 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
       check: async (ctx) => {
         const store = await effects.stateStore();
         if (!store) return { ok: true, detail: "not a managed local engine" };
-        if (store.ok) return { ok: true, detail: store.kind === "redis" ? "redis" : store.path };
-        return { ok: false, detail: store.problem, manualFix: stateStoreFix(store, ctx.baseUrl) };
+        if (store.ok) return { ok: true, detail: stateStoreLabel(store) };
+        return {
+          ok: false,
+          detail: store.problem,
+          manualFix: stateStoreFix(store, {
+            baseUrl: ctx.baseUrl,
+            targetArgs: ctx.targetArgs ?? "",
+            startCommand: ctx.startCommand ?? DEFAULT_START_COMMAND,
+          }),
+        };
       },
       fix: async () => ({ ok: false, message: "Follow the manual steps above." }),
     },

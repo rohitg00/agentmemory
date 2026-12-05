@@ -19,7 +19,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { startComposeDaemon } = await import("../src/cli/compose-control.js");
 const { renderWorkerCompose, writeWorkerCompose } = await import("../src/cli/compose-project.js");
-const { resolveDataDir } = await import("../src/cli-data-dir.js");
+const { isFullyQualifiedPath, resolveDataDir } = await import("../src/cli-data-dir.js");
 const { inspectStateStore, stateStoreFix } = await import("../src/cli/state-store-check.js");
 const { buildDiagnostics, DIAGNOSTIC_IDS } = await import("../src/cli/doctor-diagnostics.js");
 
@@ -89,8 +89,19 @@ describe("engine state store paths (#913)", () => {
     const fromSystem32 = resolveDataDir({ args: [], env: { APPDATA: "C:\\Users\\dave\\AppData\\Roaming" }, cwd: "C:\\Windows\\System32", home, platform: "win32" });
     expect(win32.isAbsolute(fromSystem32.dataDir)).toBe(true);
     expect(fromSystem32.dataDir.replace(/\//g, "\\")).toBe("C:\\Users\\dave\\AppData\\Roaming\\agentmemory");
+    const rootRelativeAppData = resolveDataDir({ args: [], env: { APPDATA: "\\Users\\dave\\AppData\\Roaming" }, cwd: "C:\\Windows\\System32", home, platform: "win32" });
+    expect(rootRelativeAppData.dataDir.replace(/\//g, "\\")).toBe("C:\\Users\\dave\\.agentmemory");
     const relativeAppData = resolveDataDir({ args: [], env: { APPDATA: "AppData\\Roaming" }, cwd: "C:\\Windows\\System32", home, platform: "win32" });
     expect(relativeAppData.dataDir.replace(/\//g, "\\")).toBe("C:\\Users\\dave\\.agentmemory");
+  });
+});
+
+describe("isFullyQualifiedPath (#913)", () => {
+  it("accepts drive and UNC paths on Windows and rejects drive- or root-relative ones", () => {
+    for (const path of ["C:\\data", "c:/data", "\\\\server\\share\\data", "\\\\?\\C:\\data"]) expect(isFullyQualifiedPath(path, "win32")).toBe(true);
+    for (const path of ["\\data\\state_store.db", "/data", "C:data", "data", ""]) expect(isFullyQualifiedPath(path, "win32")).toBe(false);
+    expect(isFullyQualifiedPath("/var/lib/agentmemory", "linux")).toBe(true);
+    expect(isFullyQualifiedPath("data", "linux")).toBe(false);
   });
 });
 
@@ -114,12 +125,17 @@ describe("inspectStateStore (#913)", () => {
     if (check.ok) return;
     expect(check.path).toBe(storePath);
     expect(check.problem).toMatch(/in-memory store/);
-    expect(stateStoreFix(check, "http://localhost:3711")).toContain("http://localhost:3711/agentmemory/export");
+    const fix = stateStoreFix(check, { baseUrl: "http://localhost:3711", targetArgs: " --instance 2", startCommand: "agentmemory --instance 2" });
+    expect(fix).toContain("http://localhost:3711/agentmemory/export");
+    expect(fix).toContain("agentmemory stop --instance 2");
+    expect(fix).toContain("start again with: agentmemory --instance 2.");
   });
 
   it("fails on a relative file_path, an in-memory adapter, or a missing adapter", () => {
     const relative = composeText.replace(/file_path: .*/, "file_path: ./data/state_store.db");
-    const relativeCheck = inspectStateStore(relative, { workerUptimeMs: 0, exists: () => true, windows: true });
+    const rootRelative = composeText.replace(/file_path: .*/, "file_path: '\\data\\state_store.db'");
+    expect(inspectStateStore(rootRelative, { workerUptimeMs: 0, exists: () => true, platform: "win32" }).ok).toBe(false);
+    const relativeCheck = inspectStateStore(relative, { workerUptimeMs: 0, exists: () => true, platform: "win32" });
     expect(relativeCheck.ok).toBe(false);
     if (!relativeCheck.ok) expect(relativeCheck.problem).toMatch(/relative/);
     const memory = composeText.replace("store_method: file_based", "store_method: in_memory");
@@ -168,8 +184,15 @@ describe("doctor state-store-not-persistent (#913)", () => {
     expect(status.manualFix).toContain("/x/state_store.db");
   });
 
+  it("keeps the inspected instance in the recovery commands", async () => {
+    const status = await diagnostic(async () => ({ ok: false, problem: "in memory" })).check({ ...ctx, targetArgs: " --port 4111", startCommand: "npx -y @agentmemory/agentmemory@latest --port 4111" });
+    expect(status.manualFix).toContain("agentmemory stop --port 4111 ");
+    expect(status.manualFix).toContain("start again with: npx -y @agentmemory/agentmemory@latest --port 4111.");
+  });
+
   it("passes and names the path when the store is on disk, and skips unmanaged engines", async () => {
     expect(await diagnostic(async () => ({ ok: true, kind: "file", path: "/x/state_store.db", flushed: true })).check(ctx)).toEqual({ ok: true, detail: "/x/state_store.db" });
     expect((await diagnostic(async () => null).check(ctx)).ok).toBe(true);
+    expect(await diagnostic(async () => ({ ok: true, kind: "unverified", reason: "could not read x" })).check(ctx)).toEqual({ ok: true, detail: "unverified (could not read x)" });
   });
 });
