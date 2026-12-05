@@ -128,6 +128,25 @@ describe("capture spool folder", () => {
       process.chdir(cwd);
     }
   });
+  it("still reads the legacy spool when the initialized platform store wins", () => {
+    const project = realpathSync(mkdtempSync(join(tmpdir(), "am-project-")));
+    mkdirSync(join(project, "data"));
+    writeFileSync(join(project, "data", "state_store.db"), "");
+    mkdirSync(join(project, "data", "capture-spool"));
+    const home = mkdtempSync(join(tmpdir(), "am-home-"));
+    const platformStore = join(home, "xdg", "agentmemory");
+    mkdirSync(platformStore, { recursive: true });
+    writeFileSync(join(platformStore, "state_store.db"), "");
+    const env = { HOME: home, XDG_DATA_HOME: join(home, "xdg") };
+    const cwd = process.cwd();
+    process.chdir(project);
+    try {
+      expect(resolveDataDir({ args: [], env, cwd: project, home, platform: "linux" }).ignoredLegacy).toBe(join(project, "data"));
+      expect(spoolReadDirs(env)).toEqual([spoolDir(env), join(project, "data", "capture-spool")]);
+    } finally {
+      process.chdir(cwd);
+    }
+  });
 });
 
 describe("LLM keys claimed by the embedding provider", () => {

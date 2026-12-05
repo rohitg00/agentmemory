@@ -100,6 +100,7 @@ describe("resolveDataDir", () => {
       expect(resolveDataDir({ args: [], env: {}, ...base })).toEqual({
         dataDir: join(cwd, "data"),
         source: "default",
+        adoptedLegacy: join(cwd, "data"),
       });
       expect(
         resolveDataDir({
@@ -114,6 +115,65 @@ describe("resolveDataDir", () => {
       });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps an initialized platform store ahead of a legacy cwd store", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentmemory-cwd-"));
+    const home = mkdtempSync(join(tmpdir(), "agentmemory-home-"));
+    mkdirSync(join(cwd, "data"));
+    writeFileSync(join(cwd, "data", "state_store.db"), "");
+    const defaultDir = join(home, ".local", "share", "agentmemory");
+    mkdirSync(defaultDir, { recursive: true });
+    writeFileSync(join(defaultDir, "state_store.db"), "");
+    try {
+      expect(
+        resolveDataDir({
+          args: [],
+          env: {},
+          cwd,
+          home,
+          platform: "linux",
+        }),
+      ).toEqual({
+        dataDir: defaultDir,
+        source: "default",
+        ignoredLegacy: join(cwd, "data"),
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("does not let legacy data shadow an initialized XDG store before relocation", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentmemory-cwd-"));
+    const home = mkdtempSync(join(tmpdir(), "agentmemory-home-"));
+    mkdirSync(join(cwd, ".git"));
+    mkdirSync(join(cwd, "data"));
+    writeFileSync(join(cwd, "data", "state_store.db"), "");
+    const xdgDefault = join(cwd, "xdg", "agentmemory");
+    mkdirSync(xdgDefault, { recursive: true });
+    writeFileSync(join(xdgDefault, "state_store.db"), "");
+    const relocated = join(home, ".local", "share", "agentmemory");
+    try {
+      expect(
+        resolveDataDir({
+          args: [],
+          env: { XDG_DATA_HOME: join(cwd, "xdg") },
+          cwd,
+          home,
+          platform: "linux",
+        }),
+      ).toEqual({
+        dataDir: relocated,
+        source: "default",
+        relocatedFrom: xdgDefault,
+        ignoredLegacy: join(cwd, "data"),
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

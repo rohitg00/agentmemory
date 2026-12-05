@@ -480,20 +480,35 @@ function workerReadinessProbe(signal: AbortSignal): Promise<boolean> {
   return probeWorker(getBaseUrl(), signal, (port) => { discoveredViewerPort = port; });
 }
 
-function warnIfRelocatedDataDir(): void {
-  if (!dataDirResolution.relocatedFrom) return;
-
+function warnDataDirOnce(markerName: string, message: string): void {
   try {
     mkdirSync(dataDirResolution.dataDir, { recursive: true });
-    const marker = join(dataDirResolution.dataDir, ".cwd-relocation-warning");
+    const marker = join(dataDirResolution.dataDir, markerName);
     if (existsSync(marker)) return;
-    p.log.warn(
-      `Default data dir ${dataDirResolution.relocatedFrom} is inside a git worktree; using ${dataDirResolution.dataDir} instead.`,
-    );
+    p.log.warn(message);
     writeFileSync(marker, new Date().toISOString());
   } catch {
-    p.log.warn(
+    p.log.warn(message);
+  }
+}
+
+function warnDataDirResolution(): void {
+  if (dataDirResolution.relocatedFrom) {
+    warnDataDirOnce(
+      ".cwd-relocation-warning",
       `Default data dir ${dataDirResolution.relocatedFrom} is inside a git worktree; using ${dataDirResolution.dataDir} instead.`,
+    );
+  }
+  if (dataDirResolution.ignoredLegacy) {
+    warnDataDirOnce(
+      ".ignored-legacy-warning",
+      `Ignoring legacy data dir ${dataDirResolution.ignoredLegacy} because ${dataDirResolution.dataDir} already has a store. Pass --data-dir or set AGENTMEMORY_DATA_DIR to choose one explicitly.`,
+    );
+  }
+  if (dataDirResolution.adoptedLegacy) {
+    warnDataDirOnce(
+      ".legacy-adoption-warning",
+      `Using legacy data dir ${dataDirResolution.adoptedLegacy}. This depends on the current directory; pass --data-dir or set AGENTMEMORY_DATA_DIR to pin it.`,
     );
   }
 }
@@ -1379,7 +1394,7 @@ async function scanAndStartEngine(): Promise<boolean> {
       clearEngineState();
     }
   }
-  warnIfRelocatedDataDir();
+  warnDataDirResolution();
   const pathIii = whichBinary("iii");
   vlog(`iii binary: ${pathIii ?? "(not on PATH)"}`);
 
