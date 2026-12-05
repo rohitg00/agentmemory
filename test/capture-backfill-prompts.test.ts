@@ -163,11 +163,48 @@ describe("prompts with a host prompt id", () => {
     const host = { session_id: SESSION, prompt_id: "prompt_0123456789", prompt: "continue" };
     const live = withEventId(base("2026-10-03T10:00:00.000Z", { prompt: "continue" }), host);
     const replay = withEventId(base("2026-10-03T12:00:00.000Z", { prompt: "continue" }), host, undefined, { stable: true });
-    expect(live.eventId).toMatch(/^evh_/);
+    expect(live.eventId).toMatch(/^evm_/);
     expect(replay.eventId).toBe(live.eventId);
     await send(live);
     expect(await send(replay)).toMatchObject({ status: "duplicate" });
     expect(prompts(kv)).toHaveLength(1);
+  });
+});
+
+describe("distinct prompts that share a host prompt id", () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  const PROMPT_ID = "11111111-2222-4333-8444-555555555555";
+  const live = (prompt: string, timestamp: string) =>
+    withEventId(base(timestamp, { prompt }), { session_id: SESSION, prompt_id: PROMPT_ID, prompt });
+  const transcriptFill = (prompt: string, index: number) =>
+    withEventId(
+      base("2026-10-03T12:00:00.000Z", { prompt, backfill: true }),
+      { prompt_id: PROMPT_ID, prompt },
+      { source: "transcript", transcript: TRANSCRIPT, index, prompt },
+      { stable: true },
+    );
+
+  it("stores both messages, and drops a redelivery and the transcript back-fill of each", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    expect(await send(live("Refactor the parser module.", "2026-10-03T10:00:00.000Z"))).toMatchObject({ status: "accepted" });
+    expect(await send(live("Also keep the public API unchanged.", "2026-10-03T10:00:05.000Z"))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+    expect(await send(live("Refactor the parser module.", "2026-10-03T10:00:09.000Z"))).toMatchObject({ status: "duplicate" });
+    expect(await send(transcriptFill("Refactor the parser module.", 0))).toMatchObject({ status: "duplicate" });
+    expect(await send(transcriptFill("Also keep the public API unchanged.", 1))).toMatchObject({ status: "duplicate" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("stores two back-filled messages under one prompt id that were never captured live", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    await send(transcriptFill("Refactor the parser module.", 0));
+    await send(transcriptFill("Also keep the public API unchanged.", 1));
+    expect(prompts(kv)).toHaveLength(2);
   });
 });
 

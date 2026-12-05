@@ -163,6 +163,7 @@ function extractTranscriptPrompts(data) {
 			prompts.push({
 				prompt: truncateText(text, 8e3),
 				promptId,
+				fullText: text,
 				timestamp
 			});
 		}
@@ -219,7 +220,7 @@ async function main() {
 		const cwd = hookCwd(data) || process.cwd();
 		const project = resolveProject(cwd);
 		const timestamp = (/* @__PURE__ */ new Date()).toISOString();
-		await Promise.allSettled(transcriptPrompts.map(({ prompt, promptId, timestamp: at }, index) => captureObservation(withEventId({
+		await Promise.allSettled(transcriptPrompts.map(({ prompt, promptId, fullText, timestamp: at }, index) => captureObservation(withEventId({
 			hookType: "prompt_submit",
 			sessionId,
 			project,
@@ -229,7 +230,10 @@ async function main() {
 				prompt,
 				backfill: true
 			}
-		}, promptId ? { prompt_id: promptId } : {}, {
+		}, promptId ? {
+			prompt_id: promptId,
+			prompt: fullText
+		} : {}, {
 			source: "transcript",
 			transcript: data.transcript_path,
 			index,

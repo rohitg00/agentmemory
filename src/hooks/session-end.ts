@@ -25,7 +25,7 @@ type TranscriptLine = {
   message?: { role?: string; content?: string | TranscriptBlock[] };
 };
 
-type TranscriptPrompt = { prompt: string; promptId?: string; timestamp?: string };
+type TranscriptPrompt = { prompt: string; promptId?: string; fullText?: string; timestamp?: string };
 
 const HARNESS_TEXT =
   /^(?:<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|system-reminder|ci-monitor-event|cross-session-message|scheduled-task)(?=[\s>])|\[Request interrupted)/;
@@ -86,7 +86,7 @@ function extractTranscriptPrompts(data: Record<string, unknown>): TranscriptProm
     const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : undefined;
     for (const text of promptId ? [texts.join("\n\n")].filter(Boolean) : texts) {
       if (prompts.length >= 50) return prompts;
-      prompts.push({ prompt: truncateText(text, 8000), promptId, timestamp });
+      prompts.push({ prompt: truncateText(text, 8000), promptId, fullText: text, timestamp });
     }
   }
   return prompts;
@@ -144,11 +144,11 @@ async function main() {
     const project = resolveProject(cwd);
     const timestamp = new Date().toISOString();
     await Promise.allSettled(
-      transcriptPrompts.map(({ prompt, promptId, timestamp: at }, index) =>
+      transcriptPrompts.map(({ prompt, promptId, fullText, timestamp: at }, index) =>
         captureObservation(
           withEventId(
             { hookType: "prompt_submit", sessionId, project, cwd, timestamp: at ?? timestamp, data: { prompt, backfill: true } },
-            promptId ? { prompt_id: promptId } : {},
+            promptId ? { prompt_id: promptId, prompt: fullText } : {},
             { source: "transcript", transcript: data.transcript_path, index, prompt },
             { stable: true },
           ),

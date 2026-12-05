@@ -42,6 +42,51 @@ describe("capture event id derivation", () => {
     );
   });
 
+  describe("prompt submissions that carry a host prompt id", () => {
+    const pid = { prompt_id: "11111111-2222-4333-8444-555555555555" };
+
+    it("keeps two different messages under one prompt id apart", () => {
+      const a = deriveEventId("prompt_submit", "s1", { ...pid, prompt: "Refactor the parser module." }, { prompt: "Refactor the parser module." });
+      const b = deriveEventId("prompt_submit", "s1", { ...pid, prompt: "Also keep the public API unchanged." }, { prompt: "Also keep the public API unchanged." });
+      expect(a).not.toBe(b);
+      expect(isValidEventId(a)).toBe(true);
+      expect(isValidEventId(b)).toBe(true);
+    });
+
+    it("gives a redelivery of the same message the same id", () => {
+      const a = deriveEventId("prompt_submit", "s1", { ...pid, prompt: "Refactor the parser module." }, { prompt: "Refactor the parser module." });
+      const b = deriveEventId("prompt_submit", "s1", { ...pid, prompt: "Refactor the parser module.", timestamp: "later" }, { prompt: "other" });
+      const c = deriveEventId("prompt_submit", "s1", { ...pid, prompt: "  Refactor the parser\nmodule.\n" }, {});
+      expect(b).toBe(a);
+      expect(c).toBe(a);
+    });
+
+    it("separates the same message under another prompt id or session", () => {
+      const host = { ...pid, prompt: "continue" };
+      const a = deriveEventId("prompt_submit", "s1", host, {});
+      expect(deriveEventId("prompt_submit", "s1", { ...host, prompt_id: "other-prompt-0001" }, {})).not.toBe(a);
+      expect(deriveEventId("prompt_submit", "s2", host, {})).not.toBe(a);
+    });
+
+    it("treats the promptId and userPrompt aliases like prompt_id and prompt", () => {
+      expect(deriveEventId("prompt_submit", "s1", { promptId: pid.prompt_id, userPrompt: "continue" }, {})).toBe(
+        deriveEventId("prompt_submit", "s1", { ...pid, prompt: "continue" }, {}),
+      );
+    });
+
+    it("prefers a per-event host id over the prompt id", () => {
+      const withPrompt = deriveEventId("prompt_submit", "s1", { ...pid, message_id: "msg_01", prompt: "a" }, {});
+      expect(withPrompt).toBe(deriveEventId("prompt_submit", "s1", { message_id: "msg_01", prompt: "b" }, {}));
+      expect(withPrompt.startsWith("evh_")).toBe(true);
+    });
+
+    it("leaves other hook types keyed on the prompt id", () => {
+      const a = deriveEventId("stop", "s1", { ...pid, prompt: "a" }, { response: "x" });
+      expect(deriveEventId("stop", "s1", { ...pid, prompt: "b" }, { response: "y" })).toBe(a);
+      expect(a.startsWith("evh_")).toBe(true);
+    });
+  });
+
   it("validates event ids", () => {
     expect(isValidEventId("evh_0123456789abcdef")).toBe(true);
     expect(isValidEventId("short")).toBe(false);

@@ -159,6 +159,15 @@ describe("hook event ids for distinct events under one prompt", () => {
     expect(a.eventId).not.toBe(b.eventId);
   });
 
+  it("gives two different prompts submitted under one prompt id different ids and keeps a redelivery stable", async () => {
+    const prompt = (text: string) => ({ ...turn, hook_event_name: "UserPromptSubmit", permission_mode: "default", prompt: text });
+    const first = await send("prompt-submit.mjs", prompt("Refactor the parser module."));
+    const followUp = await send("prompt-submit.mjs", prompt("Also keep the public API unchanged."));
+    const redelivery = await send("prompt-submit.mjs", prompt("Refactor the parser module."));
+    expect(followUp.eventId).not.toBe(first.eventId);
+    expect(redelivery.eventId).toBe(first.eventId);
+  });
+
   it("keeps one id when the same subagent, task or permission event is delivered twice", async () => {
     for (const [script, payload] of [
       ["subagent-stop.mjs", subagentStop("c3e6a9d2f5b8c1e47", "Done")],
