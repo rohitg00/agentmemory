@@ -80,14 +80,15 @@ Recipe with agentmemory:
 
 This is the broadest sweep across artifacts that live alongside the code. agentmemory then captures everything the agent does while exploring that graph — the questions you asked, the conclusions, the decisions — so the next session opens with both the graph and the conversation history available.
 
-agentmemory can also import the graph directly. With `GRAPH_EXTRACTION_ENABLED=true`:
+agentmemory can also import the graph directly. This does not require enabling LLM graph extraction:
 
 ```bash
-curl -X POST localhost:3111/agentmemory/graph/import-graphify \
+curl -X POST http://localhost:3111/agentmemory/graph/import-graphify \
+  -H "Authorization: Bearer ${AGENTMEMORY_SECRET:-$(cat "$HOME/.agentmemory/secret")}" \
   -H 'content-type: application/json' -d '{"cwd": "'"$PWD"'"}'
 ```
 
-This merges Graphify's structural entities and relationships (with their EXTRACTED/INFERRED confidence carried over as edge weight) into agentmemory's knowledge graph, so graph retrieval and context injection see codebase structure the developer never touched in a session. Re-importing after `graphify update .` merges instead of duplicating.
+This merges Graphify's structural entities and relationships (with their EXTRACTED/INFERRED confidence carried over as edge weight) into agentmemory's knowledge graph, making that structure available to graph queries and recall. Re-importing after `graphify update .` merges instead of duplicating.
 
 The request accepts two fields: `cwd` (reads `<cwd>/graphify-out/graph.json`) or `path` (an explicit `.json` file). Both must be under `~/.agentmemory`, the data directory, or a directory in `AGENTMEMORY_IMPORT_ROOT`; a leading `~` is expanded in all three. The import keeps the first 5000 nodes and examines the first 20000 edges. It does not use later edges to fill the edge limit. Set `AGENTMEMORY_GRAPH_IMPORT_MAX_NODES` and `AGENTMEMORY_GRAPH_IMPORT_MAX_EDGES` to raise the limits. The import writes each record in sequence inside one request, so a higher limit makes the request take longer, and a very large import can exceed the request timeout. Raise the limits in steps. When the response has `truncated: true`, `droppedNodes` and `droppedEdges` give what the limits left out; `droppedEdges` also counts examined edges with an endpoint that the node limit dropped. `skippedEdges` counts examined edges that are malformed or point to a node that is not in the file. When `graphIndex.ready` is `false`, the rows are stored but the viewer cannot show them yet. Follow `graphIndex.action`, or run `agentmemory graph-index status` if the response has no action.
 

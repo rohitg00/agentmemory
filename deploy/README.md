@@ -8,7 +8,7 @@ The container runs `iii compose --up`: Compose owns the engine and supervises `s
 
 | Container port | Service | Use |
 |---|---|---|
-| `3111` | HTTP worker | REST API and authenticated SSE at `/agentmemory/viewer/events` |
+| `3111` | HTTP worker | REST API, Streamable HTTP MCP at `/agentmemory/mcp` and authenticated SSE at `/agentmemory/viewer/events` |
 | `3113` | agentmemory viewer | Browser UI and its authenticated REST proxy |
 | `49134` | iii engine | Internal worker WebSocket; never publish it |
 
@@ -40,7 +40,7 @@ Keep `/data` on a persistent volume: it holds the memories, the generated secret
 
 ## LLM and embedding providers
 
-A provider key alone turns nothing on. To use LLM summaries and compression, set `AGENTMEMORY_LLM_PROVIDER` (`anthropic`, `openai`, `gemini`, `openrouter` or `minimax`) and that provider's key. To use cloud embeddings, set `EMBEDDING_PROVIDER` and its key. All the Compose files above forward both selectors to the worker.
+A provider key alone turns nothing on. To use LLM summaries, set `AGENTMEMORY_LLM_PROVIDER` (`anthropic`, `openai`, `gemini`, `openrouter` or `minimax`) and that provider's key. For LLM-written observation compression, also set `AGENTMEMORY_AUTO_COMPRESS=true`. To use cloud embeddings, set `EMBEDDING_PROVIDER` and its key. The Compose files forward both selectors to the worker.
 
 ## Local embeddings
 
@@ -49,7 +49,7 @@ Set `EMBEDDING_PROVIDER=local` to generate embeddings without an API key. The sh
 ## Platform templates
 
 - [Fly.io](fly/README.md) — separate HTTPS listeners for REST (`3111`) and the bearer-protected viewer (`8443` externally → `3113` internally); a 1 GB persistent volume.
-- [Railway](railway/README.md) — REST is the default public HTTP service; add a TCP proxy for viewer port `3113` if needed.
+- [Railway](railway/README.md) — REST is the default public HTTP service; keep the viewer private or use a TLS-terminating reverse proxy.
 - [Render](render/README.md) — REST Web Service with a persistent disk; viewer is reachable only from an SSH tunnel unless you add a separately protected proxy.
 - [Coolify](coolify/README.md) — both container ports are exposed only to the proxy network; use the Coolify domain with TLS and bearer authorization.
 

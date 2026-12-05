@@ -38,10 +38,11 @@ credential. Do not paste secrets into committed configuration.
 - Idle Stop closes the session once. Stops with pending background work do not
   close it.
 
-Keep the installed package path free of spaces for Antigravity hook command
-compatibility. The installer warns and skips hooks when that condition is not met.
-MCP can still be configured. Re-run `connect ... --with-hooks` after moving or
-upgrading the package so absolute script paths stay current.
+Antigravity hook commands require a path without spaces. On Windows the
+connector tries the short (8.3) path first. If no suitable path is available,
+it prints manual hook setup instructions; MCP can still be configured. Re-run
+`connect ... --with-hooks` after moving or upgrading the package so absolute
+script paths stay current.
 
 ## Repeat the native CLI test
 
