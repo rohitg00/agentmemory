@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 個 MCP 工具" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 個自動 hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 個外部資料庫" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,200+ 測試通過" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,300+ 測試通過" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -306,7 +306,7 @@ agentmemory 相容於任何支援 hooks、MCP 或 REST API 的代理。所有代
 
 ### 資料儲存
 
-記憶預設儲存在儲存庫之外。執行個體 0 會重用既有的 `./data/state_store.db`。使用 `--data-dir <path>` 或 `AGENTMEMORY_DATA_DIR` 更改目錄，重啟與升級時請保持相同目錄。
+記憶預設儲存在儲存庫之外。只要平台目錄尚無工作階段或記憶，執行個體 0 就會重用既有的 `./data/state_store.db`；一旦平台目錄有了工作階段或記憶，就改用平台目錄，CLI 會在啟動時發出警告。使用 `--data-dir <path>` 或 `AGENTMEMORY_DATA_DIR` 更改目錄，重啟與升級時請保持相同目錄。
 
 | 平台 | 資料目錄 |
 |---|---|
@@ -1246,7 +1246,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,200+ tests
+npm test                  # 5,300+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

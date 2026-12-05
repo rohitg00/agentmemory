@@ -168,7 +168,8 @@ export function spoolReadDirs(env: NodeJS.ProcessEnv = process.env): string[] {
   const current = spoolDir(env);
   const explicit = env["AGENTMEMORY_CAPTURE_SPOOL_DIR"];
   if (explicit && explicit.trim()) return [current];
-  const legacy = join(resolveDataDir({ args: [], env }).dataDir, "capture-spool");
+  const resolution = resolveDataDir({ args: [], env });
+  const legacy = join(resolution.ignoredLegacy ?? resolution.dataDir, "capture-spool");
   return legacy !== current && existsSync(legacy) ? [current, legacy] : [current];
 }
 

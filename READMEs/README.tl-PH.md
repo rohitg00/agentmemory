@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tool" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 awtomatikong hook" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 panlabas na DB" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,200+ pumapasang test" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,300+ pumapasang test" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -308,7 +308,7 @@ Gumagana ang agentmemory sa anumang agent na sumusuporta sa hooks, MCP, o REST A
 
 ### Pag-iimbak ng data
 
-Nasa labas ng repository ang memory bilang default. Ginagamit muli ng instance 0 ang kasalukuyang `./data/state_store.db`. Pumili ng lokasyon gamit ang `--data-dir <path>` o `AGENTMEMORY_DATA_DIR` at panatilihin ang parehong directory sa restart at upgrade.
+Nasa labas ng repository ang memory bilang default. Ginagamit muli ng instance 0 ang kasalukuyang `./data/state_store.db` hangga't walang session o memory ang platform directory; kapag mayroon na, ang platform directory ang gagamitin at magbababala ang CLI sa pag-start. Pumili ng lokasyon gamit ang `--data-dir <path>` o `AGENTMEMORY_DATA_DIR` at panatilihin ang parehong directory sa restart at upgrade.
 
 | Platform | Directory ng data |
 |---|---|
@@ -1253,7 +1253,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,200+ tests
+npm test                  # 5,300+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,200+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,300+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -316,7 +316,7 @@ Les souvenirs sont conservés hors de votre dépôt par défaut :
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-L'instance 0 réutilise un `./data/state_store.db` existant. Choisissez un autre emplacement avec `--data-dir <path>` ou `AGENTMEMORY_DATA_DIR` et conservez-le lors des redémarrages et mises à niveau. `--instance 1` utilise le sous-dossier `instance-1`, le port API `3211` et le port du visualiseur `3213`. Consultez le [guide du stockage et des sauvegardes](../docs/reliability/state-storage.md) pour Redis et les migrations.
+L'instance 0 réutilise un `./data/state_store.db` existant tant que le répertoire de la plateforme ne contient ni sessions ni souvenirs ; dès qu'il en contient, le répertoire de la plateforme est utilisé et la CLI affiche un avertissement au démarrage. Choisissez un autre emplacement avec `--data-dir <path>` ou `AGENTMEMORY_DATA_DIR` et conservez-le lors des redémarrages et mises à niveau. `--instance 1` utilise le sous-dossier `instance-1`, le port API `3211` et le port du visualiseur `3213`. Consultez le [guide du stockage et des sauvegardes](../docs/reliability/state-storage.md) pour Redis et les migrations.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main
@@ -1252,7 +1252,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,200+ tests
+npm test                  # 5,300+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,200+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,300+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -306,7 +306,7 @@ agentmemory는 hook, MCP, REST API를 지원하는 모든 에이전트와 호환
 
 ### 데이터 저장
 
-메모리는 기본적으로 저장소 밖에 보관됩니다. 인스턴스 0은 기존 `./data/state_store.db`를 재사용합니다. `--data-dir <path>` 또는 `AGENTMEMORY_DATA_DIR`로 위치를 지정하고, 재시작과 업그레이드 때도 같은 디렉터리를 사용하세요.
+메모리는 기본적으로 저장소 밖에 보관됩니다. 인스턴스 0은 플랫폼 디렉터리에 세션이나 메모리가 없는 동안에만 기존 `./data/state_store.db`를 재사용합니다. 세션이나 메모리가 생기면 플랫폼 디렉터리를 사용하고 CLI가 시작할 때 경고합니다. `--data-dir <path>` 또는 `AGENTMEMORY_DATA_DIR`로 위치를 지정하고, 재시작과 업그레이드 때도 같은 디렉터리를 사용하세요.
 
 | 플랫폼 | 데이터 디렉터리 |
 |---|---|
@@ -1256,7 +1256,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,200+ tests
+npm test                  # 5,300+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

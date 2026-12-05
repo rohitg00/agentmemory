@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
 import type { CompressedObservation, HookPayload } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
@@ -26,6 +26,7 @@ import {
   reconcileSent,
   retainSent,
   spoolDir,
+  spoolHasRecords,
   spoolReadDirs,
   spoolPolicy,
   spoolSummary,
@@ -150,6 +151,8 @@ function serverSpoolTargets(restPort: number): string[] {
     const { AGENTMEMORY_DATA_DIR: _workerDataDir, AGENTMEMORY_CAPTURE_SPOOL_DIR: _spoolDir, ...hookEnv } = process.env;
     for (const dir of spoolReadDirs(hookEnv)) dirs.add(dir);
   } catch {}
+  const legacySpool = process.env["AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__"]?.trim();
+  if (legacySpool) dirs.add(resolve(legacySpool));
   return [...dirs].map((dir) => `${url}|${dir}`);
 }
 
@@ -456,7 +459,7 @@ export function registerCaptureFunctions(
     for (const target of spoolTargets) {
       const { url, dir } = splitTarget(target);
       const settled = reconcileSent(url, mark.bootId, { dir });
-      if (settled.requeued > 0) {
+      if (settled.requeued > 0 || spoolHasRecords(url, dir)) {
         await drainSpool(url, spoolSender(url, dir), { dir, policy: spoolPolicy() });
         requeued += settled.requeued;
       }

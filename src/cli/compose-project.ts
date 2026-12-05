@@ -257,6 +257,7 @@ export interface ComposeProjectOptions {
   linux?: boolean;
   disableRestartPolicy?: boolean;
   windows?: boolean;
+  legacySpoolDir?: string;
 }
 
 function corsAllowedOrigins(restPort: number, viewerPort: number, env: NodeJS.ProcessEnv): string[] {
@@ -387,6 +388,7 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     `      PATH: ${yamlString(windows ? windowsWorkerPath(options.nodeBin, options.workerEnvironment?.PATH ?? process.env.PATH) : `${dirname(options.nodeBin)}:/usr/local/bin:/usr/bin:/bin`)}`,
     `      AGENTMEMORY_DATA_DIR: ${yamlString(options.dataDir)}`,
     `      AGENTMEMORY_RUNTIME_DIR: ${yamlString(options.dataDir)}`,
+    ...(options.legacySpoolDir ? [`      AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__: ${yamlString(options.legacySpoolDir)}`] : []),
     ...(filteredEnvFile ? [`      AGENTMEMORY_ENV_FILE: ${yamlString(filteredEnvFile)}`] : []),
     ...(options.stateBackend?.kind === "redis" && options.redisUrl ? [`      AGENTMEMORY_REDIS_URL: ${yamlString(options.redisUrl)}`, "      AGENTMEMORY_STATE_BACKEND: 'redis'"] : []),
     `      III_ENGINE_PORT: ${yamlString(String(enginePort))}`,

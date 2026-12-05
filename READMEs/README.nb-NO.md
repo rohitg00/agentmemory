@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,200+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,300+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -314,7 +314,7 @@ Minnene lagres som standard utenfor repoet:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instans 0 gjenbruker en eksisterende `./data/state_store.db`. Velg en annen plassering med `--data-dir <path>` eller `AGENTMEMORY_DATA_DIR`, og behold den ved omstart og oppgradering. `--instance 1` bruker undermappen `instance-1`, API-port `3211` og viewer-port `3213`. Se [lagring og sikkerhetskopiering](../docs/reliability/state-storage.md) for Redis og migrering.
+Instans 0 gjenbruker en eksisterende `./data/state_store.db` bare så lenge plattformkatalogen ikke har økter eller minner; når den har det, brukes plattformkatalogen, og CLI-en advarer ved oppstart. Velg en annen plassering med `--data-dir <path>` eller `AGENTMEMORY_DATA_DIR`, og behold den ved omstart og oppgradering. `--instance 1` bruker undermappen `instance-1`, API-port `3211` og viewer-port `3213`. Se [lagring og sikkerhetskopiering](../docs/reliability/state-storage.md) for Redis og migrering.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main
@@ -1249,7 +1249,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,200+ tests
+npm test                  # 5,300+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

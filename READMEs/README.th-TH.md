@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 เครื่องมือ MCP" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 hook อัตโนมัติ" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="ไม่ต้องพึ่ง external DB เลย" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="ผ่านการทดสอบ 5,200+ รายการ" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="ผ่านการทดสอบ 5,300+ รายการ" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -306,7 +306,7 @@ agentmemory ใช้งานได้กับ agent ใดก็ตามท�
 
 ### การจัดเก็บข้อมูล
 
-ความจำถูกเก็บไว้นอก repository ตามค่าเริ่มต้น instance 0 ใช้ `./data/state_store.db` ที่มีอยู่แล้วซ้ำได้ เลือกตำแหน่งด้วย `--data-dir <path>` หรือ `AGENTMEMORY_DATA_DIR` และใช้ไดเรกทอรีเดิมเมื่อเริ่มใหม่หรืออัปเกรด
+ความจำถูกเก็บไว้นอก repository ตามค่าเริ่มต้น instance 0 ใช้ `./data/state_store.db` ที่มีอยู่แล้วซ้ำเฉพาะตอนที่ไดเรกทอรีของแพลตฟอร์มยังไม่มีเซสชันหรือความจำ เมื่อมีแล้ว จะใช้ไดเรกทอรีของแพลตฟอร์มและ CLI จะแจ้งเตือนตอนเริ่มทำงาน เลือกตำแหน่งด้วย `--data-dir <path>` หรือ `AGENTMEMORY_DATA_DIR` และใช้ไดเรกทอรีเดิมเมื่อเริ่มใหม่หรืออัปเกรด
 
 | แพลตฟอร์ม | ไดเรกทอรีข้อมูล |
 |---|---|
@@ -1244,7 +1244,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,200+ tests
+npm test                  # 5,300+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 
