@@ -139,6 +139,17 @@ describe("OpenRouter incomplete completion retry", () => {
     expect(await provider.compress("s", "u")).toBe("<facts>partial");
   });
 
+  it.each(["content_filter", "tool_calls", "error"])(
+    "keeps the first partial answer when the retry ends with %s",
+    async (finish_reason) => {
+      respond(cutMidAnswer, {
+        choices: [{ finish_reason, message: { content: "<facts>other answer that is longer" } }],
+      });
+      const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
+      expect(await provider.compress("s", "u")).toBe("<facts>partial");
+    },
+  );
+
   it("takes a complete retry answer even when it is shorter", async () => {
     respond(cutMidAnswer, { choices: [{ finish_reason: "stop", message: { content: "<f/>" } }] });
     const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);

@@ -151,7 +151,8 @@ export class OpenRouterProvider implements MemoryProvider {
   private improves(retry: Choice | undefined, partial: string): boolean {
     const content = retry?.message?.content;
     if (!content?.trim()) return false;
-    return retry?.finish_reason !== "length" || content.length >= partial.length;
+    if (retry?.finish_reason === "length") return content.length >= partial.length;
+    return retry?.finish_reason === "stop" || retry?.finish_reason == null;
   }
 
   private retryBudgetFor(
