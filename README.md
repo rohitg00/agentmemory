@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tools.svg"><img src="assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-hooks.svg"><img src="assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-deps.svg"><img src="assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="5,200+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="5,300+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -1134,6 +1134,8 @@ agentmemory sends session content to an LLM only after you select a provider wit
 | **Local (Ollama / LM Studio / vLLM / llama.cpp)** | `AGENTMEMORY_LLM_PROVIDER=openai` + `OPENAI_API_KEY=local` + `OPENAI_BASE_URL=http://localhost:11434/v1` (Ollama) or `http://localhost:1234/v1` (LM Studio) + `OPENAI_MODEL=<your model>` | Anything OpenAI-API-compatible. Zero cost, runs on your hardware. See [Local models](#local-models-ollama--lm-studio--vllm) below. |
 | Claude subscription fallback | `AGENTMEMORY_ALLOW_AGENT_SDK=true` | Opt-in only. Spawns `@anthropic-ai/claude-agent-sdk` sessions; it used to cause unbounded Stop-hook recursion, so it is no longer the default. If an LLM provider key is also present and `AGENTMEMORY_LLM_PROVIDER` is unset, agentmemory does not pick either one and runs zero-LLM until you add `AGENTMEMORY_LLM_PROVIDER=<provider>` or `AGENTMEMORY_LLM_PROVIDER=agent-sdk`. A key claimed by `EMBEDDING_PROVIDER` does not count. |
 
+OpenRouter reasoning models can spend the whole `MAX_TOKENS` budget thinking and return a blank or cut-off answer. When that happens on OpenRouter, agentmemory retries once with `max(4096, 2 × MAX_TOKENS)` tokens, capped at 16384, inside the same `AGENTMEMORY_LLM_TIMEOUT_MS` deadline. If the retry still has nothing better, the first partial answer is used as before. The retry is billed like any other completion. Set `OPENROUTER_RETRY_INCOMPLETE=false` to turn it off, and `OPENROUTER_REASONING_EFFORT=low` (or `none`, `minimal`, `medium`, `high`, `xhigh`, `max`) to send OpenRouter's `reasoning.effort` so less of the budget goes to reasoning. Gemini does not get either.
+
 ### Local models (Ollama / LM Studio / vLLM)
 
 agentmemory talks to any OpenAI-API-compatible server, so anything that exposes `/v1/chat/completions` works without code changes. No paid keys, no cloud, no rate limits; runs entirely on your hardware.
@@ -1382,7 +1384,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Run the worker from TypeScript
 npm run build             # Production build
-npm test                  # 5,200+ tests
+npm test                  # 5,300+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

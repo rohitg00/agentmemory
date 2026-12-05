@@ -320,8 +320,9 @@ describe("OpenRouter answers without content", () => {
   });
 
   it("names the token limit when the answer was cut before any content", async () => {
-    answer({ finish_reason: "length", message: { content: "" } });
-    await expect(provider().compress("system", "user")).rejects.toThrow(/hit max_tokens \(256\)/);
+    const fetch = answer({ finish_reason: "length", message: { content: "" } });
+    await expect(provider().compress("system", "user")).rejects.toThrow(/hit max_tokens \(4096\)/);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("still fails on an empty answer with nothing to use", async () => {
