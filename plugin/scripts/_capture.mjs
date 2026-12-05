@@ -263,6 +263,19 @@ function isWithin(parent, child) {
 	const pathFromParent = relative(parent, child);
 	return pathFromParent === "" || pathFromParent !== ".." && !pathFromParent.startsWith(`..${sep}`) && !isAbsolute(pathFromParent);
 }
+const POPULATED_SCOPE_FILES = ["mem%3Asessions.bin", "mem%3Amemories.bin"];
+function hasLegacyStore(dir) {
+	return existsSync(join(dir, "state_store.db")) || existsSync(join(dir, "iii-config.yaml"));
+}
+function hasPopulatedStore(dir) {
+	return POPULATED_SCOPE_FILES.some((name) => {
+		try {
+			return statSync(join(dir, "state_store.db", name)).size > 0;
+		} catch {
+			return false;
+		}
+	});
+}
 function resolveDataDir(options = {}) {
 	const args = options.args ?? process.argv.slice(2);
 	const env = options.env ?? process.env;
@@ -282,25 +295,29 @@ function resolveDataDir(options = {}) {
 		dataDir: forInstance(absoluteDataDir(envValue, cwd, home)),
 		source: "env"
 	};
-	const legacyDir = resolve(cwd, "data");
-	const hasLegacyStore = existsSync(join(legacyDir, "state_store.db")) || existsSync(join(legacyDir, "iii-config.yaml"));
-	if (options.adoptLegacy !== false && instance === 0 && hasLegacyStore) return {
-		dataDir: legacyDir,
+	const defaultDir = platformDefaultDataDir(env, home, nodePlatform);
+	let defaultResolution = {
+		dataDir: forInstance(defaultDir),
 		source: "default"
 	};
-	const defaultDir = platformDefaultDataDir(env, home, nodePlatform);
 	const gitParent = nearestGitParent(cwd);
 	if (gitParent && isWithin(gitParent, defaultDir)) {
 		const relocated = platformDefaultDataDir(env, home, nodePlatform, false);
-		if (relocated !== defaultDir) return {
+		if (relocated !== defaultDir) defaultResolution = {
 			dataDir: forInstance(relocated),
 			source: "default",
 			relocatedFrom: defaultDir
 		};
 	}
+	const legacyDir = resolve(cwd, "data");
+	if (options.adoptLegacy === false || instance !== 0 || !hasLegacyStore(legacyDir)) return defaultResolution;
+	if (hasPopulatedStore(defaultResolution.dataDir)) return {
+		...defaultResolution,
+		ignoredLegacy: legacyDir
+	};
 	return {
-		dataDir: forInstance(defaultDir),
-		source: "default"
+		dataDir: legacyDir,
+		source: "legacy"
 	};
 }
 //#endregion
@@ -451,10 +468,11 @@ function spoolReadDirs(env = process.env) {
 	const current = spoolDir(env);
 	const explicit = env["AGENTMEMORY_CAPTURE_SPOOL_DIR"];
 	if (explicit && explicit.trim()) return [current];
-	const legacy = join(resolveDataDir({
+	const resolution = resolveDataDir({
 		args: [],
 		env
-	}).dataDir, "capture-spool");
+	});
+	const legacy = join(resolution.ignoredLegacy ?? resolution.dataDir, "capture-spool");
 	return legacy !== current && existsSync(legacy) ? [current, legacy] : [current];
 }
 const LOOPBACK = new Set([

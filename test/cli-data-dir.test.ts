@@ -99,7 +99,7 @@ describe("resolveDataDir", () => {
     try {
       expect(resolveDataDir({ args: [], env: {}, ...base })).toEqual({
         dataDir: join(cwd, "data"),
-        source: "default",
+        source: "legacy",
       });
       expect(
         resolveDataDir({
@@ -114,6 +114,47 @@ describe("resolveDataDir", () => {
       });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a populated platform store ahead of a legacy cwd store", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentmemory-cwd-"));
+    const home = mkdtempSync(join(tmpdir(), "agentmemory-home-"));
+    mkdirSync(join(cwd, "data", "state_store.db"), { recursive: true });
+    writeFileSync(join(cwd, "data", "state_store.db", "mem%3Amemories.bin"), "old");
+    const defaultDir = join(home, ".local", "share", "agentmemory");
+    mkdirSync(join(defaultDir, "state_store.db"), { recursive: true });
+    writeFileSync(join(defaultDir, "state_store.db", "mem%3Amemories.bin"), "real");
+    try {
+      expect(resolveDataDir({ args: [], env: {}, cwd, home, platform: "linux" })).toEqual({
+        dataDir: defaultDir,
+        source: "default",
+        ignoredLegacy: join(cwd, "data"),
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the legacy cwd store when the platform store holds no sessions or memories", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentmemory-cwd-"));
+    const home = mkdtempSync(join(tmpdir(), "agentmemory-home-"));
+    mkdirSync(join(cwd, "data", "state_store.db"), { recursive: true });
+    writeFileSync(join(cwd, "data", "state_store.db", "mem%3Amemories.bin"), "legacy");
+    const defaultDir = join(home, ".local", "share", "agentmemory");
+    mkdirSync(join(defaultDir, "state_store.db"), { recursive: true });
+    writeFileSync(join(defaultDir, "iii-config.yaml"), "");
+    writeFileSync(join(defaultDir, "state_store.db", "mem%3Aconfig.bin"), "x");
+    writeFileSync(join(defaultDir, "state_store.db", "mem%3Asessions.bin"), "");
+    try {
+      expect(resolveDataDir({ args: [], env: {}, cwd, home, platform: "linux" })).toEqual({
+        dataDir: join(cwd, "data"),
+        source: "legacy",
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

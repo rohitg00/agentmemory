@@ -480,20 +480,35 @@ function workerReadinessProbe(signal: AbortSignal): Promise<boolean> {
   return probeWorker(getBaseUrl(), signal, (port) => { discoveredViewerPort = port; });
 }
 
-function warnIfRelocatedDataDir(): void {
-  if (!dataDirResolution.relocatedFrom) return;
-
+function warnOnceInDataDir(marker: string, message: string): void {
   try {
     mkdirSync(dataDirResolution.dataDir, { recursive: true });
-    const marker = join(dataDirResolution.dataDir, ".cwd-relocation-warning");
-    if (existsSync(marker)) return;
-    p.log.warn(
-      `Default data dir ${dataDirResolution.relocatedFrom} is inside a git worktree; using ${dataDirResolution.dataDir} instead.`,
-    );
-    writeFileSync(marker, new Date().toISOString());
+    const markerPath = join(dataDirResolution.dataDir, marker);
+    if (existsSync(markerPath)) return;
+    p.log.warn(message);
+    writeFileSync(markerPath, new Date().toISOString());
   } catch {
+    p.log.warn(message);
+  }
+}
+
+function warnDataDirResolution(): void {
+  const { dataDir, relocatedFrom, ignoredLegacy, source } = dataDirResolution;
+  if (relocatedFrom) {
+    warnOnceInDataDir(
+      ".cwd-relocation-warning",
+      `Default data dir ${relocatedFrom} is inside a git worktree; using ${dataDir} instead.`,
+    );
+  }
+  if (ignoredLegacy) {
     p.log.warn(
-      `Default data dir ${dataDirResolution.relocatedFrom} is inside a git worktree; using ${dataDirResolution.dataDir} instead.`,
+      `Two agentmemory stores found. Using ${dataDir}; ignoring legacy store ${ignoredLegacy} in the current directory. Pass --data-dir or set AGENTMEMORY_DATA_DIR to pick one explicitly.`,
+    );
+  }
+  if (source === "legacy") {
+    warnOnceInDataDir(
+      ".legacy-adoption-warning",
+      `Using legacy store ${dataDir} because it is in the current directory. Pass --data-dir or set AGENTMEMORY_DATA_DIR to pin it.`,
     );
   }
 }
@@ -1379,7 +1394,7 @@ async function scanAndStartEngine(): Promise<boolean> {
       clearEngineState();
     }
   }
-  warnIfRelocatedDataDir();
+  warnDataDirResolution();
   const pathIii = whichBinary("iii");
   vlog(`iii binary: ${pathIii ?? "(not on PATH)"}`);
 
@@ -3773,7 +3788,7 @@ async function runConsole(): Promise<void> {
 }
 
 function captureSpoolDirs(): string[] {
-  if (dataDirResolution.source !== "default") return [spoolDir()];
+  if (dataDirResolution.source === "flag" || dataDirResolution.source === "env") return [spoolDir()];
   const { AGENTMEMORY_DATA_DIR: _adopted, ...hookEnv } = process.env;
   const dirs = spoolReadDirs(hookEnv);
   const resolved = spoolDir();
