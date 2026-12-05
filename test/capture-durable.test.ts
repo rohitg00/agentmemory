@@ -408,7 +408,7 @@ describe("durable capture", () => {
     const dir = join(root, "capture-spool");
     const legacy = join(root, "legacy", "data", "capture-spool");
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);
-    vi.stubEnv("AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR", legacy);
+    vi.stubEnv("AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__", legacy);
     const { appendSpool } = await import("../src/capture/spool.js");
     const kv = mockKV();
     const { capture, controller } = await boot(kv, { restPort: 4814 });

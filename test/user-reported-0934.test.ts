@@ -227,9 +227,9 @@ describe("Worker Compose environment", () => {
 
   it("hands an ignored legacy spool to the worker so boot drains it", () => {
     const withLegacy = parse(renderWorkerCompose({ ...base, workerEnvironment: {}, legacySpoolDir: "/home/u/data/capture-spool" }));
-    expect(withLegacy.containers.agentmemory.environment.AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR).toBe("/home/u/data/capture-spool");
-    const injected = parse(renderWorkerCompose({ ...base, workerEnvironment: { AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR: "/tmp/x" } }));
-    expect(injected.containers.agentmemory.environment.AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR).toBeUndefined();
+    expect(withLegacy.containers.agentmemory.environment.AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__).toBe("/home/u/data/capture-spool");
+    const injected = parse(renderWorkerCompose({ ...base, workerEnvironment: { AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__: "/tmp/x" } }));
+    expect(injected.containers.agentmemory.environment.AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__).toBeUndefined();
   });
 });
 

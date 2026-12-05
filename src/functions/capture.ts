@@ -150,7 +150,7 @@ function serverSpoolTargets(restPort: number): string[] {
     const { AGENTMEMORY_DATA_DIR: _workerDataDir, AGENTMEMORY_CAPTURE_SPOOL_DIR: _spoolDir, ...hookEnv } = process.env;
     for (const dir of spoolReadDirs(hookEnv)) dirs.add(dir);
   } catch {}
-  const legacySpool = process.env["AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR"]?.trim();
+  const legacySpool = process.env["AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__"]?.trim();
   if (legacySpool) dirs.add(resolve(legacySpool));
   return [...dirs].map((dir) => `${url}|${dir}`);
 }
