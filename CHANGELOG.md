@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.35] — 2026-12-03
+### Upgrade notes
+
+- New graph retrieval index builds use a compact layout (schema 4): short posting lists are stored inside their root and digests are 22 base64url characters, so on a synthetic graph the index data is about a third of the 0.9.34 layout. A schema 3 index built by 0.9.34 keeps working, and `graph-index migrate` does not convert it. `agentmemory graph-index status` reports `schema` and, for a ready schema 3 index, points to the manual rebuild steps in [docs/reliability/graph-index-migration.md](docs/reliability/graph-index-migration.md#index-size-and-memory-use) (#1855).
+- `agentmemory connect` reads agent config files that contain comments or trailing commas, such as Zed's default `settings.json`, and keeps the existing settings instead of replacing them. A file that cannot be parsed is left unchanged and the command names it. Comments are not written back; the backup that `connect` makes keeps the original (#1849, from #953 by @IgorArkhipov and #966 by @Sushanth012).
+- `POST /agentmemory/consolidate` forwards only `project` (non-empty string) and `minObservations` (positive integer) and answers 400 for other values. A failed run answers 500 with its message (#1849, from #1041 by @ziishanahmad).
+- `GET /agentmemory/graph/query` and `/agentmemory/graph/stats` answer 500 with the real error for a timeout or state error. Only a missing graph function still answers 503 "Knowledge graph not enabled" (#1849, from #341 by @wyh0626).
+
+### Added
+
+- `AGENTMEMORY_GRAPH_BUDGET_MS` sets the time a search waits for its graph part, in whole milliseconds from 100 to 10000, default 500. When the budget runs out, `mem::search` returns `graph_skipped: true` and `mem::smart-search` returns `graphSkipped: true`, and the log line names the setting. The Compose project, `docker-compose.yml`, the Coolify manifest and `worker-compose.yaml` forward it (#1852).
+
+### Fixed
+
+- **Graph:** the retrieval index no longer stores one linked entry per posting; on a synthetic graph the index data drops from 77.6 MB to 25.8 MB. Short lists cost one read instead of one per member (#1855, part of #1854).
+- **Providers:** OpenAI models that reject `max_tokens` are retried once with `max_completion_tokens`, which is then kept, within the original deadline (#1849, from #1275 by @dKaulig). OpenRouter answers without content say whether the token limit cut the answer or the model returned only reasoning (#1849, from #810 by @lukeaus, part of #808).
+- **Hooks:** hooks fall back to `AGENTMEMORY_URL` in `~/.agentmemory/.env`, as the secret already does; the HTTPS rule for remote URLs still applies (#1849, from #975 by @SSgumS). PreToolUse reads the file names of a Codex `apply_patch` call and sends them to enrichment (#1849, from #1016 by @nikitakarimoffaipro-png).
+- **Windows:** the Hermes provider mirrors native memory writes on Windows by locking with `msvcrt` when `fcntl` is missing. Hints print `~/.agentmemory/.env` instead of the full `C:\Users\...` path. The Codex plugin packaging script uses the system `tar.exe` when `zip` is not installed. `.gitattributes` checks text files out with LF, so a CRLF checkout no longer rewrites the generated hook scripts (#1851, supersedes #1262, #1263 and #1265 by @anhtahaylove).
+
+### Infrastructure
+
+- CI runs the unit tests on Windows (`windows-latest`, Node 24); about 30 test files build platform-specific expected values (#1851). The OpenAI retry budget tests use a controlled clock (#1850). The graph index release gate sets `AGENTMEMORY_GRAPH_BUDGET_MS=5000` and checks the schema 4 layout (#1852, #1855).
+
+### Issues closed
+
+#952, #1008, #1219. Resolved and still open: #1264 (#1851). Partly addressed and still open: #1854 (#1855), #808 (#1849).
+
 ## [0.9.34] — 2026-11-28
 
 ### Upgrade notes
@@ -427,6 +454,7 @@ Wave release closing several breaking regressions reported against v0.9.26, plus
 - `/agentmemory:forget` skill still calls `memory_governance_delete` which only touches `KV.memories` and never observations ([#833](https://github.com/rohitg00/agentmemory/issues/833)). Skill rewrite + new `memory_forget` MCP tool tracked separately.
 - `crypto.randomUUID()` global-only on Node <19 ([#715](https://github.com/rohitg00/agentmemory/issues/715)). Drop-in import fix tracked.
 
+[0.9.35]: https://github.com/rohitg00/agentmemory/compare/v0.9.34...v0.9.35
 [0.9.34]: https://github.com/rohitg00/agentmemory/compare/v0.9.33...v0.9.34
 [0.9.33]: https://github.com/rohitg00/agentmemory/compare/v0.9.32...v0.9.33
 [0.9.32]: https://github.com/rohitg00/agentmemory/compare/v0.9.31...v0.9.32
