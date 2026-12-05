@@ -316,7 +316,7 @@ Les souvenirs sont conservés hors de votre dépôt par défaut :
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-L'instance 0 réutilise un `./data/state_store.db` existant. Choisissez un autre emplacement avec `--data-dir <path>` ou `AGENTMEMORY_DATA_DIR` et conservez-le lors des redémarrages et mises à niveau. `--instance 1` utilise le sous-dossier `instance-1`, le port API `3211` et le port du visualiseur `3213`. Consultez le [guide du stockage et des sauvegardes](../docs/reliability/state-storage.md) pour Redis et les migrations.
+L'instance 0 réutilise un `./data/state_store.db` existant uniquement si le répertoire de la plateforme ne contient encore ni sessions ni souvenirs ; si les deux contiennent des données, le répertoire de la plateforme l'emporte et la CLI affiche un avertissement au démarrage. Choisissez un autre emplacement avec `--data-dir <path>` ou `AGENTMEMORY_DATA_DIR` et conservez-le lors des redémarrages et mises à niveau. `--instance 1` utilise le sous-dossier `instance-1`, le port API `3211` et le port du visualiseur `3213`. Consultez le [guide du stockage et des sauvegardes](../docs/reliability/state-storage.md) pour Redis et les migrations.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

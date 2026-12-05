@@ -318,7 +318,7 @@ agentmemory עובד עם כל סוכן שתומך ב-hooks, ב-MCP, או ב-RES
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-מופע 0 משתמש מחדש ב-`./data/state_store.db` קיים. בחרו תיקייה אחרת עם `--data-dir <path>` או `AGENTMEMORY_DATA_DIR`. שמרו על אותה תיקייה בהפעלה מחדש ובשדרוג.
+מופע 0 משתמש מחדש ב-`./data/state_store.db` קיים רק כאשר תיקיית הפלטפורמה עדיין אינה מכילה סשנים או זיכרונות; אם בשתיהן יש נתונים, נעשה שימוש בתיקיית הפלטפורמה וה-CLI מציג אזהרה בהפעלה. בחרו תיקייה אחרת עם `--data-dir <path>` או `AGENTMEMORY_DATA_DIR`. שמרו על אותה תיקייה בהפעלה מחדש ובשדרוג.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

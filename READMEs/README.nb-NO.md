@@ -314,7 +314,7 @@ Minnene lagres som standard utenfor repoet:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instans 0 gjenbruker en eksisterende `./data/state_store.db`. Velg en annen plassering med `--data-dir <path>` eller `AGENTMEMORY_DATA_DIR`, og behold den ved omstart og oppgradering. `--instance 1` bruker undermappen `instance-1`, API-port `3211` og viewer-port `3213`. Se [lagring og sikkerhetskopiering](../docs/reliability/state-storage.md) for Redis og migrering.
+Instans 0 gjenbruker en eksisterende `./data/state_store.db` bare når plattformkatalogen ennå ikke har økter eller minner; hvis begge har data, brukes plattformkatalogen, og CLI-en advarer ved oppstart. Velg en annen plassering med `--data-dir <path>` eller `AGENTMEMORY_DATA_DIR`, og behold den ved omstart og oppgradering. `--instance 1` bruker undermappen `instance-1`, API-port `3211` og viewer-port `3213`. Se [lagring og sikkerhetskopiering](../docs/reliability/state-storage.md) for Redis og migrering.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

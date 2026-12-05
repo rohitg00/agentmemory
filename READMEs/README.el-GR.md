@@ -316,7 +316,7 @@ npm install -g @agentmemory/agentmemory@latest
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Το instance 0 επαναχρησιμοποιεί το υπάρχον `./data/state_store.db`. Επιλέξτε άλλο κατάλογο με `--data-dir <path>` ή `AGENTMEMORY_DATA_DIR`. Διατηρήστε τον ίδιο κατάλογο στις επανεκκινήσεις και αναβαθμίσεις.
+Το instance 0 επαναχρησιμοποιεί το υπάρχον `./data/state_store.db` μόνο όταν ο κατάλογος της πλατφόρμας δεν έχει ακόμη συνεδρίες ή μνήμες· αν περιέχουν δεδομένα και οι δύο, χρησιμοποιείται ο κατάλογος της πλατφόρμας και το CLI εμφανίζει προειδοποίηση κατά την εκκίνηση. Επιλέξτε άλλο κατάλογο με `--data-dir <path>` ή `AGENTMEMORY_DATA_DIR`. Διατηρήστε τον ίδιο κατάλογο στις επανεκκινήσεις και αναβαθμίσεις.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

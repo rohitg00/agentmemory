@@ -316,7 +316,7 @@ Per impostazione predefinita, i ricordi restano fuori dal repository:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-L'istanza 0 riutilizza un `./data/state_store.db` esistente. Scegli un altro percorso con `--data-dir <path>` o `AGENTMEMORY_DATA_DIR` e mantienilo durante riavvii e aggiornamenti. `--instance 1` usa la sottocartella `instance-1`, la porta API `3211` e il visualizzatore `3213`. La [guida ad archiviazione e backup](../docs/reliability/state-storage.md) descrive Redis e migrazioni.
+L'istanza 0 riutilizza un `./data/state_store.db` esistente solo se la directory della piattaforma non contiene ancora sessioni o memorie; se entrambe contengono dati, prevale la directory della piattaforma e la CLI mostra un avviso all'avvio. Scegli un altro percorso con `--data-dir <path>` o `AGENTMEMORY_DATA_DIR` e mantienilo durante riavvii e aggiornamenti. `--instance 1` usa la sottocartella `instance-1`, la porta API `3211` e il visualizzatore `3213`. La [guida ad archiviazione e backup](../docs/reliability/state-storage.md) descrive Redis e migrazioni.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

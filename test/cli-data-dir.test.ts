@@ -93,7 +93,7 @@ describe("resolveDataDir", () => {
     mkdirSync(join(cwd, ".git"));
     mkdirSync(join(cwd, "data"));
     writeFileSync(join(cwd, "data", "iii-config.yaml"), ""); // Legacy marker recognized during data-dir migration.
-    const home = "/home/alex";
+    const home = join(cwd, "home");
     const base = { cwd, home, platform: "linux" as const };
     const defaultDir = join(home, ".local", "share", "agentmemory");
     try {

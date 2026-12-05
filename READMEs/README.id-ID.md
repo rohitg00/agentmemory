@@ -308,7 +308,7 @@ agentmemory bekerja dengan agen apa pun yang mendukung hook, MCP, atau REST API.
 
 ### Penyimpanan data
 
-Memori disimpan di luar repositori secara default. Instance 0 memakai kembali `./data/state_store.db` yang sudah ada. Pilih lokasi dengan `--data-dir <path>` atau `AGENTMEMORY_DATA_DIR`, lalu gunakan direktori yang sama saat restart dan upgrade.
+Memori disimpan di luar repositori secara default. Instance 0 memakai kembali `./data/state_store.db` yang sudah ada hanya jika direktori platform belum berisi sesi atau memori; jika keduanya berisi data, direktori platform yang dipakai dan CLI memberi peringatan saat mulai. Pilih lokasi dengan `--data-dir <path>` atau `AGENTMEMORY_DATA_DIR`, lalu gunakan direktori yang sama saat restart dan upgrade.
 
 | Platform | Direktori data |
 |---|---|

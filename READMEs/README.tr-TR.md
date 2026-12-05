@@ -316,7 +316,7 @@ Anılar varsayılan olarak deponun dışında tutulur:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Örnek 0, mevcut `./data/state_store.db` deposunu yeniden kullanır. `--data-dir <path>` veya `AGENTMEMORY_DATA_DIR` ile başka dizin seçin. Yeniden başlatma ve yükseltmelerde aynı dizini koruyun.
+Örnek 0, mevcut `./data/state_store.db` deposunu yalnızca platform dizininde henüz oturum veya anı yoksa yeniden kullanır; ikisinde de veri varsa platform dizini kullanılır ve CLI başlangıçta uyarır. `--data-dir <path>` veya `AGENTMEMORY_DATA_DIR` ile başka dizin seçin. Yeniden başlatma ve yükseltmelerde aynı dizini koruyun.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

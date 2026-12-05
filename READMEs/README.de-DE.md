@@ -314,7 +314,7 @@ Erinnerungen werden standardmäßig außerhalb Ihres Repositorys gespeichert:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instanz 0 verwendet eine vorhandene `./data/state_store.db` weiter. Wählen Sie mit `--data-dir <path>` oder `AGENTMEMORY_DATA_DIR` einen anderen Speicherort und behalten Sie ihn bei Neustarts und Upgrades bei. `--instance 1` verwendet das Unterverzeichnis `instance-1`, API-Port `3211` und Viewer-Port `3213`. Hinweise zu Redis und Migrationen stehen im [Leitfaden zu Speicherung und Backups](../docs/reliability/state-storage.md).
+Instanz 0 verwendet eine vorhandene `./data/state_store.db` nur weiter, wenn das Plattformverzeichnis noch keine Sitzungen oder Erinnerungen enthält; enthalten beide Daten, gewinnt das Plattformverzeichnis und die CLI warnt beim Start. Wählen Sie mit `--data-dir <path>` oder `AGENTMEMORY_DATA_DIR` einen anderen Speicherort und behalten Sie ihn bei Neustarts und Upgrades bei. `--instance 1` verwendet das Unterverzeichnis `instance-1`, API-Port `3211` und Viewer-Port `3213`. Hinweise zu Redis und Migrationen stehen im [Leitfaden zu Speicherung und Backups](../docs/reliability/state-storage.md).
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

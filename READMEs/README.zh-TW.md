@@ -306,7 +306,7 @@ agentmemory 相容於任何支援 hooks、MCP 或 REST API 的代理。所有代
 
 ### 資料儲存
 
-記憶預設儲存在儲存庫之外。執行個體 0 會重用既有的 `./data/state_store.db`。使用 `--data-dir <path>` 或 `AGENTMEMORY_DATA_DIR` 更改目錄，重啟與升級時請保持相同目錄。
+記憶預設儲存在儲存庫之外。只有在平台目錄尚無工作階段或記憶時，執行個體 0 才會重用既有的 `./data/state_store.db`；若兩處都有資料，會使用平台目錄，CLI 會在啟動時發出警告。使用 `--data-dir <path>` 或 `AGENTMEMORY_DATA_DIR` 更改目錄，重啟與升級時請保持相同目錄。
 
 | 平台 | 資料目錄 |
 |---|---|

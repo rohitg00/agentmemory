@@ -318,7 +318,7 @@ npm install -g @agentmemory/agentmemory@latest
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-يعيد المثيل 0 استخدام `./data/state_store.db` الموجود. اختر مجلدًا آخر عبر `--data-dir <path>` أو `AGENTMEMORY_DATA_DIR`. احتفظ بالمجلد نفسه عند إعادة التشغيل والترقية.
+يعيد المثيل 0 استخدام `./data/state_store.db` الموجود فقط إذا لم يكن مجلد المنصة يحتوي بعد على جلسات أو ذكريات؛ وإذا احتوى كلاهما على بيانات، يُستخدم مجلد المنصة ويعرض CLI تحذيرًا عند البدء. اختر مجلدًا آخر عبر `--data-dir <path>` أو `AGENTMEMORY_DATA_DIR`. احتفظ بالمجلد نفسه عند إعادة التشغيل والترقية.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

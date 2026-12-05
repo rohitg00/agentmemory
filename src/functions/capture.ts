@@ -26,6 +26,7 @@ import {
   reconcileSent,
   retainSent,
   spoolDir,
+  spoolHasRecords,
   spoolReadDirs,
   spoolPolicy,
   spoolSummary,
@@ -458,7 +459,7 @@ export function registerCaptureFunctions(
     for (const target of spoolTargets) {
       const { url, dir } = splitTarget(target);
       const settled = reconcileSent(url, mark.bootId, { dir });
-      if (settled.requeued > 0) {
+      if (settled.requeued > 0 || spoolHasRecords(url, dir)) {
         await drainSpool(url, spoolSender(url, dir), { dir, policy: spoolPolicy() });
         requeued += settled.requeued;
       }

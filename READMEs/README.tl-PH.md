@@ -308,7 +308,7 @@ Gumagana ang agentmemory sa anumang agent na sumusuporta sa hooks, MCP, o REST A
 
 ### Pag-iimbak ng data
 
-Nasa labas ng repository ang memory bilang default. Ginagamit muli ng instance 0 ang kasalukuyang `./data/state_store.db`. Pumili ng lokasyon gamit ang `--data-dir <path>` o `AGENTMEMORY_DATA_DIR` at panatilihin ang parehong directory sa restart at upgrade.
+Nasa labas ng repository ang memory bilang default. Ginagamit muli ng instance 0 ang kasalukuyang `./data/state_store.db` kapag wala pang session o memory ang platform directory; kapag parehong may data, ang platform directory ang gagamitin at magbababala ang CLI sa pag-start. Pumili ng lokasyon gamit ang `--data-dir <path>` o `AGENTMEMORY_DATA_DIR` at panatilihin ang parehong directory sa restart at upgrade.
 
 | Platform | Directory ng data |
 |---|---|

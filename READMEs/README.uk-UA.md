@@ -316,7 +316,7 @@ agentmemory працює з будь-яким агентом, що підтри�
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Інстанс 0 повторно використовує наявний `./data/state_store.db`. Інший каталог задається через `--data-dir <path>` або `AGENTMEMORY_DATA_DIR`. Зберігайте той самий каталог під час перезапуску й оновлення.
+Інстанс 0 повторно використовує наявний `./data/state_store.db`, лише якщо в каталозі платформи ще немає сесій чи спогадів; якщо дані є в обох, використовується каталог платформи, а CLI попереджає про це під час запуску. Інший каталог задається через `--data-dir <path>` або `AGENTMEMORY_DATA_DIR`. Зберігайте той самий каталог під час перезапуску й оновлення.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

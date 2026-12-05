@@ -308,7 +308,7 @@ agentmemory hoạt động với bất kỳ agent nào hỗ trợ hooks, MCP, ho
 
 ### Lưu trữ dữ liệu
 
-Bộ nhớ mặc định nằm ngoài kho mã. Instance 0 dùng lại `./data/state_store.db` có sẵn. Chọn thư mục bằng `--data-dir <path>` hoặc `AGENTMEMORY_DATA_DIR` và giữ nguyên khi khởi động lại hay nâng cấp.
+Bộ nhớ mặc định nằm ngoài kho mã. Instance 0 chỉ dùng lại `./data/state_store.db` có sẵn khi thư mục của nền tảng chưa có phiên hoặc bộ nhớ nào; nếu cả hai đều có dữ liệu, thư mục của nền tảng được dùng và CLI cảnh báo khi khởi động. Chọn thư mục bằng `--data-dir <path>` hoặc `AGENTMEMORY_DATA_DIR` và giữ nguyên khi khởi động lại hay nâng cấp.
 
 | Nền tảng | Thư mục dữ liệu |
 |---|---|

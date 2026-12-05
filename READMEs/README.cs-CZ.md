@@ -316,7 +316,7 @@ Vzpomínky se standardně ukládají mimo repozitář:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instance 0 znovu použije existující `./data/state_store.db`. Jiné umístění nastavíte pomocí `--data-dir <path>` nebo `AGENTMEMORY_DATA_DIR`. Při restartu a aktualizaci zachovejte stejný adresář.
+Instance 0 znovu použije existující `./data/state_store.db` jen tehdy, když platformní adresář ještě neobsahuje žádné relace ani vzpomínky; pokud data obsahují oba, použije se platformní adresář a CLI při startu zobrazí varování. Jiné umístění nastavíte pomocí `--data-dir <path>` nebo `AGENTMEMORY_DATA_DIR`. Při restartu a aktualizaci zachovejte stejný adresář.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main

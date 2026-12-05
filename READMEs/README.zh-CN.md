@@ -308,7 +308,7 @@ agentmemory 适用于任何支持 hooks、MCP 或 REST API 的代理。所有代
 
 ### 数据存储
 
-记忆默认保存在仓库之外。实例 0 会复用已有的 `./data/state_store.db`。使用 `--data-dir <path>` 或 `AGENTMEMORY_DATA_DIR` 更改目录，重启和升级时保持同一目录。
+记忆默认保存在仓库之外。只有当平台目录中还没有会话或记忆时，实例 0 才会复用已有的 `./data/state_store.db`；如果两处都有数据，则使用平台目录，CLI 会在启动时发出警告。使用 `--data-dir <path>` 或 `AGENTMEMORY_DATA_DIR` 更改目录，重启和升级时保持同一目录。
 
 | 平台 | 数据目录 |
 |---|---|
