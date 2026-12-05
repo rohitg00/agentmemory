@@ -148,6 +148,7 @@ function hookAuthHeaders(endpoint) {
 }
 //#endregion
 //#region src/capture/event-id.ts
+const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
 const HOST_ID_FIELDS = [
 	"event_id",
 	"eventId",
@@ -157,11 +158,11 @@ const HOST_ID_FIELDS = [
 	"toolCallId",
 	"call_id",
 	"callId",
-	"prompt_id",
-	"promptId",
+	...PROMPT_ID_FIELDS,
 	"message_id",
 	"messageId"
 ];
+const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
 const HOST_TIME_FIELDS = [
 	"timestamp",
 	"ts",
@@ -189,18 +190,29 @@ function hostScalar(host, fields) {
 function digest(parts) {
 	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
 }
+function promptText(host) {
+	const prompt = host["prompt"] ?? host["userPrompt"];
+	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
+}
 function hasHostIdentity(host) {
 	const source = host && typeof host === "object" ? host : {};
 	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
 }
 function deriveEventId(hookType, sessionId, host, content) {
 	const source = host && typeof host === "object" ? host : {};
-	const hostId = hostScalar(source, HOST_ID_FIELDS);
+	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
+	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
 	if (hostId) return `evh_${digest([
 		"host",
 		sessionId,
 		hookType,
 		hostId
+	])}`;
+	if (promptId) return `evm_${digest([
+		"prompt",
+		sessionId,
+		promptId,
+		promptText(source)
 	])}`;
 	return `evc_${digest([
 		"content",

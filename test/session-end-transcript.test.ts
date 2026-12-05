@@ -286,6 +286,33 @@ describe("session-end transcript prompt backfill", () => {
     expect(observes[1].body.timestamp).toBe("2026-10-03T10:00:00.000Z");
   });
 
+  it("pairs each backfilled message under a shared prompt id with its own live capture", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-cc-shared-id.jsonl");
+    const promptId = "8f1d2c3b-0000-4000-8000-000000000002";
+    const texts = ["Refactor the parser module.", "Also keep the public API unchanged.", "x".repeat(9000)];
+    writeFileSync(
+      transcript,
+      texts
+        .map((text, i) => JSON.stringify({ type: "user", promptId, timestamp: `2026-10-03T10:00:0${i}.000Z`, message: { role: "user", content: text } }))
+        .concat("")
+        .join("\n"),
+    );
+
+    for (const text of texts) {
+      await runHook(
+        { session_id: "ses_cc_shared", hook_event_name: "UserPromptSubmit", prompt: text, prompt_id: promptId, transcript_path: transcript },
+        "plugin/scripts/prompt-submit.mjs",
+      );
+    }
+    await runHook({ session_id: "ses_cc_shared", hook_event_name: "sessionEnd", reason: "completed", transcript_path: transcript });
+
+    const ids = posts.filter((p) => p.path.includes("/observe")).map((p) => p.body.eventId);
+    expect(ids).toHaveLength(6);
+    expect(new Set(ids.slice(0, 3)).size).toBe(3);
+    expect(ids.slice(3)).toEqual(ids.slice(0, 3));
+  });
+
   it("caps backfill at 50 prompts even within a single transcript record", async () => {
     posts.length = 0;
     const transcript = join(dir, "t-cap.jsonl");
