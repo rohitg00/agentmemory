@@ -115,7 +115,7 @@ export function secretTransportAllowed(url: string): boolean {
 
 export class InsecureSecretTransportError extends Error {
   constructor(url: string) {
-    let target = url;
+    let target = "AGENTMEMORY_URL";
     try {
       target = new URL(url).origin;
     } catch {}

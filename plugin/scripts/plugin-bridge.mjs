@@ -93,7 +93,7 @@ function secretTransportAllowed(url) {
 }
 var InsecureSecretTransportError = class extends Error {
 	constructor(url) {
-		let target = url;
+		let target = "AGENTMEMORY_URL";
 		try {
 			target = new URL(url).origin;
 		} catch {}

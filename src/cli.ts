@@ -103,7 +103,7 @@ import { runCaptureCommand } from "./cli/capture.js";
 import { spoolDir, spoolReadDirs } from "./capture/spool.js";
 import { runCompressionCommand } from "./cli/compression.js";
 import { runGraphIndexCommand } from "./cli/graph-index.js";
-import { bearerHeaders, resolveClientSecret } from "./secret-store.js";
+import { InsecureSecretTransportError, bearerHeaders, resolveClientSecret } from "./secret-store.js";
 import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, composeStateRegistryFailure, composeWorkerFailureSummary, ownedComposeProject, readComposeLogFromOffset, startComposeDaemon, writeComposeState, type ComposeStatus } from "./cli/compose-control.js";
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
@@ -1884,9 +1884,16 @@ function workerEnginePort(): number {
   return getEnginePort();
 }
 
-function probeTargetWorker(base: string): Promise<WorkerConnection> {
+async function probeTargetWorker(base: string): Promise<WorkerConnection> {
+  let headers: Record<string, string>;
+  try {
+    headers = bearerHeaders(base);
+  } catch (err) {
+    if (err instanceof InsecureSecretTransportError) return "unreachable";
+    throw err;
+  }
   return probeWorkerConnection(base, {
-    headers: bearerHeaders(base),
+    headers,
     engineBusReachable: async () => tcpPortOpen(new URL(base).hostname.replace(/^\[|\]$/g, ""), workerEnginePort()),
   });
 }
@@ -2316,6 +2323,13 @@ function buildDoctorEffects(): DoctorEffects {
 async function passiveServerChecks(): Promise<DoctorCheck[]> {
   const base = getBaseUrl();
   const checks: DoctorCheck[] = [];
+  try {
+    resolveClientSecret(base);
+  } catch (err) {
+    if (!(err instanceof InsecureSecretTransportError)) throw err;
+    checks.push({ name: "Secret transport", ok: false, hint: err.message });
+    return checks;
+  }
 
   const serverUp = await isEngineRunning();
   checks.push({
@@ -3835,7 +3849,7 @@ async function unknownCommand(): Promise<void> {
 // break a running daemon.
 const handler = commands[first] ?? (first && !first.startsWith("-") ? unknownCommand : main);
 async function runSelected(): Promise<void> {
-  if (first !== "mcp" && shouldUseAgentmemoryUrl()) resolveClientSecret(getBaseUrl());
+  if (first !== "mcp" && first !== "doctor" && shouldUseAgentmemoryUrl()) resolveClientSecret(getBaseUrl());
   await handler();
 }
 runSelected().catch(async (err) => {

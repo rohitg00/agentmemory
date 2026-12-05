@@ -82,6 +82,12 @@ describe("shared secret transport rule", () => {
     );
   });
 
+  it("never echoes an unparseable URL, which may hold credentials", () => {
+    const error = new InsecureSecretTransportError("http://user:url-password@[bad");
+    expect(error.message).not.toContain("url-password");
+    expect(error.message).toContain("plain HTTP to AGENTMEMORY_URL.");
+  });
+
   it("keeps the secret for HTTPS and loopback, and sends nothing without a secret", () => {
     expect(bearerHeaders(HTTPS, { AGENTMEMORY_SECRET: BEARER })).toEqual({ Authorization: `Bearer ${BEARER}` });
     expect(bearerHeaders(LOOPBACK, { AGENTMEMORY_SECRET: BEARER })).toEqual({ Authorization: `Bearer ${BEARER}` });
@@ -230,7 +236,7 @@ describe("OpenCode capture plugin", () => {
 });
 
 describe("CLI", () => {
-  async function status(host: string, bearer: string) {
+  async function status(host: string, bearer: string, command: string[] = ["status"]) {
     const auth: Array<string | undefined> = [];
     const server = createServer((req, res) => {
       auth.push(req.headers.authorization);
@@ -241,12 +247,12 @@ describe("CLI", () => {
     const port = (server.address() as { port: number }).port;
     try {
       const result = await new Promise<{ code: number | null; output: string }>((done, reject) => {
-        const child = spawn(process.execPath, [resolve("dist/cli.mjs"), "status"], {
+        const child = spawn(process.execPath, [resolve("dist/cli.mjs"), ...command], {
           env: {
-            PATH: process.env.PATH, HOME: home, USERPROFILE: home, NO_COLOR: "1",
+            PATH: process.env.PATH, HOME: home, USERPROFILE: home, NO_COLOR: "1", CI: "1",
             AGENTMEMORY_URL: `http://${host}:${port}`, AGENTMEMORY_SECRET: bearer,
           },
-          timeout: 15000,
+          timeout: 45000,
         });
         let output = "";
         child.stdout.on("data", (data) => { output += data; });
@@ -289,6 +295,14 @@ describe("CLI", () => {
     expect(result.output).toContain("Use an https:// AGENTMEMORY_URL");
     expect(result.auth).toEqual([]);
   }, 20000);
+
+  it("doctor reports the refusal and still runs its local diagnostics", async () => {
+    const result = await status("0.0.0.0", BEARER, ["doctor", "--dry-run"]);
+    expect(result.output).toContain("Secret transport");
+    expect(result.output).toContain("Refusing to send AGENTMEMORY_SECRET over plain HTTP");
+    expect(result.output).toContain("[env-missing]");
+    expect(result.auth.filter(Boolean)).toEqual([]);
+  }, 60000);
 
   it("authenticates every request to a loopback URL", async () => {
     const result = await status("127.0.0.1", BEARER);
