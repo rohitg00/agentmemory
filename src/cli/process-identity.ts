@@ -8,6 +8,7 @@ export interface InspectedProcess {
   executable: string;
   cwd?: string;
   argv?: string[];
+  flattened?: boolean;
 }
 
 export interface SignalTarget {
@@ -43,14 +44,36 @@ const JS_RUNTIME = /^(node|nodejs|bun|tsx)(\d[\w.-]*)?$/;
 const OPTION_WITH_VALUE = /^(--import|--require|-r|--loader|--experimental-loader|--conditions|-C|--env-file|--title)$/;
 const INSTALLED_ENTRY = /[\\/]@agentmemory[\\/]agentmemory[\\/]dist[\\/](?:index|cli)\.mjs$/;
 
-export function splitCommandLine(command: string): string[] {
+export function splitWindowsCommandLine(command: string): string[] {
   const args: string[] = [];
   let current = "";
   let quoted = false;
   let started = false;
-  for (const char of command) {
-    if (char === '"') {
-      quoted = !quoted;
+  for (let i = 0; i < command.length; i++) {
+    const char = command[i]!;
+    if (char === "\\") {
+      let count = 0;
+      while (command[i + count] === "\\") count++;
+      if (command[i + count] === '"') {
+        current += "\\".repeat(Math.floor(count / 2));
+        if (count % 2 === 1) {
+          current += '"';
+          i += count;
+        } else {
+          i += count - 1;
+        }
+      } else {
+        current += "\\".repeat(count);
+        i += count - 1;
+      }
+      started = true;
+    } else if (char === '"') {
+      if (quoted && command[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        quoted = !quoted;
+      }
       started = true;
     } else if (!quoted && /\s/.test(char)) {
       if (started) args.push(current);
@@ -67,20 +90,23 @@ export function splitCommandLine(command: string): string[] {
 
 function processArgv(inspected: InspectedProcess): string[] {
   if (inspected.argv?.length) return inspected.argv;
+  const split = inspected.flattened
+    ? (text: string) => text.split(/\s+/).filter(Boolean)
+    : splitWindowsCommandLine;
   const command = inspected.command.trimStart();
   const executable = inspected.executable;
   if (executable && command.startsWith(executable) && /^(\s|$)/.test(command.slice(executable.length))) {
-    return [executable, ...splitCommandLine(command.slice(executable.length))];
+    return [executable, ...split(command.slice(executable.length))];
   }
-  return splitCommandLine(command);
+  return split(command);
 }
 
-function scriptOperand(argv: readonly string[]): string | null {
+function scriptIndex(argv: readonly string[]): number {
   let index = 1;
   while (index < argv.length && argv[index]!.startsWith("-")) {
     index += OPTION_WITH_VALUE.test(argv[index]!) ? 2 : 1;
   }
-  return argv[index] ?? null;
+  return index;
 }
 
 function samePath(a: string, b: string): boolean {
@@ -103,10 +129,21 @@ export function classifyWorkerProcess(
 ): ProcessIdentity {
   if (!inspected || !inspected.command) return "unknown";
   if (!JS_RUNTIME.test(programName(inspected).toLowerCase())) return "foreign";
-  const operand = scriptOperand(processArgv(inspected));
-  if (!operand) return "unknown";
-  if (!isAbsolute(operand) && !inspected.cwd) return "unknown";
-  const script = resolve(inspected.cwd ?? "", operand);
+  const argv = processArgv(inspected);
+  const index = scriptIndex(argv);
+  if (index >= argv.length) return "unknown";
+  const cwd = inspected.cwd;
+  const locate = (operand: string) => (isAbsolute(operand) || cwd ? resolve(cwd ?? "", operand) : null);
+  let script = locate(argv[index]!);
+  if (inspected.flattened && !inspected.argv?.length) {
+    const existing = argv
+      .slice(index)
+      .map((_, offset) => locate(argv.slice(index, index + offset + 1).join(" ")))
+      .filter((path): path is string => path !== null && resolveFile(path) !== null);
+    if (existing.length > 1) return "unknown";
+    script = existing[0] ?? script;
+  }
+  if (!script) return "unknown";
   const real = resolveFile(script);
   const candidates = real ? [script, real] : [script];
   if (entryPaths.some((entry) => candidates.some((candidate) => samePath(resolve(entry), candidate)))) return "owned";

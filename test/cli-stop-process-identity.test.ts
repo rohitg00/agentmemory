@@ -10,6 +10,7 @@ import {
   classifyWorkerProcess,
   mayStopProcess,
   planSignalTargets,
+  splitWindowsCommandLine,
   type InspectedProcess,
 } from "../src/cli/process-identity.js";
 
@@ -83,6 +84,31 @@ describe("worker process identity", () => {
 
   it("keeps the runtime token boundary when the executable is an alias target", () => {
     expect(classifyWorkerProcess(proc(`/usr/bin/nodejs ${WORKER_ENTRY}`, "/usr/bin/node"), [WORKER_ENTRY])).toBe("owned");
+  });
+
+  it("treats a flattened ps command as ambiguous when two readings exist", () => {
+    const entry = resolve("/opt/x/index.mjs");
+    const command = `node ${entry} other`;
+    const both = (path: string) => (path === entry || path === `${entry} other` ? path : null);
+    const onlyEntry = (path: string) => (path === entry ? path : null);
+    expect(classifyWorkerProcess({ command, executable: "", flattened: true }, [entry], both)).toBe("unknown");
+    expect(classifyWorkerProcess({ command, executable: "", flattened: true }, [entry], onlyEntry)).toBe("owned");
+  });
+
+  it("finds a spaced script path in a flattened ps command when only one reading exists", () => {
+    const entry = resolve("/tmp/agent memory/src/index.ts");
+    const command = `node --import tsx ${entry}`;
+    expect(classifyWorkerProcess({ command, executable: "", flattened: true }, [entry], (path) => (path === entry ? path : null))).toBe("owned");
+  });
+
+  it("splits a Windows command line with escaped quotes like the C runtime", () => {
+    const command = 'node.exe --title x\\" C:\\other.js \\"y C:\\agentmemory\\dist\\index.mjs';
+    expect(splitWindowsCommandLine(command)).toEqual(["node.exe", "--title", 'x"', "C:\\other.js", '"y', "C:\\agentmemory\\dist\\index.mjs"]);
+    expect(splitWindowsCommandLine('"C:\\Program Files\\nodejs\\node.exe" "a b" c\\\\"d e"')).toEqual(["C:\\Program Files\\nodejs\\node.exe", "a b", "c\\d e"]);
+  });
+
+  it("does not take a later argument named agentmemory as the worker", () => {
+    expect(classifyWorkerProcess(proc("node /srv/app/server.js /tmp/agentmemory"), [], (path) => path)).toBe("unknown");
   });
 
   it("keeps a quoted script operand whole", () => {
@@ -184,9 +210,10 @@ async function freePort(): Promise<number> {
 const DOCKER_PID = 424250;
 const WORKER_PID = 424251;
 
-async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "none"; force: boolean; portHolder?: "docker" | "iii"; workerCommand?: string }) {
-  const portHolderCommand = options.portHolder === "iii" ? "/home/u/.agentmemory/bin/iii --config x.yaml" : `${DOCKER_BACKEND} run`;
-  const portHolderExe = options.portHolder === "iii" ? "/home/u/.agentmemory/bin/iii" : DOCKER_BACKEND;
+async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "none"; force: boolean; portHolder?: "docker" | "iii" | "iii-then-docker"; workerCommand?: string }) {
+  const startsAsIii = options.portHolder === "iii" || options.portHolder === "iii-then-docker";
+  const portHolderCommand = startsAsIii ? "/home/u/.agentmemory/bin/iii --config x.yaml" : `${DOCKER_BACKEND} run`;
+  const portHolderExe = startsAsIii ? "/home/u/.agentmemory/bin/iii" : DOCKER_BACKEND;
   const workerCommand = options.workerCommand ?? `node ${join(process.cwd(), "src", "index.ts")}`;
   const root = mkdtempSync(join(tmpdir(), "agentmemory-stop-identity-"));
   sandboxes.push(root);
@@ -195,6 +222,7 @@ async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "no
   const bin = join(root, "bin");
   const killLog = join(root, "kill.log");
   const preload = join(root, "fake-processes.mjs");
+  const reusedMarker = join(root, options.portHolder === "iii-then-docker" ? "engine-pid-reused" : "never-created");
   const port = await freePort();
   mkdirSync(runtime, { recursive: true });
   mkdirSync(bin, { recursive: true });
@@ -207,7 +235,7 @@ async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "no
 
   writeFileSync(join(bin, "lsof"), `#!/bin/sh
 case "$*" in
-  *"-p ${DOCKER_PID}"*) printf 'p${DOCKER_PID}\\nn${portHolderExe}\\n' ;;
+  *"-p ${DOCKER_PID}"*) if [ -f "${reusedMarker}" ]; then printf 'p${DOCKER_PID}\\nn${DOCKER_BACKEND}\\n'; else printf 'p${DOCKER_PID}\\nn${portHolderExe}\\n'; fi ;;
   *"-p ${WORKER_PID} -d cwd"*) printf 'p${WORKER_PID}\\nn${process.cwd()}\\n' ;;
   *"-p ${WORKER_PID}"*) printf 'p${WORKER_PID}\\nn/usr/local/bin/node\\n' ;;
   *":${port}"*) echo ${DOCKER_PID} ;;
@@ -216,18 +244,19 @@ esac
 `, { mode: 0o755 });
   writeFileSync(join(bin, "ps"), `#!/bin/sh
 case "$*" in
-  *"-p ${DOCKER_PID}"*) echo "${portHolderCommand}" ;;
+  *"-p ${DOCKER_PID}"*) if [ -f "${reusedMarker}" ]; then echo "${DOCKER_BACKEND} run"; else echo "${portHolderCommand}"; fi ;;
   *"-p ${WORKER_PID}"*) echo "${workerCommand}" ;;
   *) exec /bin/ps "$@" ;;
 esac
 `, { mode: 0o755 });
-  writeFileSync(preload, `import { appendFileSync } from "node:fs";
+  writeFileSync(preload, `import { appendFileSync, writeFileSync } from "node:fs";
 const alive = new Set([${DOCKER_PID}, ${WORKER_PID}]);
 const originalKill = process.kill.bind(process);
 process.kill = (pid, signal) => {
   if (!alive.has(pid) && pid !== ${DOCKER_PID} && pid !== ${WORKER_PID}) return originalKill(pid, signal);
   if (signal !== 0) {
     appendFileSync(process.env.KILL_LOG, pid + ":" + signal + "\\n");
+    if (pid === ${WORKER_PID}) writeFileSync(${JSON.stringify(reusedMarker)}, "");
     if (pid === ${WORKER_PID}) alive.delete(pid);
   }
   if (!alive.has(pid)) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
@@ -300,5 +329,14 @@ describe.skipIf(process.platform !== "darwin")("agentmemory stop with a checkout
     const run = await runStopAgainstDockerPortHolder({ pidfile: "none", force: false, workerCommand: "node src/cli.ts --no-engine" });
 
     expect(run.signals).toEqual([`${WORKER_PID}:SIGTERM`]);
+  }, 30_000);
+});
+
+describe.skipIf(process.platform === "win32")("agentmemory stop when the engine pid is reused during the flush wait", () => {
+  it("rechecks the engine identity before signalling it", async () => {
+    const run = await runStopAgainstDockerPortHolder({ pidfile: "none", force: false, portHolder: "iii-then-docker" });
+
+    expect(run.signals).toEqual([`${WORKER_PID}:SIGTERM`]);
+    expect(run.output).toContain(`pid ${DOCKER_PID} is no longer the iii engine`);
   }, 30_000);
 });

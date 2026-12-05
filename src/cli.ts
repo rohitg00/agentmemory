@@ -107,7 +107,7 @@ import { bearerHeaders, resolveClientSecret } from "./secret-store.js";
 import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, composeStateRegistryFailure, composeWorkerFailureSummary, ownedComposeProject, readComposeLogFromOffset, startComposeDaemon, writeComposeState, type ComposeStatus } from "./cli/compose-control.js";
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
-import { classifyEngineProcess, describeRefusedTargets, planSignalTargets as planProcessSignals, type InspectedProcess, type ProcessIdentity, type SignalPlan, type SignalTarget } from "./cli/process-identity.js";
+import { classifyEngineProcess, describeRefusedTargets, mayStopProcess, planSignalTargets as planProcessSignals, type InspectedProcess, type ProcessIdentity, type SignalPlan, type SignalTarget } from "./cli/process-identity.js";
 import { DEFAULT_START_COMMAND, engineOnlyLines, probeWorkerConnection, shellArg, tcpPortOpen, unrecognizedServiceLines, type WorkerConnection } from "./cli/worker-connection.js";
 import { NO_HOOK_CAPTURE, hookCaptureMissing } from "./functions/status.js";
 import type { CaptureStatus } from "./functions/capture.js";
@@ -1197,7 +1197,7 @@ function inspectProcess(pid: number): InspectedProcess | null {
       cwd = readUnixProcessCwd(pid, "linux");
       argv = readLinuxProcessArgv(pid);
     }
-    return { command, executable, cwd, argv };
+    return { command, executable, cwd, argv, flattened: !IS_WINDOWS && !argv };
   } catch {
     return null;
   }
@@ -3215,6 +3215,7 @@ async function stopNativeEngineForRemoval(force: boolean): Promise<NativeRemoval
   if (workerPid) clearWorkerPidfile();
 
   for (const pid of plan.engines) {
+    if (!engineStillStoppable(pid, force)) continue;
     const s = p.spinner();
     s.start(`Stopping iii-engine (pid ${pid})...`);
     const ok = await signalAndWait(pid, "SIGTERM", 3000);
@@ -3237,6 +3238,13 @@ const WORKER_ENTRY_PATHS = ["index.mjs", "cli.mjs", "index.ts", "cli.ts"].map((f
 
 function engineIdentity(pid: number): ProcessIdentity {
   return classifyEngineProcess(inspectProcess(pid));
+}
+
+function engineStillStoppable(pid: number, force: boolean): boolean {
+  if (!pidAlive(pid)) return false;
+  if (mayStopProcess(engineIdentity(pid), force)) return true;
+  p.log.warn(`pid ${pid} is no longer the iii engine; it was left alone.`);
+  return false;
 }
 
 function planSignalTargets(enginePids: Iterable<number>, workerPids: Iterable<number>, force: boolean): SignalPlan {
@@ -3431,6 +3439,7 @@ async function runStop(): Promise<void> {
   }
   const unverifiedWorker = plan.refused.some((target) => target.role === "worker" && target.identity === "unknown");
   for (const pid of unverifiedWorker ? [] : plan.engines) {
+    if (!engineStillStoppable(pid, force)) continue;
     const s = p.spinner();
     s.start(`Stopping iii-engine (pid ${pid})...`);
     const ok = await signalAndWait(pid, "SIGTERM", 3000);
