@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { homedir, platform } from "node:os";
 
 export type DataDirSource = "flag" | "env" | "default";
@@ -53,7 +53,7 @@ function platformDefaultDataDir(
   }
   if (nodePlatform === "win32") {
     const appData = env["APPDATA"];
-    return appData
+    return appData && win32.isAbsolute(appData)
       ? join(appData, "agentmemory")
       : join(home, ".agentmemory");
   }

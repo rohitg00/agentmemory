@@ -84,6 +84,7 @@ import {
   engineFlushWaitMs,
   engineStateConfigPaths,
 } from "./cli/engine-config.js";
+import { inspectStateStore, stateStoreFix, type StateStoreCheck } from "./cli/state-store-check.js";
 import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from "./shutdown.js";
 import { processStatIsRunning } from "./cli/process-state.js";
 import { classifyComposeProcess, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
@@ -1984,6 +1985,8 @@ async function runStatus() {
     const tokensSaved = estFullTokens - estInjectedTokens;
     const pctSaved = estFullTokens > 0 ? Math.round((tokensSaved / estFullTokens) * 100) : 0;
 
+    const store = savedState?.kind === "compose" ? managedStateStore(savedState, uptime) : null;
+
     p.log.success(`Connected — v${version} at ${base}`);
 
     const lines = [
@@ -1995,6 +1998,7 @@ async function runStatus() {
       `Circuit:      ${cb}`,
       `Heap:         ${heapMB} MB`,
       `Uptime:       ${uptime}s`,
+      ...(store?.ok ? [`State store:  ${store.kind === "redis" ? "redis" : store.path}`] : []),
       `Viewer:       ${c.url(getViewerUrl())}`,
     ];
 
@@ -2045,6 +2049,10 @@ async function runStatus() {
       }
     }
     p.note(lines.join("\n"), "agentmemory");
+    if (store && !store.ok) {
+      p.log.error(`State store is not persistent: ${store.problem}.\n${stateStoreFix(store, base)}`);
+      process.exitCode = 1;
+    }
     if (Array.isArray(sessionsRes?.sessions) && sessions === 0) {
       const [allSessions, captureRes] = await Promise.all([
         apiFetch<{ sessions?: unknown }>(base, "sessions?agentId=*&limit=1"),
@@ -2147,6 +2155,16 @@ function buildDoctorContext(): DoctorContext {
   };
 }
 
+function managedStateStore(state: ComposeEngineState, workerUptimeSeconds: number): StateStoreCheck | null {
+  let text: string;
+  try {
+    text = readFileSync(state.file, "utf-8");
+  } catch {
+    return null;
+  }
+  return inspectStateStore(text, { workerUptimeMs: workerUptimeSeconds * 1000, exists: existsSync });
+}
+
 function doctorTargetsManagedCompose(): boolean {
   const state = readEngineState();
   const remoteTarget = shouldUseAgentmemoryUrl() && process.env["AGENTMEMORY_URL"];
@@ -2188,6 +2206,13 @@ function buildDoctorEffects(): DoctorEffects {
     },
     iiiBinaryVersion: (binPath: string) => iiiBinVersion(binPath),
     externalEngineRunning: async () => !doctorTargetsManagedCompose() && await isEngineRunning(),
+    stateStore: async () => {
+      const state = readEngineState();
+      if (!doctorTargetsManagedCompose() || state?.kind !== "compose") return null;
+      const health = await apiFetch<any>(getBaseUrl(), "health");
+      if (!health) return null;
+      return managedStateStore(state, Number(health.health?.uptimeSeconds) || 0);
+    },
     workerConnection: async () => {
       const connection = await probeTargetWorker(getBaseUrl());
       if (connection === "connected" || connection === "unreachable") return connection;
