@@ -437,7 +437,21 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "title": {}
+                  "createdBy": {},
+                  "description": {},
+                  "edges": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "parentId": {},
+                  "priority": {},
+                  "project": {},
+                  "sourceMemoryIds": {},
+                  "sourceObservationIds": {},
+                  "tags": {},
+                  "title": {
+                    "type": "string"
+                  }
                 },
                 "required": [
                   "title"
@@ -516,6 +530,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "metadata": {},
                   "sourceActionId": {},
                   "targetActionId": {},
                   "type": {}
@@ -661,7 +676,14 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "actionId": {}
+                  "actionId": {},
+                  "assignedTo": {},
+                  "description": {},
+                  "priority": {},
+                  "result": {},
+                  "status": {},
+                  "tags": {},
+                  "title": {}
                 },
                 "required": [
                   "actionId"
@@ -1400,7 +1422,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "name": {}
+                  "description": {},
+                  "expiresInMs": {},
+                  "linkedActionIds": {},
+                  "name": {},
+                  "type": {}
                 },
                 "required": [
                   "name"
@@ -1480,6 +1506,8 @@
                 "type": "object",
                 "properties": {
                   "checkpointId": {},
+                  "resolvedBy": {},
+                  "result": {},
                   "status": {}
                 },
                 "required": [
@@ -2187,7 +2215,11 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "force": {},
+                  "project": {},
+                  "tier": {}
+                },
                 "additionalProperties": true
               }
             }
@@ -2520,7 +2552,11 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "dryRun": {},
+                  "olderThanDays": {},
+                  "project": {}
+                },
                 "additionalProperties": true
               }
             }
@@ -2585,7 +2621,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "actionIds": {}
+                  "actionIds": {},
+                  "project": {},
+                  "sessionId": {}
                 },
                 "required": [
                   "actionIds"
@@ -2663,7 +2701,9 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "categories": {}
+                },
                 "additionalProperties": true
               }
             }
@@ -2769,7 +2809,10 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "categories": {},
+                  "dryRun": {}
+                },
                 "additionalProperties": true
               }
             }
@@ -3007,7 +3050,11 @@
                 "type": "object",
                 "properties": {
                   "memoryId": {},
-                  "newContent": {}
+                  "newContent": {
+                    "type": "string"
+                  },
+                  "newTitle": {},
+                  "newType": {}
                 },
                 "required": [
                   "memoryId",
@@ -3261,9 +3308,16 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "dimension": {},
-                  "targetId": {},
-                  "value": {}
+                  "dimension": {
+                    "type": "string"
+                  },
+                  "targetId": {
+                    "type": "string"
+                  },
+                  "targetType": {},
+                  "value": {
+                    "type": "string"
+                  }
                 },
                 "required": [
                   "dimension",
@@ -3343,7 +3397,12 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "limit": {},
+                  "matchAll": {},
+                  "matchAny": {},
+                  "targetType": {}
+                },
                 "additionalProperties": true
               }
             }
@@ -3409,7 +3468,8 @@
                 "type": "object",
                 "properties": {
                   "dimension": {},
-                  "targetId": {}
+                  "targetId": {},
+                  "value": {}
                 },
                 "required": [
                   "dimension",
@@ -3540,7 +3600,18 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "files": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "project": {
+                    "type": "string"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  }
+                },
                 "additionalProperties": true
               }
             }
@@ -3685,6 +3756,7 @@
                 "type": "object",
                 "properties": {
                   "memoryId": {},
+                  "observationIds": {},
                   "sessionId": {}
                 },
                 "additionalProperties": true
@@ -3828,7 +3900,10 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "limit": {},
+                  "project": {}
+                },
                 "additionalProperties": true
               }
             }
@@ -3892,7 +3967,16 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "dateFrom": {},
+                  "dateTo": {},
+                  "dryRun": {},
+                  "project": {
+                    "type": "string"
+                  },
+                  "qualityBelow": {},
+                  "type": {}
+                },
                 "additionalProperties": true
               }
             }
@@ -3960,7 +4044,8 @@
                   "memoryIds": {
                     "type": "array",
                     "items": {}
-                  }
+                  },
+                  "reason": {}
                 },
                 "required": [
                   "memoryIds"
@@ -5089,7 +5174,10 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "exportData": {}
+                  "exportData": {
+                    "type": "object"
+                  },
+                  "strategy": {}
                 },
                 "required": [
                   "exportData"
@@ -5353,7 +5441,10 @@
                 "type": "object",
                 "properties": {
                   "actionId": {},
-                  "agentId": {}
+                  "agentId": {},
+                  "ttlMs": {
+                    "type": "number"
+                  }
                 },
                 "required": [
                   "actionId",
@@ -5434,7 +5525,8 @@
                 "type": "object",
                 "properties": {
                   "actionId": {},
-                  "agentId": {}
+                  "agentId": {},
+                  "result": {}
                 },
                 "required": [
                   "actionId",
@@ -5515,7 +5607,10 @@
                 "type": "object",
                 "properties": {
                   "actionId": {},
-                  "agentId": {}
+                  "agentId": {},
+                  "ttlMs": {
+                    "type": "number"
+                  }
                 },
                 "required": [
                   "actionId",
@@ -5966,6 +6061,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "limit": {},
+                  "minConfidence": {},
+                  "project": {},
                   "query": {
                     "type": "string"
                   }
@@ -7197,6 +7295,8 @@
                 "type": "object",
                 "properties": {
                   "name": {},
+                  "sharedScopes": {},
+                  "syncFilter": {},
                   "url": {}
                 },
                 "required": [
@@ -7286,7 +7386,24 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "actions": {},
+                  "graphEdges": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "graphNodes": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "memories": {},
+                  "procedural": {},
+                  "relations": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "semantic": {}
+                },
                 "additionalProperties": true
               }
             }
@@ -7360,7 +7477,11 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "direction": {},
+                  "peerId": {},
+                  "scopes": {}
+                },
                 "additionalProperties": true
               }
             }
@@ -8436,6 +8557,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "confidence": {},
                   "sourceId": {},
                   "targetId": {},
                   "type": {}
@@ -8865,8 +8987,15 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "description": {},
+                  "frozen": {},
                   "name": {},
-                  "steps": {}
+                  "sourceProceduralIds": {},
+                  "steps": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "tags": {}
                 },
                 "required": [
                   "name",
@@ -8946,6 +9075,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "initiatedBy": {},
+                  "overrides": {},
+                  "project": {},
                   "routineId": {}
                 },
                 "required": [
@@ -9356,7 +9488,13 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "name": {}
+                  "config": {},
+                  "expiresInMs": {},
+                  "linkedActionIds": {},
+                  "name": {
+                    "type": "string"
+                  },
+                  "type": {}
                 },
                 "required": [
                   "name"
@@ -9566,6 +9704,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "result": {},
                   "sentinelId": {}
                 },
                 "required": [
@@ -10233,7 +10372,13 @@
                 "type": "object",
                 "properties": {
                   "content": {},
-                  "from": {}
+                  "expiresInMs": {},
+                  "from": {},
+                  "metadata": {},
+                  "replyTo": {},
+                  "threadId": {},
+                  "to": {},
+                  "type": {}
                 },
                 "required": [
                   "content",
@@ -10371,7 +10516,12 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "title": {}
+                  "description": {},
+                  "expiresInMs": {},
+                  "project": {},
+                  "title": {
+                    "type": "string"
+                  }
                 },
                 "required": [
                   "title"
@@ -10450,8 +10600,13 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "dependsOn": {},
+                  "description": {},
+                  "priority": {},
                   "sketchId": {},
-                  "title": {}
+                  "title": {
+                    "type": "string"
+                  }
                 },
                 "required": [
                   "sketchId",
@@ -10662,6 +10817,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "project": {},
                   "sketchId": {}
                 },
                 "required": [
@@ -11491,7 +11647,9 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                  "message": {}
+                },
                 "additionalProperties": true
               }
             }
@@ -11566,7 +11724,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "commitHash": {}
+                  "commitHash": {
+                    "type": "string"
+                  }
                 },
                 "required": [
                   "commitHash"
@@ -11957,7 +12117,9 @@
                 "type": "object",
                 "properties": {
                   "itemId": {},
-                  "itemType": {}
+                  "itemType": {},
+                  "project": {},
+                  "sessionId": {}
                 },
                 "required": [
                   "itemId",
@@ -12047,7 +12209,12 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "anchor": {}
+                  "after": {},
+                  "anchor": {
+                    "type": "string"
+                  },
+                  "before": {},
+                  "project": {}
                 },
                 "required": [
                   "anchor"

@@ -79,6 +79,7 @@ class SourceIndex {
   readonly sources: ts.SourceFile[];
   readonly functions = new Map<string, ts.FunctionLikeDeclaration>();
   readonly constants = new Map<string, ts.Expression>();
+  readonly registered = new Map<string, ts.Expression>();
 
   constructor(srcDir: string) {
     this.sources = walk(srcDir).map((file) =>
@@ -97,6 +98,15 @@ class SourceIndex {
         }
       }
     }
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerFunction") {
+        const [id, handler] = node.arguments;
+        const name = id ? literal(id) : undefined;
+        if (name && handler && !this.registered.has(name)) this.registered.set(name, handler);
+      }
+      ts.forEachChild(node, visit);
+    };
+    for (const source of this.sources) visit(source);
   }
 
   stringConstant(node: ts.Expression | undefined): string | undefined {
@@ -423,7 +433,18 @@ function analyze(
         const id = index.stringConstant(node.initializer);
         if (id) analysis.calls.add(id);
       }
-      if (node.name.text === "payload" && roleOf(node.initializer) === "body") analysis.forwardsBody = true;
+      if (node.name.text === "payload" && roleOf(node.initializer) === "body") {
+        analysis.forwardsBody = true;
+        const id = ts.isObjectLiteralExpression(node.parent) ? index.stringConstant(property(node.parent, "function_id")) : undefined;
+        const target = id ? index.registered.get(id) : undefined;
+        const fn = target ? unwrap(target) : undefined;
+        const parameter = fn && isFunctionLike(fn) ? fn.parameters[0]?.name : undefined;
+        if (fn && parameter && ts.isIdentifier(parameter)) {
+          const calls = new Set(analysis.calls);
+          analyze(index, fn, analysis, new Map([[parameter.text, "body" as Role]]), depth + 1, seen);
+          analysis.calls = calls;
+        }
+      }
     }
     if (ts.isStringLiteralLike(node)) {
       const match = CONTENT_TYPE.exec(node.text);

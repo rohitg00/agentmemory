@@ -52,6 +52,8 @@ describe("website OpenAPI description", () => {
       sourceObservationIds: { type: "array" },
       ttlDays: { type: ["number", "string"] },
     });
+    expect(spec.paths["/agentmemory/search"].post.requestBody?.content["application/json"].schema.required).toEqual(["query"]);
+    expect(Object.keys(spec.paths["/agentmemory/file-context"].post.requestBody?.content["application/json"].schema.properties ?? {})).toEqual(["files", "project", "sessionId"]);
     const mcp = spec.paths["/agentmemory/mcp"];
     expect(Object.keys(mcp.post.responses)).toEqual(expect.arrayContaining(["200", "202"]));
     expect(Object.keys(mcp.get.responses)).toContain("405");
