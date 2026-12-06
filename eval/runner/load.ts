@@ -24,7 +24,8 @@ const questionSchema = z.object({
   id: nonempty, type: nonempty, question: nonempty, answer: z.string().optional(),
   timestamp: nonempty.optional(), answerability: z.enum(["answerable", "unanswerable"]).default("answerable"),
   goldSessionIds: z.array(nonempty), coalescedSources: z.number().int().nonnegative().optional(),
-  haystack: z.array(z.object({ id: nonempty, content: z.string(), timestamp: nonempty.optional() })).min(1),
+  haystack: z.array(z.object({ id: nonempty, content: z.string(), timestamp: nonempty.optional(),
+    turns: z.array(z.object({ role: nonempty, content: z.string() })).optional() })).min(1),
 });
 
 export function validateQuestion(input: Question): Question {
@@ -48,7 +49,8 @@ export function isolateQuestion(input: Question): Question {
   return {
     ...q,
     goldSessionIds: [...new Set(q.goldSessionIds)].map((id) => mapping.get(id)!),
-    haystack: q.haystack.map((s) => ({ id: mapping.get(s.id)!, content: s.content, timestamp: s.timestamp })),
+    haystack: q.haystack.map((s) => ({ id: mapping.get(s.id)!, content: s.content, timestamp: s.timestamp,
+      ...(s.turns ? { turns: s.turns } : {}) })),
   };
 }
 
@@ -88,6 +90,7 @@ export function loadLongMemEval(path: string, limit?: number): Question[] {
       id,
       timestamp: r.haystack_dates?.[i],
       content: r.haystack_sessions[i].map((t) => "[" + t.role + "] " + t.content).join("\n\n"),
+      turns: r.haystack_sessions[i].map((t) => ({ role: t.role, content: t.content })),
     }));
     const normalized = coalesceRepeatedSources(haystack);
     return isolateQuestion({

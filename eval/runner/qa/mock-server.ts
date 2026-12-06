@@ -38,7 +38,8 @@ export function mockReply(prompt: string): string {
     const correct = normalized(locomoJudge[2]).includes(normalized(locomoJudge[1]));
     return JSON.stringify({ reasoning: "mock containment check", label: correct ? "CORRECT" : "WRONG" });
   }
-  const history = between(prompt, "History Chats:\n\n", "\n\nCurrent Date:") ?? between(prompt, "Conversation excerpts:\n", "\n\nQuestion:") ?? "";
+  const history = between(prompt, "History Chats:\n\n", "\n\nCurrent Date:") ?? between(prompt, "Conversation excerpts:\n", "\n\nQuestion:") ??
+    between(prompt, "Session Content:\n", "\n\nQuestion Date:") ?? "";
   const question = [...prompt.matchAll(/Question: (.*)/g)].pop()?.[1] ?? "";
   if (prompt.startsWith("Answer using only") && prompt.includes("one event per line")) {
     return history.split("\n").filter((line) => line.startsWith("user: ")).map((line) => line.slice(6)).join("\n");
@@ -46,7 +47,7 @@ export function mockReply(prompt: string): string {
   const terms = new Set(words(question).filter((w) => w.length > 3));
   let best = "";
   let bestScore = 0;
-  for (const line of history.split("\n")) {
+  for (const line of history.split(/\n|\\n|", "/)) {
     const score = words(line).filter((w) => terms.has(w)).length;
     if (score > bestScore) { best = line.trim(); bestScore = score; }
   }
