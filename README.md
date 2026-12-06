@@ -353,16 +353,17 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.34
+### What's new in 0.9.35
 
-- **Search sees every memory:** flow-compressed memories are indexed, superseded ones leave the index, and failed index sessions retry.
-- **Safer deletes:** governance delete, evict, auto-forget and retention deletes hold the remember lock, and auto-forget stays within one project and agent.
-- **Long sessions keep capturing:** the session cap evicts the lowest-value observations instead of refusing writes.
-- **Capture survives a restart:** a stop or restart no longer drops queued observations, and the Agent SDK fallback never overrides a provider key you set.
-- **Compression accepts real code:** shell and generic syntax such as `2>&1` and `Vec<Row>` no longer fails to parse.
-- **Orca plugin and native Windows connect:** a memory panel for Orca, and `agentmemory connect` on Windows.
+- **Your real store wins:** a populated platform data dir is no longer shadowed by an old `./data` folder in the directory you start from.
+- **Secret stays off plain HTTP:** the CLI, MCP, hooks, plugin bridge, fs-watcher and OpenCode plugin refuse to send `AGENTMEMORY_SECRET` over `http://` to a host that is not loopback.
+- **Much smaller graph index:** older indexes upgrade to a compact layout at startup, about 2.6 KB per graph record instead of 19.1 KB.
+- **`stop` only stops agentmemory:** processes such as Docker Desktop's backend are never signalled, even with `--force`.
+- **Reflect no longer stalls the worker,** and replay keeps lessons as whole sentences.
+- **OpenRouter reasoning models:** a cut-off or blank answer is retried once, and `OPENROUTER_REASONING_EFFORT` sets the effort.
+- **Benchmarks:** LongMemEval-S, LoCoMo and BEAM run end to end with their official judges.
 
-[Release notes and contributor credits](https://github.com/rohitg00/agentmemory/releases/tag/v0.9.34).
+[Release notes and contributor credits](https://github.com/rohitg00/agentmemory/releases/tag/v0.9.35).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "agentmemory REST API",
-    "version": "0.9.34",
+    "version": "0.9.35",
     "summary": "Local REST API of the agentmemory server.",
     "description": "agentmemory is self-hosted. This API is served by the agentmemory server you run on your own machine (`npx -y @agentmemory/agentmemory@latest`), on 127.0.0.1:3111 by default. agent-memory.dev does not host it. Change the port with `--port` or `III_REST_PORT`. Writes that carry a body must send `Content-Type: application/json`. This document is generated from the route registrations in the agentmemory source; field lists come from what each handler reads, and the server validates every request.",
     "license": {
