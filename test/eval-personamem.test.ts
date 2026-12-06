@@ -73,9 +73,11 @@ describe("PersonaMem dataset and QA runner", () => {
       expect(report("manifest")).toMatchObject({
         command, dataset, source: { revision: expect.stringMatching(/^[0-9a-f]{40}$/) }, judge: null,
         scorer: { source: UPSTREAM + "#L48-L78" },
+        adapter: { contextSource: "retrieved conversation chunks in source order" },
         reader: { model: "test-reader", request: { temperature: 0, max_tokens: personamem.readerMaxTokens } },
       });
       expect(report("summary")).toMatchObject({ accuracy: 0.5, comparable: false, correct: 1, failed: 0, planned: 2 });
+      expect(report("summary").comparableBlockers).not.toContain("judge model differs from the standard judge");
       expect(readFileSync(join(outDir, "receipts.ndjson"), "utf8").trim().split("\n").map((line) => JSON.parse(line))).toEqual(receipts);
     } finally {
       await local.close();
