@@ -1,4 +1,4 @@
-import { stem } from "../../../src/state/stemmer.js";
+import { porterStem } from "./porter.js";
 import {
   LOCOMO_JUDGE, LONGMEMEVAL_JUDGE, LONGMEMEVAL_READER, LONGMEMEVAL_READER_COT, LONGMEMEVAL_SOURCE, MEM0_JUDGE_SOURCE,
 } from "./templates.js";
@@ -138,8 +138,8 @@ export function normalizeAnswer(text: string): string {
 }
 
 export function tokenF1(prediction: string, truth: string): number {
-  const p = normalizeAnswer(prediction).split(" ").filter(Boolean).map(stem);
-  const t = normalizeAnswer(truth).split(" ").filter(Boolean).map(stem);
+  const p = normalizeAnswer(prediction).split(" ").filter(Boolean).map(porterStem);
+  const t = normalizeAnswer(truth).split(" ").filter(Boolean).map(porterStem);
   const counts = new Map<string, number>();
   for (const token of t) counts.set(token, (counts.get(token) ?? 0) + 1);
   let same = 0;

@@ -42,6 +42,7 @@ export function redact(text: string): string {
     .replace(/\b(?:sk-|m0-|sk_)[A-Za-z0-9_-]+/g, "[redacted]").slice(0, 500);
 }
 
+const REASONING_MODEL = /^(?:[\w-]+\/)?(?:o\d|gpt-5)/i;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export function publicEndpoint(baseUrl: string): string {
@@ -81,6 +82,7 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
   url.pathname = url.pathname.replace(/\/+$/, "") + "/chat/completions";
   const completionsUrl = url.toString();
   const endpoint = publicEndpoint(options.baseUrl);
+  const scrub = (text: string) => redact(options.apiKey.length >= 8 ? text.split(options.apiKey).join("[redacted]") : text);
   const fetchImpl = options.fetchImpl ?? fetch;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const maxAttempts = options.maxAttempts ?? 6;
@@ -93,7 +95,10 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
           ...(request.system ? [{ role: "system", content: request.system }] : []),
           { role: "user", content: request.prompt },
         ],
-        temperature: request.temperature, max_tokens: request.maxTokens, n: 1,
+        n: 1,
+        ...(REASONING_MODEL.test(request.model)
+          ? {}
+          : { temperature: request.temperature, max_tokens: request.maxTokens }),
       };
       if (request.json) payload.response_format = { type: "json_object" };
       const start = performance.now();
@@ -109,14 +114,14 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
             throw new RetryableError("HTTP " + response.status, retryAfter(response.headers.get("retry-after")));
           }
           if (!response.ok) {
-            throw new Error("Chat completion failed with HTTP " + response.status + ": " + redact(await response.text()));
+            throw new Error("Chat completion failed with HTTP " + response.status + ": " + scrub(await response.text()));
           }
           return { ...parseCompletion(await response.json()), latencyMs: performance.now() - start, attempts: attempt };
         } catch (error) {
           const retryable = error instanceof RetryableError ||
             (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError));
           if (!retryable || attempt >= maxAttempts) {
-            throw new Error(redact(error instanceof Error ? error.message : String(error)) +
+            throw new Error(scrub(error instanceof Error ? error.message : String(error)) +
               (retryable ? " after " + attempt + " attempts" : ""));
           }
           const delay = error instanceof RetryableError && error.retryAfterMs !== undefined
