@@ -1164,9 +1164,12 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       const hybridRequest: HybridSearchRequest = {}
       let enriched: SearchResult[] = []
       let useHybridRanker = hybridRanker !== null
+      let useLiteralFallback = false
       while (true) {
         hybridRequest.candidateCount = undefined
-        if (useHybridRanker && hybridRanker) {
+        if (useLiteralFallback) {
+          results = idx.searchLiteralFallback(query, fetchLimit, targetLayer)
+        } else if (useHybridRanker && hybridRanker) {
           try {
             const hybrid = await hybridRanker(query, hybridLimit, targetLayer, authorizeGraph, hybridRequest)
             results = hybrid.map((r) => ({
@@ -1249,8 +1252,12 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
           }
           batchSize = Math.min(10, Math.max(effectiveLimit - enriched.length, batchSize * 2))
         }
-        const candidateLimit = useHybridRanker ? hybridLimit : fetchLimit
-        if (enriched.length >= effectiveLimit || (hybridRequest.candidateCount ?? results.length) < candidateLimit || fetchLimit >= MAX_CANDIDATES) break
+        const candidateLimit = useHybridRanker && !useLiteralFallback ? hybridLimit : fetchLimit
+        if (enriched.length >= effectiveLimit || (hybridRequest.candidateCount ?? results.length) < candidateLimit || fetchLimit >= MAX_CANDIDATES) {
+          if (!filtering || enriched.length > 0 || useLiteralFallback) break
+          useLiteralFallback = true
+          continue
+        }
         fetchLimit = Math.min(fetchLimit * 2, MAX_CANDIDATES)
         hybridLimit = fetchLimit
       }

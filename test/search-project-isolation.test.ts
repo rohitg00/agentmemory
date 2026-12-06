@@ -165,6 +165,18 @@ describe.each(["keyword", "hybrid", "hybrid-fallback"] as const)(
       expect(await recall()).toEqual([memory.id]);
     });
 
+    it("tries literal terms when only another project matches the keyword", async () => {
+      addMemory({ id: "mem_foreign", project: "project-b", title: "use", content: "use" });
+      const local = addMemory({ id: "mem_local", project: "project-a", title: "at", content: "Schedule a job with at" });
+      if (ranking === "hybrid") {
+        const hybrid = new HybridSearch(getSearchIndex(), null, null, {
+          get: async (scope: string, key: string) => records.get(scope)?.get(key) ?? null,
+        } as never, 0.4, 0.6, 0);
+        setHybridRanker(hybrid.search.bind(hybrid));
+      }
+      expect(await recall({ query: "How do I use at?" })).toEqual([local.id]);
+    });
+
     it("rejects an explicit foreign project even when its session matches", async () => {
       const session = addSession("project-a");
       addMemory({ project: "project-b", sessionIds: [session.id] });

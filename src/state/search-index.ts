@@ -22,6 +22,16 @@ const QUERY_STOP_WORDS = new Set(
     "have has had this that these those it its they them their we us our my me you your").split(" "),
 );
 
+function queryKeywords(query: string): string[] {
+  const tokens = query.replace(TOKEN_SEPARATORS, " ").split(/\s+/).filter((token) => token.length >= 2);
+  if (tokens.length <= 3) return [];
+  return tokens.flatMap((token) => {
+    const word = token.replace(/\.+$/, "");
+    if (/^[A-Z]{2,}$/.test(word)) return [word];
+    return QUERY_STOP_WORDS.has(word.toLowerCase()) ? [] : [token];
+  });
+}
+
 export interface SearchIndexRevision {
   isCurrent(): boolean;
   release(): void;
@@ -185,17 +195,18 @@ export class SearchIndex {
     targetLayer: SearchLayer = "all",
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    const tokens = query.replace(TOKEN_SEPARATORS, " ").split(/\s+/).filter((token) => token.length >= 2);
-    const keywords = tokens.length > 3 ? tokens.flatMap((token) => {
-      const word = token.replace(/\.+$/, "");
-      if (/^[A-Z]{2,}$/.test(word)) return [word];
-      return QUERY_STOP_WORDS.has(word.toLowerCase()) ? [] : [token];
-    }) : [];
+    const keywords = queryKeywords(query);
     const terms = this.tokenize(keywords.length ? keywords.join(" ") : query);
     const results = this.searchTerms(terms, limit, targetLayer, accepts);
     return keywords.length === 1 && results.length === 0 && limit > 0
       ? this.searchTerms(this.tokenize(query), limit, targetLayer, accepts)
       : results;
+  }
+
+  searchLiteralFallback(query: string, limit: number, targetLayer: SearchLayer) {
+    return queryKeywords(query).length === 1
+      ? this.searchTerms(this.tokenize(query), limit, targetLayer)
+      : [];
   }
 
   private searchTerms(
