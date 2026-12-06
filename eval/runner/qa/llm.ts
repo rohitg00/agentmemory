@@ -5,6 +5,8 @@ export interface ChatRequest {
   temperature: number;
   maxTokens: number;
   json?: boolean;
+  topP?: number;
+  seed?: number;
 }
 
 export interface ChatUsage {
@@ -102,13 +104,15 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
     async complete(request) {
       const payload: Record<string, unknown> = {
         model: request.model, messages: [
-          ...(request.system ? [{ role: "system", content: request.system }] : []),
+          ...(request.system === undefined ? [] : [{ role: "system", content: request.system }]),
           { role: "user", content: request.prompt },
         ],
         n: 1,
         ...requestSettings(request.model, request.temperature, request.maxTokens),
       };
       if (request.json) payload.response_format = { type: "json_object" };
+      if (request.topP !== undefined) payload.top_p = request.topP;
+      if (request.seed !== undefined) payload.seed = request.seed;
       const start = performance.now();
       for (let attempt = 1; ; attempt++) {
         try {

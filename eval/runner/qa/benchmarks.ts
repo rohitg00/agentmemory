@@ -9,6 +9,10 @@ export interface BuiltPrompt {
   text: string;
   json?: boolean;
   system?: string;
+  temperature?: number;
+  maxTokens?: number;
+  topP?: number;
+  seed?: number;
 }
 
 export interface QaBenchmarkConfig {
@@ -17,19 +21,32 @@ export interface QaBenchmarkConfig {
   defaultReaderModel: string;
   defaultJudgeModel: string;
   comparableJudgeModels: string[];
+  protocolBlockers?: string[];
   readerMaxTokens: number;
   judgeMaxTokens: number;
   reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
 }
 
-interface BinaryQaBenchmark extends QaBenchmarkConfig {
+export interface JudgedQaBenchmark extends QaBenchmarkConfig {
   name: "longmemeval-s" | "locomo";
   judge(item: QaItem, hypothesis: string): BuiltPrompt;
   parseJudge(text: string): boolean;
   scores?(item: QaItem, hypothesis: string): Record<string, number>;
 }
 
-export type QaBenchmark = BinaryQaBenchmark | (QaBenchmarkConfig & { name: "beam" });
+export interface ScoredQaBenchmark extends QaBenchmarkConfig {
+  name: "memoryagentbench";
+  scope: string;
+  retrievalUnit: string;
+  contextSource: string;
+  retrievalQuery(item: QaItem): string;
+  assess(item: QaItem, hypothesis: string, judge: (prompt: BuiltPrompt, model: string) => Promise<string>):
+    Promise<{ primaryMetric: string; scores: Record<string, number> }>;
+  summarize(receipts: import("./pipeline.js").QaReceipt[]): Record<string, unknown>;
+  comparableModel(promptId: string, requested: string, reported?: string | null): boolean;
+}
+
+export type QaBenchmark = JudgedQaBenchmark | ScoredQaBenchmark | (QaBenchmarkConfig & { name: "beam" });
 
 export function fill(template: string, values: string[]): string {
   let index = 0;
@@ -74,9 +91,10 @@ export function longMemEvalJudgeTemplate(item: QaItem): { id: string; template: 
   throw new Error("No official LongMemEval judge prompt for question type " + item.type);
 }
 
-export function longMemEval(options: { cot: boolean }): BinaryQaBenchmark {
+export function longMemEval(options: { cot: boolean }): JudgedQaBenchmark {
   return {
     name: "longmemeval-s",
+    protocolBlockers: options.cot ? ["chain-of-thought reader prompt instead of the standard prompt"] : [],
     readerPromptSource: LONGMEMEVAL_SOURCE + ":src/generation/run_generation.py (" + (options.cot ? "cot" : "non-cot") + ", orig-session)",
     judgePromptSource: LONGMEMEVAL_SOURCE + ":src/evaluation/evaluate_qa.py",
     defaultReaderModel: "gpt-4o-2024-08-06",
@@ -170,7 +188,7 @@ export function parseLabel(text: string): boolean {
   return label === "CORRECT";
 }
 
-export function locomo(): BinaryQaBenchmark {
+export function locomo(): JudgedQaBenchmark {
   return {
     name: "locomo",
     readerPromptSource: "agentmemory locomo-reader-v1, adapted from mem0ai/mem0@d85fcda0378e3e2ba8772705b075049484bd8fa8:evaluation/prompts.py ANSWER_PROMPT",

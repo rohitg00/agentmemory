@@ -10,7 +10,7 @@ import { ensureDataset, type DatasetSpec } from "../eval/runner/qa/datasets.js";
 import { beam, eventOrderingTau, parseNugget, summarizeBeam } from "../eval/runner/qa/beam.js";
 import { BEAM_CHUNK_CHARS, BEAM_TIERS, beamHaystack, beamQuestions, loadBeam } from "../eval/runner/qa/beam-data.js";
 import { porterStem } from "../eval/runner/qa/porter.js";
-import { chatClientFromEnv, createChatClient, type ChatClient } from "../eval/runner/qa/llm.js";
+import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, type ChatClient } from "../eval/runner/qa/llm.js";
 import { ADVERSARIAL_GOLD, loadLocomo } from "../eval/runner/qa/locomo.js";
 import { mockReply, startMockServer } from "../eval/runner/qa/mock-server.js";
 import { runQa, type QaItem, type QaRunOptions } from "../eval/runner/qa/pipeline.js";
@@ -167,7 +167,8 @@ describe("BEAM loading and judging", () => {
       ] }, scores: { beam: 0.75 },
     });
     expect(read("summary.json")).toMatchObject({ comparable: false, beamScore: { overall: 0.75, byType: { information_extraction: 0.75 } },
-      usage: { judge: { promptTokens: 20, completionTokens: 4 } } });
+      usage: { judge: { promptTokens: 20, completionTokens: 4 } },
+      comparableBlockers: expect.arrayContaining(["endpoint answered with a judge model other than the standard judge"]) });
     expect(summarizeBeam([receipt, { ...receipt, scores: { beam: 0.25 } },
       { ...receipt, groupKey: "other", scores: { beam: 1 } },
       { ...receipt, questionType: "event_ordering", scores: { beam: 0.25 } },
@@ -283,6 +284,38 @@ describe("LoCoMo scoring", () => {
 });
 
 describe("QA pipeline receipts", () => {
+  it.each([
+    { name: "standard settings", reason: null },
+    { name: "non-standard k", k: 1, reason: "retrieval k differs from the standard k=10" },
+    { name: "non-standard reader request", reader: "other", reason: "reader model differs from the standard reader" },
+    { name: "substituted reader", reported: "other", reason: "endpoint answered with a reader model other than the standard reader" },
+    { name: "custom endpoint", endpoint: "https://example.test/v1", reason: "uses a non-standard model endpoint" },
+    { name: "chain-of-thought prompt", cot: true, reason: "chain-of-thought reader prompt instead of the standard prompt" },
+    { name: "adversarial LoCoMo", adversarial: true, reason: "includes LoCoMo adversarial questions" },
+  ])("assesses comparability with $name", async ({ k, reader, reported, endpoint, cot, adversarial, reason }) => {
+    const benchmark = adversarial ? locomo() : longMemEval({ cot: cot ?? false });
+    const client: ChatClient = {
+      endpoint: endpoint ?? DEFAULT_BASE_URL,
+      async complete(request) {
+        const isReader = request.maxTokens === benchmark.readerMaxTokens && (!adversarial || !request.json);
+        return {
+          text: isReader ? "Lot B" : adversarial ? '{"label":"CORRECT"}' : "yes",
+          responseModel: isReader ? reported ?? benchmark.defaultReaderModel : benchmark.defaultJudgeModel,
+          usage: null, requestId: null, latencyMs: 1, attempts: 1,
+        };
+      },
+    };
+    const run = options({
+      benchmark, client, k: k ?? 10, readerModel: reader ?? benchmark.defaultReaderModel,
+      judgeModel: benchmark.defaultJudgeModel, items: [item(adversarial ? { category: 5 } : {})],
+    });
+    await runQa(run);
+    const source = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8")).source;
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    const blockers = [source.dirty && "uncommitted changes in the working tree", reason].filter(Boolean);
+    expect(summary).toMatchObject({ completed: 1, failed: 0, comparable: blockers.length === 0, comparableBlockers: blockers });
+  });
+
   it("writes manifest, per-question receipts, official hypotheses and summary", async () => {
     const client = scripted(["Lot B", "yes"]);
     const run = options({ client });

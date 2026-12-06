@@ -11,7 +11,7 @@ import { ensureDataset, LOCOMO10, LONGMEMEVAL_S } from "./datasets.js";
 import { chatClientFromEnv, createChatClient, redact } from "./llm.js";
 import { loadLocomo } from "./locomo.js";
 import { startMockServer, type MockServer } from "./mock-server.js";
-import { runQa, type QaItem, type QaReceipt } from "./pipeline.js";
+import { QA_DEFAULT_K, runQa, type QaItem, type QaReceipt } from "./pipeline.js";
 
 export type QaBenchmarkName = "longmemeval-s" | "locomo" | "beam";
 
@@ -21,7 +21,7 @@ function perType(items: QaItem[], count: number): QaItem[] {
   return [...buckets.keys()].sort().flatMap((type) => buckets.get(type)!.slice(0, count));
 }
 
-function commandText(runArgs: string[]): { invocation: string; npmScript: string | null; runArgs: string[] } {
+export function commandText(runArgs: string[]): { invocation: string; npmScript: string | null; runArgs: string[] } {
   const quote = (args: string[]) => args.map(redact).map((a) => /^[\w./:=@,-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'").join(" ");
   const npmScript = process.env.npm_lifecycle_event ?? null;
   const args = process.argv.slice(2);
@@ -32,7 +32,7 @@ function commandText(runArgs: string[]): { invocation: string; npmScript: string
 
 export async function runQaCommand(name: QaBenchmarkName, argv: string[] = process.argv.slice(2)): Promise<QaReceipt[]> {
   const { values } = parseArgs({ args: argv, options: {
-    data: { type: "string" }, adapter: { type: "string", default: "agentmemory" }, k: { type: "string", default: "10" },
+    data: { type: "string" }, adapter: { type: "string", default: "agentmemory" }, k: { type: "string", default: String(QA_DEFAULT_K) },
     limit: { type: "string" }, stratify: { type: "string" }, out: { type: "string" },
     "reader-model": { type: "string" }, "judge-model": { type: "string" }, cot: { type: "boolean", default: false },
     "include-adversarial": { type: "boolean", default: false }, concurrency: { type: "string", default: "4" },
