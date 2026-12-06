@@ -35,6 +35,7 @@ eval/data/locomo/
 eval/data/memoryagentbench/
 # BEAM parquet downloads are fetched on demand at pinned revisions
 eval/data/beam/
+eval/data/dolphinbench/
 
 benchmark/results/capture-costs-*
 
