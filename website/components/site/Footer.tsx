@@ -33,6 +33,8 @@ const COLUMNS = [
     links: [
       { label: "Security", href: "/security" },
       { label: "Privacy", href: "/privacy" },
+      { label: "About", href: "/about" },
+      { label: "Contact", href: "/contact" },
       { label: "License, Apache-2.0", href: `${REPO_URL}/blob/main/LICENSE` },
       { label: "Report a vulnerability", href: `${REPO_URL}/security/advisories/new` },
     ],
@@ -58,6 +60,7 @@ const COLUMNS = [
     links: [
       { label: "llms.txt", href: "/llms.txt" },
       { label: "llms-full.txt", href: "/llms-full.txt" },
+      { label: "OpenAPI", href: "/openapi.json" },
       { label: "INSTALL_FOR_AGENTS.md", href: `${REPO_URL}/blob/main/INSTALL_FOR_AGENTS.md` },
     ],
   },

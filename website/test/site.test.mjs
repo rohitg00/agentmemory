@@ -1,0 +1,401 @@
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const websiteDir = join(dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = join(websiteDir, "..");
+const SITE = "https://www.agent-memory.dev";
+const remote = process.env.SITE_TEST_URL?.replace(/\/$/, "");
+let base = remote;
+let server;
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitFor(url) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    try {
+      await fetch(url);
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  throw new Error(`server did not start at ${url}`);
+}
+
+before(async () => {
+  if (remote) return;
+  assert.ok(existsSync(join(websiteDir, ".next", "BUILD_ID")), "run `npm run build` before `npm test`");
+  const port = await freePort();
+  server = spawn(process.execPath, [join(websiteDir, "node_modules", "next", "dist", "bin", "next"), "start", "-p", String(port)], {
+    cwd: websiteDir,
+    stdio: "ignore",
+  });
+  base = `http://127.0.0.1:${port}`;
+  await waitFor(`${base}/llms.txt`);
+});
+
+after(() => {
+  server?.kill();
+});
+
+const get = (path, init = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });
+const accept = (path, value, init = {}) => get(path, { ...init, headers: { accept: value, ...init.headers } });
+const varyIncludesAccept = (res) => (res.headers.get("vary") ?? "").split(",").some((v) => v.trim().toLowerCase() === "accept");
+const text = (html) => html.replace(/<script[\s\S]*?<\/script>/g, "").replace(/<style[\s\S]*?<\/style>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+function jsonLd(html) {
+  return [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+}
+
+function comparisonSlugs() {
+  const source = readFileSync(join(websiteDir, "lib", "compare.ts"), "utf8");
+  return [...source.matchAll(/^ {4}"slug": "([^"]+)"/gm)].map((m) => m[1]);
+}
+
+function operationPairs(spec) {
+  return Object.entries(spec.paths).flatMap(([path, item]) => Object.keys(item).map((method) => `${method.toUpperCase()} ${path}`)).sort();
+}
+
+function pageRoutes() {
+  const app = join(websiteDir, "app");
+  const out = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (name === "page.tsx") {
+        const route = relative(app, dirname(path)).split(sep).join("/");
+        if (route === "vs/[slug]") out.push(...comparisonSlugs().map((slug) => `/vs/${slug}`));
+        else out.push(route ? `/${route}` : "/");
+      }
+    }
+  };
+  walk(app);
+  return out.sort();
+}
+
+describe("markdown content negotiation", () => {
+  test("/ returns Markdown to Accept: text/markdown", async () => {
+    const res = await accept("/", "text/markdown");
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /^text\/markdown; charset=utf-8/);
+    assert.ok(varyIncludesAccept(res));
+    const body = await res.text();
+    assert.match(body, /^# agentmemory: persistent memory for AI coding agents\n/);
+    const version = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
+    assert.ok(body.includes(`Version ${version}.`), "markdown carries the current version");
+    assert.ok(body.includes("npx -y @agentmemory/agentmemory@latest"));
+    assert.ok(!body.includes("<html"));
+  });
+
+  test("/ Markdown covers the questions shown on the HTML page", async () => {
+    const [html, markdown] = await Promise.all([
+      accept("/", "text/html").then((r) => r.text()),
+      accept("/", "text/markdown").then((r) => r.text()),
+    ]);
+    const questions = [...html.matchAll(/<summary><span>([^<]+)<\/span>/g)].map((m) => m[1].replace(/&#x27;/g, "'"));
+    assert.ok(questions.length >= 3);
+    for (const q of questions) assert.ok(markdown.includes(`### ${q}`), `markdown is missing FAQ "${q}"`);
+  });
+
+  test("/ still returns HTML to browsers and to Accept: text/html", async () => {
+    for (const value of ["text/html", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "*/*"]) {
+      const res = await accept("/", value);
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get("content-type"), /^text\/html/);
+      assert.match(await res.text(), /<h1/);
+    }
+  });
+
+  test("/ HTML response varies on Accept", { skip: remote ? false : "next start rewrites Vary on prerendered pages; run with SITE_TEST_URL against a Vercel deployment" }, async () => {
+    const res = await accept("/", "text/html");
+    assert.ok(varyIncludesAccept(res), `vary: ${res.headers.get("vary")}`);
+  });
+
+  test("/ advertises the API catalog and llms.txt in a Link header", async () => {
+    const res = await accept("/", "text/markdown");
+    const link = res.headers.get("link");
+    assert.match(link, /<\/\.well-known\/api-catalog>; rel="api-catalog"/);
+    assert.match(link, /<\/llms\.txt>; rel="describedby"; type="text\/plain"/);
+  });
+
+  test("about and contact pages have Markdown versions", async () => {
+    for (const path of ["/about", "/contact"]) {
+      const res = await accept(path, "text/markdown");
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get("content-type"), /^text\/markdown/);
+      assert.match(await res.text(), /^# /);
+    }
+  });
+
+  test("Markdown wins only when the client prefers it", async () => {
+    const cases = [
+      ["text/markdown, text/html;q=0.9", /^text\/markdown/],
+      ["text/html, text/markdown", /^text\/html/],
+      ["text/html;q=0.5, text/markdown", /^text\/markdown/],
+      ["text/*", /^text\/html/],
+      ["application/json, text/markdown;q=0.5", /^text\/markdown/],
+      ["application/json", /^text\/html/],
+    ];
+    for (const [value, type] of cases) {
+      const res = await accept("/", value);
+      assert.match(res.headers.get("content-type"), type, value);
+    }
+  });
+});
+
+describe("agent-friendly 404", () => {
+  test("Markdown 404 keeps the status and explains where to go", async () => {
+    const res = await accept("/some-missing-path", "text/markdown");
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get("content-type"), "text/markdown; charset=utf-8");
+    assert.ok(varyIncludesAccept(res));
+    const body = await res.text();
+    assert.ok(body.length >= 20);
+    assert.match(body, /404/);
+    for (const link of [`${SITE}/llms.txt`, `${SITE}/sitemap.xml`, `${SITE}/docs`]) assert.ok(body.includes(link), link);
+  });
+
+  test("unknown dotted paths get the agent-facing 404", async () => {
+    const markdown = await accept("/missing.md", "text/markdown");
+    assert.equal(markdown.status, 404);
+    assert.match(markdown.headers.get("content-type"), /^text\/markdown/);
+    const json = await accept("/missing.json", "application/json");
+    assert.equal(json.status, 404);
+    assert.match(json.headers.get("content-type"), /^application\/json/);
+    assert.equal((await json.json()).error.code, "not_found");
+  });
+
+  test("static files are still served", async () => {
+    const files = [];
+    const walk = (dir) => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path);
+        else files.push(`/${relative(join(websiteDir, "public"), path).split(sep).join("/")}`);
+      }
+    };
+    walk(join(websiteDir, "public"));
+    for (const path of [...files, "/llms.txt", "/llms-full.txt", "/robots.txt", "/sitemap.xml"]) {
+      const res = await accept(path, "application/json", { method: "HEAD" });
+      assert.equal(res.status, 200, path);
+    }
+  });
+
+  test("HTML 404 is unchanged for browsers", async () => {
+    const res = await accept("/some-missing-path", "text/html");
+    assert.equal(res.status, 404);
+    assert.match(res.headers.get("content-type"), /^text\/html/);
+  });
+});
+
+describe("JSON errors", () => {
+  const shape = (body, path) => {
+    assert.deepEqual(Object.keys(body), ["error"]);
+    assert.deepEqual(Object.keys(body.error).sort(), ["code", "docs", "hint", "message"]);
+    assert.equal(body.error.code, "not_found");
+    assert.ok(body.error.message.includes(path));
+    assert.equal(body.error.docs, `${SITE}/docs`);
+  };
+
+  test("/api/* returns a JSON 404 for any method and Accept", async () => {
+    for (const [path, init] of [
+      ["/api/nope", { headers: { accept: "application/json" } }],
+      ["/api/v1/memories", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }],
+      ["/api", {}],
+      ["/api/bundle.js", { headers: { accept: "application/json" } }],
+    ]) {
+      const res = await get(path, init);
+      assert.equal(res.status, 404, path);
+      assert.match(res.headers.get("content-type"), /^application\/json/);
+      shape(await res.json(), path);
+    }
+  });
+
+  test("unknown paths answer JSON when JSON is preferred", async () => {
+    for (const path of ["/missing-page", "/openapi.yaml"]) {
+      const res = await accept(path, "application/json");
+      assert.equal(res.status, 404, path);
+      assert.match(res.headers.get("content-type"), /^application\/json/, path);
+      shape(await res.json(), path);
+    }
+  });
+
+  test("known pages ignore Accept: application/json", async () => {
+    const res = await accept("/security", "application/json");
+    assert.equal(res.status, 200);
+  });
+});
+
+describe("OpenAPI and API catalog", () => {
+  test("/openapi.json is an OpenAPI 3.1 description of the local REST API", async () => {
+    const res = await get("/openapi.json");
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /^application\/json/);
+    const spec = await res.json();
+    assert.equal(spec.openapi, "3.1.0");
+    assert.deepEqual(spec.servers.map((s) => s.url), ["http://localhost:3111"]);
+    assert.match(spec.info.description, /self-hosted/);
+    assert.equal(spec.components.securitySchemes.bearerAuth.scheme, "bearer");
+    assert.match(spec.components.securitySchemes.bearerAuth.description, /AGENTMEMORY_SECRET/);
+    const ids = new Set();
+    let operations = 0;
+    for (const [path, item] of Object.entries(spec.paths)) {
+      assert.ok(path.startsWith("/agentmemory/"), path);
+      for (const [method, op] of Object.entries(item)) {
+        operations++;
+        assert.ok(!ids.has(op.operationId), `duplicate ${op.operationId}`);
+        ids.add(op.operationId);
+        assert.ok(op.description?.length > 10, `${method} ${path} description`);
+        assert.ok(Object.keys(op.responses).length > 0);
+        for (const param of op.parameters ?? []) assert.ok(param.schema?.type, `${method} ${path} ${param.name} type`);
+        for (const [status, response] of Object.entries(op.responses)) {
+          if (Number(status) < 400) continue;
+          for (const [type, media] of Object.entries(response.content)) {
+            if (type === "application/json") assert.match(media.schema.$ref, /^#\/components\/schemas\/(Error|JsonRpcError)$/);
+            else assert.match(type, /^text\//, `${method} ${path} ${status}`);
+          }
+        }
+        const secured = op.security === undefined;
+        if (secured) assert.ok(op.responses["401"], `${method} ${path} documents 401`);
+      }
+    }
+    const expected = JSON.parse(readFileSync(join(websiteDir, "public", "openapi.json"), "utf8"));
+    assert.deepEqual(operationPairs(spec), operationPairs(expected));
+    assert.equal(operations, operationPairs(expected).length);
+    assert.equal(spec.paths["/agentmemory/livez"].get.security.length, 0);
+  });
+
+  test("/.well-known/api-catalog is an RFC 9727 linkset", async () => {
+    const res = await get("/.well-known/api-catalog");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"');
+    const catalog = await res.json();
+    assert.ok(Array.isArray(catalog.linkset));
+    const [self, api] = catalog.linkset;
+    assert.equal(self.anchor, `${SITE}/.well-known/api-catalog`);
+    assert.ok(self.item.length > 0 && self.item.every((i) => typeof i.href === "string"));
+    assert.equal(api.anchor, self.item[0].href);
+    assert.equal(api["service-desc"][0].href, `${SITE}/openapi.json`);
+    assert.ok(self.item.some((i) => i.href === `${api.anchor}/livez`));
+    const spec = await get("/openapi.json");
+    assert.equal(spec.headers.get("content-type").split(";")[0].toLowerCase(), api["service-desc"][0].type);
+    assert.equal(res.headers.get("link"), `<${SITE}/.well-known/api-catalog>; rel="api-catalog"`);
+    const head = await get("/.well-known/api-catalog", { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("link"), `<${SITE}/.well-known/api-catalog>; rel="api-catalog"`);
+    assert.equal(await head.text(), "");
+  });
+});
+
+describe("structured data, canonical URLs and discovery", () => {
+  test("homepage JSON-LD describes the software and the organisation", async () => {
+    const html = await accept("/", "text/html").then((r) => r.text());
+    const graph = jsonLd(html).flatMap((d) => d["@graph"] ?? [d]);
+    const byType = Object.fromEntries(graph.map((n) => [n["@type"], n]));
+    const app = byType.SoftwareApplication;
+    assert.equal(app.name, "agentmemory");
+    assert.equal(app.url, SITE);
+    assert.equal(app.applicationCategory, "DeveloperApplication");
+    assert.equal(app.offers.price, "0");
+    assert.equal(app.installUrl, "https://www.npmjs.com/package/@agentmemory/agentmemory");
+    assert.match(app.softwareRequirements, /Node\.js 20/);
+    assert.ok(app.sameAs.includes("https://github.com/rohitg00/agentmemory"));
+    assert.match(app.keywords, /persistent memory/);
+    assert.equal(byType.SoftwareSourceCode.codeRepository, "https://github.com/rohitg00/agentmemory");
+    const org = byType.Organization;
+    assert.equal(org.url, SITE);
+    assert.equal(org.contactPoint.url, "https://github.com/rohitg00/agentmemory/issues/new");
+    for (const invented of ["address", "telephone", "email"]) {
+      assert.equal(org[invented], undefined);
+      assert.equal(org.contactPoint[invented], undefined);
+    }
+    assert.ok(byType.FAQPage);
+  });
+
+  test("homepage headings do not skip levels and start with one h1", async () => {
+    const html = await accept("/", "text/html").then((r) => r.text());
+    const levels = [...html.matchAll(/<h([1-6])[\s>]/g)].map((m) => Number(m[1]));
+    assert.equal(levels[0], 1);
+    assert.equal(levels.filter((l) => l === 1).length, 1);
+    levels.reduce((prev, level) => {
+      assert.ok(level <= prev + 1, `h${prev} followed by h${level}`);
+      return level;
+    });
+  });
+
+  test("every page uses the www origin for canonical and og:url, and keeps og:image", async () => {
+    for (const path of pageRoutes()) {
+      const res = await accept(path, "text/html");
+      assert.equal(res.status, 200, path);
+      const html = await res.text();
+      const expected = path === "/" ? SITE : `${SITE}${path}`;
+      assert.ok(html.includes(`<link rel="canonical" href="${expected}"/>`), `${path} canonical`);
+      assert.ok(html.includes(`<meta property="og:url" content="${expected}"/>`), `${path} og:url`);
+      assert.match(html, /<meta property="og:image" content="https:\/\/www\.agent-memory\.dev\/opengraph-image/, path);
+      assert.match(html, /<html lang="en"/);
+    }
+  });
+
+  test("sitemap, robots and llms.txt only name the www origin", async () => {
+    const [sitemap, robots, llms, full] = await Promise.all(
+      ["/sitemap.xml", "/robots.txt", "/llms.txt", "/llms-full.txt"].map((p) => get(p).then((r) => r.text())),
+    );
+    const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+    assert.ok(locs.length > 5 && locs.every((l) => l.startsWith(SITE)));
+    for (const path of pageRoutes()) assert.ok(locs.includes(path === "/" ? SITE : `${SITE}${path}`), `sitemap lists ${path}`);
+    assert.match(robots, /Sitemap: https:\/\/www\.agent-memory\.dev\/sitemap\.xml/);
+    for (const doc of [sitemap, robots, llms, full]) assert.ok(!/https:\/\/agent-memory\.dev/.test(doc));
+  });
+
+  test("llms.txt says when to use agentmemory and how to call it", async () => {
+    const llms = await get("/llms.txt").then((r) => r.text());
+    assert.match(llms, /^# agentmemory\n\n> /);
+    assert.match(llms, /\*\*When to use agentmemory\*\*/);
+    assert.ok(llms.includes("npm install -g @agentmemory/agentmemory@latest"));
+    assert.ok(llms.includes("`agentmemory connect <agent>`"));
+    assert.ok(llms.includes("memory_smart_search"));
+    assert.ok(llms.includes(`${SITE}/openapi.json`));
+    assert.ok(llms.includes("https://github.com/rohitg00/agentmemory/issues/new"));
+    assert.ok(llms.indexOf("**When to use agentmemory**") < llms.indexOf("\n## "), "guidance sits before the first file list");
+  });
+});
+
+describe("trust pages", () => {
+  for (const path of ["/about", "/contact"]) {
+    test(`${path} has substantial content and links to the official channels`, async () => {
+      const html = await accept(path, "text/html").then((r) => r.text());
+      const main = text(html.slice(html.indexOf("<main"), html.indexOf("</main>")));
+      assert.ok(main.length >= 500, `${path} has ${main.length} characters`);
+      assert.ok(html.includes("https://github.com/rohitg00/agentmemory"));
+      assert.ok(!/@gmail\.com|tel:|mailto:/.test(html));
+    });
+  }
+
+  test("contact page names GitHub issues and SECURITY.md", async () => {
+    const html = await accept("/contact", "text/html").then((r) => r.text());
+    assert.ok(html.includes('href="https://github.com/rohitg00/agentmemory/issues/new"'));
+    assert.ok(html.includes('href="https://github.com/rohitg00/agentmemory/blob/main/SECURITY.md"'));
+  });
+
+  test("footer links to About and Contact once each", async () => {
+    const html = await accept("/", "text/html").then((r) => r.text());
+    const footer = html.slice(html.lastIndexOf("<footer"));
+    assert.equal(footer.match(/href="\/about"/g)?.length, 1);
+    assert.equal(footer.match(/href="\/contact"/g)?.length, 1);
+  });
+});

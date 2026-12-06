@@ -1,0 +1,89 @@
+import { CLI_BIN, CONTACT_URL, MAINTAINER, NPM_PACKAGE, NPM_URL, REPO_URL, SITE_URL } from "./site";
+
+export const KEYWORDS = [
+  "agentmemory",
+  "agent memory",
+  "persistent memory for AI coding agents",
+  "AI coding agent memory",
+  "MCP memory server",
+  "Claude Code memory",
+  "Codex CLI memory",
+  "Cursor memory",
+  "local-first memory",
+  "long-term memory for LLM agents",
+];
+
+const ORG_ID = `${SITE_URL}/#organization`;
+const APP_ID = `${SITE_URL}/#software`;
+
+export function homeJsonLd(version: string, description: string) {
+  const sameAs = [REPO_URL, NPM_URL];
+  return {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": ORG_ID,
+        name: "agentmemory",
+        url: SITE_URL,
+        logo: `${SITE_URL}/logo.svg`,
+        sameAs,
+        contactPoint: {
+          "@type": "ContactPoint",
+          contactType: "customer support",
+          url: CONTACT_URL,
+        },
+      },
+      {
+        "@type": "WebSite",
+        "@id": `${SITE_URL}/#website`,
+        name: "agentmemory",
+        url: SITE_URL,
+        inLanguage: "en",
+        publisher: { "@id": ORG_ID },
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": APP_ID,
+        name: "agentmemory",
+        alternateName: NPM_PACKAGE,
+        description,
+        url: SITE_URL,
+        applicationCategory: "DeveloperApplication",
+        applicationSubCategory: "Memory server for AI coding agents",
+        operatingSystem: "macOS, Linux, Windows",
+        softwareVersion: version,
+        softwareRequirements: "Node.js 20 or newer",
+        installUrl: NPM_URL,
+        downloadUrl: NPM_URL,
+        license: "https://www.apache.org/licenses/LICENSE-2.0",
+        isAccessibleForFree: true,
+        offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+        keywords: KEYWORDS.join(", "),
+        sameAs,
+        author: { "@type": "Person", name: MAINTAINER.name, url: MAINTAINER.url },
+        publisher: { "@id": ORG_ID },
+        potentialAction: {
+          "@type": "InstallAction",
+          name: `Run the ${CLI_BIN} CLI`,
+          description: `npx -y ${NPM_PACKAGE}@latest`,
+          target: NPM_URL,
+        },
+      },
+      {
+        "@type": "SoftwareSourceCode",
+        "@id": `${SITE_URL}/#source`,
+        name: "agentmemory",
+        codeRepository: REPO_URL,
+        programmingLanguage: "TypeScript",
+        runtimePlatform: "Node.js",
+        license: "https://www.apache.org/licenses/LICENSE-2.0",
+        targetProduct: { "@id": APP_ID },
+      },
+    ],
+  };
+}
+
+export function jsonLdScript(data: unknown): string {
+  return JSON.stringify(data).replace(/</g, "\\u003c");
+}

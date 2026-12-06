@@ -3,12 +3,14 @@ import { DocPage, Prose } from "@/components/site/Doc";
 import { GATE_SOURCE, GATE_WORKFLOW } from "@/lib/trust";
 import { REPO_URL } from "@/lib/site";
 import { Durability } from "@/components/site/Durability";
+import { openGraph } from "@/lib/seo";
 
 export const metadata: Metadata = {
   title: "Security",
   description:
     "How agentmemory keeps memory local: loopback binding, auth on by default, secret redaction, file path roots, a pinned and checksummed engine, and a crash-tested release gate.",
   alternates: { canonical: "/security" },
+  openGraph: openGraph("/security"),
 };
 
 export default function SecurityPage() {

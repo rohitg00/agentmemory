@@ -13,7 +13,7 @@ const testHome = mkdtempSync(join(tmpdir(), "agentmemory-test-home-"));
 
 export default defineConfig({
   test: {
-    exclude: [...configDefaults.exclude, "integrations/orca/**"],
+    exclude: [...configDefaults.exclude, "integrations/orca/**", "website/**"],
     env: {
       HOME: testHome,
       USERPROFILE: testHome,
