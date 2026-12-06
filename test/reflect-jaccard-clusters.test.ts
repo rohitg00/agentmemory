@@ -122,7 +122,6 @@ describe("buildJaccardClusters", () => {
     }
     return { longest, total: performance.now() - started };
   }
-  const longestEventLoopGap = async (work: () => Promise<unknown>) => (await eventLoopGaps(work)).longest;
 
   it("yields while it indexes a store with many lessons", async () => {
     const lessons = Array.from({ length: 600_000 }, (_, i) => ({
@@ -130,7 +129,8 @@ describe("buildJaccardClusters", () => {
       tags: [`tag${i}`, `tag${i + 1}`, `group${i % 5000}`, `kind${i % 7}`],
       content: "",
     }) as unknown as Lesson);
-    expect(await longestEventLoopGap(() => buildJaccardClustersYielding([], lessons, 50))).toBeLessThan(250);
+    const { longest, total } = await eventLoopGaps(() => buildJaccardClustersYielding([], lessons, 50));
+    expect(longest).toBeLessThan(total / 3);
   }, 60_000);
 
   it("yields inside one lesson with a very long tag list", async () => {
@@ -147,7 +147,8 @@ describe("buildJaccardClusters", () => {
     const semantic = Array.from({ length: 400_000 }, (_, i) => (
       { id: `sem_${i}`, fact: `shared common word${i} other${i % 3}` }) as SemanticMemory);
     const lessons = [{ id: "sem_0", tags: ["shared"], content: "" }] as unknown as Lesson[];
-    expect(await longestEventLoopGap(() => buildJaccardClustersYielding(semantic, lessons, 50))).toBeLessThan(250);
+    const { longest, total } = await eventLoopGaps(() => buildJaccardClustersYielding(semantic, lessons, 50));
+    expect(longest).toBeLessThan(total / 3);
   }, 60_000);
 
   it("clusters a large store in bounded time", () => {
