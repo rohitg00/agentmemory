@@ -84,4 +84,30 @@ describe("PersonaMem dataset and QA runner", () => {
       rmSync(outDir, { recursive: true, force: true });
     }
   });
+
+  it("flags a reader on a gateway even when the unused main client points at the same gateway", async () => {
+    const { items, dataset } = await preparePersonaMem("fixture", true);
+    const adapter: Adapter<Session[]> = {
+      name: "test",
+      async init(sessions) { return sessions; },
+      async query(_question, sessions) { return [{ sessionId: sessions[0].id, score: 1 }]; },
+    };
+    const local = await startMockServer(fixtureReply);
+    const outDir = mkdtempSync(join(tmpdir(), "personamem-test-"));
+    const command = { invocation: "npm run eval:personamem", npmScript: "eval:personamem", runArgs: [] };
+    try {
+      const gateway = createChatClient({ baseUrl: local.baseUrl, apiKey: "k" });
+      await runQa({
+        benchmark: personamem, items, dataset, k: 1, outDir, adapter, adapterKey: "test", command,
+        readerModel: personamem.defaultReaderModel, client: gateway, readerClient: gateway,
+        selection: { full: true }, mock: false, concurrency: 1,
+      });
+      const blockers = JSON.parse(readFileSync(join(outDir, "summary.json"), "utf8")).comparableBlockers;
+      expect(blockers).toContain("reader uses a non-standard model endpoint");
+      expect(blockers).not.toContain("uses a non-standard model endpoint");
+    } finally {
+      await local.close();
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
 });

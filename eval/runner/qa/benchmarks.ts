@@ -18,6 +18,7 @@ export interface BuiltPrompt {
 interface ReaderBenchmark {
   readerPromptSource: string;
   defaultReaderModel: string;
+  openReaderChoice?: boolean;
   readerMaxTokens: number;
   protocolBlockers?: string[];
   reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
@@ -107,6 +108,7 @@ export function longMemEval(options: { cot: boolean }): JudgedQaBenchmark {
     readerPromptSource: LONGMEMEVAL_SOURCE + ":src/generation/run_generation.py (" + (options.cot ? "cot" : "non-cot") + ", orig-session)",
     judgePromptSource: LONGMEMEVAL_SOURCE + ":src/evaluation/evaluate_qa.py",
     defaultReaderModel: "gpt-4o-2024-08-06",
+    openReaderChoice: true,
     defaultJudgeModel: "gpt-4o-2024-08-06",
     comparableJudgeModels: ["gpt-4o-2024-08-06"],
     readerMaxTokens: 800,
@@ -203,6 +205,7 @@ export function locomo(): JudgedQaBenchmark {
     readerPromptSource: "agentmemory locomo-reader-v1, adapted from mem0ai/mem0@d85fcda0378e3e2ba8772705b075049484bd8fa8:evaluation/prompts.py ANSWER_PROMPT",
     judgePromptSource: MEM0_JUDGE_SOURCE + " ACCURACY_PROMPT",
     defaultReaderModel: "gpt-4o-mini-2024-07-18",
+    openReaderChoice: true,
     defaultJudgeModel: "gpt-4o-mini-2024-07-18",
     comparableJudgeModels: ["gpt-4o-mini-2024-07-18", "gpt-4o-mini"],
     readerMaxTokens: 200,

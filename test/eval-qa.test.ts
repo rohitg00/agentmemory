@@ -10,7 +10,7 @@ import { ensureDataset, type DatasetSpec } from "../eval/runner/qa/datasets.js";
 import { beam, eventOrderingTau, parseNugget, summarizeBeam } from "../eval/runner/qa/beam.js";
 import { BEAM_CHUNK_CHARS, BEAM_TIERS, beamHaystack, beamQuestions, loadBeam } from "../eval/runner/qa/beam-data.js";
 import { porterStem } from "../eval/runner/qa/porter.js";
-import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, type ChatClient } from "../eval/runner/qa/llm.js";
+import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, readerClientFromEnv, requestSettings, type ChatClient } from "../eval/runner/qa/llm.js";
 import { ADVERSARIAL_GOLD, loadLocomo } from "../eval/runner/qa/locomo.js";
 import { mockReply, startMockServer } from "../eval/runner/qa/mock-server.js";
 import { runQa, type QaItem, type QaRunOptions } from "../eval/runner/qa/pipeline.js";
@@ -287,8 +287,14 @@ describe("QA pipeline receipts", () => {
   it.each([
     { name: "standard settings", reason: null },
     { name: "non-standard k", k: 1, reason: "retrieval k differs from the standard k=10" },
-    { name: "non-standard reader request", reader: "other", reason: "reader model differs from the standard reader" },
-    { name: "substituted reader", reported: "other", reason: "endpoint answered with a reader model other than the standard reader" },
+    { name: "reader of choice on a provider API", reader: "claude-opus-5-5", reported: "claude-opus-5-5", reason: null },
+    { name: "substituted reader", reported: "other", reason: "endpoint answered with a reader model other than the requested reader" },
+    { name: "alias answered by its dated snapshot", reader: "gpt-4o-mini", reported: "gpt-4o-mini-2024-07-18", reason: null },
+    { name: "alias answered by another model", reader: "gpt-4o", reported: "gpt-4o-mini-2024-07-18",
+      reason: "endpoint answered with a reader model other than the requested reader" },
+    { name: "non-standard reader off the provider APIs", reader: "other", reported: "other", endpoint: "https://example.test/v1",
+      reason: ["reader model differs from the standard reader",
+        "endpoint answered with a reader model other than the standard reader", "uses a non-standard model endpoint"] },
     { name: "custom endpoint", endpoint: "https://example.test/v1", reason: "uses a non-standard model endpoint" },
     { name: "chain-of-thought prompt", cot: true, reason: "chain-of-thought reader prompt instead of the standard prompt" },
     { name: "adversarial LoCoMo", adversarial: true, reason: "includes LoCoMo adversarial questions" },
@@ -312,7 +318,7 @@ describe("QA pipeline receipts", () => {
     await runQa(run);
     const source = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8")).source;
     const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
-    const blockers = [source.dirty && "uncommitted changes in the working tree", reason].filter(Boolean);
+    const blockers = [source.dirty && "uncommitted changes in the working tree", ...[reason].flat()].filter(Boolean);
     expect(summary).toMatchObject({ completed: 1, failed: 0, comparable: blockers.length === 0, comparableBlockers: blockers });
   });
 
@@ -389,6 +395,47 @@ describe("chat client", () => {
 
   it("requires an API key for real runs", () => {
     expect(() => chatClientFromEnv({})).toThrow(/OPENAI_API_KEY is required/);
+  });
+
+  it("builds a separate reader client only from READER_BASE_URL and READER_API_KEY", () => {
+    expect(readerClientFromEnv({})).toBeNull();
+    expect(() => readerClientFromEnv({ READER_API_KEY: "k" })).toThrow(/READER_BASE_URL/);
+    expect(() => readerClientFromEnv({ READER_BASE_URL: "https://api.anthropic.com/v1" })).toThrow(/READER_API_KEY/);
+    expect(readerClientFromEnv({ READER_BASE_URL: "https://api.anthropic.com/v1/", READER_API_KEY: "k" })?.endpoint)
+      .toBe("https://api.anthropic.com/v1");
+  });
+
+  it("gives thinking Claude models a thinking allowance and no temperature", () => {
+    expect(requestSettings("claude-opus-5-5", 0, 500)).toEqual({ max_tokens: 500 + 4096 });
+    expect(requestSettings("anthropic/claude-opus-4-8", 0, 500)).toEqual({ max_tokens: 500 });
+    expect(requestSettings("claude-sonnet-5", 0, 500)).toEqual({ max_tokens: 500 + 4096 });
+    expect(requestSettings("claude-haiku-4-5-20251001", 0, 500)).toEqual({ temperature: 0, max_tokens: 500 });
+    expect(requestSettings("gpt-4o-mini-2024-07-18", 0, 500)).toEqual({ temperature: 0, max_tokens: 500 });
+  });
+
+  it("sends reader calls to the reader client and judge calls to the main client", async () => {
+    const reader = scripted(["Lot B"]);
+    const judge = scripted(["yes"]);
+    const run = options({ client: judge, readerClient: { ...reader, endpoint: "https://reader.test/v1" } });
+    const [receipt] = await runQa(run);
+    expect(receipt).toMatchObject({ status: "ok", correct: true });
+    expect(reader.prompts).toHaveLength(1);
+    expect(judge.prompts).toHaveLength(1);
+    expect(judge.prompts[0]).toContain("Model Response: Lot B");
+    const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
+    expect(manifest).toMatchObject({ endpoint: judge.endpoint, readerEndpoint: "https://reader.test/v1" });
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary.comparableBlockers).toContain("reader uses a non-standard model endpoint");
+  });
+
+  it("counts a reader of choice on the Anthropic API and records its model", async () => {
+    const reader = scripted(["Lot B"]);
+    const run = options({ client: scripted(["yes"]), readerModel: "claude-opus-5-5",
+      readerClient: { endpoint: "https://api.anthropic.com/v1", complete: async (request) => ({ ...(await reader.complete(request)), responseModel: "claude-opus-5-5" }) } });
+    await runQa(run);
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary).toMatchObject({ readerModel: "claude-opus-5-5", readerResponseModels: ["claude-opus-5-5"] });
+    expect(summary.comparableBlockers).not.toEqual(expect.arrayContaining([expect.stringMatching(/reader/)]));
   });
 
   it("retries rate limits and returns the response model and usage", async () => {
@@ -505,9 +552,11 @@ describe("review fixes", () => {
   });
 
   it("fails a reasoning answer cut off by the completion budget", async () => {
-    const truncated = Response.json({ model: "o3-mini", choices: [{ message: { content: "" }, finish_reason: "length" }] });
-    const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: vi.fn().mockResolvedValue(truncated) });
+    const truncated = () => Response.json({ model: "o3-mini", choices: [{ message: { content: "" }, finish_reason: "length" }] });
+    const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: vi.fn().mockImplementation(async () => truncated()) });
     await expect(client.complete({ model: "o3-mini", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.toMatchObject({ truncated: true });
+    await expect(client.complete({ model: "claude-opus-5-5", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.toMatchObject({ truncated: true });
+    await expect(client.complete({ model: "gpt-4o-mini", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.not.toHaveProperty("truncated");
     const reasoningReader: ChatClient = { endpoint: "https://api.test/v1", complete: async (request) => ({ text: "partial",
       responseModel: request.model, requestId: "r-cut", usage: { promptTokens: 5, completionTokens: 4106 }, latencyMs: 1, attempts: 1, truncated: true }) };
     const cut = options({ readerModel: "o3-mini", client: reasoningReader });

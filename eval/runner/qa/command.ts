@@ -8,7 +8,7 @@ import { BEAM_CHUNK_CHARS, BEAM_TIERS, loadBeam, type BeamTier } from "./beam-da
 import { prepareBeamEngine } from "./beam-engine.js";
 import { locomo, longMemEval } from "./benchmarks.js";
 import { ensureDataset, LOCOMO10, LONGMEMEVAL_S } from "./datasets.js";
-import { chatClientFromEnv, createChatClient, redact } from "./llm.js";
+import { chatClientFromEnv, readerClientFromEnv, createChatClient, redact } from "./llm.js";
 import { loadLocomo } from "./locomo.js";
 import { startMockServer, type MockServer } from "./mock-server.js";
 import { QA_DEFAULT_K, runQa, type QaItem, type QaReceipt } from "./pipeline.js";
@@ -61,6 +61,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   const useMock = values.mock || values.smoke;
   let mock: MockServer | null = null;
   const client = useMock ? createChatClient({ apiKey: "mock", baseUrl: (mock = await startMockServer()).baseUrl }) : chatClientFromEnv();
+  const readerClient = useMock ? null : readerClientFromEnv();
   try {
     const loaded = name === "beam" ? await loadBeam(tier, { data: values.data, download: !values.offline, smoke: values.smoke }) : await (async () => {
       const spec = name === "locomo" ? LOCOMO10 : LONGMEMEVAL_S;
@@ -86,7 +87,8 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     return await runQa({
       benchmark, items, adapter, adapterKey: values.adapter, k: integer("k")!, outDir: resolve(out),
       loadHaystack: loaded.loadHaystack, dataset: loaded.dataset, readerModel: values["reader-model"] ?? benchmark.defaultReaderModel,
-      judgeModel: values["judge-model"] ?? benchmark.defaultJudgeModel, client, command: commandText(argv),
+      judgeModel: values["judge-model"] ?? benchmark.defaultJudgeModel, client,
+      ...(readerClient ? { readerClient } : {}), command: commandText(argv),
       selection: { limit, stratify, full: !limit && !stratify && !values["include-adversarial"] && !values.smoke },
       mock: useMock, concurrency: integer("concurrency")!,
       config: name === "beam" ? { tier, chunkChars: BEAM_CHUNK_CHARS } :
