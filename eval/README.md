@@ -93,6 +93,59 @@ Every run directory holds:
 
 `npm run eval:qa:smoke` proves the whole path without a key or any spend: it starts a local OpenAI-compatible mock (an extractive reader and a containment judge), then runs one LongMemEval-S question per type and two LoCoMo questions per category, including adversarial. `-- --adapter agentmemory` exercises the live iii sandbox; the smoke accepts only the keyless adapters (`bm25`, `grep`, `agentmemory`). Its numbers measure the mock, not agentmemory, and its summaries say so.
 
+## BEAM: 100K, 500K, 1M and 10M
+
+From an installed checkout on Linux or macOS (Node.js, Python 3 on `PATH` for
+the official dataset's Python-literal probing questions), set `OPENAI_API_KEY`
+and run one of:
+
+```sh
+npm run eval:beam -- --tier 100K
+npm run eval:beam -- --tier 500K
+npm run eval:beam -- --tier 1M
+npm run eval:beam -- --tier 10M
+```
+
+The command builds the CLI, uses or downloads the checksum-verified pinned iii
+binary, and caches the official Parquet shards in `eval/data/beam/`. It uses
+[`Mohammadta/BEAM@3205395e`](https://huggingface.co/datasets/Mohammadta/BEAM/tree/3205395e897e7318c7b094ef4e6047b9b82dbb03)
+for the first three tiers (the paper calls 100K “128K”) and
+[`Mohammadta/BEAM-10M@9b209619`](https://huggingface.co/datasets/Mohammadta/BEAM-10M/tree/9b2096193fe74e2837e4713e483351e19817773c)
+for 10M. The manifest records the full revision and actual and expected SHA256
+for every shard. `--data /path/to/directory --offline` uses local shards and an
+installed or cached engine. The full tiers run 400, 700, 700 and 200 questions;
+budget for an answer call and multiple judge calls per question.
+
+Each conversation is ingested into a fresh agentmemory sandbox as chronological
+role/content chunks of at most 8,000 characters. The reader sees the top 10
+retrieved chunks in conversation order, not the full history or any rubrics.
+The reader and judge default to `gpt-4.1-mini-2025-04-14`; the API endpoint and
+models can be changed as above.
+
+`summary.json` → `beamScore` reports the BEAM metric, not binary accuracy.
+The [official nugget prompt](https://github.com/mohammadtavakoli78/BEAM/blob/b2da22eac88bb0874c64665f13457eb99835774a/src/prompts.py#L11547)
+scores each criterion separately as 0, 0.5 or 1; their mean is the question
+score. For event ordering, BEAM's
+[reporter](https://github.com/mohammadtavakoli78/BEAM/blob/b2da22eac88bb0874c64665f13457eb99835774a/src/evaluation/report_results.py)
+uses normalized Kendall τ-b after judge-assisted event matching; the receipts
+still include the event-ordering nugget grades. Scores are averaged within
+each conversation by ability, then across conversations and across abilities.
+Failed questions suppress the BEAM aggregate. Per-question receipts contain
+the retrieved chunk IDs, generated answer, dataset reference (or expected
+compliance), separate rubric, and each judge call's nugget score and rationale
+or event-match verdict. The manifest also records the command,
+git commit and model IDs. A subset, mock run or nonstandard judge is marked
+non-comparable.
+
+```sh
+npm run eval:beam -- --smoke
+```
+
+The smoke run uses a bundled synthetic BEAM-format fixture, real agentmemory
+retrieval, and deterministic local reader/judge stubs; it needs no API key or
+benchmark dataset download. The first run may download iii. Its receipts
+verify the pipeline only, not benchmark performance.
+
 ## Metrics and receipts
 
 Each adapter starts fresh for each question. Ranked IDs are deduplicated before taking the first k distinct source sessions.

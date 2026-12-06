@@ -3,9 +3,10 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } fro
 import { join, resolve } from "node:path";
 import { fingerprint } from "../fingerprint.js";
 import type { Adapter, RankedDoc, Session } from "../types.js";
-import type { QaBenchmark } from "./benchmarks.js";
-import type { DatasetReceipt } from "./datasets.js";
-import { redact, requestSettings, type ChatClient, type ChatResult } from "./llm.js";
+import { judgeBeam, summarizeBeam, type BeamJudgeReceipt } from "./beam.js";
+import type { BuiltPrompt, QaBenchmark } from "./benchmarks.js";
+import type { DatasetBundleReceipt, DatasetReceipt } from "./datasets.js";
+import { BUDGET_EXHAUSTED, redact, requestSettings, type ChatClient, type ChatResult } from "./llm.js";
 
 export interface QaItem {
   id: string;
@@ -19,6 +20,7 @@ export interface QaItem {
   goldSessionIds: string[];
   unresolvedEvidence?: string[];
   haystack: Session[];
+  rubric?: string[];
   speakers?: string[];
 }
 
@@ -31,11 +33,12 @@ export interface RetrievedContext {
 export interface QaRunOptions {
   benchmark: QaBenchmark;
   items: QaItem[];
+  loadHaystack?: (groupKey: string) => Promise<Session[]>;
   adapter: Adapter;
   adapterKey: string;
   k: number;
   outDir: string;
-  dataset: DatasetReceipt;
+  dataset: DatasetReceipt | DatasetBundleReceipt;
   readerModel: string;
   judgeModel: string;
   client: ChatClient;
@@ -48,7 +51,7 @@ export interface QaRunOptions {
 
 type Phase = "init" | "retrieve" | "answer" | "judge" | "teardown";
 
-interface ModelCall {
+export interface ModelCall {
   promptId: string;
   promptSha256: string;
   model: string;
@@ -72,6 +75,7 @@ export interface QaReceipt {
   error?: string;
   question: string;
   goldAnswer: string;
+  rubric?: string[];
   retrieval: {
     adapter: string;
     k: number;
@@ -85,6 +89,7 @@ export interface QaReceipt {
   };
   reader: ModelCall | null;
   judge: (ModelCall & { correct: boolean }) | null;
+  rubricJudge?: BeamJudgeReceipt;
   correct: boolean;
   scores: Record<string, number>;
 }
@@ -95,23 +100,21 @@ function errorText(error: unknown): string {
   return redact(error instanceof Error ? error.message : String(error));
 }
 
-function distinctTopK(ranked: RankedDoc[], item: QaItem, k: number): RankedDoc[] {
+function distinctTopK(ranked: RankedDoc[], sessions: Map<string, Session>, k: number): RankedDoc[] {
   if (!Array.isArray(ranked) || ranked.some((r) => !r || typeof r.sessionId !== "string" || typeof r.score !== "number" ||
       !Number.isFinite(r.score))) {
     throw new Error("Adapter returned malformed results");
   }
-  const corpus = new Set(item.haystack.map((s) => s.id));
-  if (ranked.some((r) => !corpus.has(r.sessionId))) throw new Error("Adapter returned an unknown source");
+  if (ranked.some((r) => !sessions.has(r.sessionId))) throw new Error("Adapter returned an unknown source");
   const seen = new Set<string>();
   return ranked.filter((r) => !seen.has(r.sessionId) && seen.add(r.sessionId)).slice(0, k);
 }
 
-const BUDGET_EXHAUSTED = "Reasoning model used its whole completion budget before finishing";
-
-async function call(client: ChatClient, model: string, prompt: { id: string; text: string; json?: boolean },
+async function call(client: ChatClient, model: string, prompt: BuiltPrompt,
   maxTokens: number): Promise<ModelCall> {
-  const result = await client.complete({ model, prompt: prompt.text, temperature: 0, maxTokens, json: prompt.json });
-  return { promptId: prompt.id, promptSha256: sha256(prompt.text), model, responseModel: result.responseModel,
+  const result = await client.complete({ model, prompt: prompt.text, system: prompt.system, temperature: 0, maxTokens, json: prompt.json });
+  const promptSha256 = sha256(prompt.system ? JSON.stringify([prompt.system, prompt.text]) : prompt.text);
+  return { promptId: prompt.id, promptSha256, model, responseModel: result.responseModel,
     requestId: result.requestId, usage: result.usage, latencyMs: result.latencyMs, attempts: result.attempts, output: result.text,
     ...(result.truncated ? { truncated: true } : {}) };
 }
@@ -120,20 +123,20 @@ function emptyReceipt(item: QaItem, adapter: string, k: number, ingestionMs: num
   return {
     questionId: item.id, groupKey: item.groupKey, questionType: item.type, category: item.category ?? null,
     answerability: item.answerability, status: "ok", question: item.question, goldAnswer: item.answer,
+    ...(item.rubric ? { rubric: item.rubric } : {}),
     retrieval: { adapter, k, ingestionMs, latencyMs: 0, hit: null, recallAll: null, contextChars: 0, sessions: [] },
     reader: null, judge: null, correct: false, scores: {},
   };
 }
 
-async function evaluate(options: QaRunOptions, item: QaItem, state: unknown, ingestionMs: number): Promise<QaReceipt> {
+async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<string, Session>, state: unknown, ingestionMs: number): Promise<QaReceipt> {
   const { benchmark, adapter, k } = options;
   const receipt = emptyReceipt(item, adapter.name, k, ingestionMs);
   let phase: Phase = "retrieve";
   try {
     const start = performance.now();
-    const top = distinctTopK(await adapter.query(item.question, state, k, item.timestamp), item, k);
+    const top = distinctTopK(await adapter.query(item.question, state, k, item.timestamp), sessions, k);
     receipt.retrieval.latencyMs = performance.now() - start;
-    const sessions = new Map(item.haystack.map((s) => [s.id, s]));
     const gold = new Set(item.goldSessionIds);
     const contexts = top.map((r): RetrievedContext => {
       const session = sessions.get(r.sessionId)!;
@@ -152,13 +155,20 @@ async function evaluate(options: QaRunOptions, item: QaItem, state: unknown, ing
     receipt.reader = await call(options.client, options.readerModel, benchmark.reader(item, contexts), benchmark.readerMaxTokens);
     if (receipt.reader.truncated) throw new Error(BUDGET_EXHAUSTED);
     const hypothesis = receipt.reader.output.trim();
-    receipt.scores = benchmark.scores?.(item, hypothesis) ?? {};
+    if (benchmark.name !== "beam") receipt.scores = benchmark.scores?.(item, hypothesis) ?? {};
     phase = "judge";
-    const judged = await call(options.client, options.judgeModel, benchmark.judge(item, hypothesis), benchmark.judgeMaxTokens);
-    receipt.judge = { ...judged, correct: false };
-    if (judged.truncated) throw new Error(BUDGET_EXHAUSTED);
-    receipt.judge.correct = benchmark.parseJudge(judged.output);
-    receipt.correct = receipt.judge.correct;
+    const requestJudge = (prompt: BuiltPrompt) => call(options.client, options.judgeModel, prompt, benchmark.judgeMaxTokens);
+    if (benchmark.name === "beam") {
+      receipt.rubricJudge = { nuggets: [], eventMatches: [] };
+      receipt.scores = await judgeBeam(item, hypothesis, receipt.rubricJudge, requestJudge);
+      receipt.correct = receipt.scores.beam === 1;
+    } else {
+      const judged = await requestJudge(benchmark.judge(item, hypothesis));
+      receipt.judge = { ...judged, correct: false };
+      if (judged.truncated) throw new Error(BUDGET_EXHAUSTED);
+      receipt.judge.correct = benchmark.parseJudge(judged.output);
+      receipt.correct = receipt.judge.correct;
+    }
   } catch (error) {
     receipt.status = "error";
     receipt.phase = phase;
@@ -183,6 +193,11 @@ function rate(values: boolean[]): number | null {
   return values.length ? values.filter(Boolean).length / values.length : null;
 }
 
+function judgeCalls(receipt: QaReceipt): ModelCall[] {
+  return receipt.rubricJudge ? [...receipt.rubricJudge.nuggets, ...receipt.rubricJudge.eventMatches]
+    : receipt.judge ? [receipt.judge] : [];
+}
+
 export function summarize(receipts: QaReceipt[], planned: number) {
   const byType: Record<string, { questions: number; correct: number; failed: number; accuracy: number }> = {};
   for (const r of receipts) {
@@ -194,8 +209,8 @@ export function summarize(receipts: QaReceipt[], planned: number) {
   for (const bucket of Object.values(byType)) bucket.accuracy = bucket.correct / bucket.questions;
   const types = Object.values(byType);
   const f1 = receipts.map((r) => r.scores.f1).filter((v): v is number => typeof v === "number");
-  const usage = (pick: (r: QaReceipt) => ModelCall | null) => receipts.reduce((total, r) => {
-    const u = pick(r)?.usage;
+  const usage = (calls: ModelCall[]) => calls.reduce((total, modelCall) => {
+    const u = modelCall.usage;
     return u ? { promptTokens: total.promptTokens + u.promptTokens, completionTokens: total.completionTokens + u.completionTokens } : total;
   }, { promptTokens: 0, completionTokens: 0 });
   return {
@@ -209,7 +224,7 @@ export function summarize(receipts: QaReceipt[], planned: number) {
       hitRate: rate(receipts.flatMap((r) => r.retrieval.hit === null ? [] : [r.retrieval.hit])),
       recallAllRate: rate(receipts.flatMap((r) => r.retrieval.recallAll === null ? [] : [r.retrieval.recallAll])),
     },
-    usage: { reader: usage((r) => r.reader), judge: usage((r) => r.judge) },
+    usage: { reader: usage(receipts.flatMap((r) => r.reader ? [r.reader] : [])), judge: usage(receipts.flatMap(judgeCalls)) },
   };
 }
 
@@ -229,14 +244,15 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     schemaVersion: 1,
     metricVersion: benchmark.name + "-qa-v1",
     benchmark: benchmark.name,
-    scope: "retrieve top-k sessions -> reader model answers from retrieved transcripts -> LLM judge labels the answer",
+    scope: "retrieve top-k sessions -> reader model answers from retrieved transcripts -> LLM judge grades the answer",
     startedAt: new Date().toISOString(),
     command: options.command,
     source,
     dataset: options.dataset,
     selection: { ...options.selection, questions: items.length, selectedQuestionIds: items.map((q) => q.id) },
     adapter: { key: options.adapterKey, name: adapter.name, k, retrievalUnit: "top k distinct source sessions",
-      contextSource: "full transcripts of the retrieved sessions, ordered by session date" },
+      contextSource: benchmark.name === "beam" ? "retrieved role/content chunks in conversation order" :
+        "full transcripts of the retrieved sessions, ordered by session date" },
     reader: { model: options.readerModel, temperature: 0, maxTokens: benchmark.readerMaxTokens,
       request: requestSettings(options.readerModel, 0, benchmark.readerMaxTokens), promptSource: benchmark.readerPromptSource },
     judge: { model: options.judgeModel, temperature: 0, maxTokens: benchmark.judgeMaxTokens,
@@ -258,13 +274,16 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     appendFileSync(join(outDir, "hypotheses.jsonl"), JSON.stringify({ question_id: receipt.questionId,
       hypothesis: receipt.reader && !receipt.reader.truncated ? receipt.reader.output.trim() : "" }) + "\n");
     console.log(benchmark.name + " " + receipt.questionId + " " + receipt.status +
-      (receipt.status === "ok" ? " correct=" + receipt.correct : " " + receipt.phase + ": " + receipt.error));
+      (receipt.status === "ok" ? (benchmark.name === "beam" ? "" : " correct=" + receipt.correct) : " " + receipt.phase + ": " + receipt.error));
   };
   for (const group of groups.values()) {
     const start = performance.now();
     let state: unknown;
+    let sessions: Map<string, Session>;
     try {
-      state = await adapter.init(group[0].haystack, options.config);
+      const haystack = options.loadHaystack ? await options.loadHaystack(group[0].groupKey) : group[0].haystack;
+      sessions = new Map(haystack.map((s) => [s.id, s]));
+      state = await adapter.init(haystack, options.config);
     } catch (error) {
       const ingestionMs = performance.now() - start;
       for (const item of group) {
@@ -273,7 +292,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       continue;
     }
     const ingestionMs = performance.now() - start;
-    let results = await pool(group, options.concurrency, (item) => evaluate(options, item, state, ingestionMs));
+    let results = await pool(group, options.concurrency, (item) => evaluate(options, item, sessions, state, ingestionMs));
     if (adapter.teardown) {
       try {
         await adapter.teardown(state);
@@ -292,12 +311,13 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     !options.dataset.pinned && "dataset does not match the pinned SHA256",
     !options.selection.full && "subset of the benchmark questions",
     !benchmark.comparableJudgeModels.includes(options.judgeModel) && "judge model differs from the standard judge",
-    receipts.some((r) => r.judge?.responseModel && !benchmark.comparableJudgeModels.includes(r.judge.responseModel)) &&
+    receipts.flatMap(judgeCalls).some((call) => call.responseModel && !benchmark.comparableJudgeModels.includes(call.responseModel)) &&
       "endpoint answered with a judge model other than the standard judge",
     summary.failed > 0 && "failed questions",
   ].filter((b): b is string => typeof b === "string");
   writeFileSync(join(outDir, "summary.json"), JSON.stringify({
-    ...summary, comparable: blockers.length === 0, comparableBlockers: blockers, finishedAt: new Date().toISOString(),
+    ...summary, ...(benchmark.name === "beam" ? { beamScore: summarizeBeam(receipts) } : {}),
+    comparable: blockers.length === 0, comparableBlockers: blockers, finishedAt: new Date().toISOString(),
     claim: blockers.length ? "Not leaderboard-comparable: " + blockers.join("; ") + "." :
       "Full pinned benchmark run with the standard judge; cite with manifest.json and receipts.ndjson.",
   }, null, 2) + "\n", { flag: "wx" });

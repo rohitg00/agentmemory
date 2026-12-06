@@ -8,10 +8,10 @@ export interface BuiltPrompt {
   id: string;
   text: string;
   json?: boolean;
+  system?: string;
 }
 
-export interface QaBenchmark {
-  name: "longmemeval-s" | "locomo";
+export interface QaBenchmarkConfig {
   readerPromptSource: string;
   judgePromptSource: string;
   defaultReaderModel: string;
@@ -20,10 +20,16 @@ export interface QaBenchmark {
   readerMaxTokens: number;
   judgeMaxTokens: number;
   reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
+}
+
+interface BinaryQaBenchmark extends QaBenchmarkConfig {
+  name: "longmemeval-s" | "locomo";
   judge(item: QaItem, hypothesis: string): BuiltPrompt;
   parseJudge(text: string): boolean;
   scores?(item: QaItem, hypothesis: string): Record<string, number>;
 }
+
+export type QaBenchmark = BinaryQaBenchmark | (QaBenchmarkConfig & { name: "beam" });
 
 export function fill(template: string, values: string[]): string {
   let index = 0;
@@ -68,7 +74,7 @@ export function longMemEvalJudgeTemplate(item: QaItem): { id: string; template: 
   throw new Error("No official LongMemEval judge prompt for question type " + item.type);
 }
 
-export function longMemEval(options: { cot: boolean }): QaBenchmark {
+export function longMemEval(options: { cot: boolean }): BinaryQaBenchmark {
   return {
     name: "longmemeval-s",
     readerPromptSource: LONGMEMEVAL_SOURCE + ":src/generation/run_generation.py (" + (options.cot ? "cot" : "non-cot") + ", orig-session)",
@@ -164,7 +170,7 @@ export function parseLabel(text: string): boolean {
   return label === "CORRECT";
 }
 
-export function locomo(): QaBenchmark {
+export function locomo(): BinaryQaBenchmark {
   return {
     name: "locomo",
     readerPromptSource: "agentmemory locomo-reader-v1, adapted from mem0ai/mem0@d85fcda0378e3e2ba8772705b075049484bd8fa8:evaluation/prompts.py ANSWER_PROMPT",

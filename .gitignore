@@ -31,6 +31,8 @@ eval/reports/
 eval/data/longmemeval/
 # LoCoMo download is fetched on demand at its pinned revision
 eval/data/locomo/
+# BEAM parquet downloads are fetched on demand at pinned revisions
+eval/data/beam/
 
 benchmark/results/capture-costs-*
 

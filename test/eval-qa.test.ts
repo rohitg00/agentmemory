@@ -7,6 +7,8 @@ import {
   dateSortKey, fill, locomo, locomoF1, locomoHistory, longMemEval, longMemEvalJudgeTemplate, normalizeAnswer, parseLabel, tokenF1,
 } from "../eval/runner/qa/benchmarks.js";
 import { ensureDataset, type DatasetSpec } from "../eval/runner/qa/datasets.js";
+import { beam, eventOrderingTau, parseNugget, summarizeBeam } from "../eval/runner/qa/beam.js";
+import { BEAM_CHUNK_CHARS, BEAM_TIERS, beamHaystack, beamQuestions, loadBeam } from "../eval/runner/qa/beam-data.js";
 import { porterStem } from "../eval/runner/qa/porter.js";
 import { chatClientFromEnv, createChatClient, type ChatClient } from "../eval/runner/qa/llm.js";
 import { ADVERSARIAL_GOLD, loadLocomo } from "../eval/runner/qa/locomo.js";
@@ -66,6 +68,113 @@ function options(overrides: Partial<QaRunOptions>): QaRunOptions {
     selection: { full: true }, mock: false, concurrency: 2, ...overrides,
   };
 }
+
+describe("BEAM loading and judging", () => {
+  it("loads the pinned local fixture and separate production shard pins", async () => {
+    const loaded = await loadBeam("100K", { download: false, smoke: true });
+    expect(loaded.dataset).toMatchObject({ pinned: true, revision: "agentmemory/beam-fixture@v1",
+      files: [{ file: "100k.json", sha256: expect.stringMatching(/^[a-f0-9]{64}$/), downloaded: false }] });
+    expect(Object.values(BEAM_TIERS).map((shards) => shards.length)).toEqual([1, 1, 1, 2]);
+    expect(BEAM_TIERS["10M"].every((shard) => shard.revision.startsWith("Mohammadta/BEAM-10M@"))).toBe(true);
+    expect(loaded.items).toHaveLength(2);
+    expect(loaded.items[0]).toMatchObject({ groupKey: "smoke", id: "smoke/information_extraction-1", rubric: ["turquoise", "observatory"] });
+    const history = await loaded.loadHaystack("smoke");
+    expect(history.map((s) => s.id)).toEqual(["smoke/chunk-1", "smoke/chunk-2"]);
+    expect(history[0].content).toBe("user: The observatory access badge is turquoise.\nassistant: I have noted the observatory badge color.");
+    expect(() => beamQuestions("c", { abstention: [{ question: "No evidence?", rubric: [] }] })).toThrow(/rubric/);
+  });
+
+  it("flattens 10M plans and turns chronologically and bounds chunks without losing text", () => {
+    const msg = (role: string, content: string) => ({ role, content, time_anchor: "hidden date", id: 1 });
+    const large = "a".repeat(BEAM_CHUNK_CHARS - 7) + "😀 at the end";
+    const history = beamHaystack([
+      { "plan-1": [{ turns: [[msg("user", large)], [msg("assistant", "first reply")]] }], "plan-2": null },
+      { "plan-2": [{ turns: [[msg("user", "second plan")]] }], "plan-1": null },
+    ], "chat", "10M");
+    expect(history.every((s) => s.content.length <= BEAM_CHUNK_CHARS)).toBe(true);
+    expect(history[0].content).toBe("user: " + "a".repeat(BEAM_CHUNK_CHARS - 7));
+    expect(history[1].content).toBe("😀 at the end\nassistant: first reply");
+    expect(history[2].content).toBe("user: second plan");
+  });
+
+  it("uses the official reference fields instead of substituting rubric text", () => {
+    const probe = { question: "What was discussed?", rubric: ["Independent grading criterion"] };
+    const items = beamQuestions("c", {
+      information_extraction: [{ ...probe, answer: "My first sprint ends on March 29." }],
+      summarization: [{ ...probe, ideal_summary: "The project progressed from setup to launch." }],
+      instruction_following: [{ ...probe, expected_compliance: "Respond with syntax-highlighted examples." }],
+    });
+    expect(items.map(({ answer }) => answer)).toEqual([
+      "My first sprint ends on March 29.", "The project progressed from setup to launch.", "Respond with syntax-highlighted examples.",
+    ]);
+    expect(items.every(({ rubric }) => rubric?.[0] === probe.rubric[0])).toBe(true);
+    expect(() => beamQuestions("c", { information_extraction: [probe] })).toThrow(/reference answer/);
+  });
+
+  it("validates the official grade scale and computes tie-adjusted event ordering", () => {
+    expect(parseNugget('```json\n{"score":0.5,"reason":"partial"}\n```')).toEqual({ score: 0.5, reason: "partial" });
+    expect(() => parseNugget('{"score":0.25,"reason":"invalid"}')).toThrow(/score/);
+    expect(() => parseNugget('{"score":1}')).toThrow(/reason/);
+    expect(eventOrderingTau(["a", "b", "c"], ["a", "b", "c"])).toBe(1);
+    expect(eventOrderingTau(["a", "b", "c"], ["c", "b", "a"])).toBe(0);
+    expect(eventOrderingTau(["a", "b", "c"], ["a"])).toBeCloseTo((1 + 2 / Math.sqrt(6)) / 2);
+  });
+
+  it.each([
+    ["information_extraction", { nuggets: [{ truncated: true, score: null, reason: null }], eventMatches: [] }],
+    ["event_ordering", { nuggets: [], eventMatches: [{ truncated: true, equivalent: null }] }],
+  ])("keeps a truncated BEAM %s judge call without scoring it", async (type, rubricJudge) => {
+    const base = scripted(["Yes", type === "event_ordering" ? "yes" : '{"score":1,"reason":"present"}']);
+    const complete: ChatClient["complete"] = async (request) => {
+      const call = await base.complete(request);
+      return request.model === "o3-mini" ? { ...call, truncated: true } : call;
+    };
+    const receipts = await runQa(options({ benchmark: beam, items: [item({ type, rubric: ["criterion"] })],
+      judgeModel: "o3-mini", client: { ...base, complete } }));
+    expect(receipts[0]).toMatchObject({ status: "error", phase: "judge", correct: false, rubricJudge,
+      error: expect.stringContaining("whole completion budget") });
+    expect(receipts[0].scores).toEqual({});
+    expect(summarizeBeam(receipts).overall).toBeNull();
+  });
+
+  it("prints reproducible receipts for nugget calls and aggregates their fractional scores", async () => {
+    const loaded = await loadBeam("100K", { download: false, smoke: true });
+    const client = scripted(["Turquoise", '{"score":1,"reason":"color present"}', '{"score":0.5,"reason":"indirect"}']);
+    const invocation = "npm run eval:beam -- --smoke";
+    const runOptions = options({ ...loaded, items: loaded.items.slice(0, 1), benchmark: beam, client,
+      adapter: fixedAdapter(["smoke/chunk-2", "smoke/chunk-1"]), readerModel: "beam-reader",
+      judgeModel: beam.defaultJudgeModel, command: { invocation, npmScript: "eval:beam", runArgs: ["--smoke"] },
+      mock: true, selection: { full: false }, concurrency: 1 });
+    const [receipt] = await runQa(runOptions);
+    expect(client.prompts[0].indexOf("observatory access badge")).toBeLessThan(client.prompts[0].indexOf("greenhouse entrance sign"));
+    expect(client.prompts[1]).toContain("RUBRIC CRITERION (what to check): turquoise");
+    const read = (name: string) => JSON.parse(readFileSync(join(runOptions.outDir, name), "utf8"));
+    expect(read("manifest.json")).toMatchObject({ command: { invocation }, source: { revision: expect.stringMatching(/^[a-f0-9]{40}$/) },
+      dataset: loaded.dataset, reader: { model: "beam-reader" }, judge: { model: beam.defaultJudgeModel } });
+    expect(read("manifest.json")).toMatchObject({
+      adapter: { contextSource: "retrieved role/content chunks in conversation order" },
+      reader: { request: { temperature: 0, max_tokens: beam.readerMaxTokens } },
+      judge: { request: { temperature: 0, max_tokens: beam.judgeMaxTokens } },
+    });
+    expect(read("receipts.ndjson")).toMatchObject({
+      question: "What color is the observatory access badge?", goldAnswer: "Turquoise.", rubric: ["turquoise", "observatory"],
+      retrieval: { sessions: [
+        expect.objectContaining({ sessionId: "smoke/chunk-2" }), expect.objectContaining({ sessionId: "smoke/chunk-1" }),
+      ] }, reader: { output: "Turquoise" },
+      rubricJudge: { nuggets: [
+        expect.objectContaining({ criterion: "turquoise", score: 1, reason: "color present", model: beam.defaultJudgeModel }),
+        expect.objectContaining({ criterion: "observatory", score: 0.5, reason: "indirect" }),
+      ] }, scores: { beam: 0.75 },
+    });
+    expect(read("summary.json")).toMatchObject({ comparable: false, beamScore: { overall: 0.75, byType: { information_extraction: 0.75 } },
+      usage: { judge: { promptTokens: 20, completionTokens: 4 } } });
+    expect(summarizeBeam([receipt, { ...receipt, scores: { beam: 0.25 } },
+      { ...receipt, groupKey: "other", scores: { beam: 1 } },
+      { ...receipt, questionType: "event_ordering", scores: { beam: 0.25 } },
+    ])).toEqual({ overall: 0.5, byType: { information_extraction: 0.75, event_ordering: 0.25 } });
+    expect(summarizeBeam([{ ...receipt, status: "error" }]).overall).toBeNull();
+  });
+});
 
 describe("LongMemEval QA prompts", () => {
   it("fills positional templates exactly once without re-expanding values", () => {

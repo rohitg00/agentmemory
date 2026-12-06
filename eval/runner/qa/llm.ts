@@ -1,6 +1,7 @@
 export interface ChatRequest {
   model: string;
   prompt: string;
+  system?: string;
   temperature: number;
   maxTokens: number;
   json?: boolean;
@@ -44,6 +45,7 @@ export function redact(text: string): string {
 
 const REASONING_MODEL = /^(?:[\w-]+\/)?(?:o\d|gpt-5)/i;
 const REASONING_ALLOWANCE = 4096;
+export const BUDGET_EXHAUSTED = "Reasoning model used its whole completion budget before finishing";
 
 export function requestSettings(model: string, temperature: number, maxTokens: number): Record<string, number> {
   return REASONING_MODEL.test(model)
@@ -99,7 +101,10 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
     endpoint,
     async complete(request) {
       const payload: Record<string, unknown> = {
-        model: request.model, messages: [{ role: "user", content: request.prompt }],
+        model: request.model, messages: [
+          ...(request.system ? [{ role: "system", content: request.system }] : []),
+          { role: "user", content: request.prompt },
+        ],
         n: 1,
         ...requestSettings(request.model, request.temperature, request.maxTokens),
       };
