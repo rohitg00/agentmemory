@@ -1,6 +1,7 @@
 import { porterStem } from "./porter.js";
 import {
-  LOCOMO_JUDGE, LONGMEMEVAL_JUDGE, LONGMEMEVAL_READER, LONGMEMEVAL_READER_COT, LONGMEMEVAL_SOURCE, MEM0_JUDGE_SOURCE,
+  LOCOMO_JUDGE, LONGMEMEVAL_CON, LONGMEMEVAL_JUDGE, LONGMEMEVAL_READER, LONGMEMEVAL_READER_COT, LONGMEMEVAL_SOURCE,
+  MEM0_JUDGE_SOURCE,
 } from "./templates.js";
 import type { QaItem, RetrievedContext } from "./pipeline.js";
 
@@ -21,6 +22,9 @@ interface ReaderBenchmark {
   openReaderChoice?: boolean;
   readerMaxTokens: number;
   protocolBlockers?: string[];
+  contextSource?: string;
+  noteMaxTokens?: number;
+  note?(item: QaItem, context: RetrievedContext): BuiltPrompt;
   reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
 }
 
@@ -85,9 +89,44 @@ function byDate(contexts: RetrievedContext[]): RetrievedContext[] {
   return [...contexts].sort((a, b) => dateSortKey(a.timestamp).localeCompare(dateSortKey(b.timestamp)));
 }
 
-export function longMemEvalHistory(contexts: RetrievedContext[]): string {
-  return byDate(contexts).map((c, i) =>
-    "\n### Session " + (i + 1) + ":\nSession Date: " + (c.timestamp ?? "") + "\nSession Content:\n" + c.content + "\n").join("");
+export type HistoryFormat = "nl" | "json";
+
+function pythonJsonString(text: string): string {
+  return JSON.stringify(text).replace(/[^\x20-\x7e]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+export function pythonJsonDumps(value: unknown): string {
+  if (typeof value === "string") return pythonJsonString(value);
+  if (Array.isArray(value)) return "[" + value.map(pythonJsonDumps).join(", ") + "]";
+  if (value && typeof value === "object") {
+    return "{" + Object.entries(value).map(([key, v]) => pythonJsonString(key) + ": " + pythonJsonDumps(v)).join(", ") + "}";
+  }
+  return JSON.stringify(value);
+}
+
+function sessionTurns(context: RetrievedContext): Array<{ role: string; content: string }> {
+  if (!context.turns) throw new Error("LongMemEval history needs the session's turns");
+  return context.turns.map((t) => ({ role: t.role, content: t.content }));
+}
+
+function sessionString(context: RetrievedContext, format: HistoryFormat): string {
+  if (context.note !== undefined) {
+    if (format !== "json") throw new Error("LongMemEval reading notes use the json history format");
+    return "\n" + pythonJsonDumps({ session_summary: context.note });
+  }
+  if (format === "json") return "\n" + pythonJsonDumps(sessionTurns(context));
+  if (!context.turns) return context.content;
+  return context.turns.map((t) => "\n\n" + t.role + ": " + t.content.trim()).join("");
+}
+
+function eachSourceDate(context: RetrievedContext): RetrievedContext[] {
+  if (!context.additionalTimestamps || (!context.turns && context.note === undefined)) return [context];
+  return [context, ...context.additionalTimestamps.map((timestamp) => ({ ...context, timestamp }))];
+}
+
+export function longMemEvalHistory(contexts: RetrievedContext[], format: HistoryFormat = "nl"): string {
+  return byDate(contexts.flatMap(eachSourceDate)).map((c, i) =>
+    "\n### Session " + (i + 1) + ":\nSession Date: " + (c.timestamp ?? "") + "\nSession Content:\n" + sessionString(c, format) + "\n").join("");
 }
 
 export function longMemEvalJudgeTemplate(item: QaItem): { id: string; template: string } {
@@ -101,22 +140,42 @@ export function longMemEvalJudgeTemplate(item: QaItem): { id: string; template: 
   throw new Error("No official LongMemEval judge prompt for question type " + item.type);
 }
 
-export function longMemEval(options: { cot: boolean }): JudgedQaBenchmark {
+export interface LongMemEvalOptions {
+  cot: boolean;
+  historyFormat?: HistoryFormat;
+  con?: boolean;
+}
+
+export function longMemEval(options: LongMemEvalOptions): JudgedQaBenchmark {
+  const format = options.historyFormat ?? "nl";
+  if (format !== "nl" && format !== "json") throw new Error("history format must be nl or json");
+  if (options.con && format !== "json") throw new Error("LongMemEval chain-of-note needs the json history format");
+  const variant = [options.cot ? "cot" : "non-cot", format + " history", ...(options.con ? ["chain-of-note"] : [])].join(", ");
   return {
     name: "longmemeval-s",
-    protocolBlockers: options.cot ? ["chain-of-thought reader prompt instead of the standard prompt"] : [],
-    readerPromptSource: LONGMEMEVAL_SOURCE + ":src/generation/run_generation.py (" + (options.cot ? "cot" : "non-cot") + ", orig-session)",
+    protocolBlockers: [
+      ...(options.cot ? ["chain-of-thought reader prompt instead of the standard prompt"] : []),
+      ...(format === "json" ? ["json session history instead of the standard natural-language history"] : []),
+      ...(options.con ? ["chain-of-note reading notes instead of the retrieved transcripts"] : []),
+    ],
+    readerPromptSource: LONGMEMEVAL_SOURCE + ":src/generation/run_generation.py (" + variant + ")",
     judgePromptSource: LONGMEMEVAL_SOURCE + ":src/evaluation/evaluate_qa.py",
     defaultReaderModel: "gpt-4o-2024-08-06",
     openReaderChoice: true,
     defaultJudgeModel: "gpt-4o-2024-08-06",
     comparableJudgeModels: ["gpt-4o-2024-08-06"],
-    readerMaxTokens: 800,
+    readerMaxTokens: options.cot ? 800 : 500,
     judgeMaxTokens: 10,
+    ...(options.con ? {
+      contextSource: "reader-model reading notes on each retrieved session, ordered by session date",
+      noteMaxTokens: 500,
+      note: (item: QaItem, context: RetrievedContext): BuiltPrompt => ({ id: "longmemeval-con-note",
+        text: fill(LONGMEMEVAL_CON, [context.timestamp ?? "", pythonJsonDumps(sessionTurns(context)), item.timestamp ?? "", item.question]) }),
+    } : {}),
     reader(item, contexts) {
-      return { id: "longmemeval-reader-" + (options.cot ? "cot" : "direct"),
+      return { id: "longmemeval-reader-" + (options.cot ? "cot" : "direct") + "-" + format + (options.con ? "-con" : ""),
         text: fill(options.cot ? LONGMEMEVAL_READER_COT : LONGMEMEVAL_READER,
-          [longMemEvalHistory(contexts), item.timestamp ?? "", item.question]) };
+          [longMemEvalHistory(contexts, format), item.timestamp ?? "", item.question]) };
     },
     judge(item, hypothesis) {
       const { id, template } = longMemEvalJudgeTemplate(item);

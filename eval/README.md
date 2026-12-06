@@ -21,6 +21,44 @@ Each HTTP case launches the actual built CLI in a new temporary home, state dire
 
 The old sourced `eval/scripts/sandbox.sh` now prints these instructions and exits without creating or deleting state. Do not run evaluations against a personal memory store.
 
+## ATM-Bench: evidence retrieval
+
+[ATM-Bench](https://github.com/JingbiaoMei/ATM-Bench) tests retrieval of evidence
+from a shared archive of emails, photos and videos. This harness indexes all
+11,034 items once using AgentMemory's local BM25 component, then retrieves up to
+10 evidence IDs per question. It uses released email text and precomputed media
+captions, OCR, tags, timestamps and locations. It does not start a daemon,
+download raw media, generate answers or call any model APIs.
+
+After `npm install`, with Python 3.8+ available as `python3`, run:
+
+```sh
+npm run eval:atmbench:smoke
+npm run eval:atmbench
+npm run eval:atmbench -- --split hard
+```
+
+The first command exercises the same retrieval and scoring code with a
+synthetic fixture (no network). The second scores all 1,013 questions; the hard
+split scores the 31 released hard questions against the same corpus. The real
+commands download the pinned public release from
+[Hugging Face](https://huggingface.co/datasets/Jingbiao/ATM-Bench/tree/78e826dc07e97466b2f54443831ef9a83ab8b27c)
+(CC BY-NC 4.0). Use `--offline` to require cached files under
+`eval/data/atmbench/`; cached and downloaded files must match their pinned SHA256s.
+
+The vendored [official scorer](https://github.com/JingbiaoMei/ATM-Bench/blob/ef4e5dff1a47ec71213a06e359f02753defa8fb1/memqa/utils/evaluator/evaluate_retrieval/comprehensive_eval.py)
+computes **recall@10** as the mean fraction of distinct gold IDs retrieved in
+the first ten results per question. The harness separately reports
+**any-evidence hit@10**, the fraction of questions with at least one gold ID
+in the first ten results. This is what [HydraDB's report](https://benchmarks.hydradb.com/atm-bench)
+calls recall@10; compare only this second metric to its self-reported 0.918.
+
+Each run writes `summary.json` and `retrieval_recall_details.json` under a new
+directory in `eval/reports/` (or a new directory specified with `--out PATH`).
+The summary records the exact command, source revision/fingerprint, dataset
+revision and hashes, scorer revision and hash, and scores overall and by
+question type and evidence modality.
+
 ## DolphinBench: memory to simulated action
 
 [DolphinBench](https://github.com/mem0ai/dolphinbench) scores the actions an
@@ -126,10 +164,12 @@ Each command downloads its dataset on first use to `eval/data/` and refuses a fi
 
 | Benchmark | Dataset pin | Reader prompt | Judge | Default reader / judge |
 |---|---|---|---|---|
-| LongMemEval-S | `xiaowu0162/longmemeval-cleaned@98d7416c`, SHA256 `d6f21ea9…c442` | Official `run_generation.py` session template (`--cot` for its step-by-step variant) | Official `evaluate_qa.py` task prompts, `yes` in the reply, 10 tokens | `gpt-4o-2024-08-06` / `gpt-4o-2024-08-06` |
+| LongMemEval-S | `xiaowu0162/longmemeval-cleaned@98d7416c`, SHA256 `d6f21ea9…c442` | Official `run_generation.py` session template: `nl` history by default, `--history-format json`, `--cot` for the step-by-step variant, `--con` for chain-of-note (json only) | Official `evaluate_qa.py` task prompts, `yes` in the reply, 10 tokens | `gpt-4o-2024-08-06` / `gpt-4o-2024-08-06` |
 | LoCoMo-10 | `snap-research/locomo@cbfbc1db`, SHA256 `79fa87e9…a698ff4` | Mem0 `ANSWER_PROMPT` instructions over retrieved session excerpts | Mem0 `ACCURACY_PROMPT` (`CORRECT`/`WRONG` JSON), plus the official LoCoMo token F1 | `gpt-4o-mini-2024-07-18` / `gpt-4o-mini-2024-07-18` |
 
-Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` judge. The LoCoMo reader is adapted from mem0 `d85fcda`. LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--out`.
+Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` judge. The LoCoMo reader is adapted from mem0 `d85fcda`. LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--types a,b` (only these question types), `--out`.
+
+LongMemEval-S follows `run_generation.py` exactly: `nl` history renders each turn as `role: content`, `json` renders the session's turns with Python's `json.dumps`, and the answer budget is 500 tokens (800 with `--cot`). `--con` first asks the reader model for a reading note on each retrieved session with the official chain-of-note prompt (500 tokens each), then answers from those notes; the notes are kept per question under `notes` in `receipts.ndjson` and counted under `usage.notes` in `summary.json`.
 
 LoCoMo's `--categories 1,3` selects multi-hop and open-domain questions from the pinned dataset before stratification or limiting. The manifest records the selected categories and question IDs and marks it as a subset.
 
