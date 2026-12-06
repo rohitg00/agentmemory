@@ -65,7 +65,10 @@ export class LocalSandbox implements Sandbox {
   private composePid?: number;
   private env: NodeJS.ProcessEnv = {};
 
+  constructor(private readonly ownerSignal?: AbortSignal) {}
+
   async start(): Promise<void> {
+    this.ownerSignal?.throwIfAborted();
     if (!existsSync(cli)) throw new Error("Build AgentMemory before live evaluation: npm run build");
     const engine = enginePath();
     if (!existsSync(engine)) throw new Error("Set AGENTMEMORY_EVAL_III to an installed iii " + III_PINNED_VERSION + " binary");
@@ -76,6 +79,7 @@ export class LocalSandbox implements Sandbox {
     copyFileSync(engine, join(bin, "iii"));
     chmodSync(join(bin, "iii"), 0o755);
     this.port ||= await pickPort();
+    this.ownerSignal?.throwIfAborted();
     this.env = {
       PATH: [dirname(process.execPath), bin, "/usr/bin", "/bin"].join(":"),
       HOME: this.home,
@@ -93,7 +97,7 @@ export class LocalSandbox implements Sandbox {
       cwd: this.directory, env: this.env, detached: true, stdio: ["ignore", fd, fd],
     });
     closeSync(fd);
-    if (active.size === 0) {
+    if (!this.ownerSignal && ![...active].some((sandbox) => !sandbox.ownerSignal)) {
       process.once("SIGINT", onInterrupt);
       process.once("SIGTERM", onTerminate);
     }
@@ -102,6 +106,7 @@ export class LocalSandbox implements Sandbox {
     this.child.once("error", (error) => { spawnError = error; });
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
+      this.ownerSignal?.throwIfAborted();
       if (spawnError) throw spawnError;
       if (this.child.signalCode || (this.child.exitCode !== null && this.child.exitCode !== 0)) break;
       try {
@@ -110,6 +115,7 @@ export class LocalSandbox implements Sandbox {
         this.loadRuntimePids();
         return;
       } catch {
+        this.ownerSignal?.throwIfAborted();
         await pause(250);
       }
     }
@@ -121,10 +127,11 @@ export class LocalSandbox implements Sandbox {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     const secretFile = join(this.home, ".agentmemory/secret");
     if (existsSync(secretFile)) headers.Authorization = "Bearer " + readFileSync(secretFile, "utf8").trim();
+    const timeout = AbortSignal.timeout(15_000);
     const response = await fetch("http://127.0.0.1:" + this.port + "/agentmemory" + path, {
       method: method ?? (body === undefined ? "GET" : "POST"), headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
+      signal: this.ownerSignal ? AbortSignal.any([this.ownerSignal, timeout]) : timeout,
     });
     if (!response.ok) throw new Error(path + " returned HTTP " + response.status);
     const result = await response.json() as T;
@@ -206,7 +213,7 @@ export class LocalSandbox implements Sandbox {
     } finally {
       this.forceStop();
       active.delete(this);
-      if (active.size === 0) {
+      if (!this.ownerSignal && ![...active].some((sandbox) => !sandbox.ownerSignal)) {
         process.removeListener("SIGINT", onInterrupt);
         process.removeListener("SIGTERM", onTerminate);
       }
@@ -220,8 +227,8 @@ function onTerminate(): never { process.exit(143); }
 
 process.once("exit", () => { for (const sandbox of active) sandbox.forceStop(); });
 
-export async function startSandbox(): Promise<LocalSandbox> {
-  const sandbox = new LocalSandbox();
+export async function startSandbox(ownerSignal?: AbortSignal): Promise<LocalSandbox> {
+  const sandbox = new LocalSandbox(ownerSignal);
   try {
     await sandbox.start();
     return sandbox;

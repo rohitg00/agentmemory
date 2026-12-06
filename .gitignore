@@ -31,6 +31,7 @@ eval/reports/
 eval/data/longmemeval/
 # LoCoMo download is fetched on demand at its pinned revision
 eval/data/locomo/
+eval/data/dolphinbench/
 
 benchmark/results/capture-costs-*
 

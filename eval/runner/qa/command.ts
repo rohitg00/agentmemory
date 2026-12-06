@@ -18,10 +18,9 @@ function perType(items: QaItem[], count: number): QaItem[] {
   return [...buckets.keys()].sort().flatMap((type) => buckets.get(type)!.slice(0, count));
 }
 
-function commandText(runArgs: string[]): { invocation: string; npmScript: string | null; runArgs: string[] } {
+export function commandText(runArgs: string[], args = process.argv.slice(2)): { invocation: string; npmScript: string | null; runArgs: string[] } {
   const quote = (args: string[]) => args.map(redact).map((a) => (/^[\w./:=@,-]+$/.test(a) ? a : JSON.stringify(a))).join(" ");
   const npmScript = process.env.npm_lifecycle_event ?? null;
-  const args = process.argv.slice(2);
   const entry = process.argv[1] ? relative(repositoryRoot, process.argv[1]) : "";
   const prefix = npmScript ? "npm run " + npmScript + (args.length ? " --" : "") : "node --import tsx " + entry;
   return { invocation: [prefix, quote(args)].filter(Boolean).join(" "), npmScript, runArgs: runArgs.map(redact) };
