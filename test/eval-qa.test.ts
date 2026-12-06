@@ -151,7 +151,7 @@ describe("LoCoMo scoring", () => {
       },
       qa: [
         { question: "When did Ann go?", answer: "7 May 2023", evidence: ["D1:1"], category: 2 },
-        { question: "How many?", answer: 2, evidence: ["D1:1", "D2:1", "D9:9"], category: 1 },
+        { question: "How many?", answer: 2, evidence: ["D1:1; D2:1", "D9:9", "D"], category: 1 },
         { question: "What did Bo realize?", adversarial_answer: "x", evidence: ["D2:1"], category: 5 },
       ],
     }]));
@@ -163,7 +163,7 @@ describe("LoCoMo scoring", () => {
     expect(items.map((i) => i.type)).toEqual(["temporal", "multi-hop"]);
     expect(items[1].answer).toBe("2");
     expect(items[1].goldSessionIds).toHaveLength(2);
-    expect(items[1].unresolvedEvidence).toEqual(["D9:9"]);
+    expect(items[1].unresolvedEvidence).toEqual(["D9:9", "D"]);
     expect(items[0].unresolvedEvidence).toBeUndefined();
     expect(items[0].haystack[1].content).toBe("Bo: Look [shares an image: a photo of a lake]");
     expect(items[0].haystack[0].timestamp).toBe("1:56 pm on 8 May, 2023");
@@ -343,7 +343,7 @@ describe("review fixes", () => {
     expect(String(error)).not.toContain("vendor-token-123");
   });
 
-  it("omits temperature and max_tokens for reasoning models", async () => {
+  it("gives reasoning models a completion budget without temperature", async () => {
     const bodies: Record<string, unknown>[] = [];
     const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
       bodies.push(JSON.parse(String(init.body)));
@@ -351,7 +351,7 @@ describe("review fixes", () => {
     });
     const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: fetchImpl as unknown as typeof fetch });
     for (const model of ["o3-mini", "openai/o4-mini", "gpt-5", "gpt-4o-mini"]) await client.complete({ model, prompt: "p", temperature: 0, maxTokens: 10 });
-    expect(bodies.slice(0, 3).every((b) => !("temperature" in b) && !("max_tokens" in b))).toBe(true);
+    expect(bodies.slice(0, 3).every((b) => !("temperature" in b) && !("max_tokens" in b) && b.max_completion_tokens === 4106)).toBe(true);
     expect(bodies[3]).toMatchObject({ temperature: 0, max_tokens: 10 });
   });
 
