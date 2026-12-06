@@ -88,6 +88,35 @@ describe("MemoryAgentBench", () => {
     });
   });
 
+  it("records a truncated reasoning judge response without awarding credit for its partial verdict", async () => {
+    const items = itemsFromGroups([group("longmemeval_s*", "Accurate_Retrieval")]).slice(0, 1);
+    const judgeModel = "o3-mini";
+    const ask = vi.fn(async ({ action }) => action === "longmem" ? "Judge the answer" : {});
+    const benchmark = memoryAgentBench({ ask: ask as Parameters<typeof memoryAgentBench>[0]["ask"] }, judgeModel);
+    const outDir = mkdtempSync(join(tmpdir(), "eval-mab-truncated-"));
+    try {
+      const [receipt] = await runQa({
+        benchmark, items, adapter: { name: "fixture", init: async () => null, query: async () => [] },
+        adapterKey: "fixture", k: 10, outDir, dataset: { name: "fixture", revision: HF_REVISION, pinned: true, files: [] },
+        readerModel: benchmark.defaultReaderModel, judgeModel, client: {
+          endpoint: "https://example.test/v1",
+          async complete({ model }) {
+            const isJudge = model === judgeModel;
+            return { text: isJudge ? "yes" : "France", responseModel: model, requestId: null,
+              usage: null, latencyMs: 0, attempts: 1, truncated: isJudge };
+          },
+        },
+        command: { invocation: "fixture command", npmScript: null, runArgs: [] }, selection: { full: false }, mock: true,
+        concurrency: 1,
+      });
+      expect(receipt).toMatchObject({ status: "error", phase: "judge", correct: false, scores: {},
+        judgeCalls: [{ model: judgeModel, output: "yes", truncated: true }] });
+      expect(receipt.error).toBe("Reasoning model used its whole completion budget before finishing");
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
   it("uses the shared mock HTTP, calls only the appropriate judges, and records question and dataset receipts", async () => {
     const items = itemsFromGroups([
       group("ruler_qa1_197K", "Accurate_Retrieval"),

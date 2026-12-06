@@ -55,7 +55,8 @@ export function loadLocomo(path: string, options: LocomoOptions): QaItem[] {
       const adversarial = qa.category === 5;
       if (adversarial && !options.includeAdversarial) return [];
       if (!adversarial && qa.answer === undefined) throw new Error("LoCoMo " + s.sample_id + " question " + index + " has no answer");
-      const evidence = (qa.evidence ?? []).map((e) => ({ raw: e, id: ids.get(Number(/^D(\d+):\d+$/.exec(e.trim())?.[1])) }));
+      const evidence = (qa.evidence ?? []).flatMap((e) => e.split(/[\s;,]+/).filter(Boolean))
+        .map((e) => ({ raw: e, id: ids.get(Number(/^D(\d+):\d+$/.exec(e)?.[1])) }));
       const gold = [...new Set(evidence.flatMap((e) => e.id ? [e.id] : []))];
       const unresolvedEvidence = evidence.flatMap((e) => e.id ? [] : [e.raw]);
       return [{

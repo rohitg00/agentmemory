@@ -68,6 +68,7 @@ interface ModelCall {
   topP?: number;
   seed?: number;
   output: string;
+  truncated?: boolean;
 }
 
 export interface QaReceipt {
@@ -117,6 +118,8 @@ function distinctTopK(ranked: RankedDoc[], item: QaItem, k: number): RankedDoc[]
   return ranked.filter((r) => !seen.has(r.sessionId) && seen.add(r.sessionId)).slice(0, k);
 }
 
+const BUDGET_EXHAUSTED = "Reasoning model used its whole completion budget before finishing";
+
 async function call(client: ChatClient, model: string, prompt: BuiltPrompt,
   maxTokens: number): Promise<ModelCall> {
   const temperature = prompt.temperature ?? 0;
@@ -126,7 +129,8 @@ async function call(client: ChatClient, model: string, prompt: BuiltPrompt,
   const input = prompt.system === undefined ? prompt.text : JSON.stringify([prompt.system, prompt.text]);
   return { promptId: prompt.id, promptSha256: sha256(input), model, responseModel: result.responseModel,
     requestId: result.requestId, usage: result.usage, latencyMs: result.latencyMs, attempts: result.attempts,
-    temperature, maxTokens, topP: prompt.topP, seed: prompt.seed, output: result.text };
+    temperature, maxTokens, topP: prompt.topP, seed: prompt.seed, output: result.text,
+    ...(result.truncated ? { truncated: true } : {}) };
 }
 
 function emptyReceipt(item: QaItem, adapter: string, k: number, ingestionMs: number): QaReceipt {
@@ -166,11 +170,13 @@ async function evaluate(options: QaRunOptions, item: QaItem, state: unknown, ing
     receipt.retrieval.contextChars = contexts.reduce((sum, c) => sum + c.content.length, 0);
     phase = "answer";
     receipt.reader = await call(options.client, options.readerModel, benchmark.reader(item, contexts), benchmark.readerMaxTokens);
+    if (receipt.reader.truncated) throw new Error(BUDGET_EXHAUSTED);
     if ("assess" in benchmark) {
       phase = "judge";
       const { primaryMetric, scores } = await benchmark.assess(item, receipt.reader.output, async (prompt, model) => {
         const judged = await call(options.client, model, prompt, benchmark.judgeMaxTokens);
         receipt.judgeCalls!.push(judged);
+        if (judged.truncated) throw new Error(BUDGET_EXHAUSTED);
         return judged.output;
       });
       receipt.task!.primaryMetric = primaryMetric;
@@ -182,6 +188,7 @@ async function evaluate(options: QaRunOptions, item: QaItem, state: unknown, ing
       phase = "judge";
       const judged = await call(options.client, options.judgeModel, benchmark.judge(item, hypothesis), benchmark.judgeMaxTokens);
       receipt.judge = { ...judged, correct: false };
+      if (judged.truncated) throw new Error(BUDGET_EXHAUSTED);
       receipt.judge.correct = benchmark.parseJudge(judged.output);
       receipt.correct = receipt.judge.correct;
     }
