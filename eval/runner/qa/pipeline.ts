@@ -17,6 +17,7 @@ export interface QaItem {
   category?: number;
   question: string;
   answer: string;
+  choices?: string;
   timestamp?: string;
   answerability: "answerable" | "unanswerable";
   goldSessionIds: string[];
@@ -46,7 +47,7 @@ export interface QaRunOptions {
   outDir: string;
   dataset: DatasetReceipt | DatasetBundleReceipt;
   readerModel: string;
-  judgeModel: string;
+  judgeModel?: string;
   client: ChatClient;
   command: { invocation: string; npmScript: string | null; runArgs: string[] };
   selection: { limit?: number; stratify?: number; full: boolean };
@@ -55,7 +56,7 @@ export interface QaRunOptions {
   config?: Record<string, unknown>;
 }
 
-type Phase = "init" | "retrieve" | "answer" | "judge" | "teardown";
+type Phase = "init" | "retrieve" | "answer" | "judge" | "score" | "teardown";
 
 export interface ModelCall {
   promptId: string;
@@ -173,7 +174,10 @@ async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<strin
     phase = "answer";
     receipt.reader = await call(options.client, options.readerModel, benchmark.reader(item, contexts), benchmark.readerMaxTokens);
     if (receipt.reader.truncated) throw new Error(BUDGET_EXHAUSTED);
-    if ("assess" in benchmark) {
+    if (benchmark.name === "personamem") {
+      phase = "score";
+      receipt.correct = benchmark.scoreAnswer(item.answer, receipt.reader.output);
+    } else if ("assess" in benchmark) {
       phase = "judge";
       const { primaryMetric, scores } = await benchmark.assess(item, receipt.reader.output, async (prompt, model) => {
         const judged = await call(options.client, model, prompt, benchmark.judgeMaxTokens);
@@ -188,13 +192,13 @@ async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<strin
       phase = "judge";
       receipt.rubricJudge = { nuggets: [], eventMatches: [] };
       receipt.scores = await judgeBeam(item, receipt.reader.output.trim(), receipt.rubricJudge,
-        (prompt) => call(options.client, options.judgeModel, prompt, benchmark.judgeMaxTokens));
+        (prompt) => call(options.client, options.judgeModel ?? benchmark.defaultJudgeModel, prompt, benchmark.judgeMaxTokens));
       receipt.correct = receipt.scores.beam === 1;
     } else {
       const hypothesis = receipt.reader.output.trim();
       receipt.scores = benchmark.scores?.(item, hypothesis) ?? {};
       phase = "judge";
-      const judged = await call(options.client, options.judgeModel, benchmark.judge(item, hypothesis), benchmark.judgeMaxTokens);
+      const judged = await call(options.client, options.judgeModel ?? benchmark.defaultJudgeModel, benchmark.judge(item, hypothesis), benchmark.judgeMaxTokens);
       receipt.judge = { ...judged, correct: false };
       if (judged.truncated) throw new Error(BUDGET_EXHAUSTED);
       receipt.judge.correct = benchmark.parseJudge(judged.output);
@@ -271,12 +275,19 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
   if (existsSync(outDir) && readdirSync(outDir).length) throw new Error("Output directory is not empty: " + outDir);
   mkdirSync(outDir, { recursive: true });
   const source = fingerprint(adapter.name === "agentmemory-http-bm25");
+  const localScoring = benchmark.name === "personamem";
   const scored = "assess" in benchmark ? benchmark : null;
+  const judge = localScoring ? null : {
+    ...(scored ? {} : { model: options.judgeModel ?? benchmark.defaultJudgeModel, temperature: 0, maxTokens: benchmark.judgeMaxTokens,
+      request: requestSettings(options.judgeModel ?? benchmark.defaultJudgeModel, 0, benchmark.judgeMaxTokens) }),
+    promptSource: benchmark.judgePromptSource, comparableModels: benchmark.comparableJudgeModels,
+  };
   const manifest = {
     schemaVersion: 1,
     metricVersion: benchmark.name + "-qa-v1",
     benchmark: benchmark.name,
-    scope: scored?.scope ?? "retrieve top-k sessions -> reader model answers from retrieved transcripts -> LLM judge labels the answer",
+    scope: scored?.scope ?? ("retrieve top-k sessions -> reader model answers from retrieved transcripts -> " +
+      (localScoring ? "official local scorer labels the answer" : "LLM judge labels the answer")),
     startedAt: new Date().toISOString(),
     command: options.command,
     source,
@@ -284,13 +295,13 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     selection: { ...options.selection, questions: items.length, selectedQuestionIds: items.map((q) => q.id) },
     adapter: { key: options.adapterKey, name: adapter.name, k, retrievalUnit: scored?.retrievalUnit ?? "top k distinct source sessions",
       contextSource: scored?.contextSource ?? (benchmark.name === "beam" ? "retrieved role/content chunks in conversation order" :
+        localScoring ? "retrieved conversation chunks in source order" :
         "full transcripts of the retrieved sessions, ordered by session date") },
     reader: { model: options.readerModel, ...(scored ? {} : { temperature: 0, maxTokens: benchmark.readerMaxTokens,
       request: requestSettings(options.readerModel, 0, benchmark.readerMaxTokens) }),
       promptSource: benchmark.readerPromptSource },
-    judge: { ...(scored ? {} : { model: options.judgeModel, temperature: 0, maxTokens: benchmark.judgeMaxTokens,
-      request: requestSettings(options.judgeModel, 0, benchmark.judgeMaxTokens) }),
-      promptSource: benchmark.judgePromptSource, comparableModels: benchmark.comparableJudgeModels },
+    judge,
+    ...(localScoring ? { scorer: { source: benchmark.scorerSource, metric: "multiple-choice accuracy" } } : {}),
     endpoint: options.client.endpoint,
     mock: options.mock,
     concurrency: options.concurrency,
@@ -342,7 +353,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
   const summary = summarize(receipts, items.length);
   const standardReader = benchmark.defaultReaderModel;
   const blockers = [
-    options.mock && "mock reader and judge",
+    options.mock && (localScoring ? "mock reader" : "mock reader and judge"),
     source.dirty && "uncommitted changes in the working tree",
     !source.revision && "no git revision",
     !options.dataset.pinned && "dataset does not match the pinned SHA256",
@@ -354,8 +365,8 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     receipts.some((r) => r.reader?.responseModel && r.reader.responseModel !== standardReader) &&
       "endpoint answered with a reader model other than the standard reader",
     !options.mock && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
-    !scored && !benchmark.comparableJudgeModels.includes(options.judgeModel) && "judge model differs from the standard judge",
-    receipts.some((r) => scored ? r.judgeCalls?.some((j) => !scored.comparableModel(j.promptId, j.model, j.responseModel)) :
+    !localScoring && !scored && !benchmark.comparableJudgeModels.includes(options.judgeModel ?? benchmark.defaultJudgeModel) && "judge model differs from the standard judge",
+    !localScoring && receipts.some((r) => scored ? r.judgeCalls?.some((j) => !scored.comparableModel(j.promptId, j.model, j.responseModel)) :
       judgeCalls(r).some((j) => j.responseModel && !benchmark.comparableJudgeModels.includes(j.responseModel))) &&
       (scored ? "a judge call did not use the standard judge model" : "endpoint answered with a judge model other than the standard judge"),
     summary.failed > 0 && "failed questions",

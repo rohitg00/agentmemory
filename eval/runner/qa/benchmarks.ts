@@ -15,16 +15,19 @@ export interface BuiltPrompt {
   seed?: number;
 }
 
-export interface QaBenchmarkConfig {
+interface ReaderBenchmark {
   readerPromptSource: string;
-  judgePromptSource: string;
   defaultReaderModel: string;
+  readerMaxTokens: number;
+  protocolBlockers?: string[];
+  reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
+}
+
+export interface QaBenchmarkConfig extends ReaderBenchmark {
+  judgePromptSource: string;
   defaultJudgeModel: string;
   comparableJudgeModels: string[];
-  protocolBlockers?: string[];
-  readerMaxTokens: number;
   judgeMaxTokens: number;
-  reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
 }
 
 export interface JudgedQaBenchmark extends QaBenchmarkConfig {
@@ -32,6 +35,12 @@ export interface JudgedQaBenchmark extends QaBenchmarkConfig {
   judge(item: QaItem, hypothesis: string): BuiltPrompt;
   parseJudge(text: string): boolean;
   scores?(item: QaItem, hypothesis: string): Record<string, number>;
+}
+
+export interface LocalScorerBenchmark extends ReaderBenchmark {
+  name: "personamem";
+  scorerSource: string;
+  scoreAnswer(gold: string, rawAnswer: string): boolean;
 }
 
 export interface ScoredQaBenchmark extends QaBenchmarkConfig {
@@ -46,7 +55,7 @@ export interface ScoredQaBenchmark extends QaBenchmarkConfig {
   comparableModel(promptId: string, requested: string, reported?: string | null): boolean;
 }
 
-export type QaBenchmark = JudgedQaBenchmark | ScoredQaBenchmark | (QaBenchmarkConfig & { name: "beam" });
+export type QaBenchmark = JudgedQaBenchmark | ScoredQaBenchmark | (QaBenchmarkConfig & { name: "beam" }) | LocalScorerBenchmark;
 
 export function fill(template: string, values: string[]): string {
   let index = 0;

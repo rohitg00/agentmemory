@@ -1,0 +1,87 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { createChatClient } from "../eval/runner/qa/llm.js";
+import { startMockServer } from "../eval/runner/qa/mock-server.js";
+import { fixtureReply, personamem } from "../eval/runner/qa/personamem/benchmark.js";
+import { preparePersonaMem } from "../eval/runner/qa/personamem/data.js";
+import { extractAnswer, UPSTREAM } from "../eval/runner/qa/personamem/scorer.js";
+import { runQa } from "../eval/runner/qa/pipeline.js";
+import type { Adapter, Session } from "../eval/runner/types.js";
+
+describe("PersonaMem official option scorer", () => {
+  it.each([
+    ["(c) or (d)? <final_answer>(B)</final_answer>", "(b)", true, "(B)"],
+    ["<final_answer>(a) <final_answer> (b) ", "(b)", true, "(b)"],
+    ["(b) <final_answer>unavailable</final_answer>", "(b)", true, "unavailable"],
+    ["<final_answer>b (b) b</final_answer>", "(b)", true, "b (b) b"],
+    ["a and b, but (b)", "(b)", true, "a and b, but (b)"],
+    ["(b) or (c)", "(b)", false, "(b) or (c)"],
+    ["b and c", "(b)", false, "b and c"],
+    ["éB", "(b)", false, "éB"],
+    ["<FINAL_ANSWER>no option</final_answer>", "(d)", false, "<FINAL_ANSWER>no option"],
+  ] as const)("scores %s against %s", (raw, gold, correct, predictedAnswer) => {
+    expect(extractAnswer(raw, gold)).toEqual({ correct, predictedAnswer });
+  });
+});
+
+describe("PersonaMem dataset and QA runner", () => {
+  it("preserves CSV options and applies both positive and negative prefix cutoffs before ingestion", async () => {
+    const { items, dataset } = await preparePersonaMem("fixture", true);
+    expect(dataset.revision).toBe("personamem-synthetic-v1");
+    expect(dataset.files).toHaveLength(2);
+    expect(dataset.files.every((f) => f.pinned && f.sha256 === f.expectedSha256)).toBe(true);
+    expect(items.map((q) => q.id)).toEqual(["smoke-bike", "smoke-kayak"]);
+    expect(items[1].question).toBe('What name did I give my kayak,\nand what is its "call sign"?');
+    expect(items[1].choices).toBe("(a) Heron, (b) Loon, (c) Tern, (d) Osprey");
+    expect(items[0].haystack.map((s) => s.id)).toEqual(["fixture-bike:000000-4", "fixture-bike:000004-5"]);
+    expect(items[0].haystack.map((s) => s.content).join("\n")).not.toContain("Juniper");
+    expect(items[1].haystack[0]).toEqual({
+      id: "fixture-kayak:000000-2", content: "[user] My kayak is named Osprey.\n\n[assistant] A fitting name.",
+    });
+  });
+
+  it("answers only from retrieved context and records the reader, official scorer and two data hashes without calling a judge", async () => {
+    const { items, dataset } = await preparePersonaMem("fixture", true);
+    const adapter: Adapter<Session[]> = {
+      name: "test",
+      async init(sessions) { return sessions; },
+      async query(question, sessions) {
+        const last = !question.includes("bike") ? sessions.at(-1)! : sessions[0];
+        return [{ sessionId: last.id, score: 1 }];
+      },
+    };
+    const local = await startMockServer(fixtureReply);
+    const outDir = mkdtempSync(join(tmpdir(), "personamem-test-"));
+    const command = { invocation: "npm run eval:personamem:smoke", npmScript: "eval:personamem:smoke", runArgs: [] };
+    try {
+      const receipts = await runQa({
+        benchmark: personamem, items, dataset, k: 1, outDir, adapter, adapterKey: "test", command,
+        readerModel: "test-reader", client: createChatClient({ baseUrl: local.baseUrl, apiKey: "mock" }),
+        selection: { full: false }, mock: true, concurrency: 2,
+      });
+      expect(local.requests).toBe(2);
+      expect(receipts).toMatchObject([
+        { questionId: "smoke-bike", goldAnswer: "(b)", correct: false, judge: null,
+          reader: { output: "No option found." }, retrieval: { sessions: [{ sessionId: "fixture-bike:000000-4" }] } },
+        { questionId: "smoke-kayak", goldAnswer: "(d)", correct: true, judge: null,
+          reader: { output: "<final_answer>(d)", responseModel: "mock:test-reader" },
+          retrieval: { sessions: [{ sessionId: "fixture-kayak:000000-2" }] } },
+      ]);
+      const report = (name: string) => JSON.parse(readFileSync(join(outDir, name + ".json"), "utf8"));
+      expect(report("manifest")).toMatchObject({
+        command, dataset, source: { revision: expect.stringMatching(/^[0-9a-f]{40}$/) }, judge: null,
+        scorer: { source: UPSTREAM + "#L48-L78" },
+        adapter: { contextSource: "retrieved conversation chunks in source order" },
+        reader: { model: "test-reader", request: { temperature: 0, max_tokens: personamem.readerMaxTokens } },
+      });
+      expect(report("summary")).toMatchObject({ accuracy: 0.5, comparable: false, correct: 1, failed: 0, planned: 2 });
+      expect(report("summary").comparableBlockers).not.toContain("judge model differs from the standard judge");
+      expect(readFileSync(join(outDir, "receipts.ndjson"), "utf8").trim().split("\n").map((line) => JSON.parse(line))).toEqual(receipts);
+    } finally {
+      await local.close();
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+});

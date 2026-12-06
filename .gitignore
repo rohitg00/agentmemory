@@ -35,6 +35,8 @@ eval/data/locomo/
 eval/data/memoryagentbench/
 # BEAM parquet downloads are fetched on demand at pinned revisions
 eval/data/beam/
+# PersonaMem downloads are verified against per-split pins
+eval/data/personamem/
 eval/data/dolphinbench/
 
 benchmark/results/capture-costs-*
