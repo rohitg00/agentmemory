@@ -176,6 +176,7 @@ describe("agent-friendly 404", () => {
     assert.match(markdown.headers.get("content-type"), /^text\/markdown/);
     const json = await accept("/missing.json", "application/json");
     assert.equal(json.status, 404);
+    assert.match(json.headers.get("content-type"), /^application\/json/);
     assert.equal((await json.json()).error.code, "not_found");
   });
 
@@ -228,6 +229,7 @@ describe("JSON errors", () => {
     for (const path of ["/missing-page", "/openapi.yaml"]) {
       const res = await accept(path, "application/json");
       assert.equal(res.status, 404, path);
+      assert.match(res.headers.get("content-type"), /^application\/json/, path);
       shape(await res.json(), path);
     }
   });
@@ -288,6 +290,9 @@ describe("OpenAPI and API catalog", () => {
     assert.ok(self.item.length > 0 && self.item.every((i) => typeof i.href === "string"));
     assert.equal(api.anchor, self.item[0].href);
     assert.equal(api["service-desc"][0].href, `${SITE}/openapi.json`);
+    assert.ok(self.item.some((i) => i.href === `${api.anchor}/livez`));
+    const spec = await get("/openapi.json");
+    assert.equal(spec.headers.get("content-type").split(";")[0].toLowerCase(), api["service-desc"][0].type);
     assert.equal(res.headers.get("link"), `<${SITE}/.well-known/api-catalog>; rel="api-catalog"`);
     const head = await get("/.well-known/api-catalog", { method: "HEAD" });
     assert.equal(head.status, 200);

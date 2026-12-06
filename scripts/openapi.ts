@@ -23,6 +23,7 @@ interface Analysis {
   contentTypes: Set<string>;
   calls: Set<string>;
   checksAuth: boolean;
+  alternatives: Array<Array<{ name: string; schema: Record<string, unknown> }>>;
 }
 
 interface Route {
@@ -36,6 +37,7 @@ const ROUTE_DIRS = ["triggers", "mcp"];
 const CONTENT_TYPE = /^(text\/html|text\/event-stream|text\/plain|text\/markdown|application\/x-ndjson)\b/;
 const INTEGER_PARSERS = new Set(["parseInt", "parseOptionalInt", "parseOptionalPositiveInt"]);
 const NUMBER_PARSERS = new Set(["Number", "parseFloat", "parseOptionalFiniteNumber"]);
+const NONBLANK_PARSERS = new Set(["asNonEmptyString"]);
 const AUTH_CHECKS = new Set(["checkAuth"]);
 const MAX_DEPTH = 4;
 
@@ -151,7 +153,7 @@ class SourceIndex {
 }
 
 function emptyAnalysis(fallback: "body" | "query"): Analysis {
-  return { fallback, body: new Map(), query: new Map(), forwardsBody: false, readsBody: false, statuses: new Set(), statusTypes: new Map(), plainStatuses: new Set(), contentTypes: new Set(), calls: new Set(), checksAuth: false };
+  return { fallback, body: new Map(), query: new Map(), forwardsBody: false, readsBody: false, statuses: new Set(), statusTypes: new Map(), plainStatuses: new Set(), contentTypes: new Set(), calls: new Set(), checksAuth: false, alternatives: [] };
 }
 
 function addField(analysis: Analysis, role: Role, name: string, types: JsonType[] = [], guarded = false): Field | undefined {
@@ -234,6 +236,12 @@ function orTerms(node: ts.Expression): ts.Expression[] {
   return [value];
 }
 
+function andTerms(node: ts.Expression): ts.Expression[] {
+  const value = ts.isParenthesizedExpression(node) ? node.expression : node;
+  if (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return [...andTerms(value.left), ...andTerms(value.right)];
+  return [value];
+}
+
 function isUnconditional(statement: ts.Node): boolean {
   for (let parent = statement.parent; parent; parent = parent.parent) {
     if (isFunctionLike(parent)) return true;
@@ -290,6 +298,7 @@ function analyze(
   const requestNames = new Set<string>();
   const aliases = new Map(roles);
   const fieldAliases = new Map<string, { role: Role; name: string }>();
+  const derivedFields = new Map<string, { role: Role; name: string; nonblank: boolean }>();
 
   const fieldOf = (expression: ts.Expression): { role: Role; name: string } | undefined => {
     const node = unwrap(expression);
@@ -310,19 +319,40 @@ function analyze(
     addField(analysis, role, name, inferType(index, node, role), isGuardCondition(node));
   };
 
+  const missingField = (term: ts.Expression): { role: Role; name: string; schema: Record<string, unknown> } | undefined => {
+    let target: ts.Expression | undefined;
+    let schema: Record<string, unknown> = {};
+    if (ts.isPrefixUnaryExpression(term) && term.operator === ts.SyntaxKind.ExclamationToken) {
+      const operand = unwrap(term.operand);
+      target = isArrayCheck(operand) ? (operand as ts.CallExpression).arguments[0] : operand;
+    } else if (ts.isBinaryExpression(term) && term.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) {
+      const typeCheck = [term.left, term.right].find((value) => ts.isTypeOfExpression(value));
+      if (typeCheck && ts.isTypeOfExpression(typeCheck)) target = typeCheck.expression;
+      else if (term.right.kind === ts.SyntaxKind.TrueKeyword) {
+        target = term.left;
+        schema = { const: true };
+      }
+    }
+    if (!target) return undefined;
+    const derived = ts.isIdentifier(unwrap(target)) ? derivedFields.get((unwrap(target) as ts.Identifier).text) : undefined;
+    if (derived) return { role: derived.role, name: derived.name, schema: derived.nonblank ? { type: "string", pattern: "\\S" } : {} };
+    const field = fieldOf(target);
+    return field ? { ...field, schema } : undefined;
+  };
+
   const markRequired = (statement: ts.IfStatement): void => {
     if (depth > 0 || !isUnconditional(statement)) return;
     if (!numericLiterals(statement.thenStatement).some((status) => status >= 400 && status < 500)) return;
     for (const term of orTerms(statement.expression)) {
-      let target: ts.Expression | undefined;
-      if (ts.isPrefixUnaryExpression(term) && term.operator === ts.SyntaxKind.ExclamationToken) {
-        const operand = unwrap(term.operand);
-        target = isArrayCheck(operand) ? (operand as ts.CallExpression).arguments[0] : operand;
-      } else if (ts.isBinaryExpression(term) && term.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) {
-        const side = [term.left, term.right].find((value) => ts.isTypeOfExpression(value));
-        target = side && ts.isTypeOfExpression(side) ? side.expression : undefined;
+      const alternatives = andTerms(term).map(missingField);
+      if (alternatives.length > 1) {
+        if (alternatives.every((alt) => alt && alt.role !== "query")) {
+          analysis.alternatives.push(alternatives.map((alt) => ({ name: alt!.name, schema: alt!.schema })));
+          for (const alt of alternatives) addField(analysis, alt!.role, alt!.name);
+        }
+        continue;
       }
-      const field = target ? fieldOf(target) : undefined;
+      const field = alternatives[0];
       if (field) {
         const entry = addField(analysis, field.role, field.name);
         if (entry) entry.required = true;
@@ -393,6 +423,11 @@ function analyze(
       if (role && ts.isIdentifier(node.name)) aliases.set(node.name.text, role);
       const field = role ? undefined : fieldOf(node.initializer);
       if (field && ts.isIdentifier(node.name)) fieldAliases.set(node.name.text, field);
+      const call = unwrap(node.initializer);
+      if (!role && !field && ts.isIdentifier(node.name) && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && call.arguments[0]) {
+        const source = fieldOf(call.arguments[0]);
+        if (source) derivedFields.set(node.name.text, { ...source, nonblank: NONBLANK_PARSERS.has(call.expression.text) });
+      }
       if (role && ts.isObjectBindingPattern(node.name)) {
         for (const element of node.name.elements) {
           const key = element.propertyName ?? element.name;
@@ -625,6 +660,26 @@ const STATUS_TEXT: Record<number, string> = {
 
 const MCP_HTTP_FUNCTION = "mcp::http";
 
+const JSON_RPC_ERROR_SCHEMA = {
+  type: "object",
+  description: "JSON-RPC 2.0 error returned by the MCP endpoint for protocol errors (parse errors, invalid messages, unsupported batches, wrong method).",
+  properties: {
+    jsonrpc: { const: "2.0" },
+    id: { type: ["string", "integer", "null"] },
+    error: {
+      type: "object",
+      properties: { code: { type: "integer" }, message: { type: "string" }, data: {} },
+      required: ["code", "message"],
+    },
+  },
+  required: ["jsonrpc", "error"],
+};
+
+function choiceSchema(choices: Array<Record<string, unknown>>): Record<string, unknown> {
+  if (choices.length === 0) return {};
+  return choices.length === 1 ? choices[0] : { allOf: choices };
+}
+
 function mcpRequestBody(index: SourceIndex): Record<string, unknown> {
   const batchVersion = literal(index.constants.get("BATCH_PROTOCOL_VERSION"));
   const message = {
@@ -674,7 +729,7 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
       ...pathParams.map((name) => ({ name, in: "path", required: true, schema: { type: "string" } })),
       ...[...analysis.query]
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([name, field]) => ({ name, in: "query", required: false, schema: { type: queryType(field) } })),
+        .map(([name, field]) => ({ name, in: "query", required: field.required, schema: { type: queryType(field) } })),
     ];
 
     const statuses = new Set([...analysis.statuses].filter((status) => hasBody || status !== 415));
@@ -685,11 +740,15 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
     }
     if (![...statuses].some((s) => s >= 200 && s < 300)) statuses.add(200);
 
+    const isMcp = route.functionId === MCP_HTTP_FUNCTION;
+    const errorSchema = (status: number) => ({
+      "application/json": { schema: { $ref: isMcp && (status === 400 || status === 405) ? "#/components/schemas/JsonRpcError" : "#/components/schemas/Error" } },
+    });
     const textContent = (types: Iterable<string>) => Object.fromEntries([...types].sort().map((type) => [type, { schema: { type: "string" } }]));
     const contentFor = (status: number): Record<string, unknown> => {
       const declared = analysis.statusTypes.get(status);
       const plain = !declared || analysis.plainStatuses.has(status);
-      if (status >= 400) return { ...textContent(declared ?? []), ...(plain ? { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } : {}) };
+      if (status >= 400) return { ...textContent(declared ?? []), ...(plain ? errorSchema(status) : {}) };
       if (!plain) return textContent(declared);
       const streamed = analysis.contentTypes.has("text/event-stream");
       return {
@@ -697,9 +756,10 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
         ...(streamed ? {} : { "application/json": { schema: { description: "JSON result. Its shape follows the function the endpoint calls." } } }),
       };
     };
-    const mcpOnlyPost = route.functionId === MCP_HTTP_FUNCTION && route.method !== "POST";
+    const mcpOnlyPost = isMcp && route.method !== "POST";
+    if (isMcp && route.method === "POST") statuses.add(400);
     const responses = mcpOnlyPost
-      ? sortedObject([401, 403, 405].map((status): [string, unknown] => [String(status), { description: STATUS_TEXT[status], content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } }]))
+      ? sortedObject([401, 403, 405].map((status): [string, unknown] => [String(status), { description: STATUS_TEXT[status], content: errorSchema(status) }]))
       : sortedObject(
           [...statuses].map((status): [string, unknown] => {
             const description = STATUS_TEXT[status] ?? `HTTP ${status}`;
@@ -725,17 +785,21 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
     };
     if (parameters.length) operation.parameters = parameters;
     const required = [...analysis.body].filter(([, field]) => field.required).map(([name]) => name).sort();
+    const choices = analysis.alternatives.map((group) => ({
+      anyOf: group.map((alt) => ({ required: [alt.name], ...(Object.keys(alt.schema).length > 0 ? { properties: { [alt.name]: alt.schema } } : {}) })),
+    }));
     if (route.functionId === MCP_HTTP_FUNCTION) {
       if (route.method === "POST") operation.requestBody = mcpRequestBody(index);
     } else if (hasBody && (analysis.body.size > 0 || analysis.forwardsBody || analysis.readsBody)) {
       operation.requestBody = {
-        required: required.length > 0,
+        required: required.length > 0 || choices.length > 0,
         content: {
           "application/json": {
             schema: {
               type: "object",
               properties: sortedObject([...analysis.body].map(([name, field]): [string, unknown] => [name, fieldSchema(field)])),
               ...(required.length > 0 ? { required } : {}),
+              ...choiceSchema(choices),
               additionalProperties: true,
             },
           },
@@ -772,7 +836,7 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
             "The value of AGENTMEMORY_SECRET. When it is unset, the server generates a secret into ~/.agentmemory/secret on first start.",
         },
       },
-      schemas: { Error: ERROR_SCHEMA },
+      schemas: { Error: ERROR_SCHEMA, JsonRpcError: JSON_RPC_ERROR_SCHEMA },
     },
   };
 }

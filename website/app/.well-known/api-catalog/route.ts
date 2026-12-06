@@ -8,11 +8,14 @@ const API_CATALOG = {
   linkset: [
     {
       anchor: `${SITE_URL}/.well-known/api-catalog`,
-      item: [{ href: LOCAL_API, title: "agentmemory REST API (self-hosted; runs on your machine)" }],
+      item: [
+        { href: LOCAL_API, title: "agentmemory REST API (self-hosted; runs on your machine)" },
+        { href: `${LOCAL_API}/livez`, title: "Public liveness probe of your local agentmemory server (GET, no auth)" },
+      ],
     },
     {
       anchor: LOCAL_API,
-      "service-desc": [{ href: `${SITE_URL}/openapi.json`, type: "application/vnd.oai.openapi+json;version=3.1" }],
+      "service-desc": [{ href: `${SITE_URL}/openapi.json`, type: "application/json" }],
       "service-doc": [{ href: `${REPO_URL}#api`, type: "text/html" }],
     },
   ],

@@ -54,9 +54,21 @@ describe("website OpenAPI description", () => {
     });
     expect(spec.paths["/agentmemory/search"].post.requestBody?.content["application/json"].schema.required).toEqual(["query"]);
     expect(Object.keys(spec.paths["/agentmemory/file-context"].post.requestBody?.content["application/json"].schema.properties ?? {})).toEqual(["files", "project", "sessionId"]);
+    const context = spec.paths["/agentmemory/context"].post.requestBody?.content["application/json"].schema;
+    expect(context?.required).toEqual(["project", "sessionId"]);
+    expect(spec.paths["/agentmemory/session/end"].post.requestBody?.content["application/json"].schema.required).toEqual(["sessionId"]);
+    const retry = spec.paths["/agentmemory/capture/retry"].post.requestBody as unknown as { required: boolean; content: { "application/json": { schema: Record<string, unknown> } } };
+    expect(retry.required).toBe(true);
+    expect(retry.content["application/json"].schema.anyOf).toEqual([
+      { required: ["eventId"], properties: { eventId: { type: "string", pattern: "\\S" } } },
+      { required: ["all"], properties: { all: { const: true } } },
+    ]);
     const mcp = spec.paths["/agentmemory/mcp"];
     expect(Object.keys(mcp.post.responses)).toEqual(expect.arrayContaining(["200", "202"]));
     expect(Object.keys(mcp.get.responses)).toContain("405");
+    expect(mcp.post.responses["400"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
+    expect(mcp.get.responses["405"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
+    expect(mcp.post.responses["401"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } }));
     expect(spec.paths["/agentmemory/viewer"].get.responses["404"]).toMatchObject({ content: { "text/html": {} } });
     expect(spec.paths["/agentmemory/health"].get.security).toBeUndefined();
     expect(spec.paths["/agentmemory/health"].get.responses).not.toHaveProperty("415");

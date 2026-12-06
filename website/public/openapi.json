@@ -611,7 +611,7 @@
           {
             "name": "actionId",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -1196,7 +1196,7 @@
           "capture"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -1209,6 +1209,29 @@
                     "type": "string"
                   }
                 },
+                "anyOf": [
+                  {
+                    "required": [
+                      "eventId"
+                    ],
+                    "properties": {
+                      "eventId": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "all"
+                    ],
+                    "properties": {
+                      "all": {
+                        "const": true
+                      }
+                    }
+                  }
+                ],
                 "additionalProperties": true
               }
             }
@@ -1764,7 +1787,7 @@
           "compress-file"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -1774,6 +1797,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "filePath"
+                ],
                 "additionalProperties": true
               }
             }
@@ -2340,7 +2366,7 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -2359,6 +2385,10 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "project",
+                  "sessionId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -3245,7 +3275,7 @@
           {
             "name": "targetId",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -3749,7 +3779,7 @@
           "forget"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -3759,6 +3789,18 @@
                   "observationIds": {},
                   "sessionId": {}
                 },
+                "anyOf": [
+                  {
+                    "required": [
+                      "sessionId"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "memoryId"
+                    ]
+                  }
+                ],
                 "additionalProperties": true
               }
             }
@@ -4752,7 +4794,7 @@
           {
             "name": "id",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -5796,7 +5838,8 @@
                   }
                 },
                 "required": [
-                  "content"
+                  "content",
+                  "sourceIds"
                 ],
                 "additionalProperties": true
               }
@@ -6268,7 +6311,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/JsonRpcError"
                 }
               }
             }
@@ -6308,7 +6351,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/JsonRpcError"
                 }
               }
             }
@@ -6420,7 +6463,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/JsonRpcError"
                 }
               }
             }
@@ -7831,7 +7874,7 @@
           {
             "name": "sessionId",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -7968,7 +8011,7 @@
           "observe"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -7994,6 +8037,13 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "cwd",
+                  "hookType",
+                  "project",
+                  "sessionId",
+                  "timestamp"
+                ],
                 "additionalProperties": true
               }
             }
@@ -8102,7 +8152,7 @@
           "obsidian"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -8115,6 +8165,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "vaultDir"
+                ],
                 "additionalProperties": true
               }
             }
@@ -8355,7 +8408,7 @@
           {
             "name": "project",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -8830,7 +8883,7 @@
           {
             "name": "sessionId",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -9154,7 +9207,7 @@
           {
             "name": "runId",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -9781,7 +9834,7 @@
           {
             "name": "sha",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -9850,7 +9903,7 @@
           "session"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -9882,6 +9935,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "sha"
+                ],
                 "additionalProperties": true
               }
             }
@@ -9950,7 +10006,7 @@
           "session"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -9963,6 +10019,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "sessionId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -10031,7 +10090,7 @@
           "session"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -10053,6 +10112,11 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "cwd",
+                  "project",
+                  "sessionId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -10282,7 +10346,7 @@
           {
             "name": "agentId",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -10894,7 +10958,7 @@
           {
             "name": "label",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -10984,7 +11048,7 @@
           {
             "name": "label",
             "in": "query",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -11061,7 +11125,7 @@
           "slot"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -11084,6 +11148,9 @@
                     "type": "integer"
                   }
                 },
+                "required": [
+                  "label"
+                ],
                 "additionalProperties": true
               }
             }
@@ -11172,7 +11239,7 @@
           "slot"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -11185,6 +11252,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "label"
+                ],
                 "additionalProperties": true
               }
             }
@@ -11283,7 +11353,7 @@
           "slot"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -11296,6 +11366,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "sessionId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -11388,7 +11461,8 @@
                   }
                 },
                 "required": [
-                  "content"
+                  "content",
+                  "label"
                 ],
                 "additionalProperties": true
               }
@@ -11918,7 +11992,7 @@
           "summarize"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -11928,6 +12002,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "sessionId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -12507,7 +12584,7 @@
           "vision-embed"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -12523,6 +12600,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "imageRef"
+                ],
                 "additionalProperties": true
               }
             }
@@ -12601,7 +12681,7 @@
           "vision-search"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -12623,6 +12703,41 @@
                     "type": "integer"
                   }
                 },
+                "anyOf": [
+                  {
+                    "required": [
+                      "queryText"
+                    ],
+                    "properties": {
+                      "queryText": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "queryImageRef"
+                    ],
+                    "properties": {
+                      "queryImageRef": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "queryImageBase64"
+                    ],
+                    "properties": {
+                      "queryImageBase64": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      }
+                    }
+                  }
+                ],
                 "additionalProperties": true
               }
             }
@@ -12723,6 +12838,42 @@
           }
         },
         "additionalProperties": true
+      },
+      "JsonRpcError": {
+        "type": "object",
+        "description": "JSON-RPC 2.0 error returned by the MCP endpoint for protocol errors (parse errors, invalid messages, unsupported batches, wrong method).",
+        "properties": {
+          "jsonrpc": {
+            "const": "2.0"
+          },
+          "id": {
+            "type": [
+              "string",
+              "integer",
+              "null"
+            ]
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "integer"
+              },
+              "message": {
+                "type": "string"
+              },
+              "data": {}
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "error"
+        ]
       }
     }
   }
