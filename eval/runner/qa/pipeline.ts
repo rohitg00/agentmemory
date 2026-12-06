@@ -50,6 +50,7 @@ export interface QaRunOptions {
   outDir: string;
   dataset: DatasetReceipt | DatasetBundleReceipt;
   readerModel: string;
+  noteModel?: string;
   judgeModel?: string;
   client: ChatClient;
   readerClient?: ChatClient;
@@ -183,10 +184,11 @@ async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<strin
     let readerContexts = contexts;
     if (benchmark.note) {
       const note = benchmark.note;
+      const noteModel = options.noteModel ?? options.readerModel;
       readerContexts = contexts.flatMap(({ additionalTimestamps, ...c }) =>
         [c, ...(additionalTimestamps ?? []).map((timestamp) => ({ ...c, timestamp }))]);
       const settled = await Promise.allSettled(readerContexts.map((c) =>
-        call(readerClient, options.readerModel, note(item, c), benchmark.noteMaxTokens!)));
+        call(readerClient, noteModel, note(item, c), benchmark.noteMaxTokens!)));
       receipt.notes = settled.flatMap((s) => s.status === "fulfilled" ? [s.value] : []);
       const rejected = settled.find((s): s is PromiseRejectedResult => s.status === "rejected");
       if (rejected) throw rejected.reason;
@@ -292,6 +294,8 @@ export function isSnapshotOf(requested: string, answered: string): boolean {
 export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
   const { benchmark, adapter, k, items } = options;
   if (!items.length) throw new Error("A run needs questions");
+  if (options.noteModel && !benchmark.note) throw new Error("A note model needs a benchmark that writes reading notes");
+  const noteModel = options.noteModel ?? options.readerModel;
   if (!Number.isInteger(k) || k <= 0 || k > 100) throw new Error("k must be between 1 and 100");
   if (!Number.isInteger(options.concurrency) || options.concurrency <= 0 || options.concurrency > 32) {
     throw new Error("concurrency must be between 1 and 32");
@@ -327,8 +331,8 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     reader: { model: options.readerModel, ...(scored ? {} : { temperature: 0, maxTokens: benchmark.readerMaxTokens,
       request: requestSettings(options.readerModel, 0, benchmark.readerMaxTokens) }),
       promptSource: benchmark.readerPromptSource, ...(benchmark.readerMode ? { mode: benchmark.readerMode } : {}),
-      ...(benchmark.noteMaxTokens ? { notes: { maxTokens: benchmark.noteMaxTokens,
-        request: requestSettings(options.readerModel, 0, benchmark.noteMaxTokens) } } : {}) },
+      ...(benchmark.noteMaxTokens ? { notes: { model: noteModel, maxTokens: benchmark.noteMaxTokens,
+        request: requestSettings(noteModel, 0, benchmark.noteMaxTokens) } } : {}) },
     judge,
     ...(localScoring ? { scorer: { source: benchmark.scorerSource, metric: "multiple-choice accuracy" } } : {}),
     endpoint: options.client.endpoint,
@@ -400,8 +404,8 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       r.reader.responseModel === standardReader)) &&
       (readerOfChoice ? "endpoint answered with a reader model other than the requested reader" :
         "endpoint answered with a reader model other than the standard reader"),
-    noteResponseModels.some((m) => !(readerOfChoice ? isSnapshotOf(options.readerModel, m) : m === standardReader)) &&
-      "endpoint answered with a note model other than the requested reader",
+    noteResponseModels.some((m) => !(readerOfChoice ? isSnapshotOf(noteModel, m) : m === standardReader)) &&
+      "endpoint answered with a note model other than the requested note model",
     !options.mock && mainClientUsed && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
     !options.mock && !PROVIDER_API_ENDPOINTS.includes(readerEndpoint) && (!mainClientUsed || readerEndpoint !== options.client.endpoint) &&
       "reader uses a non-standard model endpoint",
@@ -416,7 +420,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       ...scored.summarize(receipts) } : summary),
     ...(benchmark.name === "beam" ? { beamScore: summarizeBeam(receipts) } : {}),
     readerModel: options.readerModel, ...(benchmark.readerMode ? { readerMode: benchmark.readerMode } : {}), readerResponseModels,
-    ...(benchmark.note ? { noteResponseModels } : {}),
+    ...(benchmark.note ? { noteModel, noteResponseModels } : {}),
     comparable: blockers.length === 0, comparableBlockers: blockers, finishedAt: new Date().toISOString(),
     claim: blockers.length ? "Not leaderboard-comparable: " + blockers.join("; ") + "." :
       "Full pinned benchmark run with standard retrieval and model settings; cite with manifest.json and receipts.ndjson.",

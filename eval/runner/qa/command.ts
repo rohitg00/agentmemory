@@ -38,7 +38,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     offline: { type: "boolean", default: false }, "allow-unpinned": { type: "boolean", default: false },
     mock: { type: "boolean", default: false },
     tier: { type: "string" }, smoke: { type: "boolean", default: false },
-    "history-format": { type: "string" }, con: { type: "boolean", default: false }, types: { type: "string" },
+    "history-format": { type: "string" }, "note-model": { type: "string" }, con: { type: "boolean", default: false }, types: { type: "string" },
   } });
   const integer = (key: "k" | "limit" | "stratify" | "concurrency"): number | undefined => {
     const raw = values[key];
@@ -53,6 +53,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   if (name !== "longmemeval-s" && (values.cot || values.con || values["history-format"] !== undefined)) {
     throw new Error("--cot, --con and --history-format apply to LongMemEval only");
   }
+  if (values["note-model"] !== undefined && !values.con) throw new Error("--note-model needs --con");
   const historyFormat = (values["history-format"] ?? "nl") as HistoryFormat;
   if (name !== "beam" && (values.tier || values.smoke)) throw new Error("--tier and --smoke apply to BEAM only");
   const tier = (values.tier ?? "100K").toUpperCase() as BeamTier;
@@ -99,6 +100,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     return await runQa({
       benchmark, items, adapter, adapterKey: values.adapter, k: integer("k")!, outDir: resolve(out),
       loadHaystack: loaded.loadHaystack, dataset: loaded.dataset, readerModel: values["reader-model"] ?? benchmark.defaultReaderModel,
+      ...(values["note-model"] ? { noteModel: values["note-model"] } : {}),
       judgeModel: values["judge-model"] ?? benchmark.defaultJudgeModel, client,
       ...(readerClient ? { readerClient } : {}), command: commandText(argv),
       selection: { limit, stratify, ...(types ? { types } : {}),
