@@ -35,6 +35,7 @@ const MIN_FUSION_POOL = 40;
 
 export interface HybridSearchRequest {
   embedding?: { query: string; value: Promise<Float32Array> };
+  literalFallback?: boolean;
   candidateCount?: number;
   graphSkipped?: boolean;
   graphSpentMs?: number;
@@ -115,7 +116,9 @@ export class HybridSearch {
   ): Promise<HybridSearchResult[]> {
     const retrievalLimit = this.rerankEnabled ? Math.max(limit, 20) : limit;
     const poolLimit = Math.max(retrievalLimit * 2, MIN_FUSION_POOL);
-    const bm25Results = this.bm25.search(query, poolLimit, targetLayer);
+    const bm25Results = request?.literalFallback
+      ? this.bm25.searchLiteralFallback(query, poolLimit, targetLayer)
+      : this.bm25.search(query, poolLimit, targetLayer);
 
     let vectorResults: Array<{
       obsId: string;

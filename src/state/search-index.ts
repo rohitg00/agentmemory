@@ -203,8 +203,12 @@ export class SearchIndex {
       : results;
   }
 
+  canSearchLiteralFallback(query: string): boolean {
+    return queryKeywords(query).length === 1;
+  }
+
   searchLiteralFallback(query: string, limit: number, targetLayer: SearchLayer) {
-    return queryKeywords(query).length === 1
+    return this.canSearchLiteralFallback(query)
       ? this.searchTerms(this.tokenize(query), limit, targetLayer)
       : [];
   }
