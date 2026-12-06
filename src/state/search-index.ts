@@ -185,7 +185,25 @@ export class SearchIndex {
     targetLayer: SearchLayer = "all",
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    const rawTerms = this.tokenize(query, true);
+    const tokens = query.replace(TOKEN_SEPARATORS, " ").split(/\s+/).filter((token) => token.length >= 2);
+    const keywords = tokens.length > 3 ? tokens.flatMap((token) => {
+      const word = token.replace(/\.+$/, "");
+      if (/^[A-Z]{2,}$/.test(word)) return [word];
+      return QUERY_STOP_WORDS.has(word.toLowerCase()) ? [] : [token];
+    }) : [];
+    const terms = this.tokenize(keywords.length ? keywords.join(" ") : query);
+    const results = this.searchTerms(terms, limit, targetLayer, accepts);
+    return keywords.length === 1 && results.length === 0 && limit > 0
+      ? this.searchTerms(this.tokenize(query), limit, targetLayer, accepts)
+      : results;
+  }
+
+  private searchTerms(
+    rawTerms: string[],
+    limit: number,
+    targetLayer: SearchLayer,
+    accepts?: (obsId: string) => boolean,
+  ): Array<{ obsId: string; sessionId: string; score: number }> {
     if (rawTerms.length === 0) return [];
 
     const N = this.entries.size;
@@ -381,33 +399,20 @@ export class SearchIndex {
     ) {
       parts.push(obs.source.toolOutput.slice(0, TOOL_OUTPUT_TERM_CAP));
     }
-    return this.tokenize(parts.join(" ").toLowerCase());
+    return this.tokenize(parts.join(" "));
   }
 
-  private tokenize(text: string, forQuery = false): string[] {
-    const cleaned = text.replace(TOKEN_SEPARATORS, " ");
-    let tokens = cleaned.split(/\s+/).filter((token) => token.length >= 2);
-    if (forQuery && tokens.length > 3) {
-      const keywords = tokens.flatMap((token) => {
-        const word = token.replace(/\.+$/, "");
-        if (/^[A-Z]{2,}$/.test(word)) return [word];
-        return QUERY_STOP_WORDS.has(word.toLowerCase()) ? [] : [token];
-      });
-      if (keywords.length > 1) tokens = keywords;
-    }
+  private tokenize(text: string): string[] {
+    const cleaned = text.toLowerCase().replace(TOKEN_SEPARATORS, " ");
     const out: string[] = [];
-    for (const token of tokens) {
-      const normalized = token.toLowerCase();
-      const terms = normalized === token ? [token] : normalized.replace(TOKEN_SEPARATORS, " ").split(" ");
-      for (const raw of terms) {
-        if (raw.length < 2) continue;
-        if (hasCjk(raw)) {
-          for (const seg of segmentCjk(raw)) {
-            if (seg.length >= 1) out.push(seg);
-          }
-        } else {
-          out.push(stem(raw));
+    for (const raw of cleaned.split(/\s+/)) {
+      if (raw.length < 2) continue;
+      if (hasCjk(raw)) {
+        for (const seg of segmentCjk(raw)) {
+          if (seg.length >= 1) out.push(seg);
         }
+      } else {
+        out.push(stem(raw));
       }
     }
     return out;

@@ -245,6 +245,13 @@ describe("SearchIndex", () => {
     expect(index.search("How do I use at?").map((r) => r.obsId)).toEqual(["obs_command"]);
   });
 
+  it("does not let question words outrank a single matching keyword", () => {
+    index.add(makeObs({ id: "obs_decoy", narrative: "where is the" }));
+    index.add(makeObs({ id: "obs_dashboard", narrative: "dashboard" }));
+
+    expect(index.search("Where is the dashboard?").map((r) => r.obsId)).toEqual(["obs_dashboard"]);
+  });
+
   it("handles multiple query terms", () => {
     index.add(
       makeObs({
