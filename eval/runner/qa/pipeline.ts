@@ -5,7 +5,7 @@ import { fingerprint } from "../fingerprint.js";
 import type { Adapter, RankedDoc, Session } from "../types.js";
 import type { QaBenchmark } from "./benchmarks.js";
 import type { DatasetReceipt } from "./datasets.js";
-import { redact, type ChatClient, type ChatResult } from "./llm.js";
+import { redact, requestSettings, type ChatClient, type ChatResult } from "./llm.js";
 
 export interface QaItem {
   id: string;
@@ -237,8 +237,10 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     selection: { ...options.selection, questions: items.length, selectedQuestionIds: items.map((q) => q.id) },
     adapter: { key: options.adapterKey, name: adapter.name, k, retrievalUnit: "top k distinct source sessions",
       contextSource: "full transcripts of the retrieved sessions, ordered by session date" },
-    reader: { model: options.readerModel, temperature: 0, maxTokens: benchmark.readerMaxTokens, promptSource: benchmark.readerPromptSource },
-    judge: { model: options.judgeModel, temperature: 0, maxTokens: benchmark.judgeMaxTokens, promptSource: benchmark.judgePromptSource,
+    reader: { model: options.readerModel, temperature: 0, maxTokens: benchmark.readerMaxTokens,
+      request: requestSettings(options.readerModel, 0, benchmark.readerMaxTokens), promptSource: benchmark.readerPromptSource },
+    judge: { model: options.judgeModel, temperature: 0, maxTokens: benchmark.judgeMaxTokens,
+      request: requestSettings(options.judgeModel, 0, benchmark.judgeMaxTokens), promptSource: benchmark.judgePromptSource,
       comparableModels: benchmark.comparableJudgeModels },
     endpoint: options.client.endpoint,
     mock: options.mock,

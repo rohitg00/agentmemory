@@ -188,6 +188,11 @@ describe("QA pipeline receipts", () => {
     const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
     expect(manifest).toMatchObject({ benchmark: "longmemeval-s", dataset, mock: false,
       command: { invocation: "npm run eval:longmemeval:qa" }, reader: { model: "reader-1" }, judge: { model: "gpt-4o-2024-08-06" } });
+    expect(manifest.reader.request).toEqual({ temperature: 0, max_tokens: 800 });
+    const reasoning = options({ readerModel: "o3-mini" });
+    await runQa(reasoning);
+    expect(JSON.parse(readFileSync(join(reasoning.outDir, "manifest.json"), "utf8")).reader.request)
+      .toEqual({ max_completion_tokens: 800 + 4096 });
     expect(manifest.source).toHaveProperty("revision");
     expect(manifest.source).toHaveProperty("dirty");
     expect(readFileSync(join(run.outDir, "hypotheses.jsonl"), "utf8")).toBe('{"question_id":"q1","hypothesis":"Lot B"}\n');
@@ -319,6 +324,8 @@ describe("review fixes", () => {
     expect(["adoption", "adopt", "skies", "dying", "generously", "hopping", "relational", "ponies"].map(porterStem))
       .toEqual(["adopt", "adopt", "sky", "die", "gener", "hop", "relat", "poni"]);
     expect(tokenF1("adoption", "adopt")).toBe(1);
+    expect(porterStem("constructor")).toBe("constructor");
+    expect(tokenF1("constructor", "constructors")).toBe(1);
   });
 
   it("scores F1 even when the judge call fails, and teardown failures count as wrong", async () => {
