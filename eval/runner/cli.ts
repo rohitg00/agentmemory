@@ -5,7 +5,7 @@ import { grepAdapter } from "./adapters/grep.js";
 import { vectorAdapter } from "./adapters/vector.js";
 import type { Adapter } from "./types.js";
 
-const adapters: Record<string, Adapter<any>> = {
+export const adapters: Record<string, Adapter<any>> = {
   grep: grepAdapter, bm25: bm25Adapter, vector: vectorAdapter, agentmemory: agentmemoryAdapter,
 };
 
