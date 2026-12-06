@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deriveEventId, isValidEventId, stableStringify } from "../src/capture/event-id.js";
+import { deriveEventId, isValidEventId, legacyPromptEventId, stableStringify } from "../src/capture/event-id.js";
 
 describe("capture event id derivation", () => {
   const content = { tool_name: "Bash", tool_input: { command: "npm test" }, tool_output: "12 passed" };
@@ -78,6 +78,12 @@ describe("capture event id derivation", () => {
       const withPrompt = deriveEventId("prompt_submit", "s1", { ...pid, message_id: "msg_01", prompt: "a" }, {});
       expect(withPrompt).toBe(deriveEventId("prompt_submit", "s1", { message_id: "msg_01", prompt: "b" }, {}));
       expect(withPrompt.startsWith("evh_")).toBe(true);
+    });
+
+    it("reproduces the id that earlier releases derived from the prompt id alone", () => {
+      expect(legacyPromptEventId("synthetic-session-1", "11111111-2222-4333-8444-555555555555")).toBe(
+        "evh_aee54487992b297066e65b0ffd8b7c8b",
+      );
     });
 
     it("leaves other hook types keyed on the prompt id", () => {

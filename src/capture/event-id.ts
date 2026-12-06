@@ -58,6 +58,10 @@ function promptText(host: Record<string, unknown>): string {
   return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
 }
 
+export function legacyPromptEventId(sessionId: string, promptId: string): string {
+  return `evh_${digest(["host", sessionId, "prompt_submit", promptId.trim()])}`;
+}
+
 export function hasHostIdentity(host: Record<string, unknown> | null | undefined): boolean {
   const source = host && typeof host === "object" ? host : {};
   return hostScalar(source, HOST_ID_FIELDS) !== undefined || hostScalar(source, HOST_TIME_FIELDS) !== undefined;

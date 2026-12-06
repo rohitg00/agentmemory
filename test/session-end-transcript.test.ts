@@ -307,10 +307,53 @@ describe("session-end transcript prompt backfill", () => {
     }
     await runHook({ session_id: "ses_cc_shared", hook_event_name: "sessionEnd", reason: "completed", transcript_path: transcript });
 
-    const ids = posts.filter((p) => p.path.includes("/observe")).map((p) => p.body.eventId);
+    const observes = posts.filter((p) => p.path.includes("/observe"));
+    const ids = observes.map((p) => p.body.eventId);
     expect(ids).toHaveLength(6);
+    expect(observes.slice(3).map((p) => (p.body.data as Record<string, unknown>).prompt_truncated)).toEqual([undefined, undefined, true]);
     expect(new Set(ids.slice(0, 3)).size).toBe(3);
     expect(ids.slice(3)).toEqual(ids.slice(0, 3));
+  });
+
+  it("does not flag a long prompt as truncated when redaction alone brings it under the limit", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-cc-redacted.jsonl");
+    const promptId = "8f1d2c3b-0000-4000-8000-000000000004";
+    const text = `keep this <private>${"secret ".repeat(1500)}</private> and this`;
+    expect(text.length).toBeGreaterThan(8000);
+    writeFileSync(
+      transcript,
+      JSON.stringify({ type: "user", promptId, timestamp: "2026-10-03T10:00:00.000Z", message: { role: "user", content: text } }) + "\n",
+    );
+
+    await runHook({ session_id: "ses_cc_redacted", hook_event_name: "sessionEnd", reason: "completed", transcript_path: transcript });
+
+    const observes = posts.filter((p) => p.path.includes("/observe"));
+    expect(observes).toHaveLength(1);
+    expect((observes[0].body.data as { prompt: string }).prompt.length).toBeLessThan(8000);
+    expect(observes[0].body.data).not.toHaveProperty("prompt_truncated");
+  });
+
+  it("keeps literal user_query markup in a Claude Code prompt so the back-fill matches its live capture", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-cc-markup.jsonl");
+    const promptId = "8f1d2c3b-0000-4000-8000-000000000003";
+    const text = "Review this template: <user_query>question</user_query>";
+    writeFileSync(
+      transcript,
+      JSON.stringify({ type: "user", promptId, timestamp: "2026-10-03T10:00:00.000Z", message: { role: "user", content: text } }) + "\n",
+    );
+
+    await runHook(
+      { session_id: "ses_cc_markup", hook_event_name: "UserPromptSubmit", prompt: text, prompt_id: promptId, transcript_path: transcript },
+      "plugin/scripts/prompt-submit.mjs",
+    );
+    await runHook({ session_id: "ses_cc_markup", hook_event_name: "sessionEnd", reason: "completed", transcript_path: transcript });
+
+    const observes = posts.filter((p) => p.path.includes("/observe"));
+    expect(observes).toHaveLength(2);
+    expect(observes[1].body.eventId).toBe(observes[0].body.eventId);
+    expect(observes[1].body.data).toMatchObject({ prompt: text, backfill: true, prompt_id: promptId });
   });
 
   it("caps backfill at 50 prompts even within a single transcript record", async () => {
