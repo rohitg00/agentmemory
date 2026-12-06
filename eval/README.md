@@ -29,6 +29,44 @@ evaluator. See the [harness README](runner/qa/enterpriseragbench/README.md) for
 the pinned dataset and scorer, a measured cost estimate, and the full run
 command (requires budget approval).
 
+## ATM-Bench: evidence retrieval
+
+[ATM-Bench](https://github.com/JingbiaoMei/ATM-Bench) tests retrieval of evidence
+from a shared archive of emails, photos and videos. This harness indexes all
+11,034 items once using AgentMemory's local BM25 component, then retrieves up to
+10 evidence IDs per question. It uses released email text and precomputed media
+captions, OCR, tags, timestamps and locations. It does not start a daemon,
+download raw media, generate answers or call any model APIs.
+
+After `npm install`, with Python 3.8+ available as `python3`, run:
+
+```sh
+npm run eval:atmbench:smoke
+npm run eval:atmbench
+npm run eval:atmbench -- --split hard
+```
+
+The first command exercises the same retrieval and scoring code with a
+synthetic fixture (no network). The second scores all 1,013 questions; the hard
+split scores the 31 released hard questions against the same corpus. The real
+commands download the pinned public release from
+[Hugging Face](https://huggingface.co/datasets/Jingbiao/ATM-Bench/tree/78e826dc07e97466b2f54443831ef9a83ab8b27c)
+(CC BY-NC 4.0). Use `--offline` to require cached files under
+`eval/data/atmbench/`; cached and downloaded files must match their pinned SHA256s.
+
+The vendored [official scorer](https://github.com/JingbiaoMei/ATM-Bench/blob/ef4e5dff1a47ec71213a06e359f02753defa8fb1/memqa/utils/evaluator/evaluate_retrieval/comprehensive_eval.py)
+computes **recall@10** as the mean fraction of distinct gold IDs retrieved in
+the first ten results per question. The harness separately reports
+**any-evidence hit@10**, the fraction of questions with at least one gold ID
+in the first ten results. This is what [HydraDB's report](https://benchmarks.hydradb.com/atm-bench)
+calls recall@10; compare only this second metric to its self-reported 0.918.
+
+Each run writes `summary.json` and `retrieval_recall_details.json` under a new
+directory in `eval/reports/` (or a new directory specified with `--out PATH`).
+The summary records the exact command, source revision/fingerprint, dataset
+revision and hashes, scorer revision and hash, and scores overall and by
+question type and evidence modality.
+
 ## DolphinBench: memory to simulated action
 
 [DolphinBench](https://github.com/mem0ai/dolphinbench) scores the actions an
@@ -126,23 +164,27 @@ npm run eval:longmemeval:qa          # all 500 LongMemEval-S questions
 npm run eval:locomo                  # all 1,540 LoCoMo-10 questions in categories 1-4
 ```
 
+To answer with a model from another provider while the judge stays on `OPENAI_API_KEY`, set `READER_BASE_URL` to that provider's OpenAI-compatible endpoint and `READER_API_KEY` to its key, for example `READER_BASE_URL=https://api.anthropic.com/v1` with `--reader-model claude-opus-5-5`. The manifest records it as `readerEndpoint`. Claude models from Opus/Sonnet/Haiku 4.7 and 5 onward reject `temperature`, so it is left out for them. Claude 5 models think before answering by default, so they also get the 4,096-token allowance, and a reply cut off at the limit fails the question. On LongMemEval-S and LoCoMo the reader is a free choice, as on their leaderboards: a reader on the OpenAI or Anthropic API stays comparable, and `summary.json` records the requested `readerModel` and the `readerResponseModels` the endpoint reported. An alias answered by its dated snapshot (`gpt-4o-mini` → `gpt-4o-mini-2024-07-18`) still counts; any other reader endpoint, or an endpoint answering with a different model, makes the run non-comparable. `READER_BASE_URL` also applies to PersonaMem.
+
 Reasoning models (`o1`/`o3`/`o4` and `gpt-5` families) are called without `temperature`, which those endpoints reject, and with `max_completion_tokens` set to the benchmark budget plus a 4,096-token allowance. That limit covers reasoning and the visible answer together, so a model that reasons past the allowance can still run out; a reply cut off that way (`finish_reason: "length"`) fails the question, which counts as wrong. The manifest records the exact request settings under `reader.request` and `judge.request`.
 
 Each command downloads its dataset on first use to `eval/data/` and refuses a file whose SHA256 differs from the pin (`--allow-unpinned` runs anyway and marks the run non-comparable). `--offline` never downloads; `--data` or `LONGMEMEVAL_PATH` / `LOCOMO_PATH` point at an existing copy.
 
 | Benchmark | Dataset pin | Reader prompt | Judge | Default reader / judge |
 |---|---|---|---|---|
-| LongMemEval-S | `xiaowu0162/longmemeval-cleaned@98d7416c`, SHA256 `d6f21ea9…c442` | Official `run_generation.py` session template (`--cot` for its step-by-step variant) | Official `evaluate_qa.py` task prompts, `yes` in the reply, 10 tokens | `gpt-4o-2024-08-06` / `gpt-4o-2024-08-06` |
+| LongMemEval-S | `xiaowu0162/longmemeval-cleaned@98d7416c`, SHA256 `d6f21ea9…c442` | Official `run_generation.py` session template: `nl` history by default, `--history-format json`, `--cot` for the step-by-step variant, `--con` for chain-of-note (json only) | Official `evaluate_qa.py` task prompts, `yes` in the reply, 10 tokens | `gpt-4o-2024-08-06` / `gpt-4o-2024-08-06` |
 | LoCoMo-10 | `snap-research/locomo@cbfbc1db`, SHA256 `79fa87e9…a698ff4` | Mem0 `ANSWER_PROMPT` instructions over retrieved session excerpts | Mem0 `ACCURACY_PROMPT` (`CORRECT`/`WRONG` JSON), plus the official LoCoMo token F1 | `gpt-4o-mini-2024-07-18` / `gpt-4o-mini-2024-07-18` |
 
-Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` judge. The LoCoMo reader is adapted from mem0 `d85fcda`. LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--out`.
+Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` judge. The LoCoMo reader is adapted from mem0 `d85fcda`. LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--types a,b` (only these question types), `--out`.
+
+LongMemEval-S follows `run_generation.py` exactly: `nl` history renders each turn as `role: content`, `json` renders the session's turns with Python's `json.dumps`, and the answer budget is 500 tokens (800 with `--cot`). `--con` first asks the reader model for a reading note on each retrieved session with the official chain-of-note prompt (500 tokens each), then answers from those notes; the notes are kept per question under `notes` in `receipts.ndjson` and counted under `usage.notes` in `summary.json`.
 
 Every run directory holds:
 
 - `manifest.json`: git revision and dirty flag, source and dependency digests, exact invocation, dataset URL, revision, expected and actual SHA256, adapter, `k`, reader and judge model IDs, prompt sources and the endpoint (no key).
 - `receipts.ndjson`: one line per question with the ranked session IDs, scores, gold flags and content hashes, the reader and judge prompt SHA256, requested and returned model IDs, request IDs, token usage, latency, raw outputs, the label and the failing phase if any.
 - `hypotheses.jsonl`: `{question_id, hypothesis}` lines. For LongMemEval-S this is the format the official `evaluate_qa.py` reads, for an independent re-judge. A question that failed before producing an answer, or whose reasoning answer was cut off, gets an empty hypothesis; check `status` in `receipts.ndjson` and leave those placeholders out when reading a re-judge. LoCoMo IDs are `sample_id:index`, which `evaluate_qa.py` does not know, so re-judge a LoCoMo run from the `question`, `goldAnswer` and `reader.output` fields of `receipts.ndjson` with the mem0 judge.
-- `summary.json`: accuracy over all planned questions (errors count as wrong), per-type accuracy, task-averaged accuracy, LoCoMo F1, retrieval hit rates, token totals, and `comparable` with reasons a run is not leaderboard-comparable. Questions with unresolved evidence (e.g. LoCoMo's `D:11:26`) keep those references in `retrieval.unresolvedEvidence` and are excluded from retrieval hit rates. Comparability requires a clean revision, the full pinned dataset, `k=10`, the standard reader and judge at the default OpenAI endpoint, and no failures. Mock runs, LongMemEval's `--cot` prompt variant, and LoCoMo runs with adversarial questions are non-comparable.
+- `summary.json`: accuracy over all planned questions (errors count as wrong), per-type accuracy, task-averaged accuracy, LoCoMo F1, retrieval hit rates, token totals, and `comparable` with reasons a run is not leaderboard-comparable. Questions with unresolved evidence (e.g. LoCoMo's `D:11:26`) keep those references in `retrieval.unresolvedEvidence` and are excluded from retrieval hit rates. Comparability requires a clean revision, the full pinned dataset, `k=10`, the standard judge at the default OpenAI endpoint, a reader on the OpenAI or Anthropic API that answers as the requested model, and no failures. Mock runs, LongMemEval's `--cot` prompt variant, and LoCoMo runs with adversarial questions are non-comparable.
 
 `npm run eval:qa:smoke` proves the whole path without a key or any spend: it starts a local OpenAI-compatible mock (an extractive reader and a containment judge), then runs one LongMemEval-S question per type and two LoCoMo questions per category, including adversarial. `-- --adapter agentmemory` exercises the live iii sandbox; the smoke accepts only the keyless adapters (`bm25`, `grep`, `agentmemory`). Its numbers measure the mock, not agentmemory, and its summaries say so.
 

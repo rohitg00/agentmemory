@@ -39,6 +39,7 @@ export interface ChatClientOptions {
 }
 
 export const DEFAULT_BASE_URL = "https://api.openai.com/v1";
+export const PROVIDER_API_ENDPOINTS = [DEFAULT_BASE_URL, "https://api.anthropic.com/v1"];
 
 export function redact(text: string): string {
   return text.replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
@@ -49,10 +50,17 @@ const REASONING_MODEL = /^(?:[\w-]+\/)?(?:o\d|gpt-5)/i;
 const REASONING_ALLOWANCE = 4096;
 export const BUDGET_EXHAUSTED = "Reasoning model used its whole completion budget before finishing";
 
+const NO_TEMPERATURE_CLAUDE_MODEL = /^(?:[\w-]+\/)?claude-(?:opus|sonnet|haiku|fable)-(?:[5-9]|4-[7-9])/i;
+const THINKING_CLAUDE_MODEL = /^(?:[\w-]+\/)?claude-(?:opus|sonnet|haiku|fable)-[5-9]/i;
+
+export function thinksBeforeAnswering(model: string): boolean {
+  return REASONING_MODEL.test(model) || THINKING_CLAUDE_MODEL.test(model);
+}
+
 export function requestSettings(model: string, temperature: number, maxTokens: number): Record<string, number> {
-  return REASONING_MODEL.test(model)
-    ? { max_completion_tokens: maxTokens + REASONING_ALLOWANCE }
-    : { temperature, max_tokens: maxTokens };
+  if (REASONING_MODEL.test(model)) return { max_completion_tokens: maxTokens + REASONING_ALLOWANCE };
+  if (THINKING_CLAUDE_MODEL.test(model)) return { max_tokens: maxTokens + REASONING_ALLOWANCE };
+  return NO_TEMPERATURE_CLAUDE_MODEL.test(model) ? { max_tokens: maxTokens } : { temperature, max_tokens: maxTokens };
 }
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -128,7 +136,7 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
           if (!response.ok) {
             throw new Error("Chat completion failed with HTTP " + response.status + ": " + scrub(await response.text()));
           }
-          return { ...parseCompletion(await response.json(), REASONING_MODEL.test(request.model)), latencyMs: performance.now() - start, attempts: attempt };
+          return { ...parseCompletion(await response.json(), thinksBeforeAnswering(request.model)), latencyMs: performance.now() - start, attempts: attempt };
         } catch (error) {
           const retryable = error instanceof RetryableError ||
             (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError));
@@ -152,4 +160,13 @@ export function chatClientFromEnv(env: NodeJS.ProcessEnv = process.env): ChatCli
       "(set OPENAI_BASE_URL to use another OpenAI-compatible endpoint, or pass --mock for a keyless smoke run)");
   }
   return createChatClient({ apiKey, baseUrl: env.OPENAI_BASE_URL || DEFAULT_BASE_URL });
+}
+
+export function readerClientFromEnv(env: NodeJS.ProcessEnv = process.env): ChatClient | null {
+  if (!env.READER_BASE_URL) {
+    if (env.READER_API_KEY) throw new Error("READER_API_KEY needs READER_BASE_URL, the reader model's OpenAI-compatible endpoint");
+    return null;
+  }
+  if (!env.READER_API_KEY) throw new Error("READER_BASE_URL needs READER_API_KEY for the reader model");
+  return createChatClient({ apiKey: env.READER_API_KEY, baseUrl: env.READER_BASE_URL });
 }

@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
-  dateSortKey, fill, locomo, locomoF1, locomoHistory, longMemEval, longMemEvalJudgeTemplate, normalizeAnswer, parseLabel, tokenF1,
+  dateSortKey, fill, locomo, locomoF1, locomoHistory, longMemEval, longMemEvalJudgeTemplate, normalizeAnswer, parseLabel,
+  pythonJsonDumps, tokenF1,
 } from "../eval/runner/qa/benchmarks.js";
 import { ensureDataset, type DatasetSpec } from "../eval/runner/qa/datasets.js";
 import { beam, eventOrderingTau, parseNugget, summarizeBeam } from "../eval/runner/qa/beam.js";
 import { BEAM_CHUNK_CHARS, BEAM_TIERS, beamHaystack, beamQuestions, loadBeam } from "../eval/runner/qa/beam-data.js";
 import { porterStem } from "../eval/runner/qa/porter.js";
-import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, type ChatClient } from "../eval/runner/qa/llm.js";
+import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, readerClientFromEnv, requestSettings, type ChatClient } from "../eval/runner/qa/llm.js";
 import { ADVERSARIAL_GOLD, loadLocomo } from "../eval/runner/qa/locomo.js";
 import { mockReply, startMockServer } from "../eval/runner/qa/mock-server.js";
 import { runQa, type QaItem, type QaRunOptions } from "../eval/runner/qa/pipeline.js";
@@ -287,8 +288,14 @@ describe("QA pipeline receipts", () => {
   it.each([
     { name: "standard settings", reason: null },
     { name: "non-standard k", k: 1, reason: "retrieval k differs from the standard k=10" },
-    { name: "non-standard reader request", reader: "other", reason: "reader model differs from the standard reader" },
-    { name: "substituted reader", reported: "other", reason: "endpoint answered with a reader model other than the standard reader" },
+    { name: "reader of choice on a provider API", reader: "claude-opus-5-5", reported: "claude-opus-5-5", reason: null },
+    { name: "substituted reader", reported: "other", reason: "endpoint answered with a reader model other than the requested reader" },
+    { name: "alias answered by its dated snapshot", reader: "gpt-4o-mini", reported: "gpt-4o-mini-2024-07-18", reason: null },
+    { name: "alias answered by another model", reader: "gpt-4o", reported: "gpt-4o-mini-2024-07-18",
+      reason: "endpoint answered with a reader model other than the requested reader" },
+    { name: "non-standard reader off the provider APIs", reader: "other", reported: "other", endpoint: "https://example.test/v1",
+      reason: ["reader model differs from the standard reader",
+        "endpoint answered with a reader model other than the standard reader", "uses a non-standard model endpoint"] },
     { name: "custom endpoint", endpoint: "https://example.test/v1", reason: "uses a non-standard model endpoint" },
     { name: "chain-of-thought prompt", cot: true, reason: "chain-of-thought reader prompt instead of the standard prompt" },
     { name: "adversarial LoCoMo", adversarial: true, reason: "includes LoCoMo adversarial questions" },
@@ -312,7 +319,7 @@ describe("QA pipeline receipts", () => {
     await runQa(run);
     const source = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8")).source;
     const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
-    const blockers = [source.dirty && "uncommitted changes in the working tree", reason].filter(Boolean);
+    const blockers = [source.dirty && "uncommitted changes in the working tree", ...[reason].flat()].filter(Boolean);
     expect(summary).toMatchObject({ completed: 1, failed: 0, comparable: blockers.length === 0, comparableBlockers: blockers });
   });
 
@@ -330,11 +337,11 @@ describe("QA pipeline receipts", () => {
     const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
     expect(manifest).toMatchObject({ benchmark: "longmemeval-s", dataset, mock: false,
       command: { invocation: "npm run eval:longmemeval:qa" }, reader: { model: "reader-1" }, judge: { model: "gpt-4o-2024-08-06" } });
-    expect(manifest.reader.request).toEqual({ temperature: 0, max_tokens: 800 });
+    expect(manifest.reader.request).toEqual({ temperature: 0, max_tokens: 500 });
     const reasoning = options({ readerModel: "o3-mini" });
     await runQa(reasoning);
     expect(JSON.parse(readFileSync(join(reasoning.outDir, "manifest.json"), "utf8")).reader.request)
-      .toEqual({ max_completion_tokens: 800 + 4096 });
+      .toEqual({ max_completion_tokens: 500 + 4096 });
     expect(manifest.source).toHaveProperty("revision");
     expect(manifest.source).toHaveProperty("dirty");
     expect(readFileSync(join(run.outDir, "hypotheses.jsonl"), "utf8")).toBe('{"question_id":"q1","hypothesis":"Lot B"}\n');
@@ -389,6 +396,47 @@ describe("chat client", () => {
 
   it("requires an API key for real runs", () => {
     expect(() => chatClientFromEnv({})).toThrow(/OPENAI_API_KEY is required/);
+  });
+
+  it("builds a separate reader client only from READER_BASE_URL and READER_API_KEY", () => {
+    expect(readerClientFromEnv({})).toBeNull();
+    expect(() => readerClientFromEnv({ READER_API_KEY: "k" })).toThrow(/READER_BASE_URL/);
+    expect(() => readerClientFromEnv({ READER_BASE_URL: "https://api.anthropic.com/v1" })).toThrow(/READER_API_KEY/);
+    expect(readerClientFromEnv({ READER_BASE_URL: "https://api.anthropic.com/v1/", READER_API_KEY: "k" })?.endpoint)
+      .toBe("https://api.anthropic.com/v1");
+  });
+
+  it("gives thinking Claude models a thinking allowance and no temperature", () => {
+    expect(requestSettings("claude-opus-5-5", 0, 500)).toEqual({ max_tokens: 500 + 4096 });
+    expect(requestSettings("anthropic/claude-opus-4-8", 0, 500)).toEqual({ max_tokens: 500 });
+    expect(requestSettings("claude-sonnet-5", 0, 500)).toEqual({ max_tokens: 500 + 4096 });
+    expect(requestSettings("claude-haiku-4-5-20251001", 0, 500)).toEqual({ temperature: 0, max_tokens: 500 });
+    expect(requestSettings("gpt-4o-mini-2024-07-18", 0, 500)).toEqual({ temperature: 0, max_tokens: 500 });
+  });
+
+  it("sends reader calls to the reader client and judge calls to the main client", async () => {
+    const reader = scripted(["Lot B"]);
+    const judge = scripted(["yes"]);
+    const run = options({ client: judge, readerClient: { ...reader, endpoint: "https://reader.test/v1" } });
+    const [receipt] = await runQa(run);
+    expect(receipt).toMatchObject({ status: "ok", correct: true });
+    expect(reader.prompts).toHaveLength(1);
+    expect(judge.prompts).toHaveLength(1);
+    expect(judge.prompts[0]).toContain("Model Response: Lot B");
+    const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
+    expect(manifest).toMatchObject({ endpoint: judge.endpoint, readerEndpoint: "https://reader.test/v1" });
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary.comparableBlockers).toContain("reader uses a non-standard model endpoint");
+  });
+
+  it("counts a reader of choice on the Anthropic API and records its model", async () => {
+    const reader = scripted(["Lot B"]);
+    const run = options({ client: scripted(["yes"]), readerModel: "claude-opus-5-5",
+      readerClient: { endpoint: "https://api.anthropic.com/v1", complete: async (request) => ({ ...(await reader.complete(request)), responseModel: "claude-opus-5-5" }) } });
+    await runQa(run);
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary).toMatchObject({ readerModel: "claude-opus-5-5", readerResponseModels: ["claude-opus-5-5"] });
+    expect(summary.comparableBlockers).not.toEqual(expect.arrayContaining([expect.stringMatching(/reader/)]));
   });
 
   it("retries rate limits and returns the response model and usage", async () => {
@@ -505,9 +553,11 @@ describe("review fixes", () => {
   });
 
   it("fails a reasoning answer cut off by the completion budget", async () => {
-    const truncated = Response.json({ model: "o3-mini", choices: [{ message: { content: "" }, finish_reason: "length" }] });
-    const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: vi.fn().mockResolvedValue(truncated) });
+    const truncated = () => Response.json({ model: "o3-mini", choices: [{ message: { content: "" }, finish_reason: "length" }] });
+    const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: vi.fn().mockImplementation(async () => truncated()) });
     await expect(client.complete({ model: "o3-mini", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.toMatchObject({ truncated: true });
+    await expect(client.complete({ model: "claude-opus-5-5", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.toMatchObject({ truncated: true });
+    await expect(client.complete({ model: "gpt-4o-mini", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.not.toHaveProperty("truncated");
     const reasoningReader: ChatClient = { endpoint: "https://api.test/v1", complete: async (request) => ({ text: "partial",
       responseModel: request.model, requestId: "r-cut", usage: { promptTokens: 5, completionTokens: 4106 }, latencyMs: 1, attempts: 1, truncated: true }) };
     const cut = options({ readerModel: "o3-mini", client: reasoningReader });
@@ -532,5 +582,67 @@ describe("review fixes", () => {
       fetchImpl: vi.fn().mockResolvedValue(new Response("[1]")) });
     expect(receipt).toMatchObject({ pinned: false, downloaded: true });
     expect(readdirSync(dir)).toEqual(["d.json"]);
+  });
+});
+
+describe("LongMemEval official reader variants", () => {
+  const turns = (text: string) => [{ role: "user", content: " " + text + " " }, { role: "assistant", content: "Noted." }];
+  const withTurns = (): QaItem => item({ haystack: [
+    { id: "a", timestamp: "2023/05/02 (Tue) 09:00", content: "[user] I like tea", turns: turns("I like tea") },
+    { id: "b", timestamp: "2023/05/01 (Mon) 09:00", content: "[user] I parked in Lot B", turns: turns("I parked in Lot B") },
+  ] });
+
+  it("serializes like Python's json.dumps", () => {
+    expect(pythonJsonDumps([{ role: "user", content: "café \"x\"\n\u{1F600}\u007f" }]))
+      .toBe('[{"role": "user", "content": "caf\\u00e9 \\"x\\"\\n\\ud83d\\ude00\\u007f"}]');
+  });
+
+  it("renders nl and json session history like run_generation.py", () => {
+    const contexts = withTurns().haystack.map((s) => ({ sessionId: s.id, timestamp: s.timestamp, content: s.content, turns: s.turns }));
+    const nl = longMemEval({ cot: false }).reader(item(), contexts).text;
+    expect(nl).toContain("### Session 1:\nSession Date: 2023/05/01 (Mon) 09:00\nSession Content:\n\n\nuser: I parked in Lot B\n\nassistant: Noted.\n");
+    expect(nl).not.toContain("[user]");
+    const json = longMemEval({ cot: false, historyFormat: "json" }).reader(item(), contexts).text;
+    expect(json).toContain('Session Content:\n\n[{"role": "user", "content": " I parked in Lot B "}, {"role": "assistant", "content": "Noted."}]\n');
+    expect(longMemEval({ cot: false }).readerMaxTokens).toBe(500);
+    expect(longMemEval({ cot: true }).readerMaxTokens).toBe(800);
+    expect(() => longMemEval({ cot: false, con: true })).toThrow(/json/);
+  });
+
+  it("repeats a session recorded on several dates once per date, like the official haystack", () => {
+    const [first] = withTurns().haystack;
+    const repeated = { sessionId: first.id, timestamp: "2023/05/01 (Mon) 09:00", additionalTimestamps: ["2023/05/09 (Tue) 10:00"],
+      content: first.content, turns: first.turns };
+    const nl = longMemEval({ cot: false }).reader(item(), [repeated]).text;
+    expect(nl).toContain("### Session 1:\nSession Date: 2023/05/01 (Mon) 09:00");
+    expect(nl).toContain("### Session 2:\nSession Date: 2023/05/09 (Tue) 10:00\nSession Content:\n\n\nuser: " + first.turns![0].content.trim());
+  });
+
+  it("writes a reading note per retrieved session and answers from the notes", async () => {
+    const client = scripted(["note on tea", "note on Lot B", "Lot B", "yes"]);
+    const run = options({ benchmark: longMemEval({ cot: false, historyFormat: "json", con: true }), items: [withTurns()], client, concurrency: 1 });
+    const [receipt] = await runQa(run);
+    expect(receipt).toMatchObject({ status: "ok", correct: true });
+    expect(receipt.notes?.map((n) => n.output)).toEqual(["note on tea", "note on Lot B"]);
+    expect(client.prompts[0]).toMatch(/^I will give you a chat history between you and a user/);
+    expect(client.prompts[0]).toContain('Session Date: 2023/05/02 (Tue) 09:00\nSession Content:\n[{"role": "user", "content": " I like tea "}');
+    expect(client.prompts[0]).toContain("Question Date: 2023/05/30 (Tue) 10:00\nQuestion: Where did I park?\nExtracted note");
+    const reader = client.prompts[2];
+    expect(reader.indexOf('{"session_summary": "note on Lot B"}')).toBeLessThan(reader.indexOf('{"session_summary": "note on tea"}'));
+    expect(reader).not.toContain("I parked in Lot B");
+    const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
+    expect(manifest.reader.notes).toEqual({ maxTokens: 500, request: { temperature: 0, max_tokens: 500 } });
+    expect(manifest.reader.promptSource).toContain("json history, chain-of-note");
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary.usage.notes).toEqual({ promptTokens: 20, completionTokens: 4 });
+  });
+
+  it("fails the question when a reasoning-model note is cut off", async () => {
+    const base = scripted(["partial", "note"]);
+    const complete: ChatClient["complete"] = async (request) => ({ ...(await base.complete(request)), truncated: true });
+    const [receipt] = await runQa(options({ benchmark: longMemEval({ cot: false, historyFormat: "json", con: true }),
+      items: [withTurns()], readerModel: "o3-mini", client: { ...base, complete } }));
+    expect(receipt).toMatchObject({ status: "error", phase: "answer", reader: null });
+    expect(receipt.notes).toHaveLength(2);
   });
 });

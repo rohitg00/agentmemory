@@ -39,6 +39,7 @@ eval/data/beam/
 eval/data/personamem/
 eval/data/dolphinbench/
 eval/data/enterpriseragbench/
+eval/data/atmbench/
 
 benchmark/results/capture-costs-*
 
