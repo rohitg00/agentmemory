@@ -41,6 +41,68 @@ describe("bounded graph query surfaces", () => {
     expect(calls.some(call => call.id === "state::list" || [KV.graphNodes, KV.graphEdges, KV.graphSnapshot].includes(call.scope as never))).toBe(false);
   });
 
+  it("previews stored relations with both endpoints when a node page misses them", async () => {
+    const { kv, calls } = await setup();
+    for (const id of ["left", "right", "isolated-one", "isolated-two"]) await kv.set(KV.graphNodes, id, node(id));
+    await kv.set(KV.graphNodes, "stale", node("stale", "stale", { stale: true }));
+    for (const row of [
+      edge("live", "left", "right"),
+      edge("historical", "left", "isolated-one", { isLatest: false }),
+      edge("stale-edge", "left", "isolated-two", { stale: true }),
+      edge("missing", "left", "gone"),
+      edge("stale-endpoint", "left", "stale"),
+      edge("self", "isolated-one", "isolated-one"),
+    ]) await kv.set(KV.graphEdges, row.id, row);
+    const browse = await queryGraphIndex(kv, { limit: 2 });
+    expect(browse.nodes.map(row => row.id).sort()).toEqual(["isolated-one", "isolated-two"]);
+    expect(browse.edges.map(row => row.id)).toEqual(["self"]);
+    calls.length = 0;
+    const overview = await queryGraphIndex(kv, { overview: true, limit: 2 });
+    expect(overview.nodes.map(row => row.id).sort()).toEqual(["left", "right"]);
+    expect(overview.edges.map(row => row.id)).toEqual(["live"]);
+    expect(overview).toMatchObject({ totalNodes: browse.totalNodes, totalEdges: browse.totalEdges, truncated: true });
+    expect(calls.some(call => call.id === "state::list")).toBe(false);
+
+    const withFallback = await queryGraphIndex(kv, { overview: true, limit: 3 });
+    expect(withFallback.nodes.map(row => row.id).sort()).toEqual(["isolated-two", "left", "right"]);
+    expect(withFallback.edges.map(row => row.id)).toEqual(["live"]);
+    expect(await queryGraphIndex(kv, { overview: true, limit: 1 })).toMatchObject({
+      nodes: [expect.objectContaining({ id: "isolated-two" })], edges: [],
+    });
+    for (const filter of [{ offset: 1 }, { query: "isolated" }, { nodeType: "concept" }, { startNodeId: "left" }]) {
+      expect(await queryGraphIndex(kv, { ...filter, overview: true, limit: 2 })).toEqual(
+        await queryGraphIndex(kv, { ...filter, limit: 2 }),
+      );
+    }
+  });
+
+  it("keeps a connected sample when the edge inventory exceeds the preview budget", async () => {
+    const { kv } = await setup();
+    for (const id of ["left", "right", "isolated"]) await kv.set(KV.graphNodes, id, node(id));
+    for (let i = 0; i < 65; i++) await kv.set(KV.graphEdges, `edge-${i}`, edge(`edge-${i}`, "left", "right"));
+
+    const result = await queryGraphIndex(kv, { overview: true, limit: 3 });
+    expect(result.nodes.map(row => row.id).sort()).toEqual(["left", "right"]);
+    expect(result.edges).toHaveLength(64);
+    expect(result).toMatchObject({ totalNodes: 3, totalEdges: 65, truncated: true });
+  });
+
+  it("finds drawable relations on the node page when self-loops fill the edge sample", async () => {
+    const { kv, calls } = await setup();
+    for (const id of ["left", "right"]) await kv.set(KV.graphNodes, id, node(id));
+    await kv.set(KV.graphEdges, "live", edge("live", "left", "right"));
+    for (let i = 0; i < 250; i++) {
+      const id = `loop-${i}`;
+      await kv.set(KV.graphNodes, id, node(id));
+      await kv.set(KV.graphEdges, id, edge(id, id, id));
+    }
+
+    calls.length = 0;
+    const result = await queryGraphIndex(kv, { overview: true });
+    expect(result).toMatchObject({ edges: [expect.objectContaining({ id: "live" })], totalNodes: 252, totalEdges: 251, truncated: true });
+    expect(calls.filter(call => call.scope.startsWith(KV.graphRetrievalData)).length).toBeLessThanOrEqual(2048);
+  });
+
   it("honors zero depth, terminates cycles and omits edges with missing or historical endpoints", async () => {
     const { kv } = await setup();
     for (const id of ["a", "b", "c"]) await kv.set(KV.graphNodes, id, node(id));

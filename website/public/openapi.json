@@ -4891,6 +4891,9 @@
                   "maxDepth": {},
                   "nodeType": {},
                   "offset": {},
+                  "overview": {
+                    "type": "boolean"
+                  },
                   "query": {},
                   "startNodeId": {}
                 },
