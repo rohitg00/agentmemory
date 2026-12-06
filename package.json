@@ -1,7 +1,7 @@
 {
   "name": "@agentmemory/agentmemory",
-  "version": "0.9.34",
-  "description": "Persistent memory for AI coding agents, powered by iii-engine's three primitives",
+  "version": "0.9.35",
+  "description": "Persistent memory for AI coding agents. Capture sessions, store searchable memories and lessons, and recall them through native integrations, MCP, REST, or hooks.",
   "type": "module",
   "main": "dist/index.mjs",
   "types": "dist/index.d.mts",
@@ -58,10 +58,12 @@
     "eval:personamem": "node --import tsx eval/runner/personamem.ts",
     "eval:personamem:smoke": "node --import tsx eval/runner/personamem.ts",
     "eval:qa:smoke": "node --import tsx eval/runner/qa-smoke.ts",
+    "eval:dolphinbench": "node --import tsx eval/runner/dolphinbench.ts",
+    "eval:dolphinbench:smoke": "node --import tsx eval/runner/dolphinbench.ts --smoke",
     "eval:coding-life": "node --import tsx eval/runner/coding-life.ts",
     "eval:lifecycle": "node --import tsx eval/runner/lifecycle.ts",
     "eval:recall": "node --import tsx eval/runner/recall-quality.ts",
-    "eval:check": "tsc --noEmit --project tsconfig.eval.json && vitest run test/eval-adapters.test.ts test/eval-integrity.test.ts test/eval-qa.test.ts test/eval-personamem.test.ts test/eval-memoryagentbench.test.ts",
+    "eval:check": "tsc --noEmit --project tsconfig.eval.json && vitest run test/eval-adapters.test.ts test/eval-integrity.test.ts test/eval-qa.test.ts test/eval-personamem.test.ts test/eval-memoryagentbench.test.ts test/eval-dolphinbench.test.ts",
     "prepack": "node scripts/plugins/prepare-native.mjs",
     "plugin:pack:openclaw": "node scripts/plugins/prepare-native.mjs && node -e \"require('node:fs').mkdirSync('dist/plugins', { recursive: true })\" && npm pack ./integrations/openclaw --pack-destination dist/plugins"
   },
