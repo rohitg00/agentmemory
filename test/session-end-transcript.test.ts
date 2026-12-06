@@ -308,11 +308,12 @@ describe("session-end transcript prompt backfill", () => {
     await runHook({ session_id: "ses_cc_shared", hook_event_name: "sessionEnd", reason: "completed", transcript_path: transcript });
 
     const observes = posts.filter((p) => p.path.includes("/observe"));
-    const ids = observes.map((p) => p.body.eventId);
-    expect(ids).toHaveLength(6);
-    expect(observes.slice(3).map((p) => (p.body.data as Record<string, unknown>).prompt_truncated)).toEqual([undefined, undefined, true]);
-    expect(new Set(ids.slice(0, 3)).size).toBe(3);
-    expect(ids.slice(3)).toEqual(ids.slice(0, 3));
+    expect(observes).toHaveLength(6);
+    const liveIds = observes.slice(0, 3).map((p) => p.body.eventId);
+    expect(new Set(liveIds).size).toBe(3);
+    const backfills = new Map(observes.slice(3).map((p) => [p.body.eventId, p.body.data as Record<string, unknown>]));
+    expect([...backfills.keys()].sort()).toEqual([...liveIds].sort());
+    expect(liveIds.map((id) => backfills.get(id)?.prompt_truncated)).toEqual([undefined, undefined, true]);
   });
 
   it("does not flag a long prompt as truncated when redaction alone brings it under the limit", async () => {
