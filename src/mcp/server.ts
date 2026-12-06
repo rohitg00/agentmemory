@@ -15,6 +15,7 @@ import { isSlotsEnabled } from "../functions/slots.js";
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { MCP_HTTP_PATH, createMcpHttpHandler } from "./streamable-http.js";
+import { observeHttpRoute } from "../runtime/observers.js";
 type McpResponse = {
   status_code: number;
   headers?: Record<string, string>;
@@ -53,8 +54,7 @@ export function registerMcpEndpoints(
       return { status_code: 200, body: { tools } };
     };
   sdk.registerFunction("mcp::tools::list", listTools);
-  sdk.registerTrigger({
-    type: "http",
+  observeHttpRoute(sdk, {
     function_id: "mcp::tools::list",
     config: { api_path: "/agentmemory/mcp/tools", http_method: "GET" },
   });
@@ -1350,8 +1350,7 @@ export function registerMcpEndpoints(
       }
     };
   sdk.registerFunction("mcp::tools::call", callTool);
-  sdk.registerTrigger({
-    type: "http",
+  observeHttpRoute(sdk, {
     function_id: "mcp::tools::call",
     config: { api_path: "/agentmemory/mcp/call", http_method: "POST" },
   });
@@ -1403,8 +1402,7 @@ export function registerMcpEndpoints(
       return { status_code: 200, body: { resources: MCP_RESOURCES } };
     };
   sdk.registerFunction("mcp::resources::list", listResources);
-  sdk.registerTrigger({
-    type: "http",
+  observeHttpRoute(sdk, {
     function_id: "mcp::resources::list",
     config: { api_path: "/agentmemory/mcp/resources", http_method: "GET" },
   });
@@ -1637,8 +1635,7 @@ export function registerMcpEndpoints(
       }
     };
   sdk.registerFunction("mcp::resources::read", readResource);
-  sdk.registerTrigger({
-    type: "http",
+  observeHttpRoute(sdk, {
     function_id: "mcp::resources::read",
     config: {
       api_path: "/agentmemory/mcp/resources/read",
@@ -1691,8 +1688,7 @@ export function registerMcpEndpoints(
       return { status_code: 200, body: { prompts: MCP_PROMPTS } };
     };
   sdk.registerFunction("mcp::prompts::list", listPrompts);
-  sdk.registerTrigger({
-    type: "http",
+  observeHttpRoute(sdk, {
     function_id: "mcp::prompts::list",
     config: { api_path: "/agentmemory/mcp/prompts", http_method: "GET" },
   });
@@ -1829,8 +1825,7 @@ export function registerMcpEndpoints(
       }
     };
   sdk.registerFunction("mcp::prompts::get", getPrompt);
-  sdk.registerTrigger({
-    type: "http",
+  observeHttpRoute(sdk, {
     function_id: "mcp::prompts::get",
     config: { api_path: "/agentmemory/mcp/prompts/get", http_method: "POST" },
   });
@@ -1845,8 +1840,7 @@ export function registerMcpEndpoints(
     }),
   );
   for (const http_method of ["POST", "GET", "DELETE"]) {
-    sdk.registerTrigger({
-      type: "http",
+    observeHttpRoute(sdk, {
       function_id: "mcp::http",
       config: { api_path: MCP_HTTP_PATH, http_method },
     });

@@ -63,7 +63,7 @@ function rig(options: Options = {}, store = seededStore()) {
   const transfers: Transfer[] = [];
   const sdk = {
     registerFunction: (name: string, handler: Handler) => functions.set(name, handler),
-    registerTrigger: vi.fn(),
+    observe: vi.fn(() => ({ ready: async () => {} })),
     trigger: async ({ function_id, payload }: {
       function_id: string; payload: { scope: string; key?: string };
     }): Promise<unknown> => {

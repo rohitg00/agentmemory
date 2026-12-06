@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import type { ObserveSource, ObserverOptions } from "iii-sdk";
 import { KV } from "../../src/state/schema.js";
 
 type Handler = (data: unknown) => Promise<unknown>;
@@ -53,7 +54,7 @@ export function mockSdk(opts?: { looseTrigger?: boolean }) {
       const id = typeof idOrOpts === "string" ? idOrOpts : idOrOpts.id;
       functions.set(id, handler);
     },
-    registerTrigger: vi.fn(),
+    observe: vi.fn(() => ({ ready: async () => {} })),
     trigger: async (
       idOrInput:
         | string
@@ -75,4 +76,57 @@ export function mockSdk(opts?: { looseTrigger?: boolean }) {
       return fn(payload);
     },
   };
+}
+
+export interface RecordedObserver {
+  source: ObserveSource;
+  target: string;
+  options?: ObserverOptions;
+}
+
+export function recordObservers(observers: RecordedObserver[]) {
+  return (source: string | ObserveSource, target: string | { function_id: string }, options?: ObserverOptions) => {
+    observers.push({
+      source: typeof source === "string" ? { function_id: source } : source,
+      target: typeof target === "string" ? target : target.function_id,
+      options,
+    });
+    return { ready: async () => {} };
+  };
+}
+
+export function stateScopeOf(observer: RecordedObserver): string | undefined {
+  if (observer.source.function_id !== "state::on-changed") return undefined;
+  return (observer.source.filters?.["input.scope"] as { $eq?: string } | undefined)?.$eq;
+}
+
+export function routePathOf(observer: RecordedObserver): string | undefined {
+  if (observer.source.function_id !== "http::on-request") return undefined;
+  return observer.source.args?.path as string | undefined;
+}
+
+export function observedStateChange<T>(change: T) {
+  return {
+    observer_id: "test-observer",
+    activation_id: "test-activation",
+    function_id: "state::on-changed",
+    namespace: "default",
+    invocation_id: "test-invocation",
+    status: "success" as const,
+    input: change,
+    started_at_ms: 0,
+    duration_ms: 0,
+  };
+}
+
+export function deliverStateChanges<H extends (payload: never) => unknown>(
+  handlers: Map<string, H>,
+  observers: RecordedObserver[],
+): void {
+  for (const observer of observers) {
+    if (observer.source.function_id !== "state::on-changed") continue;
+    const target = handlers.get(observer.target);
+    if (!target) continue;
+    handlers.set(observer.target, ((change: unknown) => target(observedStateChange(change) as never)) as H);
+  }
 }

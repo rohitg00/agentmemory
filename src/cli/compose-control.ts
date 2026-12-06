@@ -210,7 +210,7 @@ async function composeCallWithClient<T>(options: ComposeCallOptions, register: t
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     if (client.getConnectionState() !== "connected") throw new Error("Could not connect the Compose control client to its instance engine.");
-    const deadline = Date.now() + 8_000;
+    const deadline = Date.now() + Math.min(8_000, options.timeoutMs ?? 8_000);
     let lastError: unknown;
     while (Date.now() < deadline) {
       try {

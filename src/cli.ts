@@ -154,6 +154,7 @@ if (args.includes("--version") || args.includes("-V")) {
 // AGENTMEMORY_III_VERSION overrides the pin for anyone running a
 // self-managed engine.
 const IIPINNED_DEFAULT_VERSION = III_PINNED_VERSION;
+const COMPOSE_DIAGNOSTIC_TIMEOUT_MS = 1_000;
 const IIPINNED_VERSION =
   process.env["AGENTMEMORY_III_VERSION"] || IIPINNED_DEFAULT_VERSION;
 const IIIENGINE_INSTALL_CMD = `curl -fsSL https://install.iii.dev/iii/main/install.sh | VERSION=${IIPINNED_VERSION} sh`;
@@ -777,7 +778,7 @@ async function startWorkerForEngineState(background = false): Promise<void> {
       }
       if (state?.kind === "compose" && await isEngineRunning()) {
         try {
-          const status = await composeCall<ComposeStatus>({ engineUrl: state.engineUrl, namespace: state.namespace, functionId: "compose::status", file: state.file });
+          const status = await composeCall<ComposeStatus>({ engineUrl: state.engineUrl, namespace: state.namespace, functionId: "compose::status", file: state.file, timeoutMs: COMPOSE_DIAGNOSTIC_TIMEOUT_MS });
           const project = ownedComposeProject(status, state.file);
           const failures = (project?.containers ?? [])
             .filter((container) => container.state === "failed" || container.last_error)
@@ -3854,7 +3855,7 @@ async function runConsole(): Promise<void> {
   p.note([
     `AgentMemory viewer: ${getViewerUrl()} (start agentmemory first if it is offline).`,
     "Use agentmemory status for runtime health and worker status.",
-    "Engine console migration: https://github.com/iii-hq/iii/blob/iii/v0.25.1/docs/using-iii/console.mdx",
+    "Engine console migration: https://github.com/iii-hq/iii/blob/iii/v0.27.1/docs/using-iii/ade.mdx",
   ].join("\n"), "Console migration");
 }
 

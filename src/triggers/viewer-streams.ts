@@ -41,19 +41,13 @@ import { getLiveEventsStats } from "../viewer/live-events.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { buildConfigFlags, checkAuth, createConsolidationStatusReader, createStatusReporter } from "./api.js";
 import { isStateDelete, sendViewerEvent } from "./events.js";
+import { observeHttpRoute, registerStateReaction } from "../runtime/observers.js";
 import { setAuditRecordedListener } from "../functions/audit.js";
 
 type Response = {
   status_code: number;
   headers?: Record<string, string>;
   body: unknown;
-};
-
-type StatePayload<T> = {
-  key: string;
-  event_type: string;
-  old_value?: T | null;
-  new_value?: T | null;
 };
 
 const GRAPH_SNAPSHOT_KEY = "current";
@@ -120,7 +114,7 @@ export function registerViewerStreamTriggers(
     entity: string;
     countKind?: CountedKind;
   }): void {
-    sdk.registerFunction(options.functionId, async (payload: StatePayload<T>) => {
+    registerStateReaction<T, { emitted: boolean }>(sdk, options.functionId, options.scope, async (payload) => {
       const deleted = isStateDelete(payload);
       const row = deleted ? null : payload.new_value ?? null;
       if (options.countKind) noteRowChange(options.countKind, payload.old_value, row);
@@ -132,11 +126,6 @@ export function registerViewerStreamTriggers(
         [options.entity]: row,
       });
       return { emitted: true };
-    });
-    sdk.registerTrigger({
-      type: "state",
-      function_id: options.functionId,
-      config: { scope: options.scope },
     });
   }
 
@@ -178,9 +167,11 @@ export function registerViewerStreamTriggers(
       throw error;
     }
   }
-  sdk.registerFunction(
+  registerStateReaction<GraphSnapshot, { emitted: boolean }>(
+    sdk,
     "event::viewer::graph-snapshot-changed",
-    async (payload: StatePayload<GraphSnapshot>) => withKeyedLock("graph:viewer-events", async () => {
+    KV.graphSnapshot,
+    async (payload) => withKeyedLock("graph:viewer-events", async () => {
       if (payload.key !== GRAPH_SNAPSHOT_KEY) return { emitted: false };
       if (!await isLegacyGraphState(kv)) return { emitted: false };
       const snapshot = isStateDelete(payload) ? null : payload.new_value ?? null;
@@ -189,11 +180,6 @@ export function registerViewerStreamTriggers(
       return { emitted: true };
     }),
   );
-  sdk.registerTrigger({
-    type: "state",
-    function_id: "event::viewer::graph-snapshot-changed",
-    config: { scope: KV.graphSnapshot },
-  });
 
   const pendingGraphItems = { nodes: 0, edges: 0, since: 0 };
   let graphItemsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -223,12 +209,11 @@ export function registerViewerStreamTriggers(
   }
   for (const [kind, scope] of [["nodes", KV.graphNodes], ["edges", KV.graphEdges]] as const) {
     const functionId = `event::viewer::graph-${kind}-changed`;
-    sdk.registerFunction(functionId, async () => withKeyedLock("graph:viewer-events", async () => {
+    registerStateReaction(sdk, functionId, scope, async () => withKeyedLock("graph:viewer-events", async () => {
       if (!await isLegacyGraphState(kv)) return { emitted: false };
       noteGraphItem(kind);
       return { emitted: true };
     }));
-    sdk.registerTrigger({ type: "state", function_id: functionId, config: { scope } });
   }
 
   setGraphGenerationListener(async (kind) => withKeyedLock("graph:viewer-events", async () => {
@@ -245,9 +230,11 @@ export function registerViewerStreamTriggers(
     await publishGraphMetadata(kind === "reset");
   }));
 
-  sdk.registerFunction(
+  registerStateReaction<ConsolidationRunRecord, { emitted: boolean }>(
+    sdk,
     "event::viewer::consolidation-changed",
-    async (payload: StatePayload<ConsolidationRunRecord>) => {
+    KV.config,
+    async (payload) => {
       if (payload.key !== CONSOLIDATION_LAST_RUN_KEY || isStateDelete(payload)) {
         return { emitted: false };
       }
@@ -259,15 +246,12 @@ export function registerViewerStreamTriggers(
       return { emitted: true };
     },
   );
-  sdk.registerTrigger({
-    type: "state",
-    function_id: "event::viewer::consolidation-changed",
-    config: { scope: KV.config },
-  });
 
-  sdk.registerFunction(
+  registerStateReaction<HealthSnapshot, { emitted: boolean }>(
+    sdk,
     "event::viewer::health-changed",
-    async (payload: StatePayload<HealthSnapshot>) => {
+    KV.health,
+    async (payload) => {
       if (payload.key !== HEALTH_LATEST_KEY || isStateDelete(payload)) {
         return { emitted: false };
       }
@@ -280,11 +264,6 @@ export function registerViewerStreamTriggers(
       return { emitted: true };
     },
   );
-  sdk.registerTrigger({
-    type: "state",
-    function_id: "event::viewer::health-changed",
-    config: { scope: KV.health },
-  });
 
   const { restPort } = loadConfig();
 
@@ -318,8 +297,7 @@ export function registerViewerStreamTriggers(
       };
     },
   );
-  sdk.registerTrigger({
-    type: "http",
+  observeHttpRoute(sdk, {
     function_id: "api::viewer-snapshot",
     config: {
       api_path: "/agentmemory/viewer/snapshot",
@@ -335,8 +313,7 @@ export function registerViewerStreamTriggers(
       return { status_code: 200, body: { counts: await getViewerCounts(kv) } };
     },
   );
-  sdk.registerTrigger({
-    type: "http",
+  observeHttpRoute(sdk, {
     function_id: "api::counts",
     config: {
       api_path: "/agentmemory/counts",

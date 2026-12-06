@@ -14,6 +14,7 @@ import {
 import { logger } from "../logger.js";
 import { getSummaryTriggerTimeoutMs } from "../functions/summary-state.js";
 import { noteMemoryChange, noteSessionChange } from "../state/viewer-counts.js";
+import { registerStateReaction } from "../runtime/observers.js";
 
 // Global marker recording when corpus consolidation last ran, used to debounce
 // the per-turn session-stop fan-out.
@@ -108,14 +109,11 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
     return summary;
   });
   // React to observation count changes and emit a lightweight live event for dashboards/viewer.
-  sdk.registerFunction(
+  registerStateReaction<Session, { emitted: boolean }>(
+    sdk,
     "event::session::observation-count-changed",
-    async (payload: {
-      key: string;
-      event_type: string;
-      old_value?: Session;
-      new_value?: Session;
-    }) => {
+    KV.sessions,
+    async (payload) => {
       noteSessionChange(payload.old_value, isStateDelete(payload) ? null : payload.new_value);
       if (isOutOfAgentScope(payload.new_value ?? payload.old_value)) {
         return { emitted: false };
@@ -145,20 +143,12 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       return { emitted: true };
     },
   );
-  sdk.registerTrigger({
-    type: "state",
-    function_id: "event::session::observation-count-changed",
-    config: { scope: KV.sessions },
-  });
 
-  sdk.registerFunction(
+  registerStateReaction<Memory, { emitted: boolean }>(
+    sdk,
     "event::memory::changed",
-    async (payload: {
-      key: string;
-      event_type: string;
-      old_value?: Memory;
-      new_value?: Memory;
-    }) => {
+    KV.memories,
+    async (payload) => {
       const deleted = isStateDelete(payload);
       noteMemoryChange(payload.old_value, deleted ? null : payload.new_value);
       if (isOutOfAgentScope(payload.new_value ?? payload.old_value)) {
@@ -187,18 +177,13 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       return { emitted: true };
     },
   );
-  sdk.registerTrigger({
-    type: "state",
-    function_id: "event::memory::changed",
-    config: { scope: KV.memories },
-  });
 }
 
 export function isStateDelete(payload: { event_type: string; new_value?: unknown }): boolean {
   return payload.event_type === "state:deleted" || !payload.new_value;
 }
 
-export function isOutOfAgentScope(record: { agentId?: string } | undefined): boolean {
+export function isOutOfAgentScope(record: { agentId?: string } | null | undefined): boolean {
   return isAgentScopeIsolated() && record?.agentId !== getAgentId();
 }
 

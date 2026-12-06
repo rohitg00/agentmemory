@@ -19,6 +19,7 @@ import { registerViewerStreamTriggers } from "../src/triggers/viewer-streams.js"
 import { getViewerCounts, resetViewerCounts } from "../src/state/viewer-counts.js";
 import { setAuditRecordedListener } from "../src/functions/audit.js";
 import type { GraphEdge, GraphNode, GraphSnapshot } from "../src/types.js";
+import { observedStateChange } from "./helpers/mocks.js";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
@@ -48,7 +49,7 @@ async function setup(provider = { name: "noop", compress: vi.fn(async () => xml)
   let intercept: ((id: string, payload: any) => Promise<void>) | undefined;
   const sdk = {
     registerFunction: (id: string, fn: (data?: any) => Promise<any>) => handlers.set(id, fn),
-    registerTrigger: vi.fn(),
+    observe: vi.fn(() => ({ ready: async () => {} })),
     trigger: async ({ function_id: id, payload }: { function_id: string; payload: any }): Promise<any> => {
       if (!id.startsWith("state::")) return handlers.get(id)!(payload);
       await intercept?.(id, payload);
@@ -308,9 +309,9 @@ describe("graph generation reset", () => {
     await call("mem::graph-reset");
     expect((await getViewerCounts(kv)).graphNodes).toBe(0);
     const count = sent.length;
-    expect(await call("event::viewer::graph-snapshot-changed", { key: "current", event_type: "state:updated", new_value: legacy })).toEqual({ emitted: false });
-    expect(await call("event::viewer::graph-nodes-changed")).toEqual({ emitted: false });
-    expect(await call("event::viewer::graph-edges-changed")).toEqual({ emitted: false });
+    expect(await call("event::viewer::graph-snapshot-changed", observedStateChange({ scope: KV.graphSnapshot, key: "current", event_type: "state:updated", new_value: legacy }))).toEqual({ emitted: false });
+    expect(await call("event::viewer::graph-nodes-changed", observedStateChange({ scope: KV.graphNodes, key: "n1", event_type: "state:updated" }))).toEqual({ emitted: false });
+    expect(await call("event::viewer::graph-edges-changed", observedStateChange({ scope: KV.graphEdges, key: "e1", event_type: "state:updated" }))).toEqual({ emitted: false });
     expect(sent.length).toBe(count);
     await persistGraphDelta(kv, [node("fresh")], []);
     expect((await getViewerCounts(kv)).graphNodes).toBe(1);
@@ -333,7 +334,7 @@ describe("graph generation reset", () => {
       }
       return result;
     });
-    const legacyEvent = call("event::viewer::graph-snapshot-changed", { key: "current", event_type: "state:updated", new_value: legacy });
+    const legacyEvent = call("event::viewer::graph-snapshot-changed", observedStateChange({ scope: KV.graphSnapshot, key: "current", event_type: "state:updated", new_value: legacy }));
     await entered.promise;
     const reset = call("mem::graph-reset");
     release.resolve();

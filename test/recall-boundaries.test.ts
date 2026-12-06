@@ -24,7 +24,7 @@ function endpoints(result: unknown = { results: [] }) {
   const trigger = vi.fn(async () => result);
   const sdk = {
     registerFunction: (name: string, handler: Handler) => handlers.set(name, handler),
-    registerTrigger: vi.fn(), trigger, on: vi.fn(),
+    observe: vi.fn(() => ({ ready: async () => {} })), trigger, on: vi.fn(),
   };
   registerApiTriggers(sdk as never, kv as never);
   registerMcpEndpoints(sdk as never, kv as never);

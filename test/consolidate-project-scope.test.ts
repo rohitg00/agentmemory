@@ -38,7 +38,7 @@ function makeMockSdk() {
     registerFunction: (id: string, handler: Function) => {
       functions.set(id, handler);
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (
       idOrInput: string | { function_id: string; payload: unknown },
       data?: unknown,

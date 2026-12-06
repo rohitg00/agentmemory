@@ -46,7 +46,7 @@ function rig() {
   };
   const sdk = {
     registerFunction: (id: string, handler: Handler) => handlers.set(id, handler),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     on: () => {},
     trigger: vi.fn(async (input: { function_id: string; payload: unknown }) => {
       const result = handlers.get(input.function_id)?.(input.payload);

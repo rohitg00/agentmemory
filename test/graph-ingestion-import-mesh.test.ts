@@ -11,6 +11,7 @@ import { registerViewerStreamTriggers } from "../src/triggers/viewer-streams.js"
 import { getViewerCounts, resetViewerCounts } from "../src/state/viewer-counts.js";
 import { setAuditRecordedListener } from "../src/functions/audit.js";
 import type { ExportData, GraphEdge, GraphNode } from "../src/types.js";
+import { observedStateChange, recordObservers, stateScopeOf, type RecordedObserver } from "./helpers/mocks.js";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]) }));
@@ -37,11 +38,11 @@ async function rig(rotated = true) {
   const handlers = new Map<string, (data: any) => Promise<any>>();
   const sent: any[] = [];
   const unsubscribeEvents = onLiveEvent((event) => sent.push({ type: event.type, data: structuredClone(event.data) }));
-  const triggers: Array<{ type: string; function_id: string; config: { scope?: string } }> = [];
+  const observers: RecordedObserver[] = [];
   let intercept: ((id: string, payload: any) => Promise<void>) | undefined;
   const sdk = {
     registerFunction: (id: string, fn: (data: any) => Promise<any>) => handlers.set(id, fn),
-    registerTrigger: (trigger: typeof triggers[number]) => triggers.push(trigger),
+    observe: recordObservers(observers),
     trigger: async ({ function_id: id, payload }: { function_id: string; payload: any }): Promise<any> => {
       if (!id.startsWith("state::")) return handlers.get(id)!(payload);
       await intercept?.(id, payload);
@@ -56,9 +57,9 @@ async function rig(rotated = true) {
       else throw new Error(`Unexpected state operation: ${id}`);
       store.set(payload.scope, rows);
       const after = structuredClone(rows.get(payload.key) ?? null);
-      for (const trigger of triggers) {
-        if (trigger.type === "state" && trigger.config.scope === payload.scope) {
-          await handlers.get(trigger.function_id)!({ key: payload.key, event_type: after === null ? "state:deleted" : "state:updated", old_value: before, new_value: after });
+      for (const observer of observers) {
+        if (stateScopeOf(observer) === payload.scope) {
+          await handlers.get(observer.target)!(observedStateChange({ scope: payload.scope, key: payload.key, event_type: after === null ? "state:deleted" : "state:updated", old_value: before, new_value: after }));
         }
       }
       return id === "state::update" ? { old_value: before, new_value: after, errors: [] } : after;

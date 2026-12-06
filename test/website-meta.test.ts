@@ -62,16 +62,16 @@ describe("website metadata", () => {
       copyFileSync("website/scripts/gen-meta.mjs", join(scripts, "gen-meta.mjs"));
       writeFileSync(join(root, "offline.mjs"), "globalThis.fetch = async () => { throw new Error('offline'); };\n");
       writeFileSync(join(triggers, "api.ts"), `
-        sdk.registerTrigger({ type: "http", config: { api_path: "/agentmemory/health", http_method: "GET" } });
-        sdk.registerTrigger({ type: "http", config: { middleware_function_ids: ["auth"], api_path: \`/agentmemory/compression\`, http_method: "GET" } });
-        sdk.registerTrigger({ type: "http", config: { http_method: "POST", api_path: "/agentmemory/compression/retry" } });
+        observeHttpRoute(sdk, { config: { api_path: "/agentmemory/health", http_method: "GET" } });
+        observeHttpRoute(sdk, { config: { middleware_function_ids: ["auth"], api_path: \`/agentmemory/compression\`, http_method: "GET" } });
+        observeHttpRoute(sdk, { config: { http_method: "POST", api_path: "/agentmemory/compression/retry" } });
       `);
       writeFileSync(join(triggers, "viewer-sse.ts"), `
-        sdk.registerTrigger({ type: "http", config: { api_path: "/agentmemory/viewer/events", http_method: "GET" } });
+        observeHttpRoute(sdk, { config: { api_path: "/agentmemory/viewer/events", http_method: "GET" } });
       `);
       writeFileSync(join(triggers, "viewer-streams.ts"), `
-        sdk.registerTrigger({ type: "http", config: { api_path: "/agentmemory/viewer/snapshot", http_method: "GET" } });
-        sdk.registerTrigger({ type: "http", config: { api_path: "/agentmemory/counts", http_method: "GET" } });
+        observeHttpRoute(sdk, { config: { api_path: "/agentmemory/viewer/snapshot", http_method: "GET" } });
+        observeHttpRoute(sdk, { config: { api_path: "/agentmemory/counts", http_method: "GET" } });
       `);
 
       execFileSync(process.execPath, ["--import", pathToFileURL(join(root, "offline.mjs")).href, join(scripts, "gen-meta.mjs")], { timeout: 10_000, stdio: "pipe" });
