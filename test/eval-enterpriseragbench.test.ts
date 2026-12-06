@@ -13,7 +13,10 @@ describe("EnterpriseRAG-Bench runner", () => {
     expect(() => selectMode([], env)).toThrow("budget approval");
     expect(() => selectMode(["--allow-paid"], {})).toThrow("budget approval");
     expect(() => selectMode(["--smoke", "--allow-paid"], env)).toThrow("Choose only one");
+    expect(() => selectMode(["--estimate", "--reader-cache", "answers.ndjson"], env)).toThrow("only available for full");
     expect(selectMode(["--allow-paid"], env)).toMatchObject({ mode: "full", key: env.OPENAI_API_KEY });
+    expect(selectMode(["--allow-paid", "--reader-cache", "reader-responses.ndjson"], env))
+      .toMatchObject({ readerCache: "reader-responses.ndjson" });
   });
 
   it("bulk-imports distinct canonical IDs and keeps retrieval order when translating hits", async () => {

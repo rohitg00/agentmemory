@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -76,22 +76,29 @@ function ensurePython(): string {
 export function selectMode(args: string[], env: NodeJS.ProcessEnv) {
   const { values } = parseArgs({ args, options: {
     smoke: { type: "boolean" }, estimate: { type: "boolean" },
-    "allow-paid": { type: "boolean" }, out: { type: "string" },
+    "allow-paid": { type: "boolean" }, out: { type: "string" }, "reader-cache": { type: "string" },
   } });
   const offline = values.smoke || values.estimate;
   if ((values.smoke && values.estimate) || (offline && values["allow-paid"])) {
     throw new Error("Choose only one of --smoke, --estimate or --allow-paid");
+  }
+  if (offline && values["reader-cache"] !== undefined) {
+    throw new Error("--reader-cache is only available for full runs");
   }
   const key = offline ? undefined : env.OPENAI_API_KEY;
   if (!offline && (!values["allow-paid"] || !key)) {
     throw new Error("Full runs require explicit budget approval: set OPENAI_API_KEY and pass --allow-paid");
   }
   const mode = values.smoke ? "smoke" : values.estimate ? "estimate" : "full";
-  return { mode, out: values.out, key } as const;
+  return { mode, out: values.out, key, readerCache: values["reader-cache"] } as const;
 }
 
 async function run(args: string[]) {
-  const { mode, out: requestedOut, key } = selectMode(args, process.env);
+  const { mode, out: requestedOut, key, readerCache } = selectMode(args, process.env);
+  const cacheArgs = readerCache === undefined ? [] : [resolve(readerCache)];
+  if (cacheArgs.length && !statSync(cacheArgs[0], { throwIfNoEntry: false })?.isFile()) {
+    throw new Error("--reader-cache must point to an existing reader-responses.ndjson file");
+  }
   const out = resolve(requestedOut ?? join(repositoryRoot, "eval/reports",
     "enterpriseragbench-" + mode + "-" + new Date().toISOString().replace(/[:.]/g, "-")));
   mkdirSync(cache, { recursive: true });
@@ -111,7 +118,7 @@ async function run(args: string[]) {
   try {
     const sandbox = await startSandbox(controller.signal, heapMiB);
     try {
-      const child = spawn(python, [worker, mode, cache, out, String(titleChars), String(indexChars)], {
+      const child = spawn(python, [worker, mode, cache, out, String(titleChars), String(indexChars), ...cacheArgs], {
         cwd: out, stdio: ["pipe", "pipe", "inherit"], signal: controller.signal,
         env: { PATH: process.env.PATH, PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1",
           ...(key ? { OPENAI_API_KEY: key, LLM_API_KEY: key } : {}) },

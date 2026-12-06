@@ -39,6 +39,12 @@ disk for the cache, temporary state and outputs. The large import and the
 sequential reader calls can take a long time. A full paid run has not been
 executed.
 
+If judging fails after the reader has run, retry into a new output directory
+with `--reader-cache <previous-output>/reader-responses.ndjson` on the paid
+command. Reuse only a file from a run you trust. The runner redoes retrieval
+and judging but reuses completed reader calls when the exact prompt and model
+settings match; uncached calls and judging can still incur charges.
+
 By default, `eval/reports/enterpriseragbench-<mode>-<timestamp>/` holds the
 source fingerprint and command, benchmark provenance, ranked canonical IDs,
 reader checkpoint, submitted answer JSONL, and upstream results and

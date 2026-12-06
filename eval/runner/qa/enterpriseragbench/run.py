@@ -24,6 +24,7 @@ PREFIX = f"EnterpriseRAG-Bench-{release.REV}/generated_data/sources/"
 FIXTURE = Path(__file__).with_name("smoke.json")
 READER_PASSES = ("PASS1_PROMPT", "CRITIQUE_PROMPT", "PASS2_PROMPT")
 MOCK_CRITIQUE = '{"missing":[],"wrong":[],"unsupported":[]}'
+READER_OPTIONS = dict(model=MODEL, reasoning={"effort": "medium"}, max_output_tokens=4000, store=False)
 
 
 def log(message):
@@ -133,18 +134,27 @@ class JudgeHealth:
     def __init__(self, factory):
         self._factory = factory
         self._failed = threading.Event()
+        self._attempt = threading.local()
+
+    def operation(self, function):
+        def checked_operation(*args, **kwargs):
+            self._attempt.failed = False
+            try:
+                return function(*args, **kwargs)
+            finally:
+                if self._attempt.failed:
+                    self._failed.set()
+        return checked_operation
 
     def factory(self, **kwargs):
-        self.require_healthy()
         try:
             llm = self._factory(**kwargs)
         except Exception:
-            self._failed.set()
+            self._attempt.failed = True
             raise
         create = llm.client.responses.create
 
         def checked_create(**request_args):
-            self.require_healthy()
             try:
                 with create(**request_args) as stream:
                     completed = False
@@ -156,8 +166,9 @@ class JudgeHealth:
                     if not completed:
                         raise RuntimeError("OpenAI judge stream ended without completion")
             except Exception:
-                self._failed.set()
+                self._attempt.failed = True
                 raise
+            self._attempt.failed = False
 
         llm.client.responses.create = checked_create
         return llm
@@ -183,6 +194,14 @@ def run_scorer(out, scorer, questions_file, answers, mock=None):
     with contextlib.ExitStack() as stack:
         for module in (scorer, eval_utils, question_utils):
             stack.enter_context(patch.object(module, "get_llm", judge_factory))
+        if health:
+            for module, names in (
+                (scorer, ("strip_answer_citations", "validate_single_fact", "evaluate_answer_correctness",
+                          "update_gold_answer", "extract_answer_facts", "extract_anti_hallucination_facts")),
+                (eval_utils, ("evaluate_documents",)),
+            ):
+                for name in names:
+                    stack.enter_context(patch.object(module, name, health.operation(getattr(module, name))))
         trace = stack.enter_context((out / "scorer.log").open("w", encoding="utf-8"))
         stack.enter_context(contextlib.redirect_stdout(trace))
         scorer.main()
@@ -233,6 +252,33 @@ class MockJudge:
         yield reply
 
 
+class ReaderCache:
+    def __init__(self, out, previous=None):
+        self.file = out / "reader-responses.ndjson"
+        self.responses = {}
+        if previous:
+            with previous.open(encoding="utf-8") as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    if not isinstance(row["response"], str) or not row["response"].strip():
+                        raise ValueError("Invalid cached reader response")
+                    self.responses[row["request_sha256"]] = row["response"]
+
+    def complete(self, qid, stage, prompt, create):
+        request = dict(input=prompt, **READER_OPTIONS)
+        fingerprint = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        response = self.responses.get(fingerprint)
+        if response is None:
+            result = create(**request)
+            if result.status != "completed" or not result.output_text.strip():
+                raise ValueError(f"Reader {stage} did not complete for {qid}")
+            response = result.output_text
+        with self.file.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(dict(question_id=qid, stage=stage, request_sha256=fingerprint,
+                                         response=response), ensure_ascii=False) + "\n")
+        return response
+
+
 def smoke_unit_tests(scorer):
     import unittest
     from unittest.mock import patch
@@ -264,30 +310,59 @@ def smoke_unit_tests(scorer):
             api.assert_called_once_with(action="import", documents=[dict(id="same-id", title="title", content="new")])
 
     class JudgeHealthTest(unittest.TestCase):
-        def test_swallowed_stream_failure_cannot_be_published(self):
+        def test_exhausted_stream_failures_are_rejected_but_retries_can_succeed(self):
             from types import SimpleNamespace
 
-            for events in (["response.failed"], ["response.incomplete"], []):
-                with self.subTest(events=events):
-                    def factory(**_):
-                        responses = SimpleNamespace(create=lambda **_: contextlib.nullcontext(
-                            iter(SimpleNamespace(type=event) for event in events)))
-                        return SimpleNamespace(client=SimpleNamespace(responses=responses))
+            failed = [SimpleNamespace(type="response.failed")]
+            success = [SimpleNamespace(type="response.output_text.delta", delta='{"aligned":"yes"}'),
+                       SimpleNamespace(type="response.completed")]
+            incomplete = [SimpleNamespace(type="response.incomplete")]
+            for attempts, accepted in (([failed, success], True), ([failed] * 10, False),
+                                       ([incomplete] * 10, False), ([[]] * 10, False)):
+                streams = iter(attempts)
 
-                    health = JudgeHealth(factory)
-                    llm = health.factory()
-                    with self.assertRaises(RuntimeError):
-                        list(llm.client.responses.create())
+                def factory(**_):
+                    responses = SimpleNamespace(create=lambda **_: contextlib.nullcontext(iter(next(streams))))
+                    def generate(_messages):
+                        for event in responses.create():
+                            if event.type == "response.output_text.delta":
+                                yield event.delta
+                    return SimpleNamespace(client=SimpleNamespace(responses=responses), generate=generate)
+
+                health = JudgeHealth(factory)
+                with patch.object(scorer, "get_llm", health.factory):
+                    score, _ = health.operation(scorer.evaluate_answer_correctness)("q", "gold", "candidate")
+                if accepted:
+                    self.assertIs(score, True)
+                    health.require_healthy()
+                else:
+                    self.assertIsNone(score)
                     with self.assertRaisesRegex(RuntimeError, "no benchmark score published"):
                         health.require_healthy()
 
+    class ReaderCacheTest(unittest.TestCase):
+        def test_reuses_identical_requests_but_not_changed_prompts(self):
+            from tempfile import TemporaryDirectory
+            from types import SimpleNamespace
+            from unittest.mock import Mock
+
+            with TemporaryDirectory() as first, TemporaryDirectory() as second:
+                api = Mock(return_value=SimpleNamespace(status="completed", output_text="cached answer"))
+                original = ReaderCache(Path(first))
+                original.complete("q", "draft", "original prompt", api)
+                replay = ReaderCache(Path(second), original.file)
+                self.assertEqual(replay.complete("q", "draft", "original prompt", api), "cached answer")
+                self.assertEqual(api.call_count, 1)
+                replay.complete("q", "draft", "changed prompt", api)
+                self.assertEqual(api.call_count, 2)
+
     suite = unittest.TestSuite(map(unittest.defaultTestLoader.loadTestsFromTestCase,
-                                   (OfficialScorerTest, CorpusIndexTest, JudgeHealthTest)))
+                                   (OfficialScorerTest, CorpusIndexTest, JudgeHealthTest, ReaderCacheTest)))
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
         raise ValueError("Benchmark unit tests failed")
 
 
-def main(mode, cache, out, title_chars, index_chars):
+def main(mode, cache, out, title_chars, index_chars, reader_cache_file=None):
     import tiktoken
 
     encoding = tiktoken.get_encoding("o200k_base") if mode == "estimate" else None
@@ -346,7 +421,8 @@ def main(mode, cache, out, title_chars, index_chars):
                     scorer=dict(commit=release.REV, tree_sha256=release.SCORER_SHA, file=release.SCORER),
                     dataset=dict(archive=release.ARCHIVE, sha256=release.ARCHIVE_SHA, questions_sha256=release.QUESTIONS_SHA)
                     if mode != "smoke" else dict(fixture_sha256=release.digest(FIXTURE)),
-                    reader=dict(model=MODEL, prompts_commit=release.PROMPTS_REV, prompts_sha256=release.PROMPTS_SHA),
+                    reader=dict(model=MODEL, prompts_commit=release.PROMPTS_REV, prompts_sha256=release.PROMPTS_SHA,
+                                cache_sha256=release.digest(reader_cache_file) if reader_cache_file else None),
                     judge=dict(model=MODEL, reasoning_effort="medium", citation_stripping=True, correction=True),
                     submitted_depth=SUBMIT_DEPTH, context_chars=CONTEXT_CHARS)
     write_json(out / "manifest.json", manifest)
@@ -355,6 +431,7 @@ def main(mode, cache, out, title_chars, index_chars):
     if not mock:
         from openai import OpenAI
         reader = OpenAI(base_url="https://api.openai.com/v1", timeout=180)
+        reader_cache = ReaderCache(out, reader_cache_file)
     reader_inputs = Counter()
     context_sizes = []
     answers = []
@@ -369,11 +446,7 @@ def main(mode, cache, out, title_chars, index_chars):
                 if mode == "smoke":
                     return documents[ranked[qid][0]][2]
                 return q["gold_answer"] or "Insufficient evidence."
-            response = reader.responses.create(model=MODEL, input=prompt, reasoning={"effort": "medium"},
-                                               max_output_tokens=4000, store=False)
-            if response.status != "completed" or not response.output_text.strip():
-                raise ValueError(f"Reader {stage} did not complete for {qid}")
-            return response.output_text
+            return reader_cache.complete(qid, stage, prompt, reader.responses.create)
 
         if mock and mode == "smoke" and (not ranked[qid] or ranked[qid][0] != q["expected_doc_ids"][0]):
             raise ValueError("Smoke query did not retrieve its expected document first")
@@ -406,5 +479,6 @@ def main(mode, cache, out, title_chars, index_chars):
 
 
 if __name__ == "__main__":
-    mode, cache_dir, out_dir, title_chars, index_chars = sys.argv[1:]
-    main(mode, Path(cache_dir), Path(out_dir), int(title_chars), int(index_chars))
+    mode, cache_dir, out_dir, title_chars, index_chars, *reader_cache = sys.argv[1:]
+    main(mode, Path(cache_dir), Path(out_dir), int(title_chars), int(index_chars),
+         Path(reader_cache[0]) if reader_cache else None)
