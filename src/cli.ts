@@ -84,6 +84,7 @@ import {
   engineFlushWaitMs,
   engineStateConfigPaths,
 } from "./cli/engine-config.js";
+import { inspectStateStore, stateStoreFix, stateStoreLabel, type StateStoreCheck } from "./cli/state-store-check.js";
 import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from "./shutdown.js";
 import { processStatIsRunning } from "./cli/process-state.js";
 import { classifyComposeProcess, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
@@ -2000,6 +2001,8 @@ async function runStatus() {
     const tokensSaved = estFullTokens - estInjectedTokens;
     const pctSaved = estFullTokens > 0 ? Math.round((tokensSaved / estFullTokens) * 100) : 0;
 
+    const store = savedState?.kind === "compose" ? await inspectManagedStateStore(savedState, base, uptime) : null;
+
     p.log.success(`Connected — v${version} at ${base}`);
 
     const lines = [
@@ -2011,6 +2014,7 @@ async function runStatus() {
       `Circuit:      ${cb}`,
       `Heap:         ${heapMB} MB`,
       `Uptime:       ${uptime}s`,
+      ...(store?.ok ? [`State store:  ${stateStoreLabel(store)}`] : []),
       `Viewer:       ${c.url(getViewerUrl())}`,
     ];
 
@@ -2061,6 +2065,10 @@ async function runStatus() {
       }
     }
     p.note(lines.join("\n"), "agentmemory");
+    if (store && !store.ok) {
+      p.log.error(`State store is not persistent: ${store.problem}.\n${stateStoreFix(store, { baseUrl: base, targetArgs: recoveryTargetArgs(), startCommand: recoveryStartCommand() })}`);
+      process.exitCode = 1;
+    }
     if (Array.isArray(sessionsRes?.sessions) && sessions === 0) {
       const [allSessions, captureRes] = await Promise.all([
         apiFetch<{ sessions?: unknown }>(base, "sessions?agentId=*&limit=1"),
@@ -2163,6 +2171,24 @@ function buildDoctorContext(): DoctorContext {
   };
 }
 
+async function inspectManagedStateStore(state: ComposeEngineState, base: string, snapshotUptimeSeconds: number): Promise<StateStoreCheck> {
+  const check = managedStateStore(state, snapshotUptimeSeconds);
+  if (!check.ok || check.kind !== "file" || check.flushed) return check;
+  const report = await apiFetch<any>(base, "status", 10_000);
+  const live = Number(report?.service?.uptimeSeconds);
+  return Number.isFinite(live) && live > snapshotUptimeSeconds ? managedStateStore(state, live) : check;
+}
+
+function managedStateStore(state: ComposeEngineState, workerUptimeSeconds: number): StateStoreCheck {
+  let text: string;
+  try {
+    text = readFileSync(state.file, "utf-8");
+  } catch (error) {
+    return { ok: true, kind: "unverified", reason: `could not read the Worker Compose file ${state.file}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  return inspectStateStore(text, { workerUptimeMs: workerUptimeSeconds * 1000, exists: existsSync });
+}
+
 function doctorTargetsManagedCompose(): boolean {
   const state = readEngineState();
   const remoteTarget = shouldUseAgentmemoryUrl() && process.env["AGENTMEMORY_URL"];
@@ -2204,6 +2230,14 @@ function buildDoctorEffects(): DoctorEffects {
     },
     iiiBinaryVersion: (binPath: string) => iiiBinVersion(binPath),
     externalEngineRunning: async () => !doctorTargetsManagedCompose() && await isEngineRunning(),
+    stateStore: async () => {
+      const state = readEngineState();
+      if (!doctorTargetsManagedCompose() || state?.kind !== "compose") return null;
+      const base = getBaseUrl();
+      const health = await apiFetch<any>(base, "health");
+      if (!health) return { ok: true, kind: "unverified", reason: `the health endpoint at ${base} did not answer` };
+      return inspectManagedStateStore(state, base, Number(health.health?.uptimeSeconds) || 0);
+    },
     workerConnection: async () => {
       const connection = await probeTargetWorker(getBaseUrl());
       if (connection === "connected" || connection === "unreachable") return connection;

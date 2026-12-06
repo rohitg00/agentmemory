@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { resolveDataDir } from "../src/cli-data-dir.js";
 
 describe("resolveDataDir", () => {
@@ -17,7 +17,7 @@ describe("resolveDataDir", () => {
     });
 
     expect(resolved).toEqual({
-      dataDir: join(home, "flag-state"),
+      dataDir: resolve(cwd, join(home, "flag-state")),
       source: "flag",
     });
   });
@@ -34,7 +34,7 @@ describe("resolveDataDir", () => {
     });
 
     expect(resolved).toEqual({
-      dataDir: join(home, "env-state"),
+      dataDir: resolve(cwd, join(home, "env-state")),
       source: "env",
     });
   });

@@ -38,8 +38,13 @@ function expandHome(pathValue: string, home: string): string {
   return pathValue;
 }
 
+export function isFullyQualifiedWindowsPath(pathValue: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(pathValue) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(pathValue);
+}
+
 function absoluteDataDir(pathValue: string, cwd: string, home: string): string {
   const expanded = expandHome(pathValue, home);
+  if (platform() === "win32") return resolve(cwd, expanded);
   return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
 
@@ -54,7 +59,7 @@ function platformDefaultDataDir(
   }
   if (nodePlatform === "win32") {
     const appData = env["APPDATA"];
-    return appData
+    return appData && isFullyQualifiedWindowsPath(appData)
       ? join(appData, "agentmemory")
       : join(home, ".agentmemory");
   }
