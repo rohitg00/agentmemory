@@ -367,6 +367,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     receipts.some((r) => r.reader?.responseModel && r.reader.responseModel !== standardReader) &&
       "endpoint answered with a reader model other than the standard reader",
     !options.mock && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
+    !options.mock && options.readerClient && options.readerClient.endpoint !== DEFAULT_BASE_URL && "reader uses a non-standard model endpoint",
     !localScoring && !scored && !benchmark.comparableJudgeModels.includes(options.judgeModel ?? benchmark.defaultJudgeModel) && "judge model differs from the standard judge",
     !localScoring && receipts.some((r) => scored ? r.judgeCalls?.some((j) => !scored.comparableModel(j.promptId, j.model, j.responseModel)) :
       judgeCalls(r).some((j) => j.responseModel && !benchmark.comparableJudgeModels.includes(j.responseModel))) &&

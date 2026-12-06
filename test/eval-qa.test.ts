@@ -417,6 +417,8 @@ describe("chat client", () => {
     expect(judge.prompts[0]).toContain("Model Response: Lot B");
     const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
     expect(manifest).toMatchObject({ endpoint: judge.endpoint, readerEndpoint: "https://reader.test/v1" });
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary.comparableBlockers).toContain("reader uses a non-standard model endpoint");
   });
 
   it("retries rate limits and returns the response model and usage", async () => {
