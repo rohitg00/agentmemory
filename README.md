@@ -704,7 +704,7 @@ The agentmemory entry is the **same MCP server block** across every host that us
 | **Aider** | n/a | Use the [authenticated REST examples](#validate-a-fresh-install-and-restart-persistence) to save and search memory from scripts. |
 | **Supported agents** | Skills only | `npx skills add rohitg00/agentmemory`; choose the skills and agents to install to. |
 
-**Sandboxed MCP clients** (Flatpak / Snap / restrictive containers) that can't reach the host's `localhost`: also set `"AGENTMEMORY_FORCE_PROXY": "1"` in the `env` block, and point `AGENTMEMORY_URL` at a route the sandbox can actually reach (e.g. your LAN IP).
+**Sandboxed MCP clients** (Flatpak / Snap / restrictive containers) that can't reach the host's `localhost`: also set `"AGENTMEMORY_FORCE_PROXY": "1"` in the `env` block, and point `AGENTMEMORY_URL` at a route the sandbox can actually reach (e.g. your LAN IP). With `AGENTMEMORY_SECRET` set, that URL must use `https://` or a loopback address (for example an SSH tunnel to `http://localhost:3111`): the MCP server, plugin bridge, hooks, CLI, fs-watcher and OpenCode plugin refuse to send the secret over plain HTTP to any other host. The OpenClaw and Hermes integrations warn and still send it unless `AGENTMEMORY_REQUIRE_HTTPS=1` is set; see their READMEs.
 
 ### Programmatic access
 

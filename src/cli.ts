@@ -3884,7 +3884,11 @@ async function unknownCommand(): Promise<void> {
 // `agentmemory consolidate`) fell through to the full server boot and could
 // break a running daemon.
 const handler = commands[first] ?? (first && !first.startsWith("-") ? unknownCommand : main);
-handler().catch(async (err) => {
+async function runSelected(): Promise<void> {
+  if (first !== "mcp" && shouldUseAgentmemoryUrl()) resolveClientSecret(getBaseUrl());
+  await handler();
+}
+runSelected().catch(async (err) => {
   p.log.error(err instanceof Error ? err.message : String(err));
   const exitCode = await runStartupCleanup(1).catch(() => 1);
   process.exit(exitCode);
