@@ -38,6 +38,7 @@ eval/data/beam/
 # PersonaMem downloads are verified against per-split pins
 eval/data/personamem/
 eval/data/dolphinbench/
+eval/data/atmbench/
 
 benchmark/results/capture-costs-*
 
