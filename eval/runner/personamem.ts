@@ -52,8 +52,8 @@ const smoke = values.smoke;
 if (smoke && (values.split || limit || values["reader-model"])) {
   throw new Error("--smoke uses its own dataset and reader model; omit --split, --limit and --reader-model");
 }
-const remoteClient = smoke ? null : chatClientFromEnv();
 const readerClient = smoke ? null : readerClientFromEnv();
+const remoteClient = smoke ? null : readerClient ?? chatClientFromEnv();
 prepareRuntime();
 const { items, dataset } = await preparePersonaMem(smoke ? "fixture" : split, !!values.offline, limit);
 const outDir = resolve(values.out ?? "eval/reports/personamem-" + new Date().toISOString().replace(/[:.]/g, "-"));
