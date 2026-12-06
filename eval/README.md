@@ -100,7 +100,7 @@ export OPENAI_API_KEY=…
 npm run eval:memoryagentbench
 ```
 
-The default command builds AgentMemory from the checkout, installs the checksum-verified pinned iii-engine if missing, and caches the Python evaluator environment and dataset under `eval/data/memoryagentbench/`. The first run needs network access. It answers all **3,671 questions** across 146 corpora in the pinned [ai-hyz/MemoryAgentBench revision](https://huggingface.co/datasets/ai-hyz/MemoryAgentBench/tree/7ea066982b140a19337e17e60d45d4076e042faf); expect paid API calls and a longer runtime than the smoke. Each parquet shard and the ReDial movie vocabulary is SHA256-verified before use; the full digests are in [data.ts](runner/qa/memoryagentbench/data.ts) and the run manifest.
+The default command builds AgentMemory from the checkout, reuses an installed iii-engine only if it matches the pinned version, and otherwise installs a checksum-verified copy in a separate benchmark cache without replacing the existing binary. If set, `AGENTMEMORY_EVAL_III` must point to the pinned version. The runner caches the Python evaluator environment and dataset under `eval/data/memoryagentbench/`. The first run needs network access. It answers all **3,671 questions** across 146 corpora in the pinned [ai-hyz/MemoryAgentBench revision](https://huggingface.co/datasets/ai-hyz/MemoryAgentBench/tree/7ea066982b140a19337e17e60d45d4076e042faf); expect paid API calls and a longer runtime than the smoke. Each parquet shard and the ReDial movie vocabulary is SHA256-verified before use; the full digests are in [data.ts](runner/qa/memoryagentbench/data.ts) and the run manifest.
 
 | Competency | Sub-datasets | Published primary metric |
 |---|---|---|

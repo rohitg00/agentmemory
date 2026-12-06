@@ -1,30 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { installIiiArchive } from "../../src/cli/engine-install.js";
-import { III_PINNED_VERSION } from "../../src/version.js";
 import { adapters } from "./cli.js";
-import { enginePath, repositoryRoot } from "./fingerprint.js";
+import { repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
 import { chatClientFromEnv, createChatClient } from "./qa/llm.js";
 import { LONGMEM_JUDGE, SUMMARY_JUDGE, mabMockReply, memoryAgentBench } from "./qa/memoryagentbench/benchmark.js";
 import { evaluatorWorker, loadMab, runtimePython, UPSTREAM } from "./qa/memoryagentbench/data.js";
+import { prepareMabEngine } from "./qa/memoryagentbench/engine.js";
 import { startMockServer } from "./qa/mock-server.js";
 import { runQa } from "./qa/pipeline.js";
 
 function prepareLive() {
+  process.env.AGENTMEMORY_EVAL_III = prepareMabEngine();
   execFileSync("npm", ["run", "build"], { cwd: repositoryRoot, stdio: "inherit" });
-  const binPath = enginePath();
-  if (process.env.AGENTMEMORY_EVAL_III || existsSync(binPath)) return;
-  const arch = { x64: "x86_64", arm64: "aarch64", arm: "armv7" }[process.arch as string];
-  const target = process.platform === "darwin" ? "apple-darwin"
-    : process.platform === "linux" ? "unknown-linux-" + (process.arch === "arm" ? "gnueabihf" : "gnu") : null;
-  if (!arch || !target) throw new Error("The live benchmark requires a supported POSIX iii-engine binary");
-  const asset = "iii-" + arch + "-" + target + ".tar.gz";
-  const releaseUrl = "https://github.com/iii-hq/iii/releases/download/iii/v" + III_PINNED_VERSION + "/" + asset;
-  const result = installIiiArchive({ sh: "sh", releaseUrl, version: III_PINNED_VERSION, asset, binDir: dirname(binPath), binPath });
-  if (!result.ok) throw new Error("Could not install the pinned iii-engine: " + result.detail);
 }
 
 const argv = process.argv.slice(2);
