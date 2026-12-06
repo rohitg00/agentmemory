@@ -103,7 +103,7 @@ export class LocalSandbox implements Sandbox {
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
       if (spawnError) throw spawnError;
-      if (this.child.exitCode !== null || this.child.signalCode) break;
+      if (this.child.signalCode || (this.child.exitCode !== null && this.child.exitCode !== 0)) break;
       try {
         await this.request("/livez");
         await this.request("/health");

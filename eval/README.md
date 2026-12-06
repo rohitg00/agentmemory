@@ -62,6 +62,35 @@ The loader validates the entire dataset before selecting rows. It removes per-tu
 
 The pinned dataset contains 13 repeated distractor IDs with identical transcripts but different dates. The loader coalesces only identical transcripts with the same ID and retains all supplied dates as text. Conflicting transcripts are rejected. The manifest records the transformation and coalesced count. This affects lexical inputs and must be reproduced in any matched comparison.
 
+## Answer accuracy: LongMemEval-S and LoCoMo
+
+These runs retrieve the top `k` sessions with one adapter, give their full transcripts (ordered by session date) to a reader model, and have an LLM judge label each answer. Any OpenAI-compatible endpoint works; the only requirement for a real run is an API key:
+
+```bash
+export OPENAI_API_KEY=...            # OPENAI_BASE_URL selects another OpenAI-compatible endpoint
+npm run build                        # the agentmemory adapter runs the built CLI with iii 0.25.1
+npm run eval:longmemeval:qa          # all 500 LongMemEval-S questions
+npm run eval:locomo                  # all 1,540 LoCoMo-10 questions in categories 1-4
+```
+
+Each command downloads its dataset on first use to `eval/data/` and refuses a file whose SHA256 differs from the pin (`--allow-unpinned` runs anyway and marks the run non-comparable). `--offline` never downloads; `--data` or `LONGMEMEVAL_PATH` / `LOCOMO_PATH` point at an existing copy.
+
+| Benchmark | Dataset pin | Reader prompt | Judge | Default reader / judge |
+|---|---|---|---|---|
+| LongMemEval-S | `xiaowu0162/longmemeval-cleaned@98d7416c`, SHA256 `d6f21ea9…c442` | Official `run_generation.py` session template (`--cot` for its step-by-step variant) | Official `evaluate_qa.py` task prompts, `yes` in the reply, 10 tokens | `gpt-4o-2024-08-06` / `gpt-4o-2024-08-06` |
+| LoCoMo-10 | `snap-research/locomo@cbfbc1db`, SHA256 `79fa87e9…98ff4` | Mem0 `ANSWER_PROMPT` instructions over retrieved session excerpts | Mem0 `ACCURACY_PROMPT` (`CORRECT`/`WRONG` JSON), plus the official LoCoMo token F1 | `gpt-4o-mini-2024-07-18` / `gpt-4o-mini-2024-07-18` |
+
+Prompts are copied verbatim from LongMemEval `9e0b455f` and mem0 `aae5989e`; LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--out`.
+
+Every run directory holds:
+
+- `manifest.json`: git revision and dirty flag, source and dependency digests, exact invocation, dataset URL, revision, expected and actual SHA256, adapter, `k`, reader and judge model IDs, prompt sources and the endpoint (no key).
+- `receipts.ndjson`: one line per question with the ranked session IDs, scores, gold flags and content hashes, the reader and judge prompt SHA256, requested and returned model IDs, request IDs, token usage, latency, raw outputs, the label and the failing phase if any.
+- `hypotheses.jsonl`: `{question_id, hypothesis}` lines in the format the official LongMemEval `evaluate_qa.py` reads, for an independent re-judge.
+- `summary.json`: accuracy over all planned questions (errors count as wrong), per-type accuracy, task-averaged accuracy, LoCoMo F1, retrieval hit rates, token totals, and `comparable` with the reasons a run is not leaderboard-comparable (mock models, a dirty tree, a subset, an unpinned dataset, a non-standard judge, or any failed question).
+
+`npm run eval:qa:smoke` proves the whole path without a key or any spend: it starts a local OpenAI-compatible mock (an extractive reader and a containment judge), then runs one LongMemEval-S question per type and two LoCoMo questions per category, including adversarial. `-- --adapter agentmemory` exercises the live iii sandbox. Its numbers measure the mock, not agentmemory, and its summaries say so.
+
 ## Metrics and receipts
 
 Each adapter starts fresh for each question. Ranked IDs are deduplicated before taking the first k distinct source sessions.
@@ -106,6 +135,6 @@ Useful methods were adapted from [gbrain-evals](https://github.com/garrytan/gbra
 
 A public competitive claim requires the same dataset revision and split, ingestion semantics, context budget, reader model/prompt, judge/rubric, retries and failure accounting across systems. Publish full per-case receipts, operational failure rates, phase costs and paired uncertainty estimates. Keep development tuning separate from held-out evaluation; freeze configuration before the held-out run. A tie or a small selected slice does not establish leadership. Vendor headline answer scores cannot be compared with these retrieval scores.
 
-Next evaluation layers are a neutral fixed reader/judge, matched competitor adapters, capture-based coding tasks, and BEAM long-history stress. They remain unmeasured until their complete paths actually run.
+Next evaluation layers are matched competitor adapters, capture-based coding tasks, and BEAM long-history stress. They remain unmeasured until their complete paths actually run.
 
 To add an adapter, implement `Adapter<State>` in `runner/types.ts` and register it in `runner/cli.ts`. `init` receives only projected session fields and non-secret configuration; `query` receives the question and optional question date. Return actual retrieved text and source IDs. Clean partially initialized resources before throwing from `init`, and implement `teardown` for successful initialization. Configuration is recorded in receipts, so never put credentials there.

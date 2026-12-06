@@ -1,0 +1,294 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  fill, locomo, locomoF1, longMemEval, longMemEvalJudgeTemplate, normalizeAnswer, parseLabel, tokenF1,
+} from "../eval/runner/qa/benchmarks.js";
+import { ensureDataset, type DatasetSpec } from "../eval/runner/qa/datasets.js";
+import { chatClientFromEnv, createChatClient, type ChatClient } from "../eval/runner/qa/llm.js";
+import { ADVERSARIAL_GOLD, loadLocomo } from "../eval/runner/qa/locomo.js";
+import { mockReply, startMockServer } from "../eval/runner/qa/mock-server.js";
+import { runQa, type QaItem, type QaRunOptions } from "../eval/runner/qa/pipeline.js";
+import { LONGMEMEVAL_JUDGE } from "../eval/runner/qa/templates.js";
+import type { Adapter } from "../eval/runner/types.js";
+
+const dirs: string[] = [];
+function temporary(): string {
+  const dir = mkdtempSync(join(tmpdir(), "eval-qa-"));
+  dirs.push(dir);
+  return dir;
+}
+afterEach(() => { vi.restoreAllMocks(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+const item = (overrides: Partial<QaItem> = {}): QaItem => ({
+  id: "q1", groupKey: "q1", type: "single-session-user", question: "Where did I park?", answer: "Lot B",
+  timestamp: "2023/05/30 (Tue) 10:00", answerability: "answerable", goldSessionIds: ["b"],
+  haystack: [
+    { id: "a", timestamp: "2023/05/02 (Tue) 09:00", content: "[user] I like tea" },
+    { id: "b", timestamp: "2023/05/01 (Mon) 09:00", content: "[user] I parked in Lot B" },
+  ],
+  ...overrides,
+});
+
+const fixedAdapter = (order: string[]): Adapter => ({
+  name: "fixed",
+  init: async () => ({}),
+  query: async () => order.map((sessionId, i) => ({ sessionId, score: 1 - i / 10 })),
+});
+
+function scripted(replies: Array<string | Error>): ChatClient & { prompts: string[] } {
+  const prompts: string[] = [];
+  return {
+    endpoint: "https://example.test/v1",
+    prompts,
+    async complete(request) {
+      prompts.push(request.prompt);
+      const reply = replies.shift();
+      if (reply === undefined) throw new Error("unexpected call");
+      if (reply instanceof Error) throw reply;
+      return { text: reply, responseModel: request.model + "-snapshot", requestId: "req-" + prompts.length,
+        usage: { promptTokens: 10, completionTokens: 2 }, latencyMs: 1, attempts: 1 };
+    },
+  };
+}
+
+const dataset = { name: "fixture", url: "https://example.test/data.json", revision: "r1", file: "data.json",
+  expectedSha256: "x", sha256: "x", bytes: 1, pinned: true, downloaded: false };
+
+function options(overrides: Partial<QaRunOptions>): QaRunOptions {
+  return {
+    benchmark: longMemEval({ cot: false }), items: [item()], adapter: fixedAdapter(["a", "b"]), adapterKey: "fixed", k: 2,
+    outDir: join(temporary(), "out"), dataset, readerModel: "reader-1", judgeModel: "gpt-4o-2024-08-06",
+    client: scripted(["Lot B", "yes"]), command: { invocation: "npm run eval:longmemeval:qa", npmScript: "eval:longmemeval:qa", runArgs: [] },
+    selection: { full: true }, mock: false, concurrency: 2, ...overrides,
+  };
+}
+
+describe("LongMemEval QA prompts", () => {
+  it("fills positional templates exactly once without re-expanding values", () => {
+    expect(fill("{} and {}", ["{}", "b"])).toBe("{} and b");
+    expect(() => fill("{} {}", ["a"])).toThrow();
+    expect(() => fill("{}", ["a", "b"])).toThrow();
+  });
+
+  it("selects the official judge prompt by task and abstention", () => {
+    expect(longMemEvalJudgeTemplate(item()).template).toBe(LONGMEMEVAL_JUDGE.standard);
+    expect(longMemEvalJudgeTemplate(item({ type: "temporal-reasoning" })).template).toContain("off-by-one");
+    expect(longMemEvalJudgeTemplate(item({ type: "knowledge-update" })).id).toBe("knowledge-update");
+    expect(longMemEvalJudgeTemplate(item({ type: "single-session-preference" })).template).toContain("Rubric:");
+    expect(longMemEvalJudgeTemplate(item({ id: "q_abs", type: "multi-session" })).id).toBe("abstention");
+    expect(() => longMemEvalJudgeTemplate(item({ type: "unknown" }))).toThrow(/No official/);
+  });
+
+  it("renders retrieved sessions by date with the question date", () => {
+    const bench = longMemEval({ cot: false });
+    const prompt = bench.reader(item(), [
+      { sessionId: "a", timestamp: "2023/05/02", content: "later" },
+      { sessionId: "b", timestamp: "2023/05/01", content: "earlier" },
+    ]).text;
+    expect(prompt.indexOf("earlier")).toBeLessThan(prompt.indexOf("later"));
+    expect(prompt).toContain("### Session 1:\nSession Date: 2023/05/01\nSession Content:\nearlier");
+    expect(prompt).toContain("Current Date: 2023/05/30 (Tue) 10:00\nQuestion: Where did I park?\nAnswer:");
+    expect(longMemEval({ cot: true }).reader(item(), []).text).toContain("Answer (step by step):");
+  });
+
+  it("labels like the official scorer", () => {
+    const bench = longMemEval({ cot: false });
+    expect(bench.parseJudge("Yes.")).toBe(true);
+    expect(bench.parseJudge("no")).toBe(false);
+  });
+});
+
+describe("LoCoMo scoring", () => {
+  it("normalizes and scores F1 like the reference evaluator", () => {
+    expect(normalizeAnswer("The cat, and a Dog!")).toBe("cat dog");
+    expect(tokenF1("running dogs", "dog runs")).toBe(1);
+    expect(tokenF1("blue", "red")).toBe(0);
+    expect(locomoF1(1, "Paris, Rome", "Rome, Paris")).toBe(1);
+    expect(locomoF1(1, "Paris", "Rome, Paris")).toBe(0.5);
+    expect(locomoF1(3, "liberal", "liberal; because she said so")).toBe(1);
+    expect(locomoF1(5, "That is not mentioned.", ADVERSARIAL_GOLD)).toBe(1);
+    expect(locomoF1(5, "self-care", ADVERSARIAL_GOLD)).toBe(0);
+  });
+
+  it("parses the standard JSON judge and rejects malformed output", () => {
+    expect(parseLabel('Reasoning first. {"label": "CORRECT"}')).toBe(true);
+    expect(parseLabel('{"label":"WRONG"}')).toBe(false);
+    expect(() => parseLabel("CORRECT")).toThrow(/no JSON/);
+    expect(() => parseLabel('{"label":"MAYBE"}')).toThrow(/unknown label/);
+  });
+
+  it("fills the judge template with the gold and generated answers", () => {
+    const prompt = locomo().judge(item({ answer: "7 May 2023" }), "May 7th").text;
+    expect(prompt).toContain("Gold answer: 7 May 2023\nGenerated answer: May 7th");
+    expect(prompt).not.toMatch(/\{(question|gold_answer|generated_answer)\}/);
+  });
+
+  function locomoFile(): string {
+    const path = join(temporary(), "locomo.json");
+    writeFileSync(path, JSON.stringify([{
+      sample_id: "conv-1",
+      conversation: {
+        speaker_a: "Ann", speaker_b: "Bo",
+        session_1_date_time: "1:56 pm on 8 May, 2023",
+        session_1: [{ speaker: "Ann", dia_id: "D1:1", text: "I went to a support group." }],
+        session_2_date_time: "2:00 pm on 9 May, 2023",
+        session_2: [{ speaker: "Bo", dia_id: "D2:1", text: "Look", blip_caption: "a photo of a lake" }],
+      },
+      qa: [
+        { question: "When did Ann go?", answer: "7 May 2023", evidence: ["D1:1"], category: 2 },
+        { question: "How many?", answer: 2, evidence: ["D1:1", "D2:1", "D9:9"], category: 1 },
+        { question: "What did Bo realize?", adversarial_answer: "x", evidence: ["D2:1"], category: 5 },
+      ],
+    }]));
+    return path;
+  }
+
+  it("loads sessions, evidence and categories", () => {
+    const items = loadLocomo(locomoFile(), { includeAdversarial: false });
+    expect(items.map((i) => i.type)).toEqual(["temporal", "multi-hop"]);
+    expect(items[1].answer).toBe("2");
+    expect(items[1].goldSessionIds).toHaveLength(2);
+    expect(items[0].haystack[1].content).toBe("Bo: Look [shares an image: a photo of a lake]");
+    expect(items[0].haystack[0].timestamp).toBe("1:56 pm on 8 May, 2023");
+    expect(items.every((i) => i.groupKey === "conv-1" && i.haystack === items[0].haystack)).toBe(true);
+    const all = loadLocomo(locomoFile(), { includeAdversarial: true });
+    expect(all[2]).toMatchObject({ type: "adversarial", answer: ADVERSARIAL_GOLD, answerability: "unanswerable", goldSessionIds: [] });
+  });
+});
+
+describe("QA pipeline receipts", () => {
+  it("writes manifest, per-question receipts, official hypotheses and summary", async () => {
+    const client = scripted(["Lot B", "yes"]);
+    const run = options({ client });
+    const [receipt] = await runQa(run);
+    expect(receipt).toMatchObject({ status: "ok", correct: true, goldAnswer: "Lot B" });
+    expect(receipt.retrieval.sessions.map((s) => [s.rank, s.sessionId, s.gold])).toEqual([[1, "a", false], [2, "b", true]]);
+    expect(receipt.retrieval).toMatchObject({ hit: true, recallAll: true });
+    expect(receipt.reader).toMatchObject({ model: "reader-1", responseModel: "reader-1-snapshot", output: "Lot B" });
+    expect(receipt.reader!.promptSha256).toBe(createHash("sha256").update(client.prompts[0]).digest("hex"));
+    expect(receipt.judge).toMatchObject({ model: "gpt-4o-2024-08-06", output: "yes", correct: true, promptId: "longmemeval-judge-standard" });
+    expect(client.prompts[1]).toContain("Model Response: Lot B");
+    const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
+    expect(manifest).toMatchObject({ benchmark: "longmemeval-s", dataset, mock: false,
+      command: { invocation: "npm run eval:longmemeval:qa" }, reader: { model: "reader-1" }, judge: { model: "gpt-4o-2024-08-06" } });
+    expect(manifest.source).toHaveProperty("revision");
+    expect(manifest.source).toHaveProperty("dirty");
+    expect(readFileSync(join(run.outDir, "hypotheses.jsonl"), "utf8")).toBe('{"question_id":"q1","hypothesis":"Lot B"}\n');
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary).toMatchObject({ planned: 1, completed: 1, correct: 1, accuracy: 1 });
+    expect(typeof summary.comparable).toBe("boolean");
+  });
+
+  it("records the failing phase, counts errors as wrong and redacts secrets", async () => {
+    const run = options({ client: scripted(["Lot B", new Error("boom Bearer sk-live-secret123")]) });
+    const [receipt] = await runQa(run);
+    expect(receipt).toMatchObject({ status: "error", phase: "judge", correct: false });
+    expect(receipt.error).not.toContain("secret123");
+    const raw = readFileSync(join(run.outDir, "receipts.ndjson"), "utf8");
+    expect(raw).not.toContain("sk-live");
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary).toMatchObject({ failed: 1, accuracy: 0, comparable: false });
+    expect(summary.comparableBlockers).toContain("failed questions");
+  });
+
+  it("rejects adapters that return sources outside the case", async () => {
+    const [receipt] = await runQa(options({ adapter: fixedAdapter(["zzz"]) }));
+    expect(receipt).toMatchObject({ status: "error", phase: "retrieve" });
+  });
+
+  it("ingests each LoCoMo conversation once and blocks comparability for mock or non-standard runs", async () => {
+    const init = vi.fn(async () => ({}));
+    const adapter: Adapter = { ...fixedAdapter(["b"]), init };
+    const items = [item({ id: "c:0", groupKey: "c" }), item({ id: "c:1", groupKey: "c", category: 4, type: "single-hop" })];
+    const run = options({ benchmark: locomo(), items, adapter, mock: true, judgeModel: "other",
+      client: scripted(["Lot B", '{"label":"CORRECT"}', "Lot B", '{"label":"CORRECT"}']), concurrency: 1 });
+    const receipts = await runQa(run);
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(receipts.map((r) => r.scores.f1)).toEqual([1, 1]);
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary.comparableBlockers).toEqual(expect.arrayContaining(["mock reader and judge", "judge model differs from the standard judge"]));
+  });
+
+  it("refuses to reuse a non-empty output directory", async () => {
+    const run = options({});
+    await runQa(run);
+    await expect(runQa({ ...run, client: scripted(["Lot B", "yes"]) })).rejects.toThrow(/not empty/);
+  });
+});
+
+describe("chat client", () => {
+  it("requires an API key for real runs", () => {
+    expect(() => chatClientFromEnv({})).toThrow(/OPENAI_API_KEY is required/);
+  });
+
+  it("retries rate limits and returns the response model and usage", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response("slow down", { status: 429, headers: { "retry-after": "0" } }))
+      .mockResolvedValueOnce(Response.json({ id: "r1", model: "gpt-4o-2024-08-06",
+        choices: [{ message: { content: "yes" } }], usage: { prompt_tokens: 5, completion_tokens: 1 } }));
+    const client = createChatClient({ apiKey: "k", baseUrl: "https://user:pw@api.test/v1/?x=1", fetchImpl, sleep: async () => {} });
+    const result = await client.complete({ model: "gpt-4o", prompt: "p", temperature: 0, maxTokens: 10, json: true });
+    expect(result).toMatchObject({ text: "yes", responseModel: "gpt-4o-2024-08-06", requestId: "r1", attempts: 2,
+      usage: { promptTokens: 5, completionTokens: 1 } });
+    expect(client.endpoint).toBe("https://api.test/v1");
+    const body = JSON.parse(fetchImpl.mock.calls[1][1].body);
+    expect(body).toMatchObject({ model: "gpt-4o", temperature: 0, max_tokens: 10, response_format: { type: "json_object" } });
+  });
+
+  it("fails fast on client errors and malformed bodies without leaking keys", async () => {
+    const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", sleep: async () => {},
+      fetchImpl: vi.fn().mockResolvedValue(new Response("bad key sk-abcdef123", { status: 401 })) });
+    await expect(client.complete({ model: "m", prompt: "p", temperature: 0, maxTokens: 1 })).rejects.toThrow(/HTTP 401: bad key \[redacted\]/);
+    const malformed = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1",
+      fetchImpl: vi.fn().mockResolvedValue(Response.json({ choices: [] })) });
+    await expect(malformed.complete({ model: "m", prompt: "p", temperature: 0, maxTokens: 1 })).rejects.toThrow(/no message content/);
+  });
+
+  it("talks to the keyless mock server end to end", async () => {
+    const server = await startMockServer();
+    try {
+      const client = createChatClient({ apiKey: "mock", baseUrl: server.baseUrl });
+      const judge = await client.complete({ model: "j", prompt: fill(LONGMEMEVAL_JUDGE.standard, ["q", "Lot B", "It was lot b."]),
+        temperature: 0, maxTokens: 10 });
+      expect(judge).toMatchObject({ text: "yes", responseModel: "mock:j" });
+      expect(server.requests).toBe(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("mock reader extracts the most relevant line", () => {
+    const prompt = longMemEval({ cot: false }).reader(item(), [{ sessionId: "b", content: "[user] noise\n[user] Where to park: Lot B" }]).text;
+    expect(mockReply(prompt)).toBe("[user] Where to park: Lot B");
+  });
+});
+
+describe("dataset pinning", () => {
+  const content = "[1]";
+  const spec = (sha256: string, path: string): DatasetSpec => ({ name: "fixture", url: "https://example.test/d.json", revision: "r",
+    file: "d.json", sha256, bytes: content.length, defaultPath: path });
+  const digest = createHash("sha256").update(content).digest("hex");
+
+  it("downloads, verifies and records the dataset", async () => {
+    const path = join(temporary(), "nested", "d.json");
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(content));
+    const receipt = await ensureDataset(spec(digest, path), path, { download: true, allowUnpinned: false, fetchImpl });
+    expect(receipt).toMatchObject({ sha256: digest, pinned: true, downloaded: true, bytes: 3 });
+    expect(readFileSync(path, "utf8")).toBe(content);
+  });
+
+  it("rejects a mismatched download or local file unless explicitly allowed", async () => {
+    const path = join(temporary(), "d.json");
+    await expect(ensureDataset(spec("0".repeat(64), path), path, { download: true, allowUnpinned: false,
+      fetchImpl: vi.fn().mockResolvedValue(new Response(content)) })).rejects.toThrow(/download has SHA256/);
+    writeFileSync(path, content);
+    await expect(ensureDataset(spec("0".repeat(64), path), path, { download: false, allowUnpinned: false })).rejects.toThrow(/--allow-unpinned/);
+    const receipt = await ensureDataset(spec("0".repeat(64), path), path, { download: false, allowUnpinned: true });
+    expect(receipt.pinned).toBe(false);
+    await expect(ensureDataset(spec(digest, join(temporary(), "missing.json")), join(temporary(), "missing.json"),
+      { download: false, allowUnpinned: false })).rejects.toThrow(/not found/);
+  });
+});
