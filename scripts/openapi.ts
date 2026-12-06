@@ -6,7 +6,9 @@ type Role = "body" | "query" | "either";
 type JsonType = "string" | "number" | "integer" | "boolean" | "array" | "object";
 
 interface Field {
-  types: Set<JsonType>;
+  guarded: Set<JsonType>;
+  used: Set<JsonType>;
+  required: boolean;
 }
 
 interface Analysis {
@@ -16,6 +18,8 @@ interface Analysis {
   forwardsBody: boolean;
   readsBody: boolean;
   statuses: Set<number>;
+  statusTypes: Map<number, Set<string>>;
+  plainStatuses: Set<number>;
   contentTypes: Set<string>;
   calls: Set<string>;
   checksAuth: boolean;
@@ -102,15 +106,26 @@ class SourceIndex {
     return ts.isIdentifier(node) ? literal(this.constants.get(node.text)) : undefined;
   }
 
+  private readonly declarations = new Map<ts.SourceFile, Map<string, Array<{ pos: number; value: ts.Expression }>>>();
+
   localDeclaration(name: string, at: ts.Node): ts.Expression | undefined {
-    let found: ts.Expression | undefined;
-    const visit = (node: ts.Node): void => {
-      if (node.pos > at.pos) return;
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name && node.initializer) found = unwrap(node.initializer);
-      ts.forEachChild(node, visit);
-    };
-    visit(at.getSourceFile());
-    return found;
+    const source = at.getSourceFile();
+    let byName = this.declarations.get(source);
+    if (!byName) {
+      const collected = new Map<string, Array<{ pos: number; value: ts.Expression }>>();
+      const visit = (node: ts.Node): void => {
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+          const list = collected.get(node.name.text) ?? [];
+          list.push({ pos: node.pos, value: unwrap(node.initializer) });
+          collected.set(node.name.text, list);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+      this.declarations.set(source, collected);
+      byName = collected;
+    }
+    return byName.get(name)?.filter((entry) => entry.pos <= at.pos).at(-1)?.value;
   }
 
   stringList(node: ts.Expression | undefined): string[] {
@@ -126,58 +141,95 @@ class SourceIndex {
 }
 
 function emptyAnalysis(fallback: "body" | "query"): Analysis {
-  return { fallback, body: new Map(), query: new Map(), forwardsBody: false, readsBody: false, statuses: new Set(), contentTypes: new Set(), calls: new Set(), checksAuth: false };
+  return { fallback, body: new Map(), query: new Map(), forwardsBody: false, readsBody: false, statuses: new Set(), statusTypes: new Map(), plainStatuses: new Set(), contentTypes: new Set(), calls: new Set(), checksAuth: false };
 }
 
-function addField(analysis: Analysis, role: Role, name: string, type?: JsonType): void {
-  if (!name || name === "length") return;
+function addField(analysis: Analysis, role: Role, name: string, types: JsonType[] = [], guarded = false): Field | undefined {
+  if (!name || name === "length") return undefined;
   const fields = analysis[role === "either" ? analysis.fallback : role];
-  const field = fields.get(name) ?? { types: new Set<JsonType>() };
-  if (type) field.types.add(type);
+  const field = fields.get(name) ?? { guarded: new Set<JsonType>(), used: new Set<JsonType>(), required: false };
+  for (const type of types) (guarded ? field.guarded : field.used).add(type);
   fields.set(name, field);
+  return field;
 }
 
-function parameterType(fn: ts.FunctionLikeDeclaration, position: number): JsonType | undefined {
+function typeofName(node: ts.Node): JsonType | undefined {
+  const name = literal(node);
+  return name === "string" || name === "number" || name === "boolean" || name === "object" ? name : undefined;
+}
+
+function isArrayCheck(call: ts.Node): boolean {
+  return ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && ts.isIdentifier(call.expression.expression) &&
+    call.expression.expression.text === "Array" && call.expression.name.text === "isArray";
+}
+
+function containsIdentifier(node: ts.Node, names: Set<string>): boolean {
+  if (ts.isIdentifier(node) && names.has(node.text)) return true;
+  return ts.forEachChild(node, (child) => containsIdentifier(child, names) || undefined) ?? false;
+}
+
+function parameterTypes(fn: ts.FunctionLikeDeclaration, position: number): JsonType[] {
   const parameter = fn.parameters[position]?.name;
-  if (!parameter || !ts.isIdentifier(parameter) || !fn.body) return undefined;
-  let found: JsonType | undefined;
+  if (!parameter || !ts.isIdentifier(parameter) || !fn.body) return [];
+  const names = new Set([parameter.text]);
+  const found = new Set<JsonType>();
   const visit = (node: ts.Node): void => {
-    if (found) return;
-    if (ts.isTypeOfExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === parameter.text && ts.isBinaryExpression(node.parent)) {
-      const other = node.parent.left === node ? node.parent.right : node.parent.left;
-      const name = literal(other);
-      if (name === "string" || name === "number" || name === "boolean") found = name;
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && containsIdentifier(node.initializer, names)) names.add(node.name.text);
+    if (ts.isTypeOfExpression(node) && ts.isIdentifier(node.expression) && names.has(node.expression.text) && ts.isBinaryExpression(node.parent)) {
+      const type = typeofName(node.parent.left === node ? node.parent.right : node.parent.left);
+      if (type) found.add(type);
     }
+    if (ts.isCallExpression(node) && isArrayCheck(node) && node.arguments[0] && ts.isIdentifier(node.arguments[0]) && names.has(node.arguments[0].text)) found.add("array");
     ts.forEachChild(node, visit);
   };
   visit(fn.body);
-  return found;
+  return [...found];
 }
 
-function inferType(index: SourceIndex, access: ts.Node, role: Role): JsonType | undefined {
+function isGuardCondition(node: ts.Node): boolean {
+  for (let child = node, parent = node.parent; parent && !isFunctionLike(parent); child = parent, parent = parent.parent) {
+    if (ts.isIfStatement(parent) && parent.expression === child) return true;
+  }
+  return false;
+}
+
+function inferType(index: SourceIndex, access: ts.Node, role: Role): JsonType[] {
   let node: ts.Node = access;
   while (ts.isParenthesizedExpression(node.parent) || ts.isNonNullExpression(node.parent) || ts.isAsExpression(node.parent)) node = node.parent;
   const parent = node.parent;
   if (ts.isTypeOfExpression(parent) && ts.isBinaryExpression(parent.parent)) {
-    const other = parent.parent.left === parent ? parent.parent.right : parent.parent.left;
-    const name = literal(other);
-    if (name === "string" || name === "number" || name === "boolean" || name === "object") return name;
+    const type = typeofName(parent.parent.left === parent ? parent.parent.right : parent.parent.left);
+    return type ? [type] : [];
   }
   if (ts.isCallExpression(parent) && parent.arguments[0] === node) {
+    if (isArrayCheck(parent)) return ["array"];
     const callee = parent.expression;
     const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
-    if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Array" && name === "isArray") return "array";
-    if (INTEGER_PARSERS.has(name)) return "integer";
-    if (NUMBER_PARSERS.has(name)) return "number";
+    if (INTEGER_PARSERS.has(name)) return ["integer"];
+    if (NUMBER_PARSERS.has(name)) return ["number"];
     const target = index.functions.get(name);
-    if (target && role === "body") return parameterType(target, 0);
+    if (target && role === "body") return parameterTypes(target, 0);
   }
   if (ts.isBinaryExpression(parent) && (parent.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || parent.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken)) {
     const other = parent.left === node ? parent.right : parent.left;
-    if (role === "query" && (literal(other) === "true" || literal(other) === "false")) return "boolean";
-    if (role === "body" && (other.kind === ts.SyntaxKind.TrueKeyword || other.kind === ts.SyntaxKind.FalseKeyword)) return "boolean";
+    if (role === "query" && (literal(other) === "true" || literal(other) === "false")) return ["boolean"];
+    if (role === "body" && (other.kind === ts.SyntaxKind.TrueKeyword || other.kind === ts.SyntaxKind.FalseKeyword)) return ["boolean"];
   }
-  return undefined;
+  return [];
+}
+
+function orTerms(node: ts.Expression): ts.Expression[] {
+  const value = ts.isParenthesizedExpression(node) ? node.expression : node;
+  if (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.BarBarToken) return [...orTerms(value.left), ...orTerms(value.right)];
+  return [value];
+}
+
+function isUnconditional(statement: ts.Node): boolean {
+  for (let parent = statement.parent; parent; parent = parent.parent) {
+    if (isFunctionLike(parent)) return true;
+    if (!ts.isBlock(parent) && !ts.isTryStatement(parent)) return false;
+  }
+  return false;
 }
 
 function forOfValues(index: SourceIndex, node: ts.Node, name: string): string[] {
@@ -227,6 +279,67 @@ function analyze(
   seen.add(root);
   const requestNames = new Set<string>();
   const aliases = new Map(roles);
+  const fieldAliases = new Map<string, { role: Role; name: string }>();
+
+  const fieldOf = (expression: ts.Expression): { role: Role; name: string } | undefined => {
+    const node = unwrap(expression);
+    if (ts.isIdentifier(node)) return fieldAliases.get(node.text);
+    if (ts.isPropertyAccessExpression(node)) {
+      const role = roleOf(node.expression);
+      return role ? { role, name: node.name.text } : undefined;
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const role = roleOf(node.expression);
+      const name = literal(node.argumentExpression);
+      return role && name !== undefined ? { role, name } : undefined;
+    }
+    return undefined;
+  };
+
+  const recordField = (node: ts.Node, role: Role, name: string): void => {
+    addField(analysis, role, name, inferType(index, node, role), isGuardCondition(node));
+  };
+
+  const markRequired = (statement: ts.IfStatement): void => {
+    if (depth > 0 || !isUnconditional(statement)) return;
+    if (!numericLiterals(statement.thenStatement).some((status) => status >= 400 && status < 500)) return;
+    for (const term of orTerms(statement.expression)) {
+      let target: ts.Expression | undefined;
+      if (ts.isPrefixUnaryExpression(term) && term.operator === ts.SyntaxKind.ExclamationToken) {
+        const operand = unwrap(term.operand);
+        target = isArrayCheck(operand) ? (operand as ts.CallExpression).arguments[0] : operand;
+      } else if (ts.isBinaryExpression(term) && term.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) {
+        const side = [term.left, term.right].find((value) => ts.isTypeOfExpression(value));
+        target = side && ts.isTypeOfExpression(side) ? side.expression : undefined;
+      }
+      const field = target ? fieldOf(target) : undefined;
+      if (field) {
+        const entry = addField(analysis, field.role, field.name);
+        if (entry) entry.required = true;
+      }
+    }
+  };
+
+  const recordResponse = (object: ts.ObjectLiteralExpression): void => {
+    const code = property(object, "status_code");
+    if (!code || !ts.isNumericLiteral(code)) return;
+    const status = Number(code.text);
+    analysis.statuses.add(status);
+    const headers = property(object, "headers");
+    const type = headers && ts.isObjectLiteralExpression(headers)
+      ? headers.properties.flatMap((item) =>
+          ts.isPropertyAssignment(item) && (ts.isIdentifier(item.name) || ts.isStringLiteralLike(item.name)) && item.name.text.toLowerCase() === "content-type"
+            ? [literal(item.initializer)?.split(";")[0]]
+            : [])[0]
+      : undefined;
+    if (type) {
+      const types = analysis.statusTypes.get(status) ?? new Set<string>();
+      types.add(type);
+      analysis.statusTypes.set(status, types);
+    } else {
+      analysis.plainStatuses.add(status);
+    }
+  };
 
   const roleOf = (expression: ts.Expression): Role | undefined => {
     const node = unwrap(expression);
@@ -249,9 +362,7 @@ function analyze(
 
   const collectStatusInitializer = (value: ts.Expression): void => {
     const node = unwrap(value);
-    if (ts.isNumericLiteral(node)) {
-      analysis.statuses.add(Number(node.text));
-    } else if (ts.isIdentifier(node)) {
+    if (ts.isIdentifier(node)) {
       const declared = index.localDeclaration(node.text, node);
       if (declared) for (const status of numericLiterals(declared)) analysis.statuses.add(status);
     } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
@@ -270,6 +381,8 @@ function analyze(
     if (ts.isVariableDeclaration(node) && node.initializer) {
       const role = roleOf(node.initializer);
       if (role && ts.isIdentifier(node.name)) aliases.set(node.name.text, role);
+      const field = role ? undefined : fieldOf(node.initializer);
+      if (field && ts.isIdentifier(node.name)) fieldAliases.set(node.name.text, field);
       if (role && ts.isObjectBindingPattern(node.name)) {
         for (const element of node.name.elements) {
           const key = element.propertyName ?? element.name;
@@ -279,20 +392,33 @@ function analyze(
     }
     if (ts.isPropertyAccessExpression(node)) {
       const role = roleOf(node.expression);
-      if (role) addField(analysis, role, node.name.text, inferType(index, node, role));
+      if (role) recordField(node, role, node.name.text);
     }
     if (ts.isElementAccessExpression(node)) {
       const role = roleOf(node.expression);
       if (role) {
         const key = literal(node.argumentExpression);
-        if (key !== undefined) addField(analysis, role, key, inferType(index, node, role));
+        if (key !== undefined) recordField(node, role, key);
         else if (ts.isIdentifier(node.argumentExpression)) {
-          for (const name of forOfValues(index, node, node.argumentExpression.text)) addField(analysis, role, name, inferType(index, node, role));
+          for (const name of forOfValues(index, node, node.argumentExpression.text)) recordField(node, role, name);
         }
       }
     }
+    if (ts.isIdentifier(node) && fieldAliases.has(node.text) && !ts.isVariableDeclaration(node.parent)) {
+      const field = fieldAliases.get(node.text)!;
+      recordField(node, field.role, field.name);
+    }
+    if (ts.isIdentifier(node) && !ts.isVariableDeclaration(node.parent)) {
+      const constant = index.localDeclaration(node.text, node);
+      if (constant && ts.isObjectLiteralExpression(constant) && !seen.has(constant)) {
+        seen.add(constant);
+        recordResponse(constant);
+      }
+    }
+    if (ts.isIfStatement(node)) markRequired(node);
+    if (ts.isObjectLiteralExpression(node)) recordResponse(node);
     if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name)) {
-      if (node.name.text === "status_code") collectStatusInitializer(node.initializer);
+      if (node.name.text === "status_code" && !ts.isNumericLiteral(unwrap(node.initializer))) collectStatusInitializer(node.initializer);
       if (node.name.text === "function_id") {
         const id = index.stringConstant(node.initializer);
         if (id) analysis.calls.add(id);
@@ -320,7 +446,7 @@ function analyze(
           if (role && parameter && ts.isIdentifier(parameter)) nested.set(parameter.text, role);
           if (role && position === 0) {
             const key = literal(node.arguments[1]);
-            if (key !== undefined) addField(analysis, role, key);
+            if (key !== undefined) addField(analysis, role, key, [], isGuardCondition(node));
           }
         });
         const before = analysis.statuses.size;
@@ -421,15 +547,19 @@ function operationId(method: string, path: string): string {
   return `${method.toLowerCase()}${name}`;
 }
 
+function fieldTypes(field: Field): Set<JsonType> {
+  return field.guarded.size > 0 ? field.guarded : field.used;
+}
+
 function fieldSchema(field: Field): Record<string, unknown> {
-  const types = [...field.types].sort();
+  const types = [...fieldTypes(field)].sort();
   if (types.length === 0) return {};
   if (types.length === 1) return types[0] === "array" ? { type: "array", items: {} } : { type: types[0] };
   return { type: types };
 }
 
 function queryType(field: Field): JsonType {
-  for (const type of ["integer", "number", "boolean"] as const) if (field.types.has(type)) return type;
+  for (const type of ["integer", "number", "boolean"] as const) if (fieldTypes(field).has(type)) return type;
   return "string";
 }
 
@@ -472,6 +602,32 @@ const STATUS_TEXT: Record<number, string> = {
   504: "Timed out",
 };
 
+const MCP_HTTP_FUNCTION = "mcp::http";
+
+function mcpRequestBody(index: SourceIndex): Record<string, unknown> {
+  const batchVersion = literal(index.constants.get("BATCH_PROTOCOL_VERSION"));
+  const message = {
+    type: "object",
+    description: "JSON-RPC 2.0 message: a request with an id, a notification without one, or a client response.",
+    properties: {
+      jsonrpc: { const: "2.0" },
+      id: { type: ["string", "integer"] },
+      method: { type: "string" },
+      params: { type: "object" },
+      result: {},
+      error: { type: "object" },
+    },
+    required: ["jsonrpc"],
+  };
+  return {
+    required: true,
+    description: `One JSON-RPC message. A JSON array batch is accepted only when the MCP-Protocol-Version header is absent or ${batchVersion}. A notification such as notifications/initialized gets 202 with an empty body.`,
+    content: {
+      "application/json": { schema: { oneOf: [message, { type: "array", minItems: 1, items: message }] } },
+    },
+  };
+}
+
 export interface OpenApiSource {
   srcDir: string;
   readme: string;
@@ -508,24 +664,28 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
     }
     if (![...statuses].some((s) => s >= 200 && s < 300)) statuses.add(200);
 
-    const successContent: Record<string, unknown> = {};
-    for (const type of [...analysis.contentTypes].sort()) {
-      successContent[type] = { schema: { type: "string" } };
-    }
-    if (!analysis.contentTypes.has("text/event-stream")) {
-      successContent["application/json"] = {
-        schema: { description: "JSON result. Its shape follows the function the endpoint calls." },
+    const textContent = (types: Iterable<string>) => Object.fromEntries([...types].sort().map((type) => [type, { schema: { type: "string" } }]));
+    const contentFor = (status: number): Record<string, unknown> => {
+      const declared = analysis.statusTypes.get(status);
+      const plain = !declared || analysis.plainStatuses.has(status);
+      if (status >= 400) return { ...textContent(declared ?? []), ...(plain ? { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } : {}) };
+      if (!plain) return textContent(declared);
+      const streamed = analysis.contentTypes.has("text/event-stream");
+      return {
+        ...textContent(new Set([...(declared ?? []), ...analysis.contentTypes])),
+        ...(streamed ? {} : { "application/json": { schema: { description: "JSON result. Its shape follows the function the endpoint calls." } } }),
       };
-    }
-
-    const responses = sortedObject(
-      [...statuses].map((status): [string, unknown] => {
-        const description = STATUS_TEXT[status] ?? `HTTP ${status}`;
-        if (status >= 400) return [String(status), { description, content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } }];
-        if (status >= 300 || status === 204) return [String(status), { description }];
-        return [String(status), { description, content: successContent }];
-      }),
-    );
+    };
+    const mcpOnlyPost = route.functionId === MCP_HTTP_FUNCTION && route.method !== "POST";
+    const responses = mcpOnlyPost
+      ? sortedObject([401, 403, 405].map((status): [string, unknown] => [String(status), { description: STATUS_TEXT[status], content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } }]))
+      : sortedObject(
+          [...statuses].map((status): [string, unknown] => {
+            const description = STATUS_TEXT[status] ?? `HTTP ${status}`;
+            if ((status >= 300 && status < 400) || status === 204) return [String(status), { description }];
+            return [String(status), { description, content: contentFor(status) }];
+          }),
+        );
 
     const calls = [...analysis.calls].filter((id) => id.startsWith("mem::")).sort();
     const summary = described.get(`${route.method} ${route.path}`);
@@ -543,14 +703,18 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
       tags: [route.path.split("/")[2] ?? "agentmemory"],
     };
     if (parameters.length) operation.parameters = parameters;
-    if (hasBody && (analysis.body.size > 0 || analysis.forwardsBody || analysis.readsBody)) {
+    const required = [...analysis.body].filter(([, field]) => field.required).map(([name]) => name).sort();
+    if (route.functionId === MCP_HTTP_FUNCTION) {
+      if (route.method === "POST") operation.requestBody = mcpRequestBody(index);
+    } else if (hasBody && (analysis.body.size > 0 || analysis.forwardsBody || analysis.readsBody)) {
       operation.requestBody = {
-        required: false,
+        required: required.length > 0,
         content: {
           "application/json": {
             schema: {
               type: "object",
               properties: sortedObject([...analysis.body].map(([name, field]): [string, unknown] => [name, fieldSchema(field)])),
+              ...(required.length > 0 ? { required } : {}),
               additionalProperties: true,
             },
           },
@@ -592,8 +756,8 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
   };
 }
 
-export function renderOpenApi(root: string): string {
+export function renderOpenApi(root: string, readme = readFileSync(join(root, "README.md"), "utf8")): string {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string };
-  const spec = buildOpenApi({ srcDir: join(root, "src"), readme: readFileSync(join(root, "README.md"), "utf8"), version: manifest.version });
+  const spec = buildOpenApi({ srcDir: join(root, "src"), readme, version: manifest.version });
   return `${JSON.stringify(spec, null, 2)}\n`;
 }

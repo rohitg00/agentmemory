@@ -29,14 +29,18 @@ function htmlQuality(ranges: MediaRange[]): { q: number; explicit: boolean } {
   return { q: fallback?.q ?? 0, explicit: false };
 }
 
-export function preferredRepresentation(accept: string | null): Representation {
+export function preferredRepresentation(accept: string | null, available: readonly Representation[]): Representation {
   const ranges = parseAccept(accept);
-  if (ranges.length === 0) return "html";
   const html = htmlQuality(ranges);
-  const markdown = exactQuality(ranges, "text", "markdown") ?? 0;
-  const json = exactQuality(ranges, "application", "json") ?? 0;
-  const beats = (q: number) => q > 0 && (q > html.q || (q === html.q && !html.explicit));
-  if (beats(markdown) && markdown >= json) return "markdown";
-  if (beats(json)) return "json";
-  return "html";
+  const offers: Array<{ kind: Representation; q: number; explicit: boolean }> = [
+    { kind: "markdown", q: exactQuality(ranges, "text", "markdown") ?? 0, explicit: true },
+    { kind: "json", q: exactQuality(ranges, "application", "json") ?? 0, explicit: true },
+    { kind: "html", ...html },
+  ];
+  const candidates = offers.filter((offer) => offer.kind === "html" || (available.includes(offer.kind) && offer.q > 0));
+  const best = candidates.reduce((winner, offer) => {
+    if (offer.q !== winner.q) return offer.q > winner.q ? offer : winner;
+    return offer.kind === "html" && offer.explicit ? offer : winner;
+  });
+  return best.q > 0 ? best.kind : "html";
 }

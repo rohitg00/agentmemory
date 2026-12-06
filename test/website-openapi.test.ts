@@ -12,11 +12,11 @@ type Operation = {
   operationId: string;
   description: string;
   parameters?: Array<{ name: string; in: string; schema: { type: string } }>;
-  requestBody?: { content: { "application/json": { schema: { properties: Record<string, { type?: unknown }> } } } };
+  requestBody?: { required?: boolean; content: { "application/json": { schema: { required?: string[]; properties: Record<string, { type?: unknown }> } } } };
   responses: Record<string, unknown>;
   security?: unknown[];
 };
-type Spec = { openapi: string; servers: Array<{ url: string }>; paths: Record<string, Record<string, Operation>> };
+type Spec = { openapi: string; servers: Array<{ url: string }>; security: unknown[]; paths: Record<string, Record<string, Operation>> };
 
 function operations(spec: Spec): Array<[string, string, Operation]> {
   return Object.entries(spec.paths).flatMap(([path, item]) => Object.entries(item).map(([method, op]): [string, string, Operation] => [method, path, op]));
@@ -43,7 +43,19 @@ describe("website OpenAPI description", () => {
     const remember = spec.paths["/agentmemory/remember"].post;
     expect(remember.requestBody?.content["application/json"].schema.properties.content).toEqual({ type: "string" });
     expect(Object.keys(remember.responses)).toEqual(expect.arrayContaining(["201", "400", "401", "403", "415"]));
+    expect(spec.security).toEqual([{ bearerAuth: [] }]);
     expect(spec.paths["/agentmemory/livez"].get.security).toEqual([]);
+    expect(remember.requestBody).toMatchObject({ required: true });
+    expect(remember.requestBody?.content["application/json"].schema).toMatchObject({ required: ["content"] });
+    expect(remember.requestBody?.content["application/json"].schema.properties).toMatchObject({
+      concepts: { type: ["array", "string"] },
+      sourceObservationIds: { type: "array" },
+      ttlDays: { type: ["number", "string"] },
+    });
+    const mcp = spec.paths["/agentmemory/mcp"];
+    expect(Object.keys(mcp.post.responses)).toEqual(expect.arrayContaining(["200", "202"]));
+    expect(Object.keys(mcp.get.responses)).toContain("405");
+    expect(spec.paths["/agentmemory/viewer"].get.responses["404"]).toMatchObject({ content: { "text/html": {} } });
     expect(spec.paths["/agentmemory/health"].get.security).toBeUndefined();
     expect(spec.paths["/agentmemory/health"].get.responses).not.toHaveProperty("415");
     expect(spec.paths["/agentmemory/memories/{id}"].get.parameters).toEqual(
@@ -83,6 +95,7 @@ describe("website OpenAPI description", () => {
       expect(op.operationId).toBe("postDemoById");
       expect(op.description).toContain("`mem::demo`");
       expect(op.requestBody?.content["application/json"].schema.properties).toEqual({ name: { type: "string" }, tags: { type: "array", items: {} } });
+      expect(op.requestBody?.content["application/json"].schema.required).toEqual(["name", "tags"]);
       expect(op.parameters).toEqual([
         { name: "id", in: "path", required: true, schema: { type: "string" } },
         { name: "after", in: "query", required: false, schema: { type: "string" } },

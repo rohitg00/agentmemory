@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { homeMarkdown } from "@/lib/llms";
 import { notFoundJson, notFoundMarkdown } from "@/lib/agent-responses";
-import { preferredRepresentation } from "@/lib/negotiate";
+import { preferredRepresentation, type Representation } from "@/lib/negotiate";
 import { KNOWN_PATHS } from "@/lib/routes";
 import { ABOUT, CONTACT, trustPageMarkdown } from "@/lib/trust-pages";
 
@@ -26,9 +26,11 @@ function markdownResponse(body: string, status: number, headers: Record<string, 
 
 export function proxy(request: NextRequest): NextResponse {
   const path = normalize(request.nextUrl.pathname);
-  const wants = preferredRepresentation(request.headers.get("accept"));
   const known = KNOWN_PATHS.has(path);
   const isApi = path === "/api" || path.startsWith("/api/");
+  const page = MARKDOWN_PAGES[path];
+  const available: Representation[] = known ? (page ? ["html", "markdown"] : ["html"]) : ["html", "markdown", "json"];
+  const wants = preferredRepresentation(request.headers.get("accept"), available);
 
   if (!known && (isApi || wants === "json")) {
     return NextResponse.json(notFoundJson(path), {
@@ -41,7 +43,6 @@ export function proxy(request: NextRequest): NextResponse {
     return markdownResponse(notFoundMarkdown(path), 404, { "cache-control": "no-store" });
   }
 
-  const page = MARKDOWN_PAGES[path];
   if (wants === "markdown" && page) {
     return markdownResponse(page(), 200, {
       "cache-control": "public, max-age=3600",
@@ -56,5 +57,5 @@ export function proxy(request: NextRequest): NextResponse {
 }
 
 export const config = {
-  matcher: ["/((?!_next/|docs(?:/|$)|.*\\.[^/]*$).*)", "/api/:path*", "/openapi(.*)"],
+  matcher: ["/((?!_next/|docs(?:/|$)|.*\\.(?:png|jpe?g|gif|svg|ico|webp|avif|mp4|webm|woff2?|ttf|css|js|map)$).*)"],
 };

@@ -431,7 +431,7 @@
           "actions"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -439,6 +439,9 @@
                 "properties": {
                   "title": {}
                 },
+                "required": [
+                  "title"
+                ],
                 "additionalProperties": true
               }
             }
@@ -507,7 +510,7 @@
           "actions"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -517,6 +520,11 @@
                   "targetActionId": {},
                   "type": {}
                 },
+                "required": [
+                  "sourceActionId",
+                  "targetActionId",
+                  "type"
+                ],
                 "additionalProperties": true
               }
             }
@@ -647,7 +655,7 @@
           "actions"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -655,6 +663,9 @@
                 "properties": {
                   "actionId": {}
                 },
+                "required": [
+                  "actionId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -1244,7 +1255,7 @@
           "cascade-update"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -1254,6 +1265,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "supersededMemoryId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -1380,7 +1394,7 @@
           "checkpoints"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -1388,6 +1402,9 @@
                 "properties": {
                   "name": {}
                 },
+                "required": [
+                  "name"
+                ],
                 "additionalProperties": true
               }
             }
@@ -1456,7 +1473,7 @@
           "checkpoints"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -1465,6 +1482,10 @@
                   "checkpointId": {},
                   "status": {}
                 },
+                "required": [
+                  "checkpointId",
+                  "status"
+                ],
                 "additionalProperties": true
               }
             }
@@ -2558,7 +2579,7 @@
           "crystals"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -2566,6 +2587,9 @@
                 "properties": {
                   "actionIds": {}
                 },
+                "required": [
+                  "actionIds"
+                ],
                 "additionalProperties": true
               }
             }
@@ -2804,7 +2828,7 @@
           "enrich"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -2826,6 +2850,10 @@
                   },
                   "toolName": {}
                 },
+                "required": [
+                  "files",
+                  "sessionId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -2972,7 +3000,7 @@
           "evolve"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -2981,6 +3009,10 @@
                   "memoryId": {},
                   "newContent": {}
                 },
+                "required": [
+                  "memoryId",
+                  "newContent"
+                ],
                 "additionalProperties": true
               }
             }
@@ -3223,7 +3255,7 @@
           "facets"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -3233,6 +3265,11 @@
                   "targetId": {},
                   "value": {}
                 },
+                "required": [
+                  "dimension",
+                  "targetId",
+                  "value"
+                ],
                 "additionalProperties": true
               }
             }
@@ -3365,7 +3402,7 @@
           "facets"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -3374,6 +3411,10 @@
                   "dimension": {},
                   "targetId": {}
                 },
+                "required": [
+                  "dimension",
+                  "targetId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -3910,7 +3951,7 @@
           "governance"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -3921,6 +3962,9 @@
                     "items": {}
                   }
                 },
+                "required": [
+                  "memoryIds"
+                ],
                 "additionalProperties": true
               }
             }
@@ -4165,7 +4209,7 @@
           "graph"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -4176,6 +4220,9 @@
                     "items": {}
                   }
                 },
+                "required": [
+                  "observations"
+                ],
                 "additionalProperties": true
               }
             }
@@ -5036,7 +5083,7 @@
           "import"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -5044,6 +5091,9 @@
                 "properties": {
                   "exportData": {}
                 },
+                "required": [
+                  "exportData"
+                ],
                 "additionalProperties": true
               }
             }
@@ -5200,7 +5250,7 @@
           "insights"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -5215,6 +5265,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "query"
+                ],
                 "additionalProperties": true
               }
             }
@@ -5293,7 +5346,7 @@
           "leases"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -5302,6 +5355,10 @@
                   "actionId": {},
                   "agentId": {}
                 },
+                "required": [
+                  "actionId",
+                  "agentId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -5370,7 +5427,7 @@
           "leases"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -5379,6 +5436,10 @@
                   "actionId": {},
                   "agentId": {}
                 },
+                "required": [
+                  "actionId",
+                  "agentId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -5447,7 +5508,7 @@
           "leases"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -5456,6 +5517,10 @@
                   "actionId": {},
                   "agentId": {}
                 },
+                "required": [
+                  "actionId",
+                  "agentId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -5608,7 +5673,7 @@
           "lessons"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -5624,7 +5689,10 @@
                   "project": {
                     "type": "string"
                   },
-                  "sourceIds": {},
+                  "sourceIds": {
+                    "type": "array",
+                    "items": {}
+                  },
                   "tags": {
                     "type": [
                       "array",
@@ -5632,6 +5700,9 @@
                     ]
                   }
                 },
+                "required": [
+                  "content"
+                ],
                 "additionalProperties": true
               }
             }
@@ -5889,7 +5960,7 @@
           "lessons"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -5899,6 +5970,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "query"
+                ],
                 "additionalProperties": true
               }
             }
@@ -5967,7 +6041,7 @@
           "lessons"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -5977,6 +6051,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "lessonId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -6067,39 +6144,7 @@
         "tags": [
           "mcp"
         ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": true
-              }
-            }
-          }
-        },
         "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "JSON result. Its shape follows the function the endpoint calls."
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "401": {
             "description": "Missing or wrong bearer token",
             "content": {
@@ -6120,8 +6165,8 @@
               }
             }
           },
-          "415": {
-            "description": "Content-Type must be application/json",
+          "405": {
+            "description": "Method not allowed",
             "content": {
               "application/json": {
                 "schema": {
@@ -6140,26 +6185,6 @@
           "mcp"
         ],
         "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "JSON result. Its shape follows the function the endpoint calls."
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "401": {
             "description": "Missing or wrong bearer token",
             "content": {
@@ -6179,6 +6204,16 @@
                 }
               }
             }
+          },
+          "405": {
+            "description": "Method not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -6190,13 +6225,73 @@
           "mcp"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
+          "description": "One JSON-RPC message. A JSON array batch is accepted only when the MCP-Protocol-Version header is absent or 2025-03-26. A notification such as notifications/initialized gets 202 with an empty body.",
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": true
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "description": "JSON-RPC 2.0 message: a request with an id, a notification without one, or a client response.",
+                    "properties": {
+                      "jsonrpc": {
+                        "const": "2.0"
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "integer"
+                        ]
+                      },
+                      "method": {
+                        "type": "string"
+                      },
+                      "params": {
+                        "type": "object"
+                      },
+                      "result": {},
+                      "error": {
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "jsonrpc"
+                    ]
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "description": "JSON-RPC 2.0 message: a request with an id, a notification without one, or a client response.",
+                      "properties": {
+                        "jsonrpc": {
+                          "const": "2.0"
+                        },
+                        "id": {
+                          "type": [
+                            "string",
+                            "integer"
+                          ]
+                        },
+                        "method": {
+                          "type": "string"
+                        },
+                        "params": {
+                          "type": "object"
+                        },
+                        "result": {},
+                        "error": {
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "jsonrpc"
+                      ]
+                    }
+                  }
+                ]
               }
             }
           }
@@ -6208,6 +6303,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -6264,7 +6369,7 @@
           "mcp"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -6279,6 +6384,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "name"
+                ],
                 "additionalProperties": true
               }
             }
@@ -6419,15 +6527,20 @@
           "mcp"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
                   "arguments": {},
-                  "name": {}
+                  "name": {
+                    "type": "string"
+                  }
                 },
+                "required": [
+                  "name"
+                ],
                 "additionalProperties": true
               }
             }
@@ -6548,14 +6661,19 @@
           "mcp"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
-                  "uri": {}
+                  "uri": {
+                    "type": "string"
+                  }
                 },
+                "required": [
+                  "uri"
+                ],
                 "additionalProperties": true
               }
             }
@@ -6739,7 +6857,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "number"
             }
           },
           {
@@ -6747,7 +6865,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "number"
             }
           },
           {
@@ -7072,7 +7190,7 @@
           "mesh"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -7081,6 +7199,10 @@
                   "name": {},
                   "url": {}
                 },
+                "required": [
+                  "name",
+                  "url"
+                ],
                 "additionalProperties": true
               }
             }
@@ -7313,7 +7435,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "functionId": {}
+                  "functionId": {
+                    "type": "string"
+                  }
                 },
                 "additionalProperties": true
               }
@@ -7733,7 +7857,9 @@
                     "type": "string"
                   },
                   "data": {},
-                  "eventId": {},
+                  "eventId": {
+                    "type": "string"
+                  },
                   "hookType": {
                     "type": "string"
                   },
@@ -8304,7 +8430,7 @@
           "relations"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -8314,6 +8440,11 @@
                   "targetId": {},
                   "type": {}
                 },
+                "required": [
+                  "sourceId",
+                  "targetId",
+                  "type"
+                ],
                 "additionalProperties": true
               }
             }
@@ -8382,7 +8513,7 @@
           "remember"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -8395,28 +8526,38 @@
                     "type": "string"
                   },
                   "concepts": {
-                    "type": "string"
-                  },
-                  "content": {
-                    "type": "string"
-                  },
-                  "files": {
-                    "type": "string"
-                  },
-                  "project": {
-                    "type": "string"
-                  },
-                  "sourceObservationIds": {
                     "type": [
                       "array",
                       "string"
                     ]
                   },
-                  "ttlDays": {
+                  "content": {
                     "type": "string"
+                  },
+                  "files": {
+                    "type": [
+                      "array",
+                      "string"
+                    ]
+                  },
+                  "project": {
+                    "type": "string"
+                  },
+                  "sourceObservationIds": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "ttlDays": {
+                    "type": [
+                      "number",
+                      "string"
+                    ]
                   },
                   "type": {}
                 },
+                "required": [
+                  "content"
+                ],
                 "additionalProperties": true
               }
             }
@@ -8718,7 +8859,7 @@
           "routines"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -8727,6 +8868,10 @@
                   "name": {},
                   "steps": {}
                 },
+                "required": [
+                  "name",
+                  "steps"
+                ],
                 "additionalProperties": true
               }
             }
@@ -8795,7 +8940,7 @@
           "routines"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -8803,6 +8948,9 @@
                 "properties": {
                   "routineId": {}
                 },
+                "required": [
+                  "routineId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -8943,7 +9091,7 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -8971,6 +9119,9 @@
                   "targetLayer": {},
                   "token_budget": {}
                 },
+                "required": [
+                  "query"
+                ],
                 "additionalProperties": true
               }
             }
@@ -9199,7 +9350,7 @@
           "sentinels"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -9207,6 +9358,9 @@
                 "properties": {
                   "name": {}
                 },
+                "required": [
+                  "name"
+                ],
                 "additionalProperties": true
               }
             }
@@ -9275,7 +9429,7 @@
           "sentinels"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -9283,6 +9437,9 @@
                 "properties": {
                   "sentinelId": {}
                 },
+                "required": [
+                  "sentinelId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -9403,7 +9560,7 @@
           "sentinels"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -9411,6 +9568,9 @@
                 "properties": {
                   "sentinelId": {}
                 },
+                "required": [
+                  "sentinelId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -10066,7 +10226,7 @@
           "signals"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -10075,6 +10235,10 @@
                   "content": {},
                   "from": {}
                 },
+                "required": [
+                  "content",
+                  "from"
+                ],
                 "additionalProperties": true
               }
             }
@@ -10201,7 +10365,7 @@
           "sketches"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -10209,6 +10373,9 @@
                 "properties": {
                   "title": {}
                 },
+                "required": [
+                  "title"
+                ],
                 "additionalProperties": true
               }
             }
@@ -10277,7 +10444,7 @@
           "sketches"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -10286,6 +10453,10 @@
                   "sketchId": {},
                   "title": {}
                 },
+                "required": [
+                  "sketchId",
+                  "title"
+                ],
                 "additionalProperties": true
               }
             }
@@ -10354,7 +10525,7 @@
           "sketches"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -10362,6 +10533,9 @@
                 "properties": {
                   "sketchId": {}
                 },
+                "required": [
+                  "sketchId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -10482,7 +10656,7 @@
           "sketches"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -10490,6 +10664,9 @@
                 "properties": {
                   "sketchId": {}
                 },
+                "required": [
+                  "sketchId"
+                ],
                 "additionalProperties": true
               }
             }
@@ -11041,17 +11218,22 @@
           "slot"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
-                  "content": {},
+                  "content": {
+                    "type": "string"
+                  },
                   "label": {
                     "type": "string"
                   }
                 },
+                "required": [
+                  "content"
+                ],
                 "additionalProperties": true
               }
             }
@@ -11378,7 +11560,7 @@
           "snapshot"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -11386,6 +11568,9 @@
                 "properties": {
                   "commitHash": {}
                 },
+                "required": [
+                  "commitHash"
+                ],
                 "additionalProperties": true
               }
             }
@@ -11765,7 +11950,7 @@
           "team"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -11774,6 +11959,10 @@
                   "itemId": {},
                   "itemType": {}
                 },
+                "required": [
+                  "itemId",
+                  "itemType"
+                ],
                 "additionalProperties": true
               }
             }
@@ -11852,7 +12041,7 @@
           "timeline"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -11860,6 +12049,9 @@
                 "properties": {
                   "anchor": {}
                 },
+                "required": [
+                  "anchor"
+                ],
                 "additionalProperties": true
               }
             }
@@ -11928,7 +12120,7 @@
           "verify"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -11938,6 +12130,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "id"
+                ],
                 "additionalProperties": true
               }
             }
@@ -12013,11 +12208,6 @@
                 "schema": {
                   "type": "string"
                 }
-              },
-              "application/json": {
-                "schema": {
-                  "description": "JSON result. Its shape follows the function the endpoint calls."
-                }
               }
             }
           },
@@ -12047,9 +12237,9 @@
           "404": {
             "description": "Not found",
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "type": "string"
                 }
               }
             }

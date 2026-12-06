@@ -20,6 +20,7 @@ const API_CATALOG = {
 
 const HEADERS = {
   "content-type": 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"',
+  link: `<${SITE_URL}/.well-known/api-catalog>; rel="api-catalog"`,
   "cache-control": "public, max-age=3600",
 };
 

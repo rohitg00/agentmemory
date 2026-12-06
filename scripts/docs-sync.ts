@@ -413,7 +413,7 @@ function main(): void {
   }
 
   const openApiPath = "website/public/openapi.json";
-  const openApi = renderOpenApi(ROOT);
+  const openApi = renderOpenApi(ROOT, files.get("README.md"));
   if (!original.has(openApiPath)) original.set(openApiPath, existsSync(join(ROOT, openApiPath)) ? read(openApiPath) : "");
   files.set(openApiPath, openApi);
   if (original.get(openApiPath) !== openApi) report.push(`openapi: ${openApiPath}`);

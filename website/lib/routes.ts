@@ -21,6 +21,15 @@ export const PAGES: SitePage[] = [
   ...COMPETITORS.map((c) => ({ path: `/vs/${c.slug}`, priority: 0.6, changeFrequency: "monthly" as const })),
 ];
 
-const NON_PAGE_ROUTES = ["/opengraph-image", "/twitter-image", "/.well-known/api-catalog", "/openapi.json"];
+const NON_PAGE_ROUTES = [
+  "/opengraph-image",
+  "/twitter-image",
+  "/.well-known/api-catalog",
+  "/openapi.json",
+  "/llms.txt",
+  "/llms-full.txt",
+  "/robots.txt",
+  "/sitemap.xml",
+];
 
 export const KNOWN_PATHS = new Set([...PAGES.map((p) => p.path), ...NON_PAGE_ROUTES]);

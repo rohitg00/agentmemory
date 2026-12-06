@@ -61,6 +61,15 @@ function jsonLd(html) {
   return [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
 }
 
+function comparisonSlugs() {
+  const source = readFileSync(join(websiteDir, "lib", "compare.ts"), "utf8");
+  return [...source.matchAll(/^ {4}"slug": "([^"]+)"/gm)].map((m) => m[1]);
+}
+
+function operationPairs(spec) {
+  return Object.entries(spec.paths).flatMap(([path, item]) => Object.keys(item).map((method) => `${method.toUpperCase()} ${path}`)).sort();
+}
+
 function pageRoutes() {
   const app = join(websiteDir, "app");
   const out = [];
@@ -68,9 +77,10 @@ function pageRoutes() {
     for (const name of readdirSync(dir)) {
       const path = join(dir, name);
       if (statSync(path).isDirectory()) walk(path);
-      else if (name === "page.tsx" && !path.includes("[")) {
+      else if (name === "page.tsx") {
         const route = relative(app, dirname(path)).split(sep).join("/");
-        out.push(route ? `/${route}` : "/");
+        if (route === "vs/[slug]") out.push(...comparisonSlugs().map((slug) => `/vs/${slug}`));
+        else out.push(route ? `/${route}` : "/");
       }
     }
   };
@@ -118,7 +128,9 @@ describe("markdown content negotiation", () => {
 
   test("/ advertises the API catalog and llms.txt in a Link header", async () => {
     const res = await accept("/", "text/markdown");
-    assert.match(res.headers.get("link"), /<\/\.well-known\/api-catalog>; rel="api-catalog"/);
+    const link = res.headers.get("link");
+    assert.match(link, /<\/\.well-known\/api-catalog>; rel="api-catalog"/);
+    assert.match(link, /<\/llms\.txt>; rel="describedby"; type="text\/plain"/);
   });
 
   test("about and contact pages have Markdown versions", async () => {
@@ -136,6 +148,8 @@ describe("markdown content negotiation", () => {
       ["text/html, text/markdown", /^text\/html/],
       ["text/html;q=0.5, text/markdown", /^text\/markdown/],
       ["text/*", /^text\/html/],
+      ["application/json, text/markdown;q=0.5", /^text\/markdown/],
+      ["application/json", /^text\/html/],
     ];
     for (const [value, type] of cases) {
       const res = await accept("/", value);
@@ -154,6 +168,31 @@ describe("agent-friendly 404", () => {
     assert.ok(body.length >= 20);
     assert.match(body, /404/);
     for (const link of [`${SITE}/llms.txt`, `${SITE}/sitemap.xml`, `${SITE}/docs`]) assert.ok(body.includes(link), link);
+  });
+
+  test("unknown dotted paths get the agent-facing 404", async () => {
+    const markdown = await accept("/missing.md", "text/markdown");
+    assert.equal(markdown.status, 404);
+    assert.match(markdown.headers.get("content-type"), /^text\/markdown/);
+    const json = await accept("/missing.json", "application/json");
+    assert.equal(json.status, 404);
+    assert.equal((await json.json()).error.code, "not_found");
+  });
+
+  test("static files are still served", async () => {
+    const files = [];
+    const walk = (dir) => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path);
+        else files.push(`/${relative(join(websiteDir, "public"), path).split(sep).join("/")}`);
+      }
+    };
+    walk(join(websiteDir, "public"));
+    for (const path of [...files, "/llms.txt", "/llms-full.txt", "/robots.txt", "/sitemap.xml"]) {
+      const res = await accept(path, "application/json", { method: "HEAD" });
+      assert.equal(res.status, 200, path);
+    }
   });
 
   test("HTML 404 is unchanged for browsers", async () => {
@@ -222,14 +261,19 @@ describe("OpenAPI and API catalog", () => {
         assert.ok(Object.keys(op.responses).length > 0);
         for (const param of op.parameters ?? []) assert.ok(param.schema?.type, `${method} ${path} ${param.name} type`);
         for (const [status, response] of Object.entries(op.responses)) {
-          if (Number(status) >= 400) assert.equal(response.content["application/json"].schema.$ref, "#/components/schemas/Error");
+          if (Number(status) < 400) continue;
+          for (const [type, media] of Object.entries(response.content)) {
+            if (type === "application/json") assert.equal(media.schema.$ref, "#/components/schemas/Error");
+            else assert.match(type, /^text\//, `${method} ${path} ${status}`);
+          }
         }
         const secured = op.security === undefined;
         if (secured) assert.ok(op.responses["401"], `${method} ${path} documents 401`);
       }
     }
-    const registered = readFileSync(join(repoRoot, "src", "triggers", "api.ts"), "utf8").match(/api_path:/g).length;
-    assert.ok(operations >= registered, `${operations} operations for ${registered} api.ts registrations`);
+    const expected = JSON.parse(readFileSync(join(websiteDir, "public", "openapi.json"), "utf8"));
+    assert.deepEqual(operationPairs(spec), operationPairs(expected));
+    assert.equal(operations, operationPairs(expected).length);
     assert.equal(spec.paths["/agentmemory/livez"].get.security.length, 0);
   });
 
@@ -244,8 +288,11 @@ describe("OpenAPI and API catalog", () => {
     assert.ok(self.item.length > 0 && self.item.every((i) => typeof i.href === "string"));
     assert.equal(api.anchor, self.item[0].href);
     assert.equal(api["service-desc"][0].href, `${SITE}/openapi.json`);
+    assert.equal(res.headers.get("link"), `<${SITE}/.well-known/api-catalog>; rel="api-catalog"`);
     const head = await get("/.well-known/api-catalog", { method: "HEAD" });
     assert.equal(head.status, 200);
+    assert.equal(head.headers.get("link"), `<${SITE}/.well-known/api-catalog>; rel="api-catalog"`);
+    assert.equal(await head.text(), "");
   });
 });
 
