@@ -91,10 +91,164 @@ export function rawFromCompressed(obs: CompressedObservation): RawObservation {
   };
 }
 
-const LESSON_PATTERNS: RegExp[] = [
-  /\b(always|never|don'?t|do not|make sure|remember to|note:|caveat:|warning:)\b[^.\n]{10,200}[.!\n]/gi,
-  /\b(prefer|avoid)\s[^.\n]{10,200}[.!\n]/gi,
-];
+const LESSON_TRIGGER = /\b(?:always|never|don'?t|do not|make sure|remember to|prefer|avoid)\b|\b(?:note|caveat|warning):/i;
+const CLOSING_SENTENCE_CHARS = new Set(["'", '"', ")", "]", "}", "”", "’", "*", "_", "`"]);
+const TERMINAL_SENTENCE_CHARS = new Set([".", "!", "?"]);
+const CONTINUING_ABBREVIATIONS = new Set(["e.g", "i.e", "cf", "ca", "vs"]);
+const NEWLINE_CONTINUATION_WORDS = new Set([
+  "and", "or", "but", "if", "when", "whenever", "unless", "because", "since", "while",
+  "although", "though", "to", "for", "with", "without", "that", "which",
+]);
+
+type LessonSentence = { text: string; terminal: "." | "!" | "?" | "line" };
+
+function isContinuingAbbreviation(text: string, index: number): boolean {
+  let tokenStart = index;
+  const earliest = Math.max(0, index - 3);
+  while (tokenStart > earliest && /[A-Za-z.]/.test(text[tokenStart - 1]!)) tokenStart--;
+  if (tokenStart > 0 && /[A-Za-z.]/.test(text[tokenStart - 1]!)) return false;
+  const token = text.slice(tokenStart, index);
+  if (!/^[A-Za-z]+(?:\.[A-Za-z]+)?$/.test(token) || token === token.toUpperCase()) return false;
+  return CONTINUING_ABBREVIATIONS.has(token.toLowerCase());
+}
+
+function isListMarkerAt(text: string, cursor: number): boolean {
+  const char = text[cursor];
+  if ((char === "-" || char === "*" || char === "+") && /\s/.test(text[cursor + 1] || "")) return true;
+  if (!/[0-9]/.test(char || "")) return false;
+  let digitsEnd = cursor;
+  while (/[0-9]/.test(text[digitsEnd] || "")) digitsEnd++;
+  if ((text[digitsEnd] !== "." && text[digitsEnd] !== ")") || !/\s/.test(text[digitsEnd + 1] || "")) return false;
+  let content = digitsEnd + 1;
+  while (text[content] === " " || text[content] === "\t") content++;
+  return text[content] !== undefined && text[content] !== "\n" && text[content] !== "\r";
+}
+
+function startsListItem(text: string, index: number): boolean {
+  let cursor = index + 1;
+  while (text[cursor] === " " || text[cursor] === "\t") cursor++;
+  return isListMarkerAt(text, cursor);
+}
+
+function currentLineStartsListItem(text: string, start: number, index: number): boolean {
+  let lineStart = index;
+  while (lineStart > start && text[lineStart - 1] !== "\n") lineStart--;
+  while (text[lineStart] === " " || text[lineStart] === "\t") lineStart++;
+  return isListMarkerAt(text, lineStart);
+}
+
+function continuesAcrossNewline(text: string, start: number, index: number): boolean {
+  let end = index;
+  while (end > start && /\s/.test(text[end - 1]!)) end--;
+  if (end === start) return false;
+  const nextStartsList = startsListItem(text, index);
+  if (nextStartsList && currentLineStartsListItem(text, start, index)) return false;
+  if (/[,;:\-–—(]/.test(text[end - 1]!)) return true;
+  if (nextStartsList) return false;
+  let wordStart = end;
+  while (wordStart > start && /[A-Za-z']/.test(text[wordStart - 1]!)) wordStart--;
+  if (wordStart === end) return false;
+  return NEWLINE_CONTINUATION_WORDS.has(text.slice(wordStart, end).toLowerCase());
+}
+
+function isEscapedBacktick(text: string, index: number): boolean {
+  let backslashes = 0;
+  let cursor = index - 1;
+  while (text[cursor] === "\\") {
+    backslashes++;
+    cursor--;
+  }
+  return backslashes % 2 === 1;
+}
+
+function lastBacktickRuns(text: string): Map<number, number> {
+  const runs = new Map<number, number>();
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] !== "`") {
+      index++;
+      continue;
+    }
+    let end = index + 1;
+    while (text[end] === "`") end++;
+    runs.set(end - index, index);
+    index = end;
+  }
+  return runs;
+}
+
+function lessonSentences(text: string): LessonSentence[] {
+  const sentences: LessonSentence[] = [];
+  const closingBacktickRuns = lastBacktickRuns(text);
+  let lastNonWhitespace = -1;
+  for (let cursor = text.length - 1; cursor >= 0; cursor--) {
+    if (!/\s/.test(text[cursor]!)) {
+      lastNonWhitespace = cursor;
+      break;
+    }
+  }
+  let start = 0;
+  let index = 0;
+  let codeRunLength = 0;
+  while (index < text.length) {
+    const char = text[index];
+    if (char === "`") {
+      if (codeRunLength === 0 && isEscapedBacktick(text, index)) {
+        index++;
+        continue;
+      }
+      let end = index + 1;
+      while (text[end] === "`") end++;
+      const runLength = end - index;
+      if (codeRunLength === 0) {
+        if (!isEscapedBacktick(text, index) && (closingBacktickRuns.get(runLength) ?? -1) > index) codeRunLength = runLength;
+      } else if (runLength === codeRunLength) {
+        codeRunLength = 0;
+      }
+      index = end;
+      continue;
+    }
+    if (codeRunLength !== 0) {
+      index++;
+      continue;
+    }
+    if (char === "\n") {
+      const end = index + 1;
+      if (!continuesAcrossNewline(text, start, index)) {
+        if (end > start) sentences.push({ text: text.slice(start, end), terminal: "line" });
+        start = end;
+      }
+      index = end;
+      continue;
+    }
+    if (TERMINAL_SENTENCE_CHARS.has(char)) {
+      let end = index + 1;
+      let sawQuestion = char === "?";
+      let terminal = char as "." | "!" | "?";
+      while (end < text.length && TERMINAL_SENTENCE_CHARS.has(text[end]!)) {
+        sawQuestion ||= text[end] === "?";
+        terminal = text[end] as "." | "!" | "?";
+        end++;
+      }
+      while (end < text.length && CLOSING_SENTENCE_CHARS.has(text[end]!)) end++;
+      if (end === text.length || /\s/.test(text[end]!)) {
+        const abbreviationContinues =
+          char === "." && lastNonWhitespace >= end && isContinuingAbbreviation(text, index);
+        if (abbreviationContinues) {
+          index++;
+          continue;
+        }
+        if (sawQuestion) terminal = "?";
+        if (end > start) sentences.push({ text: text.slice(start, end), terminal });
+        start = end;
+        index = end;
+        continue;
+      }
+    }
+    index++;
+  }
+  return sentences;
+}
 
 async function deriveCrystalAndLessons(
   kv: StateKV,
@@ -127,16 +281,15 @@ async function deriveCrystalAndLessons(
 
   const lessonMatches = new Map<string, string>();
   for (const text of assistantTexts.concat(userPrompts).slice(0, 200)) {
-    for (const pat of LESSON_PATTERNS) {
-      pat.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = pat.exec(text)) !== null && lessonMatches.size < 40) {
-        const snippet = m[0].replace(/\s+/g, " ").trim();
-        if (snippet.length >= 20 && snippet.length <= 220) {
-          const key = snippet.toLowerCase();
-          if (!lessonMatches.has(key)) lessonMatches.set(key, snippet);
-        }
+    if (lessonMatches.size >= 40) break;
+    for (const part of lessonSentences(text)) {
+      if (part.terminal === "?") continue;
+      const sentence = part.text.replace(/\s+/g, " ").trim();
+      if (sentence.length >= 20 && sentence.length <= 220 && LESSON_TRIGGER.test(sentence)) {
+        const key = sentence.toLowerCase();
+        if (!lessonMatches.has(key)) lessonMatches.set(key, sentence);
       }
+      if (lessonMatches.size >= 40) break;
     }
   }
 
