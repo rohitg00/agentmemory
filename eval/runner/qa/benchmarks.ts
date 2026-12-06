@@ -35,8 +35,21 @@ export function fill(template: string, values: string[]): string {
   return text;
 }
 
+const LOCOMO_DATE = /^(\d{1,2}):(\d{2})\s*(am|pm) on (\d{1,2}) ([A-Za-z]+),? (\d{4})$/i;
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+export function dateSortKey(timestamp: string | null | undefined): string {
+  const text = timestamp?.trim() ?? "";
+  const match = LOCOMO_DATE.exec(text);
+  const month = match ? MONTHS.indexOf(match[5].slice(0, 3).toLowerCase()) : -1;
+  if (!match || month < 0) return text;
+  const hour = (Number(match[1]) % 12) + (match[3].toLowerCase() === "pm" ? 12 : 0);
+  const pad = (n: number | string) => String(n).padStart(2, "0");
+  return match[6] + "/" + pad(month + 1) + "/" + pad(match[4]) + " " + pad(hour) + ":" + match[2];
+}
+
 function byDate(contexts: RetrievedContext[]): RetrievedContext[] {
-  return [...contexts].sort((a, b) => (a.timestamp ?? "").localeCompare(b.timestamp ?? ""));
+  return [...contexts].sort((a, b) => dateSortKey(a.timestamp).localeCompare(dateSortKey(b.timestamp)));
 }
 
 export function longMemEvalHistory(contexts: RetrievedContext[]): string {
