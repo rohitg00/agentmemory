@@ -41,6 +41,8 @@ export function redact(text: string): string {
     .replace(/\b(?:sk-|m0-|sk_)[A-Za-z0-9_-]+/g, "[redacted]").slice(0, 500);
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
 export function publicEndpoint(baseUrl: string): string {
   const url = new URL(baseUrl);
   return url.protocol + "//" + url.host + url.pathname.replace(/\/+$/, "");
@@ -69,8 +71,15 @@ function parseCompletion(body: unknown): Omit<ChatResult, "latencyMs" | "attempt
 
 export function createChatClient(options: ChatClientOptions): ChatClient {
   if (!options.apiKey) throw new Error("An API key is required for the reader and judge models");
-  const baseUrl = options.baseUrl.replace(/\/+$/, "");
-  const endpoint = publicEndpoint(baseUrl);
+  const url = new URL(options.baseUrl);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))) {
+    throw new Error("Refusing to send the API key to " + url.protocol + "//" + url.host + "; use https or a loopback gateway");
+  }
+  url.username = "";
+  url.password = "";
+  url.pathname = url.pathname.replace(/\/+$/, "") + "/chat/completions";
+  const completionsUrl = url.toString();
+  const endpoint = publicEndpoint(options.baseUrl);
   const fetchImpl = options.fetchImpl ?? fetch;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const maxAttempts = options.maxAttempts ?? 6;
@@ -86,7 +95,7 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
       const start = performance.now();
       for (let attempt = 1; ; attempt++) {
         try {
-          const response = await fetchImpl(baseUrl + "/chat/completions", {
+          const response = await fetchImpl(completionsUrl, {
             method: "POST",
             headers: { "content-type": "application/json", authorization: "Bearer " + options.apiKey },
             body: JSON.stringify(payload),

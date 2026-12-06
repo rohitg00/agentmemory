@@ -67,7 +67,7 @@ The pinned dataset contains 13 repeated distractor IDs with identical transcript
 These runs retrieve the top `k` sessions with one adapter, give their full transcripts (ordered by session date) to a reader model, and have an LLM judge label each answer. Any OpenAI-compatible endpoint works; the only requirement for a real run is an API key:
 
 ```bash
-export OPENAI_API_KEY=...            # OPENAI_BASE_URL selects another OpenAI-compatible endpoint
+export OPENAI_API_KEY=...            # OPENAI_BASE_URL selects another OpenAI-compatible endpoint (https, or http on loopback)
 npm run build                        # the agentmemory adapter runs the built CLI with iii 0.25.1
 npm run eval:longmemeval:qa          # all 500 LongMemEval-S questions
 npm run eval:locomo                  # all 1,540 LoCoMo-10 questions in categories 1-4
@@ -89,7 +89,7 @@ Every run directory holds:
 - `hypotheses.jsonl`: `{question_id, hypothesis}` lines in the format the official LongMemEval `evaluate_qa.py` reads, for an independent re-judge.
 - `summary.json`: accuracy over all planned questions (errors count as wrong), per-type accuracy, task-averaged accuracy, LoCoMo F1, retrieval hit rates, token totals, and `comparable` with the reasons a run is not leaderboard-comparable (mock models, a dirty tree, a subset, an unpinned dataset, a non-standard judge, or any failed question).
 
-`npm run eval:qa:smoke` proves the whole path without a key or any spend: it starts a local OpenAI-compatible mock (an extractive reader and a containment judge), then runs one LongMemEval-S question per type and two LoCoMo questions per category, including adversarial. `-- --adapter agentmemory` exercises the live iii sandbox. Its numbers measure the mock, not agentmemory, and its summaries say so.
+`npm run eval:qa:smoke` proves the whole path without a key or any spend: it starts a local OpenAI-compatible mock (an extractive reader and a containment judge), then runs one LongMemEval-S question per type and two LoCoMo questions per category, including adversarial. `-- --adapter agentmemory` exercises the live iii sandbox; the smoke accepts only the keyless adapters (`bm25`, `grep`, `agentmemory`). Its numbers measure the mock, not agentmemory, and its summaries say so.
 
 ## Metrics and receipts
 
