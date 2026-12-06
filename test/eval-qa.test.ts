@@ -399,9 +399,9 @@ describe("chat client", () => {
       .toBe("https://api.anthropic.com/v1");
   });
 
-  it("leaves temperature out for Claude models that reject it", () => {
-    expect(requestSettings("claude-opus-5-5", 0, 500)).toEqual({ max_tokens: 500 });
-    expect(requestSettings("anthropic/claude-opus-4-8", 0, 500)).toEqual({ max_tokens: 500 });
+  it("gives thinking Claude models a thinking allowance and no temperature", () => {
+    expect(requestSettings("claude-opus-5-5", 0, 500)).toEqual({ max_tokens: 500 + 4096 });
+    expect(requestSettings("anthropic/claude-opus-4-8", 0, 500)).toEqual({ max_tokens: 500 + 4096 });
     expect(requestSettings("claude-haiku-4-5-20251001", 0, 500)).toEqual({ temperature: 0, max_tokens: 500 });
     expect(requestSettings("gpt-4o-mini-2024-07-18", 0, 500)).toEqual({ temperature: 0, max_tokens: 500 });
   });
@@ -538,6 +538,8 @@ describe("review fixes", () => {
     const truncated = Response.json({ model: "o3-mini", choices: [{ message: { content: "" }, finish_reason: "length" }] });
     const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: vi.fn().mockResolvedValue(truncated) });
     await expect(client.complete({ model: "o3-mini", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.toMatchObject({ truncated: true });
+    await expect(client.complete({ model: "claude-opus-5-5", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.toMatchObject({ truncated: true });
+    await expect(client.complete({ model: "gpt-4o-mini", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.not.toHaveProperty("truncated");
     const reasoningReader: ChatClient = { endpoint: "https://api.test/v1", complete: async (request) => ({ text: "partial",
       responseModel: request.model, requestId: "r-cut", usage: { promptTokens: 5, completionTokens: 4106 }, latencyMs: 1, attempts: 1, truncated: true }) };
     const cut = options({ readerModel: "o3-mini", client: reasoningReader });
