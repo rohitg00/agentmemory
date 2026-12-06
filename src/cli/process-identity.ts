@@ -37,11 +37,12 @@ export function processLabel(inspected: InspectedProcess | null): string {
 export function classifyEngineProcess(inspected: InspectedProcess | null): ProcessIdentity {
   if (!inspected || (!inspected.command && !inspected.executable)) return "unknown";
   const name = programName(inspected).toLowerCase();
-  return name === "iii" || name.startsWith("iii-") ? "owned" : "foreign";
+  return name === "iii" ? "owned" : "foreign";
 }
 
 const JS_RUNTIME = /^(node|nodejs|bun|tsx)(\d[\w.-]*)?$/;
 const OPTION_WITH_VALUE = /^(--import|--require|-r|--loader|--experimental-loader|--conditions|-C|--env-file|--title)$/;
+const INLINE_EXECUTION = /^(-e|-p|--eval|--print)(=|$)/;
 const INSTALLED_ENTRY = /[\\/]@agentmemory[\\/]agentmemory[\\/]dist[\\/](?:index|cli)\.mjs$/;
 
 export function splitWindowsCommandLine(command: string): string[] {
@@ -131,23 +132,30 @@ export function classifyWorkerProcess(
   if (!JS_RUNTIME.test(programName(inspected).toLowerCase())) return "foreign";
   const argv = processArgv(inspected);
   const index = scriptIndex(argv);
+  const runtimeOptions = argv.slice(1, index);
+  if (runtimeOptions.some((option) => INLINE_EXECUTION.test(option))) return "foreign";
   if (index >= argv.length) return "unknown";
   const cwd = inspected.cwd;
   const locate = (operand: string) => (isAbsolute(operand) || cwd ? resolve(cwd ?? "", operand) : null);
   let script = locate(argv[index]!);
   if (inspected.flattened && !inspected.argv?.length) {
-    const existing = argv
-      .slice(index)
-      .map((_, offset) => locate(argv.slice(index, index + offset + 1).join(" ")))
-      .filter((path): path is string => path !== null && resolveFile(path) !== null);
-    if (existing.length > 1) return "unknown";
-    script = existing[0] ?? script;
+    const optionMayHoldSpaces = runtimeOptions.some((option) => OPTION_WITH_VALUE.test(option) || option.includes("="));
+    const starts = optionMayHoldSpaces ? argv.slice(index).map((_, offset) => index + offset) : [index];
+    const readings = new Set<string>();
+    for (const start of starts) {
+      for (let end = start; end < argv.length; end++) {
+        const path = locate(argv.slice(start, end + 1).join(" "));
+        if (path && resolveFile(path)) readings.add(path);
+      }
+    }
+    if (readings.size > 1) return "unknown";
+    script = [...readings][0] ?? script;
   }
   if (!script) return "unknown";
   const real = resolveFile(script);
   const candidates = real ? [script, real] : [script];
   if (entryPaths.some((entry) => candidates.some((candidate) => samePath(resolve(entry), candidate)))) return "owned";
-  return real && INSTALLED_ENTRY.test(real) ? "owned" : "unknown";
+  return real && INSTALLED_ENTRY.test(real) ? "owned" : "foreign";
 }
 
 export function mayStopProcess(identity: ProcessIdentity, force: boolean): boolean {
@@ -175,21 +183,43 @@ export function planSignalTargets(
 ): SignalPlan {
   const plan: SignalPlan = { engines: [], workers: [], refused: [] };
   const workerSet = new Set(workerPids);
-  const targets = [
-    ...[...workerSet].map((pid) => ({ pid, role: "worker" as const })),
-    ...[...new Set(enginePids)].filter((pid) => !workerSet.has(pid)).map((pid) => ({ pid, role: "engine" as const })),
-  ];
-  for (const { pid, role } of targets) {
+  const engineSet = new Set(enginePids);
+  for (const pid of new Set([...workerSet, ...engineSet])) {
     if (!probes.alive(pid)) continue;
     const inspected = probes.inspect(pid);
-    const identity = role === "engine"
-      ? classifyEngineProcess(inspected)
-      : classifyWorkerProcess(inspected, probes.workerEntryPaths);
-    if (!mayStopProcess(identity, force)) plan.refused.push({ pid, role, identity, label: processLabel(inspected) });
-    else if (role === "worker") plan.workers.push(pid);
-    else plan.engines.push(pid);
+    const worker = workerSet.has(pid) ? classifyWorkerProcess(inspected, probes.workerEntryPaths) : null;
+    const engine = engineSet.has(pid) ? classifyEngineProcess(inspected) : null;
+    if (worker === "owned") {
+      plan.workers.push(pid);
+      continue;
+    }
+    if (engine === "owned") {
+      plan.engines.push(pid);
+      continue;
+    }
+    const identity: ProcessIdentity = worker === "unknown" || engine === "unknown" ? "unknown" : "foreign";
+    const role = worker === "unknown" || (worker !== null && engine !== "unknown") ? "worker" : "engine";
+    if (mayStopProcess(identity, force)) (role === "worker" ? plan.workers : plan.engines).push(pid);
+    else plan.refused.push({ pid, role, identity, label: processLabel(inspected) });
   }
   return plan;
+}
+
+export type EngineRecheck =
+  | { kind: "stop" }
+  | { kind: "gone" }
+  | { kind: "refused"; target: SignalTarget };
+
+export function recheckEngine(
+  pid: number,
+  force: boolean,
+  probes: Pick<SignalPlanProbes, "alive" | "inspect">,
+): EngineRecheck {
+  if (!probes.alive(pid)) return { kind: "gone" };
+  const inspected = probes.inspect(pid);
+  const identity = classifyEngineProcess(inspected);
+  if (mayStopProcess(identity, force)) return { kind: "stop" };
+  return { kind: "refused", target: { pid, role: "engine", identity, label: processLabel(inspected) } };
 }
 
 export function describeRefusedTargets(targets: readonly SignalTarget[]): string {

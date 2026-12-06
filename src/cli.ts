@@ -107,7 +107,7 @@ import { bearerHeaders, resolveClientSecret } from "./secret-store.js";
 import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, composeStateRegistryFailure, composeWorkerFailureSummary, ownedComposeProject, readComposeLogFromOffset, startComposeDaemon, writeComposeState, type ComposeStatus } from "./cli/compose-control.js";
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
-import { classifyEngineProcess, describeRefusedTargets, mayStopProcess, planSignalTargets as planProcessSignals, type InspectedProcess, type ProcessIdentity, type SignalPlan, type SignalTarget } from "./cli/process-identity.js";
+import { classifyEngineProcess, describeRefusedTargets, planSignalTargets as planProcessSignals, recheckEngine, type EngineRecheck, type InspectedProcess, type ProcessIdentity, type SignalPlan, type SignalTarget } from "./cli/process-identity.js";
 import { DEFAULT_START_COMMAND, engineOnlyLines, probeWorkerConnection, shellArg, tcpPortOpen, unrecognizedServiceLines, type WorkerConnection } from "./cli/worker-connection.js";
 import { NO_HOOK_CAPTURE, hookCaptureMissing } from "./functions/status.js";
 import type { CaptureStatus } from "./functions/capture.js";
@@ -1174,33 +1174,28 @@ function composePidIdentity(pid: number, state: ComposeEngineState): ComposeProc
 }
 
 function inspectProcess(pid: number): InspectedProcess | null {
-  try {
-    let command = "";
-    let executable = "";
-    let cwd = "";
-    let argv: string[] | undefined;
-    if (IS_WINDOWS) {
+  if (IS_WINDOWS) {
+    try {
       // Preserve the existing PowerShell CIM ExecutablePath check on Windows;
       // if CIM does not provide a path, the process is not considered owned.
       const script = `$process = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($process) { @{ command = $process.CommandLine; executable = $process.ExecutablePath } | ConvertTo-Json -Compress }`;
       const result = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
       const processInfo = JSON.parse(result) as { command?: string; executable?: string };
-      command = processInfo.command ?? "";
-      executable = processInfo.executable ?? "";
-    } else if (platform() === "darwin") {
-      command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-      executable = readUnixProcessExecutable(pid, "darwin");
-      cwd = readUnixProcessCwd(pid, "darwin");
-    } else {
-      command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-      executable = readUnixProcessExecutable(pid, "linux");
-      cwd = readUnixProcessCwd(pid, "linux");
-      argv = readLinuxProcessArgv(pid);
+      return { command: processInfo.command ?? "", executable: processInfo.executable ?? "" };
+    } catch {
+      return null;
     }
-    return { command, executable, cwd, argv, flattened: !IS_WINDOWS && !argv };
-  } catch {
-    return null;
   }
+  const os = platform() === "darwin" ? "darwin" : "linux";
+  const executable = readUnixProcessExecutable(pid, os);
+  const cwd = readUnixProcessCwd(pid, os);
+  const argv = os === "linux" ? readLinuxProcessArgv(pid) : undefined;
+  let command = argv?.join(" ") ?? "";
+  try {
+    command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || command;
+  } catch {}
+  if (!command && !executable) return null;
+  return { command, executable, cwd, argv, flattened: !argv };
 }
 
 function composeChildProcesses(state: ComposeEngineState): Array<{ pid: number; pgid: number; args: string }> {
@@ -2303,6 +2298,14 @@ function buildDoctorEffects(): DoctorEffects {
         }
         let allStopped = true;
         for (const pid of plan.engines) {
+          const recheck = recheckEngineBeforeSignal(pid, false);
+          if (recheck.kind === "gone") continue;
+          if (recheck.kind === "refused") {
+            return {
+              ok: false,
+              message: `Refusing to signal a process that is no longer verified as the agentmemory iii-engine:\n${describeRefusedTargets([recheck.target])}`,
+            };
+          }
           const ok = await signalAndWait(pid, "SIGTERM", 3000);
           if (!ok) allStopped = false;
         }
@@ -3215,7 +3218,14 @@ async function stopNativeEngineForRemoval(force: boolean): Promise<NativeRemoval
   if (workerPid) clearWorkerPidfile();
 
   for (const pid of plan.engines) {
-    if (!engineStillStoppable(pid, force)) continue;
+    const recheck = recheckEngineBeforeSignal(pid, force);
+    if (recheck.kind === "gone") continue;
+    if (recheck.kind === "refused") {
+      return {
+        ok: false,
+        reason: `refusing to signal a process that is no longer verified as the iii engine:\n${describeRefusedTargets([recheck.target])}`,
+      };
+    }
     const s = p.spinner();
     s.start(`Stopping iii-engine (pid ${pid})...`);
     const ok = await signalAndWait(pid, "SIGTERM", 3000);
@@ -3240,11 +3250,8 @@ function engineIdentity(pid: number): ProcessIdentity {
   return classifyEngineProcess(inspectProcess(pid));
 }
 
-function engineStillStoppable(pid: number, force: boolean): boolean {
-  if (!pidAlive(pid)) return false;
-  if (mayStopProcess(engineIdentity(pid), force)) return true;
-  p.log.warn(`pid ${pid} is no longer the iii engine; it was left alone.`);
-  return false;
+function recheckEngineBeforeSignal(pid: number, force: boolean): EngineRecheck {
+  return recheckEngine(pid, force, { alive: pidAlive, inspect: inspectProcess });
 }
 
 function planSignalTargets(enginePids: Iterable<number>, workerPids: Iterable<number>, force: boolean): SignalPlan {
@@ -3351,7 +3358,8 @@ async function runStop(): Promise<void> {
   }
 
   const portPids = findEnginePidsByPort(port);
-  const pidfilePid = readEnginePidfile();
+  const recordedEnginePid = readEnginePidfile();
+  const pidfilePid = recordedEnginePid !== null && pidAlive(recordedEnginePid) ? recordedEnginePid : null;
   // read the worker pid up front so the engine-down branch
   // can still reap an orphaned worker process (the common failure mode
   // where a wrapper script kept the worker alive across engine restarts).
@@ -3434,12 +3442,18 @@ async function runStop(): Promise<void> {
   for (const pid of plan.workers) {
     if (!(await stopWorkerPid(pid, SHUTDOWN_HARD_EXIT_MS + 1000))) allStopped = false;
   }
-  if (plan.workers.length > 0 && plan.engines.length > 0) {
+  const unverifiedEngine = plan.refused.some((target) => target.role === "engine" && target.identity === "unknown");
+  if (plan.workers.length > 0 && (plan.engines.length > 0 || unverifiedEngine)) {
     await waitForEngineFlush();
   }
   const unverifiedWorker = plan.refused.some((target) => target.role === "worker" && target.identity === "unknown");
   for (const pid of unverifiedWorker ? [] : plan.engines) {
-    if (!engineStillStoppable(pid, force)) continue;
+    const recheck = recheckEngineBeforeSignal(pid, force);
+    if (recheck.kind === "gone") continue;
+    if (recheck.kind === "refused") {
+      plan.refused.push(recheck.target);
+      continue;
+    }
     const s = p.spinner();
     s.start(`Stopping iii-engine (pid ${pid})...`);
     const ok = await signalAndWait(pid, "SIGTERM", 3000);

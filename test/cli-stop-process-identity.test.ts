@@ -10,6 +10,7 @@ import {
   classifyWorkerProcess,
   mayStopProcess,
   planSignalTargets,
+  recheckEngine,
   splitWindowsCommandLine,
   type InspectedProcess,
 } from "../src/cli/process-identity.js";
@@ -27,6 +28,8 @@ describe("engine process identity", () => {
     [proc('"C:\\Windows\\System32\\wslrelay.exe" --mode 1')],
     [proc("ssh -N -L 3111:localhost:3111 host")],
     [proc("node /srv/other-app/server.js")],
+    [proc("iii-engine --config x.yaml")],
+    [proc("/opt/tools/iii-metrics --listen :3111", "/opt/tools/iii-metrics")],
   ])("treats %o as foreign", (inspected) => {
     expect(classifyEngineProcess(inspected)).toBe("foreign");
   });
@@ -35,7 +38,6 @@ describe("engine process identity", () => {
     [proc("iii --config /home/u/.agentmemory/iii-config.runtime.yaml", "/home/u/.agentmemory/bin/iii")],
     [proc("/usr/local/bin/iii --config x.yaml")],
     [proc('"C:\\Users\\u\\.agentmemory\\bin\\iii.exe" --config x.yaml', "C:\\Users\\u\\.agentmemory\\bin\\iii.exe")],
-    [proc("iii-engine --config x.yaml")],
     [proc("iii --config x.yaml", "/home/u/.agentmemory/bin/iii (deleted)")],
   ])("treats %o as the iii engine", (inspected) => {
     expect(classifyEngineProcess(inspected)).toBe("owned");
@@ -72,14 +74,14 @@ describe("worker process identity", () => {
   });
 
   it("does not accept a script that is merely named agentmemory", () => {
-    expect(classifyWorkerProcess(proc("node /srv/tools/agentmemory"), [], resolveFile)).toBe("unknown");
+    expect(classifyWorkerProcess(proc("node /srv/tools/agentmemory"), [], resolveFile)).toBe("foreign");
   });
 
   it("uses the inspected argv so a path with spaces stays one argument", () => {
     const entry = resolve("/tmp/agent memory/src/index.ts");
     const command = `node --import tsx ${entry}`;
     expect(classifyWorkerProcess({ command, executable: "", argv: ["node", "--import", "tsx", entry] }, [entry])).toBe("owned");
-    expect(classifyWorkerProcess(proc(command), [entry])).toBe("unknown");
+    expect(classifyWorkerProcess(proc(command), [entry])).not.toBe("owned");
   });
 
   it("keeps the runtime token boundary when the executable is an alias target", () => {
@@ -108,12 +110,12 @@ describe("worker process identity", () => {
   });
 
   it("does not take a later argument named agentmemory as the worker", () => {
-    expect(classifyWorkerProcess(proc("node /srv/app/server.js /tmp/agentmemory"), [], (path) => path)).toBe("unknown");
+    expect(classifyWorkerProcess(proc("node /srv/app/server.js /tmp/agentmemory"), [], (path) => path)).toBe("foreign");
   });
 
   it("keeps a quoted script operand whole", () => {
     const command = '"C:\\Program Files\\nodejs\\node.exe" "C:\\work\\agentmemory dashboard\\server.js"';
-    expect(classifyWorkerProcess(proc(command), [], (path) => (/agentmemory$/i.test(path) ? path : null))).toBe("unknown");
+    expect(classifyWorkerProcess(proc(command), [], (path) => (/agentmemory$/i.test(path) ? path : null))).not.toBe("owned");
   });
 
   it.skipIf(process.platform !== "win32")("accepts a quoted Windows install path", () => {
@@ -125,7 +127,7 @@ describe("worker process identity", () => {
     for (const operand of ["dist/cli.mjs", "./dist/cli.mjs", "dist/../dist/cli.mjs"]) {
       expect(classifyWorkerProcess({ command: `node ${operand} --no-engine`, executable: "", cwd: checkout }, checkoutEntries)).toBe("owned");
     }
-    expect(classifyWorkerProcess({ command: "node dist/cli.mjs --no-engine", executable: "", cwd: join(tmpdir(), "other-app") }, checkoutEntries)).toBe("unknown");
+    expect(classifyWorkerProcess({ command: "node dist/cli.mjs --no-engine", executable: "", cwd: join(tmpdir(), "other-app") }, checkoutEntries)).toBe("foreign");
     expect(classifyWorkerProcess(proc("node dist/cli.mjs --no-engine"), checkoutEntries)).toBe("unknown");
   });
 
@@ -136,9 +138,9 @@ describe("worker process identity", () => {
   });
 
   it("only looks at the script the runtime runs, not its arguments", () => {
-    expect(classifyWorkerProcess({ command: "node server.js dist/cli.mjs", executable: "", cwd: checkout }, checkoutEntries)).toBe("unknown");
-    expect(classifyWorkerProcess(proc(`node /srv/app.js ${WORKER_ENTRY}`), [WORKER_ENTRY])).toBe("unknown");
-    expect(classifyWorkerProcess(proc(`node /srv/app.js ${npxEntry}`), [], resolveFile)).toBe("unknown");
+    expect(classifyWorkerProcess({ command: "node server.js dist/cli.mjs", executable: "", cwd: checkout }, checkoutEntries)).toBe("foreign");
+    expect(classifyWorkerProcess(proc(`node /srv/app.js ${WORKER_ENTRY}`), [WORKER_ENTRY])).toBe("foreign");
+    expect(classifyWorkerProcess(proc(`node /srv/app.js ${npxEntry}`), [], resolveFile)).toBe("foreign");
   });
 
   it("rejects a reused pid that belongs to a different program", () => {
@@ -147,12 +149,31 @@ describe("worker process identity", () => {
     expect(classifyWorkerProcess(proc(`/usr/bin/python3 /srv/analyze.py ${WORKER_ENTRY}`), [WORKER_ENTRY])).toBe("foreign");
   });
 
-  it("leaves an unrelated node process unverified rather than owned", () => {
-    expect(classifyWorkerProcess(proc("node /srv/other-app/server.js"), [WORKER_ENTRY])).toBe("unknown");
-    expect(classifyWorkerProcess(proc("node /srv/agentmemory-dashboard/server.js"), [WORKER_ENTRY], (path) => path)).toBe("unknown");
-    expect(classifyWorkerProcess(proc(`node ${WORKER_ENTRY}.bak`), [WORKER_ENTRY])).toBe("unknown");
-    expect(classifyWorkerProcess(proc(`node ${npxEntry}`), [], () => null)).toBe("unknown");
+  it("calls a readable node script that is not agentmemory foreign", () => {
+    expect(classifyWorkerProcess(proc("node /srv/other-app/server.js"), [WORKER_ENTRY])).toBe("foreign");
+    expect(classifyWorkerProcess(proc("node /srv/agentmemory-dashboard/server.js"), [WORKER_ENTRY], (path) => path)).toBe("foreign");
+    expect(classifyWorkerProcess(proc(`node ${WORKER_ENTRY}.bak`), [WORKER_ENTRY])).toBe("foreign");
+    expect(classifyWorkerProcess(proc(`node ${npxEntry}`), [], () => null)).toBe("foreign");
+  });
+
+  it("treats inline evaluation as foreign even when an entry path follows", () => {
+    for (const command of [`node --eval=1 ${WORKER_ENTRY}`, `node -e 1 ${WORKER_ENTRY}`, `node -p 1 ${WORKER_ENTRY}`, `node --print 1 ${WORKER_ENTRY}`]) {
+      expect(classifyWorkerProcess(proc(command), [WORKER_ENTRY])).toBe("foreign");
+    }
+  });
+
+  it("keeps an identity it cannot read unknown", () => {
     expect(classifyWorkerProcess(null, [WORKER_ENTRY])).toBe("unknown");
+    expect(classifyWorkerProcess(proc("node --inspect"), [WORKER_ENTRY])).toBe("unknown");
+    expect(classifyWorkerProcess(proc("node server.js"), [WORKER_ENTRY])).toBe("unknown");
+  });
+
+  it("treats a flattened option value that may hold spaces as ambiguous", () => {
+    const entry = resolve("/opt/agentmemory/dist/index.mjs");
+    const foreignScript = resolve("/tmp/foreign.mjs");
+    const command = `node --import /tmp/preload ${entry} ${foreignScript}`;
+    const files = (path: string) => (path === entry || path === foreignScript ? path : null);
+    expect(classifyWorkerProcess({ command, executable: "", flattened: true }, [entry], files)).toBe("unknown");
   });
 });
 
@@ -168,6 +189,27 @@ describe("stop signal policy", () => {
     expect(mayStopProcess("unknown", false)).toBe(false);
     expect(mayStopProcess("unknown", true)).toBe(true);
     expect(mayStopProcess("owned", false)).toBe(true);
+  });
+
+  it("plans a pid found in both candidate sets by whichever role it verifies as", () => {
+    const iii = proc("/home/u/.agentmemory/bin/iii --config x.yaml", "/home/u/.agentmemory/bin/iii");
+    const plan = planSignalTargets([601], [601], false, { alive: () => true, inspect: () => iii, workerEntryPaths: [WORKER_ENTRY] });
+    expect(plan).toEqual({ engines: [601], workers: [], refused: [] });
+    const worker = proc(`node ${WORKER_ENTRY}`);
+    const workerPlan = planSignalTargets([602], [602], false, { alive: () => true, inspect: () => worker, workerEntryPaths: [WORKER_ENTRY] });
+    expect(workerPlan).toEqual({ engines: [], workers: [602], refused: [] });
+  });
+
+  it("tells a vanished engine pid apart from one that can no longer be verified", () => {
+    const iii = proc("iii --config x.yaml", "/usr/local/bin/iii");
+    expect(recheckEngine(701, false, { alive: () => false, inspect: () => iii })).toEqual({ kind: "gone" });
+    expect(recheckEngine(701, false, { alive: () => true, inspect: () => iii })).toEqual({ kind: "stop" });
+    expect(recheckEngine(701, false, { alive: () => true, inspect: () => null })).toEqual({
+      kind: "refused",
+      target: { pid: 701, role: "engine", identity: "unknown", label: "unknown process" },
+    });
+    expect(recheckEngine(701, true, { alive: () => true, inspect: () => null })).toEqual({ kind: "stop" });
+    expect(recheckEngine(701, true, { alive: () => true, inspect: () => proc(`${DOCKER_BACKEND} run`, DOCKER_BACKEND) }).kind).toBe("refused");
   });
 
   it("plans the Docker Desktop port-holder scenario without touching Docker", () => {
@@ -209,9 +251,19 @@ async function freePort(): Promise<number> {
 
 const DOCKER_PID = 424250;
 const WORKER_PID = 424251;
+const STALE_PID = 424260;
 
-async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "none"; force: boolean; portHolder?: "docker" | "iii" | "iii-then-docker"; workerCommand?: string }) {
-  const startsAsIii = options.portHolder === "iii" || options.portHolder === "iii-then-docker";
+interface StopScenario {
+  pidfile: "docker" | "none" | "stale";
+  force: boolean;
+  portHolder?: "docker" | "iii" | "iii-then-docker" | "iii-then-unknown" | "none";
+  workerCommand?: string;
+  cli?: "src" | "dist";
+}
+
+async function runStopAgainstDockerPortHolder(options: StopScenario) {
+  const startsAsIii = options.portHolder !== undefined && options.portHolder.startsWith("iii");
+  const engineDown = options.portHolder === "none";
   const portHolderCommand = startsAsIii ? "/home/u/.agentmemory/bin/iii --config x.yaml" : `${DOCKER_BACKEND} run`;
   const portHolderExe = startsAsIii ? "/home/u/.agentmemory/bin/iii" : DOCKER_BACKEND;
   const workerCommand = options.workerCommand ?? `node ${join(process.cwd(), "src", "index.ts")}`;
@@ -222,29 +274,30 @@ async function runStopAgainstDockerPortHolder(options: { pidfile: "docker" | "no
   const bin = join(root, "bin");
   const killLog = join(root, "kill.log");
   const preload = join(root, "fake-processes.mjs");
-  const reusedMarker = join(root, options.portHolder === "iii-then-docker" ? "engine-pid-reused" : "never-created");
+  const reusedMarker = join(root, options.portHolder?.startsWith("iii-then-") ? "engine-pid-reused" : "never-created");
+  const afterReuseExe = options.portHolder === "iii-then-unknown" ? "" : DOCKER_BACKEND;
   const port = await freePort();
   mkdirSync(runtime, { recursive: true });
   mkdirSync(bin, { recursive: true });
 
   writeFileSync(join(runtime, "worker.pid"), `${WORKER_PID}\n`);
-  if (options.pidfile === "docker") {
-    writeFileSync(join(runtime, "iii.pid"), `${DOCKER_PID}\n`);
+  if (options.pidfile !== "none") {
+    writeFileSync(join(runtime, "iii.pid"), `${options.pidfile === "stale" ? STALE_PID : DOCKER_PID}\n`);
     writeFileSync(join(runtime, "engine-state.json"), JSON.stringify({ kind: "native", configPath: "", attached: true, restPort: port }));
   }
 
   writeFileSync(join(bin, "lsof"), `#!/bin/sh
 case "$*" in
-  *"-p ${DOCKER_PID}"*) if [ -f "${reusedMarker}" ]; then printf 'p${DOCKER_PID}\\nn${DOCKER_BACKEND}\\n'; else printf 'p${DOCKER_PID}\\nn${portHolderExe}\\n'; fi ;;
+  *"-p ${DOCKER_PID}"*) if [ -f "${reusedMarker}" ]; then [ -n "${afterReuseExe}" ] || exit 1; printf 'p${DOCKER_PID}\\nn${afterReuseExe}\\n'; else printf 'p${DOCKER_PID}\\nn${portHolderExe}\\n'; fi ;;
   *"-p ${WORKER_PID} -d cwd"*) printf 'p${WORKER_PID}\\nn${process.cwd()}\\n' ;;
   *"-p ${WORKER_PID}"*) printf 'p${WORKER_PID}\\nn/usr/local/bin/node\\n' ;;
-  *":${port}"*) echo ${DOCKER_PID} ;;
+  *":${port}"*) [ "${engineDown}" = "true" ] || echo ${DOCKER_PID} ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
   writeFileSync(join(bin, "ps"), `#!/bin/sh
 case "$*" in
-  *"-p ${DOCKER_PID}"*) if [ -f "${reusedMarker}" ]; then echo "${DOCKER_BACKEND} run"; else echo "${portHolderCommand}"; fi ;;
+  *"-p ${DOCKER_PID}"*) if [ -f "${reusedMarker}" ]; then [ -n "${afterReuseExe}" ] || exit 1; echo "${afterReuseExe} run"; else echo "${portHolderCommand}"; fi ;;
   *"-p ${WORKER_PID}"*) echo "${workerCommand}" ;;
   *) exec /bin/ps "$@" ;;
 esac
@@ -262,12 +315,12 @@ process.kill = (pid, signal) => {
   if (!alive.has(pid)) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
   return true;
 };
-globalThis.fetch = async () => new Response("{}", { status: 404 });
+globalThis.fetch = async () => { if (${engineDown}) throw new TypeError("fetch failed"); return new Response("{}", { status: 404 }); };
 `);
 
   const result = spawnSync(
     process.execPath,
-    ["--import", pathToFileURL(preload).href, "--import", "tsx", "src/cli.ts", "stop", ...(options.force ? ["--force"] : []), "--port", String(port)],
+    ["--import", pathToFileURL(preload).href, ...(options.cli === "dist" ? ["dist/cli.mjs"] : ["--import", "tsx", "src/cli.ts"]), "stop", ...(options.force ? ["--force"] : []), "--port", String(port)],
     {
       cwd: process.cwd(),
       encoding: "utf-8",
@@ -289,6 +342,7 @@ globalThis.fetch = async () => new Response("{}", { status: 404 });
     output: `${result.stdout}\n${result.stderr}`,
     signals: existsSync(killLog) ? readFileSync(killLog, "utf-8").trim().split("\n") : [],
     pidfile: join(runtime, "iii.pid"),
+    workerPidfile: join(runtime, "worker.pid"),
   };
 }
 
@@ -314,7 +368,7 @@ describe.skipIf(process.platform === "win32")("agentmemory stop with an unverifi
       pidfile: "none",
       force: false,
       portHolder: "iii",
-      workerCommand: "node /srv/other-app/server.js",
+      workerCommand: "node --inspect",
     });
 
     expect(run.signals).toEqual([]);
@@ -326,17 +380,47 @@ describe.skipIf(process.platform === "win32")("agentmemory stop with an unverifi
 
 describe.skipIf(process.platform !== "darwin")("agentmemory stop with a checkout worker started by npm start", () => {
   it("verifies the relative dist entry against the worker's working directory", async () => {
-    const run = await runStopAgainstDockerPortHolder({ pidfile: "none", force: false, workerCommand: "node src/cli.ts --no-engine" });
+    const run = await runStopAgainstDockerPortHolder({ pidfile: "none", force: false, cli: "dist", workerCommand: "node dist/cli.mjs --no-engine" });
 
     expect(run.signals).toEqual([`${WORKER_PID}:SIGTERM`]);
   }, 30_000);
 });
+
 
 describe.skipIf(process.platform === "win32")("agentmemory stop when the engine pid is reused during the flush wait", () => {
   it("rechecks the engine identity before signalling it", async () => {
     const run = await runStopAgainstDockerPortHolder({ pidfile: "none", force: false, portHolder: "iii-then-docker" });
 
     expect(run.signals).toEqual([`${WORKER_PID}:SIGTERM`]);
-    expect(run.output).toContain(`pid ${DOCKER_PID} is no longer the iii engine`);
+    expect(run.result.status).toBe(1);
+    expect(run.output).toContain(`pid ${DOCKER_PID}  com.docker.backend  (not the agentmemory engine)`);
+  }, 30_000);
+});
+
+describe.skipIf(process.platform === "win32")("agentmemory stop when the engine can no longer be verified after the worker stops", () => {
+  it("fails and keeps the lifecycle records instead of reporting success", async () => {
+    const run = await runStopAgainstDockerPortHolder({ pidfile: "docker", force: false, portHolder: "iii-then-unknown" });
+
+    expect(run.signals).toEqual([`${WORKER_PID}:SIGTERM`]);
+    expect(run.result.status).toBe(1);
+    expect(run.output).toContain("engine identity could not be verified");
+    expect(existsSync(run.pidfile)).toBe(true);
+  }, 30_000);
+});
+
+describe.skipIf(process.platform === "win32")("agentmemory stop with a stale engine pidfile and an unverifiable worker", () => {
+  it("reaches the worker with --force once the engine is gone", async () => {
+    const run = await runStopAgainstDockerPortHolder({ pidfile: "stale", force: true, portHolder: "none", workerCommand: "node --inspect" });
+
+    expect(run.signals).toEqual([`${WORKER_PID}:SIGTERM`]);
+    expect(run.result.status).toBe(0);
+  }, 30_000);
+
+  it("refuses the unverifiable worker without --force", async () => {
+    const run = await runStopAgainstDockerPortHolder({ pidfile: "stale", force: false, portHolder: "none", workerCommand: "node --inspect" });
+
+    expect(run.signals).toEqual([]);
+    expect(run.result.status).toBe(1);
+    expect(existsSync(run.workerPidfile)).toBe(true);
   }, 30_000);
 });
