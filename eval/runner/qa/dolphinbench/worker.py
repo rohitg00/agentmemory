@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 import time
 from urllib.error import HTTPError
@@ -194,5 +195,10 @@ def main():
     return 0
 
 
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
     sys.exit(main())

@@ -1,15 +1,16 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { agentmemoryAdapter } from "./adapters/agentmemory.js";
+import { createAgentMemoryAdapter } from "./adapters/agentmemory.js";
 import { fingerprint, repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
 import { redact } from "./qa/llm.js";
 import { ensureEngine, ensurePython, ensureRelease } from "./qa/dolphinbench/release.js";
+import { startSandbox } from "./sandbox.js";
 import type { RankedDoc, Session } from "./types.js";
 
 const JUDGE = "gpt-5.6-sol";
@@ -46,6 +47,36 @@ export function retrievedHistory(ranked: RankedDoc[], corpus: Map<string, Sessio
   });
 }
 
+export function superviseDolphinWorker(child: ChildProcess, controller = new AbortController()) {
+  let interruptedBy: "SIGINT" | "SIGTERM" | undefined;
+  let terminateTimer: NodeJS.Timeout | undefined;
+  const terminate = () => {
+    if (terminateTimer || child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGTERM");
+    terminateTimer = setTimeout(() => child.kill("SIGKILL"), 5_000).unref();
+  };
+  const interrupt = (signal: "SIGINT" | "SIGTERM") => {
+    if (interruptedBy) return;
+    interruptedBy = signal;
+    controller.abort(new Error("DolphinBench interrupted by " + signal));
+    terminate();
+  };
+  const onInterrupt = () => interrupt("SIGINT");
+  const onTerminate = () => interrupt("SIGTERM");
+  process.on("SIGINT", onInterrupt);
+  process.on("SIGTERM", onTerminate);
+  return {
+    signal: controller.signal,
+    get interruptedBy() { return interruptedBy; },
+    terminate,
+    dispose() {
+      clearTimeout(terminateTimer);
+      process.removeListener("SIGINT", onInterrupt);
+      process.removeListener("SIGTERM", onTerminate);
+    },
+  };
+}
+
 type Receipt = { questionId: string; status: "ok" | "error"; score: number | null; durationMs: number };
 type WorkerMessage =
   | { action: "ingest"; persona: string; history: Session[] }
@@ -80,6 +111,8 @@ async function run(args: string[]) {
   const source = fingerprint(true);
   const planned = smoke ? 1 : MAX_PUBLISHED_TESTS;
   const selection = smoke ? { persona: PERSONA, historyMessages: SMOKE_MESSAGES, testId: SMOKE_TEST } : "all";
+  const controller = new AbortController();
+  const agentmemoryAdapter = createAgentMemoryAdapter(() => startSandbox(controller.signal));
   const manifest = { benchmark: "DolphinBench", startedAt, command, source, dataset: release.dataset, smoke, selection,
     model: { answer, judge: smoke ? null : JUDGE, judgeReasoning: smoke ? null : "medium", endpoint: origin },
     runtime: { python: execFileSync(python, ["--version"], { encoding: "utf8" }).trim(),
@@ -91,6 +124,7 @@ async function run(args: string[]) {
   const child = spawn(python, [workerPath, release.path, directory, answer,
     ...(smoke ? [PERSONA, String(SMOKE_MESSAGES), SMOKE_TEST] : [])],
     { cwd: release.path, env, stdio: ["pipe", "pipe", "inherit"] });
+  const worker = superviseDolphinWorker(child, controller);
   const exited = once(child, "close");
   void exited.catch(() => {});
   child.stdin.on("error", () => {});
@@ -104,6 +138,8 @@ async function run(args: string[]) {
       if (message.action === "receipt") {
         appendFileSync(receiptsPath, JSON.stringify(message.receipt) + "\n");
         receipts.push(message.receipt);
+      } else if (worker.signal.aborted) {
+        continue;
       } else if (message.action === "ingest") {
         if (active) await agentmemoryAdapter.teardown?.(active.state);
         active = undefined;
@@ -127,25 +163,34 @@ async function run(args: string[]) {
     if (code !== 0) throw new Error("DolphinBench worker stopped (" + (signal ?? code) + "); see " + directory);
     if (receipts.length !== planned) throw new Error("DolphinBench worker wrote " + receipts.length + " of " + planned + " receipts");
     completed = true;
+  } catch (error) {
+    if (!worker.signal.aborted) throw error;
   } finally {
     child.stdin.end();
-    child.kill();
+    worker.terminate();
     try {
       await exited;
       if (active) await agentmemoryAdapter.teardown?.(active.state);
+    } catch (error) {
+      if (!worker.signal.aborted) throw error;
     } finally {
+      worker.dispose();
+      const interruptedBy = worker.interruptedBy;
+      completed &&= !interruptedBy;
       const failed = receipts.filter((r) => r.status === "error").length;
       const passed = receipts.filter((r) => r.score === 1).length;
       const sorted = receipts.map((r) => r.durationMs).sort((a, b) => a - b);
       const comparable = completed && failed === 0 && !smoke && source.revision !== null && !source.dirty;
       const summary = { planned, recorded: receipts.length, passed, failed, completed, comparable,
+        ...(interruptedBy ? { interruptedBy } : {}),
         accuracy: completed && failed === 0 ? passed / planned : null,
         medianTaskLatencyMs: sorted.length ? (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2 : null,
         finishedAt: new Date().toISOString() };
       writeFileSync(join(directory, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
       console.log((smoke ? "Keyless smoke (not comparable): " : "") + JSON.stringify(summary));
       console.log("DolphinBench receipts: " + directory);
-      if (smoke && completed && passed !== planned) process.exitCode = 1;
+      if (interruptedBy) process.exitCode = interruptedBy === "SIGINT" ? 130 : 143;
+      else if (smoke && completed && passed !== planned) process.exitCode = 1;
     }
   }
 }
