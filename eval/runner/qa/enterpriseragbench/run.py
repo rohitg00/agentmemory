@@ -129,27 +129,70 @@ def read_answer(prompts, question, context, complete):
     return complete("rewrite", prompts[2].format(**data))
 
 
+class JudgeHealth:
+    def __init__(self, factory):
+        self._factory = factory
+        self._failed = threading.Event()
+
+    def factory(self, **kwargs):
+        self.require_healthy()
+        try:
+            llm = self._factory(**kwargs)
+        except Exception:
+            self._failed.set()
+            raise
+        create = llm.client.responses.create
+
+        def checked_create(**request_args):
+            self.require_healthy()
+            try:
+                with create(**request_args) as stream:
+                    completed = False
+                    for event in stream:
+                        if event.type in {"error", "response.failed", "response.incomplete"}:
+                            raise RuntimeError(f"OpenAI judge stream returned {event.type}")
+                        completed |= event.type == "response.completed"
+                        yield event
+                    if not completed:
+                        raise RuntimeError("OpenAI judge stream ended without completion")
+            except Exception:
+                self._failed.set()
+                raise
+
+        llm.client.responses.create = checked_create
+        return llm
+
+    def require_healthy(self):
+        if self._failed.is_set():
+            raise RuntimeError("OpenAI judge request failed; no benchmark score published")
+
+
 def run_scorer(out, scorer, questions_file, answers, mock=None):
     from src.utils import eval_utils, questions as question_utils
+    from unittest.mock import patch
 
-    if mock:
-        scorer.get_llm = eval_utils.get_llm = question_utils.get_llm = mock.factory
+    health = None if mock else JudgeHealth(scorer.get_llm)
+    judge_factory = mock.factory if mock else health.factory
     answers_file = out / "answers.jsonl"
     write_rows(answers_file, answers)
     results_file = out / ("mock-results.json" if mock else "results.json")
+    pending_file = out / (".pending-" + results_file.name)
     sys.argv = [release.SCORER, "--questions-file", str(questions_file), "--answers-file", str(answers_file),
-                "--results-file", str(results_file), "--updated-questions-file", str(out / "questions-updated.jsonl"),
+                "--results-file", str(pending_file), "--updated-questions-file", str(out / "questions-updated.jsonl"),
                 "--uuid-index-cache-file", str(out / "uuid-index.json")]
-    if mock:
-        with (out / "scorer.log").open("w", encoding="utf-8") as trace, contextlib.redirect_stdout(trace):
-            scorer.main()
-    else:
-        with contextlib.redirect_stdout(sys.stderr):
-            scorer.main()
-    results = json.loads(results_file.read_text(encoding="utf-8"))
+    with contextlib.ExitStack() as stack:
+        for module in (scorer, eval_utils, question_utils):
+            stack.enter_context(patch.object(module, "get_llm", judge_factory))
+        trace = stack.enter_context((out / "scorer.log").open("w", encoding="utf-8"))
+        stack.enter_context(contextlib.redirect_stdout(trace))
+        scorer.main()
+    if health:
+        health.require_healthy()
+    results = json.loads(pending_file.read_text(encoding="utf-8"))
     agg = results["aggregate_stats"]
     if agg["skipped_rows"] != 0 or agg["completed_questions"] != len(answers):
         raise ValueError("Official scorer did not complete every submitted question")
+    pending_file.replace(results_file)
     return results
 
 
@@ -220,8 +263,26 @@ def smoke_unit_tests(scorer):
                 self.assertEqual(index_documents(docs, None, 250, 2048), (2, 1, 1, 0))
             api.assert_called_once_with(action="import", documents=[dict(id="same-id", title="title", content="new")])
 
+    class JudgeHealthTest(unittest.TestCase):
+        def test_swallowed_stream_failure_cannot_be_published(self):
+            from types import SimpleNamespace
+
+            for events in (["response.failed"], ["response.incomplete"], []):
+                with self.subTest(events=events):
+                    def factory(**_):
+                        responses = SimpleNamespace(create=lambda **_: contextlib.nullcontext(
+                            iter(SimpleNamespace(type=event) for event in events)))
+                        return SimpleNamespace(client=SimpleNamespace(responses=responses))
+
+                    health = JudgeHealth(factory)
+                    llm = health.factory()
+                    with self.assertRaises(RuntimeError):
+                        list(llm.client.responses.create())
+                    with self.assertRaisesRegex(RuntimeError, "no benchmark score published"):
+                        health.require_healthy()
+
     suite = unittest.TestSuite(map(unittest.defaultTestLoader.loadTestsFromTestCase,
-                                   (OfficialScorerTest, CorpusIndexTest)))
+                                   (OfficialScorerTest, CorpusIndexTest, JudgeHealthTest)))
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
         raise ValueError("Benchmark unit tests failed")
 
