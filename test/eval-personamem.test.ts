@@ -100,7 +100,7 @@ describe("PersonaMem dataset and QA runner", () => {
       await runQa({
         benchmark: personamem, items, dataset, k: 1, outDir, adapter, adapterKey: "test", command,
         readerModel: personamem.defaultReaderModel, client: gateway, readerClient: gateway,
-        selection: { full: true }, concurrency: 1,
+        selection: { full: true }, mock: false, concurrency: 1,
       });
       const blockers = JSON.parse(readFileSync(join(outDir, "summary.json"), "utf8")).comparableBlockers;
       expect(blockers).toContain("reader uses a non-standard model endpoint");
