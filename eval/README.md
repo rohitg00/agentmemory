@@ -21,6 +21,51 @@ Each HTTP case launches the actual built CLI in a new temporary home, state dire
 
 The old sourced `eval/scripts/sandbox.sh` now prints these instructions and exits without creating or deleting state. Do not run evaluations against a personal memory store.
 
+## DolphinBench: memory to simulated action
+
+[DolphinBench](https://github.com/mem0ai/dolphinbench) scores the actions an
+agent takes, not the text of its final answer. The harness ingests the dated
+history of each persona into its own disposable AgentMemory daemon. For each
+task it retrieves from that memory without writing to it, starts a fresh
+conversation and upstream simulated app state, and runs the upstream scorer on
+the app server's recorded calls. The answer model never receives fact labels,
+expected calls, or grading rules.
+
+After `npm install`, on Linux or macOS with Git, curl and Python 3.10+ with
+`venv`, run:
+
+```sh
+npm run eval:dolphinbench:smoke
+```
+
+Smoke uses one released Morgan task and the first 450 released history
+messages, real AgentMemory retrieval, a deterministic tool-calling answerer,
+and the official deterministic scorer. It makes no model calls and is not a
+comparable score. Both commands build AgentMemory and bootstrap the pinned
+DolphinBench checkout, Python virtual environment and iii-engine as needed.
+
+For the full 600-task run, set `AZURE_OPENAI_ENDPOINT` to the HTTPS origin of an
+Azure OpenAI resource and provide its key as `AZURE_OPENAI_API_KEY`. That **one
+key** serves both the OpenAI-compatible answer model and DolphinBench's required
+Azure `gpt-5.6-sol` judge (medium reasoning). Deploy `gpt-5.6-sol` under that
+name; the default answer model is the same deployment. Set
+`DOLPHINBENCH_ANSWER_MODEL` to choose another answer deployment on the same
+resource. This command makes paid model calls:
+
+```sh
+npm run eval:dolphinbench
+```
+
+Use `-- --out PATH` for a new output directory or `-- --k N` to change the
+default top 10. Each run writes `manifest.json` (command, commit, runtime,
+dataset revision and release manifest SHA256, and configured models),
+`receipts.ndjson` (each recorded task, ranked retrieved messages, answer,
+app calls, expected actions, and scorer evidence), and `summary.json`.
+The dataset manifest authenticates the upstream release files. Only a
+completed, clean full run is marked accuracy-comparable; a stopped run keeps
+its partial receipts. The output is local evidence, not DolphinBench's separate
+leaderboard submission ZIP.
+
 ## Retrieval adapters
 
 | CLI name | Measured path | Limitations |
