@@ -4,11 +4,14 @@ import { PROBLEM_CONTENT_TYPE, notFoundMarkdown, notFoundProblem } from "@/lib/a
 import { preferredRepresentation, type Representation } from "@/lib/negotiate";
 import { KNOWN_PATHS } from "@/lib/routes";
 import { ABOUT, CONTACT, trustPageMarkdown } from "@/lib/trust-pages";
+import { POSTS, postMarkdown, postPath, researchIndexMarkdown } from "@/lib/research";
 
 const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
   "/": homeMarkdown,
   [ABOUT.path]: () => trustPageMarkdown(ABOUT),
   [CONTACT.path]: () => trustPageMarkdown(CONTACT),
+  "/research": researchIndexMarkdown,
+  ...Object.fromEntries(POSTS.map((post) => [postPath(post), () => postMarkdown(post)])),
 };
 
 const HOME_LINKS = '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="describedby"; type="text/plain"';
