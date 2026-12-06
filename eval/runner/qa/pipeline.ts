@@ -6,7 +6,7 @@ import type { Adapter, RankedDoc, Session } from "../types.js";
 import { judgeBeam, summarizeBeam, type BeamJudgeReceipt } from "./beam.js";
 import type { BuiltPrompt, QaBenchmark } from "./benchmarks.js";
 import type { DatasetBundleReceipt, DatasetReceipt } from "./datasets.js";
-import { BUDGET_EXHAUSTED, DEFAULT_BASE_URL, redact, requestSettings, type ChatClient, type ChatResult } from "./llm.js";
+import { BUDGET_EXHAUSTED, DEFAULT_BASE_URL, PROVIDER_API_ENDPOINTS, redact, requestSettings, type ChatClient, type ChatResult } from "./llm.js";
 
 export const QA_DEFAULT_K = 10;
 
@@ -353,7 +353,10 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     results.forEach(record);
   }
   const summary = summarize(receipts, items.length);
-  const standardReader = benchmark.defaultReaderModel;
+  const readerEndpoint = (options.readerClient ?? options.client).endpoint;
+  const readerOfChoice = !!benchmark.openReaderChoice && PROVIDER_API_ENDPOINTS.includes(readerEndpoint);
+  const standardReader = readerOfChoice ? options.readerModel : benchmark.defaultReaderModel;
+  const readerResponseModels = [...new Set(receipts.flatMap((r) => r.reader?.responseModel ? [r.reader.responseModel] : []))];
   const blockers = [
     options.mock && (localScoring ? "mock reader" : "mock reader and judge"),
     source.dirty && "uncommitted changes in the working tree",
@@ -365,9 +368,10 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     k !== QA_DEFAULT_K && "retrieval k differs from the standard k=" + QA_DEFAULT_K,
     options.readerModel !== standardReader && "reader model differs from the standard reader",
     receipts.some((r) => r.reader?.responseModel && r.reader.responseModel !== standardReader) &&
-      "endpoint answered with a reader model other than the standard reader",
+      (readerOfChoice ? "endpoint answered with a reader model other than the requested reader" :
+        "endpoint answered with a reader model other than the standard reader"),
     !options.mock && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
-    !options.mock && options.readerClient && options.readerClient.endpoint !== DEFAULT_BASE_URL && "reader uses a non-standard model endpoint",
+    !options.mock && !PROVIDER_API_ENDPOINTS.includes(readerEndpoint) && readerEndpoint !== options.client.endpoint && "reader uses a non-standard model endpoint",
     !localScoring && !scored && !benchmark.comparableJudgeModels.includes(options.judgeModel ?? benchmark.defaultJudgeModel) && "judge model differs from the standard judge",
     !localScoring && receipts.some((r) => scored ? r.judgeCalls?.some((j) => !scored.comparableModel(j.promptId, j.model, j.responseModel)) :
       judgeCalls(r).some((j) => j.responseModel && !benchmark.comparableJudgeModels.includes(j.responseModel))) &&
@@ -378,6 +382,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     ...(scored ? { planned: summary.planned, completed: summary.completed, failed: summary.failed, usage: summary.usage,
       ...scored.summarize(receipts) } : summary),
     ...(benchmark.name === "beam" ? { beamScore: summarizeBeam(receipts) } : {}),
+    readerModel: options.readerModel, readerResponseModels,
     comparable: blockers.length === 0, comparableBlockers: blockers, finishedAt: new Date().toISOString(),
     claim: blockers.length ? "Not leaderboard-comparable: " + blockers.join("; ") + "." :
       "Full pinned benchmark run with standard retrieval and model settings; cite with manifest.json and receipts.ndjson.",

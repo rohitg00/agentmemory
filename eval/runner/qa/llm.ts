@@ -39,6 +39,7 @@ export interface ChatClientOptions {
 }
 
 export const DEFAULT_BASE_URL = "https://api.openai.com/v1";
+export const PROVIDER_API_ENDPOINTS = [DEFAULT_BASE_URL, "https://api.anthropic.com/v1"];
 
 export function redact(text: string): string {
   return text.replace(/Bearer\s+\S+/gi, "Bearer [redacted]")

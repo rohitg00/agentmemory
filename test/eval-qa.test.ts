@@ -287,8 +287,11 @@ describe("QA pipeline receipts", () => {
   it.each([
     { name: "standard settings", reason: null },
     { name: "non-standard k", k: 1, reason: "retrieval k differs from the standard k=10" },
-    { name: "non-standard reader request", reader: "other", reason: "reader model differs from the standard reader" },
-    { name: "substituted reader", reported: "other", reason: "endpoint answered with a reader model other than the standard reader" },
+    { name: "reader of choice on a provider API", reader: "claude-opus-5-5", reported: "claude-opus-5-5", reason: null },
+    { name: "substituted reader", reported: "other", reason: "endpoint answered with a reader model other than the requested reader" },
+    { name: "non-standard reader off the provider APIs", reader: "other", reported: "other", endpoint: "https://example.test/v1",
+      reason: ["reader model differs from the standard reader",
+        "endpoint answered with a reader model other than the standard reader", "uses a non-standard model endpoint"] },
     { name: "custom endpoint", endpoint: "https://example.test/v1", reason: "uses a non-standard model endpoint" },
     { name: "chain-of-thought prompt", cot: true, reason: "chain-of-thought reader prompt instead of the standard prompt" },
     { name: "adversarial LoCoMo", adversarial: true, reason: "includes LoCoMo adversarial questions" },
@@ -312,7 +315,7 @@ describe("QA pipeline receipts", () => {
     await runQa(run);
     const source = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8")).source;
     const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
-    const blockers = [source.dirty && "uncommitted changes in the working tree", reason].filter(Boolean);
+    const blockers = [source.dirty && "uncommitted changes in the working tree", ...[reason].flat()].filter(Boolean);
     expect(summary).toMatchObject({ completed: 1, failed: 0, comparable: blockers.length === 0, comparableBlockers: blockers });
   });
 
@@ -419,6 +422,16 @@ describe("chat client", () => {
     expect(manifest).toMatchObject({ endpoint: judge.endpoint, readerEndpoint: "https://reader.test/v1" });
     const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
     expect(summary.comparableBlockers).toContain("reader uses a non-standard model endpoint");
+  });
+
+  it("counts a reader of choice on the Anthropic API and records its model", async () => {
+    const reader = scripted(["Lot B"]);
+    const run = options({ client: scripted(["yes"]), readerModel: "claude-opus-5-5",
+      readerClient: { endpoint: "https://api.anthropic.com/v1", complete: async (request) => ({ ...(await reader.complete(request)), responseModel: "claude-opus-5-5" }) } });
+    await runQa(run);
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary).toMatchObject({ readerModel: "claude-opus-5-5", readerResponseModels: ["claude-opus-5-5"] });
+    expect(summary.comparableBlockers).not.toEqual(expect.arrayContaining([expect.stringMatching(/reader/)]));
   });
 
   it("retries rate limits and returns the response model and usage", async () => {
