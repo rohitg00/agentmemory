@@ -18,6 +18,13 @@ function between(text: string, start: string, end: string): string | null {
 }
 
 export function mockReply(prompt: string): string {
+  const nugget = /RUBRIC CRITERION \(what to check\): ([\s\S]*?)\n- RESPONSE TO EVALUATE: ([\s\S]*?)\n\n## EVALUATION RUBRIC:/.exec(prompt);
+  if (nugget) {
+    const score = normalized(nugget[2]).includes(normalized(nugget[1])) ? 1 : 0;
+    return JSON.stringify({ score, reason: "mock containment check" });
+  }
+  const event = /^First snippet: ([\s\S]*?)\n\s+Second snippet: ([\s\S]*)/.exec(prompt);
+  if (event) return normalized(event[2]).includes(normalized(event[1])) ? "YES" : "NO";
   const longMemEvalJudge = /\n\n(?:Correct Answer|Rubric|Explanation): ([\s\S]*?)\n\nModel Response: ([\s\S]*?)\n\n(?:Is|Does) the model/.exec(prompt);
   if (longMemEvalJudge) {
     const [, answer, response] = longMemEvalJudge;
@@ -33,6 +40,9 @@ export function mockReply(prompt: string): string {
   }
   const history = between(prompt, "History Chats:\n\n", "\n\nCurrent Date:") ?? between(prompt, "Conversation excerpts:\n", "\n\nQuestion:") ?? "";
   const question = [...prompt.matchAll(/Question: (.*)/g)].pop()?.[1] ?? "";
+  if (prompt.startsWith("Answer using only") && prompt.includes("one event per line")) {
+    return history.split("\n").filter((line) => line.startsWith("user: ")).map((line) => line.slice(6)).join("\n");
+  }
   const terms = new Set(words(question).filter((w) => w.length > 3));
   let best = "";
   let bestScore = 0;
@@ -59,8 +69,8 @@ export async function startMockServer(): Promise<MockServer> {
     if (request.method !== "POST" || request.url !== "/v1/chat/completions") return send(404, { error: "not found" });
     if (!/^Bearer \S+$/.test(request.headers.authorization ?? "")) return send(401, { error: "missing bearer token" });
     try {
-      const body = JSON.parse(await readBody(request)) as { model?: unknown; messages?: Array<{ content?: unknown }> };
-      const prompt = body.messages?.[0]?.content;
+      const body = JSON.parse(await readBody(request)) as { model?: unknown; messages?: Array<{ role?: unknown; content?: unknown }> };
+      const prompt = body.messages?.find((message) => message.role === "user")?.content;
       if (typeof body.model !== "string" || typeof prompt !== "string") return send(400, { error: "model and messages are required" });
       state.requests++;
       const content = mockReply(prompt);
