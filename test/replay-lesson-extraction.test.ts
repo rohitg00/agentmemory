@@ -117,6 +117,9 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences("Never wrap ``a `tick` inside`` without escaping it first.")).toEqual([
       "Never wrap ``a `tick` inside`` without escaping it first.",
     ]);
+    const escaped = "Always show the escaped backtick \\` before the ``literal ` tick`` example.";
+    expect(extractLessonSentences(escaped)).toEqual([escaped]);
+    expect(isUsableLesson(escaped)).toBe(true);
     expect(extractLessonSentences("- Always check the queue with `empty?` before polling")).toEqual([
       "Always check the queue with `empty?` before polling",
     ]);
@@ -419,6 +422,26 @@ describe("retiring lessons pinned by the old importer", () => {
     expect((await kv.get<Lesson>(KV.lessons, "lesson_floor"))?.deleted).toBe(true);
     const audit = (await kv.list(currentAuditScope())) as Array<{ targetIds: string[]; details: Record<string, unknown> }>;
     expect(audit.some((row) => row.targetIds[0] === "lesson_floor" && row.details.action === "soft-delete")).toBe(true);
+  });
+
+  it("measures decay from the latest of creation, reinforcement and last decay", async () => {
+    const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+    const yesterday = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    await kv.set(KV.lessons, "lesson_fresh", legacyLesson({
+      id: "lesson_fresh", content: "Never push to main without a review.", confidence: 0.145, reinforcements: 1,
+      lastDecayedAt: twoWeeksAgo, lastReinforcedAt: yesterday,
+    }));
+    await sdk.trigger("mem::lesson-decay-sweep", {});
+    expect((await kv.get<Lesson>(KV.lessons, "lesson_fresh"))?.confidence).toBe(0.145);
+  });
+
+  it("does not retire a non-decaying lesson that sits above the floor", async () => {
+    const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+    await kv.set(KV.lessons, "lesson_static", legacyLesson({
+      id: "lesson_static", content: "Never push to main without a review.", confidence: 0.09, reinforcements: 0, decayRate: 0, lastDecayedAt: twoWeeksAgo,
+    }));
+    await sdk.trigger("mem::lesson-decay-sweep", {});
+    expect((await kv.get<Lesson>(KV.lessons, "lesson_static"))?.deleted).toBeUndefined();
   });
 
   it("does not lose a strengthen that races the decay sweep", async () => {

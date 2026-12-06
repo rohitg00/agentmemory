@@ -103,12 +103,16 @@ interface DecayEvent {
 }
 
 function decayLesson(lesson: Lesson, now: number, timestamp: string): DecayEvent | null {
-  const baseline = lesson.lastDecayedAt || lesson.lastReinforcedAt || lesson.createdAt;
-  const weeksSinceBaseline = (now - new Date(baseline).getTime()) / (1000 * 60 * 60 * 24 * 7);
+  const baseline = Math.max(
+    ...[lesson.createdAt, lesson.lastReinforcedAt, lesson.lastDecayedAt]
+      .map((at) => (at ? new Date(at).getTime() : Number.NaN))
+      .filter((at) => Number.isFinite(at)),
+  );
+  const weeksSinceBaseline = (now - baseline) / (1000 * 60 * 60 * 24 * 7);
   if (weeksSinceBaseline < 1) return null;
 
   const newConfidence = Math.max(0.05, lesson.confidence - lesson.decayRate * weeksSinceBaseline);
-  const retirable = lesson.confidence <= 0.1 && lesson.reinforcements === 0;
+  const retirable = lesson.confidence <= 0.05 && lesson.reinforcements === 0;
   if (newConfidence === lesson.confidence && !retirable) return null;
 
   const beforeConfidence = lesson.confidence;

@@ -37,7 +37,7 @@ import {
   indexObservationSession,
   unindexObservationSession,
 } from "../state/obs-index.js";
-import { withKeyedLocks } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { VERSION } from "../version.js";
 import { recordAudit } from "./audit.js";
 import {
@@ -47,7 +47,7 @@ import {
   flushIndexSave,
   unindexMemory,
 } from "./search.js";
-import { resetLessonIndex } from "./lessons.js";
+import { lessonLockKey, resetLessonIndex } from "./lessons.js";
 import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 
@@ -775,13 +775,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
       }
       if (importData.lessons) {
-        await runChunked(importData.lessons, async (lesson) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.lessons, lesson.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.lessons, lesson.id, lesson);
-        });
+        await runChunked(importData.lessons, (lesson) =>
+          withKeyedLock(lessonLockKey(lesson.id), async () => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.lessons, lesson.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.lessons, lesson.id, lesson);
+          }),
+        );
         resetLessonIndex();
       }
       if (importData.insights) {

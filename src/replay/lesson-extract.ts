@@ -131,6 +131,11 @@ function maskInlineCode(text: string): string {
   let masked = "";
   let from = 0;
   for (let at = text.indexOf("`"); at >= 0; at = text.indexOf("`", from)) {
+    if (text[at - 1] === "\\") {
+      masked += text.slice(from, at - 1) + "'";
+      from = at + 1;
+      continue;
+    }
     const span = codeSpanAt(text, at, unmatchedRuns);
     masked += text.slice(from, at) + (span.closed ? " code " : text.slice(at, span.next));
     from = span.next;
@@ -147,7 +152,7 @@ function splitSentences(block: string): Sentence[] {
   const unmatchedRuns = new Set<number>();
   while (i < n) {
     if (block[i] === "`") {
-      i = codeSpanAt(block, i, unmatchedRuns).next;
+      i = block[i - 1] === "\\" ? i + 1 : codeSpanAt(block, i, unmatchedRuns).next;
       continue;
     }
     if (!SENTENCE_END.has(block[i])) {
