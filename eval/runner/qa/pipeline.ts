@@ -288,8 +288,9 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
   const record = (receipt: QaReceipt) => {
     receipts.push(receipt);
     appendFileSync(join(outDir, "receipts.ndjson"), JSON.stringify(receipt) + "\n");
+    const reader = receipt.reader;
     appendFileSync(join(outDir, "hypotheses.jsonl"), JSON.stringify({ question_id: receipt.questionId,
-      hypothesis: (scored ? receipt.reader?.output : receipt.reader?.output.trim()) ?? "" }) + "\n");
+      hypothesis: reader && !reader.truncated ? (scored ? reader.output : reader.output.trim()) : "" }) + "\n");
     const metric = receipt.task?.primaryMetric;
     console.log(benchmark.name + " " + receipt.questionId + " " + receipt.status +
       (receipt.status !== "ok" ? " " + receipt.phase + ": " + receipt.error :
