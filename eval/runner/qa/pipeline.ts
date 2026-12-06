@@ -35,6 +35,7 @@ export interface RetrievedContext {
   sessionId: string;
   timestamp?: string;
   content: string;
+  additionalTimestamps?: string[];
   turns?: Turn[];
   note?: string;
 }
@@ -165,6 +166,7 @@ async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<strin
     const contexts = top.map((r): RetrievedContext => {
       const session = sessions.get(r.sessionId)!;
       return { sessionId: r.sessionId, timestamp: session.timestamp, content: session.content,
+        ...(session.additionalTimestamps ? { additionalTimestamps: session.additionalTimestamps } : {}),
         ...(session.turns ? { turns: session.turns } : {}) };
     });
     receipt.retrieval.sessions = top.map((r, i) => ({ rank: i + 1, sessionId: r.sessionId, score: r.score,

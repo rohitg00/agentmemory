@@ -605,6 +605,15 @@ describe("LongMemEval official reader variants", () => {
     expect(() => longMemEval({ cot: false, con: true })).toThrow(/json/);
   });
 
+  it("repeats a session recorded on several dates once per date, like the official haystack", () => {
+    const [first] = withTurns().haystack;
+    const repeated = { sessionId: first.id, timestamp: "2023/05/01 (Mon) 09:00", additionalTimestamps: ["2023/05/09 (Tue) 10:00"],
+      content: first.content, turns: first.turns };
+    const nl = longMemEval({ cot: false }).reader(item(), [repeated]).text;
+    expect(nl).toContain("### Session 1:\nSession Date: 2023/05/01 (Mon) 09:00");
+    expect(nl).toContain("### Session 2:\nSession Date: 2023/05/09 (Tue) 10:00\nSession Content:\n\n\nuser: " + first.turns![0].content.trim());
+  });
+
   it("writes a reading note per retrieved session and answers from the notes", async () => {
     const client = scripted(["note on tea", "note on Lot B", "Lot B", "yes"]);
     const run = options({ benchmark: longMemEval({ cot: false, historyFormat: "json", con: true }), items: [withTurns()], client, concurrency: 1 });

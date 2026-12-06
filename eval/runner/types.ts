@@ -6,6 +6,7 @@ export interface Turn {
 export interface Session {
   id: string;
   timestamp?: string;
+  additionalTimestamps?: string[];
   content: string;
   turns?: Turn[];
 }

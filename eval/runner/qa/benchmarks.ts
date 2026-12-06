@@ -119,8 +119,13 @@ function sessionString(context: RetrievedContext, format: HistoryFormat): string
   return context.turns.map((t) => "\n\n" + t.role + ": " + t.content.trim()).join("");
 }
 
+function eachSourceDate(context: RetrievedContext): RetrievedContext[] {
+  if (!context.additionalTimestamps || (!context.turns && context.note === undefined)) return [context];
+  return [context, ...context.additionalTimestamps.map((timestamp) => ({ ...context, timestamp }))];
+}
+
 export function longMemEvalHistory(contexts: RetrievedContext[], format: HistoryFormat = "nl"): string {
-  return byDate(contexts).map((c, i) =>
+  return byDate(contexts.flatMap(eachSourceDate)).map((c, i) =>
     "\n### Session " + (i + 1) + ":\nSession Date: " + (c.timestamp ?? "") + "\nSession Content:\n" + sessionString(c, format) + "\n").join("");
 }
 

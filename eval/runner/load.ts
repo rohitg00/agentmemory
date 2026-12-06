@@ -25,6 +25,7 @@ const questionSchema = z.object({
   timestamp: nonempty.optional(), answerability: z.enum(["answerable", "unanswerable"]).default("answerable"),
   goldSessionIds: z.array(nonempty), coalescedSources: z.number().int().nonnegative().optional(),
   haystack: z.array(z.object({ id: nonempty, content: z.string(), timestamp: nonempty.optional(),
+    additionalTimestamps: z.array(nonempty).optional(),
     turns: z.array(z.object({ role: nonempty, content: z.string() })).optional() })).min(1),
 });
 
@@ -50,6 +51,7 @@ export function isolateQuestion(input: Question): Question {
     ...q,
     goldSessionIds: [...new Set(q.goldSessionIds)].map((id) => mapping.get(id)!),
     haystack: q.haystack.map((s) => ({ id: mapping.get(s.id)!, content: s.content, timestamp: s.timestamp,
+      ...(s.additionalTimestamps ? { additionalTimestamps: s.additionalTimestamps } : {}),
       ...(s.turns ? { turns: s.turns } : {}) })),
   };
 }
@@ -67,6 +69,7 @@ function coalesceRepeatedSources(sessions: Session[]): Session[] {
   }
   return [...sources.values()].map(({ session, dates }) => ({
     ...session,
+    ...(dates.size > 1 ? { additionalTimestamps: [...dates].slice(1) } : {}),
     content: [...dates].slice(1).map((date) => "[Additional source session date: " + date + "]\n").join("") + session.content,
   }));
 }
