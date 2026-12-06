@@ -21,13 +21,17 @@ export function notFoundMarkdown(path: string): string {
   ].join("\n");
 }
 
-export function notFoundJson(path: string) {
+export const PROBLEM_CONTENT_TYPE = "application/problem+json";
+
+export function notFoundProblem(path: string) {
   return {
-    error: {
-      code: "not_found",
-      message: `No page or API exists at ${path} on agent-memory.dev.`,
-      hint: "agent-memory.dev hosts documentation only. The agentmemory REST API is self-hosted and runs on your machine at http://localhost:3111/agentmemory/*. Its OpenAPI description is at /openapi.json.",
-      docs: DOCS_LINK,
-    },
+    type: "about:blank",
+    title: "Not Found",
+    status: 404,
+    detail: `No page or API exists at ${path} on agent-memory.dev.`,
+    instance: path,
+    code: "not_found",
+    resolution: "agent-memory.dev hosts documentation only. The agentmemory REST API is self-hosted and runs on your machine at http://localhost:3111/agentmemory/*. Its OpenAPI description is at /openapi.json.",
+    docs: DOCS_LINK,
   };
 }
