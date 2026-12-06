@@ -10,20 +10,31 @@ export interface BuiltPrompt {
   json?: boolean;
 }
 
-export interface QaBenchmark {
-  name: "longmemeval-s" | "locomo";
+interface ReaderBenchmark {
   readerPromptSource: string;
-  judgePromptSource: string;
   defaultReaderModel: string;
-  defaultJudgeModel: string;
-  comparableJudgeModels: string[];
   readerMaxTokens: number;
-  judgeMaxTokens: number;
   reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
-  judge(item: QaItem, hypothesis: string): BuiltPrompt;
-  parseJudge(text: string): boolean;
   scores?(item: QaItem, hypothesis: string): Record<string, number>;
 }
+
+interface ModelJudgeBenchmark extends ReaderBenchmark {
+  name: "longmemeval-s" | "locomo";
+  judgePromptSource: string;
+  defaultJudgeModel: string;
+  comparableJudgeModels: string[];
+  judgeMaxTokens: number;
+  judge(item: QaItem, hypothesis: string): BuiltPrompt;
+  parseJudge(text: string): boolean;
+}
+
+export interface LocalScorerBenchmark extends ReaderBenchmark {
+  name: "personamem";
+  scorerSource: string;
+  scoreAnswer(gold: string, rawAnswer: string): boolean;
+}
+
+export type QaBenchmark = ModelJudgeBenchmark | LocalScorerBenchmark;
 
 export function fill(template: string, values: string[]): string {
   let index = 0;
@@ -68,7 +79,7 @@ export function longMemEvalJudgeTemplate(item: QaItem): { id: string; template: 
   throw new Error("No official LongMemEval judge prompt for question type " + item.type);
 }
 
-export function longMemEval(options: { cot: boolean }): QaBenchmark {
+export function longMemEval(options: { cot: boolean }): ModelJudgeBenchmark {
   return {
     name: "longmemeval-s",
     readerPromptSource: LONGMEMEVAL_SOURCE + ":src/generation/run_generation.py (" + (options.cot ? "cot" : "non-cot") + ", orig-session)",
@@ -164,7 +175,7 @@ export function parseLabel(text: string): boolean {
   return label === "CORRECT";
 }
 
-export function locomo(): QaBenchmark {
+export function locomo(): ModelJudgeBenchmark {
   return {
     name: "locomo",
     readerPromptSource: "agentmemory locomo-reader-v1, adapted from mem0ai/mem0@d85fcda0378e3e2ba8772705b075049484bd8fa8:evaluation/prompts.py ANSWER_PROMPT",

@@ -28,6 +28,13 @@ export interface DatasetReceipt {
   downloaded: boolean;
 }
 
+export interface DatasetBundleReceipt {
+  name: string;
+  revision: string;
+  files: DatasetReceipt[];
+  pinned: boolean;
+}
+
 export const LONGMEMEVAL_S: DatasetSpec = {
   name: "LongMemEval-S (cleaned)",
   url: "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/98d7416c24c778c2fee6e6f3006e7a073259d48f/longmemeval_s_cleaned.json",
