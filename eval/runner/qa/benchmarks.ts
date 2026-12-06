@@ -15,8 +15,7 @@ export interface BuiltPrompt {
   seed?: number;
 }
 
-interface BenchmarkBase {
-  name: "longmemeval-s" | "locomo" | "memoryagentbench";
+export interface QaBenchmarkConfig {
   readerPromptSource: string;
   judgePromptSource: string;
   defaultReaderModel: string;
@@ -28,13 +27,15 @@ interface BenchmarkBase {
   reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
 }
 
-export interface JudgedQaBenchmark extends BenchmarkBase {
+export interface JudgedQaBenchmark extends QaBenchmarkConfig {
+  name: "longmemeval-s" | "locomo";
   judge(item: QaItem, hypothesis: string): BuiltPrompt;
   parseJudge(text: string): boolean;
   scores?(item: QaItem, hypothesis: string): Record<string, number>;
 }
 
-export interface ScoredQaBenchmark extends BenchmarkBase {
+export interface ScoredQaBenchmark extends QaBenchmarkConfig {
+  name: "memoryagentbench";
   scope: string;
   retrievalUnit: string;
   contextSource: string;
@@ -45,7 +46,7 @@ export interface ScoredQaBenchmark extends BenchmarkBase {
   comparableModel(promptId: string, requested: string, reported?: string | null): boolean;
 }
 
-export type QaBenchmark = JudgedQaBenchmark | ScoredQaBenchmark;
+export type QaBenchmark = JudgedQaBenchmark | ScoredQaBenchmark | (QaBenchmarkConfig & { name: "beam" });
 
 export function fill(template: string, values: string[]): string {
   let index = 0;

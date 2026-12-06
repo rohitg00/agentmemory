@@ -1,14 +1,12 @@
 import type { Metadata } from "next";
 import { DocPage, Prose } from "@/components/site/Doc";
-import { openGraph } from "@/lib/seo";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
+  path: "/privacy",
   title: "Privacy",
-  description:
-    "What agentmemory records, where it keeps it, how long, what can leave your machine, and how to view and delete it.",
-  alternates: { canonical: "/privacy" },
-  openGraph: openGraph("/privacy"),
-};
+  description: "What agentmemory records, where it keeps it, how long, what can leave your machine, and how to view and delete it.",
+});
 
 export default function PrivacyPage() {
   return (

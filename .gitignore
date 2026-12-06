@@ -33,6 +33,8 @@ eval/data/longmemeval/
 eval/data/locomo/
 # MemoryAgentBench files and evaluator runtime are fetched on demand
 eval/data/memoryagentbench/
+# BEAM parquet downloads are fetched on demand at pinned revisions
+eval/data/beam/
 
 benchmark/results/capture-costs-*
 

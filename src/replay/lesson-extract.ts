@@ -59,7 +59,8 @@ function splitBlocks(text: string): TextBlock[] {
   const blocks: TextBlock[] = [];
   let lines: string[] = [];
   let listItem = false;
-  let itemContent = 0;
+  const items: number[] = [];
+  const itemContent = () => items[items.length - 1] ?? 0;
   let fence = "";
   let fenceIndent = 0;
   const flush = () => {
@@ -84,10 +85,10 @@ function splitBlocks(text: string): TextBlock[] {
       }
       fence = "";
     }
-    if (trimmed && indent < itemContent) itemContent = 0;
-    if (trimmed && lines.length === 0 && indent >= itemContent + 4) {
+    while (trimmed && items.length > 0 && indent < itemContent()) items.pop();
+    if (trimmed && lines.length === 0 && indent >= itemContent() + 4) {
       fence = "indented";
-      fenceIndent = itemContent;
+      fenceIndent = itemContent();
       continue;
     }
     const codeMarker = CODE_LIST_MARKER.exec(trimmed);
@@ -96,19 +97,20 @@ function splitBlocks(text: string): TextBlock[] {
       const padding = columnsOf(line.slice(0, markerEnd + codeMarker[1].length)) - columnsOf(line.slice(0, markerEnd));
       if (padding > 4) {
         flush();
-        itemContent = columnsOf(line.slice(0, markerEnd)) + 1;
+        items.push(columnsOf(line.slice(0, markerEnd)) + 1);
         fence = "indented";
-        fenceIndent = itemContent;
+        fenceIndent = itemContent();
         continue;
       }
     }
     const listMarker = LIST_MARKER.exec(trimmed);
-    if (listMarker) itemContent = columnsOf(line.slice(0, leading + listMarker[0].length));
+    const contentMarker = codeMarker ?? listMarker;
+    if (contentMarker) items.push(columnsOf(line.slice(0, leading + contentMarker[0].length)));
     const fenceMatch = CODE_FENCE.exec(trimmed) ?? (listMarker ? CODE_FENCE.exec(trimmed.slice(listMarker[0].length)) : null);
     if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
       flush();
       fence = fenceMatch[1];
-      fenceIndent = itemContent;
+      fenceIndent = itemContent();
       continue;
     }
     if (!trimmed) {
@@ -122,7 +124,7 @@ function splitBlocks(text: string): TextBlock[] {
       lines.push(trimmed.slice(marker[0].length));
       continue;
     }
-    if (lines.length === 0) listItem = itemContent > 0;
+    if (lines.length === 0) listItem = items.length > 0;
     lines.push(trimmed);
   }
   flush();

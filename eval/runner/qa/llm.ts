@@ -1,10 +1,10 @@
 export interface ChatRequest {
   model: string;
   prompt: string;
+  system?: string;
   temperature: number;
   maxTokens: number;
   json?: boolean;
-  system?: string;
   topP?: number;
   seed?: number;
 }
@@ -47,6 +47,7 @@ export function redact(text: string): string {
 
 const REASONING_MODEL = /^(?:[\w-]+\/)?(?:o\d|gpt-5)/i;
 const REASONING_ALLOWANCE = 4096;
+export const BUDGET_EXHAUSTED = "Reasoning model used its whole completion budget before finishing";
 
 export function requestSettings(model: string, temperature: number, maxTokens: number): Record<string, number> {
   return REASONING_MODEL.test(model)
