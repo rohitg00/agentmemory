@@ -12,7 +12,7 @@ const LESSON_START = new RegExp(`^[*_"'“‘(\\[]*(?:${TRIGGER_WORDS})(?![\\p{L
 
 const BLOCK_MARKER = /^(?:[-*+•]|\d{1,3}[.)]|#{1,6}|>)\s+/;
 const HEADING_MARKER = /^#{1,6}\s/;
-const LIST_MARKER = /^(?:[-*+•]|\d{1,3}[.)])(\s+)/;
+const LIST_MARKER = /^(?:[-*+]|\d{1,3}[.)])([ \t]+)/;
 const CODE_FENCE = /^(`{3,}|~{3,})(.*)$/;
 const SENTENCE_END = new Set([".", "!", "?"]);
 const SENTENCE_CLOSERS = new Set([")", "]", "\"", "'", "”", "’", "*", "_", "`"]);
@@ -58,6 +58,7 @@ function splitBlocks(text: string): TextBlock[] {
   const blocks: TextBlock[] = [];
   let lines: string[] = [];
   let listItem = false;
+  let itemContent = 0;
   let fence = "";
   let fenceIndent = 0;
   const flush = () => {
@@ -82,20 +83,25 @@ function splitBlocks(text: string): TextBlock[] {
       }
       fence = "";
     }
+    if (trimmed && indent < itemContent) itemContent = 0;
     const listMarker = LIST_MARKER.exec(trimmed);
-    const markerEnd = listMarker ? leading + listMarker[0].length - listMarker[1].length : 0;
-    const padding = listMarker ? columnsOf(line.slice(0, markerEnd + listMarker[1].length)) - columnsOf(line.slice(0, markerEnd)) : 0;
-    if (listMarker && padding > 4) {
-      flush();
-      fence = "indented";
-      fenceIndent = columnsOf(line.slice(0, markerEnd)) + 1;
-      continue;
+    if (listMarker) {
+      const markerEnd = leading + listMarker[0].length - listMarker[1].length;
+      const padding = columnsOf(line.slice(0, markerEnd + listMarker[1].length)) - columnsOf(line.slice(0, markerEnd));
+      if (padding > 4) {
+        flush();
+        itemContent = columnsOf(line.slice(0, markerEnd)) + 1;
+        fence = "indented";
+        fenceIndent = itemContent;
+        continue;
+      }
+      itemContent = columnsOf(line.slice(0, leading + listMarker[0].length));
     }
     const fenceMatch = CODE_FENCE.exec(trimmed) ?? (listMarker ? CODE_FENCE.exec(trimmed.slice(listMarker[0].length)) : null);
     if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
       flush();
       fence = fenceMatch[1];
-      fenceIndent = listMarker && !CODE_FENCE.test(trimmed) ? columnsOf(line.slice(0, leading + listMarker[0].length)) : 0;
+      fenceIndent = itemContent;
       continue;
     }
     if (!trimmed) {
@@ -109,6 +115,7 @@ function splitBlocks(text: string): TextBlock[] {
       lines.push(trimmed.slice(marker[0].length));
       continue;
     }
+    if (lines.length === 0) listItem = itemContent > 0;
     lines.push(trimmed);
   }
   flush();

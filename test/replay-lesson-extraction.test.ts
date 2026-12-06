@@ -184,6 +184,26 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
   });
 
+  it("measures a fence opened on a list continuation line from the item's content column", () => {
+    const bullet = "- Example\n    ```text\n    sample output\n    ```\nAlways validate input before saving it.";
+    expect(extractLessonSentences(bullet)).toEqual(["Always validate input before saving it."]);
+    const ordered = "1.  Sample configuration:\n\n    ```text\n    always inside the example.\n    ```\nAlways validate input before saving it.";
+    expect(extractLessonSentences(ordered)).toEqual(["Always validate input before saving it."]);
+  });
+
+  it("keeps prose bullets aligned with tabs or Unicode spaces", () => {
+    expect(extractLessonSentences("•\t\tAlways validate input before saving it.")).toEqual(["Always validate input before saving it."]);
+    expect(extractLessonSentences("- \u2003\u2003\u2003\u2003Always validate input before saving it.")).toEqual([
+      "Always validate input before saving it.",
+    ]);
+  });
+
+  it("keeps a list item's paragraph that follows its indented code", () => {
+    expect(extractLessonSentences("-     example.\n  Always validate input before saving it")).toEqual([
+      "Always validate input before saving it",
+    ]);
+  });
+
   it("closes a list-item fence on its own indented closer", () => {
     const text = "- ```text\n  always inside the example.\n  ```\n- Always validate input before saving it.";
     expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
