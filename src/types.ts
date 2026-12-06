@@ -139,6 +139,12 @@ export type ObservationType =
   | "image"
   | "other";
 
+export interface ImageRefOwner {
+  ownerId: string;
+  imageRef: string;
+  createdAt: string;
+}
+
 export interface Memory {
   id: string;
   createdAt: string;

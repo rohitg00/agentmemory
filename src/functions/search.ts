@@ -417,64 +417,81 @@ function getRebuildEmbedBatchSize(): number {
 // first; importers add. When no embedding provider is configured it skips
 // the vector enqueue entirely, so a keyless install never allocates embed
 // jobs it would immediately discard.
-export async function indexRecords(
+export async function indexRecordKeywords(
   observations: CompressedObservation[],
   memories: Memory[],
-): Promise<number> {
+): Promise<{ count: number; vectorJobs: VectorBackfillJob[] }> {
   const idx = getSearchIndex()
   const vectorEnabled = Boolean(vectorIndex && currentEmbeddingProvider)
-  const batchSize = getRebuildEmbedBatchSize()
-  const revisions = new Map<Memory | CompressedObservation, SearchIndexRevision>()
   let count = 0
+  const vectorJobs: VectorBackfillJob[] = []
   for (const memory of memories) {
     if (memory.isLatest === false || !memory.title || !memory.content) continue
     idx.add(memoryToObservation(memory), "memory")
-    if (vectorEnabled) revisions.set(memory, idx.watchRevision(memory.id))
     count++
+    if (vectorEnabled) {
+      vectorJobs.push({
+        id: memory.id,
+        revision: idx.watchRevision(memory.id),
+        sessionId: memory.sessionIds?.[0] ?? 'memory',
+        text: observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }),
+        context: { kind: "memory", logId: memory.id },
+      })
+    }
   }
   for (const obs of observations) {
     if (!obs.title || !obs.narrative) continue
     idx.add(obs)
-    if (vectorEnabled) revisions.set(obs, idx.watchRevision(obs.id))
     count++
+    if (vectorEnabled) {
+      vectorJobs.push({
+        id: obs.id,
+        revision: idx.watchRevision(obs.id),
+        sessionId: obs.sessionId,
+        text: observationEmbedText(obs),
+        context: { kind: "observation", logId: obs.id },
+      })
+    }
   }
   if (count > 0) scheduleIndexSave()
+  return { count, vectorJobs }
+}
+
+export async function indexVectorJobs(vectorJobs: VectorBackfillJob[]): Promise<void> {
+  const batchSize = getRebuildEmbedBatchSize()
   const pending: VectorBackfillJob[] = []
   const flush = async (): Promise<void> => {
     if (pending.length === 0) return
     await vectorIndexAddBatchGuarded(pending)
     pending.length = 0
   }
-  const enqueue = async (job: VectorBackfillJob): Promise<void> => {
-    pending.push(job)
-    if (pending.length >= batchSize) await flush()
-  }
   try {
-    for (const memory of memories) {
-      const revision = revisions.get(memory)
-      if (!revision?.isCurrent()) continue
-      await enqueue({
-        id: memory.id, revision,
-        sessionId: memory.sessionIds?.[0] ?? 'memory',
-        text: observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }),
-        context: { kind: "memory", logId: memory.id },
-      })
-    }
-    for (const obs of observations) {
-      const revision = revisions.get(obs)
-      if (!revision?.isCurrent()) continue
-      await enqueue({
-        id: obs.id, revision, sessionId: obs.sessionId,
-        text: observationEmbedText(obs),
-        context: { kind: "observation", logId: obs.id },
-      })
+    for (const job of vectorJobs) {
+      if (!job.revision?.isCurrent()) continue
+      pending.push(job)
+      if (pending.length >= batchSize) await flush()
     }
     await flush()
-    if (count > 0 && vectorEnabled) scheduleIndexSave()
+    if (vectorJobs.length > 0) scheduleIndexSave()
   } finally {
-    for (const revision of revisions.values()) revision.release()
+    for (const job of vectorJobs) job.revision?.release()
   }
-  return count
+}
+
+// Shared BM25 + batched-vector indexing for a set of records. The full
+// rebuild and every import path (export-import, jsonl replay) funnel
+// through this so they index identically and none can silently skip the
+// vector side. It does NOT clear the index — callers that rebuild clear
+// first; importers add. When no embedding provider is configured it skips
+// the vector enqueue entirely, so a keyless install never allocates embed
+// jobs it would immediately discard.
+export async function indexRecords(
+  observations: CompressedObservation[],
+  memories: Memory[],
+): Promise<number> {
+  const prepared = await indexRecordKeywords(observations, memories)
+  await indexVectorJobs(prepared.vectorJobs)
+  return prepared.count
 }
 
 export async function findUnindexedObservations(

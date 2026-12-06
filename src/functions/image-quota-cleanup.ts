@@ -73,6 +73,22 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
               return;
             }
 
+            const { hasRemainingImageReference } = await import("./image-refs.js");
+            let stillReferenced = false;
+            try {
+              stillReferenced = await hasRemainingImageReference(kv, f.filePath);
+            } catch (err) {
+              logger.error("Failed to reconcile image references; skipping eviction", {
+                filePath: f.filePath,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              return;
+            }
+            if (stillReferenced) {
+              await kv.set(KV.imageRefs, f.filePath, 1);
+              return;
+            }
+
             const { deletedBytes } = await deleteImage(f.filePath);
             if (deletedBytes > 0) {
               sdk.trigger({
