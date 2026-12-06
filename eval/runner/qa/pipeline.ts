@@ -385,6 +385,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
   const readerOfChoice = !!benchmark.openReaderChoice && PROVIDER_API_ENDPOINTS.includes(readerEndpoint);
   const standardReader = readerOfChoice ? options.readerModel : benchmark.defaultReaderModel;
   const readerResponseModels = [...new Set(receipts.flatMap((r) => r.reader?.responseModel ? [r.reader.responseModel] : []))];
+  const noteResponseModels = [...new Set(receipts.flatMap((r) => (r.notes ?? []).flatMap((n) => n.responseModel ? [n.responseModel] : [])))];
   const blockers = [
     options.mock && (localScoring ? "mock reader" : "mock reader and judge"),
     source.dirty && "uncommitted changes in the working tree",
@@ -399,6 +400,8 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       r.reader.responseModel === standardReader)) &&
       (readerOfChoice ? "endpoint answered with a reader model other than the requested reader" :
         "endpoint answered with a reader model other than the standard reader"),
+    noteResponseModels.some((m) => !(readerOfChoice ? isSnapshotOf(options.readerModel, m) : m === standardReader)) &&
+      "endpoint answered with a note model other than the requested reader",
     !options.mock && mainClientUsed && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
     !options.mock && !PROVIDER_API_ENDPOINTS.includes(readerEndpoint) && (!mainClientUsed || readerEndpoint !== options.client.endpoint) &&
       "reader uses a non-standard model endpoint",
@@ -413,6 +416,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       ...scored.summarize(receipts) } : summary),
     ...(benchmark.name === "beam" ? { beamScore: summarizeBeam(receipts) } : {}),
     readerModel: options.readerModel, ...(benchmark.readerMode ? { readerMode: benchmark.readerMode } : {}), readerResponseModels,
+    ...(benchmark.note ? { noteResponseModels } : {}),
     comparable: blockers.length === 0, comparableBlockers: blockers, finishedAt: new Date().toISOString(),
     claim: blockers.length ? "Not leaderboard-comparable: " + blockers.join("; ") + "." :
       "Full pinned benchmark run with standard retrieval and model settings; cite with manifest.json and receipts.ndjson.",

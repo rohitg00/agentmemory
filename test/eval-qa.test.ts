@@ -298,12 +298,18 @@ describe("QA pipeline receipts", () => {
         "endpoint answered with a reader model other than the standard reader", "uses a non-standard model endpoint"] },
     { name: "custom endpoint", endpoint: "https://example.test/v1", reason: "uses a non-standard model endpoint" },
     { name: "official chain-of-thought prompt", cot: true, reason: null },
+    { name: "official reading notes", con: true, reason: null },
+    { name: "notes answered by another model", con: true, noteReported: "other",
+      reason: "endpoint answered with a note model other than the requested reader" },
     { name: "adversarial LoCoMo", adversarial: true, reason: "includes LoCoMo adversarial questions" },
-  ])("assesses comparability with $name", async ({ k, reader, reported, endpoint, cot, adversarial, reason }) => {
-    const benchmark = adversarial ? locomo() : longMemEval({ cot: cot ?? false });
+  ])("assesses comparability with $name", async ({ k, reader, reported, noteReported, endpoint, cot, con, adversarial, reason }) => {
+    const benchmark = adversarial ? locomo() : longMemEval({ cot: cot ?? false, ...(con ? { historyFormat: "json", con } : {}) });
     const client: ChatClient = {
       endpoint: endpoint ?? DEFAULT_BASE_URL,
       async complete(request) {
+        if (request.prompt.startsWith("I will give you a chat history")) {
+          return { text: "note", responseModel: noteReported ?? benchmark.defaultReaderModel, usage: null, requestId: null, latencyMs: 1, attempts: 1 };
+        }
         const isReader = request.maxTokens === benchmark.readerMaxTokens && (!adversarial || !request.json);
         return {
           text: isReader ? "Lot B" : adversarial ? '{"label":"CORRECT"}' : "yes",
@@ -314,7 +320,8 @@ describe("QA pipeline receipts", () => {
     };
     const run = options({
       benchmark, client, k: k ?? 10, readerModel: reader ?? benchmark.defaultReaderModel,
-      judgeModel: benchmark.defaultJudgeModel, items: [item(adversarial ? { category: 5 } : {})],
+      judgeModel: benchmark.defaultJudgeModel, items: [item(adversarial ? { category: 5 } : con ? { haystack: item().haystack.map((s) => ({ ...s,
+        turns: [{ role: "user", content: s.content }] })) } : {})],
     });
     await runQa(run);
     const source = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8")).source;
