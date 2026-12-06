@@ -1,0 +1,236 @@
+const LESSON_MIN_LENGTH = 20;
+const LESSON_MAX_LENGTH = 220;
+const LESSON_MIN_WORDS = 4;
+
+const TRIGGER_WORDS = "always|never|don['’]?t|do not|make sure|remember to|prefer|avoid|note:|caveat:|warning:";
+const LESSON_TRIGGER = new RegExp(
+  `(?<![\\p{L}\\p{N}_\\-\\[\\]/|.\`@#$])(?:${TRIGGER_WORDS})(?![\\p{L}\\p{N}_\\-\\[\\]/|\`$]|\\.[\\p{L}\\p{N}])`,
+  "iu",
+);
+
+const LESSON_START = new RegExp(`^[*_"'“‘(\\[]*(?:${TRIGGER_WORDS})(?![\\p{L}\\p{N}_])`, "iu");
+
+const BLOCK_MARKER = /^(?:[-*+•]|\d{1,3}[.)]|#{1,6}|>)\s+/;
+const HEADING_MARKER = /^#{1,6}\s/;
+const LIST_MARKER = /^(?:[-*+•]|\d{1,3}[.)])\s+/;
+const CODE_FENCE = /^(`{3,}|~{3,})(.*)$/;
+const SENTENCE_END = new Set([".", "!", "?"]);
+const SENTENCE_CLOSERS = new Set([")", "]", "\"", "'", "”", "’", "*", "_", "`"]);
+const LEADING_ABBREVIATIONS = new Set([
+  "e.g", "i.e", "vs", "cf", "approx", "incl", "esp", "resp",
+  "mr", "mrs", "ms", "dr", "prof", "st", "sr", "no", "fig",
+]);
+const CLOSING_ABBREVIATIONS = new Set(["etc", "al", "jr", "inc", "ltd", "co", "corp"]);
+const INITIALISM = /^(?:\p{L}\.)+\p{L}$/u;
+const DANGLING_WORDS = new Set([
+  "and", "or", "but", "nor", "to", "of", "the", "a", "an", "with", "for", "from", "into",
+  "by", "as", "if", "than", "because", "unless", "until", "never", "always", "your", "their",
+  "its", "our", "my", "versus",
+]);
+const DANGLING_END = /(?:…|\.\.\.|[,:;—–\-/&])$/;
+const TRAILING_SENTENCE_MARKS = /[.!*_`"'”’)\]\s]+$/;
+const QUESTION_END = /\?[*_`"'”’)\]\s]*$/;
+
+interface TextBlock {
+  text: string;
+  listItem: boolean;
+}
+
+interface Sentence {
+  text: string;
+  terminator: "." | "!" | "?" | "ambiguous" | null;
+  uncertainStart: boolean;
+}
+
+type Boundary = "continue" | "split" | "ambiguous";
+
+function isSpace(ch: string): boolean {
+  return /\s/.test(ch);
+}
+
+function splitBlocks(text: string): TextBlock[] {
+  const blocks: TextBlock[] = [];
+  let lines: string[] = [];
+  let listItem = false;
+  let fence = "";
+  const flush = () => {
+    if (lines.length > 0) blocks.push({ text: lines.join(" "), listItem });
+    lines = [];
+    listItem = false;
+  };
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    const trimmed = line.trim();
+    const fenceMatch = CODE_FENCE.exec(trimmed) ?? CODE_FENCE.exec(trimmed.replace(LIST_MARKER, ""));
+    if (fence) {
+      if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length && !fenceMatch[2].trim()) fence = "";
+      continue;
+    }
+    if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
+      flush();
+      fence = fenceMatch[1];
+      continue;
+    }
+    if (!trimmed) {
+      flush();
+      continue;
+    }
+    const marker = BLOCK_MARKER.exec(trimmed);
+    if (marker) {
+      flush();
+      listItem = !HEADING_MARKER.test(trimmed);
+      lines.push(trimmed.slice(marker[0].length));
+      continue;
+    }
+    lines.push(trimmed);
+  }
+  flush();
+  return blocks;
+}
+
+function tokenBeforeDot(text: string, start: number, dot: number): string {
+  let from = dot;
+  while (from > start && dot - from < 12 && !isSpace(text[from - 1])) from--;
+  if (from > start && !isSpace(text[from - 1])) return "";
+  return text.slice(from, dot).replace(/^[("'“‘[]+/, "");
+}
+
+function boundaryAfterDot(text: string, start: number, dot: number, next: number): Boundary {
+  const token = tokenBeforeDot(text, start, dot);
+  if (!token) return "split";
+  const lower = token.toLowerCase();
+  const following = text[next];
+  if (lower === "no" && /[\d#]/.test(following)) return "continue";
+  if (lower === "no") return /\p{Lu}/u.test(following) ? "ambiguous" : "split";
+  if (LEADING_ABBREVIATIONS.has(lower)) return "continue";
+  const abbreviated = CLOSING_ABBREVIATIONS.has(lower) || INITIALISM.test(token) || /^\p{Lu}$/u.test(token);
+  if (!abbreviated) return "split";
+  return /\p{Lu}/u.test(following) ? "ambiguous" : "continue";
+}
+
+function codeSpanAt(text: string, open: number, unmatchedRuns: Set<number>): { next: number; closed: boolean } {
+  let after = open;
+  while (after < text.length && text[after] === "`") after++;
+  const size = after - open;
+  if (unmatchedRuns.has(size)) return { next: after, closed: false };
+  const delimiter = "`".repeat(size);
+  let search = after;
+  for (;;) {
+    const found = text.indexOf(delimiter, search);
+    if (found < 0) {
+      unmatchedRuns.add(size);
+      return { next: after, closed: false };
+    }
+    let end = found + size;
+    if (text[end] !== "`") return { next: end, closed: true };
+    while (end < text.length && text[end] === "`") end++;
+    search = end;
+  }
+}
+
+function maskInlineCode(text: string): string {
+  const unmatchedRuns = new Set<number>();
+  let masked = "";
+  let from = 0;
+  for (let at = text.indexOf("`"); at >= 0; at = text.indexOf("`", from)) {
+    if (text[at - 1] === "\\") {
+      masked += text.slice(from, at - 1) + "'";
+      from = at + 1;
+      continue;
+    }
+    const span = codeSpanAt(text, at, unmatchedRuns);
+    masked += text.slice(from, at) + (span.closed ? " code " : text.slice(at, span.next));
+    from = span.next;
+  }
+  return masked + text.slice(from);
+}
+
+function splitSentences(block: string): Sentence[] {
+  const sentences: Sentence[] = [];
+  const n = block.length;
+  let start = 0;
+  let i = 0;
+  let uncertainStart = false;
+  const unmatchedRuns = new Set<number>();
+  while (i < n) {
+    if (block[i] === "`") {
+      i = block[i - 1] === "\\" ? i + 1 : codeSpanAt(block, i, unmatchedRuns).next;
+      continue;
+    }
+    if (!SENTENCE_END.has(block[i])) {
+      i++;
+      continue;
+    }
+    const mark = block[i];
+    let end = i + 1;
+    while (end < n && SENTENCE_END.has(block[end])) end++;
+    while (end < n && SENTENCE_CLOSERS.has(block[end])) end++;
+    if (end < n && !isSpace(block[end])) {
+      i = end;
+      continue;
+    }
+    let next = end;
+    while (next < n && isSpace(block[next])) next++;
+    const boundary = next < n && mark === "." && end === i + 1 ? boundaryAfterDot(block, start, i, next) : "split";
+    if (boundary === "continue") {
+      i = next;
+      continue;
+    }
+    const question = block.slice(i, end).includes("?");
+    const terminator = boundary === "ambiguous" ? "ambiguous" : question ? "?" : (mark as "." | "!");
+    sentences.push({ text: block.slice(start, end).trim(), terminator, uncertainStart });
+    uncertainStart = boundary === "ambiguous";
+    start = next;
+    i = next;
+  }
+  const rest = block.slice(start).trim();
+  if (rest) sentences.push({ text: rest, terminator: null, uncertainStart });
+  return sentences;
+}
+
+function countOf(text: string, needle: string): number {
+  let count = 0;
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) count++;
+  return count;
+}
+
+function bracketsPaired(text: string): boolean {
+  const open: string[] = [];
+  for (const ch of text) {
+    if (ch === "(" || ch === "[") open.push(ch);
+    else if (ch === ")" && open.pop() !== "(") return false;
+    else if (ch === "]" && open.pop() !== "[") return false;
+  }
+  return open.length === 0;
+}
+
+export function isUsableLesson(content: string): boolean {
+  const text = content.trim();
+  if (text.length < LESSON_MIN_LENGTH || text.length > LESSON_MAX_LENGTH) return false;
+  if (text.split(/\s+/).length < LESSON_MIN_WORDS) return false;
+  const prose = maskInlineCode(text);
+  if (QUESTION_END.test(prose)) return false;
+  if (countOf(prose, "**") % 2 !== 0) return false;
+  if (prose.includes("`")) return false;
+  if (!bracketsPaired(prose)) return false;
+  if (DANGLING_END.test(text)) return false;
+  const body = text.replace(TRAILING_SENTENCE_MARKS, "");
+  if (DANGLING_END.test(body)) return false;
+  const lastWord = body.slice(body.lastIndexOf(" ") + 1).toLowerCase();
+  return !DANGLING_WORDS.has(lastWord);
+}
+
+export function extractLessonSentences(text: string): string[] {
+  const lessons: string[] = [];
+  for (const block of splitBlocks(text)) {
+    for (const sentence of splitSentences(block.text)) {
+      if (sentence.terminator === "?" || sentence.terminator === "ambiguous") continue;
+      if (sentence.terminator === null && !block.listItem) continue;
+      if (sentence.uncertainStart && !LESSON_START.test(sentence.text)) continue;
+      if (sentence.text.length > LESSON_MAX_LENGTH * 2) continue;
+      const candidate = sentence.text.replace(/\s+/g, " ");
+      if (LESSON_TRIGGER.test(maskInlineCode(candidate)) && isUsableLesson(candidate)) lessons.push(candidate);
+    }
+  }
+  return lessons;
+}
+
