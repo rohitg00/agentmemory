@@ -17,6 +17,7 @@ export interface QaItem {
   timestamp?: string;
   answerability: "answerable" | "unanswerable";
   goldSessionIds: string[];
+  unresolvedEvidence?: string[];
   haystack: Session[];
   speakers?: string[];
 }
@@ -77,6 +78,7 @@ export interface QaReceipt {
     latencyMs: number;
     hit: boolean | null;
     recallAll: boolean | null;
+    unresolvedEvidence?: string[];
     contextChars: number;
     sessions: Array<{ rank: number; sessionId: string; score: number; timestamp: string | null; gold: boolean; contentSha256: string }>;
   };
@@ -135,7 +137,8 @@ async function evaluate(options: QaRunOptions, item: QaItem, state: unknown, ing
     });
     receipt.retrieval.sessions = top.map((r, i) => ({ rank: i + 1, sessionId: r.sessionId, score: r.score,
       timestamp: contexts[i].timestamp ?? null, gold: gold.has(r.sessionId), contentSha256: sha256(contexts[i].content) }));
-    if (gold.size) {
+    if (item.unresolvedEvidence?.length) receipt.retrieval.unresolvedEvidence = item.unresolvedEvidence;
+    else if (gold.size) {
       const found = receipt.retrieval.sessions.filter((s) => s.gold).length;
       receipt.retrieval.hit = found > 0;
       receipt.retrieval.recallAll = found === gold.size;
@@ -144,12 +147,12 @@ async function evaluate(options: QaRunOptions, item: QaItem, state: unknown, ing
     phase = "answer";
     receipt.reader = await call(options.client, options.readerModel, benchmark.reader(item, contexts), benchmark.readerMaxTokens);
     const hypothesis = receipt.reader.output.trim();
+    receipt.scores = benchmark.scores?.(item, hypothesis) ?? {};
     phase = "judge";
     const judged = await call(options.client, options.judgeModel, benchmark.judge(item, hypothesis), benchmark.judgeMaxTokens);
     receipt.judge = { ...judged, correct: false };
     receipt.judge.correct = benchmark.parseJudge(judged.output);
     receipt.correct = receipt.judge.correct;
-    receipt.scores = benchmark.scores?.(item, hypothesis) ?? {};
   } catch (error) {
     receipt.status = "error";
     receipt.phase = phase;
@@ -267,7 +270,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       try {
         await adapter.teardown(state);
       } catch (error) {
-        results = results.map((r) => ({ ...r, status: "error" as const, phase: "teardown" as const,
+        results = results.map((r) => ({ ...r, status: "error" as const, phase: "teardown" as const, correct: false,
           error: [r.error, errorText(error)].filter(Boolean).join("; ").slice(0, 500) }));
       }
     }

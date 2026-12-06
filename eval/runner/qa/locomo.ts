@@ -55,15 +55,16 @@ export function loadLocomo(path: string, options: LocomoOptions): QaItem[] {
       const adversarial = qa.category === 5;
       if (adversarial && !options.includeAdversarial) return [];
       if (!adversarial && qa.answer === undefined) throw new Error("LoCoMo " + s.sample_id + " question " + index + " has no answer");
-      const gold = [...new Set((qa.evidence ?? []).map((e) => /^D(\d+):/.exec(e.trim())?.[1])
-        .filter((n): n is string => n !== undefined).map((n) => ids.get(Number(n)))
-        .filter((id): id is string => id !== undefined))];
+      const evidence = (qa.evidence ?? []).map((e) => ({ raw: e, id: ids.get(Number(/^D(\d+):\d+$/.exec(e.trim())?.[1])) }));
+      const gold = [...new Set(evidence.flatMap((e) => e.id ? [e.id] : []))];
+      const unresolvedEvidence = evidence.flatMap((e) => e.id ? [] : [e.raw]);
       return [{
         id: s.sample_id + ":" + index, groupKey: s.sample_id, type: LOCOMO_CATEGORIES[qa.category],
         category: qa.category, question: qa.question,
         answer: adversarial ? ADVERSARIAL_GOLD : String(qa.answer),
         answerability: adversarial ? "unanswerable" : "answerable",
         goldSessionIds: adversarial ? [] : gold, haystack, speakers,
+        ...(!adversarial && unresolvedEvidence.length ? { unresolvedEvidence } : {}),
       }];
     });
   });

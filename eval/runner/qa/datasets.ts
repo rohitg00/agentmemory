@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -66,16 +66,19 @@ export async function ensureDataset(spec: DatasetSpec, path: string, options: En
   if (!existsSync(target)) {
     if (!options.download) throw new Error(spec.name + " not found at " + target + "; download it from " + spec.url);
     mkdirSync(dirname(target), { recursive: true });
-    const partial = target + ".partial";
-    const response = await (options.fetchImpl ?? fetch)(spec.url);
-    if (!response.ok || !response.body) throw new Error("Download of " + spec.name + " failed with HTTP " + response.status);
-    await pipeline(Readable.fromWeb(response.body as unknown as WebReadableStream), createWriteStream(partial));
-    const digest = await streamDigest(partial);
-    if (digest !== spec.sha256) {
+    const partial = target + "." + process.pid + "-" + randomUUID() + ".partial";
+    try {
+      const response = await (options.fetchImpl ?? fetch)(spec.url);
+      if (!response.ok || !response.body) throw new Error("Download of " + spec.name + " failed with HTTP " + response.status);
+      await pipeline(Readable.fromWeb(response.body as unknown as WebReadableStream), createWriteStream(partial));
+      const digest = await streamDigest(partial);
+      if (digest !== spec.sha256 && !options.allowUnpinned) {
+        throw new Error(spec.name + " download has SHA256 " + digest + ", expected " + spec.sha256);
+      }
+      renameSync(partial, target);
+    } finally {
       rmSync(partial, { force: true });
-      throw new Error(spec.name + " download has SHA256 " + digest + ", expected " + spec.sha256);
     }
-    renameSync(partial, target);
     downloaded = true;
   }
   const sha256 = await streamDigest(target);
