@@ -96,6 +96,20 @@ describe("BEAM loading and judging", () => {
     expect(history[2].content).toBe("user: second plan");
   });
 
+  it("uses the official reference fields instead of substituting rubric text", () => {
+    const probe = { question: "What was discussed?", rubric: ["Independent grading criterion"] };
+    const items = beamQuestions("c", {
+      information_extraction: [{ ...probe, answer: "My first sprint ends on March 29." }],
+      summarization: [{ ...probe, ideal_summary: "The project progressed from setup to launch." }],
+      instruction_following: [{ ...probe, expected_compliance: "Respond with syntax-highlighted examples." }],
+    });
+    expect(items.map(({ answer }) => answer)).toEqual([
+      "My first sprint ends on March 29.", "The project progressed from setup to launch.", "Respond with syntax-highlighted examples.",
+    ]);
+    expect(items.every(({ rubric }) => rubric?.[0] === probe.rubric[0])).toBe(true);
+    expect(() => beamQuestions("c", { information_extraction: [probe] })).toThrow(/reference answer/);
+  });
+
   it("validates the official grade scale and computes tie-adjusted event ordering", () => {
     expect(parseNugget('```json\n{"score":0.5,"reason":"partial"}\n```')).toEqual({ score: 0.5, reason: "partial" });
     expect(() => parseNugget('{"score":0.25,"reason":"invalid"}')).toThrow(/score/);
@@ -120,7 +134,8 @@ describe("BEAM loading and judging", () => {
     expect(read("manifest.json")).toMatchObject({ command: { invocation }, source: { revision: expect.stringMatching(/^[a-f0-9]{40}$/) },
       dataset: loaded.dataset, reader: { model: "beam-reader" }, judge: { model: beam.defaultJudgeModel } });
     expect(read("receipts.ndjson")).toMatchObject({
-      question: "What color is the observatory access badge?", retrieval: { sessions: [
+      question: "What color is the observatory access badge?", goldAnswer: "Turquoise.", rubric: ["turquoise", "observatory"],
+      retrieval: { sessions: [
         expect.objectContaining({ sessionId: "smoke/chunk-2" }), expect.objectContaining({ sessionId: "smoke/chunk-1" }),
       ] }, reader: { output: "Turquoise" },
       rubricJudge: { nuggets: [

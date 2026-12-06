@@ -94,9 +94,9 @@ export function beamQuestions(groupKey: string, probes: unknown): QaItem[] {
       const q = object(raw, "question");
       const id = groupKey + "/" + type + "-" + (index + 1);
       const rubric = list(q.rubric, id + " rubric").map((nugget) => string(nugget, id + " nugget"));
-      const reference = q.ideal_answer ?? q.ideal_response;
+      const reference = q.answer ?? q.ideal_answer ?? q.ideal_response ?? q.ideal_summary ?? q.expected_compliance;
       const answer = Array.isArray(reference) ? reference.map((entry) => string(entry, id + " reference event")).join("\n")
-        : typeof reference === "string" ? reference : rubric.join("\n");
+        : string(reference, id + " reference answer");
       return {
         id, groupKey, type, question: string(q.question, id + " question"), answer, rubric,
         answerability: type === "abstention" ? "unanswerable" : "answerable",

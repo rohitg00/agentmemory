@@ -129,8 +129,9 @@ uses normalized Kendall τ-b after judge-assisted event matching; the receipts
 still include the event-ordering nugget grades. Scores are averaged within
 each conversation by ability, then across conversations and across abilities.
 Failed questions suppress the BEAM aggregate. Per-question receipts contain
-the retrieved chunk IDs, answer, and every judge call with its nugget score
-and rationale or event-match verdict. The manifest also records the command,
+the retrieved chunk IDs, generated answer, dataset reference (or expected
+compliance), separate rubric, and each judge call's nugget score and rationale
+or event-match verdict. The manifest also records the command,
 git commit and model IDs. A subset, mock run or nonstandard judge is marked
 non-comparable.
 

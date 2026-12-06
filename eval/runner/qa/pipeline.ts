@@ -73,6 +73,7 @@ export interface QaReceipt {
   error?: string;
   question: string;
   goldAnswer: string;
+  rubric?: string[];
   retrieval: {
     adapter: string;
     k: number;
@@ -118,6 +119,7 @@ function emptyReceipt(item: QaItem, adapter: string, k: number, ingestionMs: num
   return {
     questionId: item.id, groupKey: item.groupKey, questionType: item.type, category: item.category ?? null,
     answerability: item.answerability, status: "ok", question: item.question, goldAnswer: item.answer,
+    ...(item.rubric ? { rubric: item.rubric } : {}),
     retrieval: { adapter, k, ingestionMs, latencyMs: 0, hit: null, recallAll: null, contextChars: 0, sessions: [] },
     reader: null, judge: null, correct: false, scores: {},
   };
