@@ -65,7 +65,7 @@ export class LocalSandbox implements Sandbox {
   private composePid?: number;
   private env: NodeJS.ProcessEnv = {};
 
-  constructor(private readonly ownerSignal?: AbortSignal) {}
+  constructor(private readonly ownerSignal?: AbortSignal, private readonly heapMiB?: number) {}
 
   async start(): Promise<void> {
     this.ownerSignal?.throwIfAborted();
@@ -93,7 +93,8 @@ export class LocalSandbox implements Sandbox {
       SNAPSHOT_DIR: join(this.directory, "snapshots"),
     };
     const fd = openSync(this.log, "a");
-    this.child = spawn(process.execPath, [cli, "--port", String(this.port), "--data-dir", join(this.directory, "state")], {
+    const nodeFlags = this.heapMiB ? ["--max-old-space-size=" + this.heapMiB] : [];
+    this.child = spawn(process.execPath, [...nodeFlags, cli, "--port", String(this.port), "--data-dir", join(this.directory, "state")], {
       cwd: this.directory, env: this.env, detached: true, stdio: ["ignore", fd, fd],
     });
     closeSync(fd);
@@ -227,8 +228,8 @@ function onTerminate(): never { process.exit(143); }
 
 process.once("exit", () => { for (const sandbox of active) sandbox.forceStop(); });
 
-export async function startSandbox(ownerSignal?: AbortSignal): Promise<LocalSandbox> {
-  const sandbox = new LocalSandbox(ownerSignal);
+export async function startSandbox(ownerSignal?: AbortSignal, heapMiB?: number): Promise<LocalSandbox> {
+  const sandbox = new LocalSandbox(ownerSignal, heapMiB);
   try {
     await sandbox.start();
     return sandbox;
