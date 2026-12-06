@@ -1,7 +1,7 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV, fingerprintId } from "../state/schema.js";
-import type { Lesson } from "../types.js";
+import type { Facet, Lesson } from "../types.js";
 import { SearchIndex } from "../state/search-index.js";
 import { lessonToObservation } from "../state/memory-utils.js";
 import { auditQueryDetails, recordAudit } from "./audit.js";
@@ -352,16 +352,16 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
         current.deleted = true;
         current.updatedAt = new Date().toISOString();
         await kv.set(KV.lessons, current.id, current);
+        lessonRecords.delete(current.id);
+        if (lessonIndex) lessonIndex.remove(current.id);
+        noteLessonMutation();
+        await deleteFacetsForTargets(kv, [current.id]);
         return current;
       });
       if (!lesson) {
         return { success: false, error: "lesson not found" };
       }
 
-      lessonRecords.delete(lesson.id);
-      if (lessonIndex) lessonIndex.remove(lesson.id);
-      noteLessonMutation();
-      await deleteFacetsForTargets(kv, [lesson.id]);
 
       try {
         await recordAudit(kv, "lesson_delete", "mem::lesson-delete", [
@@ -415,7 +415,18 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
         else decayed++;
       }
       const retiredIds = auditEvents.filter((event) => event.afterDeleted).map((event) => event.id);
-      if (retiredIds.length > 0) await deleteFacetsForTargets(kv, retiredIds);
+      if (retiredIds.length > 0) {
+        const snapshot = await kv.list<Facet>(KV.facets).catch(() => null);
+        const facetsByTarget = new Map<string, Facet[]>(retiredIds.map((id) => [id, []]));
+        for (const facet of snapshot ?? []) facetsByTarget.get(facet.targetId)?.push(facet);
+        await Promise.all(
+          retiredIds.map((id) =>
+            withKeyedLock(lessonLockKey(id), () =>
+              deleteFacetsForTargets(kv, [id], snapshot ? { facets: facetsByTarget.get(id) } : undefined),
+            ),
+          ),
+        );
+      }
       await Promise.all(
         auditEvents.map((event) =>
           recordAudit(kv, "lesson_strengthen", "mem::lesson-decay-sweep", [event.id], {

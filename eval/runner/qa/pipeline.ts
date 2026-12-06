@@ -270,7 +270,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     receipts.push(receipt);
     appendFileSync(join(outDir, "receipts.ndjson"), JSON.stringify(receipt) + "\n");
     appendFileSync(join(outDir, "hypotheses.jsonl"), JSON.stringify({ question_id: receipt.questionId,
-      hypothesis: receipt.reader?.output.trim() ?? "" }) + "\n");
+      hypothesis: receipt.reader && !receipt.reader.truncated ? receipt.reader.output.trim() : "" }) + "\n");
     console.log(benchmark.name + " " + receipt.questionId + " " + receipt.status +
       (receipt.status === "ok" ? (benchmark.name === "beam" ? "" : " correct=" + receipt.correct) : " " + receipt.phase + ": " + receipt.error));
   };
