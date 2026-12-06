@@ -54,6 +54,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     throw new Error("--cot, --con and --history-format apply to LongMemEval only");
   }
   if (values["note-model"] !== undefined && !values.con) throw new Error("--note-model needs --con");
+  if (values["note-model"] !== undefined && !values["note-model"].trim()) throw new Error("--note-model needs a model name");
   const historyFormat = (values["history-format"] ?? "nl") as HistoryFormat;
   if (name !== "beam" && (values.tier || values.smoke)) throw new Error("--tier and --smoke apply to BEAM only");
   const tier = (values.tier ?? "100K").toUpperCase() as BeamTier;

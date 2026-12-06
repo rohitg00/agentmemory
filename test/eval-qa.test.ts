@@ -13,6 +13,7 @@ import { BEAM_CHUNK_CHARS, BEAM_TIERS, beamHaystack, beamQuestions, loadBeam } f
 import { porterStem } from "../eval/runner/qa/porter.js";
 import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, readerClientFromEnv, requestSettings, type ChatClient } from "../eval/runner/qa/llm.js";
 import { ADVERSARIAL_GOLD, loadLocomo } from "../eval/runner/qa/locomo.js";
+import { runQaCommand } from "../eval/runner/qa/command.js";
 import { mockReply, startMockServer } from "../eval/runner/qa/mock-server.js";
 import { runQa, type QaItem, type QaRunOptions } from "../eval/runner/qa/pipeline.js";
 import { LONGMEMEVAL_JUDGE } from "../eval/runner/qa/templates.js";
@@ -672,6 +673,8 @@ describe("LongMemEval official reader variants", () => {
     const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
     expect(summary).toMatchObject({ noteModel: "claude-haiku-5-5", noteResponseModels: ["claude-haiku-5-5-snapshot"] });
     await expect(runQa(options({ noteModel: "claude-haiku-5-5" }))).rejects.toThrow(/note model/);
+    await expect(runQaCommand("longmemeval-s", ["--note-model", "claude-haiku-5-5"])).rejects.toThrow(/needs --con/);
+    await expect(runQaCommand("longmemeval-s", ["--con", "--history-format", "json", "--note-model", " "])).rejects.toThrow(/model name/);
   });
 
   it("keeps finished notes in the receipt when another note call fails", async () => {
