@@ -70,6 +70,11 @@ describe("Anthropic batch client", () => {
     process.env.READER_BASE_URL = "https://gateway.example.com/v1";
     try {
       await expect(runQaCommand("longmemeval-s", ["--batch"])).rejects.toThrow(/--batch needs READER_BASE_URL/);
+      process.env.READER_BASE_URL = "https://api.anthropic.com/v1";
+      await expect(runQaCommand("longmemeval-s", ["--batch"])).rejects.toThrow(/Claude models only.*gpt-4o/);
+      await expect(runQaCommand("longmemeval-s", ["--batch", "--reader-model", "claude-opus-5-5", "--con", "--history-format", "json", "--note-model", "gpt-4o-mini"]))
+        .rejects.toThrow(/Claude models only.*gpt-4o-mini/);
+      await expect(runQaCommand("beam", ["--batch", "--reader-model", "claude-opus-5-5"])).rejects.toThrow(/LongMemEval and LoCoMo only/);
     } finally {
       if (saved === undefined) delete process.env.READER_BASE_URL; else process.env.READER_BASE_URL = saved;
     }

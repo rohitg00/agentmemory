@@ -68,6 +68,12 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     throw new Error("BEAM --smoke requires the built-in 100K-format fixture and a keyless adapter");
   }
   const benchmark = name === "beam" ? beam : name === "locomo" ? locomo() : longMemEval({ cot: values.cot, historyFormat, con: values.con });
+  if (values.batch) {
+    if (name !== "longmemeval-s" && name !== "locomo") throw new Error("--batch applies to LongMemEval and LoCoMo only");
+    const models = [values["reader-model"] ?? benchmark.defaultReaderModel, ...(values["note-model"] ? [values["note-model"]] : [])];
+    const other = models.find((m) => !/^claude-/i.test(m));
+    if (other) throw new Error("--batch sends Claude models only; pass --reader-model claude-... instead of " + other);
+  }
   const useMock = values.mock || values.smoke;
   let mock: MockServer | null = null;
   const client = useMock ? createChatClient({ apiKey: "mock", baseUrl: (mock = await startMockServer()).baseUrl }) : chatClientFromEnv();
