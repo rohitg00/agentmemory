@@ -8,10 +8,15 @@ export interface BuiltPrompt {
   id: string;
   text: string;
   json?: boolean;
+  system?: string;
+  temperature?: number;
+  maxTokens?: number;
+  topP?: number;
+  seed?: number;
 }
 
-export interface QaBenchmark {
-  name: "longmemeval-s" | "locomo";
+interface BenchmarkBase {
+  name: "longmemeval-s" | "locomo" | "memoryagentbench";
   readerPromptSource: string;
   judgePromptSource: string;
   defaultReaderModel: string;
@@ -20,10 +25,26 @@ export interface QaBenchmark {
   readerMaxTokens: number;
   judgeMaxTokens: number;
   reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
+}
+
+export interface JudgedQaBenchmark extends BenchmarkBase {
   judge(item: QaItem, hypothesis: string): BuiltPrompt;
   parseJudge(text: string): boolean;
   scores?(item: QaItem, hypothesis: string): Record<string, number>;
 }
+
+export interface ScoredQaBenchmark extends BenchmarkBase {
+  scope: string;
+  retrievalUnit: string;
+  contextSource: string;
+  retrievalQuery(item: QaItem): string;
+  assess(item: QaItem, hypothesis: string, judge: (prompt: BuiltPrompt, model: string) => Promise<string>):
+    Promise<{ primaryMetric: string; scores: Record<string, number> }>;
+  summarize(receipts: import("./pipeline.js").QaReceipt[]): Record<string, unknown>;
+  comparableModel(promptId: string, requested: string, reported?: string | null): boolean;
+}
+
+export type QaBenchmark = JudgedQaBenchmark | ScoredQaBenchmark;
 
 export function fill(template: string, values: string[]): string {
   let index = 0;
@@ -68,7 +89,7 @@ export function longMemEvalJudgeTemplate(item: QaItem): { id: string; template: 
   throw new Error("No official LongMemEval judge prompt for question type " + item.type);
 }
 
-export function longMemEval(options: { cot: boolean }): QaBenchmark {
+export function longMemEval(options: { cot: boolean }): JudgedQaBenchmark {
   return {
     name: "longmemeval-s",
     readerPromptSource: LONGMEMEVAL_SOURCE + ":src/generation/run_generation.py (" + (options.cot ? "cot" : "non-cot") + ", orig-session)",
@@ -164,7 +185,7 @@ export function parseLabel(text: string): boolean {
   return label === "CORRECT";
 }
 
-export function locomo(): QaBenchmark {
+export function locomo(): JudgedQaBenchmark {
   return {
     name: "locomo",
     readerPromptSource: "agentmemory locomo-reader-v1, adapted from mem0ai/mem0@d85fcda0378e3e2ba8772705b075049484bd8fa8:evaluation/prompts.py ANSWER_PROMPT",

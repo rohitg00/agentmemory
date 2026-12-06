@@ -91,6 +91,35 @@ Every run directory holds:
 
 `npm run eval:qa:smoke` proves the whole path without a key or any spend: it starts a local OpenAI-compatible mock (an extractive reader and a containment judge), then runs one LongMemEval-S question per type and two LoCoMo questions per category, including adversarial. `-- --adapter agentmemory` exercises the live iii sandbox; the smoke accepts only the keyless adapters (`bm25`, `grep`, `agentmemory`). Its numbers measure the mock, not agentmemory, and its summaries say so.
 
+## MemoryAgentBench: all four competencies
+
+From a checkout with the repository's npm dependencies installed and Python 3.10–3.13 with `venv` available (Linux/macOS for the live adapter):
+
+```bash
+export OPENAI_API_KEY=…
+npm run eval:memoryagentbench
+```
+
+The default command builds AgentMemory from the checkout, installs the checksum-verified pinned iii-engine if missing, and caches the Python evaluator environment and dataset under `eval/data/memoryagentbench/`. The first run needs network access. It answers all **3,671 questions** across 146 corpora in the pinned [ai-hyz/MemoryAgentBench revision](https://huggingface.co/datasets/ai-hyz/MemoryAgentBench/tree/7ea066982b140a19337e17e60d45d4076e042faf); expect paid API calls and a longer runtime than the smoke. Each parquet shard and the ReDial movie vocabulary is SHA256-verified before use; the full digests are in [data.ts](runner/qa/memoryagentbench/data.ts) and the run manifest.
+
+| Competency | Sub-datasets | Published primary metric |
+|---|---|---|
+| Accurate Retrieval (2,000) | RULER QA1/QA2; EventQA full/64K/128K; LongMemEval-S* | Normalized substring exact match for RULER/EventQA; GPT-4o yes/no judge for LongMemEval-S* |
+| Test-Time Learning (700) | ICL Banking77, CLINC150, NLU, TREC coarse/fine; ReDial | Exact match after official answer parsing for ICL; nearest-movie recall@5 for ReDial |
+| Long-Range Understanding (171) | InfiniteBench book summarization; DetectiveQA | GPT-4o-2024-05-13 fluency-gated precision/recall F1 for summaries; exact match for DetectiveQA |
+| Conflict Resolution (800) | FactConsolidation, single- and multi-hop at 6K/32K/64K/262K | Normalized substring exact match |
+
+Reader prompts, sentence/token chunking, and evaluators come from [MemoryAgentBench `53802608`](https://github.com/HUST-AI-HYZ/MemoryAgentBench/tree/538026089d1a8a8eff05121d0db89b388f360eba): `utils/templates.py`, `utils/eval_other_utils.py`, `agent.py` (RAG), `configs/data_conf/`, and `llm_based_eval/{longmem_qa,summarization}_evaluate.py`. The runner sends the official nonempty 4,096-token sentence chunks through ordered `remember` writes once per corpus in an isolated iii sandbox. It then uses AgentMemory search for up to 10 distinct chunks per question, presents them in retrieval rank order, and uses the RAG reader prompt with `gpt-4o-mini-2024-07-18`. This measures the AgentMemory chunk-retrieval adapter, not upstream's optional fact-only AgentMemory bridge. The three InfiniteBench judge prompts use normal chat requests rather than the Batch API. There is no combined accuracy across unlike metrics.
+
+Options: `--adapter` (default `agentmemory`), `--k` (10), `--reader-model`, `--judge-model` (override both standard judges; non-comparable when any call differs), `--concurrency` (4), `--limit`, `--stratify N` (first N questions per sub-dataset), `--offline` (require cached dataset files), and `--out`. `OPENAI_BASE_URL` selects an OpenAI-compatible endpoint. Per-source means and all secondary metrics (e.g. EventQA all-elements recall, token F1, ROUGE-L/Lsum and ReDial recall@1/10) are in `summary.json`. The shared `manifest.json`, `receipts.ndjson`, and `hypotheses.jsonl` preserve the exact command, commit, dataset revision and digests, reader and every judge call, raw answers, metric results, and both unique run IDs and original upstream question IDs. Failed questions, a dirty checkout, a subset, a mock, or non-standard judge calls make a run non-comparable.
+
+```bash
+npm run eval:memoryagentbench:smoke
+npm run eval:memoryagentbench -- --mock --stratify 1 --adapter bm25
+```
+
+The first command uses nine synthetic questions and the live AgentMemory sandbox, exercises all four competencies and both judge protocols, and needs neither a key nor Hugging Face access. First use may still download the runtime dependencies and iii-engine. The second checks the real pinned files, chunker and all 22 sources with one question per source. Neither smoke produces a model or AgentMemory benchmark score.
+
 ## Metrics and receipts
 
 Each adapter starts fresh for each question. Ranked IDs are deduplicated before taking the first k distinct source sessions.
