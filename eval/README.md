@@ -126,10 +126,12 @@ Each command downloads its dataset on first use to `eval/data/` and refuses a fi
 
 | Benchmark | Dataset pin | Reader prompt | Judge | Default reader / judge |
 |---|---|---|---|---|
-| LongMemEval-S | `xiaowu0162/longmemeval-cleaned@98d7416c`, SHA256 `d6f21ea9…c442` | Official `run_generation.py` session template (`--cot` for its step-by-step variant) | Official `evaluate_qa.py` task prompts, `yes` in the reply, 10 tokens | `gpt-4o-2024-08-06` / `gpt-4o-2024-08-06` |
+| LongMemEval-S | `xiaowu0162/longmemeval-cleaned@98d7416c`, SHA256 `d6f21ea9…c442` | Official `run_generation.py` session template: `nl` history by default, `--history-format json`, `--cot` for the step-by-step variant, `--con` for chain-of-note (json only) | Official `evaluate_qa.py` task prompts, `yes` in the reply, 10 tokens | `gpt-4o-2024-08-06` / `gpt-4o-2024-08-06` |
 | LoCoMo-10 | `snap-research/locomo@cbfbc1db`, SHA256 `79fa87e9…a698ff4` | Mem0 `ANSWER_PROMPT` instructions over retrieved session excerpts | Mem0 `ACCURACY_PROMPT` (`CORRECT`/`WRONG` JSON), plus the official LoCoMo token F1 | `gpt-4o-mini-2024-07-18` / `gpt-4o-mini-2024-07-18` |
 
-Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` judge. The LoCoMo reader is adapted from mem0 `d85fcda`. LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--out`.
+Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` judge. The LoCoMo reader is adapted from mem0 `d85fcda`. LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--types a,b` (only these question types), `--out`.
+
+LongMemEval-S follows `run_generation.py` exactly: `nl` history renders each turn as `role: content`, `json` renders the session's turns with Python's `json.dumps`, and the answer budget is 500 tokens (800 with `--cot`). `--con` first asks the reader model for a reading note on each retrieved session with the official chain-of-note prompt (500 tokens each), then answers from those notes; the notes are kept per question under `notes` in `receipts.ndjson` and counted under `usage.notes` in `summary.json`.
 
 Every run directory holds:
 
