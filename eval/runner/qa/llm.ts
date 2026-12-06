@@ -50,7 +50,8 @@ const REASONING_MODEL = /^(?:[\w-]+\/)?(?:o\d|gpt-5)/i;
 const REASONING_ALLOWANCE = 4096;
 export const BUDGET_EXHAUSTED = "Reasoning model used its whole completion budget before finishing";
 
-const THINKING_CLAUDE_MODEL = /^(?:[\w-]+\/)?claude-(?:opus|sonnet|haiku|fable)-(?:[5-9]|4-[7-9])/i;
+const NO_TEMPERATURE_CLAUDE_MODEL = /^(?:[\w-]+\/)?claude-(?:opus|sonnet|haiku|fable)-(?:[5-9]|4-[7-9])/i;
+const THINKING_CLAUDE_MODEL = /^(?:[\w-]+\/)?claude-(?:opus|sonnet|haiku|fable)-[5-9]/i;
 
 export function thinksBeforeAnswering(model: string): boolean {
   return REASONING_MODEL.test(model) || THINKING_CLAUDE_MODEL.test(model);
@@ -58,7 +59,8 @@ export function thinksBeforeAnswering(model: string): boolean {
 
 export function requestSettings(model: string, temperature: number, maxTokens: number): Record<string, number> {
   if (REASONING_MODEL.test(model)) return { max_completion_tokens: maxTokens + REASONING_ALLOWANCE };
-  return THINKING_CLAUDE_MODEL.test(model) ? { max_tokens: maxTokens + REASONING_ALLOWANCE } : { temperature, max_tokens: maxTokens };
+  if (THINKING_CLAUDE_MODEL.test(model)) return { max_tokens: maxTokens + REASONING_ALLOWANCE };
+  return NO_TEMPERATURE_CLAUDE_MODEL.test(model) ? { max_tokens: maxTokens } : { temperature, max_tokens: maxTokens };
 }
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
