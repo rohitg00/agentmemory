@@ -12,6 +12,7 @@ const LESSON_START = new RegExp(`^[*_"'“‘(\\[]*(?:${TRIGGER_WORDS})(?![\\p{L
 
 const BLOCK_MARKER = /^(?:[-*+•]|\d{1,3}[.)]|#{1,6}|>)\s+/;
 const HEADING_MARKER = /^#{1,6}\s/;
+const LIST_MARKER = /^(?:[-*+•]|\d{1,3}[.)])\s+/;
 const CODE_FENCE = /^(`{3,}|~{3,})(.*)$/;
 const SENTENCE_END = new Set([".", "!", "?"]);
 const SENTENCE_CLOSERS = new Set([")", "]", "\"", "'", "”", "’", "*", "_", "`"]);
@@ -59,7 +60,7 @@ function splitBlocks(text: string): TextBlock[] {
   };
   for (const line of text.split(/\r\n|\r|\n/)) {
     const trimmed = line.trim();
-    const fenceMatch = CODE_FENCE.exec(trimmed);
+    const fenceMatch = CODE_FENCE.exec(trimmed) ?? CODE_FENCE.exec(trimmed.replace(LIST_MARKER, ""));
     if (fence) {
       if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length && !fenceMatch[2].trim()) fence = "";
       continue;
@@ -192,8 +193,14 @@ function countOf(text: string, needle: string): number {
   return count;
 }
 
-function balanced(text: string, open: string, close: string): boolean {
-  return countOf(text, open) === countOf(text, close);
+function bracketsPaired(text: string): boolean {
+  const open: string[] = [];
+  for (const ch of text) {
+    if (ch === "(" || ch === "[") open.push(ch);
+    else if (ch === ")" && open.pop() !== "(") return false;
+    else if (ch === "]" && open.pop() !== "[") return false;
+  }
+  return open.length === 0;
 }
 
 export function isUsableLesson(content: string): boolean {
@@ -202,9 +209,9 @@ export function isUsableLesson(content: string): boolean {
   if (text.split(/\s+/).length < LESSON_MIN_WORDS) return false;
   const prose = maskInlineCode(text);
   if (QUESTION_END.test(prose)) return false;
-  if (countOf(text, "**") % 2 !== 0) return false;
+  if (countOf(prose, "**") % 2 !== 0) return false;
   if (prose.includes("`")) return false;
-  if (!balanced(text, "[[", "]]") || !balanced(text, "[", "]") || !balanced(text, "(", ")")) return false;
+  if (!bracketsPaired(prose)) return false;
   if (DANGLING_END.test(text)) return false;
   const body = text.replace(TRAILING_SENTENCE_MARKS, "");
   if (DANGLING_END.test(body)) return false;

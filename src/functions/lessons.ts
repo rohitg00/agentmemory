@@ -399,7 +399,6 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
                 lessonRecords.set(lesson.id, lesson);
               }
               noteLessonMutation();
-              if (lesson.deleted) await deleteFacetsForTargets(kv, [lesson.id]);
               return event;
             }),
           ),
@@ -415,6 +414,8 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
         if (result.value.afterDeleted) softDeleted++;
         else decayed++;
       }
+      const retiredIds = auditEvents.filter((event) => event.afterDeleted).map((event) => event.id);
+      if (retiredIds.length > 0) await deleteFacetsForTargets(kv, retiredIds);
       await Promise.all(
         auditEvents.map((event) =>
           recordAudit(kv, "lesson_strengthen", "mem::lesson-decay-sweep", [event.id], {

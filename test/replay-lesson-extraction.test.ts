@@ -144,6 +144,11 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences("Read the never$value field before updating configuration.")).toEqual([]);
   });
 
+  it("closes a fence that was opened inside a list item", () => {
+    const text = "- ```text\n  example output\n  ```\nAlways validate input before saving it.";
+    expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
+  });
+
   it("keeps lessons after a longer fence that shows a shorter fence", () => {
     const text = "````md\n```\nalways inside the example.\n````\nAlways close the outer fence first.";
     expect(extractLessonSentences(text)).toEqual(["Always close the outer fence first."]);
@@ -179,6 +184,7 @@ describe("isUsableLesson", () => {
     "Never use `rm -rf on the host.",
     "Always do it.",
     "Note: always check the following:",
+    "Never call the hook )before( the setup step runs.",
     "\"Should we always rebase before merging the branch?\"",
   ])("rejects %j", (content) => {
     expect(isUsableLesson(content)).toBe(false);
@@ -186,6 +192,7 @@ describe("isUsableLesson", () => {
 
   it.each([
     "Always check the queue with `empty?`",
+    "Always exclude `node_modules/**` from source archives.",
     "Don't link out to Spotify, and don't host music either.",
     "The watchdog must never restart on `ROUTE_MISSING_404`.",
     "We **never** push straight to the main branch.",
