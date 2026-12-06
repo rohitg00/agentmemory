@@ -49,6 +49,46 @@ export function CopyButton({
   );
 }
 
+export function CopyAndOpenLink({
+  text,
+  href,
+  className,
+  noteClassName,
+  note,
+  children,
+}: {
+  text: string;
+  href: string;
+  className?: string;
+  noteClassName?: string;
+  note: string;
+  children: ReactNode;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <>
+      <a
+        className={className}
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        title="Copies the prompt, then opens the assistant"
+        onClick={() => {
+          navigator.clipboard.writeText(text).then(
+            () => setCopied(true),
+            () => setCopied(false),
+          );
+        }}
+      >
+        {children}
+      </a>
+      <span className={noteClassName} aria-live="polite">
+        {copied ? note : ""}
+      </span>
+    </>
+  );
+}
+
 export function Reveal({
   children,
   delay = 0,
