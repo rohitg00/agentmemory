@@ -53,10 +53,12 @@
     "eval:longmemeval:qa": "node --import tsx eval/runner/longmemeval-qa.ts",
     "eval:locomo": "node --import tsx eval/runner/locomo.ts",
     "eval:qa:smoke": "node --import tsx eval/runner/qa-smoke.ts",
+    "eval:dolphinbench": "node --import tsx eval/runner/dolphinbench.ts",
+    "eval:dolphinbench:smoke": "node --import tsx eval/runner/dolphinbench.ts --smoke",
     "eval:coding-life": "node --import tsx eval/runner/coding-life.ts",
     "eval:lifecycle": "node --import tsx eval/runner/lifecycle.ts",
     "eval:recall": "node --import tsx eval/runner/recall-quality.ts",
-    "eval:check": "tsc --noEmit --project tsconfig.eval.json && vitest run test/eval-adapters.test.ts test/eval-integrity.test.ts test/eval-qa.test.ts",
+    "eval:check": "tsc --noEmit --project tsconfig.eval.json && vitest run test/eval-adapters.test.ts test/eval-integrity.test.ts test/eval-qa.test.ts test/eval-dolphinbench.test.ts",
     "prepack": "node scripts/plugins/prepare-native.mjs",
     "plugin:pack:openclaw": "node scripts/plugins/prepare-native.mjs && node -e \"require('node:fs').mkdirSync('dist/plugins', { recursive: true })\" && npm pack ./integrations/openclaw --pack-destination dist/plugins"
   },
