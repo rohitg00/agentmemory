@@ -261,16 +261,16 @@ export function registerCaptureFunctions(
     const scrubbed = (scrubRecord({ prompt }) as { prompt?: unknown }).prompt;
     if (typeof scrubbed !== "string") return null;
     const legacyKey = captureKey(payload.project, payload.sessionId, legacyPromptEventId(payload.sessionId, promptId));
-    const done = await kv.get<CompletedEvent>(eventScope(legacyKey), legacyKey).catch(() => null);
+    const done = await kv.get<CompletedEvent>(eventScope(legacyKey), legacyKey);
     let observationId = done?.observationId ?? observationIdFor(legacyKey, payload.timestamp, 0);
     if (done?.state !== "deleted") {
-      const stored = await kv.get<CompressedObservation>(KV.observations(payload.sessionId), observationId).catch(() => null);
+      const stored = await kv.get<CompressedObservation>(KV.observations(payload.sessionId), observationId);
       const source = stored?.source;
       if (typeof source?.userPrompt !== "string") return null;
       if (!sameSubmittedPrompt(scrubbed, source.userPrompt, { backfill: truncated === true, stored: sourcePromptCut(source) })) return null;
       observationId = stored!.id;
     }
-    const ref = observationIdFor(key, payload.timestamp, Date.now());
+    const ref = observationIdFor(key, payload.timestamp, 0);
     await withKeyedLock(`obs:${payload.sessionId}`, () => claimBackfillPrompt(kv, payload.sessionId, scrubbed, ref));
     return observationId;
   }

@@ -21,6 +21,8 @@ export function isBackfillPrompt(data: unknown): boolean {
   return typeof data === "object" && data !== null && (data as Record<string, unknown>)["backfill"] === true;
 }
 
+const MIN_CUT_PREFIX_CHARS = 1000;
+
 function normalizePrompt(prompt: string): string {
   return prompt.replace(/\s+/g, " ").trim();
 }
@@ -34,7 +36,7 @@ export function sameSubmittedPrompt(
   const y = normalizePrompt(stored);
   if (!x || !y) return false;
   if (x === y) return true;
-  return (truncated.backfill && y.startsWith(x)) || (truncated.stored && x.startsWith(y));
+  return (truncated.backfill && y.startsWith(x)) || (truncated.stored && y.length >= MIN_CUT_PREFIX_CHARS && x.startsWith(y));
 }
 
 export function promptContentKey(prompt: string): string | null {
