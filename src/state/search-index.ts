@@ -15,6 +15,7 @@ interface IndexEntry {
 const USER_PROMPT_TERM_CAP = 2000;
 const ASSISTANT_RESPONSE_TERM_CAP = 1000;
 const TOOL_OUTPUT_TERM_CAP = 1000;
+const TOKEN_SEPARATORS = /[^\p{L}\p{N}\s/.\\-_]/gu;
 const QUERY_STOP_WORDS = new Set(
   ("a an the of in at to from for by as and or is are am was were be been being " +
     "what which who whom whose when where how why can could should would do does did " +
@@ -384,7 +385,7 @@ export class SearchIndex {
   }
 
   private tokenize(text: string, forQuery = false): string[] {
-    const cleaned = text.replace(/[^\p{L}\p{N}\s/.\\-_]/gu, " ");
+    const cleaned = text.replace(TOKEN_SEPARATORS, " ");
     let tokens = cleaned.split(/\s+/).filter((token) => token.length >= 2);
     if (forQuery && tokens.length > 3) {
       const keywords = tokens.filter((token) => /^[A-Z]{2,}$/.test(token) || !QUERY_STOP_WORDS.has(token.toLowerCase()));
@@ -392,13 +393,17 @@ export class SearchIndex {
     }
     const out: string[] = [];
     for (const token of tokens) {
-      const raw = token.toLowerCase();
-      if (hasCjk(raw)) {
-        for (const seg of segmentCjk(raw)) {
-          if (seg.length >= 1) out.push(seg);
+      const normalized = token.toLowerCase();
+      const terms = normalized === token ? [token] : normalized.replace(TOKEN_SEPARATORS, " ").split(" ");
+      for (const raw of terms) {
+        if (raw.length < 2) continue;
+        if (hasCjk(raw)) {
+          for (const seg of segmentCjk(raw)) {
+            if (seg.length >= 1) out.push(seg);
+          }
+        } else {
+          out.push(stem(raw));
         }
-      } else {
-        out.push(stem(raw));
       }
     }
     return out;

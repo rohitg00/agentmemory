@@ -221,6 +221,12 @@ describe("SearchIndex", () => {
     expect(index.search("who are we and where are we from", 1)[0]?.obsId).toBe("obs_phrase");
   });
 
+  it("normalizes Unicode casing consistently between queries and documents", () => {
+    index.add(makeObs({ id: "obs_city", narrative: "İstanbul" }));
+
+    expect(index.search("İstanbul").map((r) => r.obsId)).toEqual(["obs_city"]);
+  });
+
   it("handles multiple query terms", () => {
     index.add(
       makeObs({
