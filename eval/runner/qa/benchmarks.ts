@@ -22,6 +22,7 @@ interface BenchmarkBase {
   defaultReaderModel: string;
   defaultJudgeModel: string;
   comparableJudgeModels: string[];
+  protocolBlockers?: string[];
   readerMaxTokens: number;
   judgeMaxTokens: number;
   reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
@@ -92,6 +93,7 @@ export function longMemEvalJudgeTemplate(item: QaItem): { id: string; template: 
 export function longMemEval(options: { cot: boolean }): JudgedQaBenchmark {
   return {
     name: "longmemeval-s",
+    protocolBlockers: options.cot ? ["chain-of-thought reader prompt instead of the standard prompt"] : [],
     readerPromptSource: LONGMEMEVAL_SOURCE + ":src/generation/run_generation.py (" + (options.cot ? "cot" : "non-cot") + ", orig-session)",
     judgePromptSource: LONGMEMEVAL_SOURCE + ":src/evaluation/evaluate_qa.py",
     defaultReaderModel: "gpt-4o-2024-08-06",

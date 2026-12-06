@@ -9,7 +9,7 @@ import { LONGMEM_JUDGE, SUMMARY_JUDGE, mabMockReply, memoryAgentBench } from "./
 import { evaluatorWorker, loadMab, runtimePython, UPSTREAM } from "./qa/memoryagentbench/data.js";
 import { prepareMabEngine } from "./qa/memoryagentbench/engine.js";
 import { startMockServer } from "./qa/mock-server.js";
-import { runQa } from "./qa/pipeline.js";
+import { QA_DEFAULT_K, runQa } from "./qa/pipeline.js";
 
 function prepareLive() {
   process.env.AGENTMEMORY_EVAL_III = prepareMabEngine();
@@ -18,7 +18,7 @@ function prepareLive() {
 
 const argv = process.argv.slice(2);
 const { values } = parseArgs({ args: argv, options: {
-  adapter: { type: "string", default: "agentmemory" }, k: { type: "string", default: "10" },
+  adapter: { type: "string", default: "agentmemory" }, k: { type: "string", default: String(QA_DEFAULT_K) },
   limit: { type: "string" }, stratify: { type: "string" }, concurrency: { type: "string", default: "4" },
   out: { type: "string" }, "reader-model": { type: "string" }, "judge-model": { type: "string" },
   smoke: { type: "boolean", default: process.env.npm_lifecycle_event === "eval:memoryagentbench:smoke" },

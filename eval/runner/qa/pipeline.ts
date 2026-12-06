@@ -5,7 +5,9 @@ import { fingerprint } from "../fingerprint.js";
 import type { Adapter, RankedDoc, Session } from "../types.js";
 import type { BuiltPrompt, QaBenchmark } from "./benchmarks.js";
 import type { DatasetReceipt } from "./datasets.js";
-import { redact, type ChatClient, type ChatResult } from "./llm.js";
+import { DEFAULT_BASE_URL, redact, type ChatClient, type ChatResult } from "./llm.js";
+
+export const QA_DEFAULT_K = 10;
 
 export interface QaItem {
   id: string;
@@ -307,12 +309,20 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     results.forEach(record);
   }
   const summary = summarize(receipts, items.length);
+  const standardReader = benchmark.defaultReaderModel;
   const blockers = [
     options.mock && "mock reader and judge",
     source.dirty && "uncommitted changes in the working tree",
     !source.revision && "no git revision",
     !options.dataset.pinned && "dataset does not match the pinned SHA256",
     !options.selection.full && "subset of the benchmark questions",
+    ...(benchmark.protocolBlockers ?? []),
+    benchmark.name === "locomo" && items.some((item) => item.category === 5) && "includes LoCoMo adversarial questions",
+    k !== QA_DEFAULT_K && "retrieval k differs from the standard k=" + QA_DEFAULT_K,
+    options.readerModel !== standardReader && "reader model differs from the standard reader",
+    receipts.some((r) => r.reader?.responseModel && r.reader.responseModel !== standardReader) &&
+      "endpoint answered with a reader model other than the standard reader",
+    !options.mock && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
     !scored && !benchmark.comparableJudgeModels.includes(options.judgeModel) && "judge model differs from the standard judge",
     receipts.some((r) => scored ? r.judgeCalls?.some((j) => !scored.comparableModel(j.promptId, j.model, j.responseModel)) :
       r.judge?.responseModel && !benchmark.comparableJudgeModels.includes(r.judge.responseModel)) &&
@@ -324,7 +334,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       ...scored.summarize(receipts) } : summary),
     comparable: blockers.length === 0, comparableBlockers: blockers, finishedAt: new Date().toISOString(),
     claim: blockers.length ? "Not leaderboard-comparable: " + blockers.join("; ") + "." :
-      "Full pinned benchmark run with the standard judge; cite with manifest.json and receipts.ndjson.",
+      "Full pinned benchmark run with standard retrieval and model settings; cite with manifest.json and receipts.ndjson.",
   }, null, 2) + "\n", { flag: "wx" });
   return receipts;
 }

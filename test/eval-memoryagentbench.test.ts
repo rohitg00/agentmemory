@@ -136,6 +136,7 @@ describe("MemoryAgentBench", () => {
       expect(readFileSync(join(dir, "receipts.ndjson"), "utf-8").trim().split("\n")).toHaveLength(items.length);
       expect(JSON.parse(readFileSync(join(dir, "summary.json"), "utf-8"))).toMatchObject({
         planned: 10, completed: 10, failed: 0, comparable: false,
+        comparableBlockers: expect.arrayContaining(["reader model differs from the standard reader"]),
         byCompetency: { Long_Range_Understanding: { bySource: { infbench_sum_eng_shots2: { score: 0.5 } } } },
       });
     } finally {
