@@ -205,6 +205,22 @@ describe("SearchIndex", () => {
     expect(index.search("auth").length).toBe(1);
   });
 
+  it("does not let question words match otherwise unrelated documents", () => {
+    index.add(makeObs({ id: "obs_decoy", narrative: "Where can I find the instructions you gave me" }));
+    index.add(makeObs({ id: "obs_key", narrative: "Terraform credentials for deployment" }));
+
+    expect(index.search("Where can I see the Terraform credentials").map((r) => r.obsId)).toEqual(["obs_key"]);
+    expect(index.search("where").map((r) => r.obsId)).toEqual(["obs_decoy"]);
+  });
+
+  it("retains acronyms and falls back to literal terms for all-stopword queries", () => {
+    index.add(makeObs({ id: "obs_policy", narrative: "IT policy" }));
+    index.add(makeObs({ id: "obs_phrase", narrative: "who are we and where are we from" }));
+
+    expect(index.search("how do I find IT", 1)[0]?.obsId).toBe("obs_policy");
+    expect(index.search("who are we and where are we from", 1)[0]?.obsId).toBe("obs_phrase");
+  });
+
   it("handles multiple query terms", () => {
     index.add(
       makeObs({

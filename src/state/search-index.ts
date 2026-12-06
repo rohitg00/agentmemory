@@ -15,6 +15,11 @@ interface IndexEntry {
 const USER_PROMPT_TERM_CAP = 2000;
 const ASSISTANT_RESPONSE_TERM_CAP = 1000;
 const TOOL_OUTPUT_TERM_CAP = 1000;
+const QUERY_STOP_WORDS = new Set(
+  ("a an the of in at to from for by as and or is are am was were be been being " +
+    "what which who whom whose when where how why can could should would do does did " +
+    "have has had this that these those it its they them their we us our my me you your").split(" "),
+);
 
 export interface SearchIndexRevision {
   isCurrent(): boolean;
@@ -179,7 +184,7 @@ export class SearchIndex {
     targetLayer: SearchLayer = "all",
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    const rawTerms = this.tokenize(query.toLowerCase());
+    const rawTerms = this.tokenize(query, true);
     if (rawTerms.length === 0) return [];
 
     const N = this.entries.size;
@@ -378,11 +383,16 @@ export class SearchIndex {
     return this.tokenize(parts.join(" ").toLowerCase());
   }
 
-  private tokenize(text: string): string[] {
+  private tokenize(text: string, forQuery = false): string[] {
     const cleaned = text.replace(/[^\p{L}\p{N}\s/.\\-_]/gu, " ");
+    let tokens = cleaned.split(/\s+/).filter((token) => token.length >= 2);
+    if (forQuery && tokens.length > 3) {
+      const keywords = tokens.filter((token) => /^[A-Z]{2,}$/.test(token) || !QUERY_STOP_WORDS.has(token.toLowerCase()));
+      if (keywords.length) tokens = keywords;
+    }
     const out: string[] = [];
-    for (const raw of cleaned.split(/\s+/)) {
-      if (raw.length < 2) continue;
+    for (const token of tokens) {
+      const raw = token.toLowerCase();
       if (hasCjk(raw)) {
         for (const seg of segmentCjk(raw)) {
           if (seg.length >= 1) out.push(seg);
