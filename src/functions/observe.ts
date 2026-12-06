@@ -194,7 +194,7 @@ export function registerObserveFunction(
             : undefined;
         dedupHash = dedupMap.computeHash(
           payload.sessionId,
-          toolName,
+          JSON.stringify([payload.hookType, toolName]),
           dedupInput,
           dedupOutput,
           {
@@ -202,10 +202,6 @@ export function registerObserveFunction(
             agentType: typeof d["agent_type"] === "string" && d["agent_type"] ? d["agent_type"] : undefined,
           },
         );
-        if (dedupMap.isDuplicate(dedupHash)) {
-          recordDedupSkip();
-          return { deduplicated: true, sessionId: payload.sessionId };
-        }
       }
 
       const serializedData = JSON.stringify(payload.data);
@@ -283,6 +279,10 @@ export function registerObserveFunction(
           if (livePrompt) await recordLivePrompt(kv, payload.sessionId, livePrompt, promptRef);
           await restoreIndexEntries(stored);
           return { observationId: obsId, deduplicated: true, existing: true };
+        }
+        if (dedupHash && dedupMap?.isDuplicate(dedupHash)) {
+          recordDedupSkip();
+          return { deduplicated: true, sessionId: payload.sessionId };
         }
         if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef))) {
           recordDedupSkip();
