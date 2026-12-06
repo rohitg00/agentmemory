@@ -47,6 +47,12 @@ export function redact(text: string): string {
 
 const REASONING_MODEL = /^(?:[\w-]+\/)?(?:o\d|gpt-5)/i;
 const REASONING_ALLOWANCE = 4096;
+
+export function requestSettings(model: string, temperature: number, maxTokens: number): Record<string, number> {
+  return REASONING_MODEL.test(model)
+    ? { max_completion_tokens: maxTokens + REASONING_ALLOWANCE }
+    : { temperature, max_tokens: maxTokens };
+}
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export function publicEndpoint(baseUrl: string): string {
@@ -101,9 +107,7 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
           { role: "user", content: request.prompt },
         ],
         n: 1,
-        ...(REASONING_MODEL.test(request.model)
-          ? { max_completion_tokens: request.maxTokens + REASONING_ALLOWANCE }
-          : { temperature: request.temperature, max_tokens: request.maxTokens }),
+        ...requestSettings(request.model, request.temperature, request.maxTokens),
       };
       if (request.json) payload.response_format = { type: "json_object" };
       if (request.topP !== undefined) payload.top_p = request.topP;

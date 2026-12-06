@@ -53,6 +53,7 @@ function splitBlocks(text: string): TextBlock[] {
   let lines: string[] = [];
   let listItem = false;
   let fence = "";
+  let fenceIndent = 0;
   const flush = () => {
     if (lines.length > 0) blocks.push({ text: lines.join(" "), listItem });
     lines = [];
@@ -60,14 +61,22 @@ function splitBlocks(text: string): TextBlock[] {
   };
   for (const line of text.split(/\r\n|\r|\n/)) {
     const trimmed = line.trim();
-    const fenceMatch = CODE_FENCE.exec(trimmed) ?? CODE_FENCE.exec(trimmed.replace(LIST_MARKER, ""));
+    const indent = line.length - line.trimStart().length;
     if (fence) {
-      if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length && !fenceMatch[2].trim()) fence = "";
-      continue;
+      const outsideItem = trimmed !== "" && indent < fenceIndent;
+      if (!outsideItem) {
+        const closer = CODE_FENCE.exec(trimmed);
+        if (closer && closer[1][0] === fence[0] && closer[1].length >= fence.length && !closer[2].trim()) fence = "";
+        continue;
+      }
+      fence = "";
     }
+    const listMarker = LIST_MARKER.exec(trimmed);
+    const fenceMatch = CODE_FENCE.exec(trimmed) ?? (listMarker ? CODE_FENCE.exec(trimmed.slice(listMarker[0].length)) : null);
     if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
       flush();
       fence = fenceMatch[1];
+      fenceIndent = listMarker && !CODE_FENCE.test(trimmed) ? indent + listMarker[0].length : 0;
       continue;
     }
     if (!trimmed) {
@@ -195,10 +204,36 @@ function countOf(text: string, needle: string): number {
 
 function bracketsPaired(text: string): boolean {
   const open: string[] = [];
-  for (const ch of text) {
-    if (ch === "(" || ch === "[") open.push(ch);
-    else if (ch === ")" && open.pop() !== "(") return false;
-    else if (ch === "]" && open.pop() !== "[") return false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    const top = open[open.length - 1];
+    if (ch === "[" && text[i + 1] === "[") {
+      open.push("[[");
+      i++;
+    } else if (ch === "(" || ch === "[") {
+      open.push(ch);
+    } else if (ch === "]" && top === "[[" && text[i + 1] === "]") {
+      open.pop();
+      i++;
+    } else if (ch === "]" && top === "[[") {
+      open[open.length - 1] = "[label";
+    } else if (ch === "]" && top === "[label") {
+      if (text[i + 1] !== "(") return false;
+      open.pop();
+    } else if (ch === "]" && open.pop() !== "[") {
+      return false;
+    } else if (ch === ")" && open.pop() !== "(") {
+      return false;
+    }
   }
   return open.length === 0;
 }

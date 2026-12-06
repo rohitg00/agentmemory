@@ -176,8 +176,8 @@ describe("agent-friendly 404", () => {
     assert.match(markdown.headers.get("content-type"), /^text\/markdown/);
     const json = await accept("/missing.json", "application/json");
     assert.equal(json.status, 404);
-    assert.match(json.headers.get("content-type"), /^application\/json/);
-    assert.equal((await json.json()).error.code, "not_found");
+    assert.match(json.headers.get("content-type"), /^application\/problem\+json/);
+    assert.equal((await json.json()).code, "not_found");
   });
 
   test("static files are still served", async () => {
@@ -205,11 +205,15 @@ describe("agent-friendly 404", () => {
 
 describe("JSON errors", () => {
   const shape = (body, path) => {
-    assert.deepEqual(Object.keys(body), ["error"]);
-    assert.deepEqual(Object.keys(body.error).sort(), ["code", "docs", "hint", "message"]);
-    assert.equal(body.error.code, "not_found");
-    assert.ok(body.error.message.includes(path));
-    assert.equal(body.error.docs, `${SITE}/docs`);
+    assert.deepEqual(Object.keys(body).sort(), ["code", "detail", "docs", "instance", "resolution", "status", "title", "type"]);
+    assert.equal(body.type, "about:blank");
+    assert.equal(body.title, "Not Found");
+    assert.equal(body.status, 404);
+    assert.equal(body.code, "not_found");
+    assert.equal(body.instance, path);
+    assert.ok(body.detail.includes(path));
+    assert.ok(body.resolution.includes("/openapi.json"));
+    assert.equal(body.docs, `${SITE}/docs`);
   };
 
   test("/api/* returns a JSON 404 for any method and Accept", async () => {
@@ -221,7 +225,7 @@ describe("JSON errors", () => {
     ]) {
       const res = await get(path, init);
       assert.equal(res.status, 404, path);
-      assert.match(res.headers.get("content-type"), /^application\/json/);
+      assert.match(res.headers.get("content-type"), /^application\/problem\+json/);
       shape(await res.json(), path);
     }
   });
@@ -230,7 +234,7 @@ describe("JSON errors", () => {
     for (const path of ["/missing-page", "/openapi.yaml"]) {
       const res = await accept(path, "application/json");
       assert.equal(res.status, 404, path);
-      assert.match(res.headers.get("content-type"), /^application\/json/, path);
+      assert.match(res.headers.get("content-type"), /^application\/problem\+json/, path);
       shape(await res.json(), path);
     }
   });
