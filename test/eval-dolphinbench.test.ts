@@ -1,12 +1,29 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { azureOrigin, parseDolphinArgs, retrievedHistory } from "../eval/runner/dolphinbench.js";
+import { azureOrigin, parseDolphinArgs, retrievedHistory, superviseDolphinWorker } from "../eval/runner/dolphinbench.js";
 import { ensureEngine } from "../eval/runner/qa/dolphinbench/release.js";
 import { III_PINNED_VERSION } from "../src/version.js";
 
 describe("DolphinBench runner", () => {
+  it.skipIf(process.platform === "win32")("stops the worker and aborts sandbox work on a parent-only signal", async () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], { stdio: "ignore" });
+    const exited = once(child, "exit");
+    const worker = superviseDolphinWorker(child);
+    try {
+      process.emit("SIGTERM", "SIGTERM");
+      expect(worker.interruptedBy).toBe("SIGTERM");
+      expect(worker.signal.aborted).toBe(true);
+      expect(await exited).toEqual([null, "SIGTERM"]);
+    } finally {
+      worker.terminate();
+      worker.dispose();
+    }
+  });
+
   it.skipIf(process.platform === "win32")("uses cached pinned iii instead of a stale default, but respects overrides", () => {
     const temporary = mkdtempSync(join(tmpdir(), "dolphinbench-engine-"));
     const writeEngine = (path: string, version: string) => {
