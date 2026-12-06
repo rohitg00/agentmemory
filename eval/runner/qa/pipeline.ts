@@ -281,6 +281,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
   mkdirSync(outDir, { recursive: true });
   const source = fingerprint(adapter.name === "agentmemory-http-bm25");
   const localScoring = benchmark.name === "personamem";
+  const mainClientUsed = !(localScoring && options.readerClient);
   const scored = "assess" in benchmark ? benchmark : null;
   const judge = localScoring ? null : {
     ...(scored ? {} : { model: options.judgeModel ?? benchmark.defaultJudgeModel, temperature: 0, maxTokens: benchmark.judgeMaxTokens,
@@ -375,8 +376,9 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       r.reader.responseModel === standardReader)) &&
       (readerOfChoice ? "endpoint answered with a reader model other than the requested reader" :
         "endpoint answered with a reader model other than the standard reader"),
-    !options.mock && !(localScoring && options.readerClient) && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
-    !options.mock && !PROVIDER_API_ENDPOINTS.includes(readerEndpoint) && readerEndpoint !== options.client.endpoint && "reader uses a non-standard model endpoint",
+    !options.mock && mainClientUsed && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
+    !options.mock && !PROVIDER_API_ENDPOINTS.includes(readerEndpoint) && (!mainClientUsed || readerEndpoint !== options.client.endpoint) &&
+      "reader uses a non-standard model endpoint",
     !localScoring && !scored && !benchmark.comparableJudgeModels.includes(options.judgeModel ?? benchmark.defaultJudgeModel) && "judge model differs from the standard judge",
     !localScoring && receipts.some((r) => scored ? r.judgeCalls?.some((j) => !scored.comparableModel(j.promptId, j.model, j.responseModel)) :
       judgeCalls(r).some((j) => j.responseModel && !benchmark.comparableJudgeModels.includes(j.responseModel))) &&
