@@ -1,5 +1,5 @@
 import type { StateKV } from "../state/kv.js";
-import { createGraphIndexReader, normalizeGraphIndexText } from "../state/graph-retrieval-index.js";
+import { createGraphIndexReader, normalizeGraphIndexText, type GraphIndexReader } from "../state/graph-retrieval-index.js";
 import type { GraphEdge, GraphNode, GraphQueryResult } from "../types.js";
 
 export interface IndexedGraphQuery {
@@ -9,6 +9,49 @@ export interface IndexedGraphQuery {
   query?: string;
   limit?: number;
   offset?: number;
+  overview?: boolean;
+}
+
+async function readGraphOverview(reader: GraphIndexReader, limit: number) {
+  const nodes = new Map<string, GraphNode>();
+  const edges = new Map<string, GraphEdge>();
+  let edgeCursor: string | undefined;
+  if (limit > 1 && reader.status.edges > 0) {
+    let candidatesLeft = Math.min(250, Math.max(64, limit));
+    do {
+      const page = await reader.posting("edges", "", { cursor: edgeCursor, limit: Math.min(64, candidatesLeft) });
+      candidatesLeft -= page.ids.length;
+      for (const id of page.ids) {
+        const edge = await reader.getEdge(id);
+        if (!edge || edge.stale || edge.isLatest === false || edge.sourceNodeId === edge.targetNodeId) continue;
+        const source = nodes.get(edge.sourceNodeId);
+        const target = nodes.get(edge.targetNodeId);
+        if (nodes.size + Number(!source) + Number(!target) > limit) continue;
+        const [sourceNode, targetNode] = await Promise.all([
+          source ?? reader.getNode(edge.sourceNodeId),
+          target ?? reader.getNode(edge.targetNodeId),
+        ]);
+        if (!sourceNode || sourceNode.stale || !targetNode || targetNode.stale) continue;
+        nodes.set(sourceNode.id, sourceNode);
+        nodes.set(targetNode.id, targetNode);
+        edges.set(edge.id, edge);
+      }
+      edgeCursor = page.cursor ?? undefined;
+    } while (edgeCursor && candidatesLeft > 0 && !reader.exhausted);
+  }
+
+  let cursor: string | undefined;
+  while ((!edgeCursor || !edges.size) && nodes.size < limit && !reader.exhausted) {
+    const page = await reader.posting("nodes", "", { cursor, limit: Math.min(64, limit - nodes.size) });
+    for (const id of page.ids) {
+      if (nodes.has(id)) continue;
+      const node = await reader.getNode(id);
+      if (node && !node.stale) nodes.set(node.id, node);
+    }
+    if (!page.cursor) break;
+    cursor = page.cursor;
+  }
+  return { nodes: [...nodes.values()], edges };
 }
 
 export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): Promise<GraphQueryResult> {
@@ -24,17 +67,23 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
   try {
     const reader = await createGraphIndexReader(state, { maxReads: 2048, maxBytes: 4 * 1024 * 1024 });
     if (!reader) return empty("Graph index is unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.");
-    const nodes: GraphNode[] = [];
-    const edges = new Map<string, GraphEdge>();
+    const query = data.query ? normalizeGraphIndexText(data.query) : "";
+    const allNodes = !query && !data.startNodeId && !data.nodeType;
+    const overview = data.overview === true && allNodes && offset === 0
+      ? await readGraphOverview(reader, limit)
+      : undefined;
+    const nodes = overview?.nodes ?? [];
+    const edges = overview?.edges ?? new Map<string, GraphEdge>();
     let truncated = reader.status.incompleteRecords > 0;
     let fullyScanned = false;
     let depth = 0;
-    const query = data.query ? normalizeGraphIndexText(data.query) : "";
     const matches = (node: GraphNode) => (!data.nodeType || node.type === data.nodeType) && (!query ||
       normalizeGraphIndexText(node.name).includes(query) ||
       Object.values(node.properties ?? {}).some(value => typeof value === "string" && normalizeGraphIndexText(value).includes(query)));
 
-    if (data.startNodeId && !query) {
+    if (overview) {
+      fullyScanned = nodes.length === reader.status.nodes && edges.size === reader.status.edges;
+    } else if (data.startNodeId && !query) {
       const queue = [{ id: data.startNodeId, depth: 0 }];
       const queued = new Set([data.startNodeId]);
       const visited = new Set<string>();
@@ -83,7 +132,10 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
 
     const pageNodes = nodes.slice(offset, offset + limit);
     const ids = new Set(pageNodes.map(node => node.id));
-    if (!data.startNodeId || query) {
+    const readPageEdges = overview
+      ? edges.size === 0 && pageNodes.length > 1 && reader.status.edges > 0
+      : !data.startNodeId || Boolean(query);
+    if (readPageEdges) {
       for (const node of pageNodes) {
         let cursor: string | undefined;
         do {
@@ -91,7 +143,8 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
           for (const id of page.ids) {
             if (edges.has(id)) continue;
             const edge = await reader.getEdge(id);
-            if (edge && !edge.stale && edge.isLatest !== false && ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) edges.set(id, edge);
+            if (!edge || edge.stale || edge.isLatest === false || (overview && edge.sourceNodeId === edge.targetNodeId)) continue;
+            if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) edges.set(id, edge);
           }
           cursor = page.cursor ?? undefined;
         } while (cursor && !reader.exhausted);
@@ -100,7 +153,6 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     }
     if (!await reader.finish({ allowPartial: true })) return empty("Graph changed during the query. Retry to read a consistent index revision.");
     const pageEdges = [...edges.values()].filter(edge => ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId));
-    const allNodes = !query && !data.startNodeId && !data.nodeType;
     truncated ||= reader.exhausted || !fullyScanned || nodes.length > pageNodes.length;
     return {
       nodes: pageNodes, edges: pageEdges, depth: data.startNodeId && !query ? maxDepth : depth,
