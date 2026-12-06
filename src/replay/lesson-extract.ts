@@ -8,6 +8,8 @@ const LESSON_TRIGGER = new RegExp(
   "iu",
 );
 
+const LESSON_START = new RegExp(`^[*_"'“‘(\\[]*(?:${TRIGGER_WORDS})(?![\\p{L}\\p{N}_])`, "iu");
+
 const BLOCK_MARKER = /^(?:[-*+•]|\d{1,3}[.)]|#{1,6}|>)\s+/;
 const HEADING_MARKER = /^#{1,6}\s/;
 const CODE_FENCE = /^(`{3,}|~{3,})(.*)$/;
@@ -36,10 +38,10 @@ interface TextBlock {
 interface Sentence {
   text: string;
   terminator: "." | "!" | "?" | "ambiguous" | null;
+  uncertainStart: boolean;
 }
 
 type Boundary = "continue" | "split" | "ambiguous";
-const INLINE_CODE = /`[^`]*`/g;
 
 function isSpace(ch: string): boolean {
   return /\s/.test(ch);
@@ -96,11 +98,44 @@ function boundaryAfterDot(text: string, start: number, dot: number, next: number
   if (!token) return "split";
   const lower = token.toLowerCase();
   const following = text[next];
-  if (lower === "no") return /\d/.test(following) ? "continue" : "split";
+  if (lower === "no" && /[\d#]/.test(following)) return "continue";
+  if (lower === "no") return /\p{Lu}/u.test(following) ? "ambiguous" : "split";
   if (LEADING_ABBREVIATIONS.has(lower)) return "continue";
   const abbreviated = CLOSING_ABBREVIATIONS.has(lower) || INITIALISM.test(token) || /^\p{Lu}$/u.test(token);
   if (!abbreviated) return "split";
   return /\p{Lu}/u.test(following) ? "ambiguous" : "continue";
+}
+
+function codeSpanAt(text: string, open: number, unmatchedRuns: Set<number>): { next: number; closed: boolean } {
+  let after = open;
+  while (after < text.length && text[after] === "`") after++;
+  const size = after - open;
+  if (unmatchedRuns.has(size)) return { next: after, closed: false };
+  const delimiter = "`".repeat(size);
+  let search = after;
+  for (;;) {
+    const found = text.indexOf(delimiter, search);
+    if (found < 0) {
+      unmatchedRuns.add(size);
+      return { next: after, closed: false };
+    }
+    let end = found + size;
+    if (text[end] !== "`") return { next: end, closed: true };
+    while (end < text.length && text[end] === "`") end++;
+    search = end;
+  }
+}
+
+function maskInlineCode(text: string): string {
+  const unmatchedRuns = new Set<number>();
+  let masked = "";
+  let from = 0;
+  for (let at = text.indexOf("`"); at >= 0; at = text.indexOf("`", from)) {
+    const span = codeSpanAt(text, at, unmatchedRuns);
+    masked += text.slice(from, at) + (span.closed ? " code " : text.slice(at, span.next));
+    from = span.next;
+  }
+  return masked + text.slice(from);
 }
 
 function splitSentences(block: string): Sentence[] {
@@ -108,12 +143,11 @@ function splitSentences(block: string): Sentence[] {
   const n = block.length;
   let start = 0;
   let i = 0;
-  let unclosedCode = false;
+  let uncertainStart = false;
+  const unmatchedRuns = new Set<number>();
   while (i < n) {
-    if (block[i] === "`" && !unclosedCode) {
-      const close = block.indexOf("`", i + 1);
-      if (close < 0) unclosedCode = true;
-      i = close < 0 ? i + 1 : close + 1;
+    if (block[i] === "`") {
+      i = codeSpanAt(block, i, unmatchedRuns).next;
       continue;
     }
     if (!SENTENCE_END.has(block[i])) {
@@ -137,12 +171,13 @@ function splitSentences(block: string): Sentence[] {
     }
     const question = block.slice(i, end).includes("?");
     const terminator = boundary === "ambiguous" ? "ambiguous" : question ? "?" : (mark as "." | "!");
-    sentences.push({ text: block.slice(start, end).trim(), terminator });
+    sentences.push({ text: block.slice(start, end).trim(), terminator, uncertainStart });
+    uncertainStart = boundary === "ambiguous";
     start = next;
     i = next;
   }
   const rest = block.slice(start).trim();
-  if (rest) sentences.push({ text: rest, terminator: null });
+  if (rest) sentences.push({ text: rest, terminator: null, uncertainStart });
   return sentences;
 }
 
@@ -160,9 +195,10 @@ export function isUsableLesson(content: string): boolean {
   const text = content.trim();
   if (text.length < LESSON_MIN_LENGTH || text.length > LESSON_MAX_LENGTH) return false;
   if (text.split(/\s+/).length < LESSON_MIN_WORDS) return false;
-  if (QUESTION_END.test(text.replace(INLINE_CODE, "code"))) return false;
+  const prose = maskInlineCode(text);
+  if (QUESTION_END.test(prose)) return false;
   if (countOf(text, "**") % 2 !== 0) return false;
-  if (countOf(text, "`") % 2 !== 0) return false;
+  if (prose.includes("`")) return false;
   if (!balanced(text, "[[", "]]") || !balanced(text, "[", "]") || !balanced(text, "(", ")")) return false;
   if (DANGLING_END.test(text)) return false;
   const body = text.replace(TRAILING_SENTENCE_MARKS, "");
@@ -177,9 +213,10 @@ export function extractLessonSentences(text: string): string[] {
     for (const sentence of splitSentences(block.text)) {
       if (sentence.terminator === "?" || sentence.terminator === "ambiguous") continue;
       if (sentence.terminator === null && !block.listItem) continue;
+      if (sentence.uncertainStart && !LESSON_START.test(sentence.text)) continue;
       if (sentence.text.length > LESSON_MAX_LENGTH * 2) continue;
       const candidate = sentence.text.replace(/\s+/g, " ");
-      if (LESSON_TRIGGER.test(candidate.replace(INLINE_CODE, " ")) && isUsableLesson(candidate)) lessons.push(candidate);
+      if (LESSON_TRIGGER.test(maskInlineCode(candidate)) && isUsableLesson(candidate)) lessons.push(candidate);
     }
   }
   return lessons;

@@ -74,25 +74,25 @@ describe("extractLessonSentences", () => {
     ]);
   });
 
-  it("splits after an initialism followed by a capital and drops the uncertain sentence before it", () => {
-    expect(extractLessonSentences("The servers sit in the U.S. The watchdog must never restart on failure.")).toEqual([
-      "The watchdog must never restart on failure.",
-    ]);
-    expect(extractLessonSentences("The servers sit in the U.S. Watchdogs must never restart on failure.")).toEqual([
-      "Watchdogs must never restart on failure.",
-    ]);
+  it("after an uncertain abbreviation boundary keeps only a sentence that opens with a trigger", () => {
     expect(extractLessonSentences("We picked deployment plan B. Always run the smoke test before deploying.")).toEqual([
       "Always run the smoke test before deploying.",
     ]);
     expect(extractLessonSentences("The vendor is Acme Inc. Always require a review before release.")).toEqual([
       "Always require a review before release.",
     ]);
+    expect(extractLessonSentences("The servers sit in the U.S. Never copy customer data out of that region.")).toEqual([
+      "Never copy customer data out of that region.",
+    ]);
+    expect(extractLessonSentences("The servers sit in the U.S. The watchdog must never restart on failure.")).toEqual([]);
   });
 
   it("never stores a rule cut short at an abbreviation", () => {
     expect(extractLessonSentences("Never ship to the U.S. Army base without a compliance review.")).toEqual([]);
     expect(extractLessonSentences("Never use production Acme Inc. API keys in test environments.")).toEqual([]);
     expect(extractLessonSentences("Never trust Acme Co. Ltd. certificates without checking their issuer.")).toEqual([]);
+    expect(extractLessonSentences("Never deploy the Acme Inc. SDK unless you always verify the signature.")).toEqual([]);
+    expect(extractLessonSentences("Never ship to the U.S. Army base unless you always get a compliance review.")).toEqual([]);
   });
 
   it("treats no as a word unless a number follows", () => {
@@ -102,12 +102,20 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences("See item No. 5 and never skip the review step.")).toEqual([
       "See item No. 5 and never skip the review step.",
     ]);
+    expect(extractLessonSentences("Never deploy firmware for device no. #42 without approval.")).toEqual([
+      "Never deploy firmware for device no. #42 without approval.",
+    ]);
+    expect(extractLessonSentences("Never deploy firmware for device no. A-42 without approval.")).toEqual([]);
   });
 
   it("looks for triggers and sentence ends outside inline code", () => {
     expect(extractLessonSentences("```git -c color.ui=never status``` prints the status without color.")).toEqual([]);
     expect(extractLessonSentences("Never run `git push --force` on the main branch.")).toEqual([
       "Never run `git push --force` on the main branch.",
+    ]);
+    expect(extractLessonSentences("Run ``the `example` and never enable unsafe mode`` before deployment.")).toEqual([]);
+    expect(extractLessonSentences("Never wrap ``a `tick` inside`` without escaping it first.")).toEqual([
+      "Never wrap ``a `tick` inside`` without escaping it first.",
     ]);
     expect(extractLessonSentences("- Always check the queue with `empty?` before polling")).toEqual([
       "Always check the queue with `empty?` before polling",
@@ -395,6 +403,22 @@ describe("retiring lessons pinned by the old importer", () => {
     await kv.set(KV.lessons, "lesson_ruby", legacyLesson({ id: "lesson_ruby", content: "Always check the queue with `empty?`", reinforcements: 2 }));
     await sdk.trigger("mem::heal", { categories: ["lessons"] });
     expect((await kv.get<Lesson>(KV.lessons, "lesson_ruby"))?.reinforcements).toBe(2);
+  });
+
+  it("decay sweep finalizes retirements even when another lesson fails to load", async () => {
+    const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+    await kv.set(KV.lessons, "lesson_floor", legacyLesson({ id: "lesson_floor", confidence: 0.05, reinforcements: 0, lastDecayedAt: twoWeeksAgo }));
+    await kv.set(KV.lessons, "lesson_broken", legacyLesson({ id: "lesson_broken", confidence: 0.05, reinforcements: 0, lastDecayedAt: twoWeeksAgo }));
+    const get = kv.get;
+    kv.get = (async (scope: string, key: string) => {
+      if (key === "lesson_broken") throw new Error("read failed");
+      return get(scope, key);
+    }) as typeof kv.get;
+    await expect(sdk.trigger("mem::lesson-decay-sweep", {})).rejects.toThrow("read failed");
+    kv.get = get;
+    expect((await kv.get<Lesson>(KV.lessons, "lesson_floor"))?.deleted).toBe(true);
+    const audit = (await kv.list(currentAuditScope())) as Array<{ targetIds: string[]; details: Record<string, unknown> }>;
+    expect(audit.some((row) => row.targetIds[0] === "lesson_floor" && row.details.action === "soft-delete")).toBe(true);
   });
 
   it("does not lose a strengthen that races the decay sweep", async () => {

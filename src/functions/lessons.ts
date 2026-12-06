@@ -376,10 +376,9 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
       let softDeleted = 0;
       const now = Date.now();
       const timestamp = new Date().toISOString();
-      const dirty: Lesson[] = [];
       const auditEvents: DecayEvent[] = [];
 
-      const swept = await Promise.all(
+      const swept = await Promise.allSettled(
         lessons
           .filter((listed) => !listed.deleted && decayLesson({ ...listed }, now, timestamp))
           .map((listed) =>
@@ -389,30 +388,28 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
               const event = decayLesson(lesson, now, timestamp);
               if (!event) return null;
               await kv.set(KV.lessons, lesson.id, lesson);
-              return { lesson, event };
+              if (lesson.deleted) {
+                lessonRecords.delete(lesson.id);
+                if (lessonIndex) lessonIndex.remove(lesson.id);
+              } else {
+                lessonRecords.set(lesson.id, lesson);
+              }
+              noteLessonMutation();
+              if (lesson.deleted) await deleteFacetsForTargets(kv, [lesson.id]);
+              return event;
             }),
           ),
       );
+      const failures: unknown[] = [];
       for (const result of swept) {
-        if (!result) continue;
-        dirty.push(result.lesson);
-        auditEvents.push(result.event);
-        if (result.lesson.deleted) softDeleted++;
-        else decayed++;
-      }
-      const softDeletedIds: string[] = [];
-      for (const l of dirty) {
-        if (l.deleted) {
-          softDeletedIds.push(l.id);
-          lessonRecords.delete(l.id);
-          if (lessonIndex) lessonIndex.remove(l.id);
-        } else {
-          lessonRecords.set(l.id, l);
+        if (result.status === "rejected") {
+          failures.push(result.reason);
+          continue;
         }
-      }
-      if (dirty.length > 0) noteLessonMutation();
-      if (softDeletedIds.length > 0) {
-        await deleteFacetsForTargets(kv, softDeletedIds);
+        if (!result.value) continue;
+        auditEvents.push(result.value);
+        if (result.value.afterDeleted) softDeleted++;
+        else decayed++;
       }
       await Promise.all(
         auditEvents.map((event) =>
@@ -432,6 +429,7 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
         ),
       );
 
+      if (failures.length > 0) throw failures[0];
       return { success: true, decayed, softDeleted, total: lessons.length };
     },
   );
