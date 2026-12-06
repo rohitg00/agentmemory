@@ -134,13 +134,21 @@ class JudgeHealth:
     def __init__(self, factory):
         self._factory = factory
         self._failed = threading.Event()
+        self._missing_verdict = threading.Event()
         self._attempt = threading.local()
 
-    def operation(self, function):
+    def operation(self, function, *, requires_verdict=False):
         def checked_operation(*args, **kwargs):
             self._attempt.failed = False
             try:
-                return function(*args, **kwargs)
+                result = function(*args, **kwargs)
+                if requires_verdict and not isinstance(result[0], bool):
+                    self._missing_verdict.set()
+                return result
+            except Exception:
+                if requires_verdict:
+                    self._missing_verdict.set()
+                raise
             finally:
                 if self._attempt.failed:
                     self._failed.set()
@@ -176,6 +184,8 @@ class JudgeHealth:
     def require_healthy(self):
         if self._failed.is_set():
             raise RuntimeError("OpenAI judge request failed; no benchmark score published")
+        if self._missing_verdict.is_set():
+            raise RuntimeError("OpenAI judge did not return a parsed correctness verdict; no benchmark score published")
 
 
 def run_scorer(out, scorer, questions_file, answers, mock=None):
@@ -196,12 +206,14 @@ def run_scorer(out, scorer, questions_file, answers, mock=None):
             stack.enter_context(patch.object(module, "get_llm", judge_factory))
         if health:
             for module, names in (
-                (scorer, ("strip_answer_citations", "validate_single_fact", "evaluate_answer_correctness",
+                (scorer, ("strip_answer_citations", "validate_single_fact",
                           "update_gold_answer", "extract_answer_facts", "extract_anti_hallucination_facts")),
                 (eval_utils, ("evaluate_documents",)),
             ):
                 for name in names:
                     stack.enter_context(patch.object(module, name, health.operation(getattr(module, name))))
+            stack.enter_context(patch.object(scorer, "evaluate_answer_correctness", health.operation(
+                scorer.evaluate_answer_correctness, requires_verdict=True)))
         trace = stack.enter_context((out / "scorer.log").open("w", encoding="utf-8"))
         stack.enter_context(contextlib.redirect_stdout(trace))
         scorer.main()
@@ -314,11 +326,19 @@ def smoke_unit_tests(scorer):
             from types import SimpleNamespace
 
             failed = [SimpleNamespace(type="response.failed")]
-            success = [SimpleNamespace(type="response.output_text.delta", delta='{"aligned":"yes"}'),
-                       SimpleNamespace(type="response.completed")]
+            def completed(text):
+                return [SimpleNamespace(type="response.output_text.delta", delta=text),
+                        SimpleNamespace(type="response.completed")]
+
+            success = completed('{"aligned":"yes"}')
+            negative = completed('{"aligned":"no"}')
+            malformed = completed("not a verdict")
             incomplete = [SimpleNamespace(type="response.incomplete")]
-            for attempts, accepted in (([failed, success], True), ([failed] * 10, False),
-                                       ([incomplete] * 10, False), ([[]] * 10, False)):
+            cases = [([failed, success], True, None), ([negative], False, None),
+                     ([failed] * 10, None, "judge request failed"),
+                     ([incomplete] * 10, None, "judge request failed"), ([[]] * 10, None, "judge request failed"),
+                     ([failed] + [malformed] * 10, None, "did not return a parsed correctness verdict")]
+            for attempts, verdict, error in cases:
                 streams = iter(attempts)
 
                 def factory(**_):
@@ -331,14 +351,14 @@ def smoke_unit_tests(scorer):
 
                 health = JudgeHealth(factory)
                 with patch.object(scorer, "get_llm", health.factory):
-                    score, _ = health.operation(scorer.evaluate_answer_correctness)("q", "gold", "candidate")
-                if accepted:
-                    self.assertIs(score, True)
-                    health.require_healthy()
-                else:
-                    self.assertIsNone(score)
-                    with self.assertRaisesRegex(RuntimeError, "no benchmark score published"):
+                    check = health.operation(scorer.evaluate_answer_correctness, requires_verdict=True)
+                    score, _ = check("q", "gold", "candidate")
+                self.assertIs(score, verdict)
+                if error:
+                    with self.assertRaisesRegex(RuntimeError, error):
                         health.require_healthy()
+                else:
+                    health.require_healthy()
 
     class ReaderCacheTest(unittest.TestCase):
         def test_reuses_identical_requests_but_not_changed_prompts(self):
