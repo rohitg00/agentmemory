@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { homeMarkdown } from "@/lib/llms";
-import { notFoundJson, notFoundMarkdown } from "@/lib/agent-responses";
+import { PROBLEM_CONTENT_TYPE, notFoundMarkdown, notFoundProblem } from "@/lib/agent-responses";
 import { preferredRepresentation, type Representation } from "@/lib/negotiate";
 import { KNOWN_PATHS } from "@/lib/routes";
 import { ABOUT, CONTACT, trustPageMarkdown } from "@/lib/trust-pages";
@@ -33,9 +33,9 @@ export function proxy(request: NextRequest): NextResponse {
   const wants = preferredRepresentation(request.headers.get("accept"), available);
 
   if (!known && (isApi || wants === "json")) {
-    return NextResponse.json(notFoundJson(path), {
+    return new NextResponse(JSON.stringify(notFoundProblem(path)), {
       status: 404,
-      headers: { vary: "Accept", "cache-control": "no-store" },
+      headers: { "content-type": PROBLEM_CONTENT_TYPE, vary: "Accept", "cache-control": "no-store" },
     });
   }
 
