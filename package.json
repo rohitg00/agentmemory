@@ -1,7 +1,7 @@
 {
   "name": "@agentmemory/agentmemory",
-  "version": "0.9.34",
-  "description": "Persistent memory for AI coding agents, powered by iii-engine's three primitives",
+  "version": "0.9.35",
+  "description": "Persistent memory for AI coding agents. Capture sessions, store searchable memories and lessons, and recall them through native integrations, MCP, REST, or hooks.",
   "type": "module",
   "main": "dist/index.mjs",
   "types": "dist/index.d.mts",
