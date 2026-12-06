@@ -1,10 +1,11 @@
 import { BEAM_EVENT_SYSTEM, BEAM_NUGGET_PROMPT, BEAM_SOURCE } from "./beam-prompts.js";
 import type { BuiltPrompt, QaBenchmark } from "./benchmarks.js";
+import { BUDGET_EXHAUSTED } from "./llm.js";
 import type { ModelCall, QaItem, QaReceipt } from "./pipeline.js";
 
 export interface BeamJudgeReceipt {
   nuggets: Array<ModelCall & { criterion: string; score: 0 | 0.5 | 1 | null; reason: string | null }>;
-  eventMatches: Array<ModelCall & { reference: string; prediction: string; equivalent: boolean }>;
+  eventMatches: Array<ModelCall & { reference: string; prediction: string; equivalent: boolean | null }>;
 }
 
 export const beam: Extract<QaBenchmark, { name: "beam" }> = {
@@ -78,8 +79,9 @@ export async function judgeBeam(item: QaItem, response: string, receipt: BeamJud
         if (used.has(i)) continue;
         const call = await request({ id: "beam-event-equivalence", system: BEAM_EVENT_SYSTEM,
           text: "First snippet: " + reference + " \n                       Second snippet: " + prediction + "\n                    " });
-        const equivalent = call.output.toLowerCase().includes("yes");
+        const equivalent = call.truncated ? null : call.output.toLowerCase().includes("yes");
         receipt.eventMatches.push({ ...call, reference, prediction, equivalent });
+        if (call.truncated) throw new Error(BUDGET_EXHAUSTED);
         if (equivalent) { match = i; break; }
       }
       if (match >= 0) used.add(match);
@@ -93,6 +95,7 @@ export async function judgeBeam(item: QaItem, response: string, receipt: BeamJud
       (token) => token === "<rubric_item>" ? criterion : response) });
     const snapshot: BeamJudgeReceipt["nuggets"][number] = { ...call, criterion, score: null, reason: null };
     receipt.nuggets.push(snapshot);
+    if (call.truncated) throw new Error(BUDGET_EXHAUSTED);
     const result = parseNugget(call.output);
     Object.assign(snapshot, result);
     scores.push(result.score);

@@ -6,7 +6,7 @@ import type { Adapter, RankedDoc, Session } from "../types.js";
 import { judgeBeam, summarizeBeam, type BeamJudgeReceipt } from "./beam.js";
 import type { BuiltPrompt, QaBenchmark } from "./benchmarks.js";
 import type { DatasetBundleReceipt, DatasetReceipt } from "./datasets.js";
-import { redact, type ChatClient, type ChatResult } from "./llm.js";
+import { BUDGET_EXHAUSTED, redact, type ChatClient, type ChatResult } from "./llm.js";
 
 export interface QaItem {
   id: string;
@@ -61,6 +61,7 @@ export interface ModelCall {
   latencyMs: number;
   attempts: number;
   output: string;
+  truncated?: boolean;
 }
 
 export interface QaReceipt {
@@ -114,7 +115,8 @@ async function call(client: ChatClient, model: string, prompt: BuiltPrompt,
   const result = await client.complete({ model, prompt: prompt.text, system: prompt.system, temperature: 0, maxTokens, json: prompt.json });
   const promptSha256 = sha256(prompt.system ? JSON.stringify([prompt.system, prompt.text]) : prompt.text);
   return { promptId: prompt.id, promptSha256, model, responseModel: result.responseModel,
-    requestId: result.requestId, usage: result.usage, latencyMs: result.latencyMs, attempts: result.attempts, output: result.text };
+    requestId: result.requestId, usage: result.usage, latencyMs: result.latencyMs, attempts: result.attempts, output: result.text,
+    ...(result.truncated ? { truncated: true } : {}) };
 }
 
 function emptyReceipt(item: QaItem, adapter: string, k: number, ingestionMs: number): QaReceipt {
@@ -151,6 +153,7 @@ async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<strin
     receipt.retrieval.contextChars = contexts.reduce((sum, c) => sum + c.content.length, 0);
     phase = "answer";
     receipt.reader = await call(options.client, options.readerModel, benchmark.reader(item, contexts), benchmark.readerMaxTokens);
+    if (receipt.reader.truncated) throw new Error(BUDGET_EXHAUSTED);
     const hypothesis = receipt.reader.output.trim();
     if (benchmark.name !== "beam") receipt.scores = benchmark.scores?.(item, hypothesis) ?? {};
     phase = "judge";
@@ -162,6 +165,7 @@ async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<strin
     } else {
       const judged = await requestJudge(benchmark.judge(item, hypothesis));
       receipt.judge = { ...judged, correct: false };
+      if (judged.truncated) throw new Error(BUDGET_EXHAUSTED);
       receipt.judge.correct = benchmark.parseJudge(judged.output);
       receipt.correct = receipt.judge.correct;
     }

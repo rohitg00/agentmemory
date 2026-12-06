@@ -73,7 +73,7 @@ npm run eval:longmemeval:qa          # all 500 LongMemEval-S questions
 npm run eval:locomo                  # all 1,540 LoCoMo-10 questions in categories 1-4
 ```
 
-Reasoning models (`o1`/`o3`/`o4` and `gpt-5` families) are called without `temperature` or a token cap, since those endpoints reject both.
+Reasoning models (`o1`/`o3`/`o4` and `gpt-5` families) are called without `temperature`, which those endpoints reject, and with `max_completion_tokens` set to the benchmark budget plus 4,096 reasoning tokens, so the visible answer still fits.
 
 Each command downloads its dataset on first use to `eval/data/` and refuses a file whose SHA256 differs from the pin (`--allow-unpinned` runs anyway and marks the run non-comparable). `--offline` never downloads; `--data` or `LONGMEMEVAL_PATH` / `LOCOMO_PATH` point at an existing copy.
 

@@ -19,6 +19,7 @@ export interface ChatResult {
   usage: ChatUsage | null;
   latencyMs: number;
   attempts: number;
+  truncated?: boolean;
 }
 
 export interface ChatClient {
@@ -43,6 +44,8 @@ export function redact(text: string): string {
 }
 
 const REASONING_MODEL = /^(?:[\w-]+\/)?(?:o\d|gpt-5)/i;
+const REASONING_ALLOWANCE = 4096;
+export const BUDGET_EXHAUSTED = "Reasoning model used its whole completion budget before finishing";
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export function publicEndpoint(baseUrl: string): string {
@@ -60,15 +63,16 @@ function retryAfter(header: string | null): number | undefined {
   return Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds * 1000, 60_000) : undefined;
 }
 
-function parseCompletion(body: unknown): Omit<ChatResult, "latencyMs" | "attempts"> {
-  const value = body as { id?: unknown; model?: unknown; choices?: Array<{ message?: { content?: unknown } }>;
+function parseCompletion(body: unknown, reasoning: boolean): Omit<ChatResult, "latencyMs" | "attempts"> {
+  const value = body as { id?: unknown; model?: unknown; choices?: Array<{ message?: { content?: unknown }; finish_reason?: unknown }>;
     usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } };
   const text = value?.choices?.[0]?.message?.content;
   if (typeof text !== "string") throw new Error("Chat completion returned no message content");
   const usage = value.usage && typeof value.usage.prompt_tokens === "number" && typeof value.usage.completion_tokens === "number"
     ? { promptTokens: value.usage.prompt_tokens, completionTokens: value.usage.completion_tokens } : null;
   return { text, responseModel: typeof value.model === "string" ? value.model : null,
-    requestId: typeof value.id === "string" ? value.id : null, usage };
+    requestId: typeof value.id === "string" ? value.id : null, usage,
+    ...(reasoning && value.choices?.[0]?.finish_reason === "length" ? { truncated: true } : {}) };
 }
 
 export function createChatClient(options: ChatClientOptions): ChatClient {
@@ -97,7 +101,7 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
         ],
         n: 1,
         ...(REASONING_MODEL.test(request.model)
-          ? {}
+          ? { max_completion_tokens: request.maxTokens + REASONING_ALLOWANCE }
           : { temperature: request.temperature, max_tokens: request.maxTokens }),
       };
       if (request.json) payload.response_format = { type: "json_object" };
@@ -116,7 +120,7 @@ export function createChatClient(options: ChatClientOptions): ChatClient {
           if (!response.ok) {
             throw new Error("Chat completion failed with HTTP " + response.status + ": " + scrub(await response.text()));
           }
-          return { ...parseCompletion(await response.json()), latencyMs: performance.now() - start, attempts: attempt };
+          return { ...parseCompletion(await response.json(), REASONING_MODEL.test(request.model)), latencyMs: performance.now() - start, attempts: attempt };
         } catch (error) {
           const retryable = error instanceof RetryableError ||
             (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError));

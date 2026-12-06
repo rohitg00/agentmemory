@@ -120,6 +120,23 @@ describe("BEAM loading and judging", () => {
     expect(eventOrderingTau(["a", "b", "c"], ["a"])).toBeCloseTo((1 + 2 / Math.sqrt(6)) / 2);
   });
 
+  it.each([
+    ["information_extraction", { nuggets: [{ truncated: true, score: null, reason: null }], eventMatches: [] }],
+    ["event_ordering", { nuggets: [], eventMatches: [{ truncated: true, equivalent: null }] }],
+  ])("keeps a truncated BEAM %s judge call without scoring it", async (type, rubricJudge) => {
+    const base = scripted(["Yes", type === "event_ordering" ? "yes" : '{"score":1,"reason":"present"}']);
+    const complete: ChatClient["complete"] = async (request) => {
+      const call = await base.complete(request);
+      return request.model === "o3-mini" ? { ...call, truncated: true } : call;
+    };
+    const receipts = await runQa(options({ benchmark: beam, items: [item({ type, rubric: ["criterion"] })],
+      judgeModel: "o3-mini", client: { ...base, complete } }));
+    expect(receipts[0]).toMatchObject({ status: "error", phase: "judge", correct: false, rubricJudge,
+      error: expect.stringContaining("whole completion budget") });
+    expect(receipts[0].scores).toEqual({});
+    expect(summarizeBeam(receipts).overall).toBeNull();
+  });
+
   it("prints reproducible receipts for nugget calls and aggregates their fractional scores", async () => {
     const loaded = await loadBeam("100K", { download: false, smoke: true });
     const client = scripted(["Turquoise", '{"score":1,"reason":"color present"}', '{"score":0.5,"reason":"indirect"}']);
@@ -238,7 +255,7 @@ describe("LoCoMo scoring", () => {
       },
       qa: [
         { question: "When did Ann go?", answer: "7 May 2023", evidence: ["D1:1"], category: 2 },
-        { question: "How many?", answer: 2, evidence: ["D1:1", "D2:1", "D9:9"], category: 1 },
+        { question: "How many?", answer: 2, evidence: ["D1:1; D2:1", "D9:9", "D"], category: 1 },
         { question: "What did Bo realize?", adversarial_answer: "x", evidence: ["D2:1"], category: 5 },
       ],
     }]));
@@ -250,7 +267,7 @@ describe("LoCoMo scoring", () => {
     expect(items.map((i) => i.type)).toEqual(["temporal", "multi-hop"]);
     expect(items[1].answer).toBe("2");
     expect(items[1].goldSessionIds).toHaveLength(2);
-    expect(items[1].unresolvedEvidence).toEqual(["D9:9"]);
+    expect(items[1].unresolvedEvidence).toEqual(["D9:9", "D"]);
     expect(items[0].unresolvedEvidence).toBeUndefined();
     expect(items[0].haystack[1].content).toBe("Bo: Look [shares an image: a photo of a lake]");
     expect(items[0].haystack[0].timestamp).toBe("1:56 pm on 8 May, 2023");
@@ -430,7 +447,7 @@ describe("review fixes", () => {
     expect(String(error)).not.toContain("vendor-token-123");
   });
 
-  it("omits temperature and max_tokens for reasoning models", async () => {
+  it("gives reasoning models a completion budget without temperature", async () => {
     const bodies: Record<string, unknown>[] = [];
     const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
       bodies.push(JSON.parse(String(init.body)));
@@ -438,8 +455,22 @@ describe("review fixes", () => {
     });
     const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: fetchImpl as unknown as typeof fetch });
     for (const model of ["o3-mini", "openai/o4-mini", "gpt-5", "gpt-4o-mini"]) await client.complete({ model, prompt: "p", temperature: 0, maxTokens: 10 });
-    expect(bodies.slice(0, 3).every((b) => !("temperature" in b) && !("max_tokens" in b))).toBe(true);
+    expect(bodies.slice(0, 3).every((b) => !("temperature" in b) && !("max_tokens" in b) && b.max_completion_tokens === 4106)).toBe(true);
     expect(bodies[3]).toMatchObject({ temperature: 0, max_tokens: 10 });
+  });
+
+  it("fails a reasoning answer cut off by the completion budget", async () => {
+    const truncated = Response.json({ model: "o3-mini", choices: [{ message: { content: "" }, finish_reason: "length" }] });
+    const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: vi.fn().mockResolvedValue(truncated) });
+    await expect(client.complete({ model: "o3-mini", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.toMatchObject({ truncated: true });
+    const reasoningReader: ChatClient = { endpoint: "https://api.test/v1", complete: async (request) => ({ text: "partial",
+      responseModel: request.model, requestId: "r-cut", usage: { promptTokens: 5, completionTokens: 4106 }, latencyMs: 1, attempts: 1, truncated: true }) };
+    const [receipt] = await runQa(options({ readerModel: "o3-mini", client: reasoningReader }));
+    expect(receipt).toMatchObject({ status: "error", phase: "answer", correct: false,
+      reader: { output: "partial", requestId: "r-cut", truncated: true, usage: { completionTokens: 4106 } } });
+    const standard = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1",
+      fetchImpl: vi.fn().mockResolvedValue(Response.json({ model: "gpt-4o", choices: [{ message: { content: "ye" }, finish_reason: "length" }] })) });
+    await expect(standard.complete({ model: "gpt-4o", prompt: "p", temperature: 0, maxTokens: 1 })).resolves.not.toHaveProperty("truncated");
   });
 
   it("keeps an unpinned download only when allowed and leaves no partial files", async () => {
