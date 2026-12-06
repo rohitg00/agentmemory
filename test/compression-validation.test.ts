@@ -3,7 +3,8 @@ import { parseCompressionXml } from "../src/prompts/compression-output.js";
 import { COMPRESSION_SYSTEM } from "../src/prompts/compression.js";
 import { compressWithRetry } from "../src/eval/self-correct.js";
 import { CompressOutputSchema } from "../src/eval/schemas.js";
-import { registerCompressFunction } from "../src/functions/compress.js";
+import { getCompressionTimeoutMs, registerCompressFunction } from "../src/functions/compress.js";
+import { llmCallerDeadline } from "../src/providers/_fetch.js";
 import { onLiveEvent } from "../src/viewer/live-events.js";
 import { buildSyntheticCompression } from "../src/functions/compress-synthetic.js";
 import { NoopProvider } from "../src/providers/noop.js";
@@ -234,4 +235,22 @@ describe("vector embed text for compressed observations", () => {
 
 it("tells the compression model to keep search terms in the user's language", () => {
   expect(COMPRESSION_SYSTEM).toMatch(/user's language/);
+});
+
+it("hands the compression deadline to the provider so retries can stop in time", async () => {
+  const seen: Array<number | undefined> = [];
+  const provider: MemoryProvider = {
+    name: "test",
+    summarize: vi.fn(),
+    compress: vi.fn(async () => {
+      seen.push(llmCallerDeadline());
+      return xml;
+    }),
+  };
+  const before = Date.now();
+  await rig(provider).call();
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toBeGreaterThanOrEqual(before);
+  expect(seen[0]).toBeLessThanOrEqual(Date.now() + getCompressionTimeoutMs());
+  expect(llmCallerDeadline()).toBeUndefined();
 });
