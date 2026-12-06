@@ -210,6 +210,22 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it"]);
   });
 
+  it("returns to the parent item's content column after a nested list", () => {
+    expect(extractLessonSentences("10. Setup:\n    - Check prerequisites.\n\n    Always validate input before saving it.")).toEqual([
+      "Always validate input before saving it.",
+    ]);
+    expect(extractLessonSentences("- Outer\n    - Inner\n\n    Always validate input before saving it.")).toEqual([
+      "Always validate input before saving it.",
+    ]);
+    expect(extractLessonSentences("1. Setup:\n   - Check prerequisites.\n\n         Always use the sample configuration.\n\nDone.")).toEqual([]);
+  });
+
+  it("measures an item's content column from ASCII padding, not Unicode text spacing", () => {
+    expect(extractLessonSentences("1.  \u2003Sample configuration:\n\n    Always validate input before saving it.")).toEqual([
+      "Always validate input before saving it.",
+    ]);
+  });
+
   it("keeps a list item's paragraph that follows its indented code", () => {
     expect(extractLessonSentences("-     example.\n  Always validate input before saving it")).toEqual([
       "Always validate input before saving it",
