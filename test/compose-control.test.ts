@@ -142,6 +142,22 @@ describe("Compose control client output", () => {
     }
   });
 
+  it("bounds the whole call by a short timeout while Compose is busy with another operation", async () => {
+    const register = ((_url: string) => ({
+      getConnectionState: () => "connected",
+      getFatalError: () => null,
+      trigger: ({ timeoutMs }: { timeoutMs: number }) =>
+        new Promise((_resolve, reject) => setTimeout(() => reject(new Error("TIMEOUT")), timeoutMs)),
+      shutdown: async () => {},
+    })) as unknown as Parameters<typeof composeCall>[1];
+    const startedAt = Date.now();
+    await expect(composeCall(
+      { engineUrl: "ws://127.0.0.1:1", namespace: "n", functionId: "compose::status", file: "/tmp/f.yaml", timeoutMs: 200 },
+      register,
+    )).rejects.toThrow("TIMEOUT");
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
   it("restores console.debug after overlapping calls finish in any order", async () => {
     const original = console.debug;
     let releaseFirst: () => void = () => {};
