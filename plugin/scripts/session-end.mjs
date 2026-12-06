@@ -117,8 +117,8 @@ function isUserTurn(msg) {
 	if (msg.isSidechain || msg.isMeta || msg.isCompactSummary) return false;
 	return msg.role === "user" || msg.type === "user" || msg.message?.role === "user";
 }
-function promptText(raw) {
-	const m = raw.match(/<user_query>\n?([\s\S]*?)\n?<\/user_query>/);
+function promptText(raw, unwrap) {
+	const m = unwrap ? raw.match(/<user_query>\n?([\s\S]*?)\n?<\/user_query>/) : null;
 	const text = (m ? m[1] : raw).trim();
 	return HARNESS_TEXT.test(text) ? "" : text;
 }
@@ -146,13 +146,14 @@ function linePrompts(line, limit) {
 		return text ? [{ prompt: truncateText(text, 8e3) }] : [];
 	}
 	if (!isUserTurn(msg)) return [];
-	const texts = turnTexts(msg.message?.content).map(promptText).filter(Boolean);
 	const promptId = typeof msg.promptId === "string" ? msg.promptId : void 0;
+	const texts = turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)).filter(Boolean);
 	const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : void 0;
 	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => ({
 		prompt: truncateText(text, 8e3),
 		promptId,
 		fullText: text,
+		truncated: text.length > 8e3 && stripPrivateData(text).length > 8e3,
 		timestamp
 	}));
 }
@@ -243,7 +244,7 @@ async function main() {
 		const cwd = hookCwd(data) || process.cwd();
 		const project = resolveProject(cwd);
 		const timestamp = (/* @__PURE__ */ new Date()).toISOString();
-		await Promise.allSettled(transcriptPrompts.map(({ prompt, promptId, fullText, timestamp: at }, index) => captureObservation(withEventId({
+		await Promise.allSettled(transcriptPrompts.map(({ prompt, promptId, fullText, truncated, timestamp: at }, index) => captureObservation(withEventId({
 			hookType: "prompt_submit",
 			sessionId,
 			project,
@@ -251,7 +252,11 @@ async function main() {
 			timestamp: at ?? timestamp,
 			data: {
 				prompt,
-				backfill: true
+				backfill: true,
+				...promptId ? {
+					prompt_id: promptId,
+					...truncated ? { prompt_truncated: true } : {}
+				} : {}
 			}
 		}, promptId ? {
 			prompt_id: promptId,
