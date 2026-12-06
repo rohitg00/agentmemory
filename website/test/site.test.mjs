@@ -217,6 +217,7 @@ describe("JSON errors", () => {
       ["/api/nope", { headers: { accept: "application/json" } }],
       ["/api/v1/memories", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }],
       ["/api", {}],
+      ["/api/bundle.js", { headers: { accept: "application/json" } }],
     ]) {
       const res = await get(path, init);
       assert.equal(res.status, 404, path);

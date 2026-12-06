@@ -6404,32 +6404,76 @@
                     "type": "array",
                     "minItems": 1,
                     "items": {
-                      "type": "object",
-                      "description": "JSON-RPC 2.0 message: a request with an id, a notification without one, or a client response.",
-                      "properties": {
-                        "jsonrpc": {
-                          "const": "2.0"
-                        },
-                        "id": {
-                          "type": [
-                            "string",
-                            "integer"
+                      "allOf": [
+                        {
+                          "type": "object",
+                          "description": "JSON-RPC 2.0 message: a request with an id, a notification without one, or a client response.",
+                          "properties": {
+                            "jsonrpc": {
+                              "const": "2.0"
+                            },
+                            "id": {
+                              "type": [
+                                "string",
+                                "integer"
+                              ]
+                            },
+                            "method": {
+                              "type": "string"
+                            },
+                            "params": {
+                              "type": "object"
+                            },
+                            "result": {},
+                            "error": {
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "jsonrpc"
                           ]
                         },
-                        "method": {
-                          "type": "string"
+                        {
+                          "not": {
+                            "required": [
+                              "method"
+                            ],
+                            "properties": {
+                              "method": {
+                                "enum": [
+                                  "initialize",
+                                  "server/discover"
+                                ]
+                              }
+                            }
+                          }
                         },
-                        "params": {
-                          "type": "object"
-                        },
-                        "result": {},
-                        "error": {
-                          "type": "object"
+                        {
+                          "not": {
+                            "required": [
+                              "params"
+                            ],
+                            "properties": {
+                              "params": {
+                                "required": [
+                                  "_meta"
+                                ],
+                                "properties": {
+                                  "_meta": {
+                                    "required": [
+                                      "io.modelcontextprotocol/protocolVersion"
+                                    ],
+                                    "properties": {
+                                      "io.modelcontextprotocol/protocolVersion": {}
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
                         }
-                      },
-                      "required": [
-                        "jsonrpc"
-                      ]
+                      ],
+                      "description": "Legacy batch entry. initialize and modern-protocol calls are rejected inside a batch."
                     }
                   }
                 ]

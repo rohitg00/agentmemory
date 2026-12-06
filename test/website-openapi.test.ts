@@ -63,9 +63,13 @@ describe("website OpenAPI description", () => {
       { required: ["eventId"], properties: { eventId: { type: "string", pattern: "\\S" } } },
       { required: ["all"], properties: { all: { const: true } } },
     ]);
+    expect(spec.paths["/agentmemory/slot/replace"].post.requestBody?.content["application/json"].schema.required).toEqual(["content", "label"]);
     const mcp = spec.paths["/agentmemory/mcp"];
     expect(Object.keys(mcp.post.responses)).toEqual(expect.arrayContaining(["200", "202"]));
     expect(Object.keys(mcp.get.responses)).toContain("405");
+    const mcpBody = JSON.stringify(mcp.post.requestBody);
+    expect(mcpBody).toContain('"enum":["initialize","server/discover"]');
+    expect(mcpBody).toContain("io.modelcontextprotocol/protocolVersion");
     expect(mcp.post.responses["400"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
     expect(mcp.get.responses["405"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
     expect(mcp.post.responses["401"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } }));

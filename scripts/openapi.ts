@@ -682,6 +682,7 @@ function choiceSchema(choices: Array<Record<string, unknown>>): Record<string, u
 
 function mcpRequestBody(index: SourceIndex): Record<string, unknown> {
   const batchVersion = literal(index.constants.get("BATCH_PROTOCOL_VERSION"));
+  const metaVersionKey = literal(index.constants.get("META_PROTOCOL_VERSION"));
   const message = {
     type: "object",
     description: "JSON-RPC 2.0 message: a request with an id, a notification without one, or a client response.",
@@ -695,11 +696,21 @@ function mcpRequestBody(index: SourceIndex): Record<string, unknown> {
     },
     required: ["jsonrpc"],
   };
+  const batchItem = {
+    allOf: [
+      message,
+      { not: { required: ["method"], properties: { method: { enum: ["initialize", "server/discover"] } } } },
+      ...(metaVersionKey
+        ? [{ not: { required: ["params"], properties: { params: { required: ["_meta"], properties: { _meta: { required: [metaVersionKey], properties: { [metaVersionKey]: {} } } } } } } }]
+        : []),
+    ],
+    description: "Legacy batch entry. initialize and modern-protocol calls are rejected inside a batch.",
+  };
   return {
     required: true,
     description: `One JSON-RPC message. A JSON array batch is accepted only when the MCP-Protocol-Version header is absent or ${batchVersion}. A notification such as notifications/initialized gets 202 with an empty body.`,
     content: {
-      "application/json": { schema: { oneOf: [message, { type: "array", minItems: 1, items: message }] } },
+      "application/json": { schema: { oneOf: [message, { type: "array", minItems: 1, items: batchItem }] } },
     },
   };
 }
