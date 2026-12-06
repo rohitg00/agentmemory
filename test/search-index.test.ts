@@ -233,6 +233,12 @@ describe("SearchIndex", () => {
     expect(index.search("who are we and where are we from.").map((r) => r.obsId)).toEqual(["obs_phrase"]);
   });
 
+  it("keeps literal terms when only one keyword would remain", () => {
+    index.add(makeObs({ id: "obs_command", narrative: "Schedule a job with at" }));
+
+    expect(index.search("How do I use at?").map((r) => r.obsId)).toEqual(["obs_command"]);
+  });
+
   it("handles multiple query terms", () => {
     index.add(
       makeObs({

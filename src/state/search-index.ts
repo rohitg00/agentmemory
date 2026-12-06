@@ -391,7 +391,7 @@ export class SearchIndex {
       const keywords = tokens.filter((token) =>
         /^[A-Z]{2,}$/.test(token) || !QUERY_STOP_WORDS.has(token.replace(/\.+$/, "").toLowerCase()),
       );
-      if (keywords.length) tokens = keywords;
+      if (keywords.length > 1) tokens = keywords;
     }
     const out: string[] = [];
     for (const token of tokens) {
