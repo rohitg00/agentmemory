@@ -128,7 +128,7 @@ function step5b(word: string): string {
 
 export function porterStem(input: string): string {
   const word = input.toLowerCase();
-  if (word in IRREGULAR) return IRREGULAR[word];
+  if (Object.hasOwn(IRREGULAR, word)) return IRREGULAR[word];
   if (word.length <= 2) return word;
   return step5b(step5a(step4(step3(step2(step1c(step1b(step1a(word))))))));
 }

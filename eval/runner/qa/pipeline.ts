@@ -6,7 +6,7 @@ import type { Adapter, RankedDoc, Session } from "../types.js";
 import { judgeBeam, summarizeBeam, type BeamJudgeReceipt } from "./beam.js";
 import type { BuiltPrompt, QaBenchmark } from "./benchmarks.js";
 import type { DatasetBundleReceipt, DatasetReceipt } from "./datasets.js";
-import { BUDGET_EXHAUSTED, redact, type ChatClient, type ChatResult } from "./llm.js";
+import { BUDGET_EXHAUSTED, redact, requestSettings, type ChatClient, type ChatResult } from "./llm.js";
 
 export interface QaItem {
   id: string;
@@ -253,8 +253,10 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     adapter: { key: options.adapterKey, name: adapter.name, k, retrievalUnit: "top k distinct source sessions",
       contextSource: benchmark.name === "beam" ? "retrieved role/content chunks in conversation order" :
         "full transcripts of the retrieved sessions, ordered by session date" },
-    reader: { model: options.readerModel, temperature: 0, maxTokens: benchmark.readerMaxTokens, promptSource: benchmark.readerPromptSource },
-    judge: { model: options.judgeModel, temperature: 0, maxTokens: benchmark.judgeMaxTokens, promptSource: benchmark.judgePromptSource,
+    reader: { model: options.readerModel, temperature: 0, maxTokens: benchmark.readerMaxTokens,
+      request: requestSettings(options.readerModel, 0, benchmark.readerMaxTokens), promptSource: benchmark.readerPromptSource },
+    judge: { model: options.judgeModel, temperature: 0, maxTokens: benchmark.judgeMaxTokens,
+      request: requestSettings(options.judgeModel, 0, benchmark.judgeMaxTokens), promptSource: benchmark.judgePromptSource,
       comparableModels: benchmark.comparableJudgeModels },
     endpoint: options.client.endpoint,
     mock: options.mock,
