@@ -6,6 +6,8 @@ const { values } = parseArgs({ options: {
   adapter: { type: "string", default: "bm25" },
   out: { type: "string", default: "eval/reports/qa-smoke-" + new Date().toISOString().replace(/[:.]/g, "-") },
 } });
+const keyless = ["bm25", "grep", "agentmemory"];
+if (!keyless.includes(values.adapter)) throw new Error("qa-smoke spends nothing, so --adapter must be one of " + keyless.join(", "));
 const out = resolve(values.out);
 const runs = [
   await runQaCommand("longmemeval-s", ["--mock", "--adapter", values.adapter, "--stratify", "1", "--out", join(out, "longmemeval-s")]),
