@@ -174,6 +174,16 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences(tabCloser)).toEqual(["Always validate input before saving it."]);
   });
 
+  it("does not close a list-item fence on a closer indented four or more columns into the item", () => {
+    const text = "1.  ```text\n\t\t```\n    Always use the sample configuration.\n    ```\n\nAlways validate input before saving it.";
+    expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
+  });
+
+  it("treats a list item with more than four columns of marker padding as indented code", () => {
+    const text = "-\t\t```text\n      Always use the sample configuration.\n      ```\nAlways validate input before saving it.";
+    expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
+  });
+
   it("closes a list-item fence on its own indented closer", () => {
     const text = "- ```text\n  always inside the example.\n  ```\n- Always validate input before saving it.";
     expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
