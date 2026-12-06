@@ -288,7 +288,16 @@ describe("Pi extension", () => {
       answers({ "/agentmemory/livez": status(404) });
       const result = await memoryHealth();
       expect(requested).toEqual(["/agentmemory/livez"]);
-      expect(result.content[0].text).toBe(`agentmemory is up at ${url}, wrong route: /agentmemory/livez answered HTTP 404. AGENTMEMORY_URL must be the host root, with no path.`);
+      expect(result.content[0].text).toBe(`A server answered at ${url}, but /agentmemory/livez answered HTTP 404: the agentmemory worker is not serving it. Check that agentmemory is running and that AGENTMEMORY_URL points at it.`);
+      expect(result.details).toMatchObject({ ok: false, state: "wrong-route", status: 404, path: "/agentmemory/livez" });
+    });
+
+    it("blames the URL path only when AGENTMEMORY_URL has one", async () => {
+      vi.stubEnv("AGENTMEMORY_URL", `${url}/api`);
+      answers({ "/api/agentmemory/livez": status(404) });
+      const result = await memoryHealth();
+      expect(requested).toEqual(["/api/agentmemory/livez"]);
+      expect(result.content[0].text).toBe(`agentmemory is up at ${url}/api, wrong route: /agentmemory/livez answered HTTP 404. AGENTMEMORY_URL must be the host root, with no path.`);
       expect(result.details).toMatchObject({ ok: false, state: "wrong-route", status: 404, path: "/agentmemory/livez" });
     });
 

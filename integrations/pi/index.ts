@@ -175,10 +175,14 @@ function healthStatus(body: HealthResponse | null): string | undefined {
   );
 }
 
-function describeStatus(status: number, pathname: string, baseUrl: string, reportedStatus?: string): ProbeMessage {
+function describeStatus(status: number, pathname: string, baseUrl: string, hasPath: boolean, reportedStatus?: string): ProbeMessage {
   const up = `agentmemory is up at ${baseUrl}`;
   if (status === 401 || status === 403) return { state: "auth-needed", text: `${up}, auth needed: ${pathname} answered HTTP ${status}. Check AGENTMEMORY_SECRET.` };
-  if (status === 404 && pathname.endsWith("/livez")) return { state: "wrong-route", text: `${up}, wrong route: ${pathname} answered HTTP 404. AGENTMEMORY_URL must be the host root, with no path.` };
+  if (status === 404 && pathname.endsWith("/livez")) {
+    return hasPath
+      ? { state: "wrong-route", text: `${up}, wrong route: ${pathname} answered HTTP 404. AGENTMEMORY_URL must be the host root, with no path.` }
+      : { state: "wrong-route", text: `A server answered at ${baseUrl}, but ${pathname} answered HTTP 404: the agentmemory worker is not serving it. Check that agentmemory is running and that AGENTMEMORY_URL points at it.` };
+  }
   if (status >= 300 && status < 400) return { state: "redirect", text: `${up}, redirect: ${pathname} answered HTTP ${status}. Check AGENTMEMORY_URL.` };
   return {
     state: "server-error",
@@ -225,7 +229,7 @@ async function probeHealth(): Promise<HealthProbe> {
     const reported = healthStatus(body);
     const missingHealthRoute = name === "health" && status === 404;
     if (!missingHealthRoute && (status < 200 || status >= 300)) {
-      return finish(describeStatus(status, path, displayUrl, status >= 500 && reported && redact(reported) === reported ? reported : undefined));
+      return finish(describeStatus(status, path, displayUrl, !!url && url.pathname.replace(/\/+$/, "") !== "", status >= 500 && reported && redact(reported) === reported ? reported : undefined));
     }
     if (missingHealthRoute || body === null || (name === "health" && !reported)) {
       const expected = body === null && !missingHealthRoute ? "valid JSON" : "an AgentMemory health body";
