@@ -1,7 +1,42 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { azureOrigin, parseDolphinArgs, retrievedHistory } from "../eval/runner/dolphinbench.js";
+import { ensureEngine } from "../eval/runner/qa/dolphinbench/release.js";
+import { III_PINNED_VERSION } from "../src/version.js";
 
 describe("DolphinBench runner", () => {
+  it.skipIf(process.platform === "win32")("uses cached pinned iii instead of a stale default, but respects overrides", () => {
+    const temporary = mkdtempSync(join(tmpdir(), "dolphinbench-engine-"));
+    const writeEngine = (path: string, version: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "#!/bin/sh\necho " + version + "\n", { mode: 0o755 });
+    };
+    const defaultEngine = join(temporary, ".agentmemory/bin/iii");
+    const cache = join(temporary, "cache");
+    const cachedEngine = join(cache, "iii-" + III_PINNED_VERSION, "iii");
+    try {
+      vi.stubEnv("HOME", temporary);
+      vi.stubEnv("AGENTMEMORY_EVAL_III", undefined);
+      writeEngine(defaultEngine, III_PINNED_VERSION);
+      writeEngine(cachedEngine, III_PINNED_VERSION);
+      ensureEngine(cache);
+      expect(process.env.AGENTMEMORY_EVAL_III).toBeUndefined();
+
+      writeEngine(defaultEngine, "0.24.0");
+      ensureEngine(cache);
+      expect(process.env.AGENTMEMORY_EVAL_III).toBe(cachedEngine);
+
+      vi.stubEnv("AGENTMEMORY_EVAL_III", defaultEngine);
+      ensureEngine(cache);
+      expect(process.env.AGENTMEMORY_EVAL_III).toBe(defaultEngine);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
   it("runs the full pinned suite by default and explicitly selects keyless smoke", () => {
     expect(parseDolphinArgs([])).toEqual({ smoke: false, k: 10, out: undefined });
     expect(parseDolphinArgs(["--smoke", "--k", "5", "--out", "eval/reports/example"])).toEqual({
