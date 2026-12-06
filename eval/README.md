@@ -21,6 +21,44 @@ Each HTTP case launches the actual built CLI in a new temporary home, state dire
 
 The old sourced `eval/scripts/sandbox.sh` now prints these instructions and exits without creating or deleting state. Do not run evaluations against a personal memory store.
 
+## ATM-Bench: evidence retrieval
+
+[ATM-Bench](https://github.com/JingbiaoMei/ATM-Bench) tests retrieval of evidence
+from a shared archive of emails, photos and videos. This harness indexes all
+11,034 items once using AgentMemory's local BM25 component, then retrieves up to
+10 evidence IDs per question. It uses released email text and precomputed media
+captions, OCR, tags, timestamps and locations. It does not start a daemon,
+download raw media, generate answers or call any model APIs.
+
+After `npm install`, with Python 3.8+ available as `python3`, run:
+
+```sh
+npm run eval:atmbench:smoke
+npm run eval:atmbench
+npm run eval:atmbench -- --split hard
+```
+
+The first command exercises the same retrieval and scoring code with a
+synthetic fixture (no network). The second scores all 1,013 questions; the hard
+split scores the 31 released hard questions against the same corpus. The real
+commands download the pinned public release from
+[Hugging Face](https://huggingface.co/datasets/Jingbiao/ATM-Bench/tree/78e826dc07e97466b2f54443831ef9a83ab8b27c)
+(CC BY-NC 4.0). Use `--offline` to require cached files under
+`eval/data/atmbench/`; cached and downloaded files must match their pinned SHA256s.
+
+The vendored [official scorer](https://github.com/JingbiaoMei/ATM-Bench/blob/ef4e5dff1a47ec71213a06e359f02753defa8fb1/memqa/utils/evaluator/evaluate_retrieval/comprehensive_eval.py)
+computes **recall@10** as the mean fraction of distinct gold IDs retrieved in
+the first ten results per question. The harness separately reports
+**any-evidence hit@10**, the fraction of questions with at least one gold ID
+in the first ten results. This is what [HydraDB's report](https://benchmarks.hydradb.com/atm-bench)
+calls recall@10; compare only this second metric to its self-reported 0.918.
+
+Each run writes `summary.json` and `retrieval_recall_details.json` under a new
+directory in `eval/reports/` (or a new directory specified with `--out PATH`).
+The summary records the exact command, source revision/fingerprint, dataset
+revision and hashes, scorer revision and hash, and scores overall and by
+question type and evidence modality.
+
 ## DolphinBench: memory to simulated action
 
 [DolphinBench](https://github.com/mem0ai/dolphinbench) scores the actions an
