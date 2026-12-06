@@ -535,8 +535,8 @@ describe("review fixes", () => {
   });
 
   it("fails a reasoning answer cut off by the completion budget", async () => {
-    const truncated = Response.json({ model: "o3-mini", choices: [{ message: { content: "" }, finish_reason: "length" }] });
-    const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: vi.fn().mockResolvedValue(truncated) });
+    const truncated = () => Response.json({ model: "o3-mini", choices: [{ message: { content: "" }, finish_reason: "length" }] });
+    const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: vi.fn().mockImplementation(async () => truncated()) });
     await expect(client.complete({ model: "o3-mini", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.toMatchObject({ truncated: true });
     await expect(client.complete({ model: "claude-opus-5-5", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.toMatchObject({ truncated: true });
     await expect(client.complete({ model: "gpt-4o-mini", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.not.toHaveProperty("truncated");
