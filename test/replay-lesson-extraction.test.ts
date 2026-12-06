@@ -149,6 +149,29 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
   });
 
+  it("treats a list-prefixed fence inside a fenced example as literal", () => {
+    const text = "```markdown\n- ```\nAlways use the example configuration for test runs.\n```\nAlways validate input before saving it.";
+    expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
+  });
+
+  it("ends an unclosed list-item fence at the first dedented line", () => {
+    const text = "- ```text\n  example output\nAlways validate input before saving it.";
+    expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
+  });
+
+  it("ends a list-item fence at a sibling item even when the list is nested", () => {
+    expect(extractLessonSentences("  - ```text\n    example output\n  - Always validate input before saving it.")).toEqual([
+      "Always validate input before saving it.",
+    ]);
+    const nested = "- Examples and verification\n  - ~~~text\n    sample one\n  - ~~~\n    sample two\n  - Always validate user input before saving it.";
+    expect(extractLessonSentences(nested)).toEqual(["Always validate user input before saving it."]);
+  });
+
+  it("closes a list-item fence on its own indented closer", () => {
+    const text = "- ```text\n  always inside the example.\n  ```\n- Always validate input before saving it.";
+    expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
+  });
+
   it("keeps lessons after a longer fence that shows a shorter fence", () => {
     const text = "````md\n```\nalways inside the example.\n````\nAlways close the outer fence first.";
     expect(extractLessonSentences(text)).toEqual(["Always close the outer fence first."]);
@@ -185,6 +208,7 @@ describe("isUsableLesson", () => {
     "Always do it.",
     "Note: always check the following:",
     "Never call the hook )before( the setup step runs.",
+    "Never link [[foo] and bar] in the wiki index.",
     "\"Should we always rebase before merging the branch?\"",
   ])("rejects %j", (content) => {
     expect(isUsableLesson(content)).toBe(false);
@@ -193,6 +217,8 @@ describe("isUsableLesson", () => {
   it.each([
     "Always check the queue with `empty?`",
     "Always exclude `node_modules/**` from source archives.",
+    "Always escape \\] before escaping \\[ in the pattern.",
+    "Always follow the [[team rules] checklist](checklist.md) before publishing.",
     "Don't link out to Spotify, and don't host music either.",
     "The watchdog must never restart on `ROUTE_MISSING_404`.",
     "We **never** push straight to the main branch.",
@@ -449,6 +475,18 @@ describe("retiring lessons pinned by the old importer", () => {
     }));
     await sdk.trigger("mem::lesson-decay-sweep", {});
     expect((await kv.get<Lesson>(KV.lessons, "lesson_static"))?.deleted).toBeUndefined();
+  });
+
+  it("decay sweep removes facets only from the lessons it retires", async () => {
+    const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+    await kv.set(KV.lessons, "lesson_floor", legacyLesson({ id: "lesson_floor", confidence: 0.05, reinforcements: 0, lastDecayedAt: twoWeeksAgo }));
+    await kv.set(KV.lessons, "lesson_live", legacyLesson({ id: "lesson_live", content: "Never push to main without a review.", confidence: 0.9 }));
+    const facet = (id: string, targetId: string) => ({ id, targetId, targetType: "memory", dimension: "topic", value: "x", createdAt: twoWeeksAgo });
+    await kv.set(KV.facets, "fct_floor", facet("fct_floor", "lesson_floor"));
+    await kv.set(KV.facets, "fct_live", facet("fct_live", "lesson_live"));
+    await sdk.trigger("mem::lesson-decay-sweep", {});
+    expect(await kv.get(KV.facets, "fct_floor")).toBeNull();
+    expect(await kv.get(KV.facets, "fct_live")).not.toBeNull();
   });
 
   it("does not lose a strengthen that races the decay sweep", async () => {
