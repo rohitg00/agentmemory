@@ -281,6 +281,8 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     !options.dataset.pinned && "dataset does not match the pinned SHA256",
     !options.selection.full && "subset of the benchmark questions",
     !benchmark.comparableJudgeModels.includes(options.judgeModel) && "judge model differs from the standard judge",
+    receipts.some((r) => r.judge?.responseModel && !benchmark.comparableJudgeModels.includes(r.judge.responseModel)) &&
+      "endpoint answered with a judge model other than the standard judge",
     summary.failed > 0 && "failed questions",
   ].filter((b): b is string => typeof b === "string");
   writeFileSync(join(outDir, "summary.json"), JSON.stringify({
