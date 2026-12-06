@@ -16,9 +16,14 @@ const streamViewerEvents = http(async (_req, res) => {
 });
 
 export function registerViewerSse(sdk: IIIClient): void {
-  sdk.registerFunction("api::viewer-events", (req: Parameters<typeof streamViewerEvents>[0]) => {
+  sdk.registerFunction("api::viewer-events", async (req: Parameters<typeof streamViewerEvents>[0]) => {
     req.response.keepOpen();
-    return streamViewerEvents(req);
+    try {
+      return await streamViewerEvents(req);
+    } catch (error) {
+      await req.response.abort(error instanceof Error ? error : String(error)).catch(() => {});
+      throw error;
+    }
   });
   observeHttpRoute(sdk, {
     function_id: "api::viewer-events",

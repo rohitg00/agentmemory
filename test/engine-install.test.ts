@@ -115,20 +115,15 @@ describe("iii engine auto-installer", () => {
   });
 
   it("lists each engine release once in the checksum table source", () => {
-    const releases = [...readFileSync("src/cli/engine-install.ts", "utf8").matchAll(/^  "(\d+\.\d+\.\d+)": \{$/gm)].map((match) => match[1]);
-    expect(releases).toContain(III_PINNED_VERSION);
-    expect(new Set(releases).size).toBe(releases.length);
-    expect(expectedIiiSha256("0.25.1", "iii-x86_64-unknown-linux-gnu.tar.gz")).toBe(
-      "0f486f0fb175013fdebd482735228a47de5fd5014d375a9720cb4f958341208a",
-    );
+    const source = readFileSync("src/cli/engine-install.ts", "utf8");
+    const table = source.slice(source.indexOf("III_RELEASE_SHA256"), source.indexOf("export function expectedIiiSha256"));
+    const releases = [...table.matchAll(/["'`](\d+\.\d+\.\d+[^"'`]*)["'`]\s*:\s*\{/g)].map((match) => match[1]);
+    expect(releases).toEqual(Object.keys(III_RELEASE_SHA256));
   });
 
-  it("keeps the previous engine release auto-installable for a version override", () => {
-    expect(expectedIiiSha256("0.25.0", "iii-x86_64-unknown-linux-gnu.tar.gz")).toMatch(/^[0-9a-f]{64}$/);
-    expect(expectedIiiSha256("0.25.0", "iii-x86_64-pc-windows-msvc.zip")).toMatch(/^[0-9a-f]{64}$/);
-    expect(expectedIiiSha256("0.25.0", "iii-x86_64-unknown-linux-gnu.tar.gz")).not.toBe(
-      expectedIiiSha256(III_PINNED_VERSION, "iii-x86_64-unknown-linux-gnu.tar.gz"),
-    );
+  it("does not auto-install an engine that predates observers for a version override", () => {
+    expect(Object.keys(III_RELEASE_SHA256)).toEqual([III_PINNED_VERSION]);
+    expect(expectedIiiSha256("0.25.1", "iii-x86_64-unknown-linux-gnu.tar.gz")).toBeNull();
   });
 
   it.skipIf(process.platform === "win32")("leaves no partial binary or archive behind when the download times out", () => {

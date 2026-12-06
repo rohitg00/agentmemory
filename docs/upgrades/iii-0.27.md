@@ -13,6 +13,8 @@ agentmemory
 agentmemory status
 ```
 
+Upgrading from a release older than iii 0.25 (AgentMemory before 0.9.31)? Read [Upgrading to iii 0.25](iii-0.25.md) first: it covers the move to Worker Compose, the retired `AGENTMEMORY_III_CONFIG` and custom workers.
+
 Use the same `--instance`, `--port` and `--data-dir` flags you used before. The CLI installs the verified 0.27.1 engine under `~/.agentmemory/bin` on macOS, Linux and native Windows, and Worker Compose resolves the new registry workers on first start.
 
 The data directory is not converted. `state_store.db` keeps the same on-disk format, and existing memories, sessions, observations, indexes and the REST secret load as they are. Docker deployments keep their `/data` volume; rebuild the image from `deploy/Dockerfile`, which carries the new pins.
@@ -25,6 +27,7 @@ The data directory is not converted. `state_store.db` keeps the same on-disk for
 - The generated Worker Compose file sets `worker_name_conflict: wait` on the engine's worker manager. A replacement worker that starts while a previous connection with the same name is still open waits for that connection to close instead of being rejected.
 - iii 0.27.1 closes a worker session that sends nothing for 60 s (`idle_timeout_ms`, default 60000). A worker whose event loop is blocked for longer than that is disconnected, its in-flight calls fail, and it reconnects.
 - iii 0.27.1 redacts credentials inside URLs in recorded spans.
+- `AGENTMEMORY_III_VERSION` still overrides the engine version, but this release ships checksums only for 0.27.1, so the CLI auto-installs no other version. An engine older than 0.26 cannot serve this release's observers.
 
 ## Retired engine console
 

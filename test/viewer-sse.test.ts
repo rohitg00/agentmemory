@@ -55,6 +55,23 @@ describe("viewer SSE endpoint", () => {
     expect(getLiveEventsStats().subscribers).toBe(0);
   });
 
+  it("aborts the kept-open response when the stream setup fails", async () => {
+    const functions = new Map<string, (req: any) => Promise<any>>();
+    const sdk = { registerFunction: (id: string, fn: any) => functions.set(id, fn), observe: recordObservers([]) };
+    registerViewerSse(sdk as never);
+    const failure = new Error("reader left");
+    const response = {
+      keepOpen: vi.fn(function (this: unknown) { return this; }),
+      send: async () => { throw failure; },
+      abort: vi.fn(async () => {}),
+      toWritable: () => new PassThrough(),
+    };
+    const subscribers = getLiveEventsStats().subscribers;
+    await expect(functions.get("api::viewer-events")!({ headers: {}, response } as any)).rejects.toThrow("reader left");
+    expect(response.abort).toHaveBeenCalledWith(failure);
+    expect(getLiveEventsStats().subscribers).toBe(subscribers);
+  });
+
   it("contains a parser that joins fragmented SSE frames and uses bearer auth", () => {
     const html = readFileSync("src/viewer/index.html", "utf8");
     expect(html).toContain("function consumeSseChunk(buffer, chunk)");
