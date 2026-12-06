@@ -48,6 +48,12 @@ function isSpace(ch: string): boolean {
   return /\s/.test(ch);
 }
 
+function columnsOf(prefix: string): number {
+  let column = 0;
+  for (const ch of prefix) column = ch === "\t" ? column + 4 - (column % 4) : column + 1;
+  return column;
+}
+
 function splitBlocks(text: string): TextBlock[] {
   const blocks: TextBlock[] = [];
   let lines: string[] = [];
@@ -61,7 +67,8 @@ function splitBlocks(text: string): TextBlock[] {
   };
   for (const line of text.split(/\r\n|\r|\n/)) {
     const trimmed = line.trim();
-    const indent = line.length - line.trimStart().length;
+    const leading = line.length - line.trimStart().length;
+    const indent = columnsOf(line.slice(0, leading));
     if (fence) {
       const outsideItem = trimmed !== "" && indent < fenceIndent;
       if (!outsideItem) {
@@ -76,7 +83,7 @@ function splitBlocks(text: string): TextBlock[] {
     if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
       flush();
       fence = fenceMatch[1];
-      fenceIndent = listMarker && !CODE_FENCE.test(trimmed) ? indent + listMarker[0].length : 0;
+      fenceIndent = listMarker && !CODE_FENCE.test(trimmed) ? columnsOf(line.slice(0, leading + listMarker[0].length)) : 0;
       continue;
     }
     if (!trimmed) {
