@@ -355,6 +355,15 @@ describe("review fixes", () => {
     expect(bodies[3]).toMatchObject({ temperature: 0, max_tokens: 10 });
   });
 
+  it("fails a reasoning answer cut off by the completion budget", async () => {
+    const truncated = Response.json({ model: "o3-mini", choices: [{ message: { content: "" }, finish_reason: "length" }] });
+    const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: vi.fn().mockResolvedValue(truncated) });
+    await expect(client.complete({ model: "o3-mini", prompt: "p", temperature: 0, maxTokens: 10 })).rejects.toThrow(/whole completion budget/);
+    const standard = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1",
+      fetchImpl: vi.fn().mockResolvedValue(Response.json({ model: "gpt-4o", choices: [{ message: { content: "ye" }, finish_reason: "length" }] })) });
+    await expect(standard.complete({ model: "gpt-4o", prompt: "p", temperature: 0, maxTokens: 1 })).resolves.toMatchObject({ text: "ye" });
+  });
+
   it("keeps an unpinned download only when allowed and leaves no partial files", async () => {
     const dir = temporary();
     const path = join(dir, "d.json");
