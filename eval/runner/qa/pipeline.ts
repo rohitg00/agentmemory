@@ -406,7 +406,8 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       (readerOfChoice ? "endpoint answered with a reader model other than the requested reader" :
         "endpoint answered with a reader model other than the standard reader"),
     noteResponseModels.some((m) => !(readerOfChoice ? isSnapshotOf(noteModel, m) : m === standardReader)) &&
-      "endpoint answered with a note model other than the requested note model",
+      (readerOfChoice ? "endpoint answered with a note model other than the requested note model" :
+        "endpoint answered with a note model other than the standard reader"),
     !options.mock && mainClientUsed && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
     !options.mock && !PROVIDER_API_ENDPOINTS.includes(readerEndpoint) && (!mainClientUsed || readerEndpoint !== options.client.endpoint) &&
       "reader uses a non-standard model endpoint",
