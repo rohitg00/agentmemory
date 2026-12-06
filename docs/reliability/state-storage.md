@@ -8,7 +8,7 @@ The default store holds records in memory and periodically writes them to `state
 
 An accepted write is not necessarily on disk yet. Capture clients retain acknowledged events for the configured save interval plus a safety margin and replay them after a restart when needed. This does not establish power-loss durability for every API write. Stop AgentMemory cleanly before taking a filesystem backup, and preserve the entire data directory.
 
-For a managed engine, `agentmemory status` prints `State store: <path>` when the file store is configured and persisted, and exits 1 if the engine is not persisting to disk (the state adapter is not file-backed, its `file_path` is relative, or no store file appears after the worker runs past the flush window). `agentmemory doctor` reports the same condition as `state-store-not-persistent`.
+For a managed engine, `agentmemory status` prints `State store: <path>` for a configured file store (or `State store: redis` for Redis), prints `State store: unverified (...)` without failing if the Worker Compose file cannot be read, and logs an error and exits 1 when the Compose config is not persistent (an adapter other than `redis` or file-backed `kv`, a missing or relative `file_path`, or no store file on disk after the worker runs past the flush window). `agentmemory doctor` reports the same non-persistent condition as `state-store-not-persistent`.
 
 ## Redis
 
