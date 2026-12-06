@@ -167,6 +167,13 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences(nested)).toEqual(["Always validate user input before saving it."]);
   });
 
+  it("measures list-item fence indentation in tab-stop columns", () => {
+    const spacesCloser = "- ```text\n\tAlways use the example configuration for test runs.\n  ```\nAlways validate input before saving it.";
+    expect(extractLessonSentences(spacesCloser)).toEqual(["Always validate input before saving it."]);
+    const tabCloser = "- ```text\n\tAlways use the sample configuration.\n\t```\n\nAlways validate input before saving it.";
+    expect(extractLessonSentences(tabCloser)).toEqual(["Always validate input before saving it."]);
+  });
+
   it("closes a list-item fence on its own indented closer", () => {
     const text = "- ```text\n  always inside the example.\n  ```\n- Always validate input before saving it.";
     expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
