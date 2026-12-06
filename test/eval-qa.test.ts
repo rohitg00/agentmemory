@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
-  fill, locomo, locomoF1, longMemEval, longMemEvalJudgeTemplate, normalizeAnswer, parseLabel, tokenF1,
+  dateSortKey, fill, locomo, locomoF1, locomoHistory, longMemEval, longMemEvalJudgeTemplate, normalizeAnswer, parseLabel, tokenF1,
 } from "../eval/runner/qa/benchmarks.js";
 import { ensureDataset, type DatasetSpec } from "../eval/runner/qa/datasets.js";
 import { chatClientFromEnv, createChatClient, type ChatClient } from "../eval/runner/qa/llm.js";
@@ -102,6 +102,17 @@ describe("LongMemEval QA prompts", () => {
 });
 
 describe("LoCoMo scoring", () => {
+  it("orders retrieved sessions chronologically, not by clock text", () => {
+    expect(dateSortKey("1:56 pm on 8 May, 2023")).toBe("2023/05/08 13:56");
+    expect(dateSortKey("12:05 am on 1 January, 2024")).toBe("2024/01/01 00:05");
+    expect(dateSortKey("2023/05/20 (Sat) 02:21")).toBe("2023/05/20 (Sat) 02:21");
+    const history = locomoHistory([
+      { sessionId: "late", timestamp: "1:14 pm on 25 May, 2023", content: "late" },
+      { sessionId: "early", timestamp: "1:56 pm on 8 May, 2023", content: "early" },
+    ]);
+    expect(history.indexOf("early")).toBeLessThan(history.indexOf("late"));
+  });
+
   it("normalizes and scores F1 like the reference evaluator", () => {
     expect(normalizeAnswer("The cat, and a Dog!")).toBe("cat dog");
     expect(tokenF1("running dogs", "dog runs")).toBe(1);
@@ -180,6 +191,7 @@ describe("QA pipeline receipts", () => {
     const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
     expect(summary).toMatchObject({ planned: 1, completed: 1, correct: 1, accuracy: 1 });
     expect(typeof summary.comparable).toBe("boolean");
+    expect(summary.comparableBlockers).toContain("endpoint answered with a judge model other than the standard judge");
   });
 
   it("records the failing phase, counts errors as wrong and redacts secrets", async () => {
@@ -220,6 +232,11 @@ describe("QA pipeline receipts", () => {
 });
 
 describe("chat client", () => {
+  it("refuses to send the key over plaintext http except to loopback", () => {
+    expect(() => createChatClient({ apiKey: "k", baseUrl: "http://gateway.example/v1" })).toThrow(/https/);
+    expect(createChatClient({ apiKey: "k", baseUrl: "http://127.0.0.1:9/v1" }).endpoint).toBe("http://127.0.0.1:9/v1");
+  });
+
   it("requires an API key for real runs", () => {
     expect(() => chatClientFromEnv({})).toThrow(/OPENAI_API_KEY is required/);
   });
@@ -234,6 +251,7 @@ describe("chat client", () => {
     expect(result).toMatchObject({ text: "yes", responseModel: "gpt-4o-2024-08-06", requestId: "r1", attempts: 2,
       usage: { promptTokens: 5, completionTokens: 1 } });
     expect(client.endpoint).toBe("https://api.test/v1");
+    expect(fetchImpl.mock.calls[0][0]).toBe("https://api.test/v1/chat/completions?x=1");
     const body = JSON.parse(fetchImpl.mock.calls[1][1].body);
     expect(body).toMatchObject({ model: "gpt-4o", temperature: 0, max_tokens: 10, response_format: { type: "json_object" } });
   });
