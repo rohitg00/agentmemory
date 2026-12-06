@@ -79,7 +79,9 @@ export function createAnthropicBatchClient(options: AnthropicBatchClientOptions)
       try {
         response = await fetchImpl(url, { ...init, headers });
       } catch (error) {
-        if (attempt >= 6) throw new Error("Anthropic batch request failed: " + scrub(error instanceof Error ? error.message : String(error)));
+        const message = "Anthropic batch request failed: " + scrub(error instanceof Error ? error.message : String(error));
+        if (init.method === "POST") throw new Error(message + " (not resubmitted, since the batch may have been created)");
+        if (attempt >= 6) throw new Error(message);
       }
       if (response && response.ok) return response;
       if (response && response.status !== 429 && response.status < 500) {

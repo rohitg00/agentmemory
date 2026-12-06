@@ -79,4 +79,16 @@ describe("Anthropic batch client", () => {
       if (saved === undefined) delete process.env.READER_BASE_URL; else process.env.READER_BASE_URL = saved;
     }
   });
+
+  it("does not resubmit a batch whose creation lost its connection", async () => {
+    let posts = 0;
+    const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") posts++;
+      throw new TypeError("socket hang up");
+    }) as typeof fetch;
+    const client = createAnthropicBatchClient({ apiKey: "sk-ant-test-key", fetchImpl, flushMs: 1, sleep: async () => {} });
+    await expect(client.complete({ model: "claude-opus-5-5", prompt: "q", temperature: 0, maxTokens: 10 }))
+      .rejects.toThrow(/not resubmitted/);
+    expect(posts).toBe(1);
+  });
 });
