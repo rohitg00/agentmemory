@@ -66,7 +66,7 @@ describe("Worker Compose project", () => {
     const text = renderWorkerCompose(options());
     expect(text).toContain("namespace: agentmemory-3511");
     expect(text).toContain("url: ws://127.0.0.1:49534");
-    expect(text).toContain("iii-worker-manager:");
+    expect(text).toContain("    iii-worker-manager:\n      host: 127.0.0.1\n      port: 49534\n      worker_name_conflict: wait\n");
     expect(text).toContain("directory: '");
     expect(text).toContain(`worker: 'package://api.workers.iii.dev/state'\n    version: '${COMPOSE_WORKER_VERSIONS.state}'`);
     expect(text).toContain(`worker: 'package://api.workers.iii.dev/http'\n    version: '${COMPOSE_WORKER_VERSIONS.http}'`);

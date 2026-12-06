@@ -23,7 +23,7 @@ function captureSdk() {
     registerFunction: (id: string | { id: string }, handler: (req: unknown) => Promise<Response>) => {
       functions.set(typeof id === "string" ? id : id.id, handler);
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (input: { function_id: string; payload: Payload }) => {
       if (input.function_id === "mem::remember") payloads.push(input.payload);
       return { success: true };

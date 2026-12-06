@@ -17,7 +17,7 @@ function rig() {
   let resetOnNodeRead = false;
   const sdk = {
     registerFunction: (id: string, handler: (req: unknown) => Promise<any>) => handlers.set(id, handler),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async ({ function_id, payload }: { function_id: string; payload: { scope: string; key: string; value?: unknown } }) => {
       if (!function_id.startsWith("state::")) return handlers.get(function_id)!(payload);
       const { scope, key, value } = payload;

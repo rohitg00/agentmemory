@@ -7,6 +7,7 @@ vi.mock("../src/logger.js", () => ({
 import { registerMcpEndpoints } from "../src/mcp/server.js";
 import { getAllTools, getVisibleTools } from "../src/mcp/tools-registry.js";
 import { setRestOriginPorts } from "../src/triggers/api.js";
+import { recordObservers, routePathOf, type RecordedObserver } from "./helpers/mocks.js";
 import { VERSION } from "../src/version.js";
 
 const PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
@@ -26,15 +27,13 @@ type Headers = Record<string, string | undefined>;
 
 function setup(secret?: string, engineDown = false) {
   const functions = new Map<string, Function>();
-  const triggers: Array<{ function_id: string; config: { api_path: string; http_method: string } }> = [];
+  const observers: RecordedObserver[] = [];
   const calls: Array<{ function_id: string; payload: Record<string, unknown> }> = [];
   const sdk = {
     registerFunction: (id: string, handler: Function) => {
       functions.set(id, handler);
     },
-    registerTrigger: (trigger: (typeof triggers)[number]) => {
-      triggers.push(trigger);
-    },
+    observe: recordObservers(observers),
     trigger: async (input: { function_id: string; payload: Record<string, unknown> }) => {
       calls.push(input);
       if (engineDown) throw new Error("function not registered");
@@ -49,7 +48,7 @@ function setup(secret?: string, engineDown = false) {
   };
   registerMcpEndpoints(sdk as never, kv as never, secret);
   const endpoint = functions.get("mcp::http") as (req: unknown) => Promise<Response>;
-  return { endpoint, triggers, calls };
+  return { endpoint, observers, calls };
 }
 
 function withoutUndefined(headers: Headers): Record<string, string> {
@@ -94,10 +93,11 @@ function legacyRequest(method: string, params?: Record<string, unknown>, headers
 
 describe("streamable HTTP MCP endpoint: routing", () => {
   it("binds POST, GET and DELETE on one path to one function", () => {
-    const { triggers } = setup();
-    const bound = triggers.filter((t) => t.function_id === "mcp::http");
-    expect(bound.map((t) => t.config.http_method).sort()).toEqual(["DELETE", "GET", "POST"]);
-    expect(new Set(bound.map((t) => t.config.api_path))).toEqual(new Set(["/agentmemory/mcp"]));
+    const { observers } = setup();
+    const bound = observers.filter((o) => o.target === "mcp::http");
+    expect(bound.map((o) => o.source.args?.method).sort()).toEqual(["DELETE", "GET", "POST"]);
+    expect(new Set(bound.map(routePathOf))).toEqual(new Set(["/agentmemory/mcp"]));
+    expect(new Set(bound.map((o) => o.options?.id)).size).toBe(3);
   });
 
   it("answers GET and DELETE with 405 and an Allow header", async () => {

@@ -41,7 +41,7 @@ function fixture() {
   const fns = new Map<string, Function>();
   const sdk = {
     registerFunction: (id: string | { id: string }, fn: Function) => { fns.set(typeof id === "string" ? id : id.id, fn); },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async ({ function_id, payload }: { function_id: string; payload?: unknown }): Promise<Result> => fns.get(function_id)!(payload),
   };
   const provider = { name: "test", compress: vi.fn(), summarize: vi.fn().mockResolvedValue(xml()) };

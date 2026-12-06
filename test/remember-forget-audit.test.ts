@@ -46,7 +46,7 @@ function mockSdk() {
     registerFunction: (id: string, handler: Function) => {
       functions.set(id, handler);
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (input: { function_id: string; payload: unknown }) => {
       const fn = functions.get(input.function_id);
       if (!fn) throw new Error(`unknown fn ${input.function_id}`);

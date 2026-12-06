@@ -1,6 +1,6 @@
 # Upgrading the AgentMemory runtime to iii 0.25
 
-AgentMemory currently pins the engine, `iii-sdk` and `@iii-dev/helpers` to 0.25.1. Worker Compose starts the existing `state@0.22.22` and `http@0.22.8` registry workers with AgentMemory. Their versions are independent of the engine version.
+AgentMemory 0.9.35 and earlier pin the engine, `iii-sdk` and `@iii-dev/helpers` to 0.25.1; later releases use iii 0.27, see [Upgrading to iii 0.27](iii-0.27.md). Worker Compose starts the existing `state@0.22.22` and `http@0.22.8` registry workers with AgentMemory. Their versions are independent of the engine version.
 
 ## Before upgrading
 

@@ -212,7 +212,7 @@ describe("temporal graph provenance is bounded", () => {
           handler,
         );
       },
-      registerTrigger: () => {},
+      observe: () => ({ ready: async () => {} }),
       trigger: async (id: string, data: unknown) => functions.get(id)!(data),
     };
   }

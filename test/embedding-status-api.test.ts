@@ -23,7 +23,7 @@ beforeEach(async () => {
   handlers = new Map();
   const sdk = {
     registerFunction: (id: string, handler: Handler) => handlers.set(id, handler),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async () => null,
   };
   const kv = { backend: "file", get: async () => null, list: async () => [] };

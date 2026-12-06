@@ -15,6 +15,15 @@ const RETRYABLE_HTTP_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 type ChecksumTable = Readonly<Record<string, Readonly<Record<string, string>>>>;
 
 export const III_RELEASE_SHA256: ChecksumTable = {
+  "0.27.1": {
+    "iii-aarch64-apple-darwin.tar.gz": "9c8f38824cb8db5c63ff2db1b26fdff2435c4ac96121958ad1f8894b16de5613",
+    "iii-x86_64-apple-darwin.tar.gz": "fe15b5510fcbd0611799c9b727afd95d93c5e21b859b35d52bcb07db7d6bee36",
+    "iii-x86_64-unknown-linux-gnu.tar.gz": "367b80be42f07d682e9ac247b6671de565e81969133ff23fc107f2512a4207ac",
+    "iii-aarch64-unknown-linux-gnu.tar.gz": "6dd175b8fba817d4b791f9f2bc6268b54b9c158f100c996a9bc4981af5a092ad",
+    "iii-armv7-unknown-linux-gnueabihf.tar.gz": "97fd4b633f03e49b6740f2a155ce0abe56377b9a271f68172a33bd7892de833f",
+    "iii-x86_64-pc-windows-msvc.zip": "dbb4203d50b6d1fba51b72ba52beb5d1b2991549be2d061a385a72b30cdf59f9",
+    "iii-aarch64-pc-windows-msvc.zip": "afc7d239f590ed0041831841303243daecd7556cf41257285756696d5b38e025",
+  },
   "0.25.1": {
     "iii-aarch64-apple-darwin.tar.gz": "f7eff803540436a4964958048abc0083e638f53b500d737819f62913c270f141",
     "iii-x86_64-apple-darwin.tar.gz": "d93511a72336c19a6028a18f43819e6b3c49522589fc6303f0a0880b3f02d8ae",

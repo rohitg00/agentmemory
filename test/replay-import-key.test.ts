@@ -47,7 +47,7 @@ function mockSdk(kv: ReturnType<typeof mockKV>) {
   const fns = new Map<string, Function>();
   return {
     registerFunction: (id: string, handler: Function) => fns.set(id, handler),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (
       idOrInput: string | { function_id: string; payload?: unknown },
       data?: unknown,

@@ -30,7 +30,7 @@ async function setup() {
   let intercept: ((id: string, payload: any) => Promise<void>) | undefined;
   const sdk = {
     registerFunction: (id: string, fn: (data?: any) => Promise<any>) => handlers.set(id, fn),
-    registerTrigger: vi.fn(),
+    observe: vi.fn(() => ({ ready: async () => {} })),
     trigger: async ({ function_id: id, payload }: { function_id: string; payload: any }): Promise<any> => {
       if (!id.startsWith("state::")) return handlers.get(id)!(payload);
       await intercept?.(id, payload);

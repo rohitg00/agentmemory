@@ -14,7 +14,7 @@ function mockSdk() {
     registerFunction: (idOrOpts: string | { id: string }, handler: Function) => {
       functions.set(typeof idOrOpts === "string" ? idOrOpts : idOrOpts.id, handler);
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (input: { function_id: string; payload: Record<string, unknown> }) => {
       calls.push(input);
       return { action: "created" };

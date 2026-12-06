@@ -18,8 +18,8 @@ export interface StateBackendOptions {
 
 /** Registry versions are pinned here so every generated project uses one reviewed set. */
 export const COMPOSE_WORKER_VERSIONS = {
-  state: "0.22.22",
-  http: "0.22.8",
+  state: "0.23.5",
+  http: "0.23.7",
 } as const;
 
 export const COMPOSE_STOP_TIMEOUT_SECONDS = 20;
@@ -318,6 +318,7 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     "    iii-worker-manager:",
     "      host: 127.0.0.1",
     `      port: ${enginePort}`,
+    "      worker_name_conflict: wait",
     "containers:",
   ];
 

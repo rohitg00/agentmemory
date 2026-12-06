@@ -100,6 +100,8 @@ function checkDiagramNames(svgs: Record<string, string>, problems: string[]): vo
   }
 }
 
+const REGISTRATION_HELPERS = new Set(["src/runtime/observers.ts"]);
+
 function sourceFiles(): string[] {
   return trackedFiles().filter((f) => f.startsWith("src/") && f.endsWith(".ts"));
 }
@@ -200,7 +202,8 @@ const FACTS: Fact[] = [
     key: "functions",
     label: "iii functions",
     legacyValues: ["324"],
-    value: () => String(sourceFiles().reduce((n, f) => n + (read(f).match(/registerFunction\(/g)?.length ?? 0), 0)),
+    value: () => String(sourceFiles().filter((f) => !REGISTRATION_HELPERS.has(f)).reduce((n, f) =>
+      n + (read(f).match(/\bregisterFunction\(|\bregisterStateReaction(?:<[^()]*>)?\(/g)?.length ?? 0), 0)),
     nouns: [
       "iii functions", "functions", "funciones", "funções", "fonctions", "Funktionen", "функци", "個函式", "个函数", "개 함수", "개의 함수", "fonksiyon", "funkc",
       "funktion", "funksjon", "funktio", "functie", "funcții", "funzioni", "fungsi", "function", "개", "פונקצי", "دالة", "فنکشن", "ফাংশন",

@@ -40,7 +40,7 @@ The runtime uses iii Worker Compose with state, HTTP and agentmemory workers.
 The REST API listens on port 3111 and the viewer on 3113 by default. Live viewer
 updates use authenticated SSE through REST; there is no separate stream port or
 bundled engine console. Keep website descriptions aligned with the runtime and
-[upgrade guide](../docs/upgrades/iii-0.25.md). Historical changelog entries retain
+[upgrade guide](../docs/upgrades/iii-0.27.md). Historical changelog entries retain
 the behavior of their release.
 
 ## Deploy
