@@ -159,6 +159,19 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
   });
 
+  it("ends a list-item fence at a sibling item even when the list is nested", () => {
+    expect(extractLessonSentences("  - ```text\n    example output\n  - Always validate input before saving it.")).toEqual([
+      "Always validate input before saving it.",
+    ]);
+    const nested = "- Examples and verification\n  - ~~~text\n    sample one\n  - ~~~\n    sample two\n  - Always validate user input before saving it.";
+    expect(extractLessonSentences(nested)).toEqual(["Always validate user input before saving it."]);
+  });
+
+  it("closes a list-item fence on its own indented closer", () => {
+    const text = "- ```text\n  always inside the example.\n  ```\n- Always validate input before saving it.";
+    expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
+  });
+
   it("keeps lessons after a longer fence that shows a shorter fence", () => {
     const text = "````md\n```\nalways inside the example.\n````\nAlways close the outer fence first.";
     expect(extractLessonSentences(text)).toEqual(["Always close the outer fence first."]);
@@ -205,6 +218,7 @@ describe("isUsableLesson", () => {
     "Always check the queue with `empty?`",
     "Always exclude `node_modules/**` from source archives.",
     "Always escape \\] before escaping \\[ in the pattern.",
+    "Always follow the [[team rules] checklist](checklist.md) before publishing.",
     "Don't link out to Spotify, and don't host music either.",
     "The watchdog must never restart on `ROUTE_MISSING_404`.",
     "We **never** push straight to the main branch.",

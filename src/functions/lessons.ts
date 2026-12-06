@@ -416,10 +416,14 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
       }
       const retiredIds = auditEvents.filter((event) => event.afterDeleted).map((event) => event.id);
       if (retiredIds.length > 0) {
-        const facets = await kv.list<Facet>(KV.facets).catch(() => undefined);
+        const snapshot = await kv.list<Facet>(KV.facets).catch(() => null);
+        const facetsByTarget = new Map<string, Facet[]>(retiredIds.map((id) => [id, []]));
+        for (const facet of snapshot ?? []) facetsByTarget.get(facet.targetId)?.push(facet);
         await Promise.all(
           retiredIds.map((id) =>
-            withKeyedLock(lessonLockKey(id), () => deleteFacetsForTargets(kv, [id], { facets })),
+            withKeyedLock(lessonLockKey(id), () =>
+              deleteFacetsForTargets(kv, [id], snapshot ? { facets: facetsByTarget.get(id) } : undefined),
+            ),
           ),
         );
       }
