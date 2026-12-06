@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { SITE_URL } from "@/lib/site";
-import { SITE_DESCRIPTION as description, openGraph } from "@/lib/seo";
+import { SITE_DESCRIPTION as description, homeOpenGraph } from "@/lib/seo";
 
 const sans = Geist({
   subsets: ["latin"],
@@ -28,7 +28,7 @@ export const metadata: Metadata = {
     icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
     apple: "/icon.svg",
   },
-  openGraph: openGraph("/"),
+  openGraph: homeOpenGraph(),
   twitter: {
     card: "summary_large_image",
     title: "agentmemory",

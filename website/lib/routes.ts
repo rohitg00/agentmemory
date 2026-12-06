@@ -24,6 +24,8 @@ export const PAGES: SitePage[] = [
 const NON_PAGE_ROUTES = [
   "/opengraph-image",
   "/twitter-image",
+  "/og",
+  "/og/docs",
   "/.well-known/api-catalog",
   "/openapi.json",
   "/llms.txt",

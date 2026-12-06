@@ -61,6 +61,25 @@ function jsonLd(html) {
   return [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
 }
 
+function metaContent(html, attr, name) {
+  const match = html.match(new RegExp(`<meta ${attr}="${name}" content="([^"]*)"`));
+  return match?.[1].replace(/&amp;/g, "&");
+}
+
+function pngSize(bytes) {
+  const view = Buffer.from(bytes);
+  assert.equal(view.subarray(1, 4).toString("latin1"), "PNG");
+  return { width: view.readUInt32BE(16), height: view.readUInt32BE(20) };
+}
+
+async function assertCard(path) {
+  const res = await get(path);
+  assert.equal(res.status, 200, path);
+  assert.equal(res.headers.get("content-type"), "image/png", path);
+  assert.deepEqual(pngSize(await res.arrayBuffer()), { width: 1200, height: 630 }, path);
+  return res;
+}
+
 function comparisonSlugs() {
   const source = readFileSync(join(websiteDir, "lib", "compare.ts"), "utf8");
   return [...source.matchAll(/^ {4}"slug": "([^"]+)"/gm)].map((m) => m[1]);
@@ -350,7 +369,8 @@ describe("structured data, canonical URLs and discovery", () => {
       const expected = path === "/" ? SITE : `${SITE}${path}`;
       assert.ok(html.includes(`<link rel="canonical" href="${expected}"/>`), `${path} canonical`);
       assert.ok(html.includes(`<meta property="og:url" content="${expected}"/>`), `${path} og:url`);
-      assert.match(html, /<meta property="og:image" content="https:\/\/www\.agent-memory\.dev\/opengraph-image/, path);
+      const image = metaContent(html, "property", "og:image");
+      assert.ok(image?.startsWith(path === "/" ? `${SITE}/opengraph-image` : `${SITE}/og?`), `${path} og:image ${image}`);
       assert.match(html, /<html lang="en"/);
     }
   });
@@ -401,5 +421,48 @@ describe("trust pages", () => {
     const footer = html.slice(html.lastIndexOf("<footer"));
     assert.equal(footer.match(/href="\/about"/g)?.length, 1);
     assert.equal(footer.match(/href="\/contact"/g)?.length, 1);
+  });
+});
+
+describe("social preview cards", () => {
+  test("every page has its own 1200x630 og:image and twitter:image on the www origin", async () => {
+    const seen = new Set();
+    for (const path of pageRoutes()) {
+      const html = await accept(path, "text/html").then((r) => r.text());
+      const image = metaContent(html, "property", "og:image");
+      const twitter = metaContent(html, "name", "twitter:image");
+      assert.ok(image?.startsWith(`${SITE}/`), `${path} og:image ${image}`);
+      if (path === "/") assert.ok(twitter?.startsWith(`${SITE}/twitter-image`), `/ twitter:image ${twitter}`);
+      else assert.equal(twitter, image, `${path} twitter:image`);
+      assert.equal(metaContent(html, "property", "og:image:width"), "1200", path);
+      assert.equal(metaContent(html, "property", "og:image:height"), "630", path);
+      assert.equal(metaContent(html, "name", "twitter:card"), "summary_large_image", path);
+      seen.add(image);
+      await assertCard(image.slice(SITE.length));
+      if (twitter !== image) await assertCard(twitter.slice(SITE.length));
+    }
+    assert.equal(seen.size, pageRoutes().length, "each page has a distinct card");
+  });
+
+  test("/og/docs renders long, empty and special-character input as a cacheable card", async () => {
+    const long = "word ".repeat(200);
+    const cases = [
+      "/og/docs",
+      `/og/docs?section=Start%20here&title=Quickstart&description=${encodeURIComponent("Connect a coding agent.")}`,
+      `/og/docs?section=${encodeURIComponent(long)}&title=${encodeURIComponent(long)}&description=${encodeURIComponent(long)}`,
+      `/og/docs?title=${encodeURIComponent('<script>alert(1)</script> & "q" \u202e\u2028 日本語')}`,
+      `/og?eyebrow=x&title=${encodeURIComponent(long)}`,
+    ];
+    for (const path of cases) {
+      const res = await assertCard(path);
+      assert.match(res.headers.get("cache-control") ?? "", /public, max-age=\d+/, path);
+    }
+  });
+
+  test("card routes answer image requests even when the client prefers JSON, and reject writes", async () => {
+    const res = await accept("/og/docs?title=x", "application/json");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "image/png");
+    assert.equal((await get("/og", { method: "POST" })).status, 405);
   });
 });
