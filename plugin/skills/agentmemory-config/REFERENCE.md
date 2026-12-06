@@ -181,8 +181,10 @@ Commands:
                      in one command (no second terminal).
   upgrade            Upgrade local deps + iii runtime (best effort)
   stop [--force]     Stop the running iii-engine started by this CLI.
-                     --force bypasses the native engine PID identity guard
-                     (use when the engine was started natively but state file is missing).
+                     Only processes verified as the iii engine or the agentmemory
+                     worker are signalled. --force also signals a PID whose identity
+                     cannot be read; a process known to be something else (e.g.
+                     Docker's port proxy) is never signalled.
   mcp                Start standalone MCP shim, opt-in surface for MCP-only clients
                      (Cursor, Gemini CLI, etc). REST always available at :3111.
   capture [--drain]  Show capture health: the local offline spool and the server

@@ -151,12 +151,12 @@ describe("native removal shutdown", () => {
     const result = runNativeRemoveWithWorkerFailure();
 
     expect(result.result.status).toBe(1);
-    expect(result.killLog).toBe("424242:SIGTERM\n");
+    expect(result.killLog.replace(/^\d+:0\n/gm, "")).toBe("424242:SIGTERM\n");
     expect(existsSync(result.workerPidfile)).toBe(true);
     expect(existsSync(result.enginePidfile)).toBe(true);
     expect(existsSync(result.engineState)).toBe(true);
     expect(existsSync(result.privateBin)).toBe(true);
-  });
+  }, 30_000);
 
   it("refuses an instance-scoped global uninstall before deleting shared assets", () => {
     const { result, privateBin } = runInstanceRemove();
