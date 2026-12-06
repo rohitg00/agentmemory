@@ -408,7 +408,8 @@ describe("chat client", () => {
 
   it("gives thinking Claude models a thinking allowance and no temperature", () => {
     expect(requestSettings("claude-opus-5-5", 0, 500)).toEqual({ max_tokens: 500 + 4096 });
-    expect(requestSettings("anthropic/claude-opus-4-8", 0, 500)).toEqual({ max_tokens: 500 + 4096 });
+    expect(requestSettings("anthropic/claude-opus-4-8", 0, 500)).toEqual({ max_tokens: 500 });
+    expect(requestSettings("claude-sonnet-5", 0, 500)).toEqual({ max_tokens: 500 + 4096 });
     expect(requestSettings("claude-haiku-4-5-20251001", 0, 500)).toEqual({ temperature: 0, max_tokens: 500 });
     expect(requestSettings("gpt-4o-mini-2024-07-18", 0, 500)).toEqual({ temperature: 0, max_tokens: 500 });
   });
