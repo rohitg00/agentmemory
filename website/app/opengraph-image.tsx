@@ -1,4 +1,3 @@
-import { getProjectMeta } from "@/lib/meta";
 import { OG_SIZE, renderOgCard } from "@/lib/og-card";
 
 export const alt = "agentmemory: memory that outlives the session";
@@ -11,6 +10,5 @@ export default function Image() {
     title: "Memory that outlives the session.",
     description: "Capture, store, and recall what your coding agents learn.",
     footer: "agent-memory.dev",
-    version: getProjectMeta().version,
   });
 }
