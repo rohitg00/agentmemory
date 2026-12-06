@@ -188,12 +188,31 @@ export interface TocEntry {
   children: { id: string; text: string }[];
 }
 
+export function blockIds(post: Post): Map<number, string> {
+  const ids = new Map<number, string>();
+  const seen = new Set(["reproduce-this", "references", "cite-this-article"]);
+  let parent = "";
+  post.body.forEach((b, i) => {
+    if (b.kind !== "h2" && b.kind !== "h3") return;
+    const base = b.kind === "h2" ? headingId(b.text) : `${parent}-${headingId(b.text)}`;
+    if (b.kind === "h2") parent = base;
+    let id = base;
+    for (let n = 2; seen.has(id); n++) id = `${base}-${n}`;
+    seen.add(id);
+    ids.set(i, id);
+  });
+  return ids;
+}
+
 export function postToc(post: Post): TocEntry[] {
+  const ids = blockIds(post);
   const toc: TocEntry[] = [];
-  for (const b of post.body) {
-    if (b.kind === "h2") toc.push({ id: headingId(b.text), text: b.text, children: [] });
-    else if (b.kind === "h3" && toc.length) toc[toc.length - 1].children.push({ id: headingId(b.text), text: b.text });
-  }
+  post.body.forEach((b, i) => {
+    const id = ids.get(i);
+    if (!id || (b.kind !== "h2" && b.kind !== "h3")) return;
+    if (b.kind === "h2") toc.push({ id, text: b.text, children: [] });
+    else if (toc.length) toc[toc.length - 1].children.push({ id, text: b.text });
+  });
   if (post.reproduce) toc.push({ id: "reproduce-this", text: "Reproduce this", children: [] });
   if (post.references.length) toc.push({ id: "references", text: "References", children: [] });
   toc.push({ id: "cite-this-article", text: "Cite this article", children: [] });

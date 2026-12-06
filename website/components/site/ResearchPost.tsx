@@ -4,6 +4,7 @@ import { inline } from "@/lib/markdown";
 import {
   authorPath,
   bibtex,
+  blockIds,
   categoryLabel,
   categoryPath,
   citingPapers,
@@ -38,8 +39,7 @@ function rich(text: string, key: string): ReactNode[] {
   });
 }
 
-function Heading({ level, text }: { level: 2 | 3; text: string }) {
-  const id = headingId(text);
+function Heading({ level, text, id = headingId(text) }: { level: 2 | 3; text: string; id?: string }) {
   const Tag = level === 2 ? "h2" : "h3";
   return (
     <Tag id={id} className={s.anchor}>
@@ -48,14 +48,14 @@ function Heading({ level, text }: { level: 2 | 3; text: string }) {
   );
 }
 
-function BlockView({ block, k }: { block: Block; k: string }) {
+function BlockView({ block, k, id }: { block: Block; k: string; id?: string }) {
   switch (block.kind) {
     case "p":
       return <p>{rich(block.text, k)}</p>;
     case "h2":
-      return <Heading level={2} text={block.text} />;
+      return <Heading level={2} text={block.text} id={id} />;
     case "h3":
-      return <Heading level={3} text={block.text} />;
+      return <Heading level={3} text={block.text} id={id} />;
     case "list": {
       const items = block.items.map((item, i) => <li key={i}>{rich(item, `${k}-${i}`)}</li>);
       return block.ordered ? <ol>{items}</ol> : <ul>{items}</ul>;
@@ -148,6 +148,7 @@ function TocLinks({ toc }: { toc: TocEntry[] }) {
 export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
   const author = postAuthor(post);
   const toc = postToc(post);
+  const ids = blockIds(post);
   const cite = bibtex(post);
   return (
     <>
@@ -209,7 +210,7 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
             </details>
             <div className={s.prose}>
               {post.body.map((b, i) => (
-                <BlockView key={i} block={b} k={`b${i}`} />
+                <BlockView key={i} block={b} k={`b${i}`} id={ids.get(i)} />
               ))}
               {post.reproduce && (
                 <section className={s.reproduce} aria-labelledby="reproduce-this">

@@ -524,6 +524,12 @@ describe("research", () => {
       assert.ok(html.includes(`@article{${post.slug},`), `${post.slug} bibtex`);
       assert.ok(html.includes('id="references"'), `${post.slug} references`);
       for (const id of [...html.matchAll(/<a href="#(ref-\d+)"/g)].map((m) => m[1])) assert.ok(html.includes(`id="${id}"`), `${post.slug} ${id}`);
+      const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
+      const ids = [...main.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+      assert.equal(new Set(ids).size, ids.length, `${post.slug} has duplicate ids: ${ids.filter((id, i) => ids.indexOf(id) !== i)}`);
+      const tocStart = html.indexOf('data-toc=""');
+      const toc = html.slice(tocStart, html.indexOf("</nav>", tocStart));
+      for (const href of [...toc.matchAll(/href="#([^"]+)"/g)].map((m) => m[1])) assert.ok(ids.includes(href), `${post.slug} toc target ${href}`);
     }
   });
 
