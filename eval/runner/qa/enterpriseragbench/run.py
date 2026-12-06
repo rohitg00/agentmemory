@@ -140,6 +140,7 @@ class JudgeHealth:
     def operation(self, function, *, requires_verdict=False):
         def checked_operation(*args, **kwargs):
             self._attempt.failed = False
+            self._attempt.requires_verdict = requires_verdict
             try:
                 result = function(*args, **kwargs)
                 if requires_verdict and not isinstance(result[0], bool):
@@ -150,6 +151,7 @@ class JudgeHealth:
                     self._missing_verdict.set()
                 raise
             finally:
+                self._attempt.requires_verdict = False
                 if self._attempt.failed:
                     self._failed.set()
         return checked_operation
@@ -163,6 +165,8 @@ class JudgeHealth:
         create = llm.client.responses.create
 
         def checked_create(**request_args):
+            requires_verdict = getattr(self._attempt, "requires_verdict", False)
+            events = []
             try:
                 with create(**request_args) as stream:
                     completed = False
@@ -170,9 +174,25 @@ class JudgeHealth:
                         if event.type in {"error", "response.failed", "response.incomplete"}:
                             raise RuntimeError(f"OpenAI judge stream returned {event.type}")
                         completed |= event.type == "response.completed"
-                        yield event
+                        if requires_verdict:
+                            events.append(event)
+                        else:
+                            yield event
                     if not completed:
                         raise RuntimeError("OpenAI judge stream ended without completion")
+                    if requires_verdict:
+                        from src.utils.json_extraction import extract_json_from_response
+
+                        try:
+                            output = "".join(event.delta for event in events if event.type == "response.output_text.delta")
+                            parsed = json.loads(extract_json_from_response(output.strip()))
+                        except ValueError:
+                            parsed = None
+                        verdict = parsed.get("aligned") if isinstance(parsed, dict) else None
+                        if not isinstance(verdict, str) or verdict.strip().lower() not in {"yes", "no"}:
+                            self._attempt.failed = False
+                            return
+                        yield from events
             except Exception:
                 self._attempt.failed = True
                 raise
@@ -188,11 +208,11 @@ class JudgeHealth:
             raise RuntimeError("OpenAI judge did not return a parsed correctness verdict; no benchmark score published")
 
 
-def run_scorer(out, scorer, questions_file, answers, mock=None):
+def run_scorer(out, scorer, questions_file, answers, mock=None, *, judge=None, consensus=None):
     from src.utils import eval_utils, questions as question_utils
     from unittest.mock import patch
 
-    health = None if mock else JudgeHealth(scorer.get_llm)
+    health = None if mock else JudgeHealth(judge or scorer.get_llm)
     judge_factory = mock.factory if mock else health.factory
     answers_file = out / "answers.jsonl"
     write_rows(answers_file, answers)
@@ -202,6 +222,8 @@ def run_scorer(out, scorer, questions_file, answers, mock=None):
                 "--results-file", str(pending_file), "--updated-questions-file", str(out / "questions-updated.jsonl"),
                 "--uuid-index-cache-file", str(out / "uuid-index.json")]
     with contextlib.ExitStack() as stack:
+        if consensus:
+            stack.enter_context(patch.object(scorer, "evaluate_documents_with_consensus", consensus))
         for module in (scorer, eval_utils, question_utils):
             stack.enter_context(patch.object(module, "get_llm", judge_factory))
         if health:
@@ -335,6 +357,9 @@ def smoke_unit_tests(scorer):
             malformed = completed("not a verdict")
             incomplete = [SimpleNamespace(type="response.incomplete")]
             cases = [([failed, success], True, None), ([negative], False, None),
+                     ([completed("{}"), negative], False, None),
+                     ([completed('{"aligned":"maybe"}')] * 10, None, "did not return a parsed correctness verdict"),
+                     ([completed("{}")] * 10, None, "did not return a parsed correctness verdict"),
                      ([failed] * 10, None, "judge request failed"),
                      ([incomplete] * 10, None, "judge request failed"), ([[]] * 10, None, "judge request failed"),
                      ([failed] + [malformed] * 10, None, "did not return a parsed correctness verdict")]
@@ -376,8 +401,23 @@ def smoke_unit_tests(scorer):
                 replay.complete("q", "draft", "changed prompt", api)
                 self.assertEqual(api.call_count, 2)
 
+    class SampleBudgetTest(unittest.TestCase):
+        def test_reserves_output_before_dispatch_and_keeps_actual_usage(self):
+            from tempfile import TemporaryDirectory
+            from sample import Budget, OPENAI_CAP, RATES
+
+            with TemporaryDirectory() as directory:
+                budget = Budget(Path(directory) / "spend.json")
+                rate_in, rate_out = RATES["openai"]
+                budget.spent["openai"] = OPENAI_CAP - rate_in - 2 * rate_out
+                self.assertEqual(budget.charge("openai", 1, 2, lambda: ("ok", dict(input=1, output=1))), "ok")
+                with self.assertRaisesRegex(RuntimeError, "budget stop"):
+                    budget.charge("openai", 1, 1, lambda: self.fail("dispatched over cap"))
+                self.assertEqual(budget.spent["openai"], OPENAI_CAP - rate_out)
+                self.assertEqual(budget.usage["openai"], dict(input=1, output=1))
+
     suite = unittest.TestSuite(map(unittest.defaultTestLoader.loadTestsFromTestCase,
-                                   (OfficialScorerTest, CorpusIndexTest, JudgeHealthTest, ReaderCacheTest)))
+                                   (OfficialScorerTest, CorpusIndexTest, JudgeHealthTest, ReaderCacheTest, SampleBudgetTest)))
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
         raise ValueError("Benchmark unit tests failed")
 
@@ -416,6 +456,7 @@ def main(mode, cache, out, title_chars, index_chars, reader_cache_file=None):
     questions = scorer.load_questions(str(questions_file))
     if len(questions) != (1 if mode == "smoke" else QUESTIONS):
         raise ValueError("Unexpected question count")
+    request(action="verify-index", documents=indexed)
     ranked = {qid: request(action="search", question=q["question"]) for qid, q in questions.items()}
     write_json(out / "retrieval.json", ranked)
     wanted = {dsid for ids in ranked.values() for dsid in ids}

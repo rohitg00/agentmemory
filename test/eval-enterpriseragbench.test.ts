@@ -46,4 +46,17 @@ describe("EnterpriseRAG-Bench runner", () => {
       .rejects.toThrow("fewer documents");
     await expect(retrieve(sandbox, { action: "search", question: "question" })).rejects.toThrow("invalid EnterpriseRAG-Bench ID");
   });
+
+  it("checks searchable memory coverage independently of stored import counts", async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({ index: { memoriesIndexed: 1, bm25Incomplete: false } })
+      .mockResolvedValueOnce({ index: { memoriesIndexed: 2, bm25Incomplete: true } })
+      .mockResolvedValueOnce({ index: { memoriesIndexed: 2, bm25Incomplete: false } });
+    const sandbox: Sandbox = { request, close: vi.fn() };
+    const check = { action: "verify-index", documents: 2 } as const;
+    await expect(retrieve(sandbox, check)).rejects.toThrow("1 of 2 memories");
+    await expect(retrieve(sandbox, check)).rejects.toThrow("index is incomplete");
+    await expect(retrieve(sandbox, check)).resolves.toBe(2);
+    expect(request).toHaveBeenCalledWith("/status");
+  });
 });

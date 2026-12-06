@@ -32,6 +32,25 @@ npm run build
 npm run eval:enterpriseragbench -- --allow-paid
 ```
 
+The separate, **non-comparable 25-question sample** reuses the retrieval
+artifacts from a keyless `--estimate` run (978-document index, not the full
+corpus). It selects questions proportionally by type with seed `1912`, uses
+Claude Opus 4.8 to read and GPT-5.4 to judge, and takes one document vote
+where the upstream evaluator may take more. Start with:
+
+```sh
+eval/data/enterpriseragbench/venv/bin/python eval/runner/qa/enterpriseragbench/sample.py \
+  --cache eval/data/enterpriseragbench --retrieval eval/reports/erb-cost-final \
+  --out eval/reports/erb-sample25-preflight --preflight
+```
+
+Only with explicit sample budget approval, securely provide `ANTHROPIC_API_KEY`
+and `OPENAI_API_KEY`, replace `--preflight` with `--allow-paid-sample`, and
+use a new output directory. The runner repeats the keyless preflight and
+reserves each generation's counted input and maximum output against its
+$3 OpenAI and $15 total caps. It writes provenance, the spend ledger, and
+the aggregate and per-type scores (only if the sample completes).
+
 The full command downloads the approximately 1 GB public archive on first
 use, verifies it on each run, and streams documents into a fresh daemon with
 a 12 GiB Node heap limit. Use a host with at least 24 GiB RAM and ample free

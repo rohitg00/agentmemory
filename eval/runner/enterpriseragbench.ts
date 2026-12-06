@@ -28,7 +28,8 @@ interface Document {
   content: string;
 }
 
-type Request = { action: "import"; documents: Document[] } | { action: "search"; question: string };
+type Request = { action: "import"; documents: Document[] } | { action: "search"; question: string } |
+  { action: "verify-index"; documents: number };
 
 export async function retrieve(sandbox: Sandbox, message: Request): Promise<number | string[]> {
   if (message.action === "import") {
@@ -46,6 +47,13 @@ export async function retrieve(sandbox: Sandbox, message: Request): Promise<numb
     });
     if (result.memories !== memories.length) throw new Error("AgentMemory imported fewer documents than requested");
     return result.memories;
+  }
+  if (message.action === "verify-index") {
+    const { index } = await sandbox.request<{ index: { memoriesIndexed: number; bm25Incomplete: boolean } }>("/status");
+    if (index.bm25Incomplete || index.memoriesIndexed !== message.documents) {
+      throw new Error(`AgentMemory BM25 index is incomplete: ${index.memoriesIndexed} of ${message.documents} memories`);
+    }
+    return index.memoriesIndexed;
   }
   if (message.action !== "search") throw new Error("Unexpected EnterpriseRAG-Bench worker action");
   const result = await sandbox.request<{ results: { obsId: string }[] }>("/search", {
