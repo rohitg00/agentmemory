@@ -86,6 +86,29 @@ def one_vote(eval_utils, *, question, gold_doc_ids, candidate_doc_ids, document_
     return votes, unchanged, None
 
 
+def copy_sample_sources(retrieval, out, index, wanted):
+    sources = retrieval / "generated_data/sources"
+    if sources.resolve(strict=True) != sources:
+        raise ValueError("Expected a local corpus sources directory, not a symlink")
+    selected = {}
+    for docid in sorted(wanted):
+        rel = Path(index[docid])
+        if (not run.ID.fullmatch(docid) or rel.is_absolute() or ".." in rel.parts
+                or len(rel.parts) < 2 or rel.name != docid + ".json"):
+            raise ValueError("Invalid corpus document path")
+        source = (sources / rel).resolve(strict=True)
+        if not source.is_relative_to(sources) or not source.is_file():
+            raise ValueError("Corpus document path escapes sources directory or is not a file")
+        raw = source.read_bytes()
+        if json.loads(raw).get("dataset_doc_uuid") != docid:
+            raise ValueError("Corpus document ID does not match the retrieval artifact")
+        dest = out / "generated_data/sources" / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw)
+        selected[docid] = str(rel)
+    return selected
+
+
 def execute(cache, retrieval, out, preflight):
     import httpx
     import tiktoken
@@ -112,8 +135,9 @@ def execute(cache, retrieval, out, preflight):
     prompts_path = release.pinned_file(cache / "reader_prompts.py", release.PROMPTS_URL, release.PROMPTS_SHA)
     prompts = run.load_prompts(prompts_path)
     out.mkdir()
-    (out / "generated_data").symlink_to(retrieval / "generated_data", target_is_directory=True)
-    (out / "uuid-index.json").symlink_to(retrieval / "uuid-index.json")
+    wanted = {d for qid in ids for d in [*ranked[qid], *questions[qid]["expected_doc_ids"]]}
+    index = copy_sample_sources(retrieval, out, index, wanted)
+    run.write_json(out / "uuid-index.json", index)
     questions_file = out / "questions.jsonl"
     run.write_rows(questions_file, [rows[qid] for qid in ids])
     run.write_json(out / "retrieval.json", {qid: ranked[qid] for qid in ids})
@@ -141,7 +165,7 @@ def execute(cache, retrieval, out, preflight):
             question = questions[qid]
             docs = {
                 d: (index[d].split("/")[0], *extract_document_content(
-                    json.loads((retrieval / "generated_data/sources" / index[d]).read_text())))
+                    json.loads((out / "generated_data/sources" / index[d]).read_text())))
                 for d in ranked[qid]
             }
             answer = run.read_answer(

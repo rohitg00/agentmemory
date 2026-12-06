@@ -402,6 +402,30 @@ def smoke_unit_tests(scorer):
                 self.assertEqual(api.call_count, 2)
 
     class SampleBudgetTest(unittest.TestCase):
+        def test_sample_documents_are_copied_only_from_corpus_sources(self):
+            from tempfile import TemporaryDirectory
+            from sample import copy_sample_sources
+
+            with TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                docid = "dsid_" + "a" * 32
+                rel = Path("source") / (docid + ".json")
+                retrieval = root / "retrieval"
+                source = retrieval / "generated_data/sources" / rel
+                source.parent.mkdir(parents=True)
+                external = root / rel.name
+                write_json(external, {"dataset_doc_uuid": docid})
+                source.symlink_to(external)
+                with self.assertRaisesRegex(ValueError, "escapes sources"):
+                    copy_sample_sources(retrieval, root / "out", {docid: str(rel)}, {docid})
+                with self.assertRaisesRegex(ValueError, "Invalid corpus document path"):
+                    copy_sample_sources(retrieval, root / "out", {docid: str(external)}, {docid})
+                source.unlink()
+                source.write_bytes(external.read_bytes())
+                self.assertEqual(copy_sample_sources(retrieval, root / "out", {docid: str(rel)}, {docid}),
+                                 {docid: str(rel)})
+                self.assertEqual((root / "out/generated_data/sources" / rel).read_bytes(), source.read_bytes())
+
         def test_reserves_output_before_dispatch_and_keeps_actual_usage(self):
             from tempfile import TemporaryDirectory
             from sample import Budget, OPENAI_CAP, RATES
