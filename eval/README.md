@@ -131,6 +131,10 @@ Each command downloads its dataset on first use to `eval/data/` and refuses a fi
 
 Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` judge. The LoCoMo reader is adapted from mem0 `d85fcda`. LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--out`.
 
+LoCoMo's `--categories 1,3` selects multi-hop and open-domain questions from the pinned dataset before stratification or limiting. The manifest records the selected categories and question IDs and marks it as a subset.
+
+LoCoMo defaults to `--locomo-reader v2`, which asks for complete answers across sessions and permits grounded inference. It changes the historical reader protocol, so the summary marks it as non-leaderboard-comparable. Use `--locomo-reader v1` to reproduce the historical reader prompt. Both versions use the same Mem0 judge prompt.
+
 Every run directory holds:
 
 - `manifest.json`: git revision and dirty flag, source and dependency digests, exact invocation, dataset URL, revision, expected and actual SHA256, adapter, `k`, reader and judge model IDs, prompt sources and the endpoint (no key).

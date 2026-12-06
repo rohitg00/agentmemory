@@ -35,6 +35,8 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     limit: { type: "string" }, stratify: { type: "string" }, out: { type: "string" },
     "reader-model": { type: "string" }, "judge-model": { type: "string" }, cot: { type: "boolean", default: false },
     "include-adversarial": { type: "boolean", default: false }, concurrency: { type: "string", default: "4" },
+    categories: { type: "string" },
+    "locomo-reader": { type: "string" },
     offline: { type: "boolean", default: false }, "allow-unpinned": { type: "boolean", default: false },
     mock: { type: "boolean", default: false },
     tier: { type: "string" }, smoke: { type: "boolean", default: false },
@@ -49,6 +51,19 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   const adapter = adapters[values.adapter];
   if (!adapter) throw new Error("Unknown adapter: " + values.adapter + " (choose " + Object.keys(adapters).join(", ") + ")");
   if (name !== "locomo" && values["include-adversarial"]) throw new Error("--include-adversarial applies to LoCoMo only");
+  let categories: number[] | undefined;
+  if (values.categories !== undefined) {
+    if (name !== "locomo") throw new Error("--categories applies to LoCoMo only");
+    const ids = values.categories.split(",").map((id) => id.trim());
+    if (ids.some((id) => !/^[1-5]$/.test(id))) throw new Error("--categories must be a comma-separated list of LoCoMo category IDs (1-5)");
+    categories = [...new Set(ids.map(Number))];
+    if (categories.includes(5) && !values["include-adversarial"]) throw new Error("LoCoMo category 5 requires --include-adversarial");
+  }
+  const locomoReader = values["locomo-reader"];
+  if (locomoReader !== undefined) {
+    if (name !== "locomo") throw new Error("--locomo-reader applies to LoCoMo only");
+    if (locomoReader !== "v1" && locomoReader !== "v2") throw new Error("--locomo-reader must be v1 or v2");
+  }
   if (name !== "longmemeval-s" && values.cot) throw new Error("--cot applies to LongMemEval only");
   if (name !== "beam" && (values.tier || values.smoke)) throw new Error("--tier and --smoke apply to BEAM only");
   const tier = (values.tier ?? "100K").toUpperCase() as BeamTier;
@@ -57,7 +72,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   if (values.smoke && (tier !== "100K" || values.data || values.adapter === "vector")) {
     throw new Error("BEAM --smoke requires the built-in 100K-format fixture and a keyless adapter");
   }
-  const benchmark = name === "beam" ? beam : name === "locomo" ? locomo() : longMemEval({ cot: values.cot });
+  const benchmark = name === "beam" ? beam : name === "locomo" ? locomo(locomoReader) : longMemEval({ cot: values.cot });
   const useMock = values.mock || values.smoke;
   let mock: MockServer | null = null;
   const client = useMock ? createChatClient({ apiKey: "mock", baseUrl: (mock = await startMockServer()).baseUrl }) : chatClientFromEnv();
@@ -78,6 +93,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     let items = loaded.items;
     const stratify = integer("stratify");
     const limit = integer("limit");
+    if (categories) items = items.filter((item) => item.category !== undefined && categories.includes(item.category));
     if (stratify) items = perType(items, stratify);
     if (limit) items = items.slice(0, limit);
     const label = name === "beam" ? "beam-" + (values.smoke ? "smoke" : tier.toLowerCase()) : name + "-qa";
@@ -89,7 +105,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
       loadHaystack: loaded.loadHaystack, dataset: loaded.dataset, readerModel: values["reader-model"] ?? benchmark.defaultReaderModel,
       judgeModel: values["judge-model"] ?? benchmark.defaultJudgeModel, client,
       ...(readerClient ? { readerClient } : {}), command: commandText(argv),
-      selection: { limit, stratify, full: !limit && !stratify && !values["include-adversarial"] && !values.smoke },
+      selection: { limit, stratify, categories, full: !limit && !stratify && !categories && !values["include-adversarial"] && !values.smoke },
       mock: useMock, concurrency: integer("concurrency")!,
       config: name === "beam" ? { tier, chunkChars: BEAM_CHUNK_CHARS } :
         name === "locomo" ? { includeAdversarial: values["include-adversarial"] } : { cot: values.cot },
