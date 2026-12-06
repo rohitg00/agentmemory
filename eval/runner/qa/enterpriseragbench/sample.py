@@ -109,6 +109,21 @@ def copy_sample_sources(retrieval, out, index, wanted):
     return selected
 
 
+def judge_text(generate):
+    for _ in range(2):
+        response = generate()
+        if response.status != "completed":
+            raise RuntimeError("Judge exhausted output reservation or returned incomplete output")
+        refused = any(
+            part.type == "refusal"
+            for item in response.output if item.type == "message"
+            for part in item.content
+        )
+        if not refused and response.output_text.strip():
+            return response.output_text
+    raise RuntimeError("Judge refused or produced empty output after retry")
+
+
 def execute(cache, retrieval, out, preflight):
     import httpx
     import tiktoken
@@ -247,11 +262,9 @@ def execute(cache, retrieval, out, preflight):
                 return response, dict(input=response.usage.input_tokens, output=response.usage.output_tokens,
                                       cached=response.usage.input_tokens_details.cached_tokens)
 
-            response = budget.charge("openai", count + 8, output_limit, request)
-            if response.status != "completed":
-                raise RuntimeError("Judge exhausted output reservation or returned incomplete output")
+            output = judge_text(lambda: budget.charge("openai", count + 8, output_limit, request))
             return contextlib.nullcontext(iter([
-                SimpleNamespace(type="response.output_text.delta", delta=response.output_text),
+                SimpleNamespace(type="response.output_text.delta", delta=output),
                 SimpleNamespace(type="response.completed"),
             ]))
 
@@ -260,7 +273,7 @@ def execute(cache, retrieval, out, preflight):
             llm.client = SimpleNamespace(responses=SimpleNamespace(create=create))
             return llm
 
-        with patch.object(eval_utils, "_MAX_LLM_RETRIES", 1):
+        with patch.object(eval_utils, "_MAX_LLM_RETRIES", 1), patch.object(scorer, "_MAX_LLM_RETRIES", 1):
             result = evaluate(complete, judge=judge, consensus=consensus)
     if budget.failed:
         raise RuntimeError("Sample budget or transport stopped")

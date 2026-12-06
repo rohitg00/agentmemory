@@ -402,6 +402,24 @@ def smoke_unit_tests(scorer):
                 self.assertEqual(api.call_count, 2)
 
     class SampleBudgetTest(unittest.TestCase):
+        def test_sample_judge_retries_refusals_and_empty_responses(self):
+            from sample import judge_text
+            from types import SimpleNamespace
+            from unittest.mock import Mock
+
+            refusal = SimpleNamespace(type="message", content=[SimpleNamespace(type="refusal")])
+            refused = SimpleNamespace(status="completed", output=[refusal], output_text="partial text")
+            empty = SimpleNamespace(status="completed", output=[], output_text="  ")
+            usable = SimpleNamespace(status="completed", output=[], output_text="valid text")
+            for first in (refused, empty):
+                generate = Mock(side_effect=[first, usable])
+                self.assertEqual(judge_text(generate), "valid text")
+                self.assertEqual(generate.call_count, 2)
+            generate = Mock(side_effect=[refused, empty])
+            with self.assertRaisesRegex(RuntimeError, "empty output after retry"):
+                judge_text(generate)
+            self.assertEqual(generate.call_count, 2)
+
         def test_sample_documents_are_copied_only_from_corpus_sources(self):
             from tempfile import TemporaryDirectory
             from sample import copy_sample_sources
