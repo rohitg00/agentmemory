@@ -1,9 +1,15 @@
-export const SITE_URL = "https://agent-memory.dev";
+export const SITE_URL = "https://www.agent-memory.dev";
 export const REPO = "rohitg00/agentmemory";
 export const REPO_URL = `https://github.com/${REPO}`;
 export const NPM_URL = "https://www.npmjs.com/package/@agentmemory/agentmemory";
 export const DOCS_URL = "/docs";
-export const INSTALL_CMD = "npx -y @agentmemory/agentmemory@latest";
+export const NPM_PACKAGE = "@agentmemory/agentmemory";
+export const CLI_BIN = "agentmemory";
+export const INSTALL_CMD = `npx -y ${NPM_PACKAGE}@latest`;
+export const GLOBAL_INSTALL_CMD = `npm install -g ${NPM_PACKAGE}@latest`;
+export const CONTACT_URL = `https://github.com/rohitg00/agentmemory/issues/new`;
+export const SECURITY_POLICY_URL = "https://github.com/rohitg00/agentmemory/blob/main/SECURITY.md";
+export const MAINTAINER = { name: "Rohit Ghumare", github: "rohitg00", url: "https://github.com/rohitg00" };
 export const AGENT_INSTALL_PROMPT =
   "Retrieve and follow the instructions at: https://raw.githubusercontent.com/rohitg00/agentmemory/main/INSTALL_FOR_AGENTS.md";
 

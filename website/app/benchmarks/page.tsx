@@ -4,11 +4,13 @@ import { QuestionDots } from "@/components/site/BenchFigures";
 import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, evaluationProse, percent } from "@/lib/bench";
 import s from "./page.module.css";
+import { openGraph } from "@/lib/seo";
 
 export const metadata: Metadata = {
   title: "Benchmarks",
   description: "Reproducible retrieval evaluation with strict recall-all, coverage, baselines and limitations.",
   alternates: { canonical: "/benchmarks" },
+  openGraph: openGraph("/benchmarks"),
 };
 
 export default function BenchmarksPage() {

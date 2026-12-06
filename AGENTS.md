@@ -22,6 +22,7 @@ agentmemory is a persistent memory system for AI coding agents, built on iii-eng
 
 **When adding REST endpoints, update:**
 1. `src/triggers/api.ts` — endpoint registration
+2. Run `npm run docs:sync` — it regenerates `website/public/openapi.json` from the route registrations (`scripts/openapi.ts`)
 
 **When bumping version, change only `package.json`.** `npm run docs:sync` carries the new version into `src/version.ts`, the `src/types.ts` ExportData union, the `supportedVersions` set in `src/functions/export-import.ts`, every plugin and package manifest that shared the old version, the deploy templates, the AGENTS.md stats heading, and CHANGELOG.md (the Unreleased section becomes the new version with today's date, plus its compare link).
 
