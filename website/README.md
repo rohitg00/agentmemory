@@ -47,3 +47,7 @@ the behavior of their release.
 
 Import the repository into Vercel and set **Root Directory** to `website/`, or
 run `npx vercel` from this directory. No environment variables are required.
+
+## Third-party assets
+
+The ChatGPT, Claude, Perplexity and Gemini marks in `components/site/AiLogos.tsx` come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (`@lobehub/icons-static-svg` 1.107.0), MIT License, Copyright (c) 2023 LobeHub. The marks are trademarks of their owners and are used only to link to each assistant.
