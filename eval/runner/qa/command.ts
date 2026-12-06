@@ -21,7 +21,7 @@ function perType(items: QaItem[], count: number): QaItem[] {
   return [...buckets.keys()].sort().flatMap((type) => buckets.get(type)!.slice(0, count));
 }
 
-function commandText(runArgs: string[]): { invocation: string; npmScript: string | null; runArgs: string[] } {
+export function commandText(runArgs: string[]): { invocation: string; npmScript: string | null; runArgs: string[] } {
   const quote = (args: string[]) => args.map(redact).map((a) => /^[\w./:=@,-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'").join(" ");
   const npmScript = process.env.npm_lifecycle_event ?? null;
   const args = process.argv.slice(2);

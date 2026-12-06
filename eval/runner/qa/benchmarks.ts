@@ -11,15 +11,18 @@ export interface BuiltPrompt {
   system?: string;
 }
 
-export interface QaBenchmarkConfig {
+interface ReaderBenchmark {
   readerPromptSource: string;
-  judgePromptSource: string;
   defaultReaderModel: string;
+  readerMaxTokens: number;
+  reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
+}
+
+export interface QaBenchmarkConfig extends ReaderBenchmark {
+  judgePromptSource: string;
   defaultJudgeModel: string;
   comparableJudgeModels: string[];
-  readerMaxTokens: number;
   judgeMaxTokens: number;
-  reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
 }
 
 interface BinaryQaBenchmark extends QaBenchmarkConfig {
@@ -29,7 +32,13 @@ interface BinaryQaBenchmark extends QaBenchmarkConfig {
   scores?(item: QaItem, hypothesis: string): Record<string, number>;
 }
 
-export type QaBenchmark = BinaryQaBenchmark | (QaBenchmarkConfig & { name: "beam" });
+export interface LocalScorerBenchmark extends ReaderBenchmark {
+  name: "personamem";
+  scorerSource: string;
+  scoreAnswer(gold: string, rawAnswer: string): boolean;
+}
+
+export type QaBenchmark = BinaryQaBenchmark | (QaBenchmarkConfig & { name: "beam" }) | LocalScorerBenchmark;
 
 export function fill(template: string, values: string[]): string {
   let index = 0;

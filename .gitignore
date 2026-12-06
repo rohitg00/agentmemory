@@ -33,6 +33,8 @@ eval/data/longmemeval/
 eval/data/locomo/
 # BEAM parquet downloads are fetched on demand at pinned revisions
 eval/data/beam/
+# PersonaMem downloads are verified against per-split pins
+eval/data/personamem/
 
 benchmark/results/capture-costs-*
 
