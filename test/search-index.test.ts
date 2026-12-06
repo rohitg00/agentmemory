@@ -233,6 +233,12 @@ describe("SearchIndex", () => {
     expect(index.search("who are we and where are we from.").map((r) => r.obsId)).toEqual(["obs_phrase"]);
   });
 
+  it("retains acronyms followed by sentence punctuation", () => {
+    index.add(makeObs({ id: "obs_policy", narrative: "IT policy" }));
+
+    expect(index.search("Where can I find support for IT.").map((r) => r.obsId)).toEqual(["obs_policy"]);
+  });
+
   it("keeps literal terms when only one keyword would remain", () => {
     index.add(makeObs({ id: "obs_command", narrative: "Schedule a job with at" }));
 
