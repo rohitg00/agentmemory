@@ -73,6 +73,8 @@ npm run eval:longmemeval:qa          # all 500 LongMemEval-S questions
 npm run eval:locomo                  # all 1,540 LoCoMo-10 questions in categories 1-4
 ```
 
+Reasoning models (`o1`/`o3`/`o4` and `gpt-5` families) are called without `temperature` or a token cap, since those endpoints reject both.
+
 Each command downloads its dataset on first use to `eval/data/` and refuses a file whose SHA256 differs from the pin (`--allow-unpinned` runs anyway and marks the run non-comparable). `--offline` never downloads; `--data` or `LONGMEMEVAL_PATH` / `LOCOMO_PATH` point at an existing copy.
 
 | Benchmark | Dataset pin | Reader prompt | Judge | Default reader / judge |
@@ -80,14 +82,14 @@ Each command downloads its dataset on first use to `eval/data/` and refuses a fi
 | LongMemEval-S | `xiaowu0162/longmemeval-cleaned@98d7416c`, SHA256 `d6f21ea9…c442` | Official `run_generation.py` session template (`--cot` for its step-by-step variant) | Official `evaluate_qa.py` task prompts, `yes` in the reply, 10 tokens | `gpt-4o-2024-08-06` / `gpt-4o-2024-08-06` |
 | LoCoMo-10 | `snap-research/locomo@cbfbc1db`, SHA256 `79fa87e9…a698ff` | Mem0 `ANSWER_PROMPT` instructions over retrieved session excerpts | Mem0 `ACCURACY_PROMPT` (`CORRECT`/`WRONG` JSON), plus the official LoCoMo token F1 | `gpt-4o-mini-2024-07-18` / `gpt-4o-mini-2024-07-18` |
 
-Prompts are copied verbatim from LongMemEval `9e0b455f` and mem0 `aae5989e`; LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--out`.
+Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` judge. The LoCoMo reader is adapted from mem0 `d85fcda`. LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--out`.
 
 Every run directory holds:
 
 - `manifest.json`: git revision and dirty flag, source and dependency digests, exact invocation, dataset URL, revision, expected and actual SHA256, adapter, `k`, reader and judge model IDs, prompt sources and the endpoint (no key).
 - `receipts.ndjson`: one line per question with the ranked session IDs, scores, gold flags and content hashes, the reader and judge prompt SHA256, requested and returned model IDs, request IDs, token usage, latency, raw outputs, the label and the failing phase if any.
 - `hypotheses.jsonl`: `{question_id, hypothesis}` lines in the format the official LongMemEval `evaluate_qa.py` reads, for an independent re-judge.
-- `summary.json`: accuracy over all planned questions (errors count as wrong), per-type accuracy, task-averaged accuracy, LoCoMo F1, retrieval hit rates, token totals, and `comparable` with reasons a run is not leaderboard-comparable. Comparability requires a clean revision, the full pinned dataset, `k=10`, the standard reader and judge at the default OpenAI endpoint, and no failures. Mock runs, LongMemEval's `--cot` prompt variant, and LoCoMo runs with adversarial questions are non-comparable.
+- `summary.json`: accuracy over all planned questions (errors count as wrong), per-type accuracy, task-averaged accuracy, LoCoMo F1, retrieval hit rates, token totals, and `comparable` with reasons a run is not leaderboard-comparable. Questions with unresolved evidence (e.g. LoCoMo's `D:11:26`) keep those references in `retrieval.unresolvedEvidence` and are excluded from retrieval hit rates. Comparability requires a clean revision, the full pinned dataset, `k=10`, the standard reader and judge at the default OpenAI endpoint, and no failures. Mock runs, LongMemEval's `--cot` prompt variant, and LoCoMo runs with adversarial questions are non-comparable.
 
 `npm run eval:qa:smoke` proves the whole path without a key or any spend: it starts a local OpenAI-compatible mock (an extractive reader and a containment judge), then runs one LongMemEval-S question per type and two LoCoMo questions per category, including adversarial. `-- --adapter agentmemory` exercises the live iii sandbox; the smoke accepts only the keyless adapters (`bm25`, `grep`, `agentmemory`). Its numbers measure the mock, not agentmemory, and its summaries say so.
 

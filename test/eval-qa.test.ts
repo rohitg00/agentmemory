@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -7,6 +7,7 @@ import {
   dateSortKey, fill, locomo, locomoF1, locomoHistory, longMemEval, longMemEvalJudgeTemplate, normalizeAnswer, parseLabel, tokenF1,
 } from "../eval/runner/qa/benchmarks.js";
 import { ensureDataset, type DatasetSpec } from "../eval/runner/qa/datasets.js";
+import { porterStem } from "../eval/runner/qa/porter.js";
 import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, type ChatClient } from "../eval/runner/qa/llm.js";
 import { ADVERSARIAL_GOLD, loadLocomo } from "../eval/runner/qa/locomo.js";
 import { mockReply, startMockServer } from "../eval/runner/qa/mock-server.js";
@@ -162,6 +163,8 @@ describe("LoCoMo scoring", () => {
     expect(items.map((i) => i.type)).toEqual(["temporal", "multi-hop"]);
     expect(items[1].answer).toBe("2");
     expect(items[1].goldSessionIds).toHaveLength(2);
+    expect(items[1].unresolvedEvidence).toEqual(["D9:9"]);
+    expect(items[0].unresolvedEvidence).toBeUndefined();
     expect(items[0].haystack[1].content).toBe("Bo: Look [shares an image: a photo of a lake]");
     expect(items[0].haystack[0].timestamp).toBe("1:56 pm on 8 May, 2023");
     expect(items.every((i) => i.groupKey === "conv-1" && i.haystack === items[0].haystack)).toBe(true);
@@ -340,5 +343,61 @@ describe("dataset pinning", () => {
     expect(receipt.pinned).toBe(false);
     await expect(ensureDataset(spec(digest, join(temporary(), "missing.json")), join(temporary(), "missing.json"),
       { download: false, allowUnpinned: false })).rejects.toThrow(/not found/);
+  });
+});
+
+describe("review fixes", () => {
+  it("stems LoCoMo tokens with NLTK's Porter stemmer", () => {
+    expect(["adoption", "adopt", "skies", "dying", "generously", "hopping", "relational", "ponies"].map(porterStem))
+      .toEqual(["adopt", "adopt", "sky", "die", "gener", "hop", "relat", "poni"]);
+    expect(tokenF1("adoption", "adopt")).toBe(1);
+  });
+
+  it("scores F1 even when the judge call fails, and teardown failures count as wrong", async () => {
+    const [failedJudge] = await runQa(options({ benchmark: locomo(), items: [item({ category: 2 })],
+      client: scripted(["Lot B", new Error("judge down")]) }));
+    expect(failedJudge).toMatchObject({ status: "error", phase: "judge", scores: { f1: 1 } });
+    const adapter = { ...fixedAdapter(["a", "b"]), teardown: async () => { throw new Error("teardown failed"); } };
+    const [tornDown] = await runQa(options({ adapter }));
+    expect(tornDown).toMatchObject({ status: "error", phase: "teardown", correct: false });
+    expect(tornDown.judge?.correct).toBe(true);
+  });
+
+  it("leaves retrieval metrics unscored when evidence could not be resolved", async () => {
+    const [receipt] = await runQa(options({ items: [item({ unresolvedEvidence: ["D:11:26"] })] }));
+    expect(receipt.retrieval).toMatchObject({ hit: null, recallAll: null, unresolvedEvidence: ["D:11:26"] });
+  });
+
+  it("scrubs the configured key from errors", async () => {
+    const client = createChatClient({ apiKey: "vendor-token-123", baseUrl: "https://api.test/v1", sleep: async () => {},
+      fetchImpl: vi.fn().mockResolvedValue(new Response("Invalid API key: vendor-token-123", { status: 401 })) });
+    const error = await client.complete({ model: "m", prompt: "p", temperature: 0, maxTokens: 1 }).catch((e: Error) => e);
+    expect(String(error)).not.toContain("vendor-token-123");
+  });
+
+  it("omits temperature and max_tokens for reasoning models", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return Response.json({ model: "x", choices: [{ message: { content: "ok" } }] });
+    });
+    const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: fetchImpl as unknown as typeof fetch });
+    for (const model of ["o3-mini", "openai/o4-mini", "gpt-5", "gpt-4o-mini"]) await client.complete({ model, prompt: "p", temperature: 0, maxTokens: 10 });
+    expect(bodies.slice(0, 3).every((b) => !("temperature" in b) && !("max_tokens" in b))).toBe(true);
+    expect(bodies[3]).toMatchObject({ temperature: 0, max_tokens: 10 });
+  });
+
+  it("keeps an unpinned download only when allowed and leaves no partial files", async () => {
+    const dir = temporary();
+    const path = join(dir, "d.json");
+    const spec: DatasetSpec = { name: "fixture", url: "https://example.test/d.json", revision: "r", file: "d.json",
+      sha256: "0".repeat(64), bytes: 3, defaultPath: path };
+    await expect(ensureDataset(spec, path, { download: true, allowUnpinned: false,
+      fetchImpl: vi.fn().mockResolvedValue(new Response("[1]")) })).rejects.toThrow(/download has SHA256/);
+    expect(readdirSync(dir)).toEqual([]);
+    const receipt = await ensureDataset(spec, path, { download: true, allowUnpinned: true,
+      fetchImpl: vi.fn().mockResolvedValue(new Response("[1]")) });
+    expect(receipt).toMatchObject({ pinned: false, downloaded: true });
+    expect(readdirSync(dir)).toEqual(["d.json"]);
   });
 });
