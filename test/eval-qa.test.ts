@@ -358,10 +358,15 @@ describe("review fixes", () => {
   it("fails a reasoning answer cut off by the completion budget", async () => {
     const truncated = Response.json({ model: "o3-mini", choices: [{ message: { content: "" }, finish_reason: "length" }] });
     const client = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1", fetchImpl: vi.fn().mockResolvedValue(truncated) });
-    await expect(client.complete({ model: "o3-mini", prompt: "p", temperature: 0, maxTokens: 10 })).rejects.toThrow(/whole completion budget/);
+    await expect(client.complete({ model: "o3-mini", prompt: "p", temperature: 0, maxTokens: 10 })).resolves.toMatchObject({ truncated: true });
+    const reasoningReader: ChatClient = { endpoint: "https://api.test/v1", complete: async (request) => ({ text: "partial",
+      responseModel: request.model, requestId: "r-cut", usage: { promptTokens: 5, completionTokens: 4106 }, latencyMs: 1, attempts: 1, truncated: true }) };
+    const [receipt] = await runQa(options({ readerModel: "o3-mini", client: reasoningReader }));
+    expect(receipt).toMatchObject({ status: "error", phase: "answer", correct: false,
+      reader: { output: "partial", requestId: "r-cut", truncated: true, usage: { completionTokens: 4106 } } });
     const standard = createChatClient({ apiKey: "k", baseUrl: "https://api.test/v1",
       fetchImpl: vi.fn().mockResolvedValue(Response.json({ model: "gpt-4o", choices: [{ message: { content: "ye" }, finish_reason: "length" }] })) });
-    await expect(standard.complete({ model: "gpt-4o", prompt: "p", temperature: 0, maxTokens: 1 })).resolves.toMatchObject({ text: "ye" });
+    await expect(standard.complete({ model: "gpt-4o", prompt: "p", temperature: 0, maxTokens: 1 })).resolves.not.toHaveProperty("truncated");
   });
 
   it("keeps an unpinned download only when allowed and leaves no partial files", async () => {

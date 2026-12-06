@@ -58,6 +58,7 @@ interface ModelCall {
   latencyMs: number;
   attempts: number;
   output: string;
+  truncated?: boolean;
 }
 
 export interface QaReceipt {
@@ -105,11 +106,14 @@ function distinctTopK(ranked: RankedDoc[], item: QaItem, k: number): RankedDoc[]
   return ranked.filter((r) => !seen.has(r.sessionId) && seen.add(r.sessionId)).slice(0, k);
 }
 
+const BUDGET_EXHAUSTED = "Reasoning model used its whole completion budget before finishing";
+
 async function call(client: ChatClient, model: string, prompt: { id: string; text: string; json?: boolean },
   maxTokens: number): Promise<ModelCall> {
   const result = await client.complete({ model, prompt: prompt.text, temperature: 0, maxTokens, json: prompt.json });
   return { promptId: prompt.id, promptSha256: sha256(prompt.text), model, responseModel: result.responseModel,
-    requestId: result.requestId, usage: result.usage, latencyMs: result.latencyMs, attempts: result.attempts, output: result.text };
+    requestId: result.requestId, usage: result.usage, latencyMs: result.latencyMs, attempts: result.attempts, output: result.text,
+    ...(result.truncated ? { truncated: true } : {}) };
 }
 
 function emptyReceipt(item: QaItem, adapter: string, k: number, ingestionMs: number): QaReceipt {
@@ -146,11 +150,13 @@ async function evaluate(options: QaRunOptions, item: QaItem, state: unknown, ing
     receipt.retrieval.contextChars = contexts.reduce((sum, c) => sum + c.content.length, 0);
     phase = "answer";
     receipt.reader = await call(options.client, options.readerModel, benchmark.reader(item, contexts), benchmark.readerMaxTokens);
+    if (receipt.reader.truncated) throw new Error(BUDGET_EXHAUSTED);
     const hypothesis = receipt.reader.output.trim();
     receipt.scores = benchmark.scores?.(item, hypothesis) ?? {};
     phase = "judge";
     const judged = await call(options.client, options.judgeModel, benchmark.judge(item, hypothesis), benchmark.judgeMaxTokens);
     receipt.judge = { ...judged, correct: false };
+    if (judged.truncated) throw new Error(BUDGET_EXHAUSTED);
     receipt.judge.correct = benchmark.parseJudge(judged.output);
     receipt.correct = receipt.judge.correct;
   } catch (error) {

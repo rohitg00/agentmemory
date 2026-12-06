@@ -18,6 +18,7 @@ export interface ChatResult {
   usage: ChatUsage | null;
   latencyMs: number;
   attempts: number;
+  truncated?: boolean;
 }
 
 export interface ChatClient {
@@ -65,13 +66,11 @@ function parseCompletion(body: unknown, reasoning: boolean): Omit<ChatResult, "l
     usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } };
   const text = value?.choices?.[0]?.message?.content;
   if (typeof text !== "string") throw new Error("Chat completion returned no message content");
-  if (reasoning && value.choices?.[0]?.finish_reason === "length") {
-    throw new Error("Reasoning model used its whole completion budget before finishing the answer");
-  }
   const usage = value.usage && typeof value.usage.prompt_tokens === "number" && typeof value.usage.completion_tokens === "number"
     ? { promptTokens: value.usage.prompt_tokens, completionTokens: value.usage.completion_tokens } : null;
   return { text, responseModel: typeof value.model === "string" ? value.model : null,
-    requestId: typeof value.id === "string" ? value.id : null, usage };
+    requestId: typeof value.id === "string" ? value.id : null, usage,
+    ...(reasoning && value.choices?.[0]?.finish_reason === "length" ? { truncated: true } : {}) };
 }
 
 export function createChatClient(options: ChatClientOptions): ChatClient {
