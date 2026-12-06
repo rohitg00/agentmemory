@@ -49,7 +49,7 @@ async function readBody(request: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export async function startMockServer(): Promise<MockServer> {
+export async function startMockServer(reply: (prompt: string) => string = mockReply): Promise<MockServer> {
   const state = { requests: 0 };
   const server = createServer(async (request, response) => {
     const send = (status: number, body: unknown) => {
@@ -60,10 +60,10 @@ export async function startMockServer(): Promise<MockServer> {
     if (!/^Bearer \S+$/.test(request.headers.authorization ?? "")) return send(401, { error: "missing bearer token" });
     try {
       const body = JSON.parse(await readBody(request)) as { model?: unknown; messages?: Array<{ content?: unknown }> };
-      const prompt = body.messages?.[0]?.content;
+      const prompt = body.messages?.at(-1)?.content;
       if (typeof body.model !== "string" || typeof prompt !== "string") return send(400, { error: "model and messages are required" });
       state.requests++;
-      const content = mockReply(prompt);
+      const content = reply(prompt);
       send(200, {
         id: "mock-" + state.requests, object: "chat.completion", model: "mock:" + body.model,
         choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],

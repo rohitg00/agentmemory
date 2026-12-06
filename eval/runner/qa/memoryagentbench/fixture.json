@@ -1,0 +1,64 @@
+{
+  "Accurate_Retrieval": [
+    {
+      "context": "The depot is on Willow Street.\nSmoke answer: France",
+      "questions": ["Which country houses the depot?"],
+      "answers": [["France", "French Republic"]],
+      "metadata": { "source": "ruler_qa1_197K", "qa_pair_ids": ["retrieval-1"] }
+    },
+    {
+      "context": "First Mina reached the coast, and then she boarded the ferry.\nSmoke answer: Mina boarded the ferry.",
+      "questions": ["What did Mina do after reaching the coast?"],
+      "answers": [["Mina boarded the ferry."]],
+      "metadata": { "source": "eventqa_full", "qa_pair_ids": ["retrieval-event"] }
+    },
+    {
+      "context": "The user parks next to the library.\nSmoke answer: the library",
+      "questions": ["Current Date: 2023/05/27 (Sat) 22:54,\n\n Now Answer the Question: Where do I park?"],
+      "answers": [["the library"]],
+      "metadata": {
+        "source": "longmemeval_s*", "qa_pair_ids": ["retrieval-2"],
+        "question_ids": ["longmem-1"], "question_types": ["single-session-user"]
+      }
+    }
+  ],
+  "Test_Time_Learning": [
+    {
+      "context": "Examples of requests to send money have label 28.\nSmoke answer: 28",
+      "questions": ["Which label applies to my request to send money?"],
+      "answers": [["28"]],
+      "metadata": { "source": "icl_banking77_5900shot_balance", "qa_pair_ids": ["learning-1"] }
+    },
+    {
+      "context": "The viewer enjoys movies about dragons.\nSmoke answer: 1. Dragon Town | 2. A Quiet Farm",
+      "questions": ["Which movies would you recommend to a viewer who enjoys dragons?"],
+      "answers": [["1"]],
+      "metadata": { "source": "recsys_redial_full", "qa_pair_ids": ["learning-2"] }
+    }
+  ],
+  "Long_Range_Understanding": [
+    {
+      "context": "Ada is separated from her crew and discovers a map. She follows it to rescue them.\nSmoke answer: Ada finds a map. She uses the map to rescue her crew.",
+      "questions": ["Summarize Ada's story about a map and her crew."],
+      "answers": [["Ada discovers a map. She rescues her crew."]],
+      "metadata": {
+        "source": "infbench_sum_eng_shots2", "qa_pair_ids": ["understanding-1"],
+        "keypoints": ["Ada discovers a map.", "Ada rescues her crew."]
+      }
+    },
+    {
+      "context": "Only Rowan had the key to the archive.\nSmoke answer: Rowan",
+      "questions": ["Who opened the archive?"],
+      "answers": [["Rowan"]],
+      "metadata": { "source": "detective_qa", "qa_pair_ids": ["understanding-2"] }
+    }
+  ],
+  "Conflict_Resolution": [
+    {
+      "context": "Earlier: Ada lives in Oslo. Now: Ada lives in Turin.\nSmoke answer: Turin",
+      "questions": ["Where does Ada live now?", "What is Ada's current city?"],
+      "answers": [["Turin"], ["Turin"]],
+      "metadata": { "source": "factconsolidation_sh_6k", "qa_pair_ids": ["conflict-1", "conflict-2"] }
+    }
+  ]
+}
