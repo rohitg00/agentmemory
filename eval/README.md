@@ -118,6 +118,8 @@ npm run eval:longmemeval:qa          # all 500 LongMemEval-S questions
 npm run eval:locomo                  # all 1,540 LoCoMo-10 questions in categories 1-4
 ```
 
+To answer with a model from another provider while the judge stays on `OPENAI_API_KEY`, set `READER_BASE_URL` to that provider's OpenAI-compatible endpoint and `READER_API_KEY` to its key, for example `READER_BASE_URL=https://api.anthropic.com/v1` with `--reader-model claude-opus-5-5`. The manifest records it as `readerEndpoint`. Claude models from Opus/Sonnet/Haiku 4.7 and 5 onward reject `temperature`, so it is left out for them. A reader other than the benchmark's standard one makes the run non-comparable.
+
 Reasoning models (`o1`/`o3`/`o4` and `gpt-5` families) are called without `temperature`, which those endpoints reject, and with `max_completion_tokens` set to the benchmark budget plus a 4,096-token allowance. That limit covers reasoning and the visible answer together, so a model that reasons past the allowance can still run out; a reply cut off that way (`finish_reason: "length"`) fails the question, which counts as wrong. The manifest records the exact request settings under `reader.request` and `judge.request`.
 
 Each command downloads its dataset on first use to `eval/data/` and refuses a file whose SHA256 differs from the pin (`--allow-unpinned` runs anyway and marks the run non-comparable). `--offline` never downloads; `--data` or `LONGMEMEVAL_PATH` / `LOCOMO_PATH` point at an existing copy.

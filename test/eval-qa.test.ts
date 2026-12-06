@@ -10,7 +10,7 @@ import { ensureDataset, type DatasetSpec } from "../eval/runner/qa/datasets.js";
 import { beam, eventOrderingTau, parseNugget, summarizeBeam } from "../eval/runner/qa/beam.js";
 import { BEAM_CHUNK_CHARS, BEAM_TIERS, beamHaystack, beamQuestions, loadBeam } from "../eval/runner/qa/beam-data.js";
 import { porterStem } from "../eval/runner/qa/porter.js";
-import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, type ChatClient } from "../eval/runner/qa/llm.js";
+import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, readerClientFromEnv, requestSettings, type ChatClient } from "../eval/runner/qa/llm.js";
 import { ADVERSARIAL_GOLD, loadLocomo } from "../eval/runner/qa/locomo.js";
 import { mockReply, startMockServer } from "../eval/runner/qa/mock-server.js";
 import { runQa, type QaItem, type QaRunOptions } from "../eval/runner/qa/pipeline.js";
@@ -389,6 +389,34 @@ describe("chat client", () => {
 
   it("requires an API key for real runs", () => {
     expect(() => chatClientFromEnv({})).toThrow(/OPENAI_API_KEY is required/);
+  });
+
+  it("builds a separate reader client only from READER_BASE_URL and READER_API_KEY", () => {
+    expect(readerClientFromEnv({})).toBeNull();
+    expect(() => readerClientFromEnv({ READER_API_KEY: "k" })).toThrow(/READER_BASE_URL/);
+    expect(() => readerClientFromEnv({ READER_BASE_URL: "https://api.anthropic.com/v1" })).toThrow(/READER_API_KEY/);
+    expect(readerClientFromEnv({ READER_BASE_URL: "https://api.anthropic.com/v1/", READER_API_KEY: "k" })?.endpoint)
+      .toBe("https://api.anthropic.com/v1");
+  });
+
+  it("leaves temperature out for Claude models that reject it", () => {
+    expect(requestSettings("claude-opus-5-5", 0, 500)).toEqual({ max_tokens: 500 });
+    expect(requestSettings("anthropic/claude-opus-4-8", 0, 500)).toEqual({ max_tokens: 500 });
+    expect(requestSettings("claude-haiku-4-5-20251001", 0, 500)).toEqual({ temperature: 0, max_tokens: 500 });
+    expect(requestSettings("gpt-4o-mini-2024-07-18", 0, 500)).toEqual({ temperature: 0, max_tokens: 500 });
+  });
+
+  it("sends reader calls to the reader client and judge calls to the main client", async () => {
+    const reader = scripted(["Lot B"]);
+    const judge = scripted(["yes"]);
+    const run = options({ client: judge, readerClient: { ...reader, endpoint: "https://reader.test/v1" } });
+    const [receipt] = await runQa(run);
+    expect(receipt).toMatchObject({ status: "ok", correct: true });
+    expect(reader.prompts).toHaveLength(1);
+    expect(judge.prompts).toHaveLength(1);
+    expect(judge.prompts[0]).toContain("Model Response: Lot B");
+    const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
+    expect(manifest).toMatchObject({ endpoint: judge.endpoint, readerEndpoint: "https://reader.test/v1" });
   });
 
   it("retries rate limits and returns the response model and usage", async () => {

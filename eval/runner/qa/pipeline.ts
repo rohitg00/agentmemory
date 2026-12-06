@@ -49,6 +49,7 @@ export interface QaRunOptions {
   readerModel: string;
   judgeModel?: string;
   client: ChatClient;
+  readerClient?: ChatClient;
   command: { invocation: string; npmScript: string | null; runArgs: string[] };
   selection: { limit?: number; stratify?: number; full: boolean };
   mock: boolean;
@@ -172,7 +173,7 @@ async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<strin
     }
     receipt.retrieval.contextChars = contexts.reduce((sum, c) => sum + c.content.length, 0);
     phase = "answer";
-    receipt.reader = await call(options.client, options.readerModel, benchmark.reader(item, contexts), benchmark.readerMaxTokens);
+    receipt.reader = await call(options.readerClient ?? options.client, options.readerModel, benchmark.reader(item, contexts), benchmark.readerMaxTokens);
     if (receipt.reader.truncated) throw new Error(BUDGET_EXHAUSTED);
     if (benchmark.name === "personamem") {
       phase = "score";
@@ -303,6 +304,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     judge,
     ...(localScoring ? { scorer: { source: benchmark.scorerSource, metric: "multiple-choice accuracy" } } : {}),
     endpoint: options.client.endpoint,
+    ...(options.readerClient ? { readerEndpoint: options.readerClient.endpoint } : {}),
     mock: options.mock,
     concurrency: options.concurrency,
     config: options.config ?? {},

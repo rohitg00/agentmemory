@@ -49,10 +49,11 @@ const REASONING_MODEL = /^(?:[\w-]+\/)?(?:o\d|gpt-5)/i;
 const REASONING_ALLOWANCE = 4096;
 export const BUDGET_EXHAUSTED = "Reasoning model used its whole completion budget before finishing";
 
+const FIXED_TEMPERATURE_MODEL = /^(?:[\w-]+\/)?claude-(?:opus|sonnet|haiku|fable)-(?:[5-9]|4-[7-9])/i;
+
 export function requestSettings(model: string, temperature: number, maxTokens: number): Record<string, number> {
-  return REASONING_MODEL.test(model)
-    ? { max_completion_tokens: maxTokens + REASONING_ALLOWANCE }
-    : { temperature, max_tokens: maxTokens };
+  if (REASONING_MODEL.test(model)) return { max_completion_tokens: maxTokens + REASONING_ALLOWANCE };
+  return FIXED_TEMPERATURE_MODEL.test(model) ? { max_tokens: maxTokens } : { temperature, max_tokens: maxTokens };
 }
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -152,4 +153,13 @@ export function chatClientFromEnv(env: NodeJS.ProcessEnv = process.env): ChatCli
       "(set OPENAI_BASE_URL to use another OpenAI-compatible endpoint, or pass --mock for a keyless smoke run)");
   }
   return createChatClient({ apiKey, baseUrl: env.OPENAI_BASE_URL || DEFAULT_BASE_URL });
+}
+
+export function readerClientFromEnv(env: NodeJS.ProcessEnv = process.env): ChatClient | null {
+  if (!env.READER_BASE_URL) {
+    if (env.READER_API_KEY) throw new Error("READER_API_KEY needs READER_BASE_URL, the reader model's OpenAI-compatible endpoint");
+    return null;
+  }
+  if (!env.READER_API_KEY) throw new Error("READER_BASE_URL needs READER_API_KEY for the reader model");
+  return createChatClient({ apiKey: env.READER_API_KEY, baseUrl: env.READER_BASE_URL });
 }
