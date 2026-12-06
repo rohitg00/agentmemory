@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
-  dateSortKey, fill, locomo, locomoF1, locomoHistory, longMemEval, longMemEvalJudgeTemplate, normalizeAnswer, parseLabel, tokenF1,
+  dateSortKey, fill, locomo, locomoF1, locomoHistory, longMemEval, longMemEvalJudgeTemplate, normalizeAnswer, parseLabel,
+  pythonJsonDumps, tokenF1,
 } from "../eval/runner/qa/benchmarks.js";
 import { ensureDataset, type DatasetSpec } from "../eval/runner/qa/datasets.js";
 import { beam, eventOrderingTau, parseNugget, summarizeBeam } from "../eval/runner/qa/beam.js";
@@ -336,11 +337,11 @@ describe("QA pipeline receipts", () => {
     const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
     expect(manifest).toMatchObject({ benchmark: "longmemeval-s", dataset, mock: false,
       command: { invocation: "npm run eval:longmemeval:qa" }, reader: { model: "reader-1" }, judge: { model: "gpt-4o-2024-08-06" } });
-    expect(manifest.reader.request).toEqual({ temperature: 0, max_tokens: 800 });
+    expect(manifest.reader.request).toEqual({ temperature: 0, max_tokens: 500 });
     const reasoning = options({ readerModel: "o3-mini" });
     await runQa(reasoning);
     expect(JSON.parse(readFileSync(join(reasoning.outDir, "manifest.json"), "utf8")).reader.request)
-      .toEqual({ max_completion_tokens: 800 + 4096 });
+      .toEqual({ max_completion_tokens: 500 + 4096 });
     expect(manifest.source).toHaveProperty("revision");
     expect(manifest.source).toHaveProperty("dirty");
     expect(readFileSync(join(run.outDir, "hypotheses.jsonl"), "utf8")).toBe('{"question_id":"q1","hypothesis":"Lot B"}\n');
@@ -581,5 +582,67 @@ describe("review fixes", () => {
       fetchImpl: vi.fn().mockResolvedValue(new Response("[1]")) });
     expect(receipt).toMatchObject({ pinned: false, downloaded: true });
     expect(readdirSync(dir)).toEqual(["d.json"]);
+  });
+});
+
+describe("LongMemEval official reader variants", () => {
+  const turns = (text: string) => [{ role: "user", content: " " + text + " " }, { role: "assistant", content: "Noted." }];
+  const withTurns = (): QaItem => item({ haystack: [
+    { id: "a", timestamp: "2023/05/02 (Tue) 09:00", content: "[user] I like tea", turns: turns("I like tea") },
+    { id: "b", timestamp: "2023/05/01 (Mon) 09:00", content: "[user] I parked in Lot B", turns: turns("I parked in Lot B") },
+  ] });
+
+  it("serializes like Python's json.dumps", () => {
+    expect(pythonJsonDumps([{ role: "user", content: "café \"x\"\n\u{1F600}\u007f" }]))
+      .toBe('[{"role": "user", "content": "caf\\u00e9 \\"x\\"\\n\\ud83d\\ude00\\u007f"}]');
+  });
+
+  it("renders nl and json session history like run_generation.py", () => {
+    const contexts = withTurns().haystack.map((s) => ({ sessionId: s.id, timestamp: s.timestamp, content: s.content, turns: s.turns }));
+    const nl = longMemEval({ cot: false }).reader(item(), contexts).text;
+    expect(nl).toContain("### Session 1:\nSession Date: 2023/05/01 (Mon) 09:00\nSession Content:\n\n\nuser: I parked in Lot B\n\nassistant: Noted.\n");
+    expect(nl).not.toContain("[user]");
+    const json = longMemEval({ cot: false, historyFormat: "json" }).reader(item(), contexts).text;
+    expect(json).toContain('Session Content:\n\n[{"role": "user", "content": " I parked in Lot B "}, {"role": "assistant", "content": "Noted."}]\n');
+    expect(longMemEval({ cot: false }).readerMaxTokens).toBe(500);
+    expect(longMemEval({ cot: true }).readerMaxTokens).toBe(800);
+    expect(() => longMemEval({ cot: false, con: true })).toThrow(/json/);
+  });
+
+  it("repeats a session recorded on several dates once per date, like the official haystack", () => {
+    const [first] = withTurns().haystack;
+    const repeated = { sessionId: first.id, timestamp: "2023/05/01 (Mon) 09:00", additionalTimestamps: ["2023/05/09 (Tue) 10:00"],
+      content: first.content, turns: first.turns };
+    const nl = longMemEval({ cot: false }).reader(item(), [repeated]).text;
+    expect(nl).toContain("### Session 1:\nSession Date: 2023/05/01 (Mon) 09:00");
+    expect(nl).toContain("### Session 2:\nSession Date: 2023/05/09 (Tue) 10:00\nSession Content:\n\n\nuser: " + first.turns![0].content.trim());
+  });
+
+  it("writes a reading note per retrieved session and answers from the notes", async () => {
+    const client = scripted(["note on tea", "note on Lot B", "Lot B", "yes"]);
+    const run = options({ benchmark: longMemEval({ cot: false, historyFormat: "json", con: true }), items: [withTurns()], client, concurrency: 1 });
+    const [receipt] = await runQa(run);
+    expect(receipt).toMatchObject({ status: "ok", correct: true });
+    expect(receipt.notes?.map((n) => n.output)).toEqual(["note on tea", "note on Lot B"]);
+    expect(client.prompts[0]).toMatch(/^I will give you a chat history between you and a user/);
+    expect(client.prompts[0]).toContain('Session Date: 2023/05/02 (Tue) 09:00\nSession Content:\n[{"role": "user", "content": " I like tea "}');
+    expect(client.prompts[0]).toContain("Question Date: 2023/05/30 (Tue) 10:00\nQuestion: Where did I park?\nExtracted note");
+    const reader = client.prompts[2];
+    expect(reader.indexOf('{"session_summary": "note on Lot B"}')).toBeLessThan(reader.indexOf('{"session_summary": "note on tea"}'));
+    expect(reader).not.toContain("I parked in Lot B");
+    const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
+    expect(manifest.reader.notes).toEqual({ maxTokens: 500, request: { temperature: 0, max_tokens: 500 } });
+    expect(manifest.reader.promptSource).toContain("json history, chain-of-note");
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary.usage.notes).toEqual({ promptTokens: 20, completionTokens: 4 });
+  });
+
+  it("fails the question when a reasoning-model note is cut off", async () => {
+    const base = scripted(["partial", "note"]);
+    const complete: ChatClient["complete"] = async (request) => ({ ...(await base.complete(request)), truncated: true });
+    const [receipt] = await runQa(options({ benchmark: longMemEval({ cot: false, historyFormat: "json", con: true }),
+      items: [withTurns()], readerModel: "o3-mini", client: { ...base, complete } }));
+    expect(receipt).toMatchObject({ status: "error", phase: "answer", reader: null });
+    expect(receipt.notes).toHaveLength(2);
   });
 });
