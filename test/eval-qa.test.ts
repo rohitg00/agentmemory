@@ -297,7 +297,7 @@ describe("QA pipeline receipts", () => {
       reason: ["reader model differs from the standard reader",
         "endpoint answered with a reader model other than the standard reader", "uses a non-standard model endpoint"] },
     { name: "custom endpoint", endpoint: "https://example.test/v1", reason: "uses a non-standard model endpoint" },
-    { name: "chain-of-thought prompt", cot: true, reason: "chain-of-thought reader prompt instead of the standard prompt" },
+    { name: "official chain-of-thought prompt", cot: true, reason: null },
     { name: "adversarial LoCoMo", adversarial: true, reason: "includes LoCoMo adversarial questions" },
   ])("assesses comparability with $name", async ({ k, reader, reported, endpoint, cot, adversarial, reason }) => {
     const benchmark = adversarial ? locomo() : longMemEval({ cot: cot ?? false });
@@ -632,9 +632,31 @@ describe("LongMemEval official reader variants", () => {
     expect(reader).not.toContain("I parked in Lot B");
     const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
     expect(manifest.reader.notes).toEqual({ maxTokens: 500, request: { temperature: 0, max_tokens: 500 } });
-    expect(manifest.reader.promptSource).toContain("json history, chain-of-note");
+    expect(manifest.reader).toMatchObject({ promptSource: expect.stringContaining("json history, chain-of-note"), mode: "non-cot, json history, chain-of-note" });
     const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
     expect(summary.usage.notes).toEqual({ promptTokens: 20, completionTokens: 4 });
+    expect(summary.readerMode).toBe("non-cot, json history, chain-of-note");
+    expect(summary.comparableBlockers).not.toEqual(expect.arrayContaining([expect.stringMatching(/chain-of|json|prompt/)]));
+  });
+
+  it("writes a separate reading note for each date a session was recorded on", async () => {
+    const [first] = withTurns().haystack;
+    const repeated = item({ haystack: [{ ...first, timestamp: "2023/05/01 (Mon) 09:00", additionalTimestamps: ["2023/05/09 (Tue) 10:00"] }] });
+    const client = scripted(["note May 1", "note May 9", "tea", "yes"]);
+    const [receipt] = await runQa(options({ benchmark: longMemEval({ cot: false, historyFormat: "json", con: true }), items: [repeated],
+      adapter: fixedAdapter(["a"]), k: 1, client, concurrency: 1 }));
+    expect(receipt).toMatchObject({ status: "ok" });
+    expect(client.prompts[0]).toContain("Session Date: 2023/05/01 (Mon) 09:00\n");
+    expect(client.prompts[1]).toContain("Session Date: 2023/05/09 (Tue) 10:00\n");
+    expect(client.prompts[2]).toContain('Session Date: 2023/05/01 (Mon) 09:00\nSession Content:\n\n{"session_summary": "note May 1"}');
+    expect(client.prompts[2]).toContain('Session Date: 2023/05/09 (Tue) 10:00\nSession Content:\n\n{"session_summary": "note May 9"}');
+  });
+
+  it("keeps finished notes in the receipt when another note call fails", async () => {
+    const [receipt] = await runQa(options({ benchmark: longMemEval({ cot: false, historyFormat: "json", con: true }),
+      items: [withTurns()], client: scripted([new Error("note failed"), "note on Lot B"]) }));
+    expect(receipt).toMatchObject({ status: "error", phase: "answer", reader: null });
+    expect(receipt.notes?.map((n) => n.output)).toEqual(["note on Lot B"]);
   });
 
   it("fails the question when a reasoning-model note is cut off", async () => {
