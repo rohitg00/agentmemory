@@ -227,6 +227,12 @@ describe("SearchIndex", () => {
     expect(index.search("İstanbul").map((r) => r.obsId)).toEqual(["obs_city"]);
   });
 
+  it("falls back to literal terms when an all-stopword query ends with a period", () => {
+    index.add(makeObs({ id: "obs_phrase", narrative: "who are we and where are we from?" }));
+
+    expect(index.search("who are we and where are we from.").map((r) => r.obsId)).toEqual(["obs_phrase"]);
+  });
+
   it("handles multiple query terms", () => {
     index.add(
       makeObs({

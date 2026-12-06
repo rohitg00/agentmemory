@@ -388,7 +388,9 @@ export class SearchIndex {
     const cleaned = text.replace(TOKEN_SEPARATORS, " ");
     let tokens = cleaned.split(/\s+/).filter((token) => token.length >= 2);
     if (forQuery && tokens.length > 3) {
-      const keywords = tokens.filter((token) => /^[A-Z]{2,}$/.test(token) || !QUERY_STOP_WORDS.has(token.toLowerCase()));
+      const keywords = tokens.filter((token) =>
+        /^[A-Z]{2,}$/.test(token) || !QUERY_STOP_WORDS.has(token.replace(/\.+$/, "").toLowerCase()),
+      );
       if (keywords.length) tokens = keywords;
     }
     const out: string[] = [];
