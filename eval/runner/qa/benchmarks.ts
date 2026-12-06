@@ -1,0 +1,189 @@
+import { stem } from "../../../src/state/stemmer.js";
+import {
+  LOCOMO_JUDGE, LONGMEMEVAL_JUDGE, LONGMEMEVAL_READER, LONGMEMEVAL_READER_COT, LONGMEMEVAL_SOURCE, MEM0_JUDGE_SOURCE,
+} from "./templates.js";
+import type { QaItem, RetrievedContext } from "./pipeline.js";
+
+export interface BuiltPrompt {
+  id: string;
+  text: string;
+  json?: boolean;
+}
+
+export interface QaBenchmark {
+  name: "longmemeval-s" | "locomo";
+  readerPromptSource: string;
+  judgePromptSource: string;
+  defaultReaderModel: string;
+  defaultJudgeModel: string;
+  comparableJudgeModels: string[];
+  readerMaxTokens: number;
+  judgeMaxTokens: number;
+  reader(item: QaItem, contexts: RetrievedContext[]): BuiltPrompt;
+  judge(item: QaItem, hypothesis: string): BuiltPrompt;
+  parseJudge(text: string): boolean;
+  scores?(item: QaItem, hypothesis: string): Record<string, number>;
+}
+
+export function fill(template: string, values: string[]): string {
+  let index = 0;
+  const text = template.replace(/\{\}/g, () => {
+    if (index >= values.length) throw new Error("Template has more placeholders than values");
+    return values[index++];
+  });
+  if (index !== values.length) throw new Error("Template has fewer placeholders than values");
+  return text;
+}
+
+const LOCOMO_DATE = /^(\d{1,2}):(\d{2})\s*(am|pm) on (\d{1,2}) ([A-Za-z]+),? (\d{4})$/i;
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+export function dateSortKey(timestamp: string | null | undefined): string {
+  const text = timestamp?.trim() ?? "";
+  const match = LOCOMO_DATE.exec(text);
+  const month = match ? MONTHS.indexOf(match[5].slice(0, 3).toLowerCase()) : -1;
+  if (!match || month < 0) return text;
+  const hour = (Number(match[1]) % 12) + (match[3].toLowerCase() === "pm" ? 12 : 0);
+  const pad = (n: number | string) => String(n).padStart(2, "0");
+  return match[6] + "/" + pad(month + 1) + "/" + pad(match[4]) + " " + pad(hour) + ":" + match[2];
+}
+
+function byDate(contexts: RetrievedContext[]): RetrievedContext[] {
+  return [...contexts].sort((a, b) => dateSortKey(a.timestamp).localeCompare(dateSortKey(b.timestamp)));
+}
+
+export function longMemEvalHistory(contexts: RetrievedContext[]): string {
+  return byDate(contexts).map((c, i) =>
+    "\n### Session " + (i + 1) + ":\nSession Date: " + (c.timestamp ?? "") + "\nSession Content:\n" + c.content + "\n").join("");
+}
+
+export function longMemEvalJudgeTemplate(item: QaItem): { id: string; template: string } {
+  if (item.id.endsWith("_abs")) return { id: "abstention", template: LONGMEMEVAL_JUDGE.abstention };
+  if (["single-session-user", "single-session-assistant", "multi-session"].includes(item.type)) {
+    return { id: "standard", template: LONGMEMEVAL_JUDGE.standard };
+  }
+  if (item.type === "temporal-reasoning" || item.type === "knowledge-update" || item.type === "single-session-preference") {
+    return { id: item.type, template: LONGMEMEVAL_JUDGE[item.type] };
+  }
+  throw new Error("No official LongMemEval judge prompt for question type " + item.type);
+}
+
+export function longMemEval(options: { cot: boolean }): QaBenchmark {
+  return {
+    name: "longmemeval-s",
+    readerPromptSource: LONGMEMEVAL_SOURCE + ":src/generation/run_generation.py (" + (options.cot ? "cot" : "non-cot") + ", orig-session)",
+    judgePromptSource: LONGMEMEVAL_SOURCE + ":src/evaluation/evaluate_qa.py",
+    defaultReaderModel: "gpt-4o-2024-08-06",
+    defaultJudgeModel: "gpt-4o-2024-08-06",
+    comparableJudgeModels: ["gpt-4o-2024-08-06"],
+    readerMaxTokens: 800,
+    judgeMaxTokens: 10,
+    reader(item, contexts) {
+      return { id: "longmemeval-reader-" + (options.cot ? "cot" : "direct"),
+        text: fill(options.cot ? LONGMEMEVAL_READER_COT : LONGMEMEVAL_READER,
+          [longMemEvalHistory(contexts), item.timestamp ?? "", item.question]) };
+    },
+    judge(item, hypothesis) {
+      const { id, template } = longMemEvalJudgeTemplate(item);
+      return { id: "longmemeval-judge-" + id, text: fill(template, [item.question, item.answer, hypothesis]) };
+    },
+    parseJudge: (text) => text.toLowerCase().includes("yes"),
+  };
+}
+
+export const LOCOMO_READER = `You are an intelligent memory assistant tasked with retrieving accurate information from conversation memories.
+
+# CONTEXT:
+You have access to dated excerpts from a long conversation between {speaker_a} and {speaker_b}. These excerpts contain timestamped information that may be relevant to answering the question.
+
+# INSTRUCTIONS:
+1. Carefully analyze all provided excerpts from both speakers
+2. Pay special attention to the timestamps to determine the answer
+3. If the question asks about a specific event or fact, look for direct evidence in the excerpts
+4. If the excerpts contain contradictory information, prioritize the most recent excerpt
+5. If there is a question about time references (like "last year", "two months ago", etc.), calculate the actual date based on the excerpt timestamp. For example, if an excerpt from 4 May 2022 mentions "went to India last year," then the trip occurred in 2021.
+6. Always convert relative time references to specific dates, months, or years. For example, convert "last year" to "2022" or "two months ago" to "March 2023" based on the excerpt timestamp. Ignore the reference while answering the question.
+7. Focus only on the content of the excerpts. Do not confuse character names mentioned in the excerpts with the two speakers.
+8. The answer should be less than 5-6 words.
+
+Conversation excerpts:
+{history}
+
+Question: {question}
+
+Answer:`;
+
+export function locomoHistory(contexts: RetrievedContext[]): string {
+  return byDate(contexts).map((c) => "\n[Session date: " + (c.timestamp ?? "unknown") + "]\n" + c.content + "\n").join("");
+}
+
+function namedFill(template: string, values: Record<string, string>): string {
+  return template.replace(/\{(speaker_a|speaker_b|history|question|gold_answer|generated_answer)\}/g, (_, key: string) => {
+    if (values[key] === undefined) throw new Error("Missing template value " + key);
+    return values[key];
+  });
+}
+
+export function normalizeAnswer(text: string): string {
+  return text.replace(/,/g, "").toLowerCase()
+    .replace(/[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/g, "")
+    .replace(/\b(a|an|the|and)\b/g, " ")
+    .split(/\s+/).filter(Boolean).join(" ");
+}
+
+export function tokenF1(prediction: string, truth: string): number {
+  const p = normalizeAnswer(prediction).split(" ").filter(Boolean).map(stem);
+  const t = normalizeAnswer(truth).split(" ").filter(Boolean).map(stem);
+  const counts = new Map<string, number>();
+  for (const token of t) counts.set(token, (counts.get(token) ?? 0) + 1);
+  let same = 0;
+  for (const token of p) {
+    const left = counts.get(token) ?? 0;
+    if (left > 0) { same++; counts.set(token, left - 1); }
+  }
+  if (!same) return 0;
+  const precision = same / p.length;
+  const recall = same / t.length;
+  return (2 * precision * recall) / (precision + recall);
+}
+
+export function locomoF1(category: number, prediction: string, answer: string): number {
+  if (category === 5) return /no information available|not mentioned/i.test(prediction) ? 1 : 0;
+  const truth = category === 3 ? answer.split(";")[0].trim() : answer;
+  if (category !== 1) return tokenF1(prediction, truth);
+  const predictions = prediction.split(",").map((p) => p.trim());
+  const truths = truth.split(",").map((t) => t.trim());
+  return truths.reduce((sum, t) => sum + Math.max(...predictions.map((p) => tokenF1(p, t))), 0) / truths.length;
+}
+
+export function parseLabel(text: string): boolean {
+  const match = /\{[\s\S]*\}/.exec(text);
+  if (!match) throw new Error("Judge returned no JSON label");
+  const label = (JSON.parse(match[0]) as { label?: unknown }).label;
+  if (label !== "CORRECT" && label !== "WRONG") throw new Error("Judge returned an unknown label");
+  return label === "CORRECT";
+}
+
+export function locomo(): QaBenchmark {
+  return {
+    name: "locomo",
+    readerPromptSource: "agentmemory locomo-reader-v1, adapted from mem0ai/mem0@d85fcda0378e3e2ba8772705b075049484bd8fa8:evaluation/prompts.py ANSWER_PROMPT",
+    judgePromptSource: MEM0_JUDGE_SOURCE + " ACCURACY_PROMPT",
+    defaultReaderModel: "gpt-4o-mini-2024-07-18",
+    defaultJudgeModel: "gpt-4o-mini-2024-07-18",
+    comparableJudgeModels: ["gpt-4o-mini-2024-07-18", "gpt-4o-mini"],
+    readerMaxTokens: 200,
+    judgeMaxTokens: 200,
+    reader(item, contexts) {
+      return { id: "locomo-reader-v1", text: namedFill(LOCOMO_READER, {
+        speaker_a: item.speakers?.[0] ?? "speaker A", speaker_b: item.speakers?.[1] ?? "speaker B",
+        history: locomoHistory(contexts), question: item.question }) };
+    },
+    judge(item, hypothesis) {
+      return { id: "locomo-judge-mem0", json: true, text: namedFill(LOCOMO_JUDGE, {
+        question: item.question, gold_answer: item.answer, generated_answer: hypothesis }) };
+    },
+    parseJudge: parseLabel,
+    scores: (item, hypothesis) => ({ f1: locomoF1(item.category ?? 0, hypothesis, item.answer) }),
+  };
+}

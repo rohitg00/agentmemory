@@ -29,6 +29,8 @@ integrations/hermes/__pycache__/
 eval/reports/
 # LongMemEval download is 278MB; fetched on demand
 eval/data/longmemeval/
+# LoCoMo download is fetched on demand at its pinned revision
+eval/data/locomo/
 
 benchmark/results/capture-costs-*
 
