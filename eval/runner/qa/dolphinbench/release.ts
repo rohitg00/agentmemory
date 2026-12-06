@@ -57,15 +57,24 @@ export function ensurePython(release: string): string {
   return python;
 }
 
-export function ensureEngine(): void {
-  if (existsSync(enginePath()) || process.env.AGENTMEMORY_EVAL_III) return;
+function isPinnedEngine(path: string): boolean {
+  try {
+    return execFileSync(path, ["--version"], { encoding: "utf8", timeout: 5_000,
+      stdio: ["ignore", "pipe", "ignore"] }).trim() === III_PINNED_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+export function ensureEngine(cache = CACHE): void {
+  if (process.env.AGENTMEMORY_EVAL_III || isPinnedEngine(enginePath())) return;
   const target = (process.platform === "darwin" ? "apple-darwin" :
     process.platform === "linux" ? "unknown-linux-gnu" : null);
   const arch = process.arch === "arm64" ? "aarch64" : process.arch === "x64" ? "x86_64" : null;
   if (!target || !arch) throw new Error("DolphinBench live evaluation requires Linux or macOS on x64/arm64");
   const asset = "iii-" + arch + "-" + target + ".tar.gz";
-  const binPath = join(CACHE, "iii-" + III_PINNED_VERSION, "iii");
-  if (!existsSync(binPath)) {
+  const binPath = join(cache, "iii-" + III_PINNED_VERSION, "iii");
+  if (!isPinnedEngine(binPath)) {
     const result = installIiiArchive({ sh: "sh", version: III_PINNED_VERSION, asset,
       releaseUrl: "https://github.com/iii-hq/iii/releases/download/iii/v" + III_PINNED_VERSION + "/" + asset,
       binPath, binDir: dirname(binPath) });
