@@ -330,6 +330,27 @@ describe("LoCoMo scoring", () => {
     await expect(runQaCommand("locomo", ["--categories", "5"])).rejects.toThrow(/requires --include-adversarial/);
   });
 
+  it("treats an explicit selection of every default LoCoMo category as full", async () => {
+    const data = locomoFile();
+    const fixture = JSON.parse(readFileSync(data, "utf8"));
+    fixture[0].qa.push(
+      { category: 3, question: "Where might Bo have been?", answer: "A lake" },
+      { category: 4, question: "What did Ann attend?", answer: "A support group" },
+    );
+    writeFileSync(data, JSON.stringify(fixture));
+    const out = join(temporary(), "out");
+    await runQaCommand("locomo", [
+      "--data", data, "--offline", "--allow-unpinned", "--mock", "--adapter", "bm25", "--out", out,
+      "--categories", "4,1,3,2,1",
+    ]);
+    const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+    expect(manifest.selection).toEqual({
+      categories: [4, 1, 3, 2], full: true, questions: 4, selectedQuestionIds: ["conv-1:0", "conv-1:1", "conv-1:3", "conv-1:4"],
+    });
+    const summary = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+    expect(summary.comparableBlockers).not.toContain("subset of the benchmark questions");
+  });
+
   it("rejects unsupported reader versions or a LoCoMo reader option for another benchmark", async () => {
     await expect(runQaCommand("locomo", ["--locomo-reader", "v3"])).rejects.toThrow(/must be v1 or v2/);
     await expect(runQaCommand("longmemeval-s", ["--locomo-reader", "v1"])).rejects.toThrow(/LoCoMo only/);

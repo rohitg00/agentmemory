@@ -96,6 +96,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     if (categories) items = items.filter((item) => item.category !== undefined && categories.includes(item.category));
     if (stratify) items = perType(items, stratify);
     if (limit) items = items.slice(0, limit);
+    const allDefaultCategories = !categories || [1, 2, 3, 4].every((id) => categories.includes(id));
     const label = name === "beam" ? "beam-" + (values.smoke ? "smoke" : tier.toLowerCase()) : name + "-qa";
     const out = values.out ?? "eval/reports/" + label + "-" + new Date().toISOString().replace(/[:.]/g, "-");
     if (name === "beam" && values.adapter === "agentmemory") prepareBeamEngine(values.offline);
@@ -105,7 +106,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
       loadHaystack: loaded.loadHaystack, dataset: loaded.dataset, readerModel: values["reader-model"] ?? benchmark.defaultReaderModel,
       judgeModel: values["judge-model"] ?? benchmark.defaultJudgeModel, client,
       ...(readerClient ? { readerClient } : {}), command: commandText(argv),
-      selection: { limit, stratify, categories, full: !limit && !stratify && !categories && !values["include-adversarial"] && !values.smoke },
+      selection: { limit, stratify, categories, full: !limit && !stratify && allDefaultCategories && !values["include-adversarial"] && !values.smoke },
       mock: useMock, concurrency: integer("concurrency")!,
       config: name === "beam" ? { tier, chunkChars: BEAM_CHUNK_CHARS } :
         name === "locomo" ? { includeAdversarial: values["include-adversarial"] } : { cot: values.cot },
