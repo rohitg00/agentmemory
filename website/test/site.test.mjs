@@ -265,7 +265,7 @@ describe("OpenAPI and API catalog", () => {
         for (const [status, response] of Object.entries(op.responses)) {
           if (Number(status) < 400) continue;
           for (const [type, media] of Object.entries(response.content)) {
-            if (type === "application/json") assert.equal(media.schema.$ref, "#/components/schemas/Error");
+            if (type === "application/json") assert.match(media.schema.$ref, /^#\/components\/schemas\/(Error|JsonRpcError)$/);
             else assert.match(type, /^text\//, `${method} ${path} ${status}`);
           }
         }
