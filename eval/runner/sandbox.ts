@@ -90,11 +90,11 @@ export class LocalSandbox implements Sandbox {
       AGENTMEMORY_AUTO_COMPRESS: "false",
       CONSOLIDATION_ENABLED: "false",
       GRAPH_EXTRACTION_ENABLED: "false",
+      ...(this.heapMiB ? { AGENTMEMORY_WORKER_HEAP_MIB: String(this.heapMiB) } : {}),
       SNAPSHOT_DIR: join(this.directory, "snapshots"),
     };
     const fd = openSync(this.log, "a");
-    const nodeFlags = this.heapMiB ? ["--max-old-space-size=" + this.heapMiB] : [];
-    this.child = spawn(process.execPath, [...nodeFlags, cli, "--port", String(this.port), "--data-dir", join(this.directory, "state")], {
+    this.child = spawn(process.execPath, [cli, "--port", String(this.port), "--data-dir", join(this.directory, "state")], {
       cwd: this.directory, env: this.env, detached: true, stdio: ["ignore", fd, fd],
     });
     closeSync(fd);

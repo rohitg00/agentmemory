@@ -12,6 +12,31 @@ import { writeWorkerCompose } from "../src/cli/compose-project.js";
 import { parseEnvContent } from "../src/config.js";
 
 describe("CLI Compose env serialization", () => {
+  it("sets an explicit heap limit on the agentmemory worker only", () => {
+    const root = mkdtempSync(join(tmpdir(), "am-compose-heap-"));
+    try {
+      const options = {
+        ports: { restPort: 3111, viewerPort: 3113, enginePort: 49134 },
+        dataDir: join(root, "data"),
+        projectRoot: root,
+        nodeBin: process.execPath,
+        homeDir: root,
+      };
+      const readContainers = (workerEnvironment: NodeJS.ProcessEnv) => {
+        const { file } = writeWorkerCompose({ ...options, workerEnvironment });
+        return parse(readFileSync(file, "utf8")).containers;
+      };
+      const workers = readContainers({ AGENTMEMORY_WORKER_HEAP_MIB: "12288" });
+      expect(workers.agentmemory.environment.NODE_OPTIONS).toBe("--max-old-space-size=12288");
+      expect(workers.http.environment?.NODE_OPTIONS).toBeUndefined();
+      expect(readContainers({}).agentmemory.environment.NODE_OPTIONS).toBeUndefined();
+      expect(() => readContainers({ AGENTMEMORY_WORKER_HEAP_MIB: "12 --require=untrusted" }))
+        .toThrow("must be a positive integer");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("strips unquoted inline comments without changing values", () => {
     const root = mkdtempSync(join(tmpdir(), "am-compose-env-comments-"));
     try {

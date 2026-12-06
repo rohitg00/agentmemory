@@ -420,9 +420,14 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     .sort(([left], [right]) => left.localeCompare(right));
   const dataRootKey = windows ? "APPDATA" : "XDG_DATA_HOME";
   const dataRoot = (options.workerEnvironment ?? process.env)[dataRootKey];
+  const heapMiB = (options.workerEnvironment ?? process.env).AGENTMEMORY_WORKER_HEAP_MIB;
+  if (heapMiB !== undefined && (!/^[1-9]\d*$/.test(heapMiB) || !Number.isSafeInteger(Number(heapMiB)))) {
+    throw new Error("AGENTMEMORY_WORKER_HEAP_MIB must be a positive integer.");
+  }
   lines.push(
     "    environment:",
     ...explicitWorkerEnvironment.map(([key, value]) => `      ${key}: ${yamlString(value!)}`),
+    ...(heapMiB ? [`      NODE_OPTIONS: ${yamlString("--max-old-space-size=" + heapMiB)}`] : []),
     ...(dataRoot ? [`      ${dataRootKey}: ${yamlString(dataRoot)}`] : []),
     ...(windows ? [`      NoDefaultCurrentDirectoryInExePath: ${yamlString("1")}`] : []),
     `      HOME: ${yamlString(options.homeDir)}`,
