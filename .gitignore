@@ -31,6 +31,8 @@ eval/reports/
 eval/data/longmemeval/
 # LoCoMo download is fetched on demand at its pinned revision
 eval/data/locomo/
+# PersonaMem downloads are verified against per-split pins
+eval/data/personamem/
 
 benchmark/results/capture-costs-*
 

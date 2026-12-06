@@ -91,6 +91,24 @@ Every run directory holds:
 
 `npm run eval:qa:smoke` proves the whole path without a key or any spend: it starts a local OpenAI-compatible mock (an extractive reader and a containment judge), then runs one LongMemEval-S question per type and two LoCoMo questions per category, including adversarial. `-- --adapter agentmemory` exercises the live iii sandbox; the smoke accepts only the keyless adapters (`bm25`, `grep`, `agentmemory`). Its numbers measure the mock, not agentmemory, and its summaries say so.
 
+## Answer accuracy: PersonaMem
+
+After `npm install`, run on Linux or macOS with Node 22:
+
+```sh
+export OPENAI_API_KEY=...
+npm run eval:personamem           # all 589 questions in the official 32k split
+```
+
+The command builds AgentMemory, installs checksum-verified iii 0.25.1 if absent, and downloads and verifies both PersonaMem files on first use. Use `AGENTMEMORY_EVAL_III` to point to an existing pinned binary, and `-- --offline` to use cached data without downloading it. `OPENAI_BASE_URL` can select an OpenAI-compatible endpoint. The default reader is `gpt-4o-mini-2024-07-18`; override it with `-- --reader-model MODEL`. No second model or judge API key is needed.
+
+- Select `-- --split 128k` or `-- --split 1M` to run all questions in that context-length split instead. The split and both immutable file digests are recorded; compare scores for the same split. Larger splits can take substantially longer. `--limit N` runs a non-comparable development subset.
+- The harness uses the original [bowen-upenn/PersonaMem dataset](https://huggingface.co/datasets/bowen-upenn/PersonaMem/tree/a8076d5608c93ba2a28983cd78aa99b01a163ae7) (not v2 or v3). It follows the upstream question-specific history cutoff, ingests consecutive four-message chunks into an isolated AgentMemory sandbox, and retrieves the top 10 chunks by default (`--k` changes this). Only questions sharing the exact history prefix share a sandbox. The reader gets those chunks in original order and the published choices, not the gold answer or later history.
+- The pinned [official `extract_answer`](https://github.com/bowen-upenn/PersonaMem/blob/d07e6ade22e85e0e5d562247323a9c3e07553226/inference_standalone_openai.py#L48-L78) is ported to TypeScript for local scoring. It checks the final-answer section first, then falls back to the whole reply as upstream does. The main metric is the fraction of questions answered correctly. Failed calls block comparability. The reader uses retrieved excerpts rather than the official baseline's entire conversation, so report it as a retrieval-augmented PersonaMem result.
+- The run directory under `eval/reports/` (or `--out DIR`) contains `manifest.json` (git commit, invocation, dataset revision and both SHA256s, reader model, scorer and retrieval settings), `receipts.ndjson` (question ID, ranked context IDs, raw answer, requested/returned model IDs, gold option and correctness), `hypotheses.jsonl` and `summary.json`.
+
+`npm run eval:personamem:smoke` runs the same retrieval and scoring path against a tiny synthetic dataset and a local deterministic reader with no key. It must find the correct options in retrieved history to pass. Its result is a plumbing check, not a benchmark score.
+
 ## Metrics and receipts
 
 Each adapter starts fresh for each question. Ranked IDs are deduplicated before taking the first k distinct source sessions.
