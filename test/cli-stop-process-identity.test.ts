@@ -88,20 +88,44 @@ describe("worker process identity", () => {
     expect(classifyWorkerProcess(proc(`/usr/bin/nodejs ${WORKER_ENTRY}`, "/usr/bin/node"), [WORKER_ENTRY])).toBe("owned");
   });
 
-  it("treats a flattened ps command as ambiguous when two readings exist", () => {
+  it("keeps a flattened ps command unknown when the script may run into later text", () => {
     const entry = resolve("/opt/x/index.mjs");
-    const command = `node ${entry} other`;
-    const both = (path: string) => (path === entry || path === `${entry} other` ? path : null);
     const onlyEntry = (path: string) => (path === entry ? path : null);
-    expect(classifyWorkerProcess({ command, executable: "", flattened: true }, [entry], both)).toBe("unknown");
-    expect(classifyWorkerProcess({ command, executable: "", flattened: true }, [entry], onlyEntry)).toBe("owned");
+    expect(classifyWorkerProcess({ command: `node ${entry} other`, executable: "", flattened: true }, [entry], onlyEntry)).toBe("unknown");
+    expect(classifyWorkerProcess({ command: `node ${entry}`, executable: "", flattened: true }, [entry], onlyEntry)).toBe("owned");
   });
 
-  it("finds a spaced script path in a flattened ps command when only one reading exists", () => {
-    const entry = resolve("/tmp/agent memory/src/index.ts");
-    const command = `node --import tsx ${entry}`;
-    expect(classifyWorkerProcess({ command, executable: "", flattened: true }, [entry], (path) => (path === entry ? path : null))).toBe("owned");
+  it("keeps a flattened command unknown when its first operand may be a directory node resolves", () => {
+    const entry = resolve("/opt/agentmemory/dist/index.mjs");
+    expect(classifyWorkerProcess({ command: `node /srv/app ${entry}`, executable: "", flattened: true }, [entry], (path) => (path === entry ? path : null))).toBe("unknown");
   });
+
+  it("keeps a flattened command unknown when a runtime option may hold the entry path", () => {
+    const entry = resolve("/opt/agentmemory/dist/index.mjs");
+    const command = `node --import /tmp/preload ${entry} -e setInterval(()=>{},10000)`;
+    expect(classifyWorkerProcess({ command, executable: "", flattened: true }, [entry], (path) => path)).toBe("unknown");
+  });
+
+  it("verifies a worker from real argv even with arguments after the script", () => {
+    const checkout = join(tmpdir(), "agentmemory-checkout");
+    const inspected = { command: "node dist/cli.mjs --no-engine", executable: "", cwd: checkout, argv: ["node", "dist/cli.mjs", "--no-engine"] };
+    expect(classifyWorkerProcess(inspected, [join(checkout, "dist", "cli.mjs")])).toBe("owned");
+  });
+
+  it("recognises a worker from another agentmemory checkout by its package", () => {
+    const checkout = resolve("/work/agentmemory-checkout");
+    const script = join(checkout, "dist", "index.mjs");
+    const names = (name: string) => (directory: string) => (directory === checkout ? name : null);
+    expect(classifyWorkerProcess(proc(`node ${script}`), [], (path) => path, names("@agentmemory/agentmemory"))).toBe("owned");
+    expect(classifyWorkerProcess(proc(`node ${script}`), [], (path) => path, names("some-other-app"))).toBe("foreign");
+  });
+
+
+  it("finds a spaced script path in a flattened ps command when nothing follows it", () => {
+    const entry = resolve("/tmp/agent memory/dist/index.mjs");
+    expect(classifyWorkerProcess({ command: `node ${entry}`, executable: "", flattened: true }, [entry], (path) => (path === entry ? path : null))).toBe("owned");
+  });
+
 
   it("splits a Windows command line with escaped quotes like the C runtime", () => {
     const command = 'node.exe --title x\\" C:\\other.js \\"y C:\\agentmemory\\dist\\index.mjs';
@@ -378,13 +402,23 @@ describe.skipIf(process.platform === "win32")("agentmemory stop with an unverifi
   }, 30_000);
 });
 
-describe.skipIf(process.platform !== "darwin")("agentmemory stop with a checkout worker started by npm start", () => {
-  it("verifies the relative dist entry against the worker's working directory", async () => {
-    const run = await runStopAgainstDockerPortHolder({ pidfile: "none", force: false, cli: "dist", workerCommand: "node dist/cli.mjs --no-engine" });
+describe.skipIf(process.platform !== "darwin")("agentmemory stop with a checkout worker started by npm start on macOS", () => {
+  it("verifies a worker started with no arguments after the entry", async () => {
+    const run = await runStopAgainstDockerPortHolder({ pidfile: "none", force: false, cli: "dist", workerCommand: "node dist/index.mjs" });
 
     expect(run.signals).toEqual([`${WORKER_PID}:SIGTERM`]);
   }, 30_000);
+
+  it("asks for --force when flattened ps output cannot prove where the script ends", async () => {
+    const refused = await runStopAgainstDockerPortHolder({ pidfile: "none", force: false, cli: "dist", workerCommand: "node dist/cli.mjs --no-engine" });
+    expect(refused.signals).toEqual([]);
+    expect(refused.output).toContain("worker identity could not be verified");
+
+    const forced = await runStopAgainstDockerPortHolder({ pidfile: "none", force: true, cli: "dist", workerCommand: "node dist/cli.mjs --no-engine" });
+    expect(forced.signals).toEqual([`${WORKER_PID}:SIGTERM`]);
+  }, 60_000);
 });
+
 
 
 describe.skipIf(process.platform === "win32")("agentmemory stop when the engine pid is reused during the flush wait", () => {
