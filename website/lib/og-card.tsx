@@ -18,7 +18,6 @@ export interface OgCard {
   title: string;
   description?: string;
   footer: string;
-  version: string;
 }
 
 export function cleanText(value: unknown, max: number): string {
@@ -75,7 +74,6 @@ export function renderOgCard(card: OgCard, headers: Record<string, string> = {})
           </div>
           <div style={{ display: "flex", gap: 24, fontSize: 22, color: MUTED, fontFamily: "monospace" }}>
             <span>{cleanText(card.footer, 60)}</span>
-            <span>v{cleanText(card.version, 20)}</span>
           </div>
         </div>
       </div>
