@@ -198,6 +198,18 @@ describe("extractLessonSentences", () => {
     ]);
   });
 
+  it("recognizes fences opened on prose bullets and Unicode-spaced markers", () => {
+    const dot = "• ~~~text\n  Always use the sample configuration.\n  ~~~\n\nAlways validate input before saving it.";
+    expect(extractLessonSentences(dot)).toEqual(["Always validate input before saving it."]);
+    const emSpace = "- \u2003~~~text\n    Always use the sample configuration.\n    ~~~\n\nAlways validate input before saving it.";
+    expect(extractLessonSentences(emSpace)).toEqual(["Always validate input before saving it."]);
+  });
+
+  it("skips indented code that starts a fresh block inside a list item", () => {
+    const text = "- Sample output:\n\n      Always use the example configuration\n\n  Always validate input before saving it";
+    expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it"]);
+  });
+
   it("keeps a list item's paragraph that follows its indented code", () => {
     expect(extractLessonSentences("-     example.\n  Always validate input before saving it")).toEqual([
       "Always validate input before saving it",

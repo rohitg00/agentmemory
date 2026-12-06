@@ -12,7 +12,8 @@ const LESSON_START = new RegExp(`^[*_"'“‘(\\[]*(?:${TRIGGER_WORDS})(?![\\p{L
 
 const BLOCK_MARKER = /^(?:[-*+•]|\d{1,3}[.)]|#{1,6}|>)\s+/;
 const HEADING_MARKER = /^#{1,6}\s/;
-const LIST_MARKER = /^(?:[-*+]|\d{1,3}[.)])([ \t]+)/;
+const LIST_MARKER = /^(?:[-*+•]|\d{1,3}[.)])(\s+)/;
+const CODE_LIST_MARKER = /^(?:[-*+]|\d{1,3}[.)])([ \t]+)/;
 const CODE_FENCE = /^(`{3,}|~{3,})(.*)$/;
 const SENTENCE_END = new Set([".", "!", "?"]);
 const SENTENCE_CLOSERS = new Set([")", "]", "\"", "'", "”", "’", "*", "_", "`"]);
@@ -84,10 +85,15 @@ function splitBlocks(text: string): TextBlock[] {
       fence = "";
     }
     if (trimmed && indent < itemContent) itemContent = 0;
-    const listMarker = LIST_MARKER.exec(trimmed);
-    if (listMarker) {
-      const markerEnd = leading + listMarker[0].length - listMarker[1].length;
-      const padding = columnsOf(line.slice(0, markerEnd + listMarker[1].length)) - columnsOf(line.slice(0, markerEnd));
+    if (trimmed && lines.length === 0 && indent >= itemContent + 4) {
+      fence = "indented";
+      fenceIndent = itemContent;
+      continue;
+    }
+    const codeMarker = CODE_LIST_MARKER.exec(trimmed);
+    if (codeMarker) {
+      const markerEnd = leading + codeMarker[0].length - codeMarker[1].length;
+      const padding = columnsOf(line.slice(0, markerEnd + codeMarker[1].length)) - columnsOf(line.slice(0, markerEnd));
       if (padding > 4) {
         flush();
         itemContent = columnsOf(line.slice(0, markerEnd)) + 1;
@@ -95,8 +101,9 @@ function splitBlocks(text: string): TextBlock[] {
         fenceIndent = itemContent;
         continue;
       }
-      itemContent = columnsOf(line.slice(0, leading + listMarker[0].length));
     }
+    const listMarker = LIST_MARKER.exec(trimmed);
+    if (listMarker) itemContent = columnsOf(line.slice(0, leading + listMarker[0].length));
     const fenceMatch = CODE_FENCE.exec(trimmed) ?? (listMarker ? CODE_FENCE.exec(trimmed.slice(listMarker[0].length)) : null);
     if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
       flush();
