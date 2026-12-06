@@ -7,7 +7,7 @@ import { III_PINNED_VERSION } from "../../src/version.js";
 import { agentmemoryAdapter } from "./adapters/agentmemory.js";
 import { enginePath, repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
-import { chatClientFromEnv, createChatClient } from "./qa/llm.js";
+import { chatClientFromEnv, createChatClient, readerClientFromEnv } from "./qa/llm.js";
 import { startMockServer } from "./qa/mock-server.js";
 import { fixtureReply, personamem } from "./qa/personamem/benchmark.js";
 import { CHUNK_MESSAGES, isSplit, preparePersonaMem } from "./qa/personamem/data.js";
@@ -53,6 +53,7 @@ if (smoke && (values.split || limit || values["reader-model"])) {
   throw new Error("--smoke uses its own dataset and reader model; omit --split, --limit and --reader-model");
 }
 const remoteClient = smoke ? null : chatClientFromEnv();
+const readerClient = smoke ? null : readerClientFromEnv();
 prepareRuntime();
 const { items, dataset } = await preparePersonaMem(smoke ? "fixture" : split, !!values.offline, limit);
 const outDir = resolve(values.out ?? "eval/reports/personamem-" + new Date().toISOString().replace(/[:.]/g, "-"));
@@ -63,6 +64,7 @@ try {
     benchmark: personamem, items, dataset, k, outDir, adapter: agentmemoryAdapter, adapterKey: "agentmemory",
     readerModel: smoke ? "personamem-fixture-v1" : values["reader-model"] ?? personamem.defaultReaderModel,
     client: mock ? createChatClient({ baseUrl: mock.baseUrl, apiKey: "mock" }) : remoteClient!,
+    ...(readerClient ? { readerClient } : {}),
     command: commandText(argv), selection: { limit, full: !smoke && !limit }, mock: smoke, concurrency,
     config: { split: smoke ? "fixture" : split, messagesPerChunk: CHUNK_MESSAGES, history: "shared_context[:end_index_in_shared_context]" },
   });

@@ -278,6 +278,10 @@ export function summarize(receipts: QaReceipt[], planned: number) {
   };
 }
 
+export function isSnapshotOf(requested: string, answered: string): boolean {
+  return answered === requested || (answered.startsWith(requested + "-") && /^(?:\d{4}-\d{2}-\d{2}|\d{8})$/.test(answered.slice(requested.length + 1)));
+}
+
 export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
   const { benchmark, adapter, k, items } = options;
   if (!items.length) throw new Error("A run needs questions");
@@ -383,10 +387,11 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     benchmark.name === "locomo" && items.some((item) => item.category === 5) && "includes LoCoMo adversarial questions",
     k !== QA_DEFAULT_K && "retrieval k differs from the standard k=" + QA_DEFAULT_K,
     options.readerModel !== standardReader && "reader model differs from the standard reader",
-    receipts.some((r) => r.reader?.responseModel && r.reader.responseModel !== standardReader) &&
+    receipts.some((r) => r.reader?.responseModel && !(readerOfChoice ? isSnapshotOf(options.readerModel, r.reader.responseModel) :
+      r.reader.responseModel === standardReader)) &&
       (readerOfChoice ? "endpoint answered with a reader model other than the requested reader" :
         "endpoint answered with a reader model other than the standard reader"),
-    !options.mock && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
+    !options.mock && !(localScoring && options.readerClient) && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
     !options.mock && !PROVIDER_API_ENDPOINTS.includes(readerEndpoint) && readerEndpoint !== options.client.endpoint && "reader uses a non-standard model endpoint",
     !localScoring && !scored && !benchmark.comparableJudgeModels.includes(options.judgeModel ?? benchmark.defaultJudgeModel) && "judge model differs from the standard judge",
     !localScoring && receipts.some((r) => scored ? r.judgeCalls?.some((j) => !scored.comparableModel(j.promptId, j.model, j.responseModel)) :
