@@ -154,10 +154,10 @@ function emptyReceipt(item: QaItem, adapter: string, k: number, ingestionMs: num
   };
 }
 
-async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<string, Session>, state: unknown, ingestionMs: number): Promise<QaReceipt> {
+async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<string, Session>, state: unknown,
+  ingestionMs: number): Promise<() => Promise<QaReceipt>> {
   const { benchmark, adapter, k } = options;
   const receipt = emptyReceipt(item, adapter.name, k, ingestionMs);
-  let phase: Phase = "retrieve";
   try {
     const start = performance.now();
     const query = "assess" in benchmark ? benchmark.retrievalQuery(item) : item.question;
@@ -179,7 +179,19 @@ async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<strin
       receipt.retrieval.recallAll = found === gold.size;
     }
     receipt.retrieval.contextChars = contexts.reduce((sum, c) => sum + c.content.length, 0);
-    phase = "answer";
+    return () => answer(options, item, receipt, contexts);
+  } catch (error) {
+    receipt.status = "error";
+    receipt.phase = "retrieve";
+    receipt.error = errorText(error);
+    return async () => receipt;
+  }
+}
+
+async function answer(options: QaRunOptions, item: QaItem, receipt: QaReceipt, contexts: RetrievedContext[]): Promise<QaReceipt> {
+  const { benchmark } = options;
+  let phase: Phase = "answer";
+  try {
     const readerClient = options.readerClient ?? options.client;
     let readerContexts = contexts;
     if (benchmark.note) {
@@ -358,6 +370,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       (receipt.status !== "ok" ? " " + receipt.phase + ": " + receipt.error :
         metric ? " " + metric + "=" + receipt.scores[metric] : benchmark.name === "beam" ? "" : " correct=" + receipt.correct));
   };
+  const inflight = new Set<Promise<void>>();
   for (const group of groups.values()) {
     const start = performance.now();
     let state: unknown;
@@ -374,17 +387,32 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       continue;
     }
     const ingestionMs = performance.now() - start;
-    let results = await pool(group, options.concurrency, (item) => evaluate(options, item, sessions, state, ingestionMs));
+    const answers = await pool(group, options.concurrency, (item) => evaluate(options, item, sessions, state, ingestionMs));
+    let teardownError: string | null = null;
     if (adapter.teardown) {
       try {
         await adapter.teardown(state);
       } catch (error) {
-        results = results.map((r) => ({ ...r, status: "error" as const, phase: "teardown" as const, correct: false,
-          error: [r.error, errorText(error)].filter(Boolean).join("; ").slice(0, 500) }));
+        teardownError = errorText(error);
       }
     }
-    results.forEach(record);
+    const finish = async () => {
+      let results = await pool(answers, options.concurrency, (answerItem) => answerItem());
+      if (teardownError !== null) {
+        results = results.map((r) => ({ ...r, status: "error" as const, phase: "teardown" as const, correct: false,
+          error: [r.error, teardownError].filter(Boolean).join("; ").slice(0, 500) }));
+      }
+      results.forEach(record);
+    };
+    if (!options.readerClient?.batchMode) {
+      await finish();
+      continue;
+    }
+    const pending: Promise<void> = finish().finally(() => inflight.delete(pending));
+    inflight.add(pending);
+    while (inflight.size >= options.concurrency) await Promise.race(inflight);
   }
+  await Promise.all(inflight);
   const summary = summarize(receipts, items.length);
   const readerEndpoint = (options.readerClient ?? options.client).endpoint;
   const readerOfChoice = !!benchmark.openReaderChoice && PROVIDER_API_ENDPOINTS.includes(readerEndpoint);
