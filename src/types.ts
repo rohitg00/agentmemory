@@ -555,7 +555,7 @@ export interface GraphIndexMembership {
 }
 
 export interface GraphRetrievalIndexControl {
-  schema: 2 | 3 | 4;
+  schema: 2 | 3 | 4 | 5;
   buildId: string;
   status: "building" | "ready" | "paused";
   revision: number;
@@ -574,7 +574,7 @@ export interface GraphRetrievalIndexControl {
 
 export interface GraphRetrievalIndexRecord {
   row: (GraphNode | GraphEdge) & { indexIncomplete?: boolean } | null;
-  postings: string[];
+  postings?: string[];
   incomplete: boolean;
 }
 
@@ -585,6 +585,7 @@ export interface GraphCascadeProgress {
   offset: number;
   reason: string;
   updatedAt: string;
+  supersededMemoryId?: string;
 }
 
 export type { GraphIndexMigration, GraphIndexManifestPage } from "./state/graph-index-migration.js";

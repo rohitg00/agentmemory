@@ -57,7 +57,7 @@ describe("bounded graph query surfaces", () => {
     await kv.set(KV.graphNodes, "a", node("a", "before"));
     let changed = false;
     intercept(async (id, payload) => {
-      if (!changed && id === "state::get" && payload.scope.startsWith(KV.graphRetrievalData) && payload.key.includes(":record:node:")) {
+      if (!changed && id === "state::get" && payload.scope.startsWith(KV.graphRetrievalData) && payload.key.includes(":rn:")) {
         changed = true;
         await kv.set(KV.graphNodes, "a", node("a", "after"));
       }

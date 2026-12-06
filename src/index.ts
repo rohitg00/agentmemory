@@ -109,7 +109,7 @@ import { registerCrystallizeFunction } from "./functions/crystallize.js";
 import { registerDiagnosticsFunction } from "./functions/diagnostics.js";
 import { registerFacetsFunction } from "./functions/facets.js";
 import { registerVerifyFunction } from "./functions/verify.js";
-import { registerCascadeFunction } from "./functions/cascade.js";
+import { registerCascadeFunction, replayDeferredCascades } from "./functions/cascade.js";
 import { registerLessonsFunctions } from "./functions/lessons.js";
 import { registerObsidianExportFunction } from "./functions/obsidian-export.js";
 import { registerReflectFunctions } from "./functions/reflect.js";
@@ -692,6 +692,8 @@ async function main() {
 
   void graphIndexMigration.resumeOnBoot().catch(() => {
     bootWarn("Graph index migration could not resume. Run agentmemory graph-index status for recovery instructions.");
+  }).then(() => replayDeferredCascades(sdk, kv)).catch(() => {
+    bootWarn("Deferred graph cascades could not run. They are retried at the next start.");
   });
 
   if (isGraphCompactOnBootEnabled()) {
