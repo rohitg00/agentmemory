@@ -116,7 +116,7 @@ class ReaderCheckpoint:
     def __init__(self, path, *, resume):
         self.path = path
         self.entries = {}
-        if resume:
+        if resume and path.exists():
             for line in path.read_text().splitlines():
                 row = json.loads(line)
                 if not {"prompt_sha256", "settings"} <= row.keys():

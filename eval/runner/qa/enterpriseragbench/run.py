@@ -407,6 +407,20 @@ def smoke_unit_tests(scorer):
                 self.assertEqual(api.call_count, 2)
 
     class SampleBudgetTest(unittest.TestCase):
+        def test_resume_allows_missing_reader_checkpoint_with_accounted_usage(self):
+            from tempfile import TemporaryDirectory
+            from sample import Budget, ReaderCheckpoint
+
+            with TemporaryDirectory() as directory:
+                out = Path(directory)
+                budget = Budget(out / "spend.json")
+                budget.charge("anthropic", 10, 20, lambda: (None, dict(input=10, output=20)))
+                resumed = Budget(budget.path, resume=True)
+                self.assertEqual(resumed.usage["anthropic"], dict(input=10, output=20))
+                checkpoint = ReaderCheckpoint(out / "reader-checkpoint.ndjson", resume=True)
+                self.assertFalse(checkpoint.entries)
+                self.assertIsNone(checkpoint.find("q", "draft", "prompt"))
+
         def test_resume_allows_local_answers_before_first_judge_charge(self):
             from tempfile import TemporaryDirectory
             from sample import Budget, ensure_reader_only
