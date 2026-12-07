@@ -19,21 +19,25 @@ function extractFunction(name: string): string {
 
 type Conn = { state: string; nextRetryAt: number; lostAt: number; tokenRejected: boolean };
 
-function liveConnection(status: number, token: string, remaining = "") {
+function liveConnection(status: number, token: string, remaining = "", savedMeanwhile = "") {
   const calls: string[] = [];
   const conn: Conn = { state: "connecting", nextRetryAt: 0, lostAt: 0, tokenRejected: false };
-  const fetch = vi.fn(async () => ({ ok: status === 200, status, body: null }));
+  const stored = { token };
+  const fetch = vi.fn(async () => {
+    if (savedMeanwhile) stored.token = savedMeanwhile;
+    return { ok: status === 200, status, body: null };
+  });
   const connectWs = new Function(
     "conn",
     "fetch",
     "calls",
-    "token",
+    "stored",
     "remaining",
     `
     var wsReconnectTimer = null, liveAbortController = null, wsRetries = 2, wsHasConnected = false, wsOpenedAt = null;
     var LIVE_EVENTS_URL = 'http://viewer/agentmemory/viewer/events';
     var console = { warn: function() {} };
-    function getViewerToken() { return token; }
+    function getViewerToken() { return stored.token; }
     function showViewerAuthPrompt() { calls.push('prompt'); }
     function hideViewerAuthPrompt() { calls.push('hide-prompt'); }
     function setConnection(next) { conn.state = next; calls.push('state:' + next); }
@@ -45,7 +49,7 @@ function liveConnection(status: number, token: string, remaining = "") {
     async ${extractFunction("connectWs")}
     return { run: connectWs, retries: function() { return wsRetries; } };
     `,
-  )(conn, fetch, calls, token, remaining) as { run: () => Promise<void>; retries: () => number };
+  )(conn, fetch, calls, stored, remaining) as { run: () => Promise<void>; retries: () => number };
   return { conn, calls, connectWs, fetch };
 }
 
@@ -134,11 +138,37 @@ describe("viewer authorization state (#1926)", () => {
     expect(els["offline-banner"].innerHTML).toContain("agentmemory is unreachable.");
   });
 
-  it("saving a secret reconnects the live stream", () => {
+  it("saving a secret unlocks through the shared unlock path", () => {
     const handler = viewer.slice(viewer.indexOf("if (action === 'save-viewer-token')"));
     const body = handler.slice(0, handler.indexOf("return;"));
     expect(body).toMatch(/setViewerToken\(token, /);
-    expect(body).toMatch(/reconnectNow\(\);/);
+    expect(body).toMatch(/unlockWithStoredSecret\(\);/);
+  });
+
+  it("unlocking clears the old 401, reconnects and schedules the REST fallback", () => {
+    const calls: string[] = [];
+    const conn = { state: "unauthorized", tokenRejected: true };
+    new Function(
+      "conn",
+      "calls",
+      `
+      function setConnection(next) { conn.state = next; calls.push('state:' + next); }
+      function reconnectNow() { calls.push('reconnect'); }
+      function scheduleUnlockSnapshot() { calls.push('fallback:' + conn.state); }
+      ${extractFunction("unlockWithStoredSecret")}
+      return unlockWithStoredSecret;
+      `,
+    )(conn, calls)();
+    expect(conn.tokenRejected).toBe(false);
+    expect(calls).toEqual(["state:connecting", "reconnect", "fallback:connecting"]);
+  });
+
+  it("a secret saved elsewhere while a secret-less request was pending is used after its 401", async () => {
+    const { conn, calls, connectWs } = liveConnection(401, "", "", "saved-in-other-tab");
+    await connectWs.run();
+    expect(calls).toContain("retry-now:0");
+    expect(calls).not.toContain("state:unauthorized");
+    expect(conn.tokenRejected).toBe(false);
   });
 
   it("the health page explains the locked state", () => {
@@ -270,7 +300,7 @@ describe("viewer secret storage", () => {
     expect(at).toBeGreaterThan(0);
     const body = viewer.slice(at, viewer.indexOf("});", at));
     expect(body).toMatch(/e\.key !== VIEWER_TOKEN_STORAGE_KEY/);
-    expect(body).toMatch(/e\.newValue \? conn\.state === 'unauthorized' : !getViewerToken\(\)\) reconnectNow\(\);/);
+    expect(body).toMatch(/if \(e\.newValue\) \{\s*if \(conn\.state !== 'live'\) unlockWithStoredSecret\(\);\s*\} else if \(!getViewerToken\(\)\) \{\s*reconnectNow\(\);/);
   });
 
   it("the remember box is offered and unchecked by default", () => {
@@ -353,6 +383,7 @@ describe("viewer unlock without a working live stream", () => {
   it("loads the snapshot over REST when the stream is still failing after unlock", () => {
     expect(unlockSnapshot("reconnecting", null)).toEqual(["resync:true"]);
     expect(unlockSnapshot("offline", { counts: {} })).toEqual(["resync:false"]);
+    expect(unlockSnapshot("connecting", null)).toEqual(["resync:true"]);
   });
 
   it("skips the REST load when the stream connected or the secret was rejected", () => {
@@ -362,7 +393,8 @@ describe("viewer unlock without a working live stream", () => {
 
   it("unlocking schedules that fallback", () => {
     const save = viewer.slice(viewer.indexOf("if (action === 'save-viewer-token')"));
-    expect(save.slice(0, save.indexOf("return;"))).toMatch(/reconnectNow\(\);\s*scheduleUnlockSnapshot\(\);/);
+    expect(save.slice(0, save.indexOf("return;"))).toMatch(/unlockWithStoredSecret\(\);/);
+    expect(extractFunction("unlockWithStoredSecret")).toMatch(/scheduleUnlockSnapshot\(\);/);
   });
 });
 

@@ -8004,7 +8004,8 @@
           if (unauthorized) {
             wsRetries = 0;
             conn.nextRetryAt = 0;
-            if (viewerToken) retryToken = clearRejectedViewerToken(viewerToken);
+            retryToken = viewerToken ? clearRejectedViewerToken(viewerToken) : getViewerToken();
+            if (retryToken === viewerToken) retryToken = '';
             conn.tokenRejected = !!viewerToken && !retryToken;
           }
           updateFooter();
@@ -8022,6 +8023,13 @@
         state.actions.detailAttemptedId = '';
         state.actions.detailRequestFailedId = '';
       }
+    }
+
+    function unlockWithStoredSecret() {
+      conn.tokenRejected = false;
+      setConnection('connecting');
+      reconnectNow();
+      scheduleUnlockSnapshot();
     }
 
     var unlockSnapshotTimer = null;
@@ -8801,8 +8809,7 @@
           setViewerToken(token, !!(rememberInput && rememberInput.checked));
           hideViewerAuthPrompt();
           updateFooter();
-          reconnectNow();
-          scheduleUnlockSnapshot();
+          unlockWithStoredSecret();
         }
         return;
       }
@@ -9179,7 +9186,11 @@
     window.addEventListener('storage', function(e) {
       if (e.key !== VIEWER_TOKEN_STORAGE_KEY) return;
       updateFooter();
-      if (e.newValue ? conn.state === 'unauthorized' : !getViewerToken()) reconnectNow();
+      if (e.newValue) {
+        if (conn.state !== 'live') unlockWithStoredSecret();
+      } else if (!getViewerToken()) {
+        reconnectNow();
+      }
     });
 
     setInterval(function() {
