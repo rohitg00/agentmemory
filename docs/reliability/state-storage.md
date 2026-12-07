@@ -80,3 +80,7 @@ Continue only after that block exits successfully. Stop AgentMemory, update the 
 Check `import-result.json`, confirm representative old memories are recalled, and allow the configured persistence window before testing a restart. Keep the export private: it contains memory contents. Once verified, resume capture and writes.
 
 For larger stores, `/agentmemory/export` accepts `maxSessions` and `offset` for sessions; `collectionLimit` and `collectionOffset` for other collections; and `collections` for a named subset. Collect every page before switching backends and import each with `merge`. The single-export validation above deliberately rejects paginated or selected exports. Import also supports `skip` and `replace`; `replace` requires a complete export and deletes destination records.
+
+### Portable Agent Memory
+
+`/agentmemory/export?format=portable-agent-memory` returns the same memories and lessons in [Portable Agent Memory v0.1](../spec/portable-agent-memory.md), an open draft format that other agents can read. It adds memory relations and tombstones for items you forgot, strips known secrets, and leaves sessions and observations out unless you add `&include=sessions,observations`. Import it with `POST /agentmemory/import` and strategy `merge` or `skip`; tombstones remove the matching local items and stop older backups from bringing them back. It is not a full backup: use the default export for backend migrations.

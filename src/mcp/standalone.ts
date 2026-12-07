@@ -18,6 +18,13 @@ import { InsecureSecretTransportError } from "../secret-store.js";
 import { generateId } from "../state/schema.js";
 import { queryAudit, safeAudit } from "../functions/audit.js";
 import {
+  PORTABLE_FORMAT,
+  PORTABLE_INCLUDE_KINDS,
+  forgottenTombstones,
+  toPortableDocument,
+  type PortableInclude,
+} from "../functions/portable-memory.js";
+import {
   resolveHandle,
   invalidateHandle,
   isProxyRequired,
@@ -124,6 +131,7 @@ interface Validated {
   memoryIds?: string[];
   reason?: string;
   exportQuery?: string;
+  portableInclude?: PortableInclude[];
   sessionQuery?: Record<string, string>;
 }
 
@@ -212,6 +220,17 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
         if (args[key] !== undefined && Number.isInteger(n) && n >= min) query.set(key, String(n));
       }
       if (typeof args["collections"] === "string") query.set("collections", args["collections"]);
+      if (args["format"] !== undefined) {
+        if (args["format"] !== PORTABLE_FORMAT) throw new Error(`format must be ${PORTABLE_FORMAT} when given`);
+        const include = normalizeStringList(args["include"]);
+        const unknown = include.filter((kind) => !(PORTABLE_INCLUDE_KINDS as readonly string[]).includes(kind));
+        if (unknown.length > 0) {
+          throw new Error(`Unsupported include: ${unknown.join(", ")}. Supported: ${PORTABLE_INCLUDE_KINDS.join(", ")}`);
+        }
+        query.set("format", PORTABLE_FORMAT);
+        if (include.length > 0) query.set("include", include.join(","));
+        v.portableInclude = include as PortableInclude[];
+      }
       v.exportQuery = query.toString();
       return v;
     }
@@ -476,8 +495,14 @@ async function handleLocal(
 
     case "memory_export": {
       const memories = await liveLocalMemories(kvInstance);
-      const sessions = await kvInstance.list("mem:sessions");
-      return textResponse({ version: VERSION, memories, sessions }, true);
+      const sessions = await kvInstance.list<Session>("mem:sessions");
+      if (!v.portableInclude) return textResponse({ version: VERSION, memories, sessions }, true);
+      return textResponse(toPortableDocument({
+        memories,
+        sessions,
+        tombstones: await forgottenTombstones(kvInstance as never),
+        include: new Set(v.portableInclude),
+      }), true);
     }
 
     case "memory_audit": {

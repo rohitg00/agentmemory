@@ -23,11 +23,12 @@ import type {
   Insight,
   ExportPagination,
   AccessLogExport,
+  MemoryRelation,
 } from "../types.js";
 import { importOrigin } from "../types.js";
 import { normalizeAccessLog } from "./access-tracker.js";
 import { KV } from "../state/schema.js";
-import { checkPayloadFrameSize, oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
+import { checkPayloadFrameSize, oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES, type OversizedPayload } from "../state/frame-guard.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import {
   addSessionToProjectIndex,
@@ -50,6 +51,17 @@ import {
 import { lessonLockKey, resetLessonIndex } from "./lessons.js";
 import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
+import {
+  PORTABLE_FORMAT,
+  PORTABLE_INCLUDE_KINDS,
+  forgottenTombstones,
+  isPortableDocument,
+  planPortableImport,
+  relationKey,
+  toPortableDocument,
+  type PortableDocument,
+  type PortableInclude,
+} from "./portable-memory.js";
 
 // Bounded-concurrency chunk size for the import delete/write loops. A
 // "replace" or "merge" of a large export (up to MAX_TOTAL_OBSERVATIONS,
@@ -130,15 +142,166 @@ export class ExportBudget {
   }
 }
 
+type NativeExportOptions = {
+  maxSessions?: number;
+  offset?: number;
+  collectionLimit?: number;
+  collectionOffset?: number;
+  collections?: string[] | string;
+};
+type NativeExportResult = ExportData | (OversizedPayload & { stoppedAt?: string });
+type ImportStrategy = "merge" | "replace" | "skip";
+interface ImportRequest {
+  exportData: ExportData;
+  strategy?: ImportStrategy;
+}
+type ImportResult = { success: boolean; error?: string } & Record<string, unknown>;
+
+function parseInclude(raw: unknown): Set<PortableInclude> | { error: string } {
+  if (raw === undefined || raw === null || raw === "") return new Set();
+  const names = (Array.isArray(raw) ? raw : String(raw).split(","))
+    .map((name) => String(name).trim())
+    .filter(Boolean);
+  const unknown = names.filter((name) => !(PORTABLE_INCLUDE_KINDS as readonly string[]).includes(name));
+  if (unknown.length > 0) {
+    return {
+      error: `Unsupported include: ${unknown.join(", ").slice(0, 128)}. Supported: ${PORTABLE_INCLUDE_KINDS.join(", ")}`,
+    };
+  }
+  return new Set(names as PortableInclude[]);
+}
+
+async function exportPortable(
+  state: StateKV,
+  exportNative: (data?: NativeExportOptions) => Promise<NativeExportResult>,
+  data: NativeExportOptions & { include?: string[] | string },
+): Promise<PortableDocument | OversizedPayload | { success: false; error: string }> {
+  const include = parseInclude(data.include);
+  if ("error" in include) return { success: false, error: include.error };
+  const wanted = ["memories", "lessons", ...(include.size > 0 ? ["sessions", "summaries"] : [])];
+  const requested = parseCollections(data.collections);
+  const native = await exportNative({
+    maxSessions: data.maxSessions,
+    offset: data.offset,
+    collectionLimit: data.collectionLimit,
+    collectionOffset: data.collectionOffset,
+    collections: requested ? wanted.filter((name) => requested.has(name)) : wanted,
+  });
+  if (!("version" in native)) return native;
+
+  const kv = await pinGraphState(state);
+  const [relations, forgotten] = await Promise.all([
+    collectAll<MemoryRelation>(kv, KV.relations),
+    forgottenTombstones(kv),
+  ]);
+  const paged =
+    data.maxSessions !== undefined || data.collectionLimit !== undefined || requested !== undefined;
+  const doc = toPortableDocument({
+    memories: native.memories,
+    lessons: native.lessons,
+    relations,
+    sessions: native.sessions,
+    summaries: native.summaries,
+    observations: native.observations,
+    tombstones: forgotten,
+    include,
+    exportedAt: native.exportedAt,
+    paging: paged
+      ? {
+          ...(native.pagination ? { pagination: native.pagination } : {}),
+          ...(native.collectionPagination ? { collectionPagination: native.collectionPagination } : {}),
+        }
+      : undefined,
+  });
+  return checkPayloadFrameSize(doc, EXPORT_OVERSIZE_HINT) ?? doc;
+}
+
+async function importPortable(
+  sdk: IIIClient,
+  state: StateKV,
+  importNative: (data: ImportRequest) => Promise<ImportResult>,
+  doc: PortableDocument,
+  strategy: ImportStrategy | undefined,
+): Promise<ImportResult> {
+  if (strategy === "replace") {
+    return {
+      success: false,
+      error: "replace is not supported for portable-agent-memory documents; use merge or skip",
+    };
+  }
+  const kv = await pinGraphState(state);
+  const [forgotten, lessons] = await Promise.all([
+    forgottenTombstones(kv),
+    kv.list<Lesson>(KV.lessons),
+  ]);
+  const localTombstones = new Set([
+    ...forgotten.map((tombstone) => `${tombstone.kind}:${tombstone.id}`),
+    ...lessons.filter((lesson) => lesson.deleted).map((lesson) => `lesson:${lesson.id}`),
+  ]);
+  const parsed = planPortableImport(doc, localTombstones);
+  if (!parsed.success) return parsed;
+  const { plan } = parsed;
+
+  const result = await importNative({ exportData: plan.exportData, strategy: strategy ?? "merge" });
+  if (!result.success) return result;
+
+  let tombstonesApplied = 0;
+  const memoryIds = plan.tombstones
+    .filter((tombstone) => tombstone.kind === "memory")
+    .map((tombstone) => tombstone.id);
+  if (memoryIds.length > 0) {
+    const deleted = (await sdk.trigger({
+      function_id: "mem::governance-delete",
+      payload: { memoryIds, reason: `${PORTABLE_FORMAT} tombstone` },
+    })) as { deleted?: number } | null;
+    tombstonesApplied += deleted?.deleted ?? 0;
+  }
+  for (const tombstone of plan.tombstones) {
+    if (tombstone.kind !== "lesson") continue;
+    const lesson = await kv.get<Lesson>(KV.lessons, tombstone.id);
+    if (!lesson || lesson.deleted) continue;
+    const deleted = (await sdk.trigger({
+      function_id: "mem::lesson-delete",
+      payload: { lessonId: tombstone.id },
+    })) as { success?: boolean } | null;
+    if (deleted?.success) tombstonesApplied++;
+  }
+
+  for (const kind of ["memory", "lesson"] as const) {
+    const ids = plan.tombstones.filter((tombstone) => tombstone.kind === kind).map((tombstone) => tombstone.id);
+    if (ids.length === 0) continue;
+    await recordAudit(kv, "forget", "mem::import", ids, {
+      resource: kind,
+      reason: `${PORTABLE_FORMAT} tombstone`,
+      producer: String(doc.producer.name).slice(0, 128),
+    });
+  }
+
+  const knownRelations = new Set(
+    (await collectAll<MemoryRelation>(kv, KV.relations)).map(relationKey),
+  );
+  let relationsImported = 0;
+  for (const { key, relation } of plan.relations) {
+    if (knownRelations.has(key)) continue;
+    await withKeyedLock(`mem:relation:${key}`, async () => {
+      if (await kv.get(KV.relations, key)) return;
+      await kv.set(KV.relations, key, relation);
+      knownRelations.add(key);
+      relationsImported++;
+    });
+  }
+
+  return {
+    ...result,
+    format: PORTABLE_FORMAT,
+    relations: relationsImported,
+    tombstonesApplied,
+    recordsSkipped: plan.skipped,
+  };
+}
+
 export function registerExportImportFunction(sdk: IIIClient, state: StateKV): void {
-  sdk.registerFunction("mem::export",
-    async (data?: {
-      maxSessions?: number;
-      offset?: number;
-      collectionLimit?: number;
-      collectionOffset?: number;
-      collections?: string[] | string;
-    }) => {
+  const exportNative = async (data?: NativeExportOptions): Promise<NativeExportResult> => {
       const kv = await pinGraphState(state);
       const rawMax = Number(data?.maxSessions);
       const maxSessions = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(Math.floor(rawMax), 1000) : undefined;
@@ -292,14 +455,19 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       });
 
       return exportData;
+  };
+
+  sdk.registerFunction("mem::export",
+    async (data?: NativeExportOptions & { format?: string; include?: string[] | string }) => {
+      if (data?.format === undefined) return exportNative(data);
+      if (data.format !== PORTABLE_FORMAT) {
+        return { success: false, error: `Unsupported export format: ${String(data.format).slice(0, 64)}` };
+      }
+      return exportPortable(state, exportNative, data);
     },
   );
 
-  sdk.registerFunction("mem::import", 
-    async (data: {
-      exportData: ExportData;
-      strategy?: "merge" | "replace" | "skip";
-    }) => {
+  const importNative = async (data: ImportRequest) => {
       const kv = await pinGraphState(state);
       if (
         !data?.exportData ||
@@ -838,6 +1006,14 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         stats,
       });
       return { success: true, strategy, ...stats };
+  };
+
+  sdk.registerFunction("mem::import",
+    async (data: ImportRequest | { exportData: PortableDocument; strategy?: ImportRequest["strategy"] }) => {
+      if (isPortableDocument(data?.exportData)) {
+        return importPortable(sdk, state, importNative, data.exportData, data.strategy);
+      }
+      return importNative(data as ImportRequest);
     },
   );
 }

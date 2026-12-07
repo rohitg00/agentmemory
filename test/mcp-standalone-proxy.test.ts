@@ -343,6 +343,23 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
     });
   });
 
+  it("forwards the portable format and include to /agentmemory/export", async () => {
+    const urls: string[] = [];
+    installFetch((url) => {
+      urls.push(url);
+      if (url.endsWith("/agentmemory/livez")) return new Response("ok", { status: 200 });
+      return new Response(JSON.stringify({ format: "portable-agent-memory", records: [] }), { status: 200 });
+    });
+
+    await handleToolCall("memory_export", { format: "portable-agent-memory", include: "sessions,observations" });
+
+    const exportUrl = new URL(urls.find((u) => u.includes("/agentmemory/export"))!);
+    expect(Object.fromEntries(exportUrl.searchParams)).toEqual({
+      format: "portable-agent-memory",
+      include: "sessions,observations",
+    });
+  });
+
   it("drops memory_export arguments that are not usable page bounds", async () => {
     const urls: string[] = [];
     installFetch((url) => {

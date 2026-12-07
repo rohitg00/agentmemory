@@ -67,6 +67,7 @@ import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
+import { PORTABLE_FORMAT } from "../functions/portable-memory.js";
 import {
   getFinalizeIdleMs,
   isGraphExtractionEnabled,
@@ -2119,7 +2120,21 @@ export function registerApiTriggers(
         collectionLimit?: number;
         collectionOffset?: number;
         collections?: string;
+        format?: string;
+        include?: string;
       } = {};
+      const rawFormat = req.query_params?.["format"];
+      if (rawFormat !== undefined) {
+        if (rawFormat !== PORTABLE_FORMAT) {
+          return {
+            status_code: 400,
+            body: { error: `format must be ${PORTABLE_FORMAT} when given` },
+          };
+        }
+        payload.format = rawFormat;
+        const rawInclude = req.query_params?.["include"];
+        if (typeof rawInclude === "string") payload.include = rawInclude;
+      }
       const rawMax = req.query_params?.["maxSessions"];
       const rawOffset = req.query_params?.["offset"];
       const rawCollectionLimit = req.query_params?.["collectionLimit"];
@@ -2173,7 +2188,14 @@ export function registerApiTriggers(
       if (!req.body?.exportData) {
         return { status_code: 400, body: { error: "exportData is required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::import", payload: req.body });
+      const strategy = req.body.strategy;
+      if (strategy !== undefined && strategy !== "merge" && strategy !== "replace" && strategy !== "skip") {
+        return { status_code: 400, body: { error: "strategy must be merge, replace or skip" } };
+      }
+      const result = await sdk.trigger({
+        function_id: "mem::import",
+        payload: { exportData: req.body.exportData, ...(strategy ? { strategy } : {}) },
+      });
       return { status_code: 200, body: result };
     },
   );

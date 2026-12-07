@@ -15,6 +15,7 @@ import { isSlotsEnabled } from "../functions/slots.js";
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { MCP_HTTP_PATH, createMcpHttpHandler } from "./streamable-http.js";
+import { PORTABLE_FORMAT } from "../functions/portable-memory.js";
 type McpResponse = {
   status_code: number;
   headers?: Record<string, string>;
@@ -398,6 +399,8 @@ export function registerMcpEndpoints(
               collectionLimit?: number;
               collectionOffset?: number;
               collections?: string;
+              format?: string;
+              include?: string;
             } = {};
             for (const key of ["maxSessions", "collectionLimit"] as const) {
               const n = Number(args[key]);
@@ -409,6 +412,16 @@ export function registerMcpEndpoints(
             }
             if (typeof args.collections === "string") {
               exportPayload.collections = args.collections;
+            }
+            if (args.format !== undefined) {
+              if (args.format !== PORTABLE_FORMAT) {
+                return {
+                  status_code: 400,
+                  body: { error: `format must be ${PORTABLE_FORMAT} when given` },
+                };
+              }
+              exportPayload.format = PORTABLE_FORMAT;
+              if (typeof args.include === "string") exportPayload.include = args.include;
             }
             const result = await sdk.trigger({ function_id: "mem::export", payload: exportPayload });
             return {

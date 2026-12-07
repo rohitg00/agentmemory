@@ -322,6 +322,17 @@ export const CORE_TOOLS: McpToolDef[] = [
           description:
             "Comma-separated collections to return, e.g. memories,lessons. Sessions and their observations come back only when the list names sessions, access logs only together with memories. Unknown names are ignored. Omit for everything. A paged or selected export cannot be imported with strategy replace.",
         },
+        format: {
+          type: "string",
+          enum: ["portable-agent-memory"],
+          description:
+            "Omit for agentmemory's own export. portable-agent-memory returns the open Portable Agent Memory v0.1 document (docs/spec/portable-agent-memory.md): memories, lessons, relations and tombstones for forgotten items, with known secrets stripped",
+        },
+        include: {
+          type: "string",
+          description:
+            "With format portable-agent-memory only: comma-separated optional kinds to add, sessions and/or observations. Both are left out by default because they can be large and sensitive",
+        },
       },
     },
   },

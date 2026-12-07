@@ -421,6 +421,26 @@ describe("handleToolCall", () => {
     expect((remaining[0] as { id: string }).id).toBe(b.saved);
   });
 
+  it("memory_export returns a portable-agent-memory document from the local store", async () => {
+    const kv = new InMemoryKV();
+    const saved = JSON.parse(
+      (await handleToolCall("memory_save", { content: "Use pnpm in this repo" }, kv)).content[0].text,
+    );
+
+    const doc = JSON.parse(
+      (await handleToolCall("memory_export", { format: "portable-agent-memory" }, kv)).content[0].text,
+    );
+
+    expect(doc).toMatchObject({ format: "portable-agent-memory", version: "0.1", producer: { name: "agentmemory" } });
+    expect(doc.records).toEqual([
+      expect.objectContaining({ id: saved.saved, kind: "memory", text: "Use pnpm in this repo" }),
+    ]);
+    await expect(handleToolCall("memory_export", { format: "csv" }, kv)).rejects.toThrow("format must be");
+    await expect(
+      handleToolCall("memory_export", { format: "portable-agent-memory", include: "audit" }, kv),
+    ).rejects.toThrow("Unsupported include");
+  });
+
   it("memory_governance_delete accepts CSV-string memoryIds too", async () => {
     const kv = new InMemoryKV();
     const saved = JSON.parse(

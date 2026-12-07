@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rohitg00/agentmemory/blob/main/docs/spec/portable-agent-memory.schema.json",
+  "title": "Portable Agent Memory document",
+  "description": "Portable Agent Memory v0.1 (draft). See docs/spec/portable-agent-memory.md. This schema checks what a 0.x producer writes; importers ignore unknown fields instead of rejecting them.",
+  "type": "object",
+  "required": ["format", "version", "exportedAt", "producer", "records"],
+  "properties": {
+    "format": { "const": "portable-agent-memory" },
+    "version": { "type": "string", "pattern": "^0\\.[0-9]+$" },
+    "exportedAt": { "$ref": "#/$defs/timestamp" },
+    "producer": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string" }
+      },
+      "patternProperties": { "^x-[a-z0-9][a-z0-9-]*$": true },
+      "additionalProperties": false
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "project": { "type": "string", "minLength": 1 },
+        "agent": { "type": "string", "minLength": 1 }
+      },
+      "patternProperties": { "^x-[a-z0-9][a-z0-9-]*$": true },
+      "additionalProperties": false
+    },
+    "redaction": { "$ref": "#/$defs/redaction" },
+    "records": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/record" }
+    }
+  },
+  "patternProperties": { "^x-[a-z0-9][a-z0-9-]*$": true },
+  "additionalProperties": false,
+  "$defs": {
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "stringList": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "kind": {
+      "enum": ["memory", "lesson", "observation", "session", "relation"]
+    },
+    "redaction": {
+      "type": "object",
+      "required": ["secrets"],
+      "properties": {
+        "secrets": { "enum": ["stripped", "not-checked"] },
+        "method": { "type": "string" },
+        "recordsChanged": { "type": "integer", "minimum": 0 },
+        "omittedKinds": { "$ref": "#/$defs/stringList" },
+        "omittedFields": { "$ref": "#/$defs/stringList" },
+        "note": { "type": "string" }
+      },
+      "patternProperties": { "^x-[a-z0-9][a-z0-9-]*$": true },
+      "additionalProperties": false
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "agent": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "sessionIds": { "$ref": "#/$defs/stringList" },
+        "tool": { "type": "string" },
+        "producerId": { "type": "string" },
+        "channel": { "enum": ["user", "agent", "tool", "import", "shared"] },
+        "project": { "type": "string" }
+      },
+      "patternProperties": { "^x-[a-z0-9][a-z0-9-]*$": true },
+      "additionalProperties": false
+    },
+    "record": {
+      "type": "object",
+      "required": ["id", "kind", "createdAt"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "$ref": "#/$defs/kind" },
+        "createdAt": { "$ref": "#/$defs/timestamp" },
+        "updatedAt": { "$ref": "#/$defs/timestamp" },
+        "deletedAt": { "$ref": "#/$defs/timestamp" },
+        "endedAt": { "$ref": "#/$defs/timestamp" },
+        "title": { "type": "string" },
+        "text": { "type": "string" },
+        "category": { "type": "string" },
+        "provenance": { "$ref": "#/$defs/provenance" },
+        "files": { "$ref": "#/$defs/stringList" },
+        "tags": { "$ref": "#/$defs/stringList" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "supersedes": { "$ref": "#/$defs/stringList" },
+        "from": { "type": "string", "minLength": 1 },
+        "to": { "type": "string", "minLength": 1 },
+        "relationType": { "type": "string", "minLength": 1 }
+      },
+      "patternProperties": { "^x-[a-z0-9][a-z0-9-]*$": true },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "required": ["deletedAt"] },
+          "then": {
+            "not": {
+              "anyOf": [
+                { "required": ["text"] },
+                { "required": ["title"] },
+                { "required": ["files"] },
+                { "required": ["tags"] }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "not": { "required": ["deletedAt"] },
+            "properties": { "kind": { "enum": ["memory", "lesson", "observation"] } }
+          },
+          "then": { "required": ["text"] }
+        },
+        {
+          "if": {
+            "not": { "required": ["deletedAt"] },
+            "properties": { "kind": { "const": "relation" } }
+          },
+          "then": { "required": ["from", "to", "relationType"] }
+        },
+        {
+          "if": {
+            "not": { "required": ["deletedAt"] },
+            "properties": { "kind": { "const": "observation" } }
+          },
+          "then": {
+            "required": ["provenance"],
+            "properties": { "provenance": { "required": ["sessionId"] } }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -3172,8 +3172,8 @@
     "/agentmemory/export": {
       "get": {
         "operationId": "getExport",
-        "summary": "Export all data",
-        "description": "Export all data. Handled by the iii function `api::export`, which calls `mem::export`. Requires the bearer secret.",
+        "summary": "Export all data; ?format=portable-agent-memory returns the open [Portable Agent Memory](docs/spec/portable-agent-memory.md) document",
+        "description": "Export all data; ?format=portable-agent-memory returns the open [Portable Agent Memory](docs/spec/portable-agent-memory.md) document. Handled by the iii function `api::export`, which calls `mem::export`. Requires the bearer secret.",
         "tags": [
           "export"
         ],
@@ -3196,6 +3196,22 @@
           },
           {
             "name": "collections",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include",
             "in": "query",
             "required": false,
             "schema": {
@@ -3226,6 +3242,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5204,8 +5230,8 @@
     "/agentmemory/import": {
       "post": {
         "operationId": "postImport",
-        "summary": "Import from JSON",
-        "description": "Import from JSON. Handled by the iii function `api::import`, which calls `mem::import`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "summary": "Import an agentmemory export or a Portable Agent Memory document",
+        "description": "Import an agentmemory export or a Portable Agent Memory document. Handled by the iii function `api::import`, which calls `mem::import`. Requires the bearer secret.",
         "tags": [
           "import"
         ],
@@ -5216,9 +5242,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "exportData": {
-                    "type": "object"
-                  },
+                  "exportData": {},
                   "strategy": {}
                 },
                 "required": [

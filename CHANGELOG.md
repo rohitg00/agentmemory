@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Portable Agent Memory v0.1 (draft).** An open, vendor-neutral memory interchange format, specified in `docs/spec/portable-agent-memory.md` with a JSON Schema next to it. `mem::export`, `GET /agentmemory/export` and the `memory_export` MCP tool take `format: "portable-agent-memory"` and return memories, lessons, memory relations and content-free tombstones for forgotten items, with known secrets stripped; `include=sessions,observations` adds the optional kinds. `mem::import` and `POST /agentmemory/import` accept the document with strategy `merge` or `skip`: re-import does not duplicate, tombstones delete matching local items, and forgotten items are not brought back. Without `format`, export output is unchanged.
+
+### Changed
+
+- `POST /agentmemory/import` forwards only `exportData` and `strategy` to `mem::import` and returns 400 for an unknown strategy.
+
 ## [0.9.35] — 2026-12-06
 
 ### Upgrade notes

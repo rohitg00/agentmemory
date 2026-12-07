@@ -949,7 +949,7 @@ Three tool surfaces, smallest to largest: `AGENTMEMORY_TOOLS=core` trims visibil
 | `memory_vision_search` | Search image observations |
 | `memory_timeline` | Chronological observations |
 | `memory_profile` | Project profile (concepts, files, patterns) |
-| `memory_export` | Export memory data, in pages or selected collections on a large store |
+| `memory_export` | Export memory data, in pages or selected collections on a large store; `format: "portable-agent-memory"` for the [open format](docs/spec/portable-agent-memory.md) |
 | `memory_relations` | Query relationship graph |
 | `memory_commit_lookup` | Sessions behind a git commit |
 | `memory_commits` | Commits recorded for a session |
@@ -1333,8 +1333,8 @@ curl -H "Authorization: Bearer <secret-from-data-dir>" http://localhost:3111/age
 | `POST` | `/agentmemory/forget` | Delete observations |
 | `POST` | `/agentmemory/enrich` | File context + memories + bugs |
 | `GET` | `/agentmemory/profile` | Project profile |
-| `GET` | `/agentmemory/export` | Export all data |
-| `POST` | `/agentmemory/import` | Import from JSON |
+| `GET` | `/agentmemory/export` | Export all data; `?format=portable-agent-memory` returns the open [Portable Agent Memory](docs/spec/portable-agent-memory.md) document |
+| `POST` | `/agentmemory/import` | Import an agentmemory export or a Portable Agent Memory document |
 | `POST` | `/agentmemory/graph/query` | Knowledge graph query |
 | `POST` | `/agentmemory/graph/reset` | Start an empty graph generation; retain observations and memories |
 | `POST` | `/agentmemory/graph/compact` | Trim oversized graph provenance |
