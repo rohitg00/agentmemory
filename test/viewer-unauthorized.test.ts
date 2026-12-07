@@ -19,7 +19,7 @@ function extractFunction(name: string): string {
 
 type Conn = { state: string; nextRetryAt: number; lostAt: number; tokenRejected: boolean };
 
-function liveConnection(status: number, token: string) {
+function liveConnection(status: number, token: string, remaining = "") {
   const calls: string[] = [];
   const conn: Conn = { state: "connecting", nextRetryAt: 0, lostAt: 0, tokenRejected: false };
   const fetch = vi.fn(async () => ({ ok: status === 200, status, body: null }));
@@ -28,6 +28,7 @@ function liveConnection(status: number, token: string) {
     "fetch",
     "calls",
     "token",
+    "remaining",
     `
     var wsReconnectTimer = null, liveAbortController = null, wsRetries = 2, wsHasConnected = false, wsOpenedAt = null;
     var LIVE_EVENTS_URL = 'http://viewer/agentmemory/viewer/events';
@@ -38,12 +39,13 @@ function liveConnection(status: number, token: string) {
     function setConnection(next) { conn.state = next; calls.push('state:' + next); }
     function updateFooter() { calls.push('footer'); }
     function scheduleReconnect() { calls.push('reconnect'); }
-    function setViewerToken(value) { calls.push('set-token:' + value); }
+    function clearRejectedViewerToken(value) { calls.push('clear:' + value); return remaining; }
+    function setTimeout(fn, ms) { calls.push('retry-now:' + ms); return 1; }
     function resyncAfterConnect() { return Promise.resolve(); }
     async ${extractFunction("connectWs")}
     return { run: connectWs, retries: function() { return wsRetries; } };
     `,
-  )(conn, fetch, calls, token) as { run: () => Promise<void>; retries: () => number };
+  )(conn, fetch, calls, token, remaining) as { run: () => Promise<void>; retries: () => number };
   return { conn, calls, connectWs, fetch };
 }
 
@@ -78,7 +80,7 @@ describe("viewer authorization state (#1926)", () => {
     expect(calls).toContain("state:unauthorized");
     expect(calls).not.toContain("reconnect");
     expect(conn.tokenRejected).toBe(false);
-    expect(calls).not.toContain("set-token:");
+    expect(calls.some((c) => c.startsWith("clear:"))).toBe(false);
     expect(conn.nextRetryAt).toBe(0);
     expect(connectWs.retries()).toBe(0);
   });
@@ -88,8 +90,18 @@ describe("viewer authorization state (#1926)", () => {
     await connectWs.run();
     expect(calls).toContain("state:unauthorized");
     expect(conn.tokenRejected).toBe(true);
-    expect(calls).toContain("set-token:");
-    expect(calls.lastIndexOf("footer")).toBeGreaterThan(calls.indexOf("set-token:"));
+    expect(calls).toContain("clear:wrong-secret");
+    expect(calls.lastIndexOf("footer")).toBeGreaterThan(calls.indexOf("clear:wrong-secret"));
+  });
+
+  it("a rejected stale secret falls back to another saved secret instead of locking", async () => {
+    const { conn, calls, connectWs } = liveConnection(401, "old-secret", "new-secret");
+    await connectWs.run();
+    expect(calls).toContain("clear:old-secret");
+    expect(calls).toContain("retry-now:0");
+    expect(calls).not.toContain("state:unauthorized");
+    expect(calls).not.toContain("reconnect");
+    expect(conn.tokenRejected).toBe(false);
   });
 
   it("other failures still back off and reconnect", async () => {
@@ -164,7 +176,7 @@ describe("viewer dashboard before the first snapshot", () => {
   });
 
   it("re-renders the dashboard placeholder when the connection state changes before any data", () => {
-    expect(extractFunction("setConnection")).toMatch(/else if \(state\.activeTab === 'dashboard'\) \{\s*renderTab\('dashboard'\);/);
+    expect(extractFunction("setConnection")).toMatch(/else if \(state\.activeTab === 'dashboard' \|\| state\.activeTab === 'health'\) \{\s*renderTab\(state\.activeTab\);/);
   });
 });
 
@@ -190,9 +202,15 @@ describe("viewer secret storage", () => {
       ${extractFunction("getViewerToken")}
       ${extractFunction("hasRememberedViewerToken")}
       ${extractFunction("setViewerToken")}
-      return { get: getViewerToken, remembered: hasRememberedViewerToken, set: setViewerToken };
+      ${extractFunction("clearRejectedViewerToken")}
+      return { get: getViewerToken, remembered: hasRememberedViewerToken, set: setViewerToken, clearRejected: clearRejectedViewerToken };
       `,
-    )(session, local) as { get: () => string; remembered: () => boolean; set: (t: string, r?: boolean) => void };
+    )(session, local) as {
+      get: () => string;
+      remembered: () => boolean;
+      set: (t: string, r?: boolean) => void;
+      clearRejected: (t: string) => string;
+    };
     return { session, local, ...api };
   }
 
@@ -208,6 +226,7 @@ describe("viewer secret storage", () => {
     const s = tokenStore();
     s.set("device-secret", true);
     expect(s.local.data.get("agentmemory-viewer-token")).toBe("device-secret");
+    expect(s.session.data.size).toBe(0);
     expect(s.remembered()).toBe(true);
     s.session.data.clear();
     expect(s.get()).toBe("device-secret");
@@ -230,6 +249,30 @@ describe("viewer secret storage", () => {
     expect(s.get()).toBe("");
   });
 
+  it("a rejected secret clears only its own copy and hands back any other saved secret", () => {
+    const s = tokenStore();
+    s.set("new-remembered", true);
+    s.session.data.set("agentmemory-viewer-token", "old-tab");
+    expect(s.get()).toBe("old-tab");
+    expect(s.clearRejected("old-tab")).toBe("new-remembered");
+    expect(s.local.data.get("agentmemory-viewer-token")).toBe("new-remembered");
+    expect(s.clearRejected("new-remembered")).toBe("");
+    expect(s.local.data.size).toBe(0);
+  });
+
+  it("stores the secret per API base, so a ?port= link cannot receive it", () => {
+    expect(viewer).toMatch(/var VIEWER_TOKEN_STORAGE_KEY = 'agentmemory-viewer-token:' \+ REST;/);
+    expect(viewer.indexOf("var VIEWER_TOKEN_STORAGE_KEY")).toBeGreaterThan(viewer.indexOf("var LIVE_EVENTS_URL = REST"));
+  });
+
+  it("other tabs follow a forget or a new remembered secret", () => {
+    const at = viewer.indexOf("window.addEventListener('storage'");
+    expect(at).toBeGreaterThan(0);
+    const body = viewer.slice(at, viewer.indexOf("});", at));
+    expect(body).toMatch(/e\.key !== VIEWER_TOKEN_STORAGE_KEY/);
+    expect(body).toMatch(/e\.newValue \? conn\.state === 'unauthorized' : !getViewerToken\(\)\) reconnectNow\(\);/);
+  });
+
   it("the remember box is offered and unchecked by default", () => {
     expect(extractFunction("showViewerAuthPrompt")).toMatch(/<input id="viewer-auth-remember" type="checkbox" \/> Remember on this device/);
   });
@@ -243,5 +286,111 @@ describe("viewer secret storage", () => {
     expect(body).toMatch(/reconnectNow\(\);/);
     expect(extractFunction("updateFooter")).toMatch(/forget\.hidden = !hasRememberedViewerToken\(\);/);
     expect(viewer).toMatch(/<span id="footer-forget-secret" hidden>/);
+  });
+});
+
+describe("viewer health page before the first snapshot", () => {
+  function healthHtml(state: string) {
+    let html = "";
+    const render = new Function(
+      "conn",
+      "setHtml",
+      `
+      var store = { snapshot: null, lastHealthAt: 0 };
+      var HEALTH_STALE_MS = 90000;
+      function setViewHtml(el, h) { setHtml(h); }
+      function skeleton() { return '<skeleton/>'; }
+      function esc(s) { return String(s); }
+      function cmdBlock(c) { return c; }
+      var document = { getElementById: function() { return {}; } };
+      ${extractFunction("healthStaleHtml")}
+      ${extractFunction("renderHealth")}
+      return renderHealth;
+      `,
+    )({ state, lostAt: 0 }, (h: string) => { html = h; }) as () => void;
+    render();
+    return html;
+  }
+
+  it("shows the locked notice instead of a skeleton", () => {
+    const html = healthHtml("unauthorized");
+    expect(html).toContain("Locked: live updates need AGENTMEMORY_SECRET.");
+    expect(html).not.toContain("<skeleton/>");
+  });
+
+  it("keeps the skeleton while connecting", () => {
+    expect(healthHtml("connecting")).toBe("<skeleton/>");
+  });
+
+  it("re-renders the health tab too when the connection state changes before any data", () => {
+    expect(extractFunction("setConnection")).toMatch(/state\.activeTab === 'dashboard' \|\| state\.activeTab === 'health'\) \{\s*renderTab\(state\.activeTab\);/);
+  });
+});
+
+describe("viewer unlock without a working live stream", () => {
+  function unlockSnapshot(state: string, snapshot: unknown) {
+    const calls: string[] = [];
+    let pending: (() => void) | null = null;
+    const schedule = new Function(
+      "conn",
+      "store",
+      "calls",
+      "defer",
+      `
+      function setTimeout(fn) { defer(fn); return 1; }
+      function clearTimeout() {}
+      function resyncAfterConnect(first) { calls.push('resync:' + first); }
+      var unlockSnapshotTimer = null;
+      ${extractFunction("scheduleUnlockSnapshot")}
+      return scheduleUnlockSnapshot;
+      `,
+    )({ state }, { snapshot }, calls, (fn: () => void) => { pending = fn; }) as () => void;
+    schedule();
+    pending?.();
+    return calls;
+  }
+
+  it("loads the snapshot over REST when the stream is still failing after unlock", () => {
+    expect(unlockSnapshot("reconnecting", null)).toEqual(["resync:true"]);
+    expect(unlockSnapshot("offline", { counts: {} })).toEqual(["resync:false"]);
+  });
+
+  it("skips the REST load when the stream connected or the secret was rejected", () => {
+    expect(unlockSnapshot("live", null)).toEqual([]);
+    expect(unlockSnapshot("unauthorized", null)).toEqual([]);
+  });
+
+  it("unlocking schedules that fallback", () => {
+    const save = viewer.slice(viewer.indexOf("if (action === 'save-viewer-token')"));
+    expect(save.slice(0, save.indexOf("return;"))).toMatch(/reconnectNow\(\);\s*scheduleUnlockSnapshot\(\);/);
+  });
+});
+
+describe("viewer health verdict while locked", () => {
+  it("marks an earlier report as last known and labels it locked", () => {
+    const verdict = new Function(
+      "conn",
+      `
+      var store = { lastHealthAt: Date.now() };
+      var state = { health: { error: '', checking: false } };
+      var HEALTH_STALE_MS = 90000;
+      function esc(s) { return String(s); }
+      function relTime() { return 'just now'; }
+      function help() { return ''; }
+      function healthStaleHtml() { return ''; }
+      function cmdBlock() { return ''; }
+      function copyBtn() { return ''; }
+      function customPort() { return false; }
+      function agentUrl() { return ''; }
+      function apiBase() { return ''; }
+      var REST = 'http://viewer';
+      ${extractFunction("healthVerdictHtml")}
+      return healthVerdictHtml;
+      `,
+    )({ state: "unauthorized" }) as (r: unknown) => string;
+    const html = verdict({ status: "ok", headline: "Every check passed.", checkedAt: new Date().toISOString(), problems: [] });
+    expect(html).toContain(">locked<");
+    expect(html).toContain("Last known state: Every check passed.");
+    expect(html).not.toContain(">offline<");
   });
 });

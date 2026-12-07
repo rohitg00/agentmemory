@@ -1600,7 +1600,7 @@
       v: 'activity', p: 'profile', h: 'health', u: 'audit'
     };
     var ENTITY_TABS = { memory: 'memories', session: 'sessions', lesson: 'lessons', action: 'actions', crystal: 'crystals', audit: 'audit', node: 'graph' };
-    var VIEWER_TOKEN_STORAGE_KEY = 'agentmemory-viewer-token';
+    var VIEWER_TOKEN_STORAGE_KEY = 'agentmemory-viewer-token:' + REST;
 
     var GLOSSARY = {
       observation: { term: 'Observation', text: 'One thing an agent did during a session: a file read or edit, a command, a search, an error, a decision. Hooks capture them automatically.' },
@@ -2029,11 +2029,22 @@
     }
     function setViewerToken(token, remember) {
       try {
-        if (token) sessionStorage.setItem(VIEWER_TOKEN_STORAGE_KEY, token);
-        else sessionStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
-        if (token && remember) localStorage.setItem(VIEWER_TOKEN_STORAGE_KEY, token);
-        else localStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+        if (token && remember) {
+          localStorage.setItem(VIEWER_TOKEN_STORAGE_KEY, token);
+          sessionStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+        } else {
+          if (token) sessionStorage.setItem(VIEWER_TOKEN_STORAGE_KEY, token);
+          else sessionStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+          localStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+        }
       } catch (_) {}
+    }
+    function clearRejectedViewerToken(rejected) {
+      try {
+        if (sessionStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) === rejected) sessionStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+        if (localStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) === rejected) localStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+      } catch (_) {}
+      return getViewerToken();
     }
     function showViewerAuthPrompt() {
       var host = document.getElementById('viewer-auth');
@@ -7245,10 +7256,11 @@
       var text = r ? (r.headline || (r.status === 'ok' ? 'Every check passed.' : 'Some checks need attention.')) : 'Waiting for the first health report from the server.';
       var html = '<div class="card" style="margin-top:0;">';
       var badgeText = level === 'unknown' ? 'waiting' : level;
+      var locked = conn.state === 'unauthorized';
       var paused = conn.state === 'reconnecting' || conn.state === 'offline';
-      var quiet = !paused && store.lastHealthAt && Date.now() - store.lastHealthAt > HEALTH_STALE_MS;
-      if (r && (paused || quiet)) {
-        badgeText = paused ? 'offline' : 'stale';
+      var quiet = !paused && !locked && store.lastHealthAt && Date.now() - store.lastHealthAt > HEALTH_STALE_MS;
+      if (r && (locked || paused || quiet)) {
+        badgeText = locked ? 'locked' : paused ? 'offline' : 'stale';
         level = 'unknown';
         text = 'Last known state: ' + text;
       }
@@ -7573,7 +7585,7 @@
     function renderHealth() {
       var el = document.getElementById('view-health');
       if (!store.snapshot) {
-        setViewHtml(el, skeleton(10));
+        setViewHtml(el, conn.state === 'unauthorized' ? healthStaleHtml(null) : skeleton(10));
         return;
       }
       var r = store.report;
@@ -7820,8 +7832,8 @@
       if (store.snapshot) {
         markDirty(['health']);
         if (state.activeTab === 'health') renderTab('health');
-      } else if (state.activeTab === 'dashboard') {
-        renderTab('dashboard');
+      } else if (state.activeTab === 'dashboard' || state.activeTab === 'health') {
+        renderTab(state.activeTab);
       }
     }
 
@@ -7988,14 +8000,16 @@
         if (liveAbortController === controller) liveAbortController = null;
         if (!controller.signal.aborted) {
           wsOpenedAt = null;
+          var retryToken = '';
           if (unauthorized) {
             wsRetries = 0;
             conn.nextRetryAt = 0;
-            conn.tokenRejected = !!viewerToken;
-            if (viewerToken) setViewerToken('');
+            if (viewerToken) retryToken = clearRejectedViewerToken(viewerToken);
+            conn.tokenRejected = !!viewerToken && !retryToken;
           }
           updateFooter();
-          if (unauthorized) setConnection('unauthorized');
+          if (unauthorized && retryToken) wsReconnectTimer = setTimeout(connectWs, 0);
+          else if (unauthorized) setConnection('unauthorized');
           else scheduleReconnect();
         }
       }
@@ -8008,6 +8022,16 @@
         state.actions.detailAttemptedId = '';
         state.actions.detailRequestFailedId = '';
       }
+    }
+
+    var unlockSnapshotTimer = null;
+    function scheduleUnlockSnapshot() {
+      if (unlockSnapshotTimer) clearTimeout(unlockSnapshotTimer);
+      unlockSnapshotTimer = setTimeout(function() {
+        unlockSnapshotTimer = null;
+        if (conn.state === 'live' || conn.state === 'unauthorized') return;
+        resyncAfterConnect(!store.snapshot);
+      }, 4000);
     }
 
     async function resyncAfterConnect(firstConnect) {
@@ -8778,6 +8802,7 @@
           hideViewerAuthPrompt();
           updateFooter();
           reconnectNow();
+          scheduleUnlockSnapshot();
         }
         return;
       }
@@ -9149,6 +9174,12 @@
       if (liveAbortController) return;
       wsRetries = 0;
       reconnectNow();
+    });
+
+    window.addEventListener('storage', function(e) {
+      if (e.key !== VIEWER_TOKEN_STORAGE_KEY) return;
+      updateFooter();
+      if (e.newValue ? conn.state === 'unauthorized' : !getViewerToken()) reconnectNow();
     });
 
     setInterval(function() {
