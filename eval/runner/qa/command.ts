@@ -8,7 +8,8 @@ import { BEAM_CHUNK_CHARS, BEAM_TIERS, loadBeam, type BeamTier } from "./beam-da
 import { prepareBeamEngine } from "./beam-engine.js";
 import { locomo, longMemEval, type HistoryFormat } from "./benchmarks.js";
 import { ensureDataset, LOCOMO10, LONGMEMEVAL_S } from "./datasets.js";
-import { chatClientFromEnv, readerClientFromEnv, createChatClient, redact } from "./llm.js";
+import { chatClientFromEnv, readerClientFromEnv, createChatClient, publicEndpoint, redact } from "./llm.js";
+import { ANTHROPIC_API, createAnthropicBatchClient } from "./anthropic-batch.js";
 import { loadLocomo } from "./locomo.js";
 import { startMockServer, type MockServer } from "./mock-server.js";
 import { QA_DEFAULT_K, runQa, type QaItem, type QaReceipt } from "./pipeline.js";
@@ -38,7 +39,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     offline: { type: "boolean", default: false }, "allow-unpinned": { type: "boolean", default: false },
     mock: { type: "boolean", default: false },
     tier: { type: "string" }, smoke: { type: "boolean", default: false },
-    "history-format": { type: "string" }, "note-model": { type: "string" }, con: { type: "boolean", default: false }, types: { type: "string" },
+    "history-format": { type: "string" }, "note-model": { type: "string" }, batch: { type: "boolean", default: false }, con: { type: "boolean", default: false }, types: { type: "string" },
   } });
   const integer = (key: "k" | "limit" | "stratify" | "concurrency"): number | undefined => {
     const raw = values[key];
@@ -55,6 +56,9 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   }
   if (values["note-model"] !== undefined && !values.con) throw new Error("--note-model needs --con");
   if (values["note-model"] !== undefined && !values["note-model"].trim()) throw new Error("--note-model needs a model name");
+  if (values.batch && (values.mock || publicEndpoint(process.env.READER_BASE_URL ?? "https://invalid") !== ANTHROPIC_API)) {
+    throw new Error("--batch needs READER_BASE_URL=" + ANTHROPIC_API + " and READER_API_KEY, and no --mock");
+  }
   const historyFormat = (values["history-format"] ?? "nl") as HistoryFormat;
   if (name !== "beam" && (values.tier || values.smoke)) throw new Error("--tier and --smoke apply to BEAM only");
   const tier = (values.tier ?? "100K").toUpperCase() as BeamTier;
@@ -64,10 +68,17 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     throw new Error("BEAM --smoke requires the built-in 100K-format fixture and a keyless adapter");
   }
   const benchmark = name === "beam" ? beam : name === "locomo" ? locomo() : longMemEval({ cot: values.cot, historyFormat, con: values.con });
+  if (values.batch) {
+    if (name !== "longmemeval-s" && name !== "locomo") throw new Error("--batch applies to LongMemEval and LoCoMo only");
+    const models = [values["reader-model"] ?? benchmark.defaultReaderModel, ...(values["note-model"] ? [values["note-model"]] : [])];
+    const other = models.find((m) => !/^claude-/i.test(m));
+    if (other) throw new Error("--batch sends Claude models only; pass --reader-model claude-... instead of " + other);
+  }
   const useMock = values.mock || values.smoke;
   let mock: MockServer | null = null;
   const client = useMock ? createChatClient({ apiKey: "mock", baseUrl: (mock = await startMockServer()).baseUrl }) : chatClientFromEnv();
-  const readerClient = useMock ? null : readerClientFromEnv();
+  const readerClient = useMock ? null : values.batch ? (readerClientFromEnv(), createAnthropicBatchClient({ apiKey: process.env.READER_API_KEY! }))
+    : readerClientFromEnv();
   try {
     const loaded = name === "beam" ? await loadBeam(tier, { data: values.data, download: !values.offline, smoke: values.smoke }) : await (async () => {
       const spec = name === "locomo" ? LOCOMO10 : LONGMEMEVAL_S;

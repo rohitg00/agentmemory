@@ -71,6 +71,30 @@ function options(overrides: Partial<QaRunOptions>): QaRunOptions {
   };
 }
 
+describe("batched reader runs", () => {
+  it("answers later questions while earlier ones wait on a batch", async () => {
+    const waiting: Array<() => void> = [];
+    let readerCalls = 0;
+    const batched: ChatClient = {
+      endpoint: "https://api.anthropic.com/v1",
+      batchMode: "anthropic-message-batches",
+      complete(request) {
+        readerCalls++;
+        return new Promise((resolve) => {
+          waiting.push(() => resolve({ text: "Lot B", responseModel: request.model, requestId: null,
+            usage: null, latencyMs: 1, attempts: 1 }));
+          if (waiting.length === 3) waiting.splice(0).forEach((release) => release());
+        });
+      },
+    };
+    const items = ["q1", "q2", "q3"].map((id) => item({ id, groupKey: id }));
+    const receipts = await runQa(options({ items, readerClient: batched, concurrency: 4,
+      client: scripted(["yes", "yes", "yes"]) }));
+    expect(readerCalls).toBe(3);
+    expect(receipts.map((r) => r.status)).toEqual(["ok", "ok", "ok"]);
+  });
+});
+
 describe("BEAM loading and judging", () => {
   it("loads the pinned local fixture and separate production shard pins", async () => {
     const loaded = await loadBeam("100K", { download: false, smoke: true });
