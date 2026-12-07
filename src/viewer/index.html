@@ -173,6 +173,8 @@
     .ws-status.offline { border-color: var(--accent); color: var(--accent); }
     .ws-status.offline::before { background: var(--accent); }
     .ws-status.stale-health { border-color: var(--yellow); color: var(--yellow); }
+    .ws-status.unauthorized { border-color: var(--yellow); color: var(--yellow); }
+    .ws-status.unauthorized::before { background: var(--yellow); }
     .ws-status.stale-health::before { background: var(--yellow); }
 
     .tab-bar {
@@ -2523,6 +2525,11 @@
     function renderDashboard() {
       var el = document.getElementById('view-dashboard');
       if (!store.snapshot) {
+        if (conn.state === 'unauthorized') {
+          setViewHtml(el, '<div class="section-head"><h2>Waiting for AGENTMEMORY_SECRET</h2></div>' +
+            '<div class="empty">The server is running. Enter the secret in the authorization form above to load this dashboard.</div>');
+          return;
+        }
         setViewHtml(el, '<div class="section-head"><h2>Connecting to agentmemory</h2></div>' + skeleton(8));
         return;
       }
@@ -7195,6 +7202,9 @@
 
     function healthStaleHtml(r) {
       var last = store.lastHealthAt ? new Date(store.lastHealthAt).toLocaleTimeString() : '';
+      if (conn.state === 'unauthorized') {
+        return '<div class="hstale" id="health-live-state"><strong>Locked: live updates need AGENTMEMORY_SECRET.</strong> The server answered with 401 Unauthorized. Enter the secret in the authorization form to load health and live updates.</div>';
+      }
       if (conn.state === 'reconnecting' || conn.state === 'offline') {
         return '<div class="hstale offline" id="health-live-state"><strong>Offline: live updates are paused.</strong> The viewer lost its connection to agentmemory' + (conn.lostAt ? ' at ' + esc(new Date(conn.lostAt).toLocaleTimeString()) : '') + '. Everything on this page is the last report' + (last ? ' from ' + esc(last) : '') + ' and may be out of date. It refreshes by itself when the connection returns.' +
           '<div style="margin-top:6px;">Check that the server is running:</div>' + cmdBlock('npx @agentmemory/agentmemory status') +
@@ -7770,7 +7780,7 @@
     var wsOpenedAt = null;
     var OFFLINE_AFTER_RETRIES = 3;
     var HEALTH_STALE_MS = 90000;
-    var conn = { state: 'connecting', nextRetryAt: 0, lostAt: 0 };
+    var conn = { state: 'connecting', nextRetryAt: 0, lostAt: 0, tokenRejected: false };
     var liveAbortController = null;
 
     function reconnectDelay(attempt) {
@@ -7794,6 +7804,8 @@
       if (store.snapshot) {
         markDirty(['health']);
         if (state.activeTab === 'health') renderTab('health');
+      } else if (state.activeTab === 'dashboard') {
+        renderTab('dashboard');
       }
     }
 
@@ -7803,6 +7815,7 @@
       if (conn.state === 'live') setWsStatus(healthStale ? 'live · health quiet' : 'live', healthStale ? 'stale-health' : 'connected');
       else if (conn.state === 'connecting') setWsStatus('connecting', 'connecting');
       else if (conn.state === 'reconnecting') setWsStatus('reconnecting' + (secs ? ' · ' + secs + 's' : ''), 'reconnecting');
+      else if (conn.state === 'unauthorized') setWsStatus('secret needed', 'unauthorized');
       else setWsStatus('offline' + (secs ? ' · retry ' + secs + 's' : ''), 'offline');
       var chip = document.getElementById('ws-status');
       if (chip) chip.title = healthStale
@@ -7810,6 +7823,15 @@
         : GLOSSARY.live.text;
       var banner = document.getElementById('offline-banner');
       if (!banner) return;
+      if (conn.state === 'unauthorized') {
+        banner.hidden = false;
+        banner.className = 'offline-banner';
+        banner.innerHTML = '<strong>Authorization required.</strong>' +
+          '<span>agentmemory answered with 401 Unauthorized, so the server is reachable but this browser tab has no valid <code>AGENTMEMORY_SECRET</code>. ' +
+          (conn.tokenRejected ? 'The secret entered in this tab was rejected. ' : '') +
+          'Enter the secret in the form below; it is kept only for this tab.</span>';
+        return;
+      }
       var showBanner = conn.state === 'reconnecting' || conn.state === 'offline';
       if (!showBanner) { banner.hidden = true; banner.innerHTML = ''; return; }
       var asOf = store.snapshotAt ? new Date(conn.lostAt || store.snapshotAt).toLocaleTimeString() : '';
@@ -7900,13 +7922,17 @@
       conn.nextRetryAt = 0;
       var controller = new AbortController();
       liveAbortController = controller;
+      var unauthorized = false;
       try {
         var headers = { 'Cache-Control': 'no-cache', Accept: 'text/event-stream' };
         var viewerToken = getViewerToken();
         if (viewerToken) headers.Authorization = 'Bearer ' + viewerToken;
         var response = await fetch(LIVE_EVENTS_URL, { headers: headers, signal: controller.signal });
         if (!response.ok || !response.body) {
-          if (response.status === 401) showViewerAuthPrompt();
+          if (response.status === 401) {
+            unauthorized = true;
+            showViewerAuthPrompt();
+          }
           throw new Error('SSE request failed: ' + response.status);
         }
         hideViewerAuthPrompt();
@@ -7947,7 +7973,14 @@
         if (!controller.signal.aborted) {
           wsOpenedAt = null;
           updateFooter();
-          scheduleReconnect();
+          if (unauthorized) {
+            wsRetries = 0;
+            conn.nextRetryAt = 0;
+            conn.tokenRejected = !!viewerToken;
+            setConnection('unauthorized');
+          } else {
+            scheduleReconnect();
+          }
         }
       }
     }
@@ -8718,7 +8751,7 @@
         if (token) {
           setViewerToken(token);
           hideViewerAuthPrompt();
-          resyncAfterConnect(false);
+          reconnectNow();
         }
         return;
       }
