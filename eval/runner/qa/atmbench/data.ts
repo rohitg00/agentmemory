@@ -33,7 +33,7 @@ export interface AtmQuestion {
   question: string;
   type: string;
   evidenceIds: string[];
-  modality: Modality | "mixed";
+  modality: Modality | "media" | "mixed";
 }
 
 type Row = Record<string, unknown>;
@@ -90,8 +90,8 @@ export function loadAtmBench(questions: unknown, emails: unknown, images: unknow
     }
     const evidenceIds = [...new Set<string>(gold)];
     const sources = new Set(evidenceIds.map((item) => modalities.get(item)!));
-    return { id, question: field(row, "question", true), type: field(row, "qtype", true),
-      evidenceIds, modality: sources.size === 1 ? modalities.get(evidenceIds[0])! : "mixed" };
+    const modality = sources.size === 1 ? modalities.get(evidenceIds[0])! : sources.has("email") ? "mixed" : "media";
+    return { id, question: field(row, "question", true), type: field(row, "qtype", true), evidenceIds, modality };
   }) };
 }
 

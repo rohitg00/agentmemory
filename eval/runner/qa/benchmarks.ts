@@ -182,7 +182,7 @@ export function longMemEval(options: LongMemEvalOptions): JudgedQaBenchmark {
   };
 }
 
-export const LOCOMO_READER = `You are an intelligent memory assistant tasked with retrieving accurate information from conversation memories.
+const LOCOMO_READER_V1 = `You are an intelligent memory assistant tasked with retrieving accurate information from conversation memories.
 
 # CONTEXT:
 You have access to dated excerpts from a long conversation between {speaker_a} and {speaker_b}. These excerpts contain timestamped information that may be relevant to answering the question.
@@ -196,6 +196,25 @@ You have access to dated excerpts from a long conversation between {speaker_a} a
 6. Always convert relative time references to specific dates, months, or years. For example, convert "last year" to "2022" or "two months ago" to "March 2023" based on the excerpt timestamp. Ignore the reference while answering the question.
 7. Focus only on the content of the excerpts. Do not confuse character names mentioned in the excerpts with the two speakers.
 8. The answer should be less than 5-6 words.
+
+Conversation excerpts:
+{history}
+
+Question: {question}
+
+Answer:`;
+
+export const LOCOMO_READER = `You are an intelligent memory assistant tasked with retrieving accurate information from conversation memories.
+
+# CONTEXT:
+You have access to dated excerpts from a long conversation between {speaker_a} and {speaker_b}.
+
+# INSTRUCTIONS:
+1. Scan all provided sessions before answering. Combine relevant clues across sessions and keep each fact tied to the person it is about. Prefer direct evidence and distinguish a change over time from separate events.
+2. For lists and counts, enumerate every distinct matching item or event across the sessions before answering. Do not count repeat mentions of the same event. Return the complete list or the requested count.
+3. Resolve relative time expressions against the date of the session in which they were said. For example, "yesterday" in a session dated 20 October 2023 means 19 October 2023. Give the date at the precision the evidence supports.
+4. If clues imply an answer without naming it, use well-supported inference and common knowledge to identify it (for example, identify a state or country from a city, or name a game from its rules). Answer at the level of specificity requested. Qualify uncertain inferences instead of inventing details. Say "not mentioned" only if there is no relevant evidence at all.
+5. Give the shortest complete answer. Do not omit requested items or details to make it shorter.
 
 Conversation excerpts:
 {history}
@@ -255,10 +274,12 @@ export function parseLabel(text: string): boolean {
   return label === "CORRECT";
 }
 
-export function locomo(): JudgedQaBenchmark {
+export function locomo(readerVersion: "v1" | "v2" = "v2"): JudgedQaBenchmark {
+  const readerId = "locomo-reader-" + readerVersion;
   return {
     name: "locomo",
-    readerPromptSource: "agentmemory locomo-reader-v1, adapted from mem0ai/mem0@d85fcda0378e3e2ba8772705b075049484bd8fa8:evaluation/prompts.py ANSWER_PROMPT",
+    readerPromptSource: "agentmemory " + readerId + ", adapted from mem0ai/mem0@d85fcda0378e3e2ba8772705b075049484bd8fa8:evaluation/prompts.py ANSWER_PROMPT",
+    protocolBlockers: readerVersion === "v2" ? [readerId + " differs from the standard LoCoMo reader prompt"] : [],
     judgePromptSource: MEM0_JUDGE_SOURCE + " ACCURACY_PROMPT",
     defaultReaderModel: "gpt-4o-mini-2024-07-18",
     openReaderChoice: true,
@@ -267,7 +288,7 @@ export function locomo(): JudgedQaBenchmark {
     readerMaxTokens: 200,
     judgeMaxTokens: 200,
     reader(item, contexts) {
-      return { id: "locomo-reader-v1", text: namedFill(LOCOMO_READER, {
+      return { id: readerId, text: namedFill(readerVersion === "v1" ? LOCOMO_READER_V1 : LOCOMO_READER, {
         speaker_a: item.speakers?.[0] ?? "speaker A", speaker_b: item.speakers?.[1] ?? "speaker B",
         history: locomoHistory(contexts), question: item.question }) };
     },

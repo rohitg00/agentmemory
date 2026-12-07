@@ -55,7 +55,7 @@ export interface QaRunOptions {
   client: ChatClient;
   readerClient?: ChatClient;
   command: { invocation: string; npmScript: string | null; runArgs: string[] };
-  selection: { limit?: number; stratify?: number; types?: string[]; full: boolean };
+  selection: { limit?: number; stratify?: number; categories?: number[]; types?: string[]; full: boolean };
   mock: boolean;
   concurrency: number;
   config?: Record<string, unknown>;
