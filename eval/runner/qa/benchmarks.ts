@@ -22,6 +22,7 @@ interface ReaderBenchmark {
   openReaderChoice?: boolean;
   readerMaxTokens: number;
   protocolBlockers?: string[];
+  readerMode?: string;
   contextSource?: string;
   noteMaxTokens?: number;
   note?(item: QaItem, context: RetrievedContext): BuiltPrompt;
@@ -153,11 +154,7 @@ export function longMemEval(options: LongMemEvalOptions): JudgedQaBenchmark {
   const variant = [options.cot ? "cot" : "non-cot", format + " history", ...(options.con ? ["chain-of-note"] : [])].join(", ");
   return {
     name: "longmemeval-s",
-    protocolBlockers: [
-      ...(options.cot ? ["chain-of-thought reader prompt instead of the standard prompt"] : []),
-      ...(format === "json" ? ["json session history instead of the standard natural-language history"] : []),
-      ...(options.con ? ["chain-of-note reading notes instead of the retrieved transcripts"] : []),
-    ],
+    readerMode: variant,
     readerPromptSource: LONGMEMEVAL_SOURCE + ":src/generation/run_generation.py (" + variant + ")",
     judgePromptSource: LONGMEMEVAL_SOURCE + ":src/evaluation/evaluate_qa.py",
     defaultReaderModel: "gpt-4o-2024-08-06",

@@ -180,13 +180,20 @@ async function evaluate(options: QaRunOptions, item: QaItem, sessions: Map<strin
     receipt.retrieval.contextChars = contexts.reduce((sum, c) => sum + c.content.length, 0);
     phase = "answer";
     const readerClient = options.readerClient ?? options.client;
+    let readerContexts = contexts;
     if (benchmark.note) {
       const note = benchmark.note;
-      receipt.notes = await Promise.all(contexts.map((c) => call(readerClient, options.readerModel, note(item, c), benchmark.noteMaxTokens!)));
+      readerContexts = contexts.flatMap(({ additionalTimestamps, ...c }) =>
+        [c, ...(additionalTimestamps ?? []).map((timestamp) => ({ ...c, timestamp }))]);
+      const settled = await Promise.allSettled(readerContexts.map((c) =>
+        call(readerClient, options.readerModel, note(item, c), benchmark.noteMaxTokens!)));
+      receipt.notes = settled.flatMap((s) => s.status === "fulfilled" ? [s.value] : []);
+      const rejected = settled.find((s): s is PromiseRejectedResult => s.status === "rejected");
+      if (rejected) throw rejected.reason;
       if (receipt.notes.some((n) => n.truncated)) throw new Error(BUDGET_EXHAUSTED);
-      receipt.notes.forEach((n, i) => { contexts[i].note = n.output.trim(); });
+      receipt.notes.forEach((n, i) => { readerContexts[i].note = n.output.trim(); });
     }
-    receipt.reader = await call(readerClient, options.readerModel, benchmark.reader(item, contexts), benchmark.readerMaxTokens);
+    receipt.reader = await call(readerClient, options.readerModel, benchmark.reader(item, readerContexts), benchmark.readerMaxTokens);
     if (receipt.reader.truncated) throw new Error(BUDGET_EXHAUSTED);
     if (benchmark.name === "personamem") {
       phase = "score";
@@ -319,7 +326,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
         "full transcripts of the retrieved sessions, ordered by session date") },
     reader: { model: options.readerModel, ...(scored ? {} : { temperature: 0, maxTokens: benchmark.readerMaxTokens,
       request: requestSettings(options.readerModel, 0, benchmark.readerMaxTokens) }),
-      promptSource: benchmark.readerPromptSource,
+      promptSource: benchmark.readerPromptSource, ...(benchmark.readerMode ? { mode: benchmark.readerMode } : {}),
       ...(benchmark.noteMaxTokens ? { notes: { maxTokens: benchmark.noteMaxTokens,
         request: requestSettings(options.readerModel, 0, benchmark.noteMaxTokens) } } : {}) },
     judge,
@@ -378,6 +385,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
   const readerOfChoice = !!benchmark.openReaderChoice && PROVIDER_API_ENDPOINTS.includes(readerEndpoint);
   const standardReader = readerOfChoice ? options.readerModel : benchmark.defaultReaderModel;
   const readerResponseModels = [...new Set(receipts.flatMap((r) => r.reader?.responseModel ? [r.reader.responseModel] : []))];
+  const noteResponseModels = [...new Set(receipts.flatMap((r) => (r.notes ?? []).flatMap((n) => n.responseModel ? [n.responseModel] : [])))];
   const blockers = [
     options.mock && (localScoring ? "mock reader" : "mock reader and judge"),
     source.dirty && "uncommitted changes in the working tree",
@@ -392,6 +400,9 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
       r.reader.responseModel === standardReader)) &&
       (readerOfChoice ? "endpoint answered with a reader model other than the requested reader" :
         "endpoint answered with a reader model other than the standard reader"),
+    noteResponseModels.some((m) => !(readerOfChoice ? isSnapshotOf(options.readerModel, m) : m === standardReader)) &&
+      (readerOfChoice ? "endpoint answered with a note model other than the requested reader" :
+        "endpoint answered with a note model other than the standard reader"),
     !options.mock && mainClientUsed && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
     !options.mock && !PROVIDER_API_ENDPOINTS.includes(readerEndpoint) && (!mainClientUsed || readerEndpoint !== options.client.endpoint) &&
       "reader uses a non-standard model endpoint",
@@ -405,7 +416,8 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     ...(scored ? { planned: summary.planned, completed: summary.completed, failed: summary.failed, usage: summary.usage,
       ...scored.summarize(receipts) } : summary),
     ...(benchmark.name === "beam" ? { beamScore: summarizeBeam(receipts) } : {}),
-    readerModel: options.readerModel, readerResponseModels,
+    readerModel: options.readerModel, ...(benchmark.readerMode ? { readerMode: benchmark.readerMode } : {}), readerResponseModels,
+    ...(benchmark.note ? { noteResponseModels } : {}),
     comparable: blockers.length === 0, comparableBlockers: blockers, finishedAt: new Date().toISOString(),
     claim: blockers.length ? "Not leaderboard-comparable: " + blockers.join("; ") + "." :
       "Full pinned benchmark run with standard retrieval and model settings; cite with manifest.json and receipts.ndjson.",
