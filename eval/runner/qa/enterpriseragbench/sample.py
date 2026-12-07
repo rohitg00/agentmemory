@@ -53,11 +53,10 @@ class Budget:
         input_rate, output_rate = RATES[provider]
         reserved = projected_input * input_rate + output_limit * output_rate
         with self.lock:
-            if (self.failed or sum(self.spent.values()) + reserved > TOTAL_CAP
-                    or (provider == "openai" and self.spent[provider] + reserved > OPENAI_CAP)):
-                self.failed = True
-                raise RuntimeError("Sample budget stop; no further generation requests permitted")
             try:
+                if (self.failed or sum(self.spent.values()) + reserved > TOTAL_CAP
+                        or (provider == "openai" and self.spent[provider] + reserved > OPENAI_CAP)):
+                    raise RuntimeError("Sample budget stop; no further generation requests permitted")
                 result, usage = request()
                 cost = usage["input"] * input_rate + usage["output"] * output_rate
                 self.spent[provider] += cost - usage.get("cached", 0) * 2250 if provider == "openai" else cost

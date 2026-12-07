@@ -482,6 +482,7 @@ def smoke_unit_tests(scorer):
                     budget.charge("openai", 1, 1, lambda: self.fail("dispatched over cap"))
                 self.assertEqual(budget.spent["openai"], OPENAI_CAP - rate_out)
                 self.assertEqual(budget.usage["openai"], dict(input=1, output=1))
+                self.assertTrue(json.loads(budget.path.read_text())["stopped"])
 
         def test_mock_scorer_does_not_create_paid_submission_or_corrections(self):
             from tempfile import TemporaryDirectory
