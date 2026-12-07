@@ -78,7 +78,7 @@ Kind-specific fields:
 
 | Field | Kinds | Meaning |
 |-|-|-|
-| `from`, `to`, `relationType` | `relation` | Required for a live relation. `from` and `to` are ids of records in the same producer's namespace. Suggested types: `supersedes`, `extends`, `derives`, `contradicts`, `related`. |
+| `from`, `to`, `relationType` | `relation` | Required for a live relation. In this version `from` and `to` are always ids of `memory` records from the same producer; the target may be in another document or page. Relations between other kinds are left for a later version. Suggested types: `supersedes`, `extends`, `derives`, `contradicts`, `related`. |
 | `endedAt` | `session` | When the session ended. |
 
 ### 4.2 Provenance
@@ -110,7 +110,7 @@ When a user tells an agent to forget something, that decision has to survive a r
 ## 6. Identity, merging and re-import
 
 - Importing the same document twice MUST NOT create duplicates. An importer keys records by producer, kind and id.
-- An importer that cannot keep foreign ids SHOULD derive its local id deterministically from `producer.name`, `kind` and `id`, for example with a hash, so that a re-import finds the same local record.
+- An importer that cannot keep foreign ids SHOULD derive its local id deterministically from `producer.name`, `kind` and `id`, for example with a hash, so that a re-import finds the same local record. The encoding MUST be unambiguous: hash a structured value such as the JSON array `[producer.name, id]`, never a plain concatenation, so that producer `a:b` with id `c` and producer `a` with id `b:c` stay apart.
 - Ids in `relation.from`, `relation.to`, `supersedes` and `provenance.sessionId(s)` refer to the producer's ids and MUST be mapped the same way.
 - When a live record already exists locally, the importer decides whether to overwrite it (merge) or keep the local copy (skip). It SHOULD let the user choose.
 - Partial documents (one page of a large export) are valid. Importers MUST NOT treat records that are missing from a document as deleted. Only tombstones delete.
@@ -254,11 +254,17 @@ What this draft adds, taken together: a small record model derived from a workin
 8. **Scope and multi-user stores.** How should a team store export one person's memories without leaking another's?
 9. **Embeddings.** Excluded for now because they are model-specific. Some importers may want them to avoid re-embedding large stores.
 10. **Category vocabulary.** The memory categories come from agentmemory. A shared list needs input from other producers.
+11. **Content-derived ids.** Some producers, agentmemory's lessons among them, derive ids from content. Re-creating a forgotten item then reuses its id, against section 5. Should the format allow a generation counter next to `id` instead?
+12. **Relations between other kinds.** Version 0.1 limits relations to memories. Lesson-to-memory or observation-to-memory links would need an endpoint kind.
 
 ## 13. Reference implementation notes (agentmemory)
 
-- Export: `mem::export` with `format: "portable-agent-memory"`; REST `GET /agentmemory/export?format=portable-agent-memory`; MCP `memory_export` with `format`. Add `include=sessions,observations` (REST) or `include: "sessions,observations"` (MCP) to add the optional kinds. Without `format`, the export is exactly agentmemory's own format, unchanged.
+- Export: `mem::export` with `format: "portable-agent-memory"`; REST `GET /agentmemory/export?format=portable-agent-memory`; MCP `memory_export` with `format`. Add `include=sessions,observations` (REST) or `include: "sessions,observations"` (MCP) to add the optional kinds. Without `format`, the export is exactly agentmemory's own format, unchanged. On a large store, `collections` (any of `memories`, `lessons`, `sessions`, `summaries`, `relations`, `tombstones`) and `collectionLimit` / `collectionOffset` page every kind, relations and tombstones included.
 - Import: `POST /agentmemory/import` with the document as `exportData`, strategy `merge` (default) or `skip`. `replace` is refused for portable documents, because a document of memories and lessons alone would otherwise wipe sessions and observations.
-- Ids: records from `producer.name: "agentmemory"` keep their ids. Records from any other producer get a deterministic local id, a hash of producer name and id, so re-import updates instead of duplicating.
+- Ids: records from `producer.name: "agentmemory"` keep their ids. Records from any other producer get a deterministic local id, `fingerprintId(prefix, JSON.stringify([producer.name, id]))`, so re-import updates instead of duplicating.
+- Portable imports run one at a time, so an import planned before another import's tombstone cannot write the forgotten item afterwards.
+- Observations whose session is neither in the document nor stored locally get a minimal placeholder session (project `imported`), so they stay visible to later exports.
+- Only `memory` and `lesson` tombstones are applied. Tombstones of other kinds still block live records with the same id in the same document, and are counted in `recordsSkipped.unsupportedTombstones`. If a tombstone cannot be applied, the import returns `success: false` with `tombstoneFailures`, and only the tombstones that were applied are written to the audit log.
+- Known limitation: agentmemory lesson ids are derived from the lesson text, so saving a deleted lesson again revives it under the same id. Peers that hold the tombstone keep it hidden. This breaks the "new id" rule in section 5 and is tracked as open question 11.
 - Tombstones on export: lessons marked deleted, tombstones received through earlier portable imports, and memories removed by `mem::forget`, `mem::governance-delete`, `mem::governance-bulk` or `mem::auto-forget` time-to-live expiry, as recorded in the audit log. Evictions (`mem::evict`, `mem::retention-evict`) are housekeeping and are not exported. If the audit log has been pruned by its retention sweep, older deletions can no longer be exported.
 - Tombstones on import: matching memories are removed through `mem::governance-delete` and matching lessons through `mem::lesson-delete`. Every imported tombstone, including one for an item agentmemory never held, is also written to the audit log as a `forget` entry from `mem::import`, so a later import of an older document cannot bring the item back and the next portable export carries the tombstone on.

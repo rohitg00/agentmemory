@@ -435,6 +435,14 @@ describe("handleToolCall", () => {
     expect(doc.records).toEqual([
       expect.objectContaining({ id: saved.saved, kind: "memory", text: "Use pnpm in this repo" }),
     ]);
+    await handleToolCall("memory_governance_delete", { memoryIds: [saved.saved] }, kv);
+    const afterDelete = JSON.parse(
+      (await handleToolCall("memory_export", { format: "portable-agent-memory" }, kv)).content[0].text,
+    );
+    expect(afterDelete.records).toEqual([
+      expect.objectContaining({ id: saved.saved, kind: "memory", deletedAt: expect.any(String) }),
+    ]);
+    expect(afterDelete.records[0]).not.toHaveProperty("text");
     await expect(handleToolCall("memory_export", { format: "csv" }, kv)).rejects.toThrow("format must be");
     await expect(
       handleToolCall("memory_export", { format: "portable-agent-memory", include: "audit" }, kv),

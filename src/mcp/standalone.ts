@@ -477,12 +477,21 @@ async function handleLocal(
 
     case "memory_governance_delete": {
       let deleted = 0;
+      const deletedIds: string[] = [];
       for (const id of v.memoryIds || []) {
         const existing = await kvInstance.get("mem:memories", id);
         if (existing) {
           await kvInstance.delete("mem:memories", id);
+          deletedIds.push(id);
           deleted++;
         }
+      }
+      if (deletedIds.length > 0) {
+        await safeAudit(kvInstance as never, "delete", "mem::governance-delete", deletedIds, {
+          reason: v.reason,
+          deleted,
+          storage: "local",
+        });
       }
       const persisted = kvInstance.persist();
       return textResponse({
@@ -577,7 +586,7 @@ export async function handleToolCall(
     try {
       return await handleProxy(validated, handle);
     } catch (err) {
-      if (toolName === "memory_sessions" || isAuthenticationError(err) || isProxyRequired()) {
+      if (toolName === "memory_sessions" || validated.portableInclude || isAuthenticationError(err) || isProxyRequired()) {
         invalidateHandle();
         throw err;
       }

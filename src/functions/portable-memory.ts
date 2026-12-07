@@ -271,7 +271,7 @@ export function toPortableDocument(source: PortableSource): PortableDocument {
 
   let recordsChanged = 0;
   const scrubbed = records.map((record) => {
-    const clean = scrubRecord(record);
+    const clean = scrubRecord(record, { scrubKeys: true });
     if (JSON.stringify(clean) !== JSON.stringify(record)) recordsChanged++;
     return clean;
   });
@@ -348,7 +348,13 @@ export interface PortableImportPlan {
   exportData: ExportData;
   relations: Array<{ key: string; relation: MemoryRelation }>;
   tombstones: Array<{ kind: "memory" | "lesson"; id: string }>;
-  skipped: { unknownKind: number; invalid: number; tombstoned: number; orphanObservations: number };
+  skipped: {
+    unknownKind: number;
+    invalid: number;
+    tombstoned: number;
+    orphanObservations: number;
+    unsupportedTombstones: number;
+  };
 }
 
 export type PortableParseResult =
@@ -368,6 +374,35 @@ function stringList(value: unknown): string[] | undefined {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function sessionSummaryFrom(value: unknown, sessionId: string, project: string): SessionSummary | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const keyDecisions = stringList(raw.keyDecisions);
+  const filesModified = stringList(raw.filesModified);
+  const concepts = stringList(raw.concepts);
+  if (
+    typeof raw.title !== "string" ||
+    typeof raw.narrative !== "string" ||
+    typeof raw.createdAt !== "string" ||
+    typeof raw.observationCount !== "number" ||
+    !keyDecisions || !filesModified || !concepts
+  ) {
+    return null;
+  }
+  return {
+    ...(raw as Partial<SessionSummary>),
+    sessionId,
+    project,
+    createdAt: raw.createdAt,
+    title: raw.title,
+    narrative: raw.narrative,
+    keyDecisions,
+    filesModified,
+    concepts,
+    observationCount: raw.observationCount,
+  };
 }
 
 function titleFrom(text: string): string {
@@ -398,9 +433,9 @@ export function planPortableImport(
 
   const ownIds = producerName === PORTABLE_PRODUCER;
   const localId = (kind: PortableKind, id: string): string =>
-    ownIds ? id : fingerprintId(ID_PREFIX[kind], `${producerName}:${id}`);
+    ownIds ? id : fingerprintId(ID_PREFIX[kind], JSON.stringify([producerName, id]));
   const scopeProject = optionalString(doc.scope?.project);
-  const skipped = { unknownKind: 0, invalid: 0, tombstoned: 0, orphanObservations: 0 };
+  const skipped = { unknownKind: 0, invalid: 0, tombstoned: 0, orphanObservations: 0, unsupportedTombstones: 0 };
 
   const valid: Array<{ kind: PortableKind; id: string; record: PortableRecord & Record<string, unknown> }> = [];
   const docTombstones = new Set<string>();
@@ -414,6 +449,7 @@ export function planPortableImport(
     if (optionalString(record.deletedAt)) {
       docTombstones.add(`${record.kind}:${id}`);
       if (record.kind === "memory" || record.kind === "lesson") tombstones.push({ kind: record.kind, id });
+      else skipped.unsupportedTombstones++;
       continue;
     }
     valid.push({ kind: record.kind, id, record });
@@ -482,8 +518,9 @@ export function planPortableImport(
       }) as Memory);
     } else if (kind === "lesson") {
       if (text === undefined) { skipped.invalid++; continue; }
+      const { deleted: _deleted, ...lessonVendor } = vendor;
       exportData.lessons!.push(withoutUndefined({
-        ...vendor,
+        ...lessonVendor,
         id,
         content: text,
         context: typeof vendor.context === "string" ? vendor.context : "",
@@ -528,13 +565,8 @@ export function planPortableImport(
         agentId: agent,
         summary: typeof sessionVendor.summary === "string" ? sessionVendor.summary : sessionSummary ? undefined : text,
       }) as Session);
-      if (sessionSummary && typeof sessionSummary === "object") {
-        exportData.summaries.push({
-          ...(sessionSummary as Omit<SessionSummary, "sessionId" | "project">),
-          sessionId: id,
-          project: project ?? "imported",
-        });
-      }
+      const validSummary = sessionSummaryFrom(sessionSummary, id, project ?? "imported");
+      if (validSummary) exportData.summaries.push(validSummary);
     } else {
       const sessionId = optionalString(provenance.sessionId);
       if (!sessionId || text === undefined) { skipped.orphanObservations++; continue; }

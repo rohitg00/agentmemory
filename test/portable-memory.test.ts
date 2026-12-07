@@ -331,6 +331,44 @@ describe("portable export", () => {
     expect(JSON.stringify(doc)).not.toContain("A lesson the user deleted");
   });
 
+  it("does not read observations for a sessions-only export", async () => {
+    const { kv, sdk } = setup();
+    await seed(kv);
+    const scopes: string[] = [];
+    const list = kv.list.bind(kv);
+    kv.list = (async (scope: string) => {
+      scopes.push(scope);
+      return list(scope);
+    }) as typeof kv.list;
+
+    const doc = await exportPortable(sdk, { include: "sessions" });
+    expect(byKind(doc, "session")).toHaveLength(1);
+    expect(scopes).not.toContain(KV.observations("ses_1"));
+  });
+
+  it("pages and selects relations and tombstones like the other kinds", async () => {
+    const { kv, sdk } = setup();
+    await seedAndForget(kv, sdk);
+
+    const onlyRelations = await exportPortable(sdk, { collections: "relations" });
+    expect(onlyRelations.records.map((record) => record.kind)).toEqual(["relation"]);
+    const lessonsOnly = await exportPortable(sdk, { collections: "lessons" });
+    expect(lessonsOnly.records.every((record) => record.kind === "lesson")).toBe(true);
+    const beyond = await exportPortable(sdk, { collectionLimit: 1, collectionOffset: 5 });
+    expect(beyond.records.filter((record) => record.kind === "relation" || (record.kind === "memory" && record.deletedAt))).toEqual([]);
+  });
+
+  it("scrubs secrets that sit in dictionary keys", async () => {
+    const { kv, sdk } = setup();
+    await kv.set(KV.memories, "mem_keys", {
+      ...structuredClone(kept),
+      id: "mem_keys",
+      consolidationKeys: { [`${"api"}_key=${FAKE_KEY}`]: "x" },
+    });
+    const doc = await exportPortable(sdk);
+    expect(JSON.stringify(doc)).not.toContain(FAKE_KEY);
+  });
+
   it("does not export routine evictions as tombstones", async () => {
     const { kv, sdk } = setup();
     await seed(kv);
@@ -439,8 +477,8 @@ describe("portable import", () => {
     expect(await kv.list(KV.lessons)).toEqual([]);
     const doc = await exportPortable(sdk);
     expect(doc.records.map((record) => `${record.kind}:${record.id}:${Boolean(record.deletedAt)}`).sort()).toEqual([
-      `lesson:${fingerprintId("lsn", "other-tool:l7")}:true`,
-      `memory:${fingerprintId("mem", "other-tool:7")}:true`,
+      `lesson:${fingerprintId("lsn", JSON.stringify(["other-tool", "l7"]))}:true`,
+      `memory:${fingerprintId("mem", JSON.stringify(["other-tool", "7"]))}:true`,
     ]);
   });
 
@@ -549,8 +587,8 @@ describe("portable import", () => {
     await sdk.trigger("mem::import", { exportData: structuredClone(doc) });
     await sdk.trigger("mem::import", { exportData: structuredClone(doc) });
 
-    const first = fingerprintId("mem", "other-tool:1");
-    const second = fingerprintId("mem", "other-tool:2");
+    const first = fingerprintId("mem", JSON.stringify(["other-tool", "1"]));
+    const second = fingerprintId("mem", JSON.stringify(["other-tool", "2"]));
     const memories = await kv.list<Memory>(KV.memories);
     expect(memories.map((memory) => memory.id).sort()).toEqual([first, second].sort());
     expect(await kv.get(KV.memories, first)).toMatchObject({
@@ -564,6 +602,110 @@ describe("portable import", () => {
     expect(await kv.list(KV.relations)).toEqual([
       expect.objectContaining({ sourceId: first, targetId: second, type: "contradicts" }),
     ]);
+  });
+
+  it("keeps producer and id apart when deriving local ids", async () => {
+    const { kv, sdk } = setup();
+    const record = (id: string) => ({ id, kind: "memory", createdAt: "2026-12-07T00:00:00.000Z", text: id });
+    const envelope = { format: PORTABLE_FORMAT, version: "0.1", exportedAt: "2026-12-07T00:00:00.000Z" };
+    await sdk.trigger("mem::import", { exportData: { ...envelope, producer: { name: "a:b" }, records: [record("c")] } });
+    await sdk.trigger("mem::import", { exportData: { ...envelope, producer: { name: "a" }, records: [record("b:c")] } });
+    expect(await kv.list(KV.memories)).toHaveLength(2);
+  });
+
+  it("ignores a deletion flag smuggled in a live lesson's extension", async () => {
+    const { kv, sdk } = setup();
+    await kv.set(KV.lessons, lesson.id, structuredClone(lesson));
+    await sdk.trigger("mem::import", {
+      exportData: {
+        format: PORTABLE_FORMAT,
+        version: "0.1",
+        exportedAt: "2026-12-07T00:00:00.000Z",
+        producer: { name: "agentmemory" },
+        records: [{ id: lesson.id, kind: "lesson", createdAt: lesson.createdAt, text: lesson.content, "x-agentmemory": { deleted: true } }],
+      },
+    });
+    expect(await kv.get<Lesson>(KV.lessons, lesson.id)).not.toHaveProperty("deleted");
+  });
+
+  it("drops an incomplete session summary but keeps the session", async () => {
+    const { kv, sdk } = setup();
+    await sdk.trigger("mem::import", {
+      exportData: {
+        format: PORTABLE_FORMAT,
+        version: "0.1",
+        exportedAt: "2026-12-07T00:00:00.000Z",
+        producer: { name: "agentmemory" },
+        records: [{ id: "ses_9", kind: "session", createdAt: "2026-12-07T00:00:00.000Z", "x-agentmemory": { sessionSummary: { title: "only a title" } } }],
+      },
+    });
+    expect(await kv.get(KV.sessions, "ses_9")).toMatchObject({ id: "ses_9", status: "completed" });
+    expect(await kv.get(KV.summaries, "ses_9")).toBeNull();
+  });
+
+  it("keeps observations without a session record visible to the next export", async () => {
+    const { kv, sdk } = setup();
+    await sdk.trigger("mem::import", {
+      exportData: {
+        format: PORTABLE_FORMAT,
+        version: "0.1",
+        exportedAt: "2026-12-07T00:00:00.000Z",
+        producer: { name: "agentmemory" },
+        records: [{ id: "obs_9", kind: "observation", createdAt: "2026-12-07T00:00:00.000Z", text: "ran tests", provenance: { sessionId: "ses_orphan" } }],
+      },
+    });
+    expect(await kv.get(KV.sessions, "ses_orphan")).toMatchObject({ project: "imported", observationCount: 1 });
+    const doc = await exportPortable(sdk, { include: "observations" });
+    expect(byKind(doc, "observation").map((record) => record.id)).toEqual(["obs_9"]);
+  });
+
+  it("reports tombstones it could not apply and does not audit them", async () => {
+    const { kv, sdk } = setup();
+    await kv.set(KV.memories, forgotten.id, structuredClone(forgotten));
+    sdk.fns.set("mem::governance-delete", async () => ({ success: false, deleted: 0, failures: [{ id: forgotten.id, error: "delete_failed" }] }));
+
+    const result = (await sdk.trigger("mem::import", {
+      exportData: {
+        format: PORTABLE_FORMAT,
+        version: "0.1",
+        exportedAt: "2026-12-07T00:00:00.000Z",
+        producer: { name: "agentmemory" },
+        records: [{ id: forgotten.id, kind: "memory", createdAt: forgotten.createdAt, deletedAt: "2026-12-07T00:00:00.000Z" }],
+      },
+    })) as Record<string, unknown>;
+
+    expect(result).toMatchObject({ success: false, tombstoneFailures: [forgotten.id] });
+    expect(await kv.get(KV.memories, forgotten.id)).not.toBeNull();
+    const doc = await exportPortable(sdk);
+    expect(doc.records.filter((record) => record.deletedAt)).toEqual([]);
+  });
+
+  it("counts tombstones of kinds it cannot delete", async () => {
+    const { sdk } = setup();
+    const result = (await sdk.trigger("mem::import", {
+      exportData: {
+        format: PORTABLE_FORMAT,
+        version: "0.1",
+        exportedAt: "2026-12-07T00:00:00.000Z",
+        producer: { name: "agentmemory" },
+        records: [{ id: "ses_x", kind: "session", createdAt: "2026-12-07T00:00:00.000Z", deletedAt: "2026-12-07T00:00:00.000Z" }],
+      },
+    })) as Record<string, unknown>;
+    expect(result.recordsSkipped).toMatchObject({ unsupportedTombstones: 1 });
+  });
+
+  it("serializes concurrent portable imports so a tombstone is not undone", async () => {
+    const { kv, sdk } = setup();
+    const envelope = { format: PORTABLE_FORMAT, version: "0.1", exportedAt: "2026-12-07T00:00:00.000Z", producer: { name: "agentmemory" } };
+    await Promise.all([
+      sdk.trigger("mem::import", { exportData: { ...envelope, records: [{ id: "mem_race", kind: "memory", createdAt: "2026-12-01T00:00:00.000Z", text: "old" }] } }),
+      sdk.trigger("mem::import", { exportData: { ...envelope, records: [{ id: "mem_race", kind: "memory", createdAt: "2026-12-01T00:00:00.000Z", deletedAt: "2026-12-02T00:00:00.000Z" }] } }),
+    ]);
+    const third = (await sdk.trigger("mem::import", {
+      exportData: { ...envelope, records: [{ id: "mem_race", kind: "memory", createdAt: "2026-12-01T00:00:00.000Z", text: "old" }] },
+    })) as Record<string, unknown>;
+    expect(await kv.get(KV.memories, "mem_race")).toBeNull();
+    expect(third.recordsSkipped).toMatchObject({ tombstoned: 1 });
   });
 
   it("refuses strategy replace for portable documents", async () => {

@@ -360,6 +360,15 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
     });
   });
 
+  it("does not answer a portable export from the local store when the server call fails", async () => {
+    installFetch((url) => {
+      if (url.endsWith("/agentmemory/livez")) return new Response("ok", { status: 200 });
+      return new Response("boom", { status: 500 });
+    });
+
+    await expect(handleToolCall("memory_export", { format: "portable-agent-memory" })).rejects.toThrow();
+  });
+
   it("drops memory_export arguments that are not usable page bounds", async () => {
     const urls: string[] = [];
     installFetch((url) => {

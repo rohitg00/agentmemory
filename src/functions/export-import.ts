@@ -148,8 +148,13 @@ type NativeExportOptions = {
   collectionLimit?: number;
   collectionOffset?: number;
   collections?: string[] | string;
+  withObservations?: boolean;
 };
 type NativeExportResult = ExportData | (OversizedPayload & { stoppedAt?: string });
+const PORTABLE_COLLECTIONS: ReadonlySet<string> = new Set([
+  "memories", "lessons", "sessions", "summaries", "relations", "tombstones",
+]);
+const PORTABLE_IMPORT_LOCK = "mem:portable-import";
 type ImportStrategy = "merge" | "replace" | "skip";
 interface ImportRequest {
   exportData: ExportData;
@@ -171,6 +176,12 @@ function parseInclude(raw: unknown): Set<PortableInclude> | { error: string } {
   return new Set(names as PortableInclude[]);
 }
 
+function requestedPortableCollections(raw: unknown): ReadonlySet<string> | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const names = (Array.isArray(raw) ? raw : String(raw).split(",")).map((name) => String(name).trim());
+  return new Set(names.filter((name) => PORTABLE_COLLECTIONS.has(name)));
+}
+
 async function exportPortable(
   state: StateKV,
   exportNative: (data?: NativeExportOptions) => Promise<NativeExportResult>,
@@ -179,17 +190,24 @@ async function exportPortable(
   const include = parseInclude(data.include);
   if ("error" in include) return { success: false, error: include.error };
   const wanted = ["memories", "lessons", ...(include.size > 0 ? ["sessions", "summaries"] : [])];
-  const requested = parseCollections(data.collections);
+  const requested = requestedPortableCollections(data.collections);
   const native = await exportNative({
     maxSessions: data.maxSessions,
     offset: data.offset,
     collectionLimit: data.collectionLimit,
     collectionOffset: data.collectionOffset,
     collections: requested ? wanted.filter((name) => requested.has(name)) : wanted,
+    withObservations: include.has("observations"),
   });
   if (!("version" in native)) return native;
 
   const kv = await pinGraphState(state);
+  const page = <T>(name: string, rows: T[]): T[] => {
+    if (requested && !requested.has(name)) return [];
+    if (data.collectionLimit === undefined) return rows;
+    const offset = data.collectionOffset ?? 0;
+    return rows.slice(offset, offset + data.collectionLimit);
+  };
   const [relations, forgotten] = await Promise.all([
     collectAll<MemoryRelation>(kv, KV.relations),
     forgottenTombstones(kv),
@@ -199,11 +217,11 @@ async function exportPortable(
   const doc = toPortableDocument({
     memories: native.memories,
     lessons: native.lessons,
-    relations,
+    relations: page("relations", relations),
     sessions: native.sessions,
     summaries: native.summaries,
     observations: native.observations,
-    tombstones: forgotten,
+    tombstones: page("tombstones", forgotten),
     include,
     exportedAt: native.exportedAt,
     paging: paged
@@ -229,75 +247,112 @@ async function importPortable(
       error: "replace is not supported for portable-agent-memory documents; use merge or skip",
     };
   }
-  const kv = await pinGraphState(state);
-  const [forgotten, lessons] = await Promise.all([
-    forgottenTombstones(kv),
-    kv.list<Lesson>(KV.lessons),
-  ]);
-  const localTombstones = new Set([
-    ...forgotten.map((tombstone) => `${tombstone.kind}:${tombstone.id}`),
-    ...lessons.filter((lesson) => lesson.deleted).map((lesson) => `lesson:${lesson.id}`),
-  ]);
-  const parsed = planPortableImport(doc, localTombstones);
-  if (!parsed.success) return parsed;
-  const { plan } = parsed;
+  return withKeyedLock(PORTABLE_IMPORT_LOCK, async () => {
+    const kv = await pinGraphState(state);
+    const [forgotten, lessons] = await Promise.all([
+      forgottenTombstones(kv),
+      kv.list<Lesson>(KV.lessons),
+    ]);
+    const localTombstones = new Set([
+      ...forgotten.map((tombstone) => `${tombstone.kind}:${tombstone.id}`),
+      ...lessons.filter((lesson) => lesson.deleted).map((lesson) => `lesson:${lesson.id}`),
+    ]);
+    const parsed = planPortableImport(doc, localTombstones);
+    if (!parsed.success) return parsed;
+    const { plan } = parsed;
+    await addMissingObservationSessions(kv, plan.exportData);
 
-  const result = await importNative({ exportData: plan.exportData, strategy: strategy ?? "merge" });
-  if (!result.success) return result;
+    const result = await importNative({ exportData: plan.exportData, strategy: strategy ?? "merge" });
+    if (!result.success) return result;
 
-  let tombstonesApplied = 0;
-  const memoryIds = plan.tombstones
-    .filter((tombstone) => tombstone.kind === "memory")
-    .map((tombstone) => tombstone.id);
-  if (memoryIds.length > 0) {
-    const deleted = (await sdk.trigger({
-      function_id: "mem::governance-delete",
-      payload: { memoryIds, reason: `${PORTABLE_FORMAT} tombstone` },
-    })) as { deleted?: number } | null;
-    tombstonesApplied += deleted?.deleted ?? 0;
-  }
-  for (const tombstone of plan.tombstones) {
-    if (tombstone.kind !== "lesson") continue;
-    const lesson = await kv.get<Lesson>(KV.lessons, tombstone.id);
-    if (!lesson || lesson.deleted) continue;
-    const deleted = (await sdk.trigger({
-      function_id: "mem::lesson-delete",
-      payload: { lessonId: tombstone.id },
-    })) as { success?: boolean } | null;
-    if (deleted?.success) tombstonesApplied++;
-  }
+    const applied = { memory: [] as string[], lesson: [] as string[] };
+    const failed: string[] = [];
+    const memoryIds = plan.tombstones
+      .filter((tombstone) => tombstone.kind === "memory")
+      .map((tombstone) => tombstone.id);
+    let memoriesDeleted = 0;
+    if (memoryIds.length > 0) {
+      const deleted = (await sdk.trigger({
+        function_id: "mem::governance-delete",
+        payload: { memoryIds, reason: `${PORTABLE_FORMAT} tombstone` },
+      })) as { deleted?: number; failures?: Array<{ id: string }> } | null;
+      const failures = new Set((deleted?.failures ?? []).map((failure) => failure.id));
+      memoriesDeleted = deleted?.deleted ?? 0;
+      for (const id of memoryIds) (failures.has(id) ? failed : applied.memory).push(id);
+    }
+    let lessonsDeleted = 0;
+    for (const tombstone of plan.tombstones) {
+      if (tombstone.kind !== "lesson") continue;
+      const lesson = await kv.get<Lesson>(KV.lessons, tombstone.id);
+      if (!lesson || lesson.deleted) {
+        applied.lesson.push(tombstone.id);
+        continue;
+      }
+      const deleted = (await sdk
+        .trigger({ function_id: "mem::lesson-delete", payload: { lessonId: tombstone.id } })
+        .catch(() => null)) as { success?: boolean } | null;
+      if (deleted?.success) {
+        lessonsDeleted++;
+        applied.lesson.push(tombstone.id);
+      } else {
+        failed.push(tombstone.id);
+      }
+    }
 
-  for (const kind of ["memory", "lesson"] as const) {
-    const ids = plan.tombstones.filter((tombstone) => tombstone.kind === kind).map((tombstone) => tombstone.id);
-    if (ids.length === 0) continue;
-    await recordAudit(kv, "forget", "mem::import", ids, {
-      resource: kind,
-      reason: `${PORTABLE_FORMAT} tombstone`,
-      producer: String(doc.producer.name).slice(0, 128),
+    for (const kind of ["memory", "lesson"] as const) {
+      if (applied[kind].length === 0) continue;
+      await recordAudit(kv, "forget", "mem::import", applied[kind], {
+        resource: kind,
+        reason: `${PORTABLE_FORMAT} tombstone`,
+        producer: String(doc.producer.name).slice(0, 128),
+      });
+    }
+
+    const knownRelations = new Set(
+      (await collectAll<MemoryRelation>(kv, KV.relations)).map(relationKey),
+    );
+    let relationsImported = 0;
+    for (const { key, relation } of plan.relations) {
+      if (knownRelations.has(key)) continue;
+      await withKeyedLock(`mem:relation:${key}`, async () => {
+        if (await kv.get(KV.relations, key)) return;
+        await kv.set(KV.relations, key, relation);
+        knownRelations.add(key);
+        relationsImported++;
+      });
+    }
+
+    return {
+      ...result,
+      ...(failed.length > 0
+        ? {
+            success: false,
+            error: `${failed.length} tombstone(s) could not be applied; the items are still stored`,
+            tombstoneFailures: failed,
+          }
+        : {}),
+      format: PORTABLE_FORMAT,
+      relations: relationsImported,
+      tombstonesApplied: memoriesDeleted + lessonsDeleted,
+      recordsSkipped: plan.skipped,
+    };
+  });
+}
+
+async function addMissingObservationSessions(kv: StateKV, exportData: ExportData): Promise<void> {
+  const known = new Set(exportData.sessions.map((session) => session.id));
+  for (const [sessionId, rows] of Object.entries(exportData.observations)) {
+    if (known.has(sessionId) || (await kv.get(KV.sessions, sessionId))) continue;
+    const startedAt = rows.map((row) => row.timestamp).sort()[0] ?? exportData.exportedAt;
+    exportData.sessions.push({
+      id: sessionId,
+      project: "imported",
+      cwd: "",
+      startedAt,
+      status: "completed",
+      observationCount: rows.length,
     });
   }
-
-  const knownRelations = new Set(
-    (await collectAll<MemoryRelation>(kv, KV.relations)).map(relationKey),
-  );
-  let relationsImported = 0;
-  for (const { key, relation } of plan.relations) {
-    if (knownRelations.has(key)) continue;
-    await withKeyedLock(`mem:relation:${key}`, async () => {
-      if (await kv.get(KV.relations, key)) return;
-      await kv.set(KV.relations, key, relation);
-      knownRelations.add(key);
-      relationsImported++;
-    });
-  }
-
-  return {
-    ...result,
-    format: PORTABLE_FORMAT,
-    relations: relationsImported,
-    tombstonesApplied,
-    recordsSkipped: plan.skipped,
-  };
 }
 
 export function registerExportImportFunction(sdk: IIIClient, state: StateKV): void {
@@ -358,7 +413,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       if (!budget.fits(summaries)) return refuse("summaries");
 
       const observations: Record<string, CompressedObservation[]> = {};
-      for (const session of paginatedSessions) {
+      for (const session of data?.withObservations === false ? [] : paginatedSessions) {
         const obs = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
         if (obs.length === 0) continue;
         if (!budget.fits(obs, session.id)) return refuse("observations");
