@@ -407,6 +407,20 @@ def smoke_unit_tests(scorer):
                 self.assertEqual(api.call_count, 2)
 
     class SampleBudgetTest(unittest.TestCase):
+        def test_resume_allows_local_answers_before_first_judge_charge(self):
+            from tempfile import TemporaryDirectory
+            from sample import Budget, ensure_reader_only
+
+            with TemporaryDirectory() as directory:
+                out = Path(directory)
+                budget = Budget(out / "spend.json")
+                write_rows(out / "answers.jsonl", [{"answer": "reader answer"}])
+                budget.charge("anthropic", 1, 1, lambda: (None, dict(input=1, output=1)))
+                ensure_reader_only(out, Budget(budget.path, resume=True))
+                budget.charge("openai", 1, 1, lambda: (None, dict(input=1, output=1)))
+                with self.assertRaisesRegex(ValueError, "judging has begun"):
+                    ensure_reader_only(out, Budget(budget.path, resume=True))
+
         def test_resume_preserves_spend_and_requires_exact_reader_identity(self):
             from tempfile import TemporaryDirectory
             from sample import Budget, OPENAI_CAP, ReaderCheckpoint

@@ -196,6 +196,11 @@ def judge_text(generate, kind=None):
     raise RuntimeError("Judge returned no usable output after retry")
 
 
+def ensure_reader_only(out, budget):
+    if budget.usage.get("openai") or any((out / name).exists() for name in ("results.json", "summary.json")):
+        raise ValueError("Cannot resume a sample after paid judging has begun")
+
+
 def execute(cache, retrieval, out, preflight, resume=False):
     import httpx
     import tiktoken
@@ -223,14 +228,13 @@ def execute(cache, retrieval, out, preflight, resume=False):
     prompts_path = release.pinned_file(cache / "reader_prompts.py", release.PROMPTS_URL, release.PROMPTS_SHA)
     prompts = run.load_prompts(prompts_path)
     checkpoint = ReaderCheckpoint(out / "reader-checkpoint.ndjson", resume=resume)
+    budget = Budget(out / "spend.json", resume=resume)
     if resume:
-        if any((out / f).exists() for f in ("answers.jsonl", "results.json", "summary.json")):
-            raise ValueError("Cannot resume a sample with an existing paid submission or result")
+        ensure_reader_only(out, budget)
         original = json.loads((out / "manifest.json").read_text())
         if (original["dataset"]["sha256"] != release.ARCHIVE_SHA or original["question_ids"] != ids
                 or original["retrieval"]["path"] != str(retrieval)):
             raise ValueError("Cannot resume with different dataset, questions, or retrieval")
-    budget = Budget(out / "spend.json", resume=resume)
     wanted = {d for qid in ids for d in [*ranked[qid], *questions[qid]["expected_doc_ids"]]}
     index = copy_sample_sources(retrieval, out, index, wanted)
     run.write_json(out / "uuid-index.json", index)
