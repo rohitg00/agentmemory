@@ -1,6 +1,7 @@
 import { MAINTAINER, RESEARCH, SITE_URL, type Paper } from "./site";
 import { LLM_WIKI_V2 } from "./posts/llm-wiki-v2";
 import { BEAT_GREP_FIRST } from "./posts/beat-grep-first";
+import { MEMORY_IS_CONTEXT_TOO } from "./posts/memory-is-context-too";
 
 export const CATEGORIES = [
   { slug: "research", label: "Research" },
@@ -59,6 +60,19 @@ export interface ScatterChart {
   sources: Source[];
 }
 
+export interface DiagramPanel {
+  title: string;
+  agents: string[];
+  stores: string[];
+  note: string;
+}
+
+export interface Diagram {
+  title: string;
+  panels: DiagramPanel[];
+  caption: string;
+}
+
 export type Block =
   | { kind: "p"; text: string }
   | { kind: "h2"; text: string }
@@ -66,6 +80,7 @@ export type Block =
   | { kind: "list"; items: string[]; ordered?: boolean }
   | { kind: "bars"; chart: BarChart }
   | { kind: "scatter"; chart: ScatterChart }
+  | { kind: "diagram"; diagram: Diagram }
   | { kind: "table"; caption: string; head: string[]; rows: string[][] }
   | { kind: "code"; text: string; lang?: string }
   | { kind: "quote"; text: string; cite: string }
@@ -95,7 +110,7 @@ export interface Post {
   ps?: string;
 }
 
-export const POSTS: Post[] = [LLM_WIKI_V2, BEAT_GREP_FIRST].sort(
+export const POSTS: Post[] = [LLM_WIKI_V2, BEAT_GREP_FIRST, MEMORY_IS_CONTEXT_TOO].sort(
   (a, b) => b.date.localeCompare(a.date) || b.order - a.order,
 );
 
@@ -226,6 +241,8 @@ function blockText(b: Block): string {
     case "bars":
     case "scatter":
       return `${b.chart.title} ${b.chart.caption}`;
+    case "diagram":
+      return [b.diagram.title, ...b.diagram.panels.flatMap((p) => [p.title, p.note]), b.diagram.caption].join(" ");
     case "table":
       return [b.caption, ...b.head, ...b.rows.flat()].join(" ");
     case "papers":
@@ -302,6 +319,14 @@ function blockMarkdown(b: Block): string {
         mdText(b.chart.caption),
         "",
         `Sources: ${b.chart.sources.map((s) => `[${s.label}](${s.href})`).join(" · ")}`,
+      ].join("\n");
+    case "diagram":
+      return [
+        `**${b.diagram.title}**`,
+        "",
+        ...b.diagram.panels.map((p) => `- ${p.title}: ${p.agents.join(", ")} → ${p.stores.join(", ")}. ${mdText(p.note)}`),
+        "",
+        mdText(b.diagram.caption),
       ].join("\n");
     case "table":
       return [

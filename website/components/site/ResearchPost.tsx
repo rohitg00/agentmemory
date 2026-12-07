@@ -20,7 +20,7 @@ import {
 import { Nav } from "./Nav";
 import { Footer } from "./Footer";
 import { PaperList } from "./Research";
-import { BarRows, Figure, Scatter } from "./ResearchCharts";
+import { BarRows, Figure, Scatter, StoreDiagram } from "./ResearchCharts";
 import { RssLine } from "./ResearchList";
 import { CopyButton, TocSpy } from "./client";
 import s from "./ResearchBlog.module.css";
@@ -85,6 +85,12 @@ function BlockView({ block, k, id }: { block: Block; k: string; id?: string }) {
       return (
         <Figure caption={rich(block.chart.caption, k)}>
           <Scatter chart={block.chart} id={k} />
+        </Figure>
+      );
+    case "diagram":
+      return (
+        <Figure caption={rich(block.diagram.caption, k)}>
+          <StoreDiagram diagram={block.diagram} />
         </Figure>
       );
     case "table":

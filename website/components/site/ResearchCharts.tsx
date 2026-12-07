@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { scatterPercent, type BarChart, type ScatterChart } from "@/lib/research";
+import { scatterPercent, type BarChart, type Diagram, type DiagramPanel, type ScatterChart } from "@/lib/research";
 import s from "./ResearchBlog.module.css";
 
 export function Figure({ caption, children }: { caption: ReactNode; children: ReactNode }) {
@@ -107,6 +107,63 @@ export function Scatter({ chart, id }: { chart: ScatterChart; id: string }) {
           </span>
         ))}
       </p>
+    </>
+  );
+}
+
+const DW = 320;
+const DH = 168;
+const BOX_H = 36;
+const GAP = 16;
+
+function Box({ x, y, w, text, className }: { x: number; y: number; w: number; text: string; className: string }) {
+  return (
+    <g>
+      <rect className={className} x={x + 0.5} y={y + 0.5} width={w - 1} height={BOX_H} rx="6" />
+      <text className={s.boxText} x={x + w / 2} y={y + BOX_H / 2 + 1} textAnchor="middle" dominantBaseline="middle">
+        {text}
+      </text>
+    </g>
+  );
+}
+
+function PanelFlow({ panel }: { panel: DiagramPanel }) {
+  const shared = panel.stores.length === 1;
+  const slot = (count: number) => (DW - GAP * (count - 1)) / count;
+  const agentW = slot(panel.agents.length);
+  const storeW = slot(panel.stores.length);
+  const storeY = DH - BOX_H - 1;
+  const label = `${panel.title}: ${panel.agents.join(", ")} connect to ${panel.stores.join(", ")}.`;
+  return (
+    <div className={s.panel}>
+      <p className={s.panelTitle}>{panel.title}</p>
+      <svg className={s.diagramSvg} viewBox={`0 0 ${DW} ${DH}`} role="img" aria-label={label}>
+        {panel.agents.map((_, i) => {
+          const from = i * (agentW + GAP) + agentW / 2;
+          const to = shared ? DW / 2 + (i - (panel.agents.length - 1) / 2) * 40 : i * (storeW + GAP) + storeW / 2;
+          return <line key={`l${i}`} className={shared ? s.linkShared : s.link} x1={from} y1={BOX_H + 1} x2={to} y2={storeY} />;
+        })}
+        {panel.agents.map((agent, i) => (
+          <Box key={`a${i}`} x={i * (agentW + GAP)} y={0} w={agentW} text={agent} className={s.agentBox} />
+        ))}
+        {panel.stores.map((store, i) => (
+          <Box key={`s${i}`} x={i * (storeW + GAP)} y={storeY} w={storeW} text={store} className={shared ? s.storeShared : s.storeLocked} />
+        ))}
+      </svg>
+      <p className={s.panelNote}>{panel.note}</p>
+    </div>
+  );
+}
+
+export function StoreDiagram({ diagram }: { diagram: Diagram }) {
+  return (
+    <>
+      <p className={s.chartTitle}>{diagram.title}</p>
+      <div className={s.diagram}>
+        {diagram.panels.map((panel) => (
+          <PanelFlow key={panel.title} panel={panel} />
+        ))}
+      </div>
     </>
   );
 }

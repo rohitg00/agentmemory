@@ -567,6 +567,70 @@
   fill: var(--accent);
 }
 
+.diagram {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--s-5);
+}
+
+.panel {
+  display: grid;
+  gap: var(--s-3);
+  align-content: start;
+}
+
+.panelTitle {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.panelNote {
+  margin: 0;
+  font-size: var(--t-14);
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.diagramSvg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.agentBox {
+  fill: var(--surface);
+  stroke: var(--line-2);
+}
+
+.storeLocked {
+  fill: var(--sunk);
+  stroke: var(--faint);
+  stroke-dasharray: 4 3;
+}
+
+.storeShared {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.link {
+  stroke: var(--faint);
+  stroke-width: 1.5;
+}
+
+.linkShared {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.boxText {
+  fill: var(--ink);
+  font-family: var(--font-mono), monospace;
+  font-size: 12px;
+}
+
 .scatterWrap {
   overflow-x: auto;
 }

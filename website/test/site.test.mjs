@@ -543,6 +543,17 @@ describe("research", () => {
     for (const value of ["90%", "73%", "53%", "28%"]) assert.ok(wiki.includes(value), value);
   });
 
+  test("the memory post draws its diagram with a caption and a text alternative", async () => {
+    const html = await accept("/research/memory-is-context-too", "text/html").then((r) => r.text());
+    const labels = [...html.matchAll(/<svg[^>]*role="img"[^>]*aria-label="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(labels.length, 2);
+    assert.ok(labels[1].includes("Your memory, on your machine"));
+    assert.ok(html.includes("Schematic, not a measurement."));
+    assert.ok(html.includes('href="https://interoperable-context.org/letter"'));
+    const md = await accept("/research/memory-is-context-too", "text/markdown").then((r) => r.text());
+    assert.ok(md.includes("- Owned by the user: Agent A, Agent B, Agent C → Your memory, on your machine."));
+  });
+
   test("the LLM Wiki v2 post points search engines at the original essay", async () => {
     const html = await accept("/research/llm-wiki-v2", "text/html").then((r) => r.text());
     assert.ok(html.includes('<link rel="canonical" href="https://rohitghumare.com/blog/llm-wiki-v2/"/>'));
