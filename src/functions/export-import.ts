@@ -1,4 +1,5 @@
 import { pinGraphState } from "../state/graph-generation.js";
+import { supersededAt } from "../state/memory-utils.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
@@ -187,7 +188,7 @@ function normalizedPaging(data: NativeExportOptions): { limit?: number; offset: 
   const limit = Number(data.collectionLimit);
   const offset = Number(data.collectionOffset);
   return {
-    ...(Number.isFinite(limit) && limit > 0 ? { limit: Math.floor(limit) } : {}),
+    ...(Number.isFinite(limit) && limit >= 1 ? { limit: Math.floor(limit) } : {}),
     offset: Number.isFinite(offset) && offset >= 0 ? Math.floor(offset) : 0,
   };
 }
@@ -271,7 +272,7 @@ async function exportPortable(
   const gone = new Set(tombstones.map((tombstone) => `${tombstone.kind}:${tombstone.id}`));
   const sessions = sessionsWanted ? native.sessions : [];
   const summaries = (
-    await Promise.all(sessions.map((session) => kv.get<SessionSummary>(KV.summaries, session.id).catch(() => null)))
+    await Promise.all(sessions.map((session) => kv.get<SessionSummary>(KV.summaries, session.id)))
   ).filter((summary): summary is SessionSummary => summary !== null);
   const doc = toPortableDocument({
     memories: native.memories.filter((memory) => !gone.has(`memory:${memory.id}`)),
@@ -320,14 +321,18 @@ async function importPortable(
     const result = await importNative({ exportData: plan.exportData, strategy: strategy ?? "merge" });
     if (!result.success) return result;
 
-    const written = new Set([
-      ...plan.exportData.memories.map((memory) => `memory:${memory.id}`),
-      ...(plan.exportData.lessons ?? []).map((lesson) => `lesson:${lesson.id}`),
+    const written = new Map<string, Memory | Lesson>([
+      ...plan.exportData.memories.map((memory) => [`memory:${memory.id}`, memory] as const),
+      ...(plan.exportData.lessons ?? []).map((lesson) => [`lesson:${lesson.id}`, lesson] as const),
     ]);
     const planned = new Set(plan.tombstones.map((tombstone) => `${tombstone.kind}:${tombstone.id}`));
     for (const tombstone of await auditTombstones(kv)) {
       const key = `${tombstone.kind}:${tombstone.id}`;
-      if (tombstone.deletedAt < startedAt || !written.has(key) || planned.has(key)) continue;
+      const imported = written.get(key);
+      if (tombstone.deletedAt < startedAt || !imported || planned.has(key)) continue;
+      const scope = tombstone.kind === "memory" ? KV.memories : KV.lessons;
+      const current = await kv.get<Memory | Lesson>(scope, tombstone.id);
+      if (current && !sameImportedRecord(current, imported)) continue;
       plan.tombstones.push({ kind: tombstone.kind, id: tombstone.id });
       planned.add(key);
     }
@@ -409,6 +414,14 @@ async function importPortable(
   });
 }
 
+function sameImportedRecord(current: Memory | Lesson, imported: Memory | Lesson): boolean {
+  return (
+    current.updatedAt === imported.updatedAt &&
+    current.content === imported.content &&
+    !(current as Lesson).deleted
+  );
+}
+
 async function demoteSuperseded(kv: StateKV, imported: Memory[]): Promise<number> {
   const touched = new Set(imported.flatMap((memory) => [memory.id, ...(memory.supersedes ?? [])]));
   const replaced = new Set(
@@ -420,7 +433,11 @@ async function demoteSuperseded(kv: StateKV, imported: Memory[]): Promise<number
     await withKeyedLock("mem:remember", async () => {
       const memory = await kv.get<Memory>(KV.memories, id);
       if (!memory || memory.isLatest === false) return;
-      await kv.set(KV.memories, id, { ...memory, isLatest: false });
+      await kv.set(KV.memories, id, {
+        ...memory,
+        isLatest: false,
+        updatedAt: supersededAt(memory.updatedAt, new Date().toISOString()),
+      });
       unindexMemory(id);
       demoted++;
     });

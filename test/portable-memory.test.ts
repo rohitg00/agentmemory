@@ -414,6 +414,15 @@ describe("portable export", () => {
     expect(doc["x-agentmemory"]?.collectionPagination).toMatchObject({ offset: 1, limit: 1, hasMore: true });
   });
 
+  it("treats a page size below one as no paging", async () => {
+    const { kv, sdk } = setup();
+    await seedAndForget(kv, sdk);
+    const doc = await exportPortable(sdk, { collectionLimit: 0.5 });
+    expect(byKind(doc, "memory").filter((record) => !record.deletedAt)).toHaveLength(3);
+    expect(doc.records.filter((record) => record.deletedAt)).toHaveLength(2);
+    expect(doc["x-agentmemory"]).toBeUndefined();
+  });
+
   it("scrubs secrets that sit in dictionary keys", async () => {
     const { kv, sdk } = setup();
     await kv.set(KV.memories, "mem_keys", {
@@ -787,6 +796,69 @@ describe("portable import", () => {
     expect(fired).toBe(true);
     expect(result.success).toBe(true);
     expect(await kv.get(KV.memories, kept.id)).toBeNull();
+  });
+
+  it("does not erase a lesson the user saved again after a mid-import delete", async () => {
+    const { kv, sdk } = setup();
+    const doc = {
+      format: PORTABLE_FORMAT,
+      version: "0.1",
+      exportedAt: "2026-12-07T00:00:00.000Z",
+      producer: { name: "agentmemory" },
+      records: [{ id: lesson.id, kind: "lesson", createdAt: lesson.createdAt, updatedAt: lesson.updatedAt, text: lesson.content }],
+    };
+    const set = kv.set.bind(kv);
+    let fired = false;
+    kv.set = (async (scope: string, key: string, value: unknown) => {
+      const result = await set(scope, key, value);
+      if (!fired && (value as { operation?: string } | null)?.operation === "import") {
+        fired = true;
+        await sdk.trigger("mem::lesson-delete", { lessonId: lesson.id });
+        await set(KV.lessons, lesson.id, { ...lesson, content: "saved again", updatedAt: "2026-12-08T00:00:00.000Z" });
+      }
+      return result;
+    }) as typeof kv.set;
+
+    await sdk.trigger("mem::import", { exportData: doc });
+
+    expect(fired).toBe(true);
+    expect(await kv.get(KV.lessons, lesson.id)).toMatchObject({ content: "saved again" });
+    expect(await kv.get<Lesson>(KV.lessons, lesson.id)).not.toHaveProperty("deleted", true);
+  });
+
+  it("gives a demoted memory a newer updatedAt for mesh sync", async () => {
+    const { kv, sdk } = setup();
+    await kv.set(KV.memories, older.id, { ...structuredClone(older), isLatest: true });
+    await sdk.trigger("mem::import", {
+      exportData: {
+        format: PORTABLE_FORMAT,
+        version: "0.1",
+        exportedAt: "2026-12-07T00:00:00.000Z",
+        producer: { name: "agentmemory" },
+        records: [{ id: "mem_new", kind: "memory", createdAt: "2026-12-07T00:00:00.000Z", text: "Use pnpm", supersedes: [older.id] }],
+      },
+    });
+    const demoted = await kv.get<Memory>(KV.memories, older.id);
+    expect(demoted?.isLatest).toBe(false);
+    expect(Date.parse(demoted!.updatedAt)).toBeGreaterThan(Date.parse(older.updatedAt));
+  });
+
+  it("keeps edited session text when there is no stored summary object", async () => {
+    const { kv, sdk } = setup();
+    await sdk.trigger("mem::import", {
+      exportData: {
+        format: PORTABLE_FORMAT,
+        version: "0.1",
+        exportedAt: "2026-12-07T00:00:00.000Z",
+        producer: { name: "agentmemory" },
+        records: [
+          { id: "ses_a", kind: "session", createdAt: "2026-12-07T00:00:00.000Z", text: "new", "x-agentmemory": { summary: "old" } },
+          { id: "ses_b", kind: "session", createdAt: "2026-12-07T00:00:00.000Z", text: "kept", "x-agentmemory": { sessionSummary: { title: "broken" } } },
+        ],
+      },
+    });
+    expect((await kv.get<Session>(KV.sessions, "ses_a"))?.summary).toBe("new");
+    expect((await kv.get<Session>(KV.sessions, "ses_b"))?.summary).toBe("kept");
   });
 
   it("demotes memories that a foreign record supersedes, in either page order", async () => {

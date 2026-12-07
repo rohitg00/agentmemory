@@ -557,6 +557,18 @@ export function planPortableImport(
       relations.push({ key: relationKey(relation), relation });
     } else if (kind === "session") {
       const { sessionSummary, ...sessionVendor } = vendor;
+      const validSummary = sessionSummaryFrom(
+        sessionSummary && typeof sessionSummary === "object"
+          ? {
+              ...sessionSummary,
+              ...(optionalString(record.title) ? { title: record.title } : {}),
+              ...(text !== undefined ? { narrative: text } : {}),
+              ...(files ? { filesModified: files } : {}),
+            }
+          : undefined,
+        id,
+        project ?? "imported",
+      );
       exportData.sessions.push(withoutUndefined({
         ...sessionVendor,
         id,
@@ -571,20 +583,10 @@ export function planPortableImport(
         observationCount: typeof sessionVendor.observationCount === "number" ? sessionVendor.observationCount : 0,
         tags,
         agentId: agent,
-        summary: typeof sessionVendor.summary === "string" ? sessionVendor.summary : sessionSummary ? undefined : text,
+        summary: validSummary
+          ? optionalString(sessionVendor.summary)
+          : text ?? optionalString(sessionVendor.summary),
       }) as Session);
-      const validSummary = sessionSummaryFrom(
-        sessionSummary && typeof sessionSummary === "object"
-          ? {
-              ...sessionSummary,
-              ...(optionalString(record.title) ? { title: record.title } : {}),
-              ...(text !== undefined ? { narrative: text } : {}),
-              ...(files ? { filesModified: files } : {}),
-            }
-          : undefined,
-        id,
-        project ?? "imported",
-      );
       if (validSummary) exportData.summaries.push(validSummary);
     } else {
       const sessionId = optionalString(provenance.sessionId);

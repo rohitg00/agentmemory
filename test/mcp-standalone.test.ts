@@ -448,6 +448,9 @@ describe("handleToolCall", () => {
       handleToolCall("memory_export", { format: "portable-agent-memory", include: "observations" }, kv),
     ).rejects.toThrow("needs a running agentmemory server");
     await expect(
+      handleToolCall("memory_export", { format: "portable-agent-memory", collections: "tombstones" }, kv),
+    ).rejects.toThrow("need a running agentmemory server");
+    await expect(
       handleToolCall("memory_export", { format: "portable-agent-memory", include: "audit" }, kv),
     ).rejects.toThrow("Unsupported include");
   });

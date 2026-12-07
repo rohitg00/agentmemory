@@ -506,6 +506,9 @@ async function handleLocal(
       const memories = await liveLocalMemories(kvInstance);
       const sessions = await kvInstance.list<Session>("mem:sessions");
       if (!v.portableInclude) return textResponse({ version: VERSION, memories, sessions }, true);
+      if (v.exportQuery && /(^|&)(maxSessions|offset|collectionLimit|collectionOffset|collections)=/.test(v.exportQuery)) {
+        throw new Error("paging and collections for a portable export need a running agentmemory server");
+      }
       if (v.portableInclude.includes("observations")) {
         throw new Error("include=observations needs a running agentmemory server; the local fallback store has no observations");
       }
