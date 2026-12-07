@@ -181,15 +181,8 @@ class JudgeHealth:
                     if not completed:
                         raise RuntimeError("OpenAI judge stream ended without completion")
                     if requires_verdict:
-                        from src.utils.json_extraction import extract_json_from_response
-
-                        try:
-                            output = "".join(event.delta for event in events if event.type == "response.output_text.delta")
-                            parsed = json.loads(extract_json_from_response(output.strip()))
-                        except ValueError:
-                            parsed = None
-                        verdict = parsed.get("aligned") if isinstance(parsed, dict) else None
-                        if not isinstance(verdict, str) or verdict.strip().lower() not in {"yes", "no"}:
+                        output = "".join(event.delta for event in events if event.type == "response.output_text.delta")
+                        if not has_correctness_verdict(output):
                             self._attempt.failed = False
                             return
                         yield from events
@@ -206,6 +199,17 @@ class JudgeHealth:
             raise RuntimeError("OpenAI judge request failed; no benchmark score published")
         if self._missing_verdict.is_set():
             raise RuntimeError("OpenAI judge did not return a parsed correctness verdict; no benchmark score published")
+
+
+def has_correctness_verdict(output):
+    from src.utils.json_extraction import extract_json_from_response
+
+    try:
+        parsed = json.loads(extract_json_from_response(output.strip()))
+    except ValueError:
+        return False
+    verdict = parsed.get("aligned") if isinstance(parsed, dict) else None
+    return isinstance(verdict, str) and verdict.strip().lower() in {"yes", "no"}
 
 
 def run_scorer(out, scorer, questions_file, answers, mock=None, *, judge=None, consensus=None):
@@ -417,9 +421,29 @@ def smoke_unit_tests(scorer):
                 self.assertEqual(judge_text(generate), "valid text")
                 self.assertEqual(generate.call_count, 2)
             generate = Mock(side_effect=[refused, empty])
-            with self.assertRaisesRegex(RuntimeError, "empty output after retry"):
+            with self.assertRaisesRegex(RuntimeError, "no usable output after retry"):
                 judge_text(generate)
             self.assertEqual(generate.call_count, 2)
+
+        def test_sample_judge_retries_unparseable_verdicts(self):
+            from sample import judge_text
+            from types import SimpleNamespace
+            from unittest.mock import Mock
+
+            def response(output):
+                return SimpleNamespace(status="completed", output=[], output_text=output)
+
+            for kind, bad, valid in (
+                ("correctness", "{}", '{"aligned":"no"}'),
+                ("fact", "Cannot determine", "no"),
+            ):
+                generate = Mock(side_effect=[response(bad), response(valid)])
+                self.assertEqual(judge_text(generate, kind), valid)
+                self.assertEqual(generate.call_count, 2)
+                generate = Mock(return_value=response(bad))
+                with self.assertRaisesRegex(RuntimeError, "no usable output after retry"):
+                    judge_text(generate, kind)
+                self.assertEqual(generate.call_count, 2)
 
         def test_sample_documents_are_copied_only_from_corpus_sources(self):
             from tempfile import TemporaryDirectory

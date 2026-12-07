@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -109,7 +110,7 @@ def copy_sample_sources(retrieval, out, index, wanted):
     return selected
 
 
-def judge_text(generate):
+def judge_text(generate, kind=None):
     for _ in range(2):
         response = generate()
         if response.status != "completed":
@@ -119,9 +120,15 @@ def judge_text(generate):
             for item in response.output if item.type == "message"
             for part in item.content
         )
-        if not refused and response.output_text.strip():
-            return response.output_text
-    raise RuntimeError("Judge refused or produced empty output after retry")
+        output = response.output_text.strip()
+        if refused or not output:
+            continue
+        if kind == "correctness" and not run.has_correctness_verdict(output):
+            continue
+        if kind == "fact" and not re.fullmatch(r"(?:yes|no)[.!]?", output.splitlines()[0].strip(), re.IGNORECASE):
+            continue
+        return response.output_text
+    raise RuntimeError("Judge returned no usable output after retry")
 
 
 def execute(cache, retrieval, out, preflight):
@@ -242,12 +249,13 @@ def execute(cache, retrieval, out, preflight):
 
         def create(**params):
             prompt = params["input"][0]["content"]
-            output_limit = next((limit for prefix, limit in (
-                ("Strip all citations", JUDGE_LIMITS["citations"]),
-                ("You are a precise and detail-oriented document evaluation expert", JUDGE_LIMITS["documents"]),
-                ("You are an answer validator", JUDGE_LIMITS["fact"]),
-                ("You are a wholistic", JUDGE_LIMITS["correctness"]),
-            ) if prompt.startswith(prefix)), 1700)
+            kind = next((kind for prefix, kind in (
+                ("Strip all citations", "citations"),
+                ("You are a precise and detail-oriented document evaluation expert", "documents"),
+                ("You are an answer validator", "fact"),
+                ("You are a wholistic", "correctness"),
+            ) if prompt.startswith(prefix)), None)
+            output_limit = JUDGE_LIMITS.get(kind, 1700)
             count = openai.responses.input_tokens.count(
                 model=run.MODEL, input=params["input"], reasoning={"effort": "medium"},
             ).input_tokens
@@ -262,7 +270,7 @@ def execute(cache, retrieval, out, preflight):
                 return response, dict(input=response.usage.input_tokens, output=response.usage.output_tokens,
                                       cached=response.usage.input_tokens_details.cached_tokens)
 
-            output = judge_text(lambda: budget.charge("openai", count + 8, output_limit, request))
+            output = judge_text(lambda: budget.charge("openai", count + 8, output_limit, request), kind)
             return contextlib.nullcontext(iter([
                 SimpleNamespace(type="response.output_text.delta", delta=output),
                 SimpleNamespace(type="response.completed"),
