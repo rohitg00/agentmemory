@@ -214,12 +214,13 @@ def run_scorer(out, scorer, questions_file, answers, mock=None, *, judge=None, c
 
     health = None if mock else JudgeHealth(judge or scorer.get_llm)
     judge_factory = mock.factory if mock else health.factory
-    answers_file = out / "answers.jsonl"
+    prefix = "mock-" if mock else ""
+    answers_file = out / (prefix + "answers.jsonl")
     write_rows(answers_file, answers)
-    results_file = out / ("mock-results.json" if mock else "results.json")
+    results_file = out / (prefix + "results.json")
     pending_file = out / (".pending-" + results_file.name)
     sys.argv = [release.SCORER, "--questions-file", str(questions_file), "--answers-file", str(answers_file),
-                "--results-file", str(pending_file), "--updated-questions-file", str(out / "questions-updated.jsonl"),
+                "--results-file", str(pending_file), "--updated-questions-file", str(out / (prefix + "questions-updated.jsonl")),
                 "--uuid-index-cache-file", str(out / "uuid-index.json")]
     with contextlib.ExitStack() as stack:
         if consensus:
@@ -457,6 +458,22 @@ def smoke_unit_tests(scorer):
                     budget.charge("openai", 1, 1, lambda: self.fail("dispatched over cap"))
                 self.assertEqual(budget.spent["openai"], OPENAI_CAP - rate_out)
                 self.assertEqual(budget.usage["openai"], dict(input=1, output=1))
+
+        def test_mock_scorer_does_not_create_paid_submission_or_corrections(self):
+            from tempfile import TemporaryDirectory
+
+            with TemporaryDirectory() as directory:
+                out = Path(directory)
+                def score():
+                    self.assertEqual(Path(sys.argv[sys.argv.index("--updated-questions-file") + 1]).name,
+                                     "mock-questions-updated.jsonl")
+                    destination = Path(sys.argv[sys.argv.index("--results-file") + 1])
+                    write_json(destination, dict(aggregate_stats=dict(skipped_rows=0, completed_questions=1)))
+
+                with patch.object(scorer, "main", side_effect=score):
+                    run_scorer(out, scorer, out / "questions.jsonl", [{"answer": "reference"}], MockJudge(len))
+                self.assertTrue((out / "mock-answers.jsonl").exists())
+                self.assertFalse((out / "answers.jsonl").exists())
 
     suite = unittest.TestSuite(map(unittest.defaultTestLoader.loadTestsFromTestCase,
                                    (OfficialScorerTest, CorpusIndexTest, JudgeHealthTest, ReaderCacheTest, SampleBudgetTest)))
