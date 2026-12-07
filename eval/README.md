@@ -171,6 +171,10 @@ Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` 
 
 LongMemEval-S follows `run_generation.py` exactly: `nl` history renders each turn as `role: content`, `json` renders the session's turns with Python's `json.dumps`, and the answer budget is 500 tokens (800 with `--cot`). `--con` first asks the reader model for a reading note on each retrieved session with the official chain-of-note prompt (500 tokens each), then answers from those notes; the notes are kept per question under `notes` in `receipts.ndjson` and counted under `usage.notes` in `summary.json`.
 
+LoCoMo's `--categories 1,3` selects multi-hop and open-domain questions from the pinned dataset before stratification or limiting. The manifest records the selected categories and question IDs and marks it as a subset.
+
+LoCoMo defaults to `--locomo-reader v2`, which asks for complete answers across sessions and permits grounded inference. It changes the historical reader protocol, so the summary marks it as non-leaderboard-comparable. Use `--locomo-reader v1` to reproduce the historical reader prompt. Both versions use the same Mem0 judge prompt.
+
 Every run directory holds:
 
 - `manifest.json`: git revision and dirty flag, source and dependency digests, exact invocation, dataset URL, revision, expected and actual SHA256, adapter, `k`, reader and judge model IDs, prompt sources and the endpoint (no key).

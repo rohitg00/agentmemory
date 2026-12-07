@@ -10,6 +10,7 @@ import {
 import { ensureDataset, type DatasetSpec } from "../eval/runner/qa/datasets.js";
 import { beam, eventOrderingTau, parseNugget, summarizeBeam } from "../eval/runner/qa/beam.js";
 import { BEAM_CHUNK_CHARS, BEAM_TIERS, beamHaystack, beamQuestions, loadBeam } from "../eval/runner/qa/beam-data.js";
+import { runQaCommand } from "../eval/runner/qa/command.js";
 import { porterStem } from "../eval/runner/qa/porter.js";
 import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, readerClientFromEnv, requestSettings, type ChatClient } from "../eval/runner/qa/llm.js";
 import { ADVERSARIAL_GOLD, loadLocomo } from "../eval/runner/qa/locomo.js";
@@ -225,6 +226,24 @@ describe("LoCoMo scoring", () => {
     expect(history.indexOf("early")).toBeLessThan(history.indexOf("late"));
   });
 
+  it("asks the LoCoMo reader for complete answers grounded in the dated sessions", () => {
+    const prompt = locomo().reader(item({ question: "Which sports did Ann play?", speakers: ["Ann", "Bo"] }), [
+      { sessionId: "b", timestamp: "2:00 pm on 9 May, 2023", content: "Bo: We played tennis yesterday." },
+      { sessionId: "a", timestamp: "1:56 pm on 8 May, 2023", content: "Ann: I played football." },
+    ]);
+    expect(prompt.id).toBe("locomo-reader-v2");
+    expect(prompt.text).toContain("between Ann and Bo");
+    expect(prompt.text).toContain("enumerate every distinct matching item or event across the sessions");
+    expect(prompt.text).toContain("Resolve relative time expressions against the date of the session");
+    expect(prompt.text).toContain("use well-supported inference and common knowledge");
+    expect(prompt.text).toContain('Say "not mentioned" only if there is no relevant evidence at all.');
+    expect(prompt.text).toContain("Give the shortest complete answer.");
+    expect(prompt.text).not.toContain("5-6 words");
+    expect(prompt.text).toContain("[Session date: 1:56 pm on 8 May, 2023]\nAnn: I played football.");
+    expect(prompt.text).toContain("[Session date: 2:00 pm on 9 May, 2023]\nBo: We played tennis yesterday.");
+    expect(prompt.text).toContain("Question: Which sports did Ann play?");
+  });
+
   it("normalizes and scores F1 like the reference evaluator", () => {
     expect(normalizeAnswer("The cat, and a Dog!")).toBe("cat dog");
     expect(tokenF1("running dogs", "dog runs")).toBe(1);
@@ -282,6 +301,76 @@ describe("LoCoMo scoring", () => {
     const all = loadLocomo(locomoFile(), { includeAdversarial: true });
     expect(all[2]).toMatchObject({ type: "adversarial", answer: ADVERSARIAL_GOLD, answerability: "unanswerable", goldSessionIds: [] });
   });
+
+  it("filters LoCoMo categories before stratifying and limiting the pinned selection shape", async () => {
+    const data = locomoFile();
+    const fixture = JSON.parse(readFileSync(data, "utf8"));
+    fixture[0].qa.push(
+      { category: 1, question: "What did Ann and Bo do?", answer: "A support group and a photo" },
+      { category: 3, question: "Where might Bo have been?", answer: "A lake" },
+    );
+    writeFileSync(data, JSON.stringify(fixture));
+    const out = join(temporary(), "out");
+    await runQaCommand("locomo", [
+      "--data", data, "--offline", "--allow-unpinned", "--mock", "--adapter", "bm25", "--out", out,
+      "--include-adversarial", "--categories", "1,3", "--stratify", "1", "--limit", "2", "--locomo-reader", "v1",
+    ]);
+    const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+    expect(manifest.selection).toEqual({
+      categories: [1, 3], stratify: 1, limit: 2, full: false, questions: 2, selectedQuestionIds: ["conv-1:1", "conv-1:4"],
+    });
+    const summary = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+    expect(summary.comparableBlockers).toContain("subset of the benchmark questions");
+    expect(manifest.reader.promptSource).toContain("locomo-reader-v1");
+    expect(summary.comparableBlockers).not.toContain("locomo-reader-v2 differs from the standard LoCoMo reader prompt");
+  });
+
+  it("rejects malformed, non-LoCoMo and non-opted-in adversarial category selections", async () => {
+    await expect(runQaCommand("locomo", ["--categories", "1,"])).rejects.toThrow(/comma-separated list/);
+    await expect(runQaCommand("longmemeval-s", ["--categories", "1"])).rejects.toThrow(/LoCoMo only/);
+    await expect(runQaCommand("locomo", ["--categories", "5"])).rejects.toThrow(/requires --include-adversarial/);
+  });
+
+  it("treats an explicit selection of every default LoCoMo category as full", async () => {
+    const data = locomoFile();
+    const fixture = JSON.parse(readFileSync(data, "utf8"));
+    fixture[0].qa.push(
+      { category: 3, question: "Where might Bo have been?", answer: "A lake" },
+      { category: 4, question: "What did Ann attend?", answer: "A support group" },
+    );
+    writeFileSync(data, JSON.stringify(fixture));
+    const out = join(temporary(), "out");
+    await runQaCommand("locomo", [
+      "--data", data, "--offline", "--allow-unpinned", "--mock", "--adapter", "bm25", "--out", out,
+      "--categories", "4,1,3,2,1",
+    ]);
+    const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+    expect(manifest.selection).toEqual({
+      categories: [4, 1, 3, 2], full: true, questions: 4, selectedQuestionIds: ["conv-1:0", "conv-1:1", "conv-1:3", "conv-1:4"],
+    });
+    const summary = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+    expect(summary.comparableBlockers).not.toContain("subset of the benchmark questions");
+  });
+
+  it("records both category and type filters as a subset", async () => {
+    const out = join(temporary(), "out");
+    await runQaCommand("locomo", [
+      "--data", locomoFile(), "--offline", "--allow-unpinned", "--mock", "--adapter", "bm25", "--out", out,
+      "--categories", "1,2,3,4", "--types", "multi-hop", "--locomo-reader", "v1",
+    ]);
+    const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+    expect(manifest.selection).toEqual({
+      categories: [1, 2, 3, 4], types: ["multi-hop"], full: false, questions: 1, selectedQuestionIds: ["conv-1:1"],
+    });
+    expect(manifest.reader.promptSource).toContain("locomo-reader-v1");
+    const summary = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+    expect(summary.comparableBlockers).toContain("subset of the benchmark questions");
+  });
+
+  it("rejects unsupported reader versions or a LoCoMo reader option for another benchmark", async () => {
+    await expect(runQaCommand("locomo", ["--locomo-reader", "v3"])).rejects.toThrow(/must be v1 or v2/);
+    await expect(runQaCommand("longmemeval-s", ["--locomo-reader", "v1"])).rejects.toThrow(/LoCoMo only/);
+  });
 });
 
 describe("QA pipeline receipts", () => {
@@ -298,15 +387,16 @@ describe("QA pipeline receipts", () => {
         "endpoint answered with a reader model other than the standard reader", "uses a non-standard model endpoint"] },
     { name: "custom endpoint", endpoint: "https://example.test/v1", reason: "uses a non-standard model endpoint" },
     { name: "chain-of-thought prompt", cot: true, reason: "chain-of-thought reader prompt instead of the standard prompt" },
-    { name: "adversarial LoCoMo", adversarial: true, reason: "includes LoCoMo adversarial questions" },
-  ])("assesses comparability with $name", async ({ k, reader, reported, endpoint, cot, adversarial, reason }) => {
-    const benchmark = adversarial ? locomo() : longMemEval({ cot: cot ?? false });
+    { name: "revised LoCoMo reader", locomoRun: true, reason: null },
+    { name: "adversarial LoCoMo", locomoRun: true, adversarial: true, reason: "includes LoCoMo adversarial questions" },
+  ])("assesses comparability with $name", async ({ k, reader, reported, endpoint, cot, adversarial, locomoRun, reason }) => {
+    const benchmark = locomoRun ? locomo() : longMemEval({ cot: cot ?? false });
     const client: ChatClient = {
       endpoint: endpoint ?? DEFAULT_BASE_URL,
       async complete(request) {
-        const isReader = request.maxTokens === benchmark.readerMaxTokens && (!adversarial || !request.json);
+        const isReader = request.maxTokens === benchmark.readerMaxTokens && (!locomoRun || !request.json);
         return {
-          text: isReader ? "Lot B" : adversarial ? '{"label":"CORRECT"}' : "yes",
+          text: isReader ? "Lot B" : locomoRun ? '{"label":"CORRECT"}' : "yes",
           responseModel: isReader ? reported ?? benchmark.defaultReaderModel : benchmark.defaultJudgeModel,
           usage: null, requestId: null, latencyMs: 1, attempts: 1,
         };
@@ -317,10 +407,13 @@ describe("QA pipeline receipts", () => {
       judgeModel: benchmark.defaultJudgeModel, items: [item(adversarial ? { category: 5 } : {})],
     });
     await runQa(run);
-    const source = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8")).source;
+    const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
+    const source = manifest.source;
     const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
-    const blockers = [source.dirty && "uncommitted changes in the working tree", ...[reason].flat()].filter(Boolean);
+    const blockers = [source.dirty && "uncommitted changes in the working tree",
+      locomoRun && "locomo-reader-v2 differs from the standard LoCoMo reader prompt", ...[reason].flat()].filter(Boolean);
     expect(summary).toMatchObject({ completed: 1, failed: 0, comparable: blockers.length === 0, comparableBlockers: blockers });
+    if (locomoRun) expect(manifest.reader.promptSource).toContain("agentmemory locomo-reader-v2");
   });
 
   it("writes manifest, per-question receipts, official hypotheses and summary", async () => {
