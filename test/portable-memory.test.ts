@@ -358,6 +358,22 @@ describe("portable export", () => {
     expect(beyond.records.filter((record) => record.kind === "relation" || (record.kind === "memory" && record.deletedAt))).toEqual([]);
   });
 
+  it("keeps observations when collections leaves sessions out", async () => {
+    const { kv, sdk } = setup();
+    await seed(kv);
+    const doc = await exportPortable(sdk, { include: "observations", collections: "memories" });
+    expect(byKind(doc, "observation").map((record) => record.id)).toEqual(["obs_1"]);
+    expect(byKind(doc, "session")).toEqual([]);
+  });
+
+  it("rejects a tombstone that carries content or extensions", () => {
+    const base = { format: PORTABLE_FORMAT, version: "0.1", exportedAt: "2026-12-07T00:00:00.000Z", producer: { name: "x" } };
+    const tombstone = { id: "m", kind: "memory", createdAt: "2026-12-07T00:00:00.000Z", deletedAt: "2026-12-07T00:00:00.000Z" };
+    expect(schemaErrors({ ...base, records: [tombstone] })).toEqual([]);
+    expect(schemaErrors({ ...base, records: [{ ...tombstone, "x-agentmemory": { content: "secret" } }] })).not.toEqual([]);
+    expect(schemaErrors({ ...base, records: [{ ...tombstone, category: "fact" }] })).not.toEqual([]);
+  });
+
   it("scrubs secrets that sit in dictionary keys", async () => {
     const { kv, sdk } = setup();
     await kv.set(KV.memories, "mem_keys", {
@@ -495,7 +511,11 @@ describe("portable import", () => {
       ],
     };
 
-    await sdk.trigger("mem::import", { exportData: doc });
+    const result = (await sdk.trigger("mem::import", { exportData: doc })) as Record<string, unknown>;
+    expect(result).toMatchObject({ success: true, recordsSkipped: { tombstoned: 1 } });
+    expect(await kv.get(KV.memories, "mem_x")).toBeNull();
+
+    await sdk.trigger("mem::import", { exportData: { ...doc, records: [doc.records[0]] } });
     expect(await kv.get(KV.memories, "mem_x")).toBeNull();
   });
 

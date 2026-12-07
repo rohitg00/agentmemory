@@ -3172,8 +3172,8 @@
     "/agentmemory/export": {
       "get": {
         "operationId": "getExport",
-        "summary": "Export all data; ?format=portable-agent-memory returns the open [Portable Agent Memory](docs/spec/portable-agent-memory.md) document",
-        "description": "Export all data; ?format=portable-agent-memory returns the open [Portable Agent Memory](docs/spec/portable-agent-memory.md) document. Handled by the iii function `api::export`, which calls `mem::export`. Requires the bearer secret.",
+        "summary": "Export all data; ?format=portable-agent-memory returns an open Portable Agent Memory document",
+        "description": "Export all data; ?format=portable-agent-memory returns an open Portable Agent Memory document. Handled by the iii function `api::export`, which calls `mem::export`. Requires the bearer secret.",
         "tags": [
           "export"
         ],

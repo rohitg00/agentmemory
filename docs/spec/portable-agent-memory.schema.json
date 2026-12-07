@@ -104,13 +104,8 @@
         {
           "if": { "required": ["deletedAt"] },
           "then": {
-            "not": {
-              "anyOf": [
-                { "required": ["text"] },
-                { "required": ["title"] },
-                { "required": ["files"] },
-                { "required": ["tags"] }
-              ]
+            "propertyNames": {
+              "enum": ["id", "kind", "createdAt", "updatedAt", "deletedAt", "provenance"]
             }
           }
         },

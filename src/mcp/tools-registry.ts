@@ -326,12 +326,12 @@ export const CORE_TOOLS: McpToolDef[] = [
           type: "string",
           enum: ["portable-agent-memory"],
           description:
-            "Omit for agentmemory's own export. portable-agent-memory returns the open Portable Agent Memory v0.1 document (docs/spec/portable-agent-memory.md): memories, lessons, relations and tombstones for forgotten items, with known secrets stripped",
+            "Omit for agentmemory's own export. portable-agent-memory returns the open Portable Agent Memory v0.1 document (https://github.com/rohitg00/agentmemory/blob/main/docs/spec/portable-agent-memory.md): memories, lessons, relations and tombstones for forgotten items, with known secrets stripped. Without a running server, the standalone local fallback returns only its memories, tombstones and, when asked, sessions",
         },
         include: {
           type: "string",
           description:
-            "With format portable-agent-memory only: comma-separated optional kinds to add, sessions and/or observations. Both are left out by default because they can be large and sensitive",
+            "With format portable-agent-memory only: comma-separated optional kinds to add, sessions and/or observations. Both are left out by default because they can be large and sensitive. The standalone local fallback has no observations and refuses that option",
         },
       },
     },

@@ -196,7 +196,9 @@ async function exportPortable(
     offset: data.offset,
     collectionLimit: data.collectionLimit,
     collectionOffset: data.collectionOffset,
-    collections: requested ? wanted.filter((name) => requested.has(name)) : wanted,
+    collections: requested
+      ? wanted.filter((name) => requested.has(name) || (name === "sessions" && include.has("observations")))
+      : wanted,
     withObservations: include.has("observations"),
   });
   if (!("version" in native)) return native;
@@ -214,9 +216,10 @@ async function exportPortable(
   ]);
   const paged =
     data.maxSessions !== undefined || data.collectionLimit !== undefined || requested !== undefined;
+  const gone = new Set(forgotten.map((tombstone) => `${tombstone.kind}:${tombstone.id}`));
   const doc = toPortableDocument({
-    memories: native.memories,
-    lessons: native.lessons,
+    memories: native.memories.filter((memory) => !gone.has(`memory:${memory.id}`)),
+    lessons: native.lessons?.filter((lesson) => !gone.has(`lesson:${lesson.id}`)),
     relations: page("relations", relations),
     sessions: native.sessions,
     summaries: native.summaries,
