@@ -78,7 +78,7 @@ export const HOW_WE_MEASURE: Post = {
     { kind: "h3", text: "Pinned, checksummed data" },
     {
       kind: "p",
-      text: "Each harness downloads its dataset from a fixed revision and checks the SHA256 of every file before use. LongMemEval-S, for example, is pinned to `xiaowu0162/longmemeval-cleaned@98d7416c`, 277,383,467 bytes, SHA256 `d6f21ea9…c442`. A file whose hash differs is refused. `--allow-unpinned` runs anyway and marks the run non-comparable; BEAM refuses it outright.",
+      text: "Each harness downloads its dataset from a fixed revision and checks the SHA256 of every file before use. LongMemEval-S, for example, is pinned to `xiaowu0162/longmemeval-cleaned@98d7416c`, 277,383,467 bytes, SHA256 `d6f21ea9…c442`. A file whose hash differs is refused. LongMemEval-S and LoCoMo accept `--allow-unpinned`, which runs anyway and marks the run non-comparable. The other harnesses always require the pinned files.",
     },
     { kind: "h3", text: "The benchmark's own prompts and judges" },
     {
@@ -95,16 +95,20 @@ export const HOW_WE_MEASURE: Post = {
     { kind: "h3", text: "Manifests and receipts" },
     {
       kind: "p",
-      text: "Every run writes a new directory under `eval/reports/`. `manifest.json` holds the git revision and dirty flag, source and dependency digests, the exact command, the dataset URL, revision and both expected and actual SHA256, and the reader and judge model IDs with their request settings. It never holds a key.",
+      text: "Every run writes a new directory under `eval/reports/`. LongMemEval-S, LoCoMo, BEAM, MemoryAgentBench and PersonaMem share one QA pipeline and one report format. `manifest.json` holds the git revision and dirty flag, source and dependency digests, the exact command, the dataset URL, revision and both expected and actual SHA256, and the reader and judge model IDs with their request settings. It never holds a key.",
     },
     {
       kind: "p",
-      text: "`receipts.ndjson` has one line per question: the ranked retrieved IDs with scores and content hashes, the prompt hashes, requested and returned model IDs, request IDs, token usage, latency, raw outputs, the label, and the phase that failed if one did. `hypotheses.jsonl` is in the format LongMemEval's own `evaluate_qa.py` reads, so anyone can re-judge a run with the official script. `summary.json` holds the scores.",
+      text: "`receipts.ndjson` has one line per question: the ranked retrieved IDs with scores and content hashes, the prompt hashes, requested and returned model IDs, request IDs, token usage, latency, raw outputs, the label, and the phase that failed if one did. For LongMemEval-S, `hypotheses.jsonl` is in the format the official `evaluate_qa.py` reads, so anyone can re-judge a run with that script. `summary.json` holds the scores.",
+    },
+    {
+      kind: "p",
+      text: "The other two harnesses write their own formats. DolphinBench writes `manifest.json`, one receipt per task with the retrieved messages, answer, app calls and scorer evidence, and a `summary.json` with a single `comparable` field that requires a complete, clean, non-smoke run with no failures. ATM-Bench is retrieval only: it writes `summary.json` with the command, source fingerprint, dataset and scorer hashes and the scores, plus the official `retrieval_recall_details.json`. It has no comparable flag.",
     },
     { kind: "h3", text: "The comparable flag" },
     {
       kind: "p",
-      text: "`summary.json` carries `comparable` and a list of `comparableBlockers`. A run is comparable with published scores only when all of these hold:",
+      text: "In the shared QA pipeline, `summary.json` carries `comparable` and a list of `comparableBlockers`. A run is comparable with published scores only when all of these hold:",
     },
     {
       kind: "list",

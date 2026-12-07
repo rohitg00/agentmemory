@@ -508,6 +508,8 @@ describe("research", () => {
 
   test("an out-of-range page is a 404", async () => {
     for (const q of ["?page=2", "?page=0", "?page=x"]) assert.equal((await accept(`/research${q}`, "text/html")).status, 404, q);
+    for (const q of ["?page=2", "?page=0", "?page=x"]) assert.equal((await accept(`/research${q}`, "text/markdown")).status, 404, `markdown ${q}`);
+    assert.equal((await accept("/research?page=1", "text/markdown")).status, 200);
   });
 
   test("every post has BlogPosting JSON-LD, a byline, a table of contents and a BibTeX citation", async () => {
