@@ -12,7 +12,7 @@ export function Figure({ caption, children }: { caption: ReactNode; children: Re
 }
 
 export function BarRows({ chart }: { chart: BarChart }) {
-  const max = Math.max(...chart.bars.map((b) => b.value));
+  const max = chart.max ?? Math.max(...chart.bars.map((b) => b.value));
   return (
     <>
       <p className={s.chartTitle}>{chart.title}</p>

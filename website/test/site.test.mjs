@@ -536,12 +536,11 @@ describe("research", () => {
   });
 
   test("charts are captioned and carry their data as text", async () => {
-    const html = await accept("/research/agent-memory-on-a-laptop", "text/html").then((r) => r.text());
-    assert.ok((html.match(/<figcaption/g) ?? []).length >= 3);
-    for (const value of ["88,998 ms", "71.7 MB", "9.7 MB", "319 MB", "63 MB"]) assert.ok(html.includes(value), value);
-    const method = await accept("/research/how-we-measure-memory", "text/html").then((r) => r.text());
-    assert.match(method, /<svg[^>]+role="img"[^>]+aria-labelledby=/);
-    assert.ok(method.includes("Sources:"));
+    const html = await accept("/research/beat-grep-first", "text/html").then((r) => r.text());
+    assert.ok((html.match(/<figcaption/g) ?? []).length >= 4);
+    for (const value of ["19,462 tokens", "1,571 tokens", "84.7% (398/470)", "72.1% (339/470)", "18/30"]) assert.ok(html.includes(value), value);
+    const wiki = await accept("/research/llm-wiki-v2", "text/html").then((r) => r.text());
+    for (const value of ["90%", "73%", "53%", "28%"]) assert.ok(wiki.includes(value), value);
   });
 
   test("the LLM Wiki v2 post points search engines at the original essay", async () => {

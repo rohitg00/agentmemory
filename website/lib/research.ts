@@ -1,7 +1,6 @@
 import { MAINTAINER, RESEARCH, SITE_URL, type Paper } from "./site";
 import { LLM_WIKI_V2 } from "./posts/llm-wiki-v2";
-import { HOW_WE_MEASURE } from "./posts/how-we-measure-memory";
-import { LAPTOP_FIXES } from "./posts/agent-memory-on-a-laptop";
+import { BEAT_GREP_FIRST } from "./posts/beat-grep-first";
 
 export const CATEGORIES = [
   { slug: "research", label: "Research" },
@@ -37,6 +36,7 @@ export interface Bar {
 export interface BarChart {
   title: string;
   bars: Bar[];
+  max?: number;
   caption: string;
 }
 
@@ -95,7 +95,7 @@ export interface Post {
   ps?: string;
 }
 
-export const POSTS: Post[] = [LLM_WIKI_V2, HOW_WE_MEASURE, LAPTOP_FIXES].sort(
+export const POSTS: Post[] = [LLM_WIKI_V2, BEAT_GREP_FIRST].sort(
   (a, b) => b.date.localeCompare(a.date) || b.order - a.order,
 );
 

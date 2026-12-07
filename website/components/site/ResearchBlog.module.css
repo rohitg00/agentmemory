@@ -433,7 +433,7 @@
 
 .table {
   width: 100%;
-  min-width: 820px;
+  min-width: 560px;
   border-collapse: collapse;
   font-size: var(--t-14);
   line-height: 1.5;
@@ -474,10 +474,6 @@
 .table tbody th {
   color: var(--ink);
   font-weight: 560;
-  white-space: nowrap;
-}
-
-.table code {
   white-space: nowrap;
 }
 
