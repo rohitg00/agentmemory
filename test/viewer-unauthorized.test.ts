@@ -36,8 +36,9 @@ function liveConnection(status: number, token: string) {
     function showViewerAuthPrompt() { calls.push('prompt'); }
     function hideViewerAuthPrompt() { calls.push('hide-prompt'); }
     function setConnection(next) { conn.state = next; calls.push('state:' + next); }
-    function updateFooter() {}
+    function updateFooter() { calls.push('footer'); }
     function scheduleReconnect() { calls.push('reconnect'); }
+    function setViewerToken(value) { calls.push('set-token:' + value); }
     function resyncAfterConnect() { return Promise.resolve(); }
     async ${extractFunction("connectWs")}
     return { run: connectWs, retries: function() { return wsRetries; } };
@@ -77,6 +78,7 @@ describe("viewer authorization state (#1926)", () => {
     expect(calls).toContain("state:unauthorized");
     expect(calls).not.toContain("reconnect");
     expect(conn.tokenRejected).toBe(false);
+    expect(calls).not.toContain("set-token:");
     expect(conn.nextRetryAt).toBe(0);
     expect(connectWs.retries()).toBe(0);
   });
@@ -86,6 +88,8 @@ describe("viewer authorization state (#1926)", () => {
     await connectWs.run();
     expect(calls).toContain("state:unauthorized");
     expect(conn.tokenRejected).toBe(true);
+    expect(calls).toContain("set-token:");
+    expect(calls.lastIndexOf("footer")).toBeGreaterThan(calls.indexOf("set-token:"));
   });
 
   it("other failures still back off and reconnect", async () => {
@@ -121,7 +125,7 @@ describe("viewer authorization state (#1926)", () => {
   it("saving a secret reconnects the live stream", () => {
     const handler = viewer.slice(viewer.indexOf("if (action === 'save-viewer-token')"));
     const body = handler.slice(0, handler.indexOf("return;"));
-    expect(body).toMatch(/setViewerToken\(token\);/);
+    expect(body).toMatch(/setViewerToken\(token, /);
     expect(body).toMatch(/reconnectNow\(\);/);
   });
 
@@ -161,5 +165,83 @@ describe("viewer dashboard before the first snapshot", () => {
 
   it("re-renders the dashboard placeholder when the connection state changes before any data", () => {
     expect(extractFunction("setConnection")).toMatch(/else if \(state\.activeTab === 'dashboard'\) \{\s*renderTab\('dashboard'\);/);
+  });
+});
+
+describe("viewer secret storage", () => {
+  function storage() {
+    const data = new Map<string, string>();
+    return {
+      data,
+      getItem: (k: string) => (data.has(k) ? data.get(k)! : null),
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    };
+  }
+
+  function tokenStore() {
+    const session = storage();
+    const local = storage();
+    const api = new Function(
+      "sessionStorage",
+      "localStorage",
+      `
+      var VIEWER_TOKEN_STORAGE_KEY = 'agentmemory-viewer-token';
+      ${extractFunction("getViewerToken")}
+      ${extractFunction("hasRememberedViewerToken")}
+      ${extractFunction("setViewerToken")}
+      return { get: getViewerToken, remembered: hasRememberedViewerToken, set: setViewerToken };
+      `,
+    )(session, local) as { get: () => string; remembered: () => boolean; set: (t: string, r?: boolean) => void };
+    return { session, local, ...api };
+  }
+
+  it("keeps the secret for the tab only unless remember is ticked", () => {
+    const s = tokenStore();
+    s.set("tab-secret", false);
+    expect(s.session.data.get("agentmemory-viewer-token")).toBe("tab-secret");
+    expect(s.local.data.size).toBe(0);
+    expect(s.remembered()).toBe(false);
+  });
+
+  it("remembers the secret on the device when asked and reads it in a new tab", () => {
+    const s = tokenStore();
+    s.set("device-secret", true);
+    expect(s.local.data.get("agentmemory-viewer-token")).toBe("device-secret");
+    expect(s.remembered()).toBe(true);
+    s.session.data.clear();
+    expect(s.get()).toBe("device-secret");
+  });
+
+  it("saving without remember drops a previously remembered secret", () => {
+    const s = tokenStore();
+    s.set("old", true);
+    s.set("new", false);
+    expect(s.local.data.size).toBe(0);
+    expect(s.get()).toBe("new");
+  });
+
+  it("forgetting clears both the tab and the device", () => {
+    const s = tokenStore();
+    s.set("device-secret", true);
+    s.set("");
+    expect(s.session.data.size).toBe(0);
+    expect(s.local.data.size).toBe(0);
+    expect(s.get()).toBe("");
+  });
+
+  it("the remember box is offered and unchecked by default", () => {
+    expect(extractFunction("showViewerAuthPrompt")).toMatch(/<input id="viewer-auth-remember" type="checkbox" \/> Remember on this device/);
+  });
+
+  it("saving passes the remember choice and the footer can forget the secret", () => {
+    const save = viewer.slice(viewer.indexOf("if (action === 'save-viewer-token')"));
+    expect(save.slice(0, save.indexOf("return;"))).toMatch(/setViewerToken\(token, !!\(rememberInput && rememberInput\.checked\)\);/);
+    const forget = viewer.slice(viewer.indexOf("if (action === 'forget-viewer-token')"));
+    const body = forget.slice(0, forget.indexOf("return;"));
+    expect(body).toMatch(/setViewerToken\(''\);/);
+    expect(body).toMatch(/reconnectNow\(\);/);
+    expect(extractFunction("updateFooter")).toMatch(/forget\.hidden = !hasRememberedViewerToken\(\);/);
+    expect(viewer).toMatch(/<span id="footer-forget-secret" hidden>/);
   });
 });

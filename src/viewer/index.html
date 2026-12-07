@@ -932,6 +932,8 @@
     .viewer-auth-title { font-weight: 600; color: var(--ink); margin-bottom: 2px; }
     .viewer-auth-desc { color: var(--ink-muted); line-height: 1.4; }
     .viewer-auth-desc code { font-family: var(--font-mono); font-size: 10px; color: var(--ink); }
+    .viewer-auth-remember { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--ink-muted); cursor: pointer; }
+    .viewer-auth .viewer-auth-remember input { width: auto; min-width: 0; margin: 0; padding: 0; flex: 0 0 auto; }
     .viewer-auth input {
       width: 100%;
       min-width: 0;
@@ -963,6 +965,9 @@
     .viewer-footer a { color: var(--ink-muted); text-decoration: none; }
     .viewer-footer a:hover { color: var(--ink); text-decoration: underline; }
     .viewer-footer .footer-sep { color: var(--ink-faint); opacity: 0.5; }
+    .viewer-footer .footer-forget { background: none; border: 0; padding: 0; font: inherit; letter-spacing: inherit; color: var(--ink-muted); cursor: pointer; }
+    .viewer-footer .footer-forget:hover { color: var(--ink); text-decoration: underline; }
+    .viewer-footer #footer-forget-secret[hidden] { display: none; }
 
     .loading { color: var(--ink-faint); padding: 20px; text-align: center; font-style: italic; font-family: var(--font-body); }
     .empty { color: var(--ink-muted); padding: 24px; text-align: center; font-family: var(--font-body); font-style: italic; border: 1px dashed var(--border); }
@@ -1516,6 +1521,7 @@
     <a href="https://github.com/rohitg00/agentmemory#readme" target="_blank" rel="noopener">docs</a>
     <span class="footer-sep">·</span>
     <a id="footer-feedback" href="https://github.com/rohitg00/agentmemory/issues/new" target="_blank" rel="noopener">report issue &rarr;</a>
+    <span id="footer-forget-secret" hidden><span class="footer-sep">·</span> <button type="button" class="footer-forget" data-action="forget-viewer-token">forget saved secret</button></span>
     <span class="footer-keys"><kbd>/</kbd> search · <kbd>g</kbd> then a letter to jump · <kbd>?</kbd> glossary</span>
   </footer>
 
@@ -2014,12 +2020,19 @@
       }
     }
     function getViewerToken() {
-      try { return sessionStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) || ''; } catch (_) { return ''; }
+      try {
+        return sessionStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) || localStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) || '';
+      } catch (_) { return ''; }
     }
-    function setViewerToken(token) {
+    function hasRememberedViewerToken() {
+      try { return !!localStorage.getItem(VIEWER_TOKEN_STORAGE_KEY); } catch (_) { return false; }
+    }
+    function setViewerToken(token, remember) {
       try {
         if (token) sessionStorage.setItem(VIEWER_TOKEN_STORAGE_KEY, token);
         else sessionStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+        if (token && remember) localStorage.setItem(VIEWER_TOKEN_STORAGE_KEY, token);
+        else localStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
       } catch (_) {}
     }
     function showViewerAuthPrompt() {
@@ -2032,7 +2045,10 @@
             '<div class="viewer-auth-title">Viewer authorization required</div>' +
             '<div id="viewer-auth-desc" class="viewer-auth-desc">Enter <code>AGENTMEMORY_SECRET</code> to unlock viewer API access.</div>' +
           '</div>' +
-          '<input id="viewer-auth-token" type="password" autocomplete="off" spellcheck="false" aria-label="AGENTMEMORY_SECRET" aria-describedby="viewer-auth-desc" placeholder="AGENTMEMORY_SECRET" />' +
+          '<div>' +
+            '<input id="viewer-auth-token" type="password" autocomplete="off" spellcheck="false" aria-label="AGENTMEMORY_SECRET" aria-describedby="viewer-auth-desc" placeholder="AGENTMEMORY_SECRET" />' +
+            '<label class="viewer-auth-remember"><input id="viewer-auth-remember" type="checkbox" /> Remember on this device</label>' +
+          '</div>' +
           '<button class="btn" data-action="save-viewer-token">Unlock</button>' +
         '</div>';
       var input = document.getElementById('viewer-auth-token');
@@ -7829,7 +7845,7 @@
         banner.innerHTML = '<strong>Authorization required.</strong>' +
           '<span>agentmemory answered with 401 Unauthorized, so the server is reachable but this browser tab has no valid <code>AGENTMEMORY_SECRET</code>. ' +
           (conn.tokenRejected ? 'The secret entered in this tab was rejected. ' : '') +
-          'Enter the secret in the form below; it is kept only for this tab.</span>';
+          'Enter the secret in the form below. Tick Remember on this device to skip this step in new tabs.</span>';
         return;
       }
       var showBanner = conn.state === 'reconnecting' || conn.state === 'offline';
@@ -7972,15 +7988,15 @@
         if (liveAbortController === controller) liveAbortController = null;
         if (!controller.signal.aborted) {
           wsOpenedAt = null;
-          updateFooter();
           if (unauthorized) {
             wsRetries = 0;
             conn.nextRetryAt = 0;
             conn.tokenRejected = !!viewerToken;
-            setConnection('unauthorized');
-          } else {
-            scheduleReconnect();
+            if (viewerToken) setViewerToken('');
           }
+          updateFooter();
+          if (unauthorized) setConnection('unauthorized');
+          else scheduleReconnect();
         }
       }
     }
@@ -8437,6 +8453,8 @@
     }
 
     function updateFooter() {
+      var forget = document.getElementById('footer-forget-secret');
+      if (forget) forget.hidden = !hasRememberedViewerToken();
       var vEl = document.getElementById('footer-version');
       if (vEl && store.version) vEl.textContent = 'v' + store.version;
       var sync = document.getElementById('footer-sync');
@@ -8745,12 +8763,20 @@
         closeModal();
         return;
       }
+      if (action === 'forget-viewer-token') {
+        setViewerToken('');
+        updateFooter();
+        reconnectNow();
+        return;
+      }
       if (action === 'save-viewer-token') {
         var tokenInput = document.getElementById('viewer-auth-token');
         var token = tokenInput ? tokenInput.value.trim() : '';
         if (token) {
-          setViewerToken(token);
+          var rememberInput = document.getElementById('viewer-auth-remember');
+          setViewerToken(token, !!(rememberInput && rememberInput.checked));
           hideViewerAuthPrompt();
+          updateFooter();
           reconnectNow();
         }
         return;
