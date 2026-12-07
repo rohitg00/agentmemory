@@ -114,7 +114,7 @@ export const BEAT_GREP_FIRST: Post = {
     { kind: "h2", text: "Retrieval is no longer the bottleneck" },
     {
       kind: "p",
-      text: "Retrieval scores say the evidence was found. They do not say the agent used it. So we ran LongMemEval-S end to end: agentmemory retrieves the top 10 sessions, a reader model answers, and the benchmark's own judge grades the answer. With `gpt-4o-mini-2024-07-18` as the reader and `gpt-4o-2024-08-06` as the judge, a full 500-question run scored 64.2%, while retrieval had put at least one gold session in front of the reader for 98.7% of questions[^5].",
+      text: "Retrieval scores say the evidence was found. They do not say the agent used it. So we ran LongMemEval-S end to end: agentmemory retrieves the top 10 sessions, a reader model answers, and the benchmark's own judge grades the answer. With `gpt-4o-mini-2024-07-18` as the reader and `gpt-4o-2024-08-06` as the judge, a full 500-question run scored 64.2%, while retrieval had put at least one gold session in front of the reader for 98.7% of the questions that have gold evidence sessions (the hit rate leaves out questions without them, while the 64.2% counts all 500)[^5].",
     },
     {
       kind: "p",
