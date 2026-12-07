@@ -39,7 +39,7 @@ import {
   indexObservationSession,
   unindexObservationSession,
 } from "../state/obs-index.js";
-import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { VERSION } from "../version.js";
 import { recordAudit } from "./audit.js";
 import {
@@ -158,6 +158,7 @@ const PORTABLE_COLLECTIONS: ReadonlySet<string> = new Set([
 ]);
 const PORTABLE_IMPORT_LOCK = "mem:portable-import";
 type ImportStrategy = "merge" | "replace" | "skip";
+type MemoryWriteGuard = (id: string) => Promise<boolean>;
 interface ImportRequest {
   exportData: ExportData;
   strategy?: ImportStrategy;
@@ -292,7 +293,7 @@ async function exportPortable(
 async function importPortable(
   sdk: IIIClient,
   state: StateKV,
-  importNative: (data: ImportRequest) => Promise<ImportResult>,
+  importNative: (data: ImportRequest, guard?: MemoryWriteGuard) => Promise<ImportResult>,
   doc: PortableDocument,
   strategy: ImportStrategy | undefined,
 ): Promise<ImportResult> {
@@ -318,7 +319,19 @@ async function importPortable(
     const { plan } = parsed;
     await addMissingObservationSessions(kv, plan.exportData);
 
-    const result = await importNative({ exportData: plan.exportData, strategy: strategy ?? "merge" });
+    const storedAtPlan = new Set(
+      (
+        await Promise.all(
+          plan.exportData.memories.map(async (memory) => ((await kv.get(KV.memories, memory.id)) ? memory.id : null)),
+        )
+      ).filter((id): id is string => id !== null),
+    );
+    const notDeletedSincePlan: MemoryWriteGuard = async (id) =>
+      !storedAtPlan.has(id) || (await kv.get(KV.memories, id)) !== null;
+    const result = await importNative(
+      { exportData: plan.exportData, strategy: strategy ?? "merge" },
+      notDeletedSincePlan,
+    );
     if (!result.success) return result;
 
     const written = new Map<string, Memory | Lesson>([
@@ -416,7 +429,7 @@ async function importPortable(
 
 function sameImportedRecord(current: Memory | Lesson, imported: Memory | Lesson): boolean {
   return (
-    current.updatedAt === imported.updatedAt &&
+    current.createdAt === imported.createdAt &&
     current.content === imported.content &&
     !(current as Lesson).deleted
   );
@@ -628,7 +641,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
     },
   );
 
-  const importNative = async (data: ImportRequest) => {
+  const importNative = async (data: ImportRequest, guard?: MemoryWriteGuard) => {
       const kv = await pinGraphState(state);
       if (
         !data?.exportData ||
@@ -976,7 +989,17 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           memory.sessionIds = [];
         }
         memory.origin = importOrigin(memory.origin, memory.createdAt);
-        await kv.set(KV.memories, memory.id, memory);
+        const written = guard
+          ? await withReentrantKeyedLock("mem:remember", async () => {
+              if (!(await guard(memory.id))) return false;
+              await kv.set(KV.memories, memory.id, memory);
+              return true;
+            })
+          : (await kv.set(KV.memories, memory.id, memory), true);
+        if (!written) {
+          stats.skipped++;
+          return;
+        }
         stats.memories++;
         if (memory.isLatest === false) unindexMemory(memory.id);
         else indexMems.push(memory);

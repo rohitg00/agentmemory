@@ -12,6 +12,7 @@ import { registerLessonsFunctions } from "../src/functions/lessons.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerMcpEndpoints } from "../src/mcp/server.js";
 import { recordAudit } from "../src/functions/audit.js";
+import { deleteMemoryUnderLock } from "../src/state/memory-utils.js";
 import { PORTABLE_FORMAT, type PortableDocument, type PortableRecord } from "../src/functions/portable-memory.js";
 import { getSearchIndex } from "../src/functions/search.js";
 import { KV, fingerprintId } from "../src/state/schema.js";
@@ -859,6 +860,88 @@ describe("portable import", () => {
     });
     expect((await kv.get<Session>(KV.sessions, "ses_a"))?.summary).toBe("new");
     expect((await kv.get<Session>(KV.sessions, "ses_b"))?.summary).toBe("kept");
+  });
+
+  it("does not rewrite a memory deleted during the import whose audit entry is written late", async () => {
+    const { kv, sdk } = setup();
+    await seed(kv);
+    const doc = await exportPortable(sdk, { include: "sessions" });
+    const set = kv.set.bind(kv);
+    let fired = false;
+    kv.set = (async (scope: string, key: string, value: unknown) => {
+      if (!fired && scope === KV.sessions) {
+        fired = true;
+        await deleteMemoryUnderLock(kv as never, KV.memories, kept.id);
+      }
+      return set(scope, key, value);
+    }) as typeof kv.set;
+
+    const result = (await sdk.trigger("mem::import", { exportData: doc })) as Record<string, unknown>;
+    await recordAudit(kv as never, "delete", "mem::governance-delete", [kept.id], { reason: "late audit" });
+
+    expect(fired).toBe(true);
+    expect(result.success).toBe(true);
+    expect(await kv.get(KV.memories, kept.id)).toBeNull();
+  });
+
+  it("deletes a restored lesson again even after decay touched it", async () => {
+    const { kv, sdk } = setup();
+    await kv.set(KV.lessons, lesson.id, structuredClone(lesson));
+    const doc = {
+      format: PORTABLE_FORMAT,
+      version: "0.1",
+      exportedAt: "2026-12-07T00:00:00.000Z",
+      producer: { name: "agentmemory" },
+      records: [
+        { id: "ses_l", kind: "session", createdAt: "2026-12-07T00:00:00.000Z" },
+        { id: lesson.id, kind: "lesson", createdAt: lesson.createdAt, updatedAt: lesson.updatedAt, text: lesson.content },
+      ],
+    };
+    const set = kv.set.bind(kv);
+    let deleted = false;
+    let decayed = false;
+    kv.set = (async (scope: string, key: string, value: unknown) => {
+      if (!deleted && scope === KV.sessions) {
+        deleted = true;
+        await sdk.trigger("mem::lesson-delete", { lessonId: lesson.id });
+      }
+      const result = await set(scope, key, value);
+      if (!decayed && (value as { operation?: string } | null)?.operation === "import") {
+        decayed = true;
+        const current = (await kv.get<Lesson>(KV.lessons, lesson.id))!;
+        await set(KV.lessons, lesson.id, { ...current, confidence: 0.6, lastDecayedAt: "2026-12-09T00:00:00.000Z", updatedAt: "2026-12-09T00:00:00.000Z" });
+      }
+      return result;
+    }) as typeof kv.set;
+
+    await sdk.trigger("mem::import", { exportData: doc, strategy: "merge" });
+
+    expect(deleted && decayed).toBe(true);
+    expect((await kv.get<Lesson>(KV.lessons, lesson.id))?.deleted).toBe(true);
+  });
+
+  it("legacy import of an older export brings back a deleted memory, portable import with its tombstone does not", async () => {
+    const legacy = setup();
+    await seed(legacy.kv);
+    const olderLegacyExport = await legacy.sdk.trigger("mem::export", {});
+    await legacy.sdk.trigger("mem::governance-delete", { memoryIds: [forgotten.id] });
+    await legacy.sdk.trigger("mem::import", { exportData: olderLegacyExport, strategy: "merge" });
+    expect(await legacy.kv.get(KV.memories, forgotten.id)).not.toBeNull();
+
+    const portable = setup();
+    await seed(portable.kv);
+    const olderPortableExport = await exportPortable(portable.sdk);
+    await portable.sdk.trigger("mem::governance-delete", { memoryIds: [forgotten.id] });
+    const withTombstone = await exportPortable(portable.sdk);
+    expect(withTombstone.records).toContainEqual(expect.objectContaining({ id: forgotten.id, deletedAt: expect.any(String) }));
+    await portable.sdk.trigger("mem::import", { exportData: olderPortableExport });
+    expect(await portable.kv.get(KV.memories, forgotten.id)).toBeNull();
+
+    const peer = setup();
+    await peer.kv.set(KV.memories, forgotten.id, structuredClone(forgotten));
+    await peer.sdk.trigger("mem::import", { exportData: withTombstone });
+    await peer.sdk.trigger("mem::import", { exportData: olderPortableExport });
+    expect(await peer.kv.get(KV.memories, forgotten.id)).toBeNull();
   });
 
   it("demotes memories that a foreign record supersedes, in either page order", async () => {
