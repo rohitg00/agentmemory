@@ -24,6 +24,7 @@ const COLUMNS = [
       { label: "Use cases", href: "/use-cases" },
       { label: "How it works", href: "/how-it-works" },
       { label: "Benchmarks", href: "/benchmarks" },
+      { label: "Research", href: "/research" },
       { label: "Install", href: "/#install" },
       { label: "Changelog", href: "/changelog" },
     ],

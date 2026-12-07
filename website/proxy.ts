@@ -4,14 +4,23 @@ import { PROBLEM_CONTENT_TYPE, notFoundMarkdown, notFoundProblem } from "@/lib/a
 import { preferredRepresentation, type Representation } from "@/lib/negotiate";
 import { KNOWN_PATHS } from "@/lib/routes";
 import { ABOUT, CONTACT, trustPageMarkdown } from "@/lib/trust-pages";
+import { POSTS, pageCount, parsePage, postMarkdown, postPath, researchIndexMarkdown } from "@/lib/research";
 
 const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
   "/": homeMarkdown,
   [ABOUT.path]: () => trustPageMarkdown(ABOUT),
   [CONTACT.path]: () => trustPageMarkdown(CONTACT),
+  "/research": researchIndexMarkdown,
+  ...Object.fromEntries(POSTS.map((post) => [postPath(post), () => postMarkdown(post)])),
 };
 
 const HOME_LINKS = '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="describedby"; type="text/plain"';
+
+function validPage(params: URLSearchParams): boolean {
+  const values = params.getAll("page");
+  if (values.length === 0) return true;
+  return values.length === 1 && parsePage(values[0], pageCount(POSTS)) !== null;
+}
 
 function normalize(pathname: string): string {
   return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
@@ -41,6 +50,10 @@ export function proxy(request: NextRequest): NextResponse {
 
   if (wants === "markdown" && !known) {
     return markdownResponse(notFoundMarkdown(path), 404, { "cache-control": "no-store" });
+  }
+
+  if (wants === "markdown" && path === "/research" && !validPage(request.nextUrl.searchParams)) {
+    return markdownResponse(notFoundMarkdown(`${path}${request.nextUrl.search}`), 404, { "cache-control": "no-store" });
   }
 
   if (wants === "markdown" && page) {

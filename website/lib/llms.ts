@@ -18,6 +18,7 @@ import {
 import { MCP_JSON } from "./rest";
 import { EVALUATION, evaluationProse, percent } from "./bench";
 import { getProjectMeta } from "./meta";
+import { FEED_PATH, POSTS, longDate, postUrl } from "./research";
 
 const SUMMARY =
   "agentmemory is open-source persistent memory for AI coding agents. Hooks capture what an agent does during a session, the server stores and indexes it on the user's machine by default, and the next session starts with the relevant memories already in context. It runs locally with no account and no API key, and is licensed Apache-2.0.";
@@ -51,6 +52,8 @@ export function llmsTxt(): string {
     "",
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
     `- [Benchmarks](${SITE_URL}/benchmarks): retrieval recall and token cost, with methodology`,
+    `- [Research](${SITE_URL}/research): engineering notes, methods and measurements, each number linked to its source`,
+    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}): ${p.dek}`),
     `- [Security](${SITE_URL}/security): what runs where, auth, and how to report a vulnerability`,
     `- [Privacy](${SITE_URL}/privacy): what is stored and what leaves the machine`,
     `- [Changelog](${SITE_URL}/changelog): every release`,
@@ -164,6 +167,12 @@ export function llmsFullTxt(): string {
     "",
     ...GATE_SCENARIOS.map((g) => `- ${g.id}: ${g.what}`),
     "",
+    "## Research",
+    "",
+    `Posts at ${SITE_URL}/research (RSS: ${SITE_URL}${FEED_PATH}). Each post is also served as Markdown to \`Accept: text/markdown\`.`,
+    "",
+    ...POSTS.flatMap((p) => [`- ${p.title} (${longDate(p.date)}): ${p.dek} ${postUrl(p)}`]),
+    "",
     "## Privacy and security",
     "",
     "- Memories and captured activity are stored in the local data directory by default (~/Library/Application Support/agentmemory on macOS, $XDG_DATA_HOME/agentmemory or ~/.local/share/agentmemory on Linux, %APPDATA%\\agentmemory on Windows). ~/.agentmemory holds configuration and the generated secret. There is no account, no hosted service and no telemetry.",
@@ -178,6 +187,7 @@ export function llmsFullTxt(): string {
     "## Links",
     "",
     `- Benchmarks: ${SITE_URL}/benchmarks`,
+    `- Research: ${SITE_URL}/research`,
     `- Security: ${SITE_URL}/security`,
     `- Privacy: ${SITE_URL}/privacy`,
     `- Changelog: ${SITE_URL}/changelog`,
