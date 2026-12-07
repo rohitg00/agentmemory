@@ -149,7 +149,7 @@ export function registerFileIndexFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       if (results.length === 0) {
-        return { context: "" };
+        return { context: "", files: [] };
       }
 
       const lines: string[] = ["<agentmemory-file-context>"];
@@ -172,7 +172,7 @@ export function registerFileIndexFunction(sdk: IIIClient, kv: StateKV): void {
         files: files.length,
         results: results.length,
       });
-      return { context };
+      return { context, files: results };
     },
   );
 }
