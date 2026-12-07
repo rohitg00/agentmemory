@@ -464,6 +464,10 @@ def smoke_unit_tests(scorer):
                 budget.charge("openai", 0, 200000, lambda: ("ok", dict(input=0, output=200000)))
                 resumed = Budget(ledger, resume=True)
                 self.assertEqual(resumed.spent["openai"], OPENAI_CAP)
+                self.assertEqual(
+                    resumed.cumulative_projection({"openai": 1, "anthropic": 2}),
+                    {"openai": OPENAI_CAP + 1, "anthropic": 2},
+                )
                 with self.assertRaisesRegex(RuntimeError, "budget stop"):
                     resumed.charge("openai", 1, 1, lambda: self.fail("dispatched over cumulative cap"))
                 budget.checkpoint(unsettled=True)

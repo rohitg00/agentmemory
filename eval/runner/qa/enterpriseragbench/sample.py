@@ -66,6 +66,9 @@ class Budget:
                 self.spent[provider] = cost
                 self.usage[provider].update(usage)
 
+    def cumulative_projection(self, projected):
+        return self.spent + collections.Counter(projected)
+
     def checkpoint(self, unsettled=False):
         pending = self.path.with_suffix(".pending")
         run.write_json(pending, {
@@ -303,7 +306,7 @@ def execute(cache, retrieval, out, preflight, resume=False):
     ):
         a, b = RATES[provider]
         projected[provider] = inputs * a + max_output * b
-    cumulative = budget.spent + projected
+    cumulative = budget.cumulative_projection(projected)
     run.write_json(out / "projection.json", dict(
         usd={k: v / 1e9 for k, v in projected.items()}, total_usd=sum(projected.values()) / 1e9,
         cumulative_usd={k: v / 1e9 for k, v in cumulative.items()},
