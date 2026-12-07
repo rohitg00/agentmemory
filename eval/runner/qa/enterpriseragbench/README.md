@@ -51,6 +51,12 @@ reserves each generation's counted input and maximum output against its
 $3 OpenAI and $15 total caps. It writes provenance, the spend ledger, and
 the aggregate and per-type scores (only if the sample completes).
 
+To resume an interrupted sample before judging has begun, use the same output
+directory and add `--resume`. First pass `--preflight` to check the cumulative
+projection. Resume requires reader checkpoint hashes and request settings
+that match the new run and a settled spend ledger; older checkpoints without
+this metadata cannot be reused.
+
 The full command downloads the approximately 1 GB public archive on first
 use, verifies it on each run, and streams documents into a fresh daemon with
 a 12 GiB Node heap limit. Use a host with at least 24 GiB RAM and ample free

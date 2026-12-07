@@ -407,6 +407,37 @@ def smoke_unit_tests(scorer):
                 self.assertEqual(api.call_count, 2)
 
     class SampleBudgetTest(unittest.TestCase):
+        def test_resume_preserves_spend_and_requires_exact_reader_identity(self):
+            from tempfile import TemporaryDirectory
+            from sample import Budget, OPENAI_CAP, ReaderCheckpoint
+
+            with TemporaryDirectory() as directory:
+                out = Path(directory)
+                path = out / "reader-checkpoint.ndjson"
+                ReaderCheckpoint(path, resume=False).save("q", "draft", "original", "cached")
+                checkpoint = ReaderCheckpoint(path, resume=True)
+                self.assertEqual(checkpoint.find("q", "draft", "original"), "cached")
+                self.assertIsNone(checkpoint.find("q", "rewrite", "original"))
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    checkpoint.find("q", "draft", "changed")
+                with patch("sample.READER_LIMIT", 1):
+                    with self.assertRaisesRegex(ValueError, "does not match"):
+                        checkpoint.find("q", "draft", "original")
+                write_rows(path, [dict(question_id="q", stage="draft", response="legacy")])
+                with self.assertRaisesRegex(ValueError, "no recorded prompt hash"):
+                    ReaderCheckpoint(path, resume=True)
+
+                ledger = out / "spend.json"
+                budget = Budget(ledger)
+                budget.charge("openai", 0, 200000, lambda: ("ok", dict(input=0, output=200000)))
+                resumed = Budget(ledger, resume=True)
+                self.assertEqual(resumed.spent["openai"], OPENAI_CAP)
+                with self.assertRaisesRegex(RuntimeError, "budget stop"):
+                    resumed.charge("openai", 1, 1, lambda: self.fail("dispatched over cumulative cap"))
+                budget.checkpoint(unsettled=True)
+                with self.assertRaisesRegex(ValueError, "unsettled"):
+                    Budget(ledger, resume=True)
+
         def test_sample_judge_retries_refusals_and_empty_responses(self):
             from sample import judge_text
             from types import SimpleNamespace
