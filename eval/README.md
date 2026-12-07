@@ -21,6 +21,14 @@ Each HTTP case launches the actual built CLI in a new temporary home, state dire
 
 The old sourced `eval/scripts/sandbox.sh` now prints these instructions and exits without creating or deleting state. Do not run evaluations against a personal memory store.
 
+## EnterpriseRAG-Bench: enterprise document QA
+
+Run `npm run build` then `npm run eval:enterpriseragbench:smoke` for a keyless
+test of AgentMemory retrieval, the reader pipeline, and the published Onyx
+evaluator. See the [harness README](runner/qa/enterpriseragbench/README.md) for
+the pinned dataset and scorer, a measured cost estimate, and the full run
+command (requires budget approval).
+
 ## ATM-Bench: evidence retrieval
 
 [ATM-Bench](https://github.com/JingbiaoMei/ATM-Bench) tests retrieval of evidence
