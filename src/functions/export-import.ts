@@ -182,6 +182,33 @@ function requestedPortableCollections(raw: unknown): ReadonlySet<string> | undef
   return new Set(names.filter((name) => PORTABLE_COLLECTIONS.has(name)));
 }
 
+function portablePaging(
+  data: NativeExportOptions,
+  requested: ReadonlySet<string> | undefined,
+  native: ExportData,
+  extraTotals: Record<string, number>,
+): Record<string, unknown> | undefined {
+  if (data.maxSessions === undefined && data.collectionLimit === undefined && requested === undefined) {
+    return undefined;
+  }
+  const offset = data.collectionOffset ?? 0;
+  const totals = { ...(native.collectionPagination?.totals ?? {}), ...extraTotals };
+  const names = requested ? [...requested] : ["memories", "lessons", "relations", "tombstones"];
+  const limit = data.collectionLimit;
+  return {
+    ...(native.pagination ? { pagination: native.pagination } : {}),
+    collectionPagination: {
+      offset,
+      ...(limit !== undefined ? { limit } : {}),
+      collections: names,
+      totals,
+      hasMore:
+        limit !== undefined &&
+        names.some((name) => name !== "sessions" && name !== "summaries" && offset + limit < (totals[name] ?? 0)),
+    },
+  };
+}
+
 async function exportPortable(
   state: StateKV,
   exportNative: (data?: NativeExportOptions) => Promise<NativeExportResult>,
@@ -204,35 +231,36 @@ async function exportPortable(
   if (!("version" in native)) return native;
 
   const kv = await pinGraphState(state);
+  const offset = data.collectionOffset ?? 0;
   const page = <T>(name: string, rows: T[]): T[] => {
     if (requested && !requested.has(name)) return [];
     if (data.collectionLimit === undefined) return rows;
-    const offset = data.collectionOffset ?? 0;
     return rows.slice(offset, offset + data.collectionLimit);
   };
-  const [relations, forgotten] = await Promise.all([
+  const [relations, forgotten, storedLessons] = await Promise.all([
     collectAll<MemoryRelation>(kv, KV.relations),
     forgottenTombstones(kv),
+    kv.list<Lesson>(KV.lessons),
   ]);
-  const paged =
-    data.maxSessions !== undefined || data.collectionLimit !== undefined || requested !== undefined;
-  const gone = new Set(forgotten.map((tombstone) => `${tombstone.kind}:${tombstone.id}`));
+  const tombstones = [
+    ...forgotten,
+    ...storedLessons
+      .filter((lesson) => lesson.deleted)
+      .map((lesson) => ({ id: lesson.id, kind: "lesson" as const, deletedAt: lesson.updatedAt })),
+  ];
+  const gone = new Set(tombstones.map((tombstone) => `${tombstone.kind}:${tombstone.id}`));
+  const sessionsWanted = !requested || requested.has("sessions");
   const doc = toPortableDocument({
     memories: native.memories.filter((memory) => !gone.has(`memory:${memory.id}`)),
-    lessons: native.lessons?.filter((lesson) => !gone.has(`lesson:${lesson.id}`)),
+    lessons: native.lessons?.filter((lesson) => !lesson.deleted && !gone.has(`lesson:${lesson.id}`)),
     relations: page("relations", relations),
-    sessions: native.sessions,
-    summaries: native.summaries,
+    sessions: sessionsWanted ? native.sessions : [],
+    summaries: sessionsWanted ? native.summaries : [],
     observations: native.observations,
-    tombstones: page("tombstones", forgotten),
+    tombstones: page("tombstones", tombstones),
     include,
     exportedAt: native.exportedAt,
-    paging: paged
-      ? {
-          ...(native.pagination ? { pagination: native.pagination } : {}),
-          ...(native.collectionPagination ? { collectionPagination: native.collectionPagination } : {}),
-        }
-      : undefined,
+    paging: portablePaging(data, requested, native, { relations: relations.length, tombstones: tombstones.length }),
   });
   return checkPayloadFrameSize(doc, EXPORT_OVERSIZE_HINT) ?? doc;
 }

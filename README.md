@@ -1333,7 +1333,7 @@ curl -H "Authorization: Bearer <secret-from-data-dir>" http://localhost:3111/age
 | `POST` | `/agentmemory/forget` | Delete observations |
 | `POST` | `/agentmemory/enrich` | File context + memories + bugs |
 | `GET` | `/agentmemory/profile` | Project profile |
-| `GET` | `/agentmemory/export` | Export all data; `?format=portable-agent-memory` returns an open Portable Agent Memory document |
+| `GET` | `/agentmemory/export` | Export all data; `?format=portable-agent-memory` returns an open Portable Agent Memory document with memories, lessons, relations and tombstones. Sessions and observations are opt-in through `include`. |
 | `POST` | `/agentmemory/import` | Import an agentmemory export or a Portable Agent Memory document |
 | `POST` | `/agentmemory/graph/query` | Knowledge graph query |
 | `POST` | `/agentmemory/graph/reset` | Start an empty graph generation; retain observations and memories |

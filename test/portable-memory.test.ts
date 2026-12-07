@@ -374,6 +374,30 @@ describe("portable export", () => {
     expect(schemaErrors({ ...base, records: [{ ...tombstone, category: "fact" }] })).not.toEqual([]);
   });
 
+  it("pages tombstones, deleted lessons included, with honest paging metadata", async () => {
+    const { kv, sdk } = setup();
+    await seedAndForget(kv, sdk);
+
+    const first = await exportPortable(sdk, { collections: "tombstones", collectionLimit: 1 });
+    const second = await exportPortable(sdk, { collections: "tombstones", collectionLimit: 1, collectionOffset: 1 });
+    const pages = [first, second].map((doc) => doc["x-agentmemory"]?.collectionPagination as Record<string, unknown>);
+
+    expect([...first.records, ...second.records].map((record) => `${record.kind}:${record.id}`).sort()).toEqual([
+      "lesson:lsn_dropped",
+      "memory:mem_forgotten",
+    ]);
+    expect(pages[0]).toMatchObject({ collections: ["tombstones"], totals: { tombstones: 2 }, hasMore: true });
+    expect(pages[1]).toMatchObject({ hasMore: false });
+  });
+
+  it("leaves session records out when collections excludes them", async () => {
+    const { kv, sdk } = setup();
+    await seed(kv);
+    const doc = await exportPortable(sdk, { include: "sessions,observations", collections: "memories" });
+    expect(byKind(doc, "session")).toEqual([]);
+    expect(byKind(doc, "observation").map((record) => record.id)).toEqual(["obs_1"]);
+  });
+
   it("scrubs secrets that sit in dictionary keys", async () => {
     const { kv, sdk } = setup();
     await kv.set(KV.memories, "mem_keys", {

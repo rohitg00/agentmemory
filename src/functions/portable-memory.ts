@@ -168,9 +168,6 @@ function memoryRecord(memory: Memory): PortableRecord {
 }
 
 function lessonRecord(lesson: Lesson): PortableRecord {
-  if (lesson.deleted) {
-    return { id: lesson.id, kind: "lesson", createdAt: lesson.createdAt, deletedAt: lesson.updatedAt };
-  }
   const { id, content, confidence, project, tags, createdAt, updatedAt, deleted: _deleted, ...rest } = lesson;
   return compact({
     id,
