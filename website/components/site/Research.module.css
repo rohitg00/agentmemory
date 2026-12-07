@@ -149,3 +149,19 @@
     font-size: var(--t-16);
   }
 }
+
+.compact .head {
+  display: none;
+}
+
+.compact .paper {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--s-3);
+}
+
+.compact .meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px var(--s-3);
+  padding-top: 0;
+}
