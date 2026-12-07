@@ -398,6 +398,22 @@ describe("portable export", () => {
     expect(byKind(doc, "observation").map((record) => record.id)).toEqual(["obs_1"]);
   });
 
+  it("exports one relation per edge, keeping the strongest", async () => {
+    const { kv, sdk } = setup();
+    await kv.set(KV.relations, "rel_weak", { ...relation, confidence: 0.3 });
+    await kv.set(KV.relations, "rel_strong", { ...relation, confidence: 0.9 });
+    const doc = await exportPortable(sdk);
+    expect(byKind(doc, "relation")).toEqual([expect.objectContaining({ confidence: 0.9 })]);
+  });
+
+  it("normalizes fractional paging values the same way as the native export", async () => {
+    const { kv, sdk } = setup();
+    await seed(kv);
+    const doc = await exportPortable(sdk, { collections: "memories", collectionLimit: 1.5, collectionOffset: 1.5 });
+    expect(byKind(doc, "memory").map((record) => record.id)).toEqual(["mem_old"]);
+    expect(doc["x-agentmemory"]?.collectionPagination).toMatchObject({ offset: 1, limit: 1, hasMore: true });
+  });
+
   it("scrubs secrets that sit in dictionary keys", async () => {
     const { kv, sdk } = setup();
     await kv.set(KV.memories, "mem_keys", {
@@ -750,6 +766,62 @@ describe("portable import", () => {
     })) as Record<string, unknown>;
     expect(await kv.get(KV.memories, "mem_race")).toBeNull();
     expect(third.recordsSkipped).toMatchObject({ tombstoned: 1 });
+  });
+
+  it("deletes again a memory that was forgotten while the import was writing", async () => {
+    const { kv, sdk } = setup();
+    await seed(kv);
+    const doc = await exportPortable(sdk, { include: "sessions" });
+    const set = kv.set.bind(kv);
+    let fired = false;
+    kv.set = (async (scope: string, key: string, value: unknown) => {
+      if (!fired && scope === KV.sessions) {
+        fired = true;
+        await sdk.trigger("mem::governance-delete", { memoryIds: [kept.id] });
+      }
+      return set(scope, key, value);
+    }) as typeof kv.set;
+
+    const result = (await sdk.trigger("mem::import", { exportData: doc })) as Record<string, unknown>;
+
+    expect(fired).toBe(true);
+    expect(result.success).toBe(true);
+    expect(await kv.get(KV.memories, kept.id)).toBeNull();
+  });
+
+  it("demotes memories that a foreign record supersedes, in either page order", async () => {
+    const envelope = { format: PORTABLE_FORMAT, version: "0.1", exportedAt: "2026-12-07T00:00:00.000Z", producer: { name: "other-tool" } };
+    const oldRecord = { id: "1", kind: "memory", createdAt: "2026-12-01T00:00:00.000Z", text: "Use npm" };
+    const newRecord = { id: "2", kind: "memory", createdAt: "2026-12-02T00:00:00.000Z", text: "Use pnpm", supersedes: ["1"] };
+    const oldId = fingerprintId("mem", JSON.stringify(["other-tool", "1"]));
+    const newId = fingerprintId("mem", JSON.stringify(["other-tool", "2"]));
+
+    for (const order of [[oldRecord, newRecord], [newRecord, oldRecord]]) {
+      const { kv, sdk } = setup();
+      for (const record of order) {
+        await sdk.trigger("mem::import", { exportData: { ...envelope, records: [record] } });
+      }
+      expect((await kv.get<Memory>(KV.memories, oldId))?.isLatest).toBe(false);
+      expect((await kv.get<Memory>(KV.memories, newId))?.isLatest).toBe(true);
+    }
+  });
+
+  it("prefers an edited common confidence over the stored extension strength", async () => {
+    const { kv, sdk } = setup();
+    await sdk.trigger("mem::import", {
+      exportData: {
+        format: PORTABLE_FORMAT,
+        version: "0.1",
+        exportedAt: "2026-12-07T00:00:00.000Z",
+        producer: { name: "agentmemory" },
+        records: [
+          { id: "mem_a", kind: "memory", createdAt: "2026-12-07T00:00:00.000Z", text: "a", confidence: 0.2, "x-agentmemory": { strength: 8 } },
+          { id: "mem_b", kind: "memory", createdAt: "2026-12-07T00:00:00.000Z", text: "b", confidence: 0.7, "x-agentmemory": { strength: 7 } },
+        ],
+      },
+    });
+    expect((await kv.get<Memory>(KV.memories, "mem_a"))?.strength).toBe(2);
+    expect((await kv.get<Memory>(KV.memories, "mem_b"))?.strength).toBe(7);
   });
 
   it("refuses strategy replace for portable documents", async () => {

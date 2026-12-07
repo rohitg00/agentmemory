@@ -54,6 +54,7 @@ import { budgetImportedObservationSources } from "./observation-source-budget.js
 import {
   PORTABLE_FORMAT,
   PORTABLE_INCLUDE_KINDS,
+  auditTombstones,
   forgottenTombstones,
   isPortableDocument,
   planPortableImport,
@@ -152,7 +153,7 @@ type NativeExportOptions = {
 };
 type NativeExportResult = ExportData | (OversizedPayload & { stoppedAt?: string });
 const PORTABLE_COLLECTIONS: ReadonlySet<string> = new Set([
-  "memories", "lessons", "sessions", "summaries", "relations", "tombstones",
+  "memories", "lessons", "sessions", "relations", "tombstones",
 ]);
 const PORTABLE_IMPORT_LOCK = "mem:portable-import";
 type ImportStrategy = "merge" | "replace" | "skip";
@@ -182,19 +183,25 @@ function requestedPortableCollections(raw: unknown): ReadonlySet<string> | undef
   return new Set(names.filter((name) => PORTABLE_COLLECTIONS.has(name)));
 }
 
+function normalizedPaging(data: NativeExportOptions): { limit?: number; offset: number } {
+  const limit = Number(data.collectionLimit);
+  const offset = Number(data.collectionOffset);
+  return {
+    ...(Number.isFinite(limit) && limit > 0 ? { limit: Math.floor(limit) } : {}),
+    offset: Number.isFinite(offset) && offset >= 0 ? Math.floor(offset) : 0,
+  };
+}
+
 function portablePaging(
   data: NativeExportOptions,
   requested: ReadonlySet<string> | undefined,
   native: ExportData,
   extraTotals: Record<string, number>,
 ): Record<string, unknown> | undefined {
-  if (data.maxSessions === undefined && data.collectionLimit === undefined && requested === undefined) {
-    return undefined;
-  }
-  const offset = data.collectionOffset ?? 0;
+  const { limit, offset } = normalizedPaging(data);
+  if (data.maxSessions === undefined && limit === undefined && requested === undefined) return undefined;
   const totals = { ...(native.collectionPagination?.totals ?? {}), ...extraTotals };
   const names = requested ? [...requested] : ["memories", "lessons", "relations", "tombstones"];
-  const limit = data.collectionLimit;
   return {
     ...(native.pagination ? { pagination: native.pagination } : {}),
     collectionPagination: {
@@ -204,9 +211,19 @@ function portablePaging(
       totals,
       hasMore:
         limit !== undefined &&
-        names.some((name) => name !== "sessions" && name !== "summaries" && offset + limit < (totals[name] ?? 0)),
+        names.some((name) => name !== "sessions" && offset + limit < (totals[name] ?? 0)),
     },
   };
+}
+
+function strongestRelations(relations: MemoryRelation[]): MemoryRelation[] {
+  const byKey = new Map<string, MemoryRelation>();
+  for (const relation of relations) {
+    const key = relationKey(relation);
+    const seen = byKey.get(key);
+    if (!seen || (relation.confidence ?? 0) > (seen.confidence ?? 0)) byKey.set(key, relation);
+  }
+  return [...byKey.values()];
 }
 
 async function exportPortable(
@@ -216,32 +233,35 @@ async function exportPortable(
 ): Promise<PortableDocument | OversizedPayload | { success: false; error: string }> {
   const include = parseInclude(data.include);
   if ("error" in include) return { success: false, error: include.error };
-  const wanted = ["memories", "lessons", ...(include.size > 0 ? ["sessions", "summaries"] : [])];
   const requested = requestedPortableCollections(data.collections);
+  const sessionsWanted = include.has("sessions") && (!requested || requested.has("sessions"));
+  const needSessions = sessionsWanted || include.has("observations");
+  const wanted = ["memories", "lessons", ...(needSessions ? ["sessions"] : [])];
+  const { limit, offset } = normalizedPaging(data);
   const native = await exportNative({
     maxSessions: data.maxSessions,
     offset: data.offset,
-    collectionLimit: data.collectionLimit,
-    collectionOffset: data.collectionOffset,
+    collectionLimit: limit,
+    collectionOffset: offset,
     collections: requested
-      ? wanted.filter((name) => requested.has(name) || (name === "sessions" && include.has("observations")))
+      ? wanted.filter((name) => requested.has(name) || (name === "sessions" && needSessions))
       : wanted,
     withObservations: include.has("observations"),
   });
   if (!("version" in native)) return native;
 
   const kv = await pinGraphState(state);
-  const offset = data.collectionOffset ?? 0;
   const page = <T>(name: string, rows: T[]): T[] => {
     if (requested && !requested.has(name)) return [];
-    if (data.collectionLimit === undefined) return rows;
-    return rows.slice(offset, offset + data.collectionLimit);
+    if (limit === undefined) return rows;
+    return rows.slice(offset, offset + limit);
   };
-  const [relations, forgotten, storedLessons] = await Promise.all([
+  const [storedRelations, forgotten, storedLessons] = await Promise.all([
     collectAll<MemoryRelation>(kv, KV.relations),
     forgottenTombstones(kv),
-    kv.list<Lesson>(KV.lessons),
+    collectAll<Lesson>(kv, KV.lessons),
   ]);
+  const relations = strongestRelations(storedRelations);
   const tombstones = [
     ...forgotten,
     ...storedLessons
@@ -249,13 +269,16 @@ async function exportPortable(
       .map((lesson) => ({ id: lesson.id, kind: "lesson" as const, deletedAt: lesson.updatedAt })),
   ];
   const gone = new Set(tombstones.map((tombstone) => `${tombstone.kind}:${tombstone.id}`));
-  const sessionsWanted = !requested || requested.has("sessions");
+  const sessions = sessionsWanted ? native.sessions : [];
+  const summaries = (
+    await Promise.all(sessions.map((session) => kv.get<SessionSummary>(KV.summaries, session.id).catch(() => null)))
+  ).filter((summary): summary is SessionSummary => summary !== null);
   const doc = toPortableDocument({
     memories: native.memories.filter((memory) => !gone.has(`memory:${memory.id}`)),
     lessons: native.lessons?.filter((lesson) => !lesson.deleted && !gone.has(`lesson:${lesson.id}`)),
     relations: page("relations", relations),
-    sessions: sessionsWanted ? native.sessions : [],
-    summaries: sessionsWanted ? native.summaries : [],
+    sessions,
+    summaries,
     observations: native.observations,
     tombstones: page("tombstones", tombstones),
     include,
@@ -279,10 +302,11 @@ async function importPortable(
     };
   }
   return withKeyedLock(PORTABLE_IMPORT_LOCK, async () => {
+    const startedAt = new Date().toISOString();
     const kv = await pinGraphState(state);
     const [forgotten, lessons] = await Promise.all([
       forgottenTombstones(kv),
-      kv.list<Lesson>(KV.lessons),
+      collectAll<Lesson>(kv, KV.lessons),
     ]);
     const localTombstones = new Set([
       ...forgotten.map((tombstone) => `${tombstone.kind}:${tombstone.id}`),
@@ -295,6 +319,18 @@ async function importPortable(
 
     const result = await importNative({ exportData: plan.exportData, strategy: strategy ?? "merge" });
     if (!result.success) return result;
+
+    const written = new Set([
+      ...plan.exportData.memories.map((memory) => `memory:${memory.id}`),
+      ...(plan.exportData.lessons ?? []).map((lesson) => `lesson:${lesson.id}`),
+    ]);
+    const planned = new Set(plan.tombstones.map((tombstone) => `${tombstone.kind}:${tombstone.id}`));
+    for (const tombstone of await auditTombstones(kv)) {
+      const key = `${tombstone.kind}:${tombstone.id}`;
+      if (tombstone.deletedAt < startedAt || !written.has(key) || planned.has(key)) continue;
+      plan.tombstones.push({ kind: tombstone.kind, id: tombstone.id });
+      planned.add(key);
+    }
 
     const applied = { memory: [] as string[], lesson: [] as string[] };
     const failed: string[] = [];
@@ -339,6 +375,8 @@ async function importPortable(
       });
     }
 
+    const superseded = await demoteSuperseded(kv, plan.exportData.memories);
+
     const knownRelations = new Set(
       (await collectAll<MemoryRelation>(kv, KV.relations)).map(relationKey),
     );
@@ -364,10 +402,30 @@ async function importPortable(
         : {}),
       format: PORTABLE_FORMAT,
       relations: relationsImported,
+      superseded,
       tombstonesApplied: memoriesDeleted + lessonsDeleted,
       recordsSkipped: plan.skipped,
     };
   });
+}
+
+async function demoteSuperseded(kv: StateKV, imported: Memory[]): Promise<number> {
+  const touched = new Set(imported.flatMap((memory) => [memory.id, ...(memory.supersedes ?? [])]));
+  const replaced = new Set(
+    (await collectAll<Memory>(kv, KV.memories)).flatMap((memory) => memory.supersedes ?? []),
+  );
+  let demoted = 0;
+  for (const id of touched) {
+    if (!replaced.has(id)) continue;
+    await withKeyedLock("mem:remember", async () => {
+      const memory = await kv.get<Memory>(KV.memories, id);
+      if (!memory || memory.isLatest === false) return;
+      await kv.set(KV.memories, id, { ...memory, isLatest: false });
+      unindexMemory(id);
+      demoted++;
+    });
+  }
+  return demoted;
 }
 
 async function addMissingObservationSessions(kv: StateKV, exportData: ExportData): Promise<void> {

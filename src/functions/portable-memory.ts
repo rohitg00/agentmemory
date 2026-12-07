@@ -311,6 +311,8 @@ function tombstonesFromAuditEntry(entry: AuditEntry): Array<{ kind: PortableTomb
     }
     case "mem::auto-forget":
       return entry.operation === "delete" && entry.details?.["resource"] === "memory" ? memories(ids) : [];
+    case "mem::lesson-delete":
+      return entry.operation === "lesson_delete" ? ids.map((id) => ({ kind: "lesson" as const, id })) : [];
     case "mem::import": {
       const kind = entry.details?.["resource"];
       return entry.operation === "forget" && (kind === "memory" || kind === "lesson")
@@ -322,11 +324,11 @@ function tombstonesFromAuditEntry(entry: AuditEntry): Array<{ kind: PortableTomb
   }
 }
 
-export async function forgottenTombstones(kv: StateKV): Promise<PortableTombstone[]> {
+export async function auditTombstones(kv: StateKV): Promise<PortableTombstone[]> {
   const { entries } = await queryAudit(kv, { limit: Number.MAX_SAFE_INTEGER });
   const latest = new Map<string, PortableTombstone>();
   for (const entry of entries) {
-    if (entry.operation !== "delete" && entry.operation !== "forget") continue;
+    if (entry.operation !== "delete" && entry.operation !== "forget" && entry.operation !== "lesson_delete") continue;
     for (const { kind, id } of tombstonesFromAuditEntry(entry)) {
       if (typeof id !== "string" || id.length === 0) continue;
       const key = `${kind}:${id}`;
@@ -334,7 +336,11 @@ export async function forgottenTombstones(kv: StateKV): Promise<PortableTombston
       if (!seen || seen.deletedAt < entry.timestamp) latest.set(key, { id, kind, deletedAt: entry.timestamp });
     }
   }
-  const candidates = [...latest.values()];
+  return [...latest.values()];
+}
+
+export async function forgottenTombstones(kv: StateKV): Promise<PortableTombstone[]> {
+  const candidates = await auditTombstones(kv);
   const present = await Promise.all(
     candidates.map((tombstone) => kv.get(tombstone.kind === "memory" ? KV.memories : KV.lessons, tombstone.id)),
   );
@@ -371,6 +377,13 @@ function stringList(value: unknown): string[] | undefined {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function strengthFrom(confidence: number | undefined, vendorStrength: unknown): number {
+  const stored = typeof vendorStrength === "number" && Number.isFinite(vendorStrength) ? vendorStrength : undefined;
+  if (confidence === undefined) return stored ?? 7;
+  if (stored !== undefined && clamp01(stored / 10) === confidence) return stored;
+  return Math.round(confidence * 1000) / 100;
 }
 
 function sessionSummaryFrom(value: unknown, sessionId: string, project: string): SessionSummary | null {
@@ -503,9 +516,7 @@ export function planPortableImport(
         concepts: tags ?? [],
         files: files ?? [],
         sessionIds: sessionIds.map((sessionId) => localId("session", sessionId)),
-        strength: typeof vendor.strength === "number"
-          ? vendor.strength
-          : confidence !== undefined ? Math.round(confidence * 10) : 7,
+        strength: strengthFrom(confidence, vendor.strength),
         version: typeof vendor.version === "number" ? vendor.version : 1,
         isLatest: typeof vendor.isLatest === "boolean" ? vendor.isLatest : true,
         supersedes: stringList(record.supersedes)?.map((target) => localId("memory", target)),
@@ -562,7 +573,18 @@ export function planPortableImport(
         agentId: agent,
         summary: typeof sessionVendor.summary === "string" ? sessionVendor.summary : sessionSummary ? undefined : text,
       }) as Session);
-      const validSummary = sessionSummaryFrom(sessionSummary, id, project ?? "imported");
+      const validSummary = sessionSummaryFrom(
+        sessionSummary && typeof sessionSummary === "object"
+          ? {
+              ...sessionSummary,
+              ...(optionalString(record.title) ? { title: record.title } : {}),
+              ...(text !== undefined ? { narrative: text } : {}),
+              ...(files ? { filesModified: files } : {}),
+            }
+          : undefined,
+        id,
+        project ?? "imported",
+      );
       if (validSummary) exportData.summaries.push(validSummary);
     } else {
       const sessionId = optionalString(provenance.sessionId);
