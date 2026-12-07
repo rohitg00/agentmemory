@@ -239,6 +239,15 @@ describe("SearchIndex", () => {
     expect(index.search("Where can I find support for IT.").map((r) => r.obsId)).toEqual(["obs_policy"]);
   });
 
+  it("ignores punctuation-only keywords in an all-stopword query", () => {
+    index.add(makeObs({ id: "obs_phrase", narrative: "who are we and where are we from" }));
+
+    expect(index.search("who are we .. where are we from ..")).toEqual(
+      index.search("who are we where are we from"),
+    );
+    expect(index.search("who are we .. where are we from ..").map((r) => r.obsId)).toEqual(["obs_phrase"]);
+  });
+
   it("keeps literal terms when only one keyword would remain", () => {
     index.add(makeObs({ id: "obs_command", narrative: "Schedule a job with at" }));
 

@@ -23,7 +23,8 @@ const QUERY_STOP_WORDS = new Set(
 );
 
 function queryKeywords(query: string): string[] {
-  const tokens = query.replace(TOKEN_SEPARATORS, " ").split(/\s+/).filter((token) => token.length >= 2);
+  const tokens = query.replace(TOKEN_SEPARATORS, " ").split(/\s+/)
+    .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
   if (tokens.length <= 3) return [];
   return tokens.flatMap((token) => {
     const word = token.replace(/\.+$/, "");
