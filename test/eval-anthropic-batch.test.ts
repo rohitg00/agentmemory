@@ -91,4 +91,16 @@ describe("Anthropic batch client", () => {
       .rejects.toThrow(/not resubmitted/);
     expect(posts).toBe(1);
   });
+
+  it("does not resubmit a batch whose creation got a server error", async () => {
+    let posts = 0;
+    const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") posts++;
+      return new Response("gateway timeout", { status: 504 });
+    }) as typeof fetch;
+    const client = createAnthropicBatchClient({ apiKey: "sk-ant-test-key", fetchImpl, flushMs: 1, sleep: async () => {} });
+    await expect(client.complete({ model: "claude-opus-5-5", prompt: "q", temperature: 0, maxTokens: 10 }))
+      .rejects.toThrow(/HTTP 504.*not resubmitted/);
+    expect(posts).toBe(1);
+  });
 });

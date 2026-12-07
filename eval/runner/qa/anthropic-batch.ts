@@ -84,6 +84,10 @@ export function createAnthropicBatchClient(options: AnthropicBatchClientOptions)
         if (attempt >= 6) throw new Error(message);
       }
       if (response && response.ok) return response;
+      if (response && init.method === "POST" && response.status >= 500) {
+        throw new Error("Anthropic batch creation failed with HTTP " + response.status
+          + " (not resubmitted, since the batch may have been created): " + scrub(await response.text()));
+      }
       if (response && response.status !== 429 && response.status < 500) {
         throw new Error("Anthropic batch request failed with HTTP " + response.status + ": " + scrub(await response.text()));
       }
