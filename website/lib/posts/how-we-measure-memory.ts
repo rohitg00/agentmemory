@@ -128,7 +128,7 @@ export const HOW_WE_MEASURE: Post = {
     { kind: "h3", text: "Keyless smoke runs" },
     {
       kind: "p",
-      text: "Each harness has a smoke mode that runs without an API key: `npm run eval:qa:smoke`, `npm run eval:beam -- --smoke`, and the `:smoke` scripts for MemoryAgentBench, PersonaMem, DolphinBench and ATM-Bench. They use small fixtures and a local mock or deterministic reader and judge, and they exercise real agentmemory retrieval. Their numbers measure the mock, and their summaries are marked non-comparable.",
+      text: "Each harness has a smoke mode that runs without an API key: `npm run eval:qa:smoke`, `npm run eval:beam -- --smoke`, and the `:smoke` scripts for MemoryAgentBench, PersonaMem, DolphinBench and ATM-Bench. The end-to-end smokes use small fixtures with a local mock or deterministic reader and judge, and exercise real agentmemory retrieval. Their numbers measure the mock, and their summaries are marked non-comparable. The ATM-Bench smoke runs the same BM25 retrieval and official scorer on a synthetic fixture and records `smoke: true` in its summary, which has no comparable field.",
     },
     { kind: "h2", text: "Where we differ from upstream" },
     {
