@@ -209,7 +209,11 @@ def has_correctness_verdict(output):
     except ValueError:
         return False
     verdict = parsed.get("aligned") if isinstance(parsed, dict) else None
-    return isinstance(verdict, str) and verdict.strip().lower() in {"yes", "no"}
+    return isinstance(verdict, str) and has_yes_no_verdict(verdict)
+
+
+def has_yes_no_verdict(text):
+    return re.search(r"\b(?:yes|no)\b", text, re.IGNORECASE) is not None
 
 
 def run_scorer(out, scorer, questions_file, answers, mock=None, *, judge=None, consensus=None):
@@ -495,6 +499,8 @@ def smoke_unit_tests(scorer):
             for kind, bad, valid in (
                 ("correctness", "{}", '{"aligned":"no"}'),
                 ("fact", "Cannot determine", "no"),
+                ("fact", "Cannot determine", "**Yes**"),
+                ("correctness", '{"aligned":"maybe"}', '{"aligned":"**Yes**"}'),
             ):
                 generate = Mock(side_effect=[response(bad), response(valid)])
                 self.assertEqual(judge_text(generate, kind), valid)
@@ -503,6 +509,13 @@ def smoke_unit_tests(scorer):
                 with self.assertRaisesRegex(RuntimeError, "no usable output after retry"):
                     judge_text(generate, kind)
                 self.assertEqual(generate.call_count, 2)
+
+            from src.utils import eval_utils
+            generate = Mock(return_value=response("**Yes**"))
+            llm = SimpleNamespace(generate=lambda _messages: iter([judge_text(generate, "fact")]))
+            with patch.object(eval_utils, "get_llm", return_value=llm):
+                self.assertTrue(eval_utils.validate_single_fact("answer", "fact"))
+            generate.assert_called_once()
 
         def test_sample_documents_are_copied_only_from_corpus_sources(self):
             from tempfile import TemporaryDirectory

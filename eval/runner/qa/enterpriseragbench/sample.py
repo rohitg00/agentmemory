@@ -4,7 +4,6 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -190,7 +189,7 @@ def judge_text(generate, kind=None):
             continue
         if kind == "correctness" and not run.has_correctness_verdict(output):
             continue
-        if kind == "fact" and not re.fullmatch(r"(?:yes|no)[.!]?", output.splitlines()[0].strip(), re.IGNORECASE):
+        if kind == "fact" and not run.has_yes_no_verdict(output.splitlines()[0].strip()):
             continue
         return response.output_text
     raise RuntimeError("Judge returned no usable output after retry")
