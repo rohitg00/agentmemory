@@ -14,7 +14,6 @@ import { runQaCommand } from "../eval/runner/qa/command.js";
 import { porterStem } from "../eval/runner/qa/porter.js";
 import { DEFAULT_BASE_URL, chatClientFromEnv, createChatClient, readerClientFromEnv, requestSettings, type ChatClient } from "../eval/runner/qa/llm.js";
 import { ADVERSARIAL_GOLD, loadLocomo } from "../eval/runner/qa/locomo.js";
-import { runQaCommand } from "../eval/runner/qa/command.js";
 import { mockReply, startMockServer } from "../eval/runner/qa/mock-server.js";
 import { runQa, type QaItem, type QaRunOptions } from "../eval/runner/qa/pipeline.js";
 import { LONGMEMEVAL_JUDGE } from "../eval/runner/qa/templates.js";
