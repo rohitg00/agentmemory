@@ -22,9 +22,23 @@
 }
 
 .askLinks {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-2);
+}
+
+.askNote {
+  position: absolute;
+  top: calc(100% + var(--s-2));
+  right: 0;
+  color: var(--muted);
+  font-size: var(--t-12);
+  white-space: nowrap;
+}
+
+.askNote:empty {
+  display: none;
 }
 
 .grid {

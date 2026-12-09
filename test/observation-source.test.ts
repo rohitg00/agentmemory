@@ -493,3 +493,56 @@ describe("retained observation source", () => {
     expect(replay.sourceRetention[0]).toEqual({ observationId: legacy.id, retained: false });
   });
 });
+
+describe("sourcePromptCut", () => {
+  const raw = (userPrompt: string): RawObservation => ({
+    id: "obs_cut_check_0001", sessionId: "ses_cut", timestamp: "2026-10-03T10:00:00.000Z", hookType: "prompt_submit", userPrompt, raw: { prompt: userPrompt },
+  });
+
+  it("reports a prompt cut at the source byte limit", async () => {
+    const { createObservationSource, sourcePromptCut } = await import("../src/functions/observation-source.js");
+    const source = createObservationSource(raw("word ".repeat(5000)));
+    expect(source.truncated).toBe(true);
+    expect(sourcePromptCut(source)).toBe(true);
+  });
+
+  it("does not report a complete prompt whose record is flagged truncated for another reason", async () => {
+    const { createObservationSource, normalizeObservationSource, sourcePromptCut } = await import("../src/functions/observation-source.js");
+    const source = normalizeObservationSource({ ...createObservationSource(raw("a complete prompt")), truncated: true })!;
+    expect(source.truncated).toBe(true);
+    expect(source.userPrompt).toBe("a complete prompt");
+    expect(sourcePromptCut(source)).toBe(false);
+    expect(sourcePromptCut(normalizeObservationSource(createObservationSource(raw("word ".repeat(5000))))!)).toBe(true);
+  });
+
+  it("does not report a complete prompt when oversized agent metadata was dropped", async () => {
+    const { createObservationSource, sourcePromptCut } = await import("../src/functions/observation-source.js");
+    const source = createObservationSource({ ...raw("a complete prompt"), executionAgentId: "agent-".repeat(3000) });
+    expect(source.truncated).toBe(true);
+    expect(source.executionAgentId).toBeUndefined();
+    expect(source.userPrompt).toBe("a complete prompt");
+    expect(sourcePromptCut(source)).toBe(false);
+  });
+
+  it("reports a prompt cut by a smaller session source budget", async () => {
+    const { createObservationSource, normalizeObservationSource, sourcePromptCut } = await import("../src/functions/observation-source.js");
+    const budgeted = normalizeObservationSource(createObservationSource(raw("word ".repeat(1400))), 4096)!;
+    expect(budgeted.userPrompt!.length).toBeLessThan(7000);
+    expect(sourcePromptCut(budgeted)).toBe(true);
+  });
+
+  it("does not report a complete prompt when agent metadata was dropped under a smaller budget", async () => {
+    const { createObservationSource, sourcePromptCut } = await import("../src/functions/observation-source.js");
+    const source = createObservationSource({ ...raw("word ".repeat(300)), executionAgentId: "agent-".repeat(800) }, undefined, 4096);
+    expect(source.executionAgentId).toBeUndefined();
+    expect(source.userPrompt).toBe("word ".repeat(300));
+    expect(sourcePromptCut(source)).toBe(false);
+  });
+
+  it("reports a cut prompt that contains multi-byte and escaped characters", async () => {
+    const { createObservationSource, sourcePromptCut } = await import("../src/functions/observation-source.js");
+    for (const unit of ["\u8a9e", "\ud83d\ude00", "\"", "\u0001"]) {
+      expect(sourcePromptCut(createObservationSource(raw(unit.repeat(9000))))).toBe(true);
+    }
+  });
+});

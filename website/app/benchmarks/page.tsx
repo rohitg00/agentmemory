@@ -4,12 +4,13 @@ import { QuestionDots } from "@/components/site/BenchFigures";
 import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, evaluationProse, percent } from "@/lib/bench";
 import s from "./page.module.css";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
+  path: "/benchmarks",
   title: "Benchmarks",
   description: "Reproducible retrieval evaluation with strict recall-all, coverage, baselines and limitations.",
-  alternates: { canonical: "/benchmarks" },
-};
+});
 
 export default function BenchmarksPage() {
   const summary = evaluationProse();

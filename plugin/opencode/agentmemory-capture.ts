@@ -62,7 +62,27 @@ function resolveSecret(url: string, explicit: string | undefined): string {
   return envFileSecret() || usableSecret(readAgentmemoryFile("secret"));
 }
 
+function secretTransportAllowed(url: string): boolean {
+  try {
+    return new URL(url).protocol === "https:" || isLoopbackUrl(url);
+  } catch {
+    return false;
+  }
+}
+
 const SECRET = resolveSecret(API, process.env.AGENTMEMORY_SECRET);
+const TRANSPORT_REFUSED = Boolean(SECRET) && !secretTransportAllowed(API);
+if (TRANSPORT_REFUSED) {
+  let target = "AGENTMEMORY_URL";
+  try {
+    target = new URL(API).origin;
+  } catch {}
+  console.error(
+    `[agentmemory] Refusing to send AGENTMEMORY_SECRET over plain HTTP to ${target}. ` +
+      "Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address " +
+      "(for example an SSH tunnel to http://localhost:3111). Nothing will be sent.",
+  );
+}
 
 function authHeaders(): Record<string, string> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -71,6 +91,7 @@ function authHeaders(): Record<string, string> {
 }
 
 async function post(path: string, body: Record<string, unknown>, timeoutMs = 5000): Promise<void> {
+  if (TRANSPORT_REFUSED) return;
   try {
     await fetch(`${API}/agentmemory${path}`, {
       method: "POST",
@@ -84,6 +105,7 @@ async function post(path: string, body: Record<string, unknown>, timeoutMs = 500
 }
 
 async function postJson(path: string, body: Record<string, unknown>): Promise<unknown | null> {
+  if (TRANSPORT_REFUSED) return null;
   try {
     const res = await fetch(`${API}/agentmemory${path}`, {
       method: "POST",

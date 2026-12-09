@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { SITE_URL } from "@/lib/site";
+import { SITE_DESCRIPTION as description, homeOpenGraph } from "@/lib/seo";
 
 const sans = Geist({
   subsets: ["latin"],
@@ -15,9 +16,6 @@ const mono = Geist_Mono({
   display: "swap",
 });
 
-const description =
-  "Persistent memory for AI coding agents. agentmemory captures what your agent did, keeps it on your machine, and hands the right context back in the next session. Open source, Apache-2.0.";
-
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
@@ -30,13 +28,7 @@ export const metadata: Metadata = {
     icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
     apple: "/icon.svg",
   },
-  openGraph: {
-    title: "agentmemory",
-    description,
-    type: "website",
-    url: "/",
-    siteName: "agentmemory",
-  },
+  openGraph: homeOpenGraph(),
   twitter: {
     card: "summary_large_image",
     title: "agentmemory",
@@ -61,6 +53,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
         <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />
+        <link rel="api-catalog" href="/.well-known/api-catalog" />
       </head>
       <body>{children}</body>
     </html>

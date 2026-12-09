@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 інструменти MCP" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 автоматичних хуків" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 зовнішніх БД" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,300+ тестів пройдено" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,700+ тестів пройдено" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -316,7 +316,7 @@ agentmemory працює з будь-яким агентом, що підтри�
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Інстанс 0 повторно використовує наявний `./data/state_store.db`. Інший каталог задається через `--data-dir <path>` або `AGENTMEMORY_DATA_DIR`. Зберігайте той самий каталог під час перезапуску й оновлення.
+Інстанс 0 повторно використовує наявний `./data/state_store.db`, лише поки в каталозі платформи немає сесій чи спогадів; щойно вони з'являються, використовується каталог платформи, а CLI попереджає про це під час запуску. Інший каталог задається через `--data-dir <path>` або `AGENTMEMORY_DATA_DIR`. Зберігайте той самий каталог під час перезапуску й оновлення.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main
@@ -1244,7 +1244,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,300+ tests
+npm test                  # 5,700+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

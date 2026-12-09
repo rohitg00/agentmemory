@@ -1,0 +1,129 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { buildOpenApi, renderOpenApi } from "../scripts/openapi.js";
+import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+type Operation = {
+  operationId: string;
+  description: string;
+  parameters?: Array<{ name: string; in: string; schema: { type: string } }>;
+  requestBody?: { required?: boolean; content: { "application/json": { schema: { required?: string[]; properties: Record<string, { type?: unknown }> } } } };
+  responses: Record<string, unknown>;
+  security?: unknown[];
+};
+type Spec = { openapi: string; servers: Array<{ url: string }>; security: unknown[]; paths: Record<string, Record<string, Operation>> };
+
+function operations(spec: Spec): Array<[string, string, Operation]> {
+  return Object.entries(spec.paths).flatMap(([path, item]) => Object.entries(item).map(([method, op]): [string, string, Operation] => [method, path, op]));
+}
+
+describe("website OpenAPI description", () => {
+  it("matches the committed website/public/openapi.json (run npm run docs:sync)", () => {
+    expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(renderOpenApi(root));
+  });
+
+  it("has one operation for every registered HTTP route", () => {
+    const spec = JSON.parse(renderOpenApi(root)) as Spec;
+    const routes = ["triggers", "mcp"].flatMap((dir) => collectRestEndpointsInDirectory(join(root, "src", dir)));
+    const documented = operations(spec).map(([method, path]) => `${method.toUpperCase()} ${path}`).sort();
+    const expected = routes.map((r) => `${r.method} ${r.path.replace(/:([A-Za-z0-9_]+)/g, "{$1}")}`).sort();
+    expect(documented).toEqual(expected);
+    expect(new Set(operations(spec).map(([, , op]) => op.operationId)).size).toBe(documented.length);
+    expect(spec.openapi).toBe("3.1.0");
+    expect(spec.servers).toEqual([expect.objectContaining({ url: "http://localhost:3111" })]);
+  });
+
+  it("documents fields, statuses and auth from the handler source", () => {
+    const spec = JSON.parse(renderOpenApi(root)) as Spec;
+    const remember = spec.paths["/agentmemory/remember"].post;
+    expect(remember.requestBody?.content["application/json"].schema.properties.content).toEqual({ type: "string" });
+    expect(Object.keys(remember.responses)).toEqual(expect.arrayContaining(["201", "400", "401", "403", "415"]));
+    expect(spec.security).toEqual([{ bearerAuth: [] }]);
+    expect(spec.paths["/agentmemory/livez"].get.security).toEqual([]);
+    expect(remember.requestBody).toMatchObject({ required: true });
+    expect(remember.requestBody?.content["application/json"].schema).toMatchObject({ required: ["content"] });
+    expect(remember.requestBody?.content["application/json"].schema.properties).toMatchObject({
+      concepts: { type: ["array", "string"] },
+      sourceObservationIds: { type: "array" },
+      ttlDays: { type: ["number", "string"] },
+    });
+    expect(spec.paths["/agentmemory/search"].post.requestBody?.content["application/json"].schema.required).toEqual(["query"]);
+    expect(Object.keys(spec.paths["/agentmemory/file-context"].post.requestBody?.content["application/json"].schema.properties ?? {})).toEqual(["files", "project", "sessionId"]);
+    const context = spec.paths["/agentmemory/context"].post.requestBody?.content["application/json"].schema;
+    expect(context?.required).toEqual(["project", "sessionId"]);
+    expect(spec.paths["/agentmemory/session/end"].post.requestBody?.content["application/json"].schema.required).toEqual(["sessionId"]);
+    const retry = spec.paths["/agentmemory/capture/retry"].post.requestBody as unknown as { required: boolean; content: { "application/json": { schema: Record<string, unknown> } } };
+    expect(retry.required).toBe(true);
+    expect(retry.content["application/json"].schema.anyOf).toEqual([
+      { required: ["eventId"], properties: { eventId: { type: "string", pattern: "\\S" } } },
+      { required: ["all"], properties: { all: { const: true } } },
+    ]);
+    expect(spec.paths["/agentmemory/slot/replace"].post.requestBody?.content["application/json"].schema.required).toEqual(["content", "label"]);
+    const mcp = spec.paths["/agentmemory/mcp"];
+    expect(Object.keys(mcp.post.responses)).toEqual(expect.arrayContaining(["200", "202"]));
+    expect(Object.keys(mcp.get.responses)).toContain("405");
+    const mcpBody = JSON.stringify(mcp.post.requestBody);
+    expect(mcpBody).toContain('"enum":["initialize","server/discover"]');
+    expect(mcpBody).toContain("io.modelcontextprotocol/protocolVersion");
+    expect(mcp.post.responses["400"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
+    expect(mcp.get.responses["405"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
+    expect(mcp.post.responses["401"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } }));
+    expect(spec.paths["/agentmemory/viewer"].get.responses["404"]).toMatchObject({ content: { "text/html": {} } });
+    expect(spec.paths["/agentmemory/health"].get.security).toBeUndefined();
+    expect(spec.paths["/agentmemory/health"].get.responses).not.toHaveProperty("415");
+    expect(spec.paths["/agentmemory/memories/{id}"].get.parameters).toEqual(
+      expect.arrayContaining([{ name: "id", in: "path", required: true, schema: { type: "string" } }]),
+    );
+  });
+
+  it("derives a typed operation from a synthetic handler", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agentmemory-openapi-"));
+    try {
+      mkdirSync(join(dir, "triggers"));
+      writeFileSync(
+        join(dir, "triggers", "demo.ts"),
+        `
+        const LIMIT_PARAMS = ["before", "after"] as const;
+        function readWindow(params: Record<string, string>) {
+          for (const name of LIMIT_PARAMS) params[name];
+        }
+        export function register(sdk: any, secret: string) {
+          sdk.registerFunction("api::demo", async (req: any) => {
+            const denied = checkAuth(req, secret);
+            if (denied) return denied;
+            const body = (req.body ?? {}) as Record<string, unknown>;
+            if (typeof body.name !== "string") return { status_code: 400, body: { error: "name is required" } };
+            if (!Array.isArray(body.tags)) return { status_code: 422, body: { error: "tags" } };
+            const limit = parseInt(req.query_params?.["limit"]);
+            readWindow(req.query_params);
+            const result = await sdk.trigger({ function_id: "mem::demo", payload: { name: body.name, limit } });
+            return { status_code: 201, body: result };
+          });
+          sdk.registerTrigger({ type: "http", function_id: "api::demo", config: { api_path: "/agentmemory/demo/:id", http_method: "POST" } });
+        }
+        `,
+      );
+      const spec = buildOpenApi({ srcDir: dir, readme: "", version: "1.2.3" }) as unknown as Spec;
+      const op = spec.paths["/agentmemory/demo/{id}"].post;
+      expect(op.operationId).toBe("postDemoById");
+      expect(op.description).toContain("`mem::demo`");
+      expect(op.requestBody?.content["application/json"].schema.properties).toEqual({ name: { type: "string" }, tags: { type: "array", items: {} } });
+      expect(op.requestBody?.content["application/json"].schema.required).toEqual(["name", "tags"]);
+      expect(op.parameters).toEqual([
+        { name: "id", in: "path", required: true, schema: { type: "string" } },
+        { name: "after", in: "query", required: false, schema: { type: "string" } },
+        { name: "before", in: "query", required: false, schema: { type: "string" } },
+        { name: "limit", in: "query", required: false, schema: { type: "integer" } },
+      ]);
+      expect(Object.keys(op.responses).sort()).toEqual(["201", "400", "401", "403", "415", "422"]);
+      expect(op.security).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

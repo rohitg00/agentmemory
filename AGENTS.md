@@ -22,6 +22,7 @@ agentmemory is a persistent memory system for AI coding agents, built on iii-eng
 
 **When adding REST endpoints, update:**
 1. `src/triggers/api.ts` — endpoint registration
+2. Run `npm run docs:sync` — it regenerates `website/public/openapi.json` from the route registrations (`scripts/openapi.ts`)
 
 **When bumping version, change only `package.json`.** `npm run docs:sync` carries the new version into `src/version.ts`, the `src/types.ts` ExportData union, the `supportedVersions` set in `src/functions/export-import.ts`, every plugin and package manifest that shared the old version, the deploy templates, the AGENTS.md stats heading, and CHANGELOG.md (the Unreleased section becomes the new version with today's date, plus its compare link).
 
@@ -101,17 +102,17 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 
 ## Testing
 
-- Before every commit run, in order: `npm run build`, `npm run skills:gen`, `npm run docs:sync`, `npm run skills:check`, `npm test` (5,300+ tests). Commit anything the generators changed. CI runs the same build, skills check, docs check and tests.
+- Before every commit run, in order: `npm run build`, `npm run skills:gen`, `npm run docs:sync`, `npm run skills:check`, `npm test` (5,700+ tests). Commit anything the generators changed. CI runs the same build, skills check, docs check and tests.
 - Before any npm publish: `npm run release:gate` must pass. It installs the packed tarballs into a clean home and runs capture, recovery, restart, export/import, MCP and status checks against the installed CLI (see CONTRIBUTING.md, Release process)
 - Mock pattern: `vi.mock("iii-sdk")` with mock `sdk.trigger`, `kv.get/set/list`
 - Test files go in `test/` with `.test.ts` extension
 - Follow existing patterns in `test/crystallize.test.ts` for function tests
 
-## Current Stats (v0.9.34)
+## Current Stats (v0.9.35)
 
 - 54 MCP tools visible by default; `AGENTMEMORY_TOOLS=core` selects 9 essentials
 - 148 REST endpoints
 - 6 MCP resources, 3 MCP prompts
 - 12 hooks, 17 skills
 - 322+ iii functions
-- 5,300+ tests
+- 5,700+ tests

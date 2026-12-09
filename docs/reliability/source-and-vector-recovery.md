@@ -18,7 +18,7 @@ Retention adds storage and serialization work. It does not enable model compress
 
 A fresh vector index schedules its first checkpoint within five seconds of completed vector work, or sooner when the configured interval requires it. Subsequent checkpoints use the configured interval, which defaults to 600,000 ms. Saves write changed vector entries with bounded concurrency rather than rewriting the full index per observation.
 
-Five seconds is a scheduling bound, not a disk-durability guarantee. Completion depends on the storage service, and its persistence window still applies. A crash before a completed, persisted checkpoint can lose vectors. Later unsaved vectors remain subject to the normal batching window. Failed writes stay pending for retry at the normal interval.
+Five seconds is a scheduling bound, not a disk-durability guarantee. Pending vector changes are also recorded separately in the state store; startup can replay persisted entries without embedding them again. Checkpoint writes clear the pending entries they cover. Both the log and checkpoints are subject to the storage backend's persistence window, so a crash can still lose a change not yet persisted.
 
 Status distinguishes active vector backfill from backfill waiting for explicit opt-in. Missing vectors do not silently trigger unlimited embedding calls. Keyword recovery remains independent of vector coverage.
 

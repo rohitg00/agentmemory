@@ -3,12 +3,13 @@ import Link from "next/link";
 import { DocPage, Prose } from "@/components/site/Doc";
 import { CHECKED_ON, COMPETITORS } from "@/lib/compare";
 import s from "./vs.module.css";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
+  path: "/vs",
   title: "Compare",
   description: "How agentmemory compares with other memory tools for AI agents, with sources for every fact.",
-  alternates: { canonical: "/vs" },
-};
+});
 
 export default function Page() {
   return (

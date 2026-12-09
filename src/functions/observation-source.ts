@@ -74,6 +74,17 @@ export function createObservationSource(
   return bounded;
 }
 
+const PREFIX_SLACK_BYTES = 12;
+
+export function sourcePromptCut(source: ObservationSource): boolean {
+  if (source.truncated !== true || typeof source.userPrompt !== "string") return false;
+  const { hookType, executionAgentId, executionAgentType, userPrompt, ...rest } = source;
+  const missing = source.originalBytes - bytes({ hookType, executionAgentId, executionAgentType, userPrompt });
+  if (missing <= 0) return false;
+  const promptField = bytes(source) - bytes({ hookType, executionAgentId, executionAgentType, ...rest });
+  return missing <= promptField || bytes(source) > OBSERVATION_SOURCE_MAX_BYTES - PREFIX_SLACK_BYTES;
+}
+
 export function normalizeObservationSource(value: unknown, maxBytes = OBSERVATION_SOURCE_MAX_BYTES): ObservationSource | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const source = value as Record<string, unknown>;

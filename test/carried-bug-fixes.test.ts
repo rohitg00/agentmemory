@@ -299,7 +299,15 @@ describe("REST errors name the real cause", () => {
 });
 
 describe("OpenRouter answers without content", () => {
-  afterEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.stubEnv("OPENROUTER_RETRY_INCOMPLETE", "");
+    vi.stubEnv("OPENROUTER_REASONING_EFFORT", "");
+    vi.stubEnv("AGENTMEMORY_LLM_TIMEOUT_MS", "");
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
 
   const answer = (choice: unknown) =>
     vi.spyOn(globalThis, "fetch").mockImplementation((async () =>
@@ -320,8 +328,9 @@ describe("OpenRouter answers without content", () => {
   });
 
   it("names the token limit when the answer was cut before any content", async () => {
-    answer({ finish_reason: "length", message: { content: "" } });
-    await expect(provider().compress("system", "user")).rejects.toThrow(/hit max_tokens \(256\)/);
+    const fetch = answer({ finish_reason: "length", message: { content: "" } });
+    await expect(provider().compress("system", "user")).rejects.toThrow(/hit max_tokens \(4096\)/);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("still fails on an empty answer with nothing to use", async () => {

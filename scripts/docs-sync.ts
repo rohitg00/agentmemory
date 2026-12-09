@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ESSENTIAL_TOOLS, getAllTools } from "../src/mcp/tools-registry.js";
 import { renderReadmeDiagrams, type DiagramFacts } from "./readme-diagrams.js";
+import { renderOpenApi } from "./openapi.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STATE_PATH = "scripts/docs-sync.state.json";
@@ -410,6 +411,12 @@ function main(): void {
     files.set(path, svg);
     if (original.get(path) !== svg) report.push(`diagram: ${path}`);
   }
+
+  const openApiPath = "website/public/openapi.json";
+  const openApi = renderOpenApi(ROOT, files.get("README.md"));
+  if (!original.has(openApiPath)) original.set(openApiPath, existsSync(join(ROOT, openApiPath)) ? read(openApiPath) : "");
+  files.set(openApiPath, openApi);
+  if (original.get(openApiPath) !== openApi) report.push(`openapi: ${openApiPath}`);
 
   const changed = [...files].filter(([p, t]) => original.get(p) !== t).map(([p]) => p);
   const stateChanged = JSON.stringify(nextState) !== JSON.stringify(state);

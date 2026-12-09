@@ -8,11 +8,11 @@ The container runs `iii compose --up`: Compose owns the engine and supervises `s
 
 | Container port | Service | Use |
 |---|---|---|
-| `3111` | HTTP worker | REST API and authenticated SSE at `/agentmemory/viewer/events` |
+| `3111` | HTTP worker | REST API, Streamable HTTP MCP at `/agentmemory/mcp` and authenticated SSE at `/agentmemory/viewer/events` |
 | `3113` | agentmemory viewer | Browser UI and its authenticated REST proxy |
 | `49134` | iii engine | Internal worker WebSocket; never publish it |
 
-There is no stream/WebSocket viewer port. REST CORS defaults to `http://localhost` and `http://127.0.0.1` on both the REST and viewer ports; set `REST_ALLOWED_ORIGINS` to a comma-separated list of exact origins when a trusted browser origin needs access. Keep the viewer behind TLS and set `VIEWER_ALLOWED_HOSTS` to the exact inbound `Host` values (with port where present) and `VIEWER_ALLOWED_ORIGINS` to its browser origins. It requires `AGENTMEMORY_SECRET` for API proxy calls; the viewer prompts for the bearer and keeps it in session storage. The engine worker manager listens only on `127.0.0.1:49134` inside the container; do not expose the engine port.
+There is no stream/WebSocket viewer port. REST CORS defaults to `http://localhost` and `http://127.0.0.1` on both the REST and viewer ports; set `REST_ALLOWED_ORIGINS` to a comma-separated list of exact origins when a trusted browser origin needs access. Keep the viewer behind TLS and set `VIEWER_ALLOWED_HOSTS` to the exact inbound `Host` values (with port where present) and `VIEWER_ALLOWED_ORIGINS` to its browser origins. It requires `AGENTMEMORY_SECRET` for API proxy calls; the viewer prompts for the bearer and keeps it for the browser tab, or on the device when **Remember on this device** is ticked. Inside a container the viewer has to listen on `0.0.0.0` to be reachable through a published port, so it asks for the secret even when the port is published only on `127.0.0.1`. On your own machine, enter the secret once with **Remember on this device** ticked; **forget saved secret** in the viewer footer removes it. The engine worker manager listens only on `127.0.0.1:49134` inside the container; do not expose the engine port.
 
 `III_VERSION`, `STATE_VERSION`, and `HTTP_VERSION` are Docker build arguments; Compose passes their shell or `.env` values through to the shared Dockerfile. `AGENTMEMORY_VERSION` does not select a package version: the application code is built from the checked-out repository, so choose an agentmemory release by checking out its tag/commit and rebuilding. Platform deployments use the code revision selected for that service.
 
@@ -40,7 +40,7 @@ Keep `/data` on a persistent volume: it holds the memories, the generated secret
 
 ## LLM and embedding providers
 
-A provider key alone turns nothing on. To use LLM summaries and compression, set `AGENTMEMORY_LLM_PROVIDER` (`anthropic`, `openai`, `gemini`, `openrouter` or `minimax`) and that provider's key. To use cloud embeddings, set `EMBEDDING_PROVIDER` and its key. All the Compose files above forward both selectors to the worker.
+A provider key alone turns nothing on. To use LLM summaries, set `AGENTMEMORY_LLM_PROVIDER` (`anthropic`, `openai`, `gemini`, `openrouter` or `minimax`) and that provider's key. For LLM-written observation compression, also set `AGENTMEMORY_AUTO_COMPRESS=true`. To use cloud embeddings, set `EMBEDDING_PROVIDER` and its key. The Compose files forward both selectors to the worker.
 
 ## Local embeddings
 
@@ -49,7 +49,7 @@ Set `EMBEDDING_PROVIDER=local` to generate embeddings without an API key. The sh
 ## Platform templates
 
 - [Fly.io](fly/README.md) — separate HTTPS listeners for REST (`3111`) and the bearer-protected viewer (`8443` externally → `3113` internally); a 1 GB persistent volume.
-- [Railway](railway/README.md) — REST is the default public HTTP service; add a TCP proxy for viewer port `3113` if needed.
+- [Railway](railway/README.md) — REST is the default public HTTP service; keep the viewer private or use a TLS-terminating reverse proxy.
 - [Render](render/README.md) — REST Web Service with a persistent disk; viewer is reachable only from an SSH tunnel unless you add a separately protected proxy.
 - [Coolify](coolify/README.md) — both container ports are exposed only to the proxy network; use the Coolify domain with TLS and bearer authorization.
 

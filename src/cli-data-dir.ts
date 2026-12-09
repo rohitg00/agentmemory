@@ -1,13 +1,14 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, platform } from "node:os";
 
-export type DataDirSource = "flag" | "env" | "default";
+export type DataDirSource = "flag" | "env" | "default" | "legacy";
 
 export type ResolvedDataDir = {
   dataDir: string;
   source: DataDirSource;
   relocatedFrom?: string;
+  ignoredLegacy?: string;
 };
 
 type ResolveDataDirOptions = {
@@ -37,8 +38,13 @@ function expandHome(pathValue: string, home: string): string {
   return pathValue;
 }
 
+export function isFullyQualifiedWindowsPath(pathValue: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(pathValue) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(pathValue);
+}
+
 function absoluteDataDir(pathValue: string, cwd: string, home: string): string {
   const expanded = expandHome(pathValue, home);
+  if (platform() === "win32") return resolve(cwd, expanded);
   return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
 
@@ -53,7 +59,7 @@ function platformDefaultDataDir(
   }
   if (nodePlatform === "win32") {
     const appData = env["APPDATA"];
-    return appData
+    return appData && isFullyQualifiedWindowsPath(appData)
       ? join(appData, "agentmemory")
       : join(home, ".agentmemory");
   }
@@ -84,6 +90,25 @@ function isWithin(parent: string, child: string): boolean {
   );
 }
 
+const POPULATED_SCOPE_FILES = ["mem%3Asessions.bin", "mem%3Amemories.bin"];
+
+function hasLegacyStore(dir: string): boolean {
+  return (
+    existsSync(join(dir, "state_store.db")) ||
+    existsSync(join(dir, "iii-config.yaml"))
+  );
+}
+
+function hasPopulatedStore(dir: string): boolean {
+  return POPULATED_SCOPE_FILES.some((name) => {
+    try {
+      return statSync(join(dir, "state_store.db", name)).size > 0;
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function resolveDataDir(options: ResolveDataDirOptions = {}): ResolvedDataDir {
   const args = options.args ?? process.argv.slice(2);
   const env = options.env ?? process.env;
@@ -112,20 +137,16 @@ export function resolveDataDir(options: ResolveDataDirOptions = {}): ResolvedDat
     };
   }
 
-  const legacyDir = resolve(cwd, "data");
-  const hasLegacyStore =
-    existsSync(join(legacyDir, "state_store.db")) ||
-    existsSync(join(legacyDir, "iii-config.yaml"));
-  if (options.adoptLegacy !== false && instance === 0 && hasLegacyStore) {
-    return { dataDir: legacyDir, source: "default" };
-  }
-
   const defaultDir = platformDefaultDataDir(env, home, nodePlatform);
+  let defaultResolution: ResolvedDataDir = {
+    dataDir: forInstance(defaultDir),
+    source: "default",
+  };
   const gitParent = nearestGitParent(cwd);
   if (gitParent && isWithin(gitParent, defaultDir)) {
     const relocated = platformDefaultDataDir(env, home, nodePlatform, false);
     if (relocated !== defaultDir) {
-      return {
+      defaultResolution = {
         dataDir: forInstance(relocated),
         source: "default",
         relocatedFrom: defaultDir,
@@ -133,8 +154,12 @@ export function resolveDataDir(options: ResolveDataDirOptions = {}): ResolvedDat
     }
   }
 
-  return {
-    dataDir: forInstance(defaultDir),
-    source: "default",
-  };
+  const legacyDir = resolve(cwd, "data");
+  if (options.adoptLegacy === false || instance !== 0 || !hasLegacyStore(legacyDir)) {
+    return defaultResolution;
+  }
+  if (hasPopulatedStore(defaultResolution.dataDir)) {
+    return { ...defaultResolution, ignoredLegacy: legacyDir };
+  }
+  return { dataDir: legacyDir, source: "legacy" };
 }

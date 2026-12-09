@@ -100,13 +100,15 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         let candidateMemories: Memory[];
         try {
           if (isMemoryIndexReady() && idx.size > 0) {
-            // 50 hits, not 20: the shared index also holds observations,
-            // which occupy slots but never resolve to memories below. A
-            // >0.7-Jaccard duplicate shares most tokens with the query so
-            // it ranks near the top regardless. Only mem_-prefixed ids can
-            // resolve in KV.memories, so skip the guaranteed-miss lookups.
+            // 50 hits, not 20: room for a near-duplicate to rank below other
+            // memories that share its terms. Memory layer only: other
+            // documents never resolve below, and scoring and sorting them on
+            // the main thread slows the save and can push a duplicate out of
+            // the top 50. A >0.7-Jaccard duplicate shares most tokens with the
+            // query so it ranks near the top regardless. The mem_ filter is a
+            // guard for the KV lookup below.
             const hits = idx
-              .search(data.content, 50)
+              .search(data.content, 50, "memory")
               .filter((h) => h.obsId.startsWith("mem_"));
             const loaded = await Promise.all(
               hits.map((h) =>
