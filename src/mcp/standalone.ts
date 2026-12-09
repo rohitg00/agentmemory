@@ -372,9 +372,15 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
     }),
   ]));
   const processed: Memory[] = [];
+  const renewed = new Map<string, Memory>();
   const transaction = await kvInstance.transact(async (tx) => {
+    renewed.clear();
     for (const memory of expired) {
-      if (!isUnchangedExpiredMemory(await tx.get("mem:memories", memory.id), memory, now)) continue;
+      const current = (await tx.get("mem:memories", memory.id)) as Memory | null;
+      if (!isUnchangedExpiredMemory(current, memory, now)) {
+        if (current && !(current.forgetAfter && Date.parse(current.forgetAfter) <= now)) renewed.set(memory.id, current);
+        continue;
+      }
       await tx.delete("mem:memories", memory.id);
       await recordPreparedAudit(tx, auditEntries.get(memory.id)!, { notify: false });
       processed.push(memory);
@@ -408,8 +414,13 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
       kvInstance.deferMutation(mutation);
     }
   }
+  if (!transaction.committed) renewed.clear();
   const expiredIds = new Set(expired.map((memory) => memory.id));
-  return memories.filter((memory) => !expiredIds.has(memory.id));
+  return memories.flatMap((memory) => {
+    if (!expiredIds.has(memory.id)) return [memory];
+    const current = renewed.get(memory.id);
+    return current ? [current] : [];
+  });
 }
 
 async function handleLocal(

@@ -775,9 +775,10 @@ describe("handleToolCall", () => {
       }) as never);
       try {
         const kv = new InMemoryKV("/tmp/test-fallback.json");
-        await handleToolCall("memory_recall", { query: "needle" }, kv);
+        const result = await handleToolCall("memory_recall", { query: "needle" }, kv);
         expect(renameSync).not.toHaveBeenCalled();
         expect(reads).toBeGreaterThanOrEqual(2);
+        expect(result.content[0].text).toContain("mem_expired_renewed");
       } finally {
         vi.mocked(existsSync).mockReturnValue(false);
         vi.mocked(readFileSync).mockReset();
