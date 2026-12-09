@@ -31,7 +31,8 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
     async (data: { dryRun?: boolean }): Promise<AutoForgetResult> => {
       const dryRun = data?.dryRun ?? false;
       const now = Date.now();
-      const { imageReferencePaths, memoryImageOwner, observationImageOwner, releaseImageRef } = await import("./image-refs.js");
+      const { createImageReferenceScan, imageReferencePaths, memoryImageOwner, observationImageOwner, releaseImageRef } = await import("./image-refs.js");
+      const imageScan = createImageReferenceScan(kv);
 
       const result: AutoForgetResult = {
         ttlExpired: [],
@@ -53,7 +54,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
               if (!dryRun) {
                 const removed = await deleteMemoryUnderLock(kv, KV.memories, mem.id);
                 if (!removed) continue;
-                for (const imagePath of imageReferencePaths(removed)) await releaseImageRef(kv, sdk, memoryImageOwner(mem.id), imagePath);
+                for (const imagePath of imageReferencePaths(removed)) await releaseImageRef(kv, sdk, memoryImageOwner(mem.id), imagePath, imageScan);
                 facetIds.add(mem.id);
                 await recordAudit(kv, "delete", "mem::auto-forget", [mem.id], {
                   resource: "memory",
@@ -205,7 +206,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
               if (removed) {
                 await unindexObservationSession(kv, obs.id).catch(() => {});
                 for (const imagePath of imageReferencePaths(removed)) {
-                  await releaseImageRef(kv, sdk, observationImageOwner(sessions[i].id, obs.id), imagePath);
+                  await releaseImageRef(kv, sdk, observationImageOwner(sessions[i].id, obs.id), imagePath, imageScan);
                 }
                 await recordAudit(kv, "delete", "mem::auto-forget", [obs.id], {
                   resource: "observation",

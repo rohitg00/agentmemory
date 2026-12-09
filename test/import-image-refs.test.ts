@@ -656,3 +656,39 @@ it("reports a failed legacy reconciliation and retries it later", async () => {
   expect(existsSync(f.path)).toBe(false);
   expect(await list(KV.imageRefReleases)).toEqual([]);
 });
+
+async function failOwnerRelease(f: Awaited<ReturnType<typeof fixture>>) {
+  const forget = await forgetter(f);
+  const remove = f.kv.delete;
+  f.kv.delete = async (scope, key) => {
+    if (scope === KV.imageRefOwners(f.path)) throw new Error("owner delete failed");
+    return remove(scope, key);
+  };
+  const row = f.data.observations[SESSION][0];
+  await forget({ sessionId: SESSION, observationIds: [row.id] });
+  f.kv.delete = remove;
+  expect(await f.kv.list(KV.imageRefReleases)).toHaveLength(1);
+  return row;
+}
+
+it("drops a pending release once its owner's row is back with the same image", async () => {
+  const f = await fixture();
+  await f.import();
+  const row = await failOwnerRelease(f);
+  await f.kv.set(KV.observations(SESSION), row.id, row);
+  age(f.path);
+  await f.cleanup();
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});
+
+it("pins incoming images before retrying pending releases on import", async () => {
+  const f = await fixture();
+  await f.import();
+  await failOwnerRelease(f);
+  expect(await f.import()).toMatchObject({ success: true, observations: 1 });
+  expect(existsSync(f.path)).toBe(true);
+  expect(await f.count()).toBe(1);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});

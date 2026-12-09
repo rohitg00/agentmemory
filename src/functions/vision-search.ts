@@ -38,14 +38,15 @@ export function registerVisionSearchFunctions(
       if (!isManagedImagePath(data.imageRef)) {
         return { success: false, error: "imageRef must point to a file under the managed image store" };
       }
-      const refCount = await kv.get<number>(KV.imageRefs, imageRefKey(data.imageRef));
+      const imageRef = imageRefKey(data.imageRef);
+      const refCount = await kv.get<number>(KV.imageRefs, imageRef);
       if (!refCount || Number(refCount) < 1) {
         return { success: false, error: "imageRef not registered in mem:image-refs" };
       }
       try {
-        const vec = await imageProvider.embedImage(data.imageRef);
+        const vec = await imageProvider.embedImage(imageRef);
         const stored: StoredEmbedding = {
-          imageRef: data.imageRef,
+          imageRef,
           vector: Array.from(vec),
           modelName: imageProvider.name,
           dimensions: imageProvider.dimensions,
@@ -53,17 +54,17 @@ export function registerVisionSearchFunctions(
           sessionId: data.sessionId,
           observationId: data.observationId,
         };
-        await kv.set(KV.imageEmbeddings, data.imageRef, stored);
-        await recordAudit(kv, "vision_embed", "mem::vision-embed", [data.imageRef], {
+        await kv.set(KV.imageEmbeddings, imageRef, stored);
+        await recordAudit(kv, "vision_embed", "mem::vision-embed", [imageRef], {
           modelName: imageProvider.name,
           dimensions: stored.dimensions,
           sessionId: data.sessionId,
           observationId: data.observationId,
         });
-        return { success: true, imageRef: data.imageRef, dimensions: stored.dimensions };
+        return { success: true, imageRef, dimensions: stored.dimensions };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        logger.warn("vision-embed failed", { imageRef: data.imageRef, error: msg });
+        logger.warn("vision-embed failed", { imageRef, error: msg });
         return { success: false, error: msg };
       }
     },

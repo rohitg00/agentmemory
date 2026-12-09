@@ -71,12 +71,13 @@ async function evictForSessionCap(
   if (evicted.length === 0) return { evicted, needed };
 
   scheduleIndexSave();
-  const { observationImageOwner, releaseImageRef } = await import("./image-refs.js");
+  const { createImageReferenceScan, observationImageOwner, releaseImageRef } = await import("./image-refs.js");
+  const imageScan = createImageReferenceScan(kv);
   for (const victim of evicted) {
     await unindexObservationSession(kv, victim.id).catch(() => {});
     const refs = new Set([victim.imageData, victim.imageRef].filter((r): r is string => typeof r === "string" && r.length > 0));
     for (const ref of refs) {
-      await releaseImageRef(kv, sdk, observationImageOwner(sessionId, victim.id), ref);
+      await releaseImageRef(kv, sdk, observationImageOwner(sessionId, victim.id), ref, imageScan);
     }
   }
   await safeAudit(kv, "delete", "mem::observe", evicted.map((o) => o.id), {

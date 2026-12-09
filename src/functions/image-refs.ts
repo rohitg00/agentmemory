@@ -29,6 +29,21 @@ export function memoryImageOwner(id: string): string {
   return JSON.stringify(["memory", id]);
 }
 
+/** True when the owner's row is stored and references `path`, as after an import restores it. */
+async function ownerRowReferences(kv: StateKV, ownerId: string, path: string): Promise<boolean> {
+  let owner: unknown;
+  try {
+    owner = JSON.parse(ownerId);
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(owner) || !owner.every((part) => typeof part === "string")) return false;
+  let row: { imageData?: string; imageRef?: string } | null = null;
+  if (owner[0] === "memory" && owner.length === 2) row = await kv.get<Memory>(KV.memories, owner[1]);
+  else if (owner[0] === "observation" && owner.length === 3) row = await kv.get<CompressedObservation>(KV.observations(owner[1]), owner[2]);
+  return imageReferencePaths(row).includes(path);
+}
+
 function imageRefOwnerKey(ownerId: string): string {
   return createHash("sha256").update(ownerId).digest("hex");
 }
@@ -209,12 +224,15 @@ export async function releaseOwnedImageRef(
   sdk: IIIClient,
   ownerId: string,
   filePath: string,
-  options?: { unlinkUnused?: boolean; ownedOnly?: boolean; scan?: ImageReferenceScan },
+  options?: { unlinkUnused?: boolean; ownedOnly?: boolean; scan?: ImageReferenceScan; rowRemoved?: boolean },
 ): Promise<void> {
   const path = imageRefKey(filePath);
   const scan = options?.scan ?? createImageReferenceScan(kv);
-  scan.drop(ownerId);
   return withKeyedLock(`imgRef:${path}`, async () => {
+    // A release for a deleted row can run after an import has put the row back
+    // with the same image; that owner is live again, so the release is stale.
+    if (options?.rowRemoved && (await ownerRowReferences(kv, ownerId, path))) return;
+    scan.drop(ownerId);
     const ownerKey = imageRefOwnerKey(ownerId);
     const owned = Boolean(await kv.get(KV.imageRefOwners(path), ownerKey));
     if (owned) await kv.delete(KV.imageRefOwners(path), ownerKey);
@@ -238,7 +256,7 @@ export async function releaseOwnedImageRefs(kv: StateKV, sdk: IIIClient, ownerId
   const errors: unknown[] = [];
   for (const filePath of filePaths) {
     try {
-      await releaseOwnedImageRef(kv, sdk, ownerId, filePath, { scan });
+      await releaseOwnedImageRef(kv, sdk, ownerId, filePath, { scan, rowRemoved: true });
     } catch (error) {
       errors.push(error);
       await recordPendingRelease(kv, ownerId, filePath).catch((recordError) => {
@@ -256,7 +274,7 @@ export async function releaseOwnedImageRefs(kv: StateKV, sdk: IIIClient, ownerId
 
 export async function releaseImageRef(kv: StateKV, sdk: IIIClient, ownerId: string, filePath: string, scan?: ImageReferenceScan): Promise<void> {
   try {
-    await releaseOwnedImageRef(kv, sdk, ownerId, filePath, { scan });
+    await releaseOwnedImageRef(kv, sdk, ownerId, filePath, { scan, rowRemoved: true });
   } catch (err) {
     logger.warn("Image reference release failed after delete", {
       ownerId,
@@ -295,7 +313,7 @@ export async function retryImageRefReleases(kv: StateKV, sdk: IIIClient, now = D
     try {
       if (release.pin) await unpinImageRef(kv, sdk, release.ownerId, release.imageRef);
       else {
-        await releaseOwnedImageRef(kv, sdk, release.ownerId, release.imageRef, { scan });
+        await releaseOwnedImageRef(kv, sdk, release.ownerId, release.imageRef, { scan, rowRemoved: true });
         await clearPendingRelease(kv, release.ownerId, release.imageRef);
       }
     } catch (error) {

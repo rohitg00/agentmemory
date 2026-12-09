@@ -544,13 +544,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const indexMems: Memory[] = [];
       const imagePins: string[] = [];
       const unlockedVectorIndex: Array<() => Promise<void>> = [];
-      try {
-        await retryImageRefReleases(kv, sdk);
-      } catch (err) {
-        logger.warn("Image reference release retries failed before import", {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
       const preflightError = await withKeyedLocks(sessionKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
         const kept = new Set<string>();
@@ -581,6 +574,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           imagePins.push(path);
           await pinImageRef(kv, imagePinOwnerId, path);
         });
+        // Retried only once the incoming images are pinned, so a pending release
+        // cannot unlink a file this import is about to restore.
+        try {
+          await retryImageRefReleases(kv, sdk);
+        } catch (err) {
+          logger.warn("Image reference release retries failed before import", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
         if (strategy === "replace") {
           const existing = replaceSessions;
           const obsBySession: Array<{ session: Session; obs: CompressedObservation[] }> = [];
