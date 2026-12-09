@@ -8,6 +8,9 @@ describe("MiniMax reasoning effort", () => {
   });
 
   it.each([
+    ["summarize", "MiniMax-M4", "max", { effort: "max" }],
+    ["compress", "MiniMax-M4", "low", { effort: "low" }],
+    ["compress", "MiniMax-M4", "", undefined],
     ["compress", "MiniMax-M3.1-Flash", "low", { effort: "low" }],
     ["summarize", "MiniMax-M3.1-Flash", "xhigh", { effort: "xhigh" }],
     ["compress", "MiniMax-M3.1-Flash", "", undefined],
@@ -20,6 +23,7 @@ describe("MiniMax reasoning effort", () => {
     const provider = new MinimaxProvider("test-key", model, 800);
     await expect(provider[method]("system", "prompt")).resolves.toBe("result");
     const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
+    expect(body.model).toBe(model);
     expect(body.output_config).toEqual(expected);
   });
 

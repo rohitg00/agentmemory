@@ -28,7 +28,7 @@ export class MinimaxProvider implements MemoryProvider {
     this.apiKey = apiKey
     this.model = model
     this.maxTokens = maxTokens
-    if (model === 'MiniMax-M3.1-Flash') {
+    if (model === 'MiniMax-M3.1-Flash' || model === 'MiniMax-M4') {
       const effort = getEnvVar('MINIMAX_REASONING_EFFORT')
       if (effort && !['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
         throw new Error('MINIMAX_REASONING_EFFORT must be low, medium, high, xhigh, or max')
