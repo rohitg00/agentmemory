@@ -207,12 +207,16 @@ describe("MCP local fallback concurrency", () => {
     for (let i = 0; i < 500; i++) await kv.set("mem:memories", `expired_${i}`, { id: `expired_${i}` });
     expect(kv.persist()).toBe(true);
 
+    let evaluations = 0;
     for (let i = 0; i < 500; i++) {
       const key = `expired_${i}`;
       kv.deferMutation({
         scope: "mem:memories",
         key,
-        condition: (value) => value !== null,
+        condition: (value) => {
+          evaluations++;
+          return value !== null;
+        },
         apply: (tx) => {
           tx.delete("mem:memories", key);
           tx.set("mem:audit:2026-12", `audit_${key}`, { id: `audit_${key}` });
@@ -221,6 +225,9 @@ describe("MCP local fallback concurrency", () => {
     }
 
     expect(kv.persist()).toBe(true);
+    expect(evaluations).toBe(500);
+    expect(kv.persist()).toBe(true);
+    expect(evaluations).toBe(500);
     const saved = readStore(storePath);
     expect(Object.keys(saved["mem:memories"])).toHaveLength(5000);
     expect(Object.keys(saved["mem:audit:2026-12"] ?? {})).toHaveLength(500);
