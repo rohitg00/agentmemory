@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,300+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,700+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -314,7 +314,7 @@ Herinneringen worden standaard buiten je repository opgeslagen:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instantie 0 hergebruikt een bestaande `./data/state_store.db`. Kies een andere locatie met `--data-dir <path>` of `AGENTMEMORY_DATA_DIR` en behoud die bij herstarts en upgrades. `--instance 1` gebruikt de submap `instance-1`, API-poort `3211` en viewerpoort `3213`. Zie de [handleiding voor opslag en back-ups](../docs/reliability/state-storage.md) voor Redis en migraties.
+Instantie 0 hergebruikt een bestaande `./data/state_store.db` alleen zolang de platformmap geen sessies of herinneringen bevat; zodra dat wel zo is, wordt de platformmap gebruikt en waarschuwt de CLI bij het opstarten. Kies een andere locatie met `--data-dir <path>` of `AGENTMEMORY_DATA_DIR` en behoud die bij herstarts en upgrades. `--instance 1` gebruikt de submap `instance-1`, API-poort `3211` en viewerpoort `3213`. Zie de [handleiding voor opslag en back-ups](../docs/reliability/state-storage.md) voor Redis en migraties.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main
@@ -1245,7 +1245,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,300+ tests
+npm test                  # 5,700+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

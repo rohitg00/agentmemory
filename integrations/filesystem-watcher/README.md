@@ -43,7 +43,7 @@ Requires Node.js **>=20 LTS**. Recursive `fs.watch` needs Node 19.1.0+ on Linux;
 | `AGENTMEMORY_FS_WATCH_IGNORE` | — | Comma-separated regex patterns to ignore (applied to relative paths) |
 | `AGENTMEMORY_FS_WATCH_ALLOW_BINARY` | `0` | `1` to include binary files in the preview read |
 | `AGENTMEMORY_URL` | `http://localhost:3111` | agentmemory server URL |
-| `AGENTMEMORY_SECRET` | — | Bearer token, required if the server has `AGENTMEMORY_SECRET` set |
+| `AGENTMEMORY_SECRET` | — | Bearer token, required if the server has `AGENTMEMORY_SECRET` set. Sent only to an `https://` or loopback URL; the watcher refuses to start with a secret and a plain-HTTP remote URL |
 | `AGENTMEMORY_PROJECT` | — | Optional project label attached to each observation |
 | `AGENTMEMORY_SESSION_ID` | — | Optional session id to attribute observations to |
 

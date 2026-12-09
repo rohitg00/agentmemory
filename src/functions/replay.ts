@@ -13,12 +13,13 @@ import type {
 } from "../types.js";
 import { importOrigin } from "../types.js";
 import type { StateKV } from "../state/kv.js";
-import { KV, generateId, fingerprintId } from "../state/schema.js";
+import { KV, fingerprintId } from "../state/schema.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
-import { resetLessonIndex } from "./lessons.js";
+import { lessonLockKey, reinforceLesson, resetLessonIndex } from "./lessons.js";
+import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
@@ -91,11 +92,6 @@ export function rawFromCompressed(obs: CompressedObservation): RawObservation {
   };
 }
 
-const LESSON_PATTERNS: RegExp[] = [
-  /\b(always|never|don'?t|do not|make sure|remember to|note:|caveat:|warning:)\b[^.\n]{10,200}[.!\n]/gi,
-  /\b(prefer|avoid)\s[^.\n]{10,200}[.!\n]/gi,
-];
-
 async function deriveCrystalAndLessons(
   kv: StateKV,
   sessionId: string,
@@ -127,16 +123,11 @@ async function deriveCrystalAndLessons(
 
   const lessonMatches = new Map<string, string>();
   for (const text of assistantTexts.concat(userPrompts).slice(0, 200)) {
-    for (const pat of LESSON_PATTERNS) {
-      pat.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = pat.exec(text)) !== null && lessonMatches.size < 40) {
-        const snippet = m[0].replace(/\s+/g, " ").trim();
-        if (snippet.length >= 20 && snippet.length <= 220) {
-          const key = snippet.toLowerCase();
-          if (!lessonMatches.has(key)) lessonMatches.set(key, snippet);
-        }
-      }
+    if (lessonMatches.size >= 40) break;
+    for (const sentence of extractLessonSentences(text)) {
+      if (lessonMatches.size >= 40) break;
+      const key = sentence.toLowerCase();
+      if (!lessonMatches.has(key)) lessonMatches.set(key, sentence);
     }
   }
 
@@ -148,43 +139,44 @@ async function deriveCrystalAndLessons(
     // giving a stable lesson_xxx for identical text.
     const lessonId = fingerprintId("lesson", content.trim().toLowerCase());
     try {
-      const existing = await kv.get<Lesson>(KV.lessons, lessonId);
-      if (existing) {
-        const existingSources = existing.sourceIds || [];
-        const mergedSources = existingSources.includes(sessionId)
-          ? existingSources
-          : [...existingSources, sessionId];
-        const existingTags = existing.tags || [];
-        const mergedTags = existingTags.includes("auto-import")
-          ? existingTags
-          : [...existingTags, "auto-import"];
-        const merged: Lesson = {
-          ...existing,
-          sourceIds: mergedSources,
-          tags: mergedTags,
-          reinforcements: (existing.reinforcements || 0) + 1,
-          updatedAt: createdAt,
-          lastReinforcedAt: createdAt,
-        };
-        await kv.set(KV.lessons, lessonId, merged);
-      } else {
-        const lesson: Lesson = {
-          id: lessonId,
-          content,
-          context: firstPrompt || project,
-          confidence: 0.4,
-          reinforcements: 0,
-          source: "consolidation",
-          sourceIds: [sessionId],
-          project,
-          tags: ["auto-import"],
-          createdAt,
-          updatedAt: createdAt,
-          decayRate: 0.05,
-        };
-        await kv.set(KV.lessons, lessonId, lesson);
-      }
-      lessonIds.push(lessonId);
+      const live = await withKeyedLock(lessonLockKey(lessonId), async () => {
+        const existing = await kv.get<Lesson>(KV.lessons, lessonId);
+        if (existing?.deleted) return false;
+        if (existing) {
+          const existingSources = existing.sourceIds || [];
+          const existingTags = existing.tags || [];
+          const newEvidence = !existingSources.includes(sessionId);
+          if (newEvidence || !existingTags.includes("auto-import")) {
+            const merged: Lesson = {
+              ...existing,
+              sourceIds: newEvidence ? [...existingSources, sessionId] : existingSources,
+              tags: existingTags.includes("auto-import") ? existingTags : [...existingTags, "auto-import"],
+              reinforcements: existing.reinforcements || 0,
+              updatedAt: createdAt,
+            };
+            if (newEvidence) reinforceLesson(merged);
+            await kv.set(KV.lessons, lessonId, merged);
+          }
+        } else {
+          const lesson: Lesson = {
+            id: lessonId,
+            content,
+            context: firstPrompt || project,
+            confidence: 0.4,
+            reinforcements: 0,
+            source: "consolidation",
+            sourceIds: [sessionId],
+            project,
+            tags: ["auto-import"],
+            createdAt,
+            updatedAt: createdAt,
+            decayRate: 0.05,
+          };
+          await kv.set(KV.lessons, lessonId, lesson);
+        }
+        return true;
+      });
+      if (live) lessonIds.push(lessonId);
     } catch {}
   }
   if (lessonIds.length > 0) resetLessonIndex();
@@ -441,7 +433,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           continue;
         }
 
-        const parsed = parseJsonlText(text, generateId("sess"));
+        const parsed = parseJsonlText(text, fingerprintId("sess", file));
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 

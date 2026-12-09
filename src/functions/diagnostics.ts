@@ -6,6 +6,8 @@ import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { recordAudit } from "./audit.js";
 import { findOrphanFacets, isFacetStillOrphan } from "./facets.js";
 import { collectAll } from "../state/kv.js";
+import { lessonLockKey, resetLessonIndex } from "./lessons.js";
+import { isUsableLesson } from "../replay/lesson-extract.js";
 import type {
   Action,
   ActionEdge,
@@ -43,6 +45,18 @@ const ALL_CATEGORIES = [
   "mesh",
   "facets",
 ];
+
+function pinnedLegacyLessonFragments(lessons: Lesson[]): Lesson[] {
+  return lessons.filter(
+    (l) =>
+      !l.deleted &&
+      (l.reinforcements || 0) > 0 &&
+      Array.isArray(l.tags) &&
+      l.tags.includes("auto-import") &&
+      typeof l.content === "string" &&
+      !isUsableLesson(l.content),
+  );
+}
 
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -429,6 +443,17 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
             });
             lessonIssues++;
           }
+        }
+        const pinnedFragments = pinnedLegacyLessonFragments(live);
+        if (pinnedFragments.length > 0) {
+          checks.push({
+            name: "lesson-legacy-fragments",
+            category: "lessons",
+            status: "warn",
+            message: `${pinnedFragments.length} auto-imported lessons are broken fragments from the old replay extractor and are pinned against decay. Run heal with categories ["lessons"] (dryRun first) to let decay retire them.`,
+            fixable: true,
+          });
+          lessonIssues++;
         }
         if (lessonIssues === 0) {
           checks.push({
@@ -1081,6 +1106,38 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
               skipped++;
             }
           }
+        }
+      }
+
+      if (data.categories?.includes("lessons")) {
+        const timestamp = new Date().toISOString();
+        for (const lesson of pinnedLegacyLessonFragments(await kv.list<Lesson>(KV.lessons))) {
+          const label = `auto-imported lesson ${lesson.id} "${lesson.content.slice(0, 60)}"`;
+          if (dryRun) {
+            details.push(`[dry-run] Would reset reinforcements on ${label} so decay can retire it`);
+            fixed++;
+            continue;
+          }
+          const fresh = await withKeyedLock(lessonLockKey(lesson.id), async () => {
+            const current = await kv.get<Lesson>(KV.lessons, lesson.id);
+            if (!current || pinnedLegacyLessonFragments([current]).length === 0) return null;
+            await kv.set(KV.lessons, current.id, { ...current, reinforcements: 0, updatedAt: timestamp });
+            return current;
+          });
+          if (!fresh) {
+            skipped++;
+            continue;
+          }
+          resetLessonIndex();
+          await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
+            entityType: "lesson",
+            reason: "legacy-lesson-fragment",
+            action: "reset-reinforcements",
+            before: { reinforcements: fresh.reinforcements },
+            after: { reinforcements: 0 },
+          });
+          details.push(`Reset reinforcements on ${label}`);
+          fixed++;
         }
       }
 

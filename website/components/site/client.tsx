@@ -49,6 +49,46 @@ export function CopyButton({
   );
 }
 
+export function CopyAndOpenLink({
+  text,
+  href,
+  className,
+  noteClassName,
+  note,
+  children,
+}: {
+  text: string;
+  href: string;
+  className?: string;
+  noteClassName?: string;
+  note: string;
+  children: ReactNode;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <>
+      <a
+        className={className}
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        title="Copies the prompt, then opens the assistant"
+        onClick={() => {
+          navigator.clipboard.writeText(text).then(
+            () => setCopied(true),
+            () => setCopied(false),
+          );
+        }}
+      >
+        {children}
+      </a>
+      <span className={noteClassName} aria-live="polite">
+        {copied ? note : ""}
+      </span>
+    </>
+  );
+}
+
 export function Reveal({
   children,
   delay = 0,
@@ -238,4 +278,41 @@ export function HomeLink({ children, className, label }: { children: ReactNode; 
       {children}
     </Link>
   );
+}
+
+export function TocSpy() {
+  useEffect(() => {
+    const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('[data-toc] a[href^="#"]'));
+    const targets = links
+      .map((link) => document.getElementById(decodeURIComponent(link.hash.slice(1))))
+      .filter((el): el is HTMLElement => el !== null);
+    if (!targets.length) return;
+    const mark = () => {
+      const line = window.innerHeight * 0.25;
+      let current = targets[0];
+      for (const target of targets) {
+        if (target.getBoundingClientRect().top <= line) current = target;
+      }
+      for (const link of links) {
+        if (link.hash === `#${current.id}`) link.setAttribute("aria-current", "location");
+        else link.removeAttribute("aria-current");
+      }
+    };
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        mark();
+      });
+    };
+    mark();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+    };
+  }, []);
+  return null;
 }

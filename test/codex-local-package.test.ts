@@ -301,15 +301,15 @@ describe("authenticated bridge URL policy", () => {
 
   it.each([
     "http://memory.example", "http://192.168.1.2:3111", "http://[::2]:3111",
-    "http://localhost.example", "http://127.0.0.1.example",
+    "http://localhost.example", "http://127.0.0.1.example", "http://localhost.:3111",
   ])("rejects credentials over non-loopback HTTP before any request: %s", (base) => {
     vi.stubEnv("AGENTMEMORY_URL", base);
-    expect(() => createPluginBridge()).toThrow("requires HTTPS");
+    expect(() => createPluginBridge()).toThrow("Refusing to send AGENTMEMORY_SECRET over plain HTTP");
     expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([
-    "http://localhost:3111", "http://localhost.:3111", "http://127.0.0.1:3111",
+    "http://localhost:3111", "http://127.0.0.1:3111",
     "http://127.2.3.4:3111", "http://127.1:3111", "http://[::1]:3111", "https://memory.example",
   ])("allows authenticated loopback HTTP and remote HTTPS: %s", async (base) => {
     vi.stubEnv("AGENTMEMORY_URL", base);

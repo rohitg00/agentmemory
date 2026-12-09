@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP nástrojů" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 automatických hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 externích databází" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,300+ testů úspěšně proběhlo" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,700+ testů úspěšně proběhlo" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -316,7 +316,7 @@ Vzpomínky se standardně ukládají mimo repozitář:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instance 0 znovu použije existující `./data/state_store.db`. Jiné umístění nastavíte pomocí `--data-dir <path>` nebo `AGENTMEMORY_DATA_DIR`. Při restartu a aktualizaci zachovejte stejný adresář.
+Instance 0 znovu použije existující `./data/state_store.db` jen dokud platformní adresář neobsahuje žádné relace ani vzpomínky; jakmile je obsahuje, použije se platformní adresář a CLI při startu zobrazí varování. Jiné umístění nastavíte pomocí `--data-dir <path>` nebo `AGENTMEMORY_DATA_DIR`. Při restartu a aktualizaci zachovejte stejný adresář.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main
@@ -1243,7 +1243,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,300+ tests
+npm test                  # 5,700+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

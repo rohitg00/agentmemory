@@ -82,9 +82,29 @@ function isLoopbackUrl(url) {
 	const bare = hostname.replace(/^\[|\]$/g, "");
 	return bare === "localhost" || bare === "::1" || /^127(?:\.\d{1,3}){3}$/.test(bare);
 }
+function secretTransportAllowed(url) {
+	try {
+		return new URL(url).protocol === "https:" || isLoopbackUrl(url);
+	} catch {
+		return false;
+	}
+}
+var InsecureSecretTransportError = class extends Error {
+	constructor(url) {
+		let target = "AGENTMEMORY_URL";
+		try {
+			target = new URL(url).origin;
+		} catch {}
+		super(`Refusing to send AGENTMEMORY_SECRET over plain HTTP to ${target}. Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address (for example an SSH tunnel to http://localhost:3111).`);
+		this.name = "InsecureSecretTransportError";
+	}
+};
 function resolveClientSecret(baseUrl, env = process.env) {
 	const fromEnv = usable(env[SECRET_KEY]);
-	if (fromEnv) return fromEnv;
+	if (fromEnv) {
+		if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
+		return fromEnv;
+	}
 	if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
 	if (!isLoopbackUrl(baseUrl)) return "";
 	return readEnvFileSecret() || readStoredSecret(env);
@@ -115,20 +135,12 @@ function resolveSettingSecret(url, env = process.env) {
 	else secretEnv["AGENTMEMORY_SECRET"] = explicit;
 	return resolveClientSecret(url, secretEnv);
 }
-function secretTransportAllowed(url) {
-	try {
-		return new URL(url).protocol === "https:" || isLoopbackUrl(url);
-	} catch {
-		return false;
-	}
-}
 function resolveHookEndpoint(env = process.env) {
 	const url = hookSetting("AGENTMEMORY_URL", env) || filled(readEnvFileValue("AGENTMEMORY_URL"))?.trim() || DEFAULT_URL;
-	const secret = resolveSettingSecret(url, env);
 	const blocked = !secretTransportAllowed(url);
 	return {
 		url,
-		secret: blocked ? "" : secret,
+		secret: blocked ? "" : resolveSettingSecret(url, env),
 		blocked
 	};
 }
@@ -148,6 +160,7 @@ function hookAuthHeaders(endpoint) {
 }
 //#endregion
 //#region src/capture/event-id.ts
+const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
 const HOST_ID_FIELDS = [
 	"event_id",
 	"eventId",
@@ -157,11 +170,11 @@ const HOST_ID_FIELDS = [
 	"toolCallId",
 	"call_id",
 	"callId",
-	"prompt_id",
-	"promptId",
+	...PROMPT_ID_FIELDS,
 	"message_id",
 	"messageId"
 ];
+const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
 const HOST_TIME_FIELDS = [
 	"timestamp",
 	"ts",
@@ -189,18 +202,29 @@ function hostScalar(host, fields) {
 function digest(parts) {
 	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
 }
+function promptText(host) {
+	const prompt = host["prompt"] ?? host["userPrompt"];
+	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
+}
 function hasHostIdentity(host) {
 	const source = host && typeof host === "object" ? host : {};
 	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
 }
 function deriveEventId(hookType, sessionId, host, content) {
 	const source = host && typeof host === "object" ? host : {};
-	const hostId = hostScalar(source, HOST_ID_FIELDS);
+	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
+	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
 	if (hostId) return `evh_${digest([
 		"host",
 		sessionId,
 		hookType,
 		hostId
+	])}`;
+	if (promptId) return `evm_${digest([
+		"prompt",
+		sessionId,
+		promptId,
+		promptText(source)
 	])}`;
 	return `evc_${digest([
 		"content",
@@ -224,15 +248,19 @@ function expandHome(pathValue, home) {
 	if (pathValue.startsWith("~/") || pathValue.startsWith("~\\")) return join(home, pathValue.slice(2));
 	return pathValue;
 }
+function isFullyQualifiedWindowsPath(pathValue) {
+	return /^[A-Za-z]:[\\/]/.test(pathValue) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(pathValue);
+}
 function absoluteDataDir(pathValue, cwd, home) {
 	const expanded = expandHome(pathValue, home);
+	if (platform() === "win32") return resolve(cwd, expanded);
 	return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
 function platformDefaultDataDir(env, home, nodePlatform, useXdg = true) {
 	if (nodePlatform === "darwin") return join(home, "Library", "Application Support", "agentmemory");
 	if (nodePlatform === "win32") {
 		const appData = env["APPDATA"];
-		return appData ? join(appData, "agentmemory") : join(home, ".agentmemory");
+		return appData && isFullyQualifiedWindowsPath(appData) ? join(appData, "agentmemory") : join(home, ".agentmemory");
 	}
 	const xdgDataHome = env["XDG_DATA_HOME"];
 	if (useXdg && xdgDataHome && isAbsolute(xdgDataHome)) return join(xdgDataHome, "agentmemory");
@@ -250,6 +278,19 @@ function nearestGitParent(pathValue) {
 function isWithin(parent, child) {
 	const pathFromParent = relative(parent, child);
 	return pathFromParent === "" || pathFromParent !== ".." && !pathFromParent.startsWith(`..${sep}`) && !isAbsolute(pathFromParent);
+}
+const POPULATED_SCOPE_FILES = ["mem%3Asessions.bin", "mem%3Amemories.bin"];
+function hasLegacyStore(dir) {
+	return existsSync(join(dir, "state_store.db")) || existsSync(join(dir, "iii-config.yaml"));
+}
+function hasPopulatedStore(dir) {
+	return POPULATED_SCOPE_FILES.some((name) => {
+		try {
+			return statSync(join(dir, "state_store.db", name)).size > 0;
+		} catch {
+			return false;
+		}
+	});
 }
 function resolveDataDir(options = {}) {
 	const args = options.args ?? process.argv.slice(2);
@@ -270,25 +311,29 @@ function resolveDataDir(options = {}) {
 		dataDir: forInstance(absoluteDataDir(envValue, cwd, home)),
 		source: "env"
 	};
-	const legacyDir = resolve(cwd, "data");
-	const hasLegacyStore = existsSync(join(legacyDir, "state_store.db")) || existsSync(join(legacyDir, "iii-config.yaml"));
-	if (options.adoptLegacy !== false && instance === 0 && hasLegacyStore) return {
-		dataDir: legacyDir,
+	const defaultDir = platformDefaultDataDir(env, home, nodePlatform);
+	let defaultResolution = {
+		dataDir: forInstance(defaultDir),
 		source: "default"
 	};
-	const defaultDir = platformDefaultDataDir(env, home, nodePlatform);
 	const gitParent = nearestGitParent(cwd);
 	if (gitParent && isWithin(gitParent, defaultDir)) {
 		const relocated = platformDefaultDataDir(env, home, nodePlatform, false);
-		if (relocated !== defaultDir) return {
+		if (relocated !== defaultDir) defaultResolution = {
 			dataDir: forInstance(relocated),
 			source: "default",
 			relocatedFrom: defaultDir
 		};
 	}
+	const legacyDir = resolve(cwd, "data");
+	if (options.adoptLegacy === false || instance !== 0 || !hasLegacyStore(legacyDir)) return defaultResolution;
+	if (hasPopulatedStore(defaultResolution.dataDir)) return {
+		...defaultResolution,
+		ignoredLegacy: legacyDir
+	};
 	return {
-		dataDir: forInstance(defaultDir),
-		source: "default"
+		dataDir: legacyDir,
+		source: "legacy"
 	};
 }
 //#endregion
@@ -439,10 +484,11 @@ function spoolReadDirs(env = process.env) {
 	const current = spoolDir(env);
 	const explicit = env["AGENTMEMORY_CAPTURE_SPOOL_DIR"];
 	if (explicit && explicit.trim()) return [current];
-	const legacy = join(resolveDataDir({
+	const resolution = resolveDataDir({
 		args: [],
 		env
-	}).dataDir, "capture-spool");
+	});
+	const legacy = join(resolution.ignoredLegacy ?? resolution.dataDir, "capture-spool");
 	return legacy !== current && existsSync(legacy) ? [current, legacy] : [current];
 }
 const LOOPBACK = new Set([

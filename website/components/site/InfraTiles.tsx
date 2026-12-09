@@ -86,7 +86,7 @@ export function InfraTiles() {
     <section className={s.section} aria-label="How agentmemory runs">
       <div className={`wrap ${s.row}`}>
         <Reveal className={s.tile}>
-          <h3 className="mono">Keyless recall</h3>
+          <h2 className="mono">Keyless recall</h2>
           <p>Keyword search works without an API key. Enable local embeddings to add semantic retrieval.</p>
           <div className={s.art}>
             <Results />
@@ -96,7 +96,7 @@ export function InfraTiles() {
           </a>
         </Reveal>
         <Reveal className={s.tile} delay={80}>
-          <h3 className="mono">Isolated on your machine</h3>
+          <h2 className="mono">Isolated on your machine</h2>
           <p>Binds to 127.0.0.1 with auth on by default. Memory text stays local unless you configure a remote service.</p>
           <div className={s.art}>
             <Boundary />
@@ -106,7 +106,7 @@ export function InfraTiles() {
           </Link>
         </Reveal>
         <Reveal className={s.tile} delay={160}>
-          <h3 className="mono">Survives compaction</h3>
+          <h2 className="mono">Survives compaction</h2>
           <p>On supported integrations, enable the PreCompact hook to restore memory context around compaction.</p>
           <div className={s.art}>
             <Compaction />

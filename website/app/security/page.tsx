@@ -3,13 +3,13 @@ import { DocPage, Prose } from "@/components/site/Doc";
 import { GATE_SOURCE, GATE_WORKFLOW } from "@/lib/trust";
 import { REPO_URL } from "@/lib/site";
 import { Durability } from "@/components/site/Durability";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
+  path: "/security",
   title: "Security",
-  description:
-    "How agentmemory keeps memory local: loopback binding, auth on by default, secret redaction, file path roots, a pinned and checksummed engine, and a crash-tested release gate.",
-  alternates: { canonical: "/security" },
-};
+  description: "How agentmemory keeps memory local: loopback binding, auth on by default, secret redaction, file path roots, a pinned and checksummed engine, and a crash-tested release gate.",
+});
 
 export default function SecurityPage() {
   return (

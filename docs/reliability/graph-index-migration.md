@@ -1,6 +1,6 @@
 # Bounded graph indexes and legacy migration
 
-Graph retrieval uses generation-scoped indexes maintained with canonical graph writes. Startup, graph search and graph-index status do not list legacy node, edge or history scopes. Any uninitialized store without an index, including a fresh installation, reports `needs-migration`; keyword search, vector search and capture remain available. Missing metadata cannot prove a store is empty without a scan, so the initialization command below is explicit for both fresh and existing stores.
+Graph retrieval uses generation-scoped indexes maintained with canonical graph writes. Graph search and graph-index status do not list legacy node, edge or history scopes. Startup lists them only to rebuild an index in an older layout; see [Index size and memory use](#index-size-and-memory-use). Any uninitialized store without an index, including a fresh installation, reports `needs-migration`; keyword search, vector search and capture remain available. Missing metadata cannot prove a store is empty without a scan, so the initialization command below is explicit for both fresh and existing stores.
 
 Inspect the selected server without starting it or modifying graph data:
 
@@ -14,19 +14,19 @@ To build indexes for existing graph data, schedule a maintenance window and expl
 agentmemory graph-index migrate --allow-legacy-scan --json
 ```
 
-**Initial discovery is not bounded.** The pinned engine cannot paginate its state listings. Migration reads each complete legacy node, edge and history scope once, including full record values. Large stores can consume substantial memory and delay other requests during those reads. An HTTP timeout does not cancel an engine allocation already in progress. No ordinary search, status request or startup silently authorizes this scan.
+**Initial discovery is not bounded.** The pinned engine cannot paginate its state listings. Migration reads each complete legacy node, edge and history scope once, including full record values. Large stores can consume substantial memory and delay other requests during those reads. An HTTP timeout does not cancel an engine allocation already in progress. No ordinary search or status request authorizes this scan. Startup runs it in one case: when an index that was already built uses an older layout, startup rebuilds it in the current layout, and that rebuild discovers the graph IDs this way. If that discovery is interrupted, the next start runs it again from the beginning.
 
 The command returns a job ID after saving its intent. It runs in the background in an isolated index build within the current graph generation; canonical records are preserved. Capture, imports, mesh updates, temporal changes and snapshot restores maintain that build while migration runs. Status reports discovered and processed totals, readiness and partial coverage.
 
 Discovery writes an ID manifest with at most 128 entries and 32 KiB per page, then seals it. The build rereads each current canonical record under the graph writer lock before updating its index, and saves progress after the index write. Replaying an interrupted cursor is idempotent. Writes made after discovery are also indexed, and records removed during migration are not resurrected.
 
-After a restart, a sealed manifest resumes without listing a legacy scope or reading the old snapshot. If a pending legacy graph transaction needs snapshot recovery, the job pauses until you run an explicit resume. If that transaction has no recoverable journal, start a new `migrate --allow-legacy-scan` build. To resume immediately:
+After a restart, a sealed manifest resumes without listing a legacy scope or reading the old snapshot. Startup also finishes an index write that a restart interrupted on a ready index, so graph retrieval does not wait for the next graph write. If a pending legacy graph transaction needs snapshot recovery, the job pauses until you run an explicit resume. If that transaction has no recoverable journal, start a new `migrate --allow-legacy-scan` build. To resume immediately:
 
 ```sh
 agentmemory graph-index resume --json
 ```
 
-If discovery did not finish, startup does not resume it. After an unclean shutdown the saved state can still say `discovering`; the status action explains how to continue. Repeating discovery needs fresh, explicit consent:
+If discovery did not finish, startup does not resume it, unless the job is the automatic layout upgrade described under [Index size and memory use](#index-size-and-memory-use). After an unclean shutdown the saved state can still say `discovering`; the status action explains how to continue. Repeating discovery needs fresh, explicit consent:
 
 ```sh
 agentmemory graph-index resume --allow-legacy-scan --json
@@ -38,7 +38,7 @@ Progress and recovery journals use the configured state backend. An acknowledged
 
 Oversized source fields remain in canonical storage. Bounded projections record partial coverage when they cannot represent a field fully, and status exposes the affected record count. A ready index with partial coverage does not claim every graph fact is searchable. Search budgets and pagination can also truncate a request; callers should check its graph diagnostics.
 
-Indexes add storage and write overhead. A replacement build isolates previous derived records by build ID; it does not reclaim their disk space. Repeated rebuilds and graph generations can therefore accumulate retained data. Bounded records and reads do not imply bounded total storage.
+Indexes add storage and write overhead. A replacement build isolates previous derived records by build ID. Before it discovers or indexes anything, it removes the build it replaces one record at a time: it walks the old build's node, edge and history inventory lists and deletes each record with its posting entries. Records that no inventory list reaches, such as stale nodes, are deleted later: while the build indexes each manifest ID, it also deletes that ID's old record if one is left. The walk never lists an index data scope, so each request stays far below the engine frame limit, and the old data shrinks before the migration indexes any record. Graph writes made while it runs are still indexed into the new build at once, so the new build can grow a little during the removal. A 0.9.34 or earlier index (`schema` 2 or 3) also kept empty posting roots that no record points to any more, and an explicit migration may replace a build whose half-done write could not be finished. For those builds, after the walk, the removal lists the keys of each of that build's data scopes once and deletes the old build's leftovers. At that point the scopes hold only those leftovers and the few keys that live graph writes have already added to the new build. If a listing fails, for example because it exceeds the frame limit, the leftovers in that scope stay, and `graph-index status` says how many scopes it could not list. The removal saves its progress with the job and resumes after a restart. Old graph generations are not removed. Bounded records and reads do not imply bounded total storage.
 
 ## Index data scopes and the 1 GiB save limit
 
@@ -46,15 +46,9 @@ The file-backed state worker saves each scope as one file and cannot save a scop
 
 Indexes built by 0.9.34 or later store their data in 64 shard scopes named `mem:graph:retrieval-data:shard:00` to `mem:graph:retrieval-data:shard:3f`, so one save rewrites only the shards that changed. Indexes built by earlier releases keep all data in the single `mem:graph:retrieval-data` scope and continue to work there. One reported graph of about 68,000 nodes and 133,000 edges filled that scope.
 
-`GET /agentmemory/status` and the viewer Health page report `graph-index-scope-limit` when the single data file passes 512 MiB, and report it as an error near 1 GiB. The `agentmemory status` command does not show this warning. `agentmemory graph-index status --json` shows the file size as `singleScopeBytes`. The check needs the file backend and a readable data directory. To move an older index to shard scopes, run this during a maintenance window:
+`GET /agentmemory/status` and the viewer Health page report `graph-index-scope-limit` when the single data file passes 512 MiB, and report it as an error near 1 GiB. The `agentmemory status` command does not show this warning. `agentmemory graph-index status --json` shows the file size as `singleScopeBytes`. The check needs the file backend and a readable data directory.
 
-```sh
-agentmemory graph-index migrate --allow-legacy-scan --json
-```
-
-For an index built by an earlier release this starts a new build even when the index is ready. Graph retrieval is unavailable until the build finishes. `graph-index resume` and startup continue an existing build in its original layout and do not convert it.
-
-The rebuild does not remove the old data file. After the new index is ready, stop AgentMemory and delete `mem%3Agraph%3Aretrieval-data.bin` from the `state_store.db` directory to reclaim its disk space and memory. After a graph reset the file name also ends with `%3Ageneration%3A` and the generation ID. Do not delete files whose names contain `%3Ashard%3A`. An older AgentMemory release rejects a shard-layout index and asks for a new migration.
+AgentMemory moves an older index to the current layout by itself; see the next section. When its cleanup completes, the upgrade empties the single data scope, so its file shrinks to a few bytes at the next save. If `graph-index status` reports a scope it could not list, leftovers stay in that file. An older AgentMemory release rejects a shard-layout index and asks for a new migration.
 
 ## Index size and memory use
 
@@ -62,16 +56,22 @@ The file-backed state worker keeps every scope in memory as parsed data, so the 
 
 Indexes built by 0.9.34 store one linked entry for every posting, about 460 bytes each. One reported graph of about 150,000 nodes and 225,000 edges produced 13.6 million postings: 6.3 GB of index data on disk and a state worker footprint of about 23 GB.
 
-Indexes built by later releases use a compact layout. A posting list of up to 16 records is stored inside its root, and digests are 22 characters instead of 64. On a synthetic graph where each record cites 32 observations, the index went from 20.2 KB to 6.7 KB per graph record. Lists longer than 16 records, mainly the per-character lists used for partial name search, still use linked entries.
+Indexes built by 0.9.35 and later use a compact layout (`schema` 5):
 
-`agentmemory graph-index status --json` shows the layout as `schema`: `3` for the 0.9.34 layout and `4` for the compact one. A `schema` 3 index keeps working and is maintained in its own layout. `graph-index migrate` does not convert a ready `schema` 3 index, because a new build in the same shard scopes would leave the old data in place. To convert it on the file backend, during a maintenance window:
+- A posting list of up to 32 records (up to 4 KiB) is stored inside its root. Only longer lists write linked entries.
+- Digests are 22 characters instead of 64.
+- A record stores its projected row only. Its posting digests are derived from that row when they are needed, instead of being stored with it.
+- Keys start with a 10-character build tag instead of the 36-character build ID.
 
-1. Stop AgentMemory.
-2. In the `state_store.db` directory, delete or move away every file whose name starts with `mem%3Agraph%3Aretrieval-data` or `mem%3Agraph%3Aretrieval-control`.
-3. Start AgentMemory. `graph-index status` now reports `needs-migration`. Keyword search, vector search and capture keep working.
-4. Run `agentmemory graph-index migrate --allow-legacy-scan --json`.
+On a synthetic graph of 1,500 nodes and 2,250 edges where each record cites 32 observations, the index takes 2.6 KB per graph record, against 19.1 KB in the 0.9.34 layout. Lists longer than 32 records, mainly the per-character lists used for partial name search, still use linked entries.
 
-Canonical graph records are in other files and are not affected. To stop using the graph index instead, do steps 1 to 3 and skip step 4. Graph retrieval then reports `needs-migration` and the index uses no memory.
+`agentmemory graph-index status --json` shows the layout as `schema`: `2` for a single-scope index, `3` for the 0.9.34 layout, `4` for an interim layout that only development builds wrote, and `5` for the current one. At startup, AgentMemory rebuilds a `schema` 2, 3 or 4 index that is ready or building in the current layout, without a command. `agentmemory graph-index migrate --allow-legacy-scan` starts the same rebuild at once. The rebuild:
+
+1. finishes any index write that the old build left half done, so all of its entries can be found, then replaces the index control. At startup, a write that cannot be finished stops the upgrade until the next start. An explicit `migrate --allow-legacy-scan` goes on and removes that build's leftovers by listing its data scopes instead. Graph retrieval reports the build as in progress and is unavailable until it finishes. Keyword search, vector search and capture keep working, and canonical graph records are not touched;
+2. removes the old index data as described above, so disk use and state worker memory go down before the migration indexes any record (graph writes made meanwhile still go into the new build);
+3. discovers the canonical graph IDs and builds the new index. When it is ready, it runs again any `cascade-update` that was deferred because the index was unavailable, so graph facts of memories superseded during the rebuild are marked stale. Startup runs deferred cascades again too whenever the index is ready, so a replay that fails or is cut short is retried at the next start. This includes cascades deferred by earlier releases, which are matched to their memory by ID.
+
+Each step saves its progress. If AgentMemory stops during the rebuild, the next start continues it. A paused index, or one with an unrecovered graph transaction, is not rebuilt automatically; it still needs `graph-index migrate --allow-legacy-scan`.
 
 The CLI honors `AGENTMEMORY_URL`, local `--port` and `--instance` selection, and the existing credential resolution. Named instances sharing a home directory share its saved API credential by default. To use separate credentials, set a different `AGENTMEMORY_SECRET` for each instance and its clients, or use separate home directories. Equivalent authenticated endpoints are `GET /agentmemory/graph/index`, `POST /agentmemory/graph/index/migrate`, and `POST /agentmemory/graph/index/resume`. Mutation bodies accept only the boolean `allowLegacyScan` flag. Repeated start requests join the running job. Use one AgentMemory graph worker per state store; the writer lock coordinates operations within that worker.
 

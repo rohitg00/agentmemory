@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP টুল" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 অটো হুক" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 এক্সটার্নাল ডিবি" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,300+ টেস্ট পাস" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,700+ টেস্ট পাস" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -308,7 +308,7 @@ agentmemory এমন যেকোনো এজেন্টের সাথে �
 
 ### ডেটা স্টোরেজ
 
-মেমরি ডিফল্টভাবে রিপোজিটরির বাইরে থাকে। ইনস্ট্যান্স 0 বিদ্যমান `./data/state_store.db` পুনরায় ব্যবহার করে। `--data-dir <path>` বা `AGENTMEMORY_DATA_DIR` দিয়ে অবস্থান বেছে নিন এবং রিস্টার্ট ও আপগ্রেডে একই ডিরেক্টরি রাখুন।
+মেমরি ডিফল্টভাবে রিপোজিটরির বাইরে থাকে। প্ল্যাটফর্ম ডিরেক্টরিতে যতক্ষণ কোনো সেশন বা মেমরি নেই, ততক্ষণ ইনস্ট্যান্স 0 বিদ্যমান `./data/state_store.db` পুনরায় ব্যবহার করে; সেগুলো থাকলে প্ল্যাটফর্ম ডিরেক্টরি ব্যবহৃত হয় এবং CLI চালুর সময় সতর্ক করে। `--data-dir <path>` বা `AGENTMEMORY_DATA_DIR` দিয়ে অবস্থান বেছে নিন এবং রিস্টার্ট ও আপগ্রেডে একই ডিরেক্টরি রাখুন।
 
 | প্ল্যাটফর্ম | ডেটা ডিরেক্টরি |
 |---|---|
@@ -1257,7 +1257,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,300+ tests
+npm test                  # 5,700+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

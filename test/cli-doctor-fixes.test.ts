@@ -435,6 +435,18 @@ describe("doctor v2 diagnostic catalog", () => {
     expect(after.ok).toBe(true);
   });
 
+  it("does not start the engine when the version fix could not stop the old one", async () => {
+    const start = vi.fn(async () => ({ ok: true, message: "started" }));
+    const diagnostics = buildDiagnostics(stubEffects({
+      runStop: async () => ({ ok: false, message: "Refusing to signal pid 4242 com.docker.backend" }),
+      runStart: start,
+    }));
+    const check = diagnostics.find((d) => d.id === "engine-version-mismatch")!;
+    const result = await check.fix(stubCtx());
+    expect(result).toEqual({ ok: false, message: "Refusing to signal pid 4242 com.docker.backend" });
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it("does not infer an external engine version from a pinned private install", async () => {
     const install = vi.fn(async () => ({ ok: true }));
     const stop = vi.fn(async () => ({ ok: true }));

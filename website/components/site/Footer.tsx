@@ -3,15 +3,19 @@ import { DOCS_URL, NPM_URL, REPO_URL, SITE_URL } from "@/lib/site";
 import { getProjectMeta } from "@/lib/meta";
 import { COMPETITORS } from "@/lib/compare";
 import { Logo } from "./Logo";
+import { ChatGptLogo, ClaudeLogo, GeminiLogo, PerplexityLogo } from "./AiLogos";
+import { CopyAndOpenLink } from "./client";
 import s from "./Footer.module.css";
 
 const ASK = `Read ${SITE_URL}/llms-full.txt and explain what agentmemory does, how it stores memory locally, and how to install it for my coding agent.`;
 
 const ASK_LINKS = [
-  { name: "ChatGPT", href: `https://chatgpt.com/?q=${encodeURIComponent(ASK)}` },
-  { name: "Claude", href: `https://claude.ai/new?q=${encodeURIComponent(ASK)}` },
-  { name: "Perplexity", href: `https://www.perplexity.ai/search?q=${encodeURIComponent(ASK)}` },
+  { name: "ChatGPT", Icon: ChatGptLogo, href: `https://chatgpt.com/?q=${encodeURIComponent(ASK)}` },
+  { name: "Claude", Icon: ClaudeLogo, href: `https://claude.ai/new?q=${encodeURIComponent(ASK)}` },
+  { name: "Perplexity", Icon: PerplexityLogo, href: `https://www.perplexity.ai/search?q=${encodeURIComponent(ASK)}` },
 ];
+
+const GEMINI_URL = "https://gemini.google.com/app";
 
 const COLUMNS = [
   {
@@ -20,6 +24,7 @@ const COLUMNS = [
       { label: "Use cases", href: "/use-cases" },
       { label: "How it works", href: "/how-it-works" },
       { label: "Benchmarks", href: "/benchmarks" },
+      { label: "Research", href: "/research" },
       { label: "Install", href: "/#install" },
       { label: "Changelog", href: "/changelog" },
     ],
@@ -29,6 +34,8 @@ const COLUMNS = [
     links: [
       { label: "Security", href: "/security" },
       { label: "Privacy", href: "/privacy" },
+      { label: "About", href: "/about" },
+      { label: "Contact", href: "/contact" },
       { label: "License, Apache-2.0", href: `${REPO_URL}/blob/main/LICENSE` },
       { label: "Report a vulnerability", href: `${REPO_URL}/security/advisories/new` },
     ],
@@ -54,6 +61,7 @@ const COLUMNS = [
     links: [
       { label: "llms.txt", href: "/llms.txt" },
       { label: "llms-full.txt", href: "/llms-full.txt" },
+      { label: "OpenAPI", href: "/openapi.json" },
       { label: "INSTALL_FOR_AGENTS.md", href: `${REPO_URL}/blob/main/INSTALL_FOR_AGENTS.md` },
     ],
   },
@@ -73,11 +81,22 @@ export function Footer() {
           <p className={s.askText}>Open your assistant with our full docs already in the prompt.</p>
         </div>
         <div className={s.askLinks}>
-          {ASK_LINKS.map((a) => (
-            <a key={a.name} className="btn btn-ghost" href={a.href} target="_blank" rel="noreferrer">
-              {a.name}
+          {ASK_LINKS.map(({ name, Icon, href }) => (
+            <a key={name} className="btn btn-ghost" href={href} target="_blank" rel="noreferrer">
+              <Icon />
+              {name}
             </a>
           ))}
+          <CopyAndOpenLink
+            text={ASK}
+            href={GEMINI_URL}
+            className="btn btn-ghost"
+            noteClassName={s.askNote}
+            note="Prompt copied. Paste it into Gemini."
+          >
+            <GeminiLogo />
+            Gemini
+          </CopyAndOpenLink>
         </div>
       </div>
       <div className={`wrap ${s.grid}`}>

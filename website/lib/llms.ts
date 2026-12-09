@@ -3,16 +3,22 @@ import { COMPETITORS } from "./compare";
 import {
   AGENTS,
   AGENT_INSTALL_PROMPT,
+  CLI_BIN,
+  CONTACT_URL,
   FAQ,
   GATE_SCENARIOS,
+  GLOBAL_INSTALL_CMD,
   INSTALL_CMD,
+  NPM_PACKAGE,
   REPO_URL,
+  SECURITY_POLICY_URL,
   SITE_URL,
   src,
 } from "./site";
 import { MCP_JSON } from "./rest";
 import { EVALUATION, evaluationProse, percent } from "./bench";
 import { getProjectMeta } from "./meta";
+import { FEED_PATH, POSTS, longDate, postUrl } from "./research";
 
 const SUMMARY =
   "agentmemory is open-source persistent memory for AI coding agents. Hooks capture what an agent does during a session, the server stores and indexes it on the user's machine by default, and the next session starts with the relevant memories already in context. It runs locally with no account and no API key, and is licensed Apache-2.0.";
@@ -26,15 +32,40 @@ export function llmsTxt(): string {
     "",
     `Current version: ${m.version}. Install: \`${INSTALL_CMD}\`.`,
     "",
+    "**When to use agentmemory**",
+    "",
+    "- A coding agent should remember decisions, fixes, conventions and file history from earlier sessions instead of starting from an empty context.",
+    "- Several agents on one machine (for example Claude Code, Codex CLI and Cursor) should share one memory.",
+    "- Memory has to stay on the user's machine, with no account and no API key. Keyword recall works keyless; semantic recall needs `EMBEDDING_PROVIDER=local` or a configured provider.",
+    "- Not a fit when you need a hosted memory API: agentmemory has no hosted tier, so the user runs the server.",
+    "",
+    "**How an agent should use it**",
+    "",
+    `- CLI: the official \`${CLI_BIN}\` CLI is published on npm as [${NPM_PACKAGE}](${src.npm}). \`${INSTALL_CMD}\` starts the server (REST and MCP HTTP on 127.0.0.1:3111, viewer on 3113). For a permanent \`${CLI_BIN}\` command run \`${GLOBAL_INSTALL_CMD}\`. Wire an agent with \`${CLI_BIN} connect <agent>\`, check health with \`${CLI_BIN} status\` and \`${CLI_BIN} doctor\`. Requires Node.js 20 or newer.`,
+    "- MCP: add the `@agentmemory/mcp` server (`npx -y @agentmemory/mcp`). Save with `memory_save` or `memory_lesson_save`; recall with `memory_smart_search`, `memory_recall` or `memory_lesson_recall`; list past work with `memory_sessions`.",
+    `- REST: call \`http://localhost:3111/agentmemory/*\` with \`Authorization: Bearer <secret>\`, where the secret is \`AGENTMEMORY_SECRET\` or the file \`~/.agentmemory/secret\`. For example \`POST /agentmemory/remember\` saves and \`POST /agentmemory/smart-search\` searches. The OpenAPI 3.1 description is at ${SITE_URL}/openapi.json; agent-memory.dev itself serves no API.`,
+    `- Step-by-step install runbook for agents: ${REPO_URL}/blob/main/INSTALL_FOR_AGENTS.md`,
+    "",
+    `Contact: open a GitHub issue at ${CONTACT_URL}. Report vulnerabilities privately as described in ${SECURITY_POLICY_URL}.`,
+    "",
     "## Pages",
     "",
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
     `- [Benchmarks](${SITE_URL}/benchmarks): retrieval recall and token cost, with methodology`,
+    `- [Research](${SITE_URL}/research): engineering notes, methods and measurements, each number linked to its source`,
+    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}): ${p.dek}`),
     `- [Security](${SITE_URL}/security): what runs where, auth, and how to report a vulnerability`,
     `- [Privacy](${SITE_URL}/privacy): what is stored and what leaves the machine`,
     `- [Changelog](${SITE_URL}/changelog): every release`,
+    `- [About](${SITE_URL}/about): who builds agentmemory, license and where the code lives`,
+    `- [Contact](${SITE_URL}/contact): how to reach the maintainers`,
     `- [Compare](${SITE_URL}/vs): agentmemory side by side with other memory tools, with sources`,
     ...COMPETITORS.map((c) => `- [agentmemory vs ${c.name}](${SITE_URL}/vs/${c.slug})`),
+    "",
+    "## API",
+    "",
+    `- [OpenAPI 3.1 description](${SITE_URL}/openapi.json): the local REST API of a self-hosted agentmemory server (default http://localhost:3111)`,
+    `- [API catalog](${SITE_URL}/.well-known/api-catalog): RFC 9727 linkset pointing at the OpenAPI description`,
     "",
     "## Docs",
     "",
@@ -46,7 +77,17 @@ export function llmsTxt(): string {
     "",
     `- [llms-full.txt](${SITE_URL}/llms-full.txt): the whole site as plain text`,
     `- [Source code](${REPO_URL})`,
-    `- [npm package](${src.npm})`,
+    `- [npm package](${src.npm}): \`${CLI_BIN}\` CLI`,
+    "",
+  ].join("\n");
+}
+
+export function homeMarkdown(): string {
+  const [, ...rest] = llmsFullTxt().split("\n");
+  return [
+    "# agentmemory: persistent memory for AI coding agents",
+    ...rest,
+    `HTML version: ${SITE_URL}/. Index for agents: ${SITE_URL}/llms.txt. Contact: ${CONTACT_URL}`,
     "",
   ].join("\n");
 }
@@ -126,6 +167,12 @@ export function llmsFullTxt(): string {
     "",
     ...GATE_SCENARIOS.map((g) => `- ${g.id}: ${g.what}`),
     "",
+    "## Research",
+    "",
+    `Posts at ${SITE_URL}/research (RSS: ${SITE_URL}${FEED_PATH}). Each post is also served as Markdown to \`Accept: text/markdown\`.`,
+    "",
+    ...POSTS.flatMap((p) => [`- ${p.title} (${longDate(p.date)}): ${p.dek} ${postUrl(p)}`]),
+    "",
     "## Privacy and security",
     "",
     "- Memories and captured activity are stored in the local data directory by default (~/Library/Application Support/agentmemory on macOS, $XDG_DATA_HOME/agentmemory or ~/.local/share/agentmemory on Linux, %APPDATA%\\agentmemory on Windows). ~/.agentmemory holds configuration and the generated secret. There is no account, no hosted service and no telemetry.",
@@ -140,9 +187,13 @@ export function llmsFullTxt(): string {
     "## Links",
     "",
     `- Benchmarks: ${SITE_URL}/benchmarks`,
+    `- Research: ${SITE_URL}/research`,
     `- Security: ${SITE_URL}/security`,
     `- Privacy: ${SITE_URL}/privacy`,
     `- Changelog: ${SITE_URL}/changelog`,
+    `- About: ${SITE_URL}/about`,
+    `- Contact: ${SITE_URL}/contact`,
+    `- OpenAPI: ${SITE_URL}/openapi.json`,
     `- Compare: ${SITE_URL}/vs`,
     `- Docs: ${SITE_URL}/docs`,
     `- npm: ${src.npm}`,

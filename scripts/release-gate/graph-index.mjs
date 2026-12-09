@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { arch, homedir, platform, tmpdir } from "node:os";
@@ -273,9 +273,10 @@ async function command(p, args, code = 0, extraEnv = {}) {
 }
 const state = (p, id, payload) => p.client.trigger({ function_id: id, payload });
 const indexDigest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("base64url").slice(0, 22);
+const indexPrefix = (buildId) => indexDigest(buildId).slice(0, 10);
 const indexScope = (key, generation) => {
   const index = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".indexOf(key.slice(-1));
-  assert(index >= 0, "Index key does not end in a schema 4 digest");
+  assert(index >= 0, "Index key does not end in a compact digest");
   const shard = `${scopes.index}:shard:${index.toString(16).padStart(2, "0")}`;
   return generation ? `${shard}:generation:${generation}` : shard;
 };
@@ -283,16 +284,16 @@ async function assertEdgeKey(p, source, target, type, expectedIds) {
   const control = await rest(p, "/graph/index");
   assert(control.ready);
   const stored = await state(p, "state::get", { scope: control.generation ? `${scopes.control}:generation:${control.generation}` : scopes.control, key: "current" });
-  assert.equal(stored?.schema, 4);
+  assert.equal(stored?.schema, 5);
   const posting = indexDigest(`edgeKey\0${JSON.stringify([source, target, type])}`);
-  const key = `${control.buildId}:root:${posting}`;
+  const key = `${indexPrefix(control.buildId)}:o:${posting}`;
   const root = await state(p, "state::get", { scope: indexScope(key, control.generation), key });
   assert.equal(root?.count ?? 0, expectedIds.length);
   const ids = [...(root?.ids ?? [])];
   let next = root?.head ?? null;
   while (next !== null) {
     assert(ids.length < expectedIds.length, "Exact edge posting contains extra or cyclic entries");
-    const entryKey = `${control.buildId}:entry:${posting}:${next}`;
+    const entryKey = `${indexPrefix(control.buildId)}:e:${posting}:${next}`;
     const entry = await state(p, "state::get", { scope: indexScope(entryKey, control.generation), key: entryKey });
     assert(entry, "Missing exact edge posting entry");
     ids.push(entry.id); next = entry.next;
@@ -400,7 +401,7 @@ try {
     };
     return job?.processed === checkpointProcessed && control?.buildId === accepted.buildId && control.nodes === checkpointProcessed &&
       !control.pending && !control.batchPending && page?.ids?.length === checkpointProcessed && page.ids.every((id) =>
-        record(`${accepted.buildId}:record:node:${indexDigest(id)}`)?.row?.id === id);
+        record(`${indexPrefix(accepted.buildId)}:rn:${indexDigest(id)}`)?.row?.id === id);
   });
   assert.equal(primary.traceSummary.get(primary.phase).canonicalLists.length, 0);
   assert.equal(primary.traceSummary.get(primary.phase).snapshotOperations, 0);
@@ -521,6 +522,37 @@ try {
   await assertEdgeKey(primary, "node-0", "node-2", "uses", ["edge-0"]);
   await graphRecalls("Graph-only memory recall must survive an index rebuild");
   note("explicit-index-rebuild", { canonicalMemoryPreserved: true, exactEdgeKeyRestored: true });
+
+  const hexDigest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const legacyScope = (key) => {
+    const shard = `${scopes.index}:shard:${(parseInt(key.slice(-2), 16) % 64).toString(16).padStart(2, "0")}`;
+    return rebuilt.generation ? `${shard}:generation:${rebuilt.generation}` : shard;
+  };
+  const legacyBuild = randomUUID(), legacyMember = hexDigest("node-0");
+  const legacyPostings = [hexDigest("nodes\0"), hexDigest("observation\0legacy-observation")];
+  const legacyKeys = [
+    [`${legacyBuild}:record:node:${legacyMember}`, { row: { id: "node-0", name: "legacy", type: "concept", properties: {}, sourceObservationIds: ["legacy-observation"], createdAt: "2026-11-01T00:00:00Z" }, postings: legacyPostings, incomplete: false }],
+    ...legacyPostings.flatMap((posting) => [
+      [`${legacyBuild}:root:${posting}`, { head: legacyMember, count: 1 }],
+      [`${legacyBuild}:entry:${posting}:${legacyMember}`, { id: "node-0", previous: null, next: null }],
+    ]),
+  ];
+  for (const [key, value] of legacyKeys) await state(primary, "state::set", { scope: legacyScope(key), key, value });
+  const rebuiltControl = await state(primary, "state::get", { scope: controlScope, key: "current" });
+  await state(primary, "state::set", { scope: controlScope, key: "current", value: { ...rebuiltControl, schema: 3, buildId: legacyBuild, revision: 0 } });
+  await stop(primary, true);
+  primary.phase = "automatic-layout-upgrade";
+  await start(primary, "automatic-layout-upgrade");
+  const upgraded = await poll("older index layout upgraded on startup", async () => {
+    const status = await rest(primary, "/graph/index");
+    return (status.ready && status.schema === 5) || status.state === "paused" ? status : null;
+  }, 300_000);
+  assert(upgraded.ready, upgraded.error ?? upgraded.action);
+  assert.equal(upgraded.nodes, nodeCount);
+  for (const [key] of legacyKeys) assert.equal(await state(primary, "state::get", { scope: legacyScope(key), key }), null, `Legacy index key ${key} survived the upgrade`);
+  await assertEdgeKey(primary, "node-0", "node-2", "uses", ["edge-0"]);
+  await graphRecalls("Graph-only memory recall must survive the automatic layout upgrade");
+  note("automatic-layout-upgrade", { legacyKeysRemoved: legacyKeys.length, exactEdgeKeyRestored: true });
 
   const secondary = await profile("secondary", 1, primary.home); secondary.phase = "named-instance-startup-status-search";
   secondary.explicitSecret = randomBytes(32).toString("hex");

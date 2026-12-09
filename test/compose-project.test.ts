@@ -236,6 +236,8 @@ describe("Worker Compose project", () => {
     const settings = {
       FALLBACK_PROVIDERS: "openai,gemini",
       OPENROUTER_EMBEDDING_MODEL: "custom/embedding",
+      OPENROUTER_RETRY_INCOMPLETE: "false",
+      OPENROUTER_REASONING_EFFORT: "low",
       OPENAI_API_VERSION: "2024-10-21",
       MINIMAX_BASE_URL: "https://example.test/anthropic",
       AGENTMEMORY_LLM_TIMEOUT_MS: "45000",

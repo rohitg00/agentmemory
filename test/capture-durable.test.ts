@@ -402,6 +402,59 @@ describe("durable capture", () => {
     expect(status.spool[0]).toMatchObject({ records: 0 });
     expect(status.lastBootDrain).toMatchObject({ delivered: 1, duplicates: 1 });
   });
+
+  it("retries a spooled record that boot left pending without waiting for a hook", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-cap-"));
+    const dir = join(root, "capture-spool");
+    const legacy = join(root, "legacy", "data", "capture-spool");
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);
+    vi.stubEnv("AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__", legacy);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX", "1");
+    const { appendSpool, spoolHasRecords } = await import("../src/capture/spool.js");
+    const kv = mockKV();
+    const { sdk, capture, controller } = await boot(kv, { restPort: 4815 });
+    const observe = sdk.fns.get("mem::observe")!;
+    sdk.fns.set("mem::observe", async () => {
+      throw new Error("down");
+    });
+    await capture(payload("blocker"), "evc_000000000021");
+    appendSpool("http://127.0.0.1:4815", "evc_000000000022", payload("waiting"), "unreachable", { dir: legacy });
+    const boot1 = await controller.drainLocalSpool();
+    expect(boot1.reduce((n, r) => n + r.delivered, 0)).toBe(0);
+    expect(spoolHasRecords("http://127.0.0.1:4815", legacy)).toBe(true);
+    sdk.fns.set("mem::observe", observe);
+    controller.start();
+    try {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline && spoolHasRecords("http://127.0.0.1:4815", legacy)) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    } finally {
+      controller.stop();
+    }
+    expect(spoolHasRecords("http://127.0.0.1:4815", legacy)).toBe(false);
+  }, 15000);
+
+  it("drains a legacy spool the CLI handed over when the platform store won", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-cap-"));
+    const dir = join(root, "capture-spool");
+    const legacy = join(root, "legacy", "data", "capture-spool");
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);
+    vi.stubEnv("AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__", legacy);
+    const { appendSpool } = await import("../src/capture/spool.js");
+    const kv = mockKV();
+    const { capture, controller } = await boot(kv, { restPort: 4814 });
+    await capture(payload("seen"), "evc_000000000019");
+    appendSpool("http://127.0.0.1:4814", "evc_000000000019", payload("seen"), "timeout", { dir: legacy });
+    appendSpool("http://127.0.0.1:4814", "evc_000000000020", payload("queued"), "unreachable", { dir: legacy });
+    const results = await controller.drainLocalSpool();
+    expect(results.reduce((n, r) => n + r.delivered, 0)).toBe(1);
+    expect(results.reduce((n, r) => n + r.duplicates, 0)).toBe(1);
+    expect(observations(kv)).toHaveLength(2);
+    const again = await controller.drainLocalSpool();
+    expect(again.reduce((n, r) => n + r.delivered + r.duplicates, 0)).toBe(0);
+    expect(observations(kv)).toHaveLength(2);
+  });
 });
 
 describe("observe response codes", () => {

@@ -185,3 +185,57 @@ describe("mem::enrich and mem::file-context project scoping", () => {
     ]);
   });
 });
+
+
+describe("mem::file-context structured files", () => {
+  let sdk: ReturnType<typeof mockSdk>;
+
+  beforeEach(() => {
+    sdk = mockSdk();
+  });
+
+  it("returns each file's observations with their session ids next to the context", async () => {
+    const kv = mockKV();
+    registerFileIndexFunction(sdk as never, kv as never);
+    await seedSession(kv, "ses_a1", "alpha", "2026-11-01T00:00:00.000Z");
+    await seedSession(kv, "ses_a2", "alpha", "2026-11-02T00:00:00.000Z");
+    await seedSession(kv, "ses_beta", "beta", "2026-11-03T00:00:00.000Z");
+
+    const result = (await sdk.trigger({
+      function_id: "mem::file-context",
+      payload: { sessionId: "ses_now", files: ["src/handler.ts", "src/other.ts"], project: "alpha" },
+    })) as {
+      context: string;
+      files: Array<{ file: string; observations: Array<{ sessionId: string; obsId: string; title: string }> }>;
+    };
+
+    expect(result.context).toContain("## src/handler.ts");
+    expect(result.files).toHaveLength(1);
+    expect(result.files[0].file).toBe("src/handler.ts");
+    expect(result.files[0].observations.map((o) => o.sessionId).sort()).toEqual(["ses_a1", "ses_a2"]);
+    expect(result.files[0].observations.map((o) => o.obsId).sort()).toEqual(["obs_ses_a1", "obs_ses_a2"]);
+    expect(result.files[0].observations.every((o) => o.title === "edit in alpha")).toBe(true);
+  });
+
+  it("returns an empty files list when nothing matches", async () => {
+    const kv = mockKV();
+    registerFileIndexFunction(sdk as never, kv as never);
+    await seedSession(kv, "ses_beta", "beta", "2026-11-03T00:00:00.000Z");
+
+    const result = await sdk.trigger({
+      function_id: "mem::file-context",
+      payload: { files: ["src/handler.ts"], project: "alpha" },
+    });
+
+    expect(result).toEqual({ context: "", files: [] });
+  });
+
+  it("returns an empty files list for a payload without files", async () => {
+    const kv = mockKV();
+    registerFileIndexFunction(sdk as never, kv as never);
+
+    const result = await sdk.trigger({ function_id: "mem::file-context", payload: { files: [] } });
+
+    expect(result).toEqual({ context: "", files: [] });
+  });
+});

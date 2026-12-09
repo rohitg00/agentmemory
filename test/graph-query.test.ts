@@ -135,7 +135,7 @@ describe("request graph views", () => {
     expect(expanded.map((hit) => hit.obsId)).toEqual(["obs_b"]);
     expect(temporal.entity?.id).toBe("a");
     expect(graphReads(r.lists)).toEqual([]);
-    const recordReads = () => r.reads.filter((read) => read.key.includes(":record:node:"));
+    const recordReads = () => r.reads.filter((read) => read.key.includes(":rn:"));
     expect(recordReads()).toHaveLength(2);
     await retrieval.searchByEntities(["React"]);
     expect(recordReads()).toHaveLength(4);

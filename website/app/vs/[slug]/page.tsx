@@ -5,6 +5,7 @@ import { DocPage, Prose } from "@/components/site/Doc";
 import { AGENTMEMORY, CHECKED_ON, COMPETITORS, ROWS, getCompetitor, type Fact } from "@/lib/compare";
 import { REPO_URL } from "@/lib/site";
 import s from "../vs.module.css";
+import { pageMetadata } from "@/lib/seo";
 
 export function generateStaticParams() {
   return COMPETITORS.map((c) => ({ slug: c.slug }));
@@ -14,11 +15,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   const { slug } = await params;
   const c = getCompetitor(slug);
   if (!c) return {};
-  return {
-    title: `agentmemory vs ${c.name}`,
-    description: c.summary,
-    alternates: { canonical: `/vs/${c.slug}` },
-  };
+  return pageMetadata({ path: `/vs/${c.slug}`, title: `agentmemory vs ${c.name}`, description: c.summary });
 }
 
 function Cell({ fact }: { fact: Fact }) {

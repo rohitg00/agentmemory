@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
 import type { CompressedObservation, HookPayload } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
@@ -9,7 +9,7 @@ import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
-import { isValidEventId } from "../capture/event-id.js";
+import { isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
 import {
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
@@ -17,8 +17,9 @@ import {
   type CompletedEvent,
 } from "../capture/event-record.js";
 import { restoreIndexEntries } from "./observe.js";
-import { prunePromptLedgers } from "../capture/prompt-ledger.js";
+import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
+import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
 import {
@@ -26,6 +27,7 @@ import {
   reconcileSent,
   retainSent,
   spoolDir,
+  spoolHasRecords,
   spoolReadDirs,
   spoolPolicy,
   spoolSummary,
@@ -150,6 +152,8 @@ function serverSpoolTargets(restPort: number): string[] {
     const { AGENTMEMORY_DATA_DIR: _workerDataDir, AGENTMEMORY_CAPTURE_SPOOL_DIR: _spoolDir, ...hookEnv } = process.env;
     for (const dir of spoolReadDirs(hookEnv)) dirs.add(dir);
   } catch {}
+  const legacySpool = process.env["AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__"]?.trim();
+  if (legacySpool) dirs.add(resolve(legacySpool));
   return [...dirs].map((dir) => `${url}|${dir}`);
 }
 
@@ -250,6 +254,27 @@ export function registerCaptureFunctions(
     }
   }
 
+  async function legacyPromptCapture(payload: HookPayload, key: string): Promise<string | null> {
+    if (payload.hookType !== "prompt_submit" || !isBackfillPrompt(payload.data)) return null;
+    const { prompt, prompt_id: promptId, prompt_truncated: truncated } = payload.data as Record<string, unknown>;
+    if (typeof prompt !== "string" || typeof promptId !== "string" || !promptId.trim()) return null;
+    const scrubbed = (scrubRecord({ prompt }) as { prompt?: unknown }).prompt;
+    if (typeof scrubbed !== "string") return null;
+    const legacyKey = captureKey(payload.project, payload.sessionId, legacyPromptEventId(payload.sessionId, promptId));
+    const done = await kv.get<CompletedEvent>(eventScope(legacyKey), legacyKey);
+    let observationId = done?.observationId ?? observationIdFor(legacyKey, payload.timestamp, 0);
+    if (done?.state !== "deleted") {
+      const stored = await kv.get<CompressedObservation>(KV.observations(payload.sessionId), observationId);
+      const source = stored?.source;
+      if (typeof source?.userPrompt !== "string") return null;
+      if (!sameSubmittedPrompt(scrubbed, source.userPrompt, { backfill: truncated === true, stored: sourcePromptCut(source) })) return null;
+      observationId = stored!.id;
+    }
+    const ref = observationIdFor(key, payload.timestamp, 0);
+    await withKeyedLock(`obs:${payload.sessionId}`, () => claimBackfillPrompt(kv, payload.sessionId, scrubbed, ref));
+    return observationId;
+  }
+
   async function attempt(rec: InboxRecord): Promise<CaptureResult> {
     rec.attempts++;
     type ObserveResult = { observationId?: string; deduplicated?: boolean; success?: boolean; error?: string };
@@ -327,6 +352,13 @@ export function registerCaptureFunctions(
       if (queued) {
         counters.duplicates++;
         return { status: "duplicate", state: queued.status, eventId, observationId: queued.observationId, deduplicated: true };
+      }
+      if (clientEventId && !storedObservationId) {
+        const legacyObservationId = await legacyPromptCapture(payload, key);
+        if (legacyObservationId) {
+          counters.duplicates++;
+          return { status: "duplicate", state: "completed", eventId, observationId: legacyObservationId, deduplicated: true };
+        }
       }
       if ((await currentInboxSize()) >= policy.inboxMax) {
         counters.rejected++;
@@ -456,7 +488,7 @@ export function registerCaptureFunctions(
     for (const target of spoolTargets) {
       const { url, dir } = splitTarget(target);
       const settled = reconcileSent(url, mark.bootId, { dir });
-      if (settled.requeued > 0) {
+      if (settled.requeued > 0 || spoolHasRecords(url, dir)) {
         await drainSpool(url, spoolSender(url, dir), { dir, policy: spoolPolicy() });
         requeued += settled.requeued;
       }
