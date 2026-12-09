@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,11 +15,13 @@ function tempDir(): string {
 }
 
 beforeEach(() => {
+  vi.stubEnv("AGENTMEMORY_FORCE_PROXY", "");
   resetHandleForTests();
   setLivezProbe(async () => ({ ok: false, status: 0, statusText: "forced local fallback" }));
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   setLivezProbe();
   resetHandleForTests();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });

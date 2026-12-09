@@ -555,17 +555,25 @@ describe("handleToolCall", () => {
     });
 
     it("memory_save says the memory is lost on exit when writing the local file failed", async () => {
-      vi.mocked(writeFileSync).mockImplementationOnce(() => {
-        throw new Error("EACCES");
-      });
-      const kv = new InMemoryKV("/tmp/test-fallback.json");
-      const parsed = JSON.parse(
-        (await handleToolCall("memory_save", { content: "unwritable" }, kv)).content[0].text,
-      );
-      expect(parsed.storage).toBe("local");
-      expect(parsed.warning).toContain("lost when");
-      expect(writeFileSync).toHaveBeenCalledTimes(1);
-      expect(renameSync).not.toHaveBeenCalled();
+      const isSnapshotTemp = (target: unknown) =>
+        typeof target === "string" && target.startsWith("/tmp/test-fallback.json.") && target.endsWith(".tmp");
+      vi.mocked(writeFileSync).mockImplementation(((target: unknown) => {
+        if (isSnapshotTemp(target)) throw new Error("EACCES");
+      }) as never);
+      try {
+        const kv = new InMemoryKV("/tmp/test-fallback.json");
+        const parsed = JSON.parse(
+          (await handleToolCall("memory_save", { content: "unwritable" }, kv)).content[0].text,
+        );
+        expect(parsed.storage).toBe("local");
+        expect(parsed.warning).toContain("lost when");
+        const snapshotWrites = vi.mocked(writeFileSync).mock.calls.filter(([target]) => isSnapshotTemp(target));
+        expect(snapshotWrites).toHaveLength(1);
+        expect(rmSync).toHaveBeenCalledWith(snapshotWrites[0][0], { force: true });
+        expect(renameSync).not.toHaveBeenCalled();
+      } finally {
+        vi.mocked(writeFileSync).mockReset();
+      }
     });
 
     it("memory_save says the memory is lost when the snapshot rename fails", async () => {
