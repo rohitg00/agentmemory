@@ -352,6 +352,8 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           await cleanup(memoryId, async () => {
             await deleteAccessLog(kv, memoryId);
             await deleteFacetsForTargets(kv, [memoryId]);
+          });
+          await cleanup(memoryId, async () => {
             await releaseOwnedImageRefs(kv, sdk, memoryId, imageReferencePaths(mem));
           });
           return true;
