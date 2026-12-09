@@ -5216,7 +5216,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "exportData": {},
+                  "exportData": {
+                    "type": "object"
+                  },
                   "strategy": {}
                 },
                 "required": [
