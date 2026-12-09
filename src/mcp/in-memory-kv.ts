@@ -61,8 +61,13 @@ function fileStamp(stat: { dev: number; ino: number; mtimeMs: number; ctimeMs: n
 }
 
 function readStoreSnapshot(path: string): Snapshot {
-  if (!existsSync(path)) return { store: new Map(), stamp: "missing" };
-  const fd = openSync(path, "r");
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { store: new Map(), stamp: "missing" };
+    throw err;
+  }
   try {
     const stat = fstatSync(fd);
     const data: unknown = JSON.parse(readFileSync(fd, "utf-8"));
@@ -70,6 +75,10 @@ function readStoreSnapshot(path: string): Snapshot {
   } finally {
     closeSync(fd);
   }
+}
+
+function deferredId(mutation: DeferredMutation): string {
+  return JSON.stringify([mutation.scope, mutation.key]);
 }
 
 function cloneStore(store: Store): Store {
@@ -219,7 +228,7 @@ export class InMemoryKV {
   private diskStamp: string | null = null;
   private diskLoaded = false;
   private pending: Pending = new Map();
-  private deferredMutations: DeferredMutation[] = [];
+  private deferredMutations = new Map<string, DeferredMutation>();
   private memoryTransactionTail: Promise<void> = Promise.resolve();
 
   constructor(private persistPath?: string) {
@@ -308,7 +317,7 @@ export class InMemoryKV {
 
   private applyDeferredMutations(store: Store): DeferredOutcome {
     const outcome: DeferredOutcome = {
-      evaluated: [...this.deferredMutations],
+      evaluated: [...this.deferredMutations.values()],
       retainOnFailure: [],
       retainOnSuccess: [],
       postCommit: [],
@@ -335,11 +344,12 @@ export class InMemoryKV {
   }
 
   private reconcileDeferredMutations(outcome: DeferredOutcome, retained: DeferredMutation[]): void {
-    const evaluated = new Set(outcome.evaluated);
     const keep = new Set(retained);
-    this.deferredMutations = this.deferredMutations.filter(
-      (mutation) => !evaluated.has(mutation) || keep.has(mutation),
-    );
+    for (const mutation of outcome.evaluated) {
+      if (keep.has(mutation)) continue;
+      const id = deferredId(mutation);
+      if (this.deferredMutations.get(id) === mutation) this.deferredMutations.delete(id);
+    }
   }
 
   private runDeferredCommitHooks(outcome: DeferredOutcome): void {
@@ -354,16 +364,11 @@ export class InMemoryKV {
 
   deferMutation(mutation: DeferredMutation): void {
     if (!this.persistPath) return;
-    const equivalent = this.deferredMutations.some(
-      (existing) => existing.scope === mutation.scope
-        && existing.key === mutation.key
-        && mutation.isEquivalentTo?.(existing),
-    );
-    if (equivalent) return;
-    this.deferredMutations = this.deferredMutations.filter(
-      (existing) => existing.scope !== mutation.scope || existing.key !== mutation.key,
-    );
-    this.deferredMutations.push(mutation);
+    const id = deferredId(mutation);
+    const existing = this.deferredMutations.get(id);
+    if (existing && mutation.isEquivalentTo?.(existing)) return;
+    this.deferredMutations.delete(id);
+    this.deferredMutations.set(id, mutation);
   }
 
   private acquireLock(lockPath: string): number {
@@ -439,7 +444,7 @@ export class InMemoryKV {
 
   persist(): boolean {
     if (!this.persistPath) return false;
-    if (this.pending.size === 0 && this.deferredMutations.length === 0) return true;
+    if (this.pending.size === 0 && this.deferredMutations.size === 0) return true;
     const lockPath = `${this.persistPath}.lock`;
     let lockFd: number | undefined;
     let deferredOutcome: DeferredOutcome | undefined;

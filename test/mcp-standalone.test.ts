@@ -4,18 +4,26 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock("node:fs", () => ({
-  existsSync: vi.fn().mockReturnValue(false),
-  readFileSync: vi.fn(),
-  writeFileSync: vi.fn(),
-  mkdirSync: vi.fn(),
-  renameSync: vi.fn(),
-  rmSync: vi.fn(),
-  openSync: vi.fn(() => 1),
-  closeSync: vi.fn(),
-  statSync: vi.fn(() => ({ dev: 1, ino: 1, mtimeMs: 1, ctimeMs: 1, size: 20 })),
-  fstatSync: vi.fn(() => ({ dev: 1, ino: 1, mtimeMs: 1, ctimeMs: 1, size: 20 })),
-}));
+vi.mock("node:fs", () => {
+  const existsSync = vi.fn().mockReturnValue(false);
+  return {
+    existsSync,
+    readFileSync: vi.fn(),
+    writeFileSync: vi.fn(),
+    mkdirSync: vi.fn(),
+    renameSync: vi.fn(),
+    rmSync: vi.fn(),
+    openSync: vi.fn((path: unknown, flags?: unknown) => {
+      if (flags === "r" && !existsSync(path)) {
+        throw Object.assign(new Error(`ENOENT: no such file or directory, open '${String(path)}'`), { code: "ENOENT" });
+      }
+      return 1;
+    }),
+    closeSync: vi.fn(),
+    statSync: vi.fn(() => ({ dev: 1, ino: 1, mtimeMs: 1, ctimeMs: 1, size: 20 })),
+    fstatSync: vi.fn(() => ({ dev: 1, ino: 1, mtimeMs: 1, ctimeMs: 1, size: 20 })),
+  };
+});
 
 vi.mock("../src/mcp/transport.js", () => ({
   createStdioTransport: vi.fn(() => ({ start: vi.fn(), stop: vi.fn() })),

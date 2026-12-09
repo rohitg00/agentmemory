@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryKV, type SyncTransactionKV } from "../src/mcp/in-memory-kv.js";
@@ -234,6 +234,57 @@ describe("MCP local fallback concurrency", () => {
     expect(Object.keys(saved["mem:memories"])).toHaveLength(5000);
     expect(Object.keys(saved["mem:audit:2026-12"] ?? {})).toHaveLength(500);
   });
+
+  it("keeps the first of two equivalent deferred mutations and a replacement queued during replay", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const kv = new InMemoryKV(storePath);
+    await kv.set("mem:memories", "mem_a", { id: "mem_a" });
+    expect(kv.persist()).toBe(true);
+
+    const seen: string[] = [];
+    const deferred = (name: string, apply: (tx: SyncTransactionKV) => void = () => {}) => ({
+      scope: "mem:memories",
+      key: "mem_a",
+      condition: () => {
+        seen.push(name);
+        return true;
+      },
+      apply,
+      isEquivalentTo: () => name === "second",
+    });
+    kv.deferMutation(deferred("first", () => kv.deferMutation(deferred("replacement"))));
+    kv.deferMutation(deferred("second"));
+
+    expect(kv.persist()).toBe(true);
+    expect(seen).toEqual(["first"]);
+    expect(kv.persist()).toBe(true);
+    expect(seen).toEqual(["first", "replacement"]);
+    expect(kv.persist()).toBe(true);
+    expect(seen).toEqual(["first", "replacement"]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "fails the save instead of replacing a snapshot it cannot read",
+    async () => {
+      const dir = tempDir();
+      const locked = join(dir, "locked");
+      mkdirSync(locked);
+      writeFileSync(join(locked, "standalone.json"), JSON.stringify({ "mem:memories": { mem_old: { id: "mem_old" } } }));
+      const storePath = join(dir, "standalone.json");
+      symlinkSync(join(locked, "standalone.json"), storePath);
+      chmodSync(locked, 0o000);
+      try {
+        const kv = new InMemoryKV(storePath);
+        await kv.set("mem:memories", "mem_new", { id: "mem_new" });
+        expect(kv.persist()).toBe(false);
+        expect(lstatSync(storePath).isSymbolicLink()).toBe(true);
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+      expect(readStore(storePath)["mem:memories"]).toEqual({ mem_old: { id: "mem_old" } });
+    },
+  );
 
   it("merges independent writes from two fallback hosts", async () => {
     const dir = tempDir();
