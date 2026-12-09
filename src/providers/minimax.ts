@@ -1,6 +1,8 @@
 import type { MemoryProvider } from '../types.js'
-import { getEnvVar } from '../config.js'
+import { getEnvVar, getMinimaxReasoningEffort } from '../config.js'
 import { fetchWithTimeout } from './_fetch.js'
+
+export class InvalidMinimaxEffortError extends Error {}
 
 /**
  * MiniMax provider using raw fetch to call MiniMax's Anthropic-compatible API.
@@ -29,9 +31,9 @@ export class MinimaxProvider implements MemoryProvider {
     this.model = model
     this.maxTokens = maxTokens
     if (model === 'MiniMax-M3.1-Flash' || model === 'MiniMax-M4') {
-      const effort = getEnvVar('MINIMAX_REASONING_EFFORT')
+      const effort = getMinimaxReasoningEffort()
       if (effort && !['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
-        throw new Error('MINIMAX_REASONING_EFFORT must be low, medium, high, xhigh, or max')
+        throw new InvalidMinimaxEffortError('MINIMAX_REASONING_EFFORT must be low, medium, high, xhigh, or max')
       }
       this.reasoningEffort = effort || undefined
     }

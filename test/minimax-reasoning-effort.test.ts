@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createFallbackProvider } from "../src/providers/index.js";
 import { MinimaxProvider } from "../src/providers/minimax.js";
 
 describe("MiniMax reasoning effort", () => {
@@ -25,6 +26,15 @@ describe("MiniMax reasoning effort", () => {
     const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
     expect(body.model).toBe(model);
     expect(body.output_config).toEqual(expected);
+  });
+
+  it("warns when invalid effort removes a configured M4 fallback", () => {
+    vi.stubEnv("MINIMAX_API_KEY", "test-minimax-fallback-key");
+    vi.stubEnv("MINIMAX_MODEL", "MiniMax-M4");
+    vi.stubEnv("MINIMAX_REASONING_EFFORT", "unsupported");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    createFallbackProvider({ provider: "noop", model: "noop", maxTokens: 800 }, { providers: ["minimax"] });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("Skipping MiniMax fallback: MINIMAX_REASONING_EFFORT"));
   });
 
   it("rejects an unsupported effort before sending a request", () => {

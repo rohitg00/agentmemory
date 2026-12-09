@@ -53,6 +53,19 @@ describe("loadEnvFile", () => {
     rmSync(sandboxHome, { recursive: true, force: true });
   });
 
+  it("uses saved MiniMax effort when Compose forwards an empty value", async () => {
+    writeEnv("MINIMAX_REASONING_EFFORT=low");
+    const cfg = await freshConfig();
+    try {
+      vi.stubEnv("MINIMAX_REASONING_EFFORT", "");
+      expect(cfg.getMinimaxReasoningEffort()).toBe("low");
+      vi.stubEnv("MINIMAX_REASONING_EFFORT", "high");
+      expect(cfg.getMinimaxReasoningEffort()).toBe("high");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("strips trailing inline # comments on unquoted values", async () => {
     writeEnv(
       [
