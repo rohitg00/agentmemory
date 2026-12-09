@@ -289,7 +289,9 @@ export class InMemoryKV {
     if (!this.persistPath) {
       return this.store.get(scope)?.delete(key) ?? false;
     }
-    const existed = this.logicalEntries(scope).has(key);
+    this.refresh();
+    const change = this.pending.get(scope)?.get(key);
+    const existed = change ? change.kind !== "delete" : this.diskStore.get(scope)?.has(key) ?? false;
     this.record(scope, key, { kind: "delete" });
     return existed;
   }
