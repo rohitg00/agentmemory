@@ -93,6 +93,10 @@ describe("vision-search", () => {
     const stored = await kv.list<{ imageRef: string; sessionId?: string; observationId?: string }>(KV.imageEmbeddings);
     expect(stored).toHaveLength(1);
     expect(stored[0]).toMatchObject({ imageRef: LOGIN_REF, sessionId: "sess_a", observationId: "obs_a" });
+    await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_b" });
+    const relinked = await kv.list<{ sessionId?: string; observationId?: string }>(KV.imageEmbeddings);
+    expect(relinked[0].sessionId).toBe("sess_b");
+    expect(relinked[0].observationId).toBeUndefined();
   });
 
   it("rejects imageRef outside the managed image store", async () => {

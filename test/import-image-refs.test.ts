@@ -693,12 +693,13 @@ it("pins incoming images before retrying pending releases on import", async () =
   expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
 });
 
-it("does not count a row deleted after a shared scan read it", async () => {
+it("does not count a row released by another cleanup after a shared scan read it", async () => {
   const f = await fixture();
   await f.import();
   const { createImageReferenceScan } = await import("../src/functions/image-refs.js");
   const scan = createImageReferenceScan(f.kv as never);
   expect(await scan.rowOwners(f.path)).toHaveLength(1);
-  await f.kv.delete(KV.observations(SESSION), f.data.observations[SESSION][0].id);
+  const forget = await forgetter(f);
+  await forget({ sessionId: SESSION, observationIds: [f.data.observations[SESSION][0].id] });
   expect(await scan.rowOwners(f.path)).toEqual([]);
 });

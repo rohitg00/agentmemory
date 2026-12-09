@@ -11,6 +11,20 @@ import type { CompressedObservation, ImageRefOwner, ImageRefRelease, Memory, Ses
 // Abandoned import pins are reclaimed only after this long, well past the import function timeout.
 const PIN_RECLAIM_AFTER_MS = 15 * 60 * 1000;
 const activePinOwners = new Set<string>();
+// When each owner was last released, oldest first, so a scan read earlier stops
+// counting its row. Kept well past any one cleanup run.
+const RELEASE_MEMORY_MS = 15 * 60 * 1000;
+const releasedAt = new Map<string, number>();
+
+function noteReleased(ownerId: string): void {
+  const now = Date.now();
+  releasedAt.delete(ownerId);
+  releasedAt.set(ownerId, now);
+  for (const [id, at] of releasedAt) {
+    if (now - at < RELEASE_MEMORY_MS) break;
+    releasedAt.delete(id);
+  }
+}
 
 export function imageRefKey(filePath: string): string {
   return isManagedImagePath(filePath) ? resolve(filePath) : filePath;
@@ -54,9 +68,9 @@ function imageRefReleaseKey(ownerId: string, filePath: string): string {
 
 /**
  * Which stored rows reference each image, read once and shared by every release
- * in one cleanup. Each candidate row is read again before it counts, so rows
- * deleted after the read do not keep their images alive; rows added later carry
- * owner records.
+ * in one cleanup. A row whose owner is released after the read no longer
+ * counts, whichever cleanup released it, so deleted rows do not keep their
+ * images alive; rows added later carry owner records.
  */
 export type ImageReferenceScan = {
   rowOwners(filePath: string): Promise<string[]>;
@@ -66,7 +80,9 @@ export type ImageReferenceScan = {
 export function createImageReferenceScan(kv: StateKV): ImageReferenceScan {
   let rows: Promise<Map<string, Set<string>>> | undefined;
   const dropped = new Set<string>();
+  let loadedAt = 0;
   const load = async () => {
+    loadedAt = Date.now();
     const byPath = new Map<string, Set<string>>();
     const add = (ownerId: string, row: { imageData?: string; imageRef?: string }) => {
       for (const path of imageReferencePaths(row)) {
@@ -92,11 +108,8 @@ export function createImageReferenceScan(kv: StateKV): ImageReferenceScan {
         rows = undefined;
         throw error;
       });
-      const path = imageRefKey(filePath);
-      const owners = [...((await rows).get(path) ?? [])].filter((ownerId) => !dropped.has(ownerId));
-      // Another operation may have deleted a row since the read, so each one is checked again.
-      const live = await Promise.all(owners.map((ownerId) => ownerRowReferences(kv, ownerId, path)));
-      return owners.filter((_, i) => live[i]);
+      const owners = (await rows).get(imageRefKey(filePath)) ?? new Set<string>();
+      return [...owners].filter((ownerId) => !dropped.has(ownerId) && (releasedAt.get(ownerId) ?? -Infinity) < loadedAt);
     },
     drop(ownerId) {
       dropped.add(ownerId);
@@ -237,6 +250,7 @@ export async function releaseOwnedImageRef(
     // with the same image; that owner is live again, so the release is stale.
     if (options?.rowRemoved && (await ownerRowReferences(kv, ownerId, path))) return;
     scan.drop(ownerId);
+    noteReleased(ownerId);
     const ownerKey = imageRefOwnerKey(ownerId);
     const owned = Boolean(await kv.get(KV.imageRefOwners(path), ownerKey));
     if (owned) await kv.delete(KV.imageRefOwners(path), ownerKey);

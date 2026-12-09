@@ -45,8 +45,9 @@ export function registerVisionSearchFunctions(
       }
       try {
         const vec = await imageProvider.embedImage(imageRef);
-        // Re-embedding without a session, or under another spelling of the path, keeps the capture's links.
-        const previous = await kv.get<StoredEmbedding>(KV.imageEmbeddings, imageRef);
+        // A re-embed that names no capture, such as another spelling of the path, keeps the stored one.
+        const linked = data.sessionId !== undefined || data.observationId !== undefined;
+        const previous = linked ? null : await kv.get<StoredEmbedding>(KV.imageEmbeddings, imageRef);
         const stored: StoredEmbedding = {
           imageRef,
           vector: Array.from(vec),
