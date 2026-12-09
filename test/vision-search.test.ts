@@ -85,6 +85,16 @@ describe("vision-search", () => {
     expect(stored.length).toBe(1);
   });
 
+  it("stores one embedding per image and keeps its session across spellings", async () => {
+    await seedRef(LOGIN_REF);
+    await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_a", observationId: "obs_a" });
+    const res = (await visionEmbed({ imageRef: `${IMAGES_DIR}/./login.png` })) as { success: boolean; imageRef: string };
+    expect(res).toMatchObject({ success: true, imageRef: LOGIN_REF });
+    const stored = await kv.list<{ imageRef: string; sessionId?: string; observationId?: string }>(KV.imageEmbeddings);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ imageRef: LOGIN_REF, sessionId: "sess_a", observationId: "obs_a" });
+  });
+
   it("rejects imageRef outside the managed image store", async () => {
     const res = (await visionEmbed({ imageRef: "/etc/passwd" })) as { success: boolean; error: string };
     expect(res.success).toBe(false);

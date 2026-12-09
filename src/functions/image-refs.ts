@@ -54,8 +54,9 @@ function imageRefReleaseKey(ownerId: string, filePath: string): string {
 
 /**
  * Which stored rows reference each image, read once and shared by every release
- * in one cleanup. A release drops its own row, so rows deleted after the read
- * do not keep their images alive; rows added later carry owner records.
+ * in one cleanup. Each candidate row is read again before it counts, so rows
+ * deleted after the read do not keep their images alive; rows added later carry
+ * owner records.
  */
 export type ImageReferenceScan = {
   rowOwners(filePath: string): Promise<string[]>;
@@ -91,8 +92,11 @@ export function createImageReferenceScan(kv: StateKV): ImageReferenceScan {
         rows = undefined;
         throw error;
       });
-      const owners = (await rows).get(imageRefKey(filePath)) ?? new Set<string>();
-      return [...owners].filter((ownerId) => !dropped.has(ownerId));
+      const path = imageRefKey(filePath);
+      const owners = [...((await rows).get(path) ?? [])].filter((ownerId) => !dropped.has(ownerId));
+      // Another operation may have deleted a row since the read, so each one is checked again.
+      const live = await Promise.all(owners.map((ownerId) => ownerRowReferences(kv, ownerId, path)));
+      return owners.filter((_, i) => live[i]);
     },
     drop(ownerId) {
       dropped.add(ownerId);
