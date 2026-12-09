@@ -145,6 +145,13 @@ export interface ImageRefOwner {
   createdAt: string;
 }
 
+export interface ImageRefRelease {
+  ownerId: string;
+  imageRef: string;
+  createdAt: string;
+  pin?: boolean;
+}
+
 export interface Memory {
   id: string;
   createdAt: string;

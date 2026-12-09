@@ -10,6 +10,9 @@ vi.mock("../src/state/keyed-mutex.js", () => ({
 
 const decrementImageRef = vi.fn(async () => {});
 vi.mock("../src/functions/image-refs.js", () => ({
+  observationImageOwner: (sessionId: string, id: string) => JSON.stringify(["observation", sessionId, id]),
+  memoryImageOwner: (id: string) => JSON.stringify(["memory", id]),
+  createImageReferenceScan: () => ({ rowOwners: async () => [], drop: () => {} }),
   decrementImageRef,
   releaseOwnedImageRefs: async (kv: unknown, sdk: unknown, _ownerId: string, paths: string[]) => {
     for (const path of paths) await decrementImageRef(kv, sdk, path);

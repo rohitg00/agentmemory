@@ -279,7 +279,8 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       let deletedSession = false;
       let deletedSummary = false;
       let indexCleaned = false;
-      const { imageReferencePaths, releaseOwnedImageRefs } = await import("./image-refs.js");
+      const { createImageReferenceScan, imageReferencePaths, memoryImageOwner, observationImageOwner, releaseOwnedImageRefs } = await import("./image-refs.js");
+      const imageScan = createImageReferenceScan(kv);
 
       const recordFailure = (id: string, err: unknown) => {
         logger.warn("Forget failed", {
@@ -328,7 +329,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         indexCleaned = true;
         await unindexObservationSession(kv, obsId).catch(() => {});
         await cleanup(obsId, async () => {
-          await releaseOwnedImageRefs(kv, sdk, obsId, imageReferencePaths(obs));
+          await releaseOwnedImageRefs(kv, sdk, observationImageOwner(sessionId, obsId), imageReferencePaths(obs), imageScan);
         });
         return true;
       };
@@ -341,7 +342,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             if (!current) return current;
             await kv.delete(KV.memories, memoryId);
             await cleanup(memoryId, async () => {
-              await releaseOwnedImageRefs(kv, sdk, memoryId, imageReferencePaths(current));
+              await releaseOwnedImageRefs(kv, sdk, memoryImageOwner(memoryId), imageReferencePaths(current), imageScan);
             });
             return current;
           });

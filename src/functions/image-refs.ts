@@ -1,201 +1,309 @@
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
-import { deleteImage, touchImage } from "../utils/image-store.js";
+import { deleteImage, isManagedImagePath, touchImage } from "../utils/image-store.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
-import type { CompressedObservation, ImageRefOwner, Memory, Session } from "../types.js";
+import type { CompressedObservation, ImageRefOwner, ImageRefRelease, Memory, Session } from "../types.js";
+
+// Abandoned import pins are reclaimed only after this long, well past the import function timeout.
+const PIN_RECLAIM_AFTER_MS = 15 * 60 * 1000;
+const activePinOwners = new Set<string>();
+
+export function imageRefKey(filePath: string): string {
+  return isManagedImagePath(filePath) ? resolve(filePath) : filePath;
+}
 
 export function imageReferencePaths(row: { imageData?: string; imageRef?: string } | null | undefined): string[] {
-  return [...new Set([row?.imageData, row?.imageRef].filter((path): path is string => typeof path === "string" && path.length > 0))];
+  const paths = [row?.imageData, row?.imageRef].filter((path): path is string => typeof path === "string" && path.length > 0);
+  return [...new Set(paths.map(imageRefKey))];
+}
+
+export function observationImageOwner(sessionId: string, id: string): string {
+  return JSON.stringify(["observation", sessionId, id]);
+}
+
+export function memoryImageOwner(id: string): string {
+  return JSON.stringify(["memory", id]);
 }
 
 function imageRefOwnerKey(ownerId: string): string {
   return createHash("sha256").update(ownerId).digest("hex");
 }
 
+function imageRefReleaseKey(ownerId: string, filePath: string): string {
+  return createHash("sha256").update(`${ownerId}\0${filePath}`).digest("hex");
+}
+
+/**
+ * Which stored rows reference each image, read once and shared by every release
+ * in one cleanup. A release drops its own row, so rows deleted after the read
+ * do not keep their images alive; rows added later carry owner records.
+ */
+export type ImageReferenceScan = {
+  rowOwners(filePath: string): Promise<string[]>;
+  drop(ownerId: string): void;
+};
+
+export function createImageReferenceScan(kv: StateKV): ImageReferenceScan {
+  let rows: Promise<Map<string, Set<string>>> | undefined;
+  const dropped = new Set<string>();
+  const load = async () => {
+    const byPath = new Map<string, Set<string>>();
+    const add = (ownerId: string, row: { imageData?: string; imageRef?: string }) => {
+      for (const path of imageReferencePaths(row)) {
+        if (!byPath.has(path)) byPath.set(path, new Set());
+        byPath.get(path)!.add(ownerId);
+      }
+    };
+    const [sessions, memories] = await Promise.all([
+      collectAll<Session>(kv, KV.sessions),
+      collectAll<Memory>(kv, KV.memories),
+    ]);
+    for (const memory of memories) add(memoryImageOwner(memory.id), memory);
+    for (const session of sessions) {
+      for (const observation of await collectAll<CompressedObservation>(kv, KV.observations(session.id))) {
+        add(observationImageOwner(session.id, observation.id), observation);
+      }
+    }
+    return byPath;
+  };
+  return {
+    async rowOwners(filePath) {
+      rows ??= load().catch((error) => {
+        rows = undefined;
+        throw error;
+      });
+      const owners = (await rows).get(imageRefKey(filePath)) ?? new Set<string>();
+      return [...owners].filter((ownerId) => !dropped.has(ownerId));
+    },
+    drop(ownerId) {
+      dropped.add(ownerId);
+    },
+  };
+}
+
 export async function getImageRefCount(kv: StateKV, filePath: string): Promise<number> {
-  const count = await kv.get<number>(KV.imageRefs, filePath);
+  const count = await kv.get<number>(KV.imageRefs, imageRefKey(filePath));
   return count ? Number(count) : 0;
 }
 
 export async function incrementImageRef(kv: StateKV, filePath: string): Promise<void> {
-  return withKeyedLock(`imgRef:${filePath}`, async () => {
-    const current = await getImageRefCount(kv, filePath);
-    await kv.set(KV.imageRefs, filePath, current + 1);
-    await touchImage(filePath);
+  const path = imageRefKey(filePath);
+  return withKeyedLock(`imgRef:${path}`, async () => {
+    const current = await getImageRefCount(kv, path);
+    await kv.set(KV.imageRefs, path, current + 1);
+    await touchImage(path);
   });
 }
 
 export type ImageRefAcquisition = "existing" | "incremented" | "adopted";
 
 export async function acquireImageRef(kv: StateKV, ownerId: string, filePath: string, options?: { adoptLegacy?: boolean }): Promise<ImageRefAcquisition> {
-  return withKeyedLock(`imgRef:${filePath}`, async () => {
+  const path = imageRefKey(filePath);
+  return withKeyedLock(`imgRef:${path}`, async () => {
     const ownerKey = imageRefOwnerKey(ownerId);
-    if (await kv.get(KV.imageRefOwners(filePath), ownerKey)) {
-      if ((await getImageRefCount(kv, filePath)) === 0) {
-        await kv.set(KV.imageRefs, filePath, 1);
-        await touchImage(filePath);
+    if (await kv.get(KV.imageRefOwners(path), ownerKey)) {
+      if ((await getImageRefCount(kv, path)) === 0) {
+        await kv.set(KV.imageRefs, path, 1);
+        await touchImage(path);
       }
       return "existing";
     }
     let adopted = false;
     try {
-      const current = await getImageRefCount(kv, filePath);
+      const current = await getImageRefCount(kv, path);
       if (options?.adoptLegacy === true) {
-        const recordedOwners = (await collectAll<ImageRefOwner>(kv, KV.imageRefOwners(filePath))).length;
+        const recordedOwners = (await collectAll<ImageRefOwner>(kv, KV.imageRefOwners(path))).length;
         adopted = current - recordedOwners > 0;
       }
-      await kv.set(KV.imageRefOwners(filePath), ownerKey, {
+      await kv.set(KV.imageRefOwners(path), ownerKey, {
         ownerId,
-        imageRef: filePath,
+        imageRef: path,
         createdAt: new Date().toISOString(),
       });
-      if (!adopted) await kv.set(KV.imageRefs, filePath, current + 1);
+      if (!adopted) await kv.set(KV.imageRefs, path, current + 1);
     } catch (error) {
-      await kv.delete(KV.imageRefOwners(filePath), ownerKey).catch(() => {});
+      await kv.delete(KV.imageRefOwners(path), ownerKey).catch(() => {});
       throw error;
     }
-    await touchImage(filePath);
+    await touchImage(path);
     return adopted ? "adopted" : "incremented";
   });
 }
 
-export async function unpinImageRef(kv: StateKV, filePath: string): Promise<void> {
-  return withKeyedLock(`imgRef:${filePath}`, async () => {
-    const current = await getImageRefCount(kv, filePath);
-    if (current <= 1) await kv.delete(KV.imageRefs, filePath);
-    else await kv.set(KV.imageRefs, filePath, current - 1);
-  });
-}
-
-
-export async function hasRemainingImageReference(kv: StateKV, filePath: string): Promise<boolean> {
-  const owners = await collectAll<ImageRefOwner>(kv, KV.imageRefOwners(filePath));
+export async function hasRemainingImageReference(kv: StateKV, filePath: string, scan: ImageReferenceScan = createImageReferenceScan(kv)): Promise<boolean> {
+  const owners = await collectAll<ImageRefOwner>(kv, KV.imageRefOwners(imageRefKey(filePath)));
   if (owners.length > 0) return true;
-  const [sessions, memories] = await Promise.all([
-    collectAll<Session>(kv, KV.sessions),
-    collectAll<Memory>(kv, KV.memories),
-  ]);
-  if (memories.some((memory) => imageReferencePaths(memory).includes(filePath))) return true;
-  for (const session of sessions) {
-    const observations = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
-    if (observations.some((observation) => imageReferencePaths(observation).includes(filePath))) return true;
-  }
-  return false;
+  return (await scan.rowOwners(filePath)).length > 0;
 }
 
-async function decrementImageRefLocked(kv: StateKV, sdk: IIIClient, filePath: string, unlinkUnused = true): Promise<void> {
+async function decrementImageRefLocked(
+  kv: StateKV,
+  sdk: IIIClient,
+  filePath: string,
+  scan: ImageReferenceScan,
+  options: { unlinkUnused?: boolean; ownerReleased?: boolean } = {},
+): Promise<void> {
   const current = await getImageRefCount(kv, filePath);
-  if (current <= 1) {
-    let stillReferenced = true;
-    try {
-      stillReferenced = await hasRemainingImageReference(kv, filePath);
-    } catch (error) {
-      logger.warn("Image reference reconciliation failed; preserving image", {
-        imageRef: filePath,
-        error: error instanceof Error ? error.message : String(error),
+  const owners = options.ownerReleased ? await collectAll<ImageRefOwner>(kv, KV.imageRefOwners(filePath)) : [];
+  // After the last owner goes, a count above one is legacy rows or an earlier
+  // release whose count write was lost: only rows can tell, so check them.
+  if (current > 1 && (!options.ownerReleased || owners.length > 0)) {
+    await kv.set(KV.imageRefs, filePath, current - 1);
+    return;
+  }
+  let stillReferenced = true;
+  try {
+    stillReferenced = owners.length > 0 || (await hasRemainingImageReference(kv, filePath, scan));
+  } catch (error) {
+    logger.warn("Image reference reconciliation failed; preserving image", {
+      imageRef: filePath,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  if (stillReferenced) {
+    await kv.set(KV.imageRefs, filePath, Math.max(1, current - 1));
+    return;
+  }
+  await kv.delete(KV.imageEmbeddings, filePath);
+  await kv.delete(KV.imageRefs, filePath);
+  if (options.unlinkUnused ?? true) {
+    const { deletedBytes } = await deleteImage(filePath);
+    if (deletedBytes > 0) {
+      sdk.trigger({
+        function_id: "mem::disk-size-delta",
+        payload: { deltaBytes: -deletedBytes },
+        action: TriggerAction.Void(),
       });
     }
-    if (stillReferenced) {
-      await kv.set(KV.imageRefs, filePath, 1);
-      return;
-    }
-    await kv.delete(KV.imageEmbeddings, filePath);
-    await kv.delete(KV.imageRefs, filePath);
-    if (unlinkUnused) {
-      const { deletedBytes } = await deleteImage(filePath);
-      if (deletedBytes > 0) {
-        sdk.trigger({
-          function_id: "mem::disk-size-delta",
-          payload: { deltaBytes: -deletedBytes },
-          action: TriggerAction.Void(),
-        });
-      }
-    }
-  } else {
-    await kv.set(KV.imageRefs, filePath, current - 1);
   }
 }
 
 export async function decrementImageRef(kv: StateKV, sdk: IIIClient, filePath: string): Promise<void> {
-  return withKeyedLock(`imgRef:${filePath}`, () => decrementImageRefLocked(kv, sdk, filePath));
+  const path = imageRefKey(filePath);
+  return withKeyedLock(`imgRef:${path}`, () => decrementImageRefLocked(kv, sdk, path, createImageReferenceScan(kv)));
 }
 
-
-async function countUnrecordedImageReferences(kv: StateKV, filePath: string): Promise<{ owners: number; unrecordedRows: number }> {
-  const ownersForPath = await collectAll<ImageRefOwner>(kv, KV.imageRefOwners(filePath));
-  const ownerIds = new Set(ownersForPath.map((owner) => owner.ownerId));
-  let unrecordedRows = 0;
-  const memories = await collectAll<Memory>(kv, KV.memories);
-  for (const memory of memories) {
-    if (!ownerIds.has(memory.id) && imageReferencePaths(memory).includes(filePath)) unrecordedRows++;
-  }
-  const sessions = await collectAll<Session>(kv, KV.sessions);
-  for (const session of sessions) {
-    const observations = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
-    for (const observation of observations) {
-      if (!ownerIds.has(observation.id) && imageReferencePaths(observation).includes(filePath)) unrecordedRows++;
-    }
-  }
-  return { owners: ownersForPath.length, unrecordedRows };
-}
-
-async function legacyReleaseContributed(kv: StateKV, filePath: string): Promise<boolean> {
+/** Throws when rows cannot be read: the caller reports the release as failed and keeps it for a retry. */
+async function legacyReleaseContributed(kv: StateKV, filePath: string, scan: ImageReferenceScan): Promise<boolean> {
   const current = await getImageRefCount(kv, filePath);
   if (current === 0) return false;
-  try {
-    const { owners, unrecordedRows } = await countUnrecordedImageReferences(kv, filePath);
-    return Math.max(0, current - owners) > unrecordedRows;
-  } catch (error) {
-    logger.warn("Image legacy ownership reconciliation failed; preserving count", {
-      imageRef: filePath,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return false;
-  }
+  const owners = await collectAll<ImageRefOwner>(kv, KV.imageRefOwners(filePath));
+  const ownerIds = new Set(owners.map((owner) => owner.ownerId));
+  const unrecordedRows = (await scan.rowOwners(filePath)).filter((ownerId) => !ownerIds.has(ownerId)).length;
+  return Math.max(0, current - owners.length) > unrecordedRows;
 }
-
 
 export async function removeImageRefOwner(kv: StateKV, ownerId: string, filePath: string): Promise<void> {
-  return withKeyedLock(`imgRef:${filePath}`, async () => {
-    await kv.delete(KV.imageRefOwners(filePath), imageRefOwnerKey(ownerId));
+  const path = imageRefKey(filePath);
+  return withKeyedLock(`imgRef:${path}`, async () => {
+    await kv.delete(KV.imageRefOwners(path), imageRefOwnerKey(ownerId));
   });
 }
 
-export async function releaseOwnedImageRef(kv: StateKV, sdk: IIIClient, ownerId: string, filePath: string, options?: { unlinkUnused?: boolean }): Promise<void> {
-  return withKeyedLock(`imgRef:${filePath}`, async () => {
+export async function releaseOwnedImageRef(
+  kv: StateKV,
+  sdk: IIIClient,
+  ownerId: string,
+  filePath: string,
+  options?: { unlinkUnused?: boolean; ownedOnly?: boolean; scan?: ImageReferenceScan },
+): Promise<void> {
+  const path = imageRefKey(filePath);
+  const scan = options?.scan ?? createImageReferenceScan(kv);
+  scan.drop(ownerId);
+  return withKeyedLock(`imgRef:${path}`, async () => {
     const ownerKey = imageRefOwnerKey(ownerId);
-    const owned = Boolean(await kv.get(KV.imageRefOwners(filePath), ownerKey));
-    if (owned) await kv.delete(KV.imageRefOwners(filePath), ownerKey);
-    if (!owned && !(await legacyReleaseContributed(kv, filePath))) return;
-    await decrementImageRefLocked(kv, sdk, filePath, options?.unlinkUnused ?? true);
+    const owned = Boolean(await kv.get(KV.imageRefOwners(path), ownerKey));
+    if (owned) await kv.delete(KV.imageRefOwners(path), ownerKey);
+    else if (options?.ownedOnly || !(await legacyReleaseContributed(kv, path, scan))) return;
+    await decrementImageRefLocked(kv, sdk, path, scan, { unlinkUnused: options?.unlinkUnused, ownerReleased: owned });
   });
 }
 
+async function recordPendingRelease(kv: StateKV, ownerId: string, filePath: string, pin = false): Promise<void> {
+  const path = imageRefKey(filePath);
+  const release: ImageRefRelease = { ownerId, imageRef: path, createdAt: new Date().toISOString(), ...(pin ? { pin } : {}) };
+  await kv.set(KV.imageRefReleases, imageRefReleaseKey(ownerId, path), release);
+}
 
-export async function releaseOwnedImageRefs(kv: StateKV, sdk: IIIClient, ownerId: string, filePaths: string[]): Promise<void> {
+async function clearPendingRelease(kv: StateKV, ownerId: string, filePath: string): Promise<void> {
+  await kv.delete(KV.imageRefReleases, imageRefReleaseKey(ownerId, imageRefKey(filePath)));
+}
+
+/** Releases every path, keeping each failed one as a pending release for `retryImageRefReleases`. */
+export async function releaseOwnedImageRefs(kv: StateKV, sdk: IIIClient, ownerId: string, filePaths: string[], scan?: ImageReferenceScan): Promise<void> {
   const errors: unknown[] = [];
   for (const filePath of filePaths) {
     try {
-      await releaseOwnedImageRef(kv, sdk, ownerId, filePath);
+      await releaseOwnedImageRef(kv, sdk, ownerId, filePath, { scan });
     } catch (error) {
       errors.push(error);
+      await recordPendingRelease(kv, ownerId, filePath).catch((recordError) => {
+        logger.warn("Could not record image reference release for retry", {
+          ownerId,
+          imageRef: filePath,
+          error: recordError instanceof Error ? recordError.message : String(recordError),
+        });
+      });
     }
   }
   if (errors.length === 1) throw errors[0];
   if (errors.length > 1) throw new AggregateError(errors, "Image reference cleanup failed");
 }
 
-export async function releaseImageRef(kv: StateKV, sdk: IIIClient, ownerId: string, filePath: string): Promise<void> {
+export async function releaseImageRef(kv: StateKV, sdk: IIIClient, ownerId: string, filePath: string, scan?: ImageReferenceScan): Promise<void> {
   try {
-    await releaseOwnedImageRef(kv, sdk, ownerId, filePath);
+    await releaseOwnedImageRef(kv, sdk, ownerId, filePath, { scan });
   } catch (err) {
     logger.warn("Image reference release failed after delete", {
       ownerId,
       imageRef: filePath,
       error: err instanceof Error ? err.message : String(err),
     });
+    await recordPendingRelease(kv, ownerId, filePath).catch(() => {});
+  }
+}
+
+/** A temporary hold on images an import is about to write; recorded first so a crash leaves it reclaimable. */
+export async function pinImageRef(kv: StateKV, pinOwnerId: string, filePath: string): Promise<void> {
+  activePinOwners.add(pinOwnerId);
+  await recordPendingRelease(kv, pinOwnerId, filePath, true);
+  await acquireImageRef(kv, pinOwnerId, filePath);
+}
+
+export async function unpinImageRef(kv: StateKV, sdk: IIIClient, pinOwnerId: string, filePath: string): Promise<void> {
+  await releaseOwnedImageRef(kv, sdk, pinOwnerId, filePath, { unlinkUnused: false, ownedOnly: true });
+  await clearPendingRelease(kv, pinOwnerId, filePath);
+}
+
+export function endImagePins(pinOwnerId: string): void {
+  activePinOwners.delete(pinOwnerId);
+}
+
+/** Retries failed releases and reclaims pins left by an import that never finished. */
+export async function retryImageRefReleases(kv: StateKV, sdk: IIIClient, now = Date.now()): Promise<void> {
+  const releases = await collectAll<ImageRefRelease>(kv, KV.imageRefReleases);
+  const scan = createImageReferenceScan(kv);
+  for (const release of releases) {
+    if (release.pin) {
+      if (activePinOwners.has(release.ownerId)) continue;
+      if (now - Date.parse(release.createdAt) < PIN_RECLAIM_AFTER_MS) continue;
+    }
+    try {
+      if (release.pin) await unpinImageRef(kv, sdk, release.ownerId, release.imageRef);
+      else {
+        await releaseOwnedImageRef(kv, sdk, release.ownerId, release.imageRef, { scan });
+        await clearPendingRelease(kv, release.ownerId, release.imageRef);
+      }
+    } catch (error) {
+      logger.warn("Image reference release retry failed", {
+        ownerId: release.ownerId,
+        imageRef: release.imageRef,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 }

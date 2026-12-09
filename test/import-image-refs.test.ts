@@ -496,3 +496,163 @@ it.each([null, "", "overwrite", 1, {}, ["replace"]])("rejects an invalid import 
   expect(await f.count()).toBe(0);
   expect(existsSync(f.path)).toBe(true);
 });
+
+async function forgetter(f: Awaited<ReturnType<typeof fixture>>) {
+  const { registerRememberFunction } = await import("../src/functions/remember.js");
+  registerRememberFunction(f.sdk as never, f.kv as never);
+  return (payload: Record<string, unknown>) => f.sdk.trigger({ function_id: "mem::forget", payload }) as Promise<Record<string, unknown>>;
+}
+
+async function dropOwners(f: Awaited<ReturnType<typeof fixture>>) {
+  for (const key of await f.kv.listKeys(KV.imageRefOwners(f.path))) await f.kv.delete(KV.imageRefOwners(f.path), key);
+}
+
+it("leaves image accounting alone for rows a skip import does not write", async () => {
+  const f = await fixture();
+  await f.import();
+  await dropOwners(f);
+  await f.kv.delete(KV.imageRefs, f.path);
+  expect(await f.import(f.data, "skip")).toMatchObject({ observations: 0 });
+  expect(await f.count()).toBe(0);
+});
+
+it("keeps a session reachable while replace cannot delete one of its observations", async () => {
+  const f = await fixture(2);
+  await f.import();
+  const [counted, legacy] = f.data.observations[SESSION];
+  const { observationImageOwner, removeImageRefOwner } = await import("../src/functions/image-refs.js");
+  await removeImageRefOwner(f.kv as never, observationImageOwner(SESSION, legacy.id), f.path);
+  await f.kv.set(KV.imageRefs, f.path, 1);
+  const empty = { ...structuredClone(f.data), sessions: [], observations: {}, memories: [], summaries: [] };
+  const remove = f.kv.delete;
+  f.kv.delete = async (scope, key) => {
+    if (scope === KV.observations(SESSION) && key === legacy.id) throw new Error("legacy delete failed");
+    return remove(scope, key);
+  };
+  await expect(f.import(empty, "replace")).rejects.toThrow("legacy delete failed");
+  expect(await f.kv.get(KV.sessions, SESSION)).not.toBeNull();
+  expect(await f.kv.get(KV.observations(SESSION), counted.id)).toBeNull();
+  expect(existsSync(f.path)).toBe(true);
+  expect(await f.count()).toBe(1);
+});
+
+it("indexes memories written before a sibling's previous-owner read fails", async () => {
+  const f = await fixture();
+  const memory = (id: string, title: string): Memory => ({
+    id, type: "fact", title, content: title, concepts: [], files: [], sessionIds: [SESSION], strength: 5,
+    version: 1, isLatest: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  });
+  f.data.memories = [memory("mem_written_first", "quokkafact"), memory("mem_read_fails", "wombatfact")];
+  const get = f.kv.get;
+  f.kv.get = async (scope, key) => {
+    if (scope === KV.memories && key === "mem_read_fails") throw new Error("previous owner read failed");
+    return get(scope, key);
+  };
+  await expect(f.import()).rejects.toThrow("previous owner read failed");
+  expect(await get(KV.memories, "mem_written_first")).toMatchObject({ id: "mem_written_first" });
+  const { getSearchIndex } = await import("../src/functions/search.js");
+  expect(getSearchIndex().has("mem_written_first")).toBe(true);
+});
+
+it("reclaims an import pin left behind by a process that stopped, but not a fresh one", async () => {
+  const f = await fixture();
+  const { endImagePins, pinImageRef } = await import("../src/functions/image-refs.js");
+  await pinImageRef(f.kv as never, "import_pin_fresh", f.path);
+  endImagePins("import_pin_fresh");
+  expect(await f.cleanup()).toMatchObject({ evicted: 0 });
+  expect(await f.count()).toBe(1);
+
+  for (const key of await f.kv.listKeys(KV.imageRefReleases)) {
+    const release = await f.kv.get<Record<string, unknown>>(KV.imageRefReleases, key);
+    await f.kv.set(KV.imageRefReleases, key, { ...release, createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString() });
+  }
+  age(f.path);
+  await f.cleanup();
+  expect(await f.count()).toBe(0);
+  expect(existsSync(f.path)).toBe(false);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});
+
+it("counts two spellings of one managed image under one key", async () => {
+  const f = await fixture();
+  await f.import();
+  const dotted = structuredClone(f.data);
+  dotted.observations[SESSION][0].imageData = f.path.replace(`${sep}images${sep}`, `${sep}images${sep}.${sep}`);
+  expect(dotted.observations[SESSION][0].imageData).not.toBe(f.path);
+  await f.import(dotted, "merge");
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+});
+
+it("gives the same observation id in two sessions separate image owners", async () => {
+  const f = await fixture();
+  const row = f.data.observations[SESSION][0];
+  f.data.observations.ses_other_bucket = [structuredClone(row)];
+  await f.import();
+  expect(await f.count()).toBe(2);
+  const forget = await forgetter(f);
+  await forget({ sessionId: "ses_other_bucket", observationIds: [row.id] });
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+});
+
+it("reads stored rows once when forgetting a session's images", async () => {
+  const f = await fixture();
+  const first = f.data.observations[SESSION][0];
+  const paths = [f.path, await f.replacement(), (await (await import("../src/utils/image-store.js")).saveImageToDisk(`data:image/png;base64,${PNG}\n\n`)).filePath];
+  expect(new Set(paths).size).toBe(3);
+  f.data.observations[SESSION] = paths.map((imageData, i) => ({ ...first, id: `obs_scan_${i}`, imageData }));
+  await f.import();
+  const forget = await forgetter(f);
+  const list = f.kv.list;
+  let sessionReads = 0;
+  f.kv.list = async (scope) => {
+    if (scope === KV.sessions) sessionReads++;
+    return list(scope);
+  };
+  await forget({ sessionId: SESSION });
+  expect(sessionReads).toBe(1);
+  for (const path of paths) expect(existsSync(path)).toBe(false);
+});
+
+it("recovers a count whose decrement was lost once the last owner is released", async () => {
+  const f = await fixture(2);
+  await f.import();
+  expect(await f.count()).toBe(2);
+  const [a, b] = f.data.observations[SESSION];
+  const forget = await forgetter(f);
+  const set = f.kv.set;
+  f.kv.set = async (scope, key, row) => {
+    if (scope === KV.imageRefs) throw new Error("count write failed");
+    return set(scope, key, row);
+  };
+  expect(await forget({ sessionId: SESSION, observationIds: [a.id] })).toMatchObject({ cleanupFailed: 1 });
+  f.kv.set = set;
+  expect(await f.count()).toBe(2);
+  await forget({ sessionId: SESSION, observationIds: [b.id] });
+  expect(await f.count()).toBe(0);
+  expect(existsSync(f.path)).toBe(false);
+});
+
+it("reports a failed legacy reconciliation and retries it later", async () => {
+  const f = await fixture();
+  await f.import();
+  await dropOwners(f);
+  expect(await f.count()).toBe(1);
+  const forget = await forgetter(f);
+  const list = f.kv.list;
+  f.kv.list = async (scope) => {
+    if (scope === KV.sessions) throw new Error("session scan failed");
+    return list(scope);
+  };
+  const id = f.data.observations[SESSION][0].id;
+  expect(await forget({ sessionId: SESSION, observationIds: [id] })).toMatchObject({ cleanupFailed: 1 });
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+  expect(await list(KV.imageRefReleases)).toHaveLength(1);
+  f.kv.list = list;
+  await f.cleanup();
+  expect(await f.count()).toBe(0);
+  expect(existsSync(f.path)).toBe(false);
+  expect(await list(KV.imageRefReleases)).toEqual([]);
+});

@@ -16,6 +16,15 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
       const now = Date.now();
 
       return withKeyedLock("system:cleanupLock", async () => {
+        const { createImageReferenceScan, retryImageRefReleases } = await import("./image-refs.js");
+        try {
+          await retryImageRefReleases(kv, sdk, now);
+        } catch (err) {
+          logger.warn("Image reference release retries failed", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        const scan = createImageReferenceScan(kv);
         let totalSize = 0;
         const fileStats: Array<{ filePath: string; size: number; mtimeMs: number }> = [];
 
@@ -76,7 +85,7 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
             const { hasRemainingImageReference } = await import("./image-refs.js");
             let stillReferenced = false;
             try {
-              stillReferenced = await hasRemainingImageReference(kv, f.filePath);
+              stillReferenced = await hasRemainingImageReference(kv, f.filePath, scan);
             } catch (err) {
               logger.error("Failed to reconcile image references; skipping eviction", {
                 filePath: f.filePath,

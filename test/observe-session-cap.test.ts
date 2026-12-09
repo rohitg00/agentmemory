@@ -35,6 +35,9 @@ vi.mock("../src/functions/search.js", () => ({
 }));
 
 vi.mock("../src/functions/image-refs.js", () => ({
+  observationImageOwner: (sessionId: string, id: string) => JSON.stringify(["observation", sessionId, id]),
+  memoryImageOwner: (id: string) => JSON.stringify(["memory", id]),
+  createImageReferenceScan: () => ({ rowOwners: async () => [], drop: () => {} }),
   incrementImageRef: async () => {},
   acquireImageRef: async () => {},
   releaseImageRef: async (_kv: unknown, _sdk: unknown, _ownerId: string, ref: string) => {

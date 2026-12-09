@@ -15,7 +15,7 @@ function kvWithFailingWrite(count: number) {
       throw new Error("image ref write failed");
     },
     delete: async () => {},
-    list: async () => [],
+    list: async (scope: string) => (scope === KV.imageRefOwners("/tmp/img-a.png") ? [{ ownerId: "mem_9" }] : []),
   };
 }
 
@@ -41,7 +41,7 @@ describe("releaseImageRef", () => {
         return value;
       },
       delete: async () => {},
-      list: async () => [],
+      list: async (scope: string) => (scope === KV.imageRefOwners("/tmp/img-b.png") ? [{ ownerId: "mem_9" }] : []),
     };
     await releaseImageRef(kv as never, { trigger: vi.fn() } as never, "mem_2", "/tmp/img-b.png");
     expect(writes).toEqual([[KV.imageRefs, "/tmp/img-b.png", 2]]);

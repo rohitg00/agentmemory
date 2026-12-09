@@ -307,7 +307,7 @@ export function registerRetentionFunctions(
           ? data.maxEvict
           : 50;
       const maxEvict = Math.min(1000, Math.max(0, maxEvictRaw));
-      const { imageReferencePaths, releaseImageRef } = await import("./image-refs.js");
+      const { imageReferencePaths, memoryImageOwner, releaseImageRef } = await import("./image-refs.js");
 
       const allScores = await kv.list<RetentionScore>(KV.retentionScores);
       const candidates = allScores
@@ -379,7 +379,7 @@ export function registerRetentionFunctions(
             missingIds.push(candidate.memoryId);
             continue;
           }
-          for (const imagePath of imageReferencePaths(removed)) await releaseImageRef(kv, sdk, candidate.memoryId, imagePath);
+          for (const imagePath of imageReferencePaths(removed)) await releaseImageRef(kv, sdk, memoryImageOwner(candidate.memoryId), imagePath);
           evictedIds.push(candidate.memoryId);
           evicted++;
           if (resolvedSource === "semantic") evictedSemantic++;

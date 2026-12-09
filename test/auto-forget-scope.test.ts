@@ -13,6 +13,7 @@ import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
 import { registerRetentionFunctions } from "../src/functions/retention.js";
 import { deleteImage } from "../src/utils/image-store.js";
 import { getSearchIndex } from "../src/functions/search.js";
+import { memoryImageOwner } from "../src/functions/image-refs.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
 import { singleFlight } from "../src/functions/status.js";
 import { sharesMemoryScope } from "../src/state/memory-utils.js";
@@ -224,7 +225,7 @@ describe("image refs are released only after the memory delete succeeds", () => 
       makeMemory({ id: "mem_img", forgetAfter: "2020-01-01T00:00:00Z", imageRef: "/tmp/img.png" }),
     );
     const { acquireImageRef } = await import("../src/functions/image-refs.js");
-    await acquireImageRef(kv as never, "mem_img", "/tmp/img.png");
+    await acquireImageRef(kv as never, memoryImageOwner("mem_img"), "/tmp/img.png");
     await sdk.trigger("mem::auto-forget", {});
     expect(deleteImage).toHaveBeenCalledWith("/tmp/img.png");
     expect(await kv.get("mem:memories", "mem_img")).toBeNull();
@@ -273,7 +274,7 @@ describe("image refs are released only after the memory delete succeeds", () => 
     expect(getSearchIndex().has("mem_img")).toBe(false);
     expect(logger.warn).toHaveBeenCalledWith(
       "Image reference release failed after delete",
-      expect.objectContaining({ ownerId: "mem_img", imageRef: "/tmp/img.png" }),
+      expect.objectContaining({ ownerId: memoryImageOwner("mem_img"), imageRef: "/tmp/img.png" }),
     );
   });
 
@@ -303,7 +304,7 @@ describe("image refs are released only after the memory delete succeeds", () => 
     expect(getSearchIndex().has("mem_img")).toBe(false);
     expect(logger.warn).toHaveBeenCalledWith(
       "Image reference release failed after delete",
-      expect.objectContaining({ ownerId: "mem_img" }),
+      expect.objectContaining({ ownerId: memoryImageOwner("mem_img") }),
     );
   });
 });

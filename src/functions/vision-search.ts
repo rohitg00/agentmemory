@@ -4,6 +4,7 @@ import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit } from "./audit.js";
+import { imageRefKey } from "./image-refs.js";
 import { logger } from "../logger.js";
 
 interface StoredEmbedding {
@@ -37,7 +38,7 @@ export function registerVisionSearchFunctions(
       if (!isManagedImagePath(data.imageRef)) {
         return { success: false, error: "imageRef must point to a file under the managed image store" };
       }
-      const refCount = await kv.get<number>(KV.imageRefs, data.imageRef);
+      const refCount = await kv.get<number>(KV.imageRefs, imageRefKey(data.imageRef));
       if (!refCount || Number(refCount) < 1) {
         return { success: false, error: "imageRef not registered in mem:image-refs" };
       }
@@ -99,7 +100,7 @@ export function registerVisionSearchFunctions(
           if (!isManagedImagePath(data.queryImageRef)) {
             return { success: false, error: "queryImageRef must point to a file under the managed image store" };
           }
-          const refCount = await kv.get<number>(KV.imageRefs, data.queryImageRef);
+          const refCount = await kv.get<number>(KV.imageRefs, imageRefKey(data.queryImageRef));
           if (!refCount || Number(refCount) < 1) {
             return { success: false, error: "queryImageRef not registered in mem:image-refs" };
           }
