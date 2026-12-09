@@ -528,7 +528,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const indexObs: CompressedObservation[] = [];
       const indexMems: Memory[] = [];
       const imagePins: string[] = [];
-      let runImportedVectorIndex: (() => Promise<void>) | null = null;
+      const unlockedVectorIndex: Array<() => Promise<void>> = [];
       const preflightError = await withKeyedLocks(sessionKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
@@ -716,7 +716,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }
         };
         if (!afterKeyedLock("mem:remember", indexImportedVectors)) {
-          runImportedVectorIndex = indexImportedVectors;
+          unlockedVectorIndex.push(indexImportedVectors);
         }
 
         await runChunked(importData.summaries, async (summary) => {
@@ -735,7 +735,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         return null;
       }).finally(() => unpinImportedImages(kv, sdk, imagePinOwnerId, imagePins));
-      if (runImportedVectorIndex) await runImportedVectorIndex();
+      for (const indexVectors of unlockedVectorIndex) await indexVectors();
       if (preflightError) return preflightError;
 
       if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
