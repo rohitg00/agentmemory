@@ -703,3 +703,29 @@ it("does not count a row released by another cleanup after a shared scan read it
   await forget({ sessionId: SESSION, observationIds: [f.data.observations[SESSION][0].id] });
   expect(await scan.rowOwners(f.path)).toEqual([]);
 });
+
+it("hides a released owner from older scans only for the image it released", async () => {
+  const f = await fixture();
+  const second = await f.replacement();
+  const row = f.data.observations[SESSION][0];
+  row.imageRef = second;
+  await f.import();
+  const { createImageReferenceScan, observationImageOwner, releaseOwnedImageRef } = await import("../src/functions/image-refs.js");
+  const scan = createImageReferenceScan(f.kv as never);
+  const owner = observationImageOwner(SESSION, row.id);
+  expect(await scan.rowOwners(f.path)).toEqual([owner]);
+  await releaseOwnedImageRef(f.kv as never, f.sdk as never, owner, second, { unlinkUnused: false });
+  expect(await scan.rowOwners(second)).toEqual([]);
+  expect(await scan.rowOwners(f.path)).toEqual([owner]);
+});
+
+it("does not keep an image for a row deleted without a release after the scan", async () => {
+  const f = await fixture();
+  await f.import();
+  await dropOwners(f);
+  const { createImageReferenceScan, hasRemainingImageReference } = await import("../src/functions/image-refs.js");
+  const scan = createImageReferenceScan(f.kv as never);
+  expect(await hasRemainingImageReference(f.kv as never, f.path, scan)).toBe(true);
+  await f.kv.delete(KV.observations(SESSION), f.data.observations[SESSION][0].id);
+  expect(await hasRemainingImageReference(f.kv as never, f.path, scan)).toBe(false);
+});
