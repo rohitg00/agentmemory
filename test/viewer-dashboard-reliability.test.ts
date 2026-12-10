@@ -309,7 +309,7 @@ describe("viewer navigation and shared components", () => {
   it("the graph never builds itself: loading only reads, a rebuild is always a user click", () => {
     const loader = extractFunction("loadGraph");
     expect(loader).not.toMatch(/graph\/build/);
-    expect(loader).toMatch(/apiPost\('graph\/query', \{ limit: GRAPH_LIMIT \}\)/);
+    expect(loader).toMatch(/apiPost\('graph\/query', \{ limit: GRAPH_LIMIT, overview: true \}\)/);
   });
 
   it("graph.changed patches the loaded graph from the event payload and refetches only when it must", () => {

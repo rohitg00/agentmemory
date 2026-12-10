@@ -565,7 +565,6 @@
     .go-stats > div:first-child { border-left: none; }
     .go-stats b { display: block; font-family: var(--font-display); font-size: 22px; line-height: 1.1; color: var(--ink); }
     .go-stats span { font-family: var(--font-ui); font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-faint); display: inline-flex; align-items: center; gap: 4px; }
-    .go-sparse .cmd-block { margin-top: 8px; }
     .go-legend li { padding: 2px 0; }
     .go-type { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 1px solid transparent; padding: 4px 6px; color: var(--ink); font-family: var(--font-ui); font-size: 12px; text-align: left; cursor: pointer; }
     .go-type.static { cursor: default; padding-left: 0; }
@@ -1640,7 +1639,7 @@
       graph: { term: 'Knowledge graph', text: 'Entities (files, functions, concepts, errors, decisions) and the relations between them. When a session ends, the files and concepts in its observations become nodes, and ones that appear in the same observation get a "related to" relation; no LLM is needed for that. With GRAPH_EXTRACTION_ENABLED=true and an LLM provider, an LLM also adds typed entities and relations such as "uses" or "fixes". A structural code graph can be imported with POST /graph/import-graphify.' },
       graphDegree: { term: 'Relations (degree)', text: 'How many relations touch this node. Nodes with more relations are drawn larger and get their labels first.' },
       graphProvenance: { term: 'Where it came from', text: 'The observations that mentioned this entity, the sessions and projects they belong to, and memories distilled from the same observations or naming this entity. Imported code-graph nodes show the import instead.' },
-      graphIsolated: { term: 'Unlinked nodes', text: 'Nodes with no relation yet. They sit in the dashed box under the graph until an observation mentions them together with another entity.' },
+      graphIsolated: { term: 'Unlinked in the preview', text: 'Nodes with no relations in the loaded preview sit in the dashed box. Open a node to check its stored relations.' },
       graphNode: { term: 'Node', text: 'One entity in the knowledge graph, such as a file, a function, a library or a concept.' },
       graphEdge: { term: 'Edge', text: 'A relation between two entities, such as "uses", "fixes" or "depends on".' },
       circuitBreaker: { term: 'LLM circuit breaker', text: 'Protects against a failing LLM provider. Closed means calls go through normally. Open means too many recent failures, so calls are paused briefly. Half-open means it is testing whether the provider recovered.' },
@@ -2781,11 +2780,15 @@
       var map = state.graph.edgeMap;
       return Object.keys(map).map(function(k) { return map[k]; });
     }
+    function graphPreviewEdges() {
+      var nodes = state.graph.nodeMap;
+      return graphEdgeList().filter(function(e) { return nodes[e.sourceNodeId] && nodes[e.targetNodeId] && e.sourceNodeId !== e.targetNodeId; });
+    }
     function graphLocalDegrees() {
       var g = state.graph;
       if (g.localDegreeRev === g.rev && g.localDegree) return g.localDegree;
       var d = {};
-      graphEdgeList().forEach(function(e) {
+      graphPreviewEdges().forEach(function(e) {
         d[e.sourceNodeId] = (d[e.sourceNodeId] || 0) + 1;
         d[e.targetNodeId] = (d[e.targetNodeId] || 0) + 1;
       });
@@ -2925,7 +2928,7 @@
       if (!opts.quiet) g.loading = true;
       if (!opts.quiet) renderGraphView();
       var seq = ++g.requestSeq;
-      var result = await apiPost('graph/query', { limit: GRAPH_LIMIT });
+      var result = await apiPost('graph/query', { limit: GRAPH_LIMIT, overview: true });
       if (seq !== g.requestSeq) return;
       g.loading = false;
       if (result === null) {
@@ -3102,7 +3105,7 @@
       });
       graphSim.byId = byId;
       graphSim.nodes = nodes;
-      graphSim.edges = graphEdgeList().filter(function(e) { return byId[e.sourceNodeId] && byId[e.targetNodeId] && e.sourceNodeId !== e.targetNodeId; });
+      graphSim.edges = graphPreviewEdges();
       var newcomers = nodes.filter(function(s) { return !s.isolated && isNaN(s.x); });
       newcomers.forEach(function(s) {
         var anchor = null;
@@ -3403,7 +3406,7 @@
         ctx.font = '600 10px Inter, system-ui, sans-serif';
         ctx.fillStyle = muted;
         ctx.textBaseline = 'bottom';
-        ctx.fillText('NO RELATIONS YET · ' + box.count, Math.round(bx), Math.round(by) - 4);
+        ctx.fillText('UNLINKED IN PREVIEW · ' + box.count, Math.round(bx), Math.round(by) - 4);
         ctx.restore();
       }
 
@@ -3634,9 +3637,8 @@
       var sum = document.getElementById('graph-summary');
       if (sum) {
         var t = graphTotals();
-        var shown = graphNodeList().length;
-        var text = fmtNum(t.nodes) + ' nodes ' + help('graphNode') + ' · ' + fmtNum(t.edges) + ' relations ' + help('graphEdge');
-        if (g.truncated && shown < t.nodes) text += ' · showing the ' + fmtNum(shown) + ' most connected';
+        var text = 'Loaded preview shows ' + fmtNum(graphNodeList().length) + ' of ' + fmtNum(t.nodes) + ' nodes ' + help('graphNode') + ' · ' +
+          fmtNum(graphPreviewEdges().length) + ' of ' + fmtNum(t.edges) + ' relations ' + help('graphEdge');
         setViewHtml(sum, text);
       }
       var input = document.getElementById('graph-search');
@@ -3683,9 +3685,9 @@
         html = emptyState({
           icon: '&#9888;',
           title: 'The graph could not be loaded',
-          what: 'The graph page reads the top ' + GRAPH_LIMIT + ' most connected nodes in one request.',
+          what: 'The graph page requests a preview of up to ' + GRAPH_LIMIT + ' nodes and their relations.',
           why: esc(g.queryError),
-          steps: [{ label: 'Try the same request from a terminal:', cmd: curlPost('graph/query', { limit: GRAPH_LIMIT }) }]
+          steps: [{ label: 'Try the same request from a terminal:', cmd: curlPost('graph/query', { limit: GRAPH_LIMIT, overview: true }) }]
         }) + '<div class="graph-msg-actions"><button type="button" class="btn" data-action="graph-retry">Retry</button></div>';
       } else if (empty) {
         html = emptyState({
@@ -3751,9 +3753,10 @@
         return;
       }
       var data = d && d.data ? d.data : null;
-      var degree = data && typeof data.degree === 'number' ? data.degree : graphDegree(id);
+      var hasStoredDegree = data && typeof data.degree === 'number';
+      var degree = hasStoredDegree ? data.degree : graphLocalDegrees()[id] || 0;
       var html = '<div class="detail-panel mem-detail gd" data-detail-id="' + esc(id) + '">';
-      html += '<div class="mem-detail-head">' + shapeSvg(node.type, 14) + '<span class="badge badge-muted gd-type" style="color:' + nodeColor(node.type) + ';border-color:' + nodeColor(node.type) + ';">' + esc(node.type) + '</span><span>' + fmtNum(degree) + ' relation' + (degree === 1 ? '' : 's') + ' ' + help('graphDegree') + '</span>' + graphCloseBtn() + '</div>';
+      html += '<div class="mem-detail-head">' + shapeSvg(node.type, 14) + '<span class="badge badge-muted gd-type" style="color:' + nodeColor(node.type) + ';border-color:' + nodeColor(node.type) + ';">' + esc(node.type) + '</span><span>' + fmtNum(degree) + ' relation' + (degree === 1 ? '' : 's') + (hasStoredDegree ? '' : ' in the preview') + ' ' + help('graphDegree') + '</span>' + graphCloseBtn() + '</div>';
       html += '<h3 class="gd-name" tabindex="-1">' + esc(node.name) + '</h3>';
       if (NODE_TYPE_TEXT[node.type]) html += '<div class="gd-typetext">' + esc(NODE_TYPE_TEXT[node.type]) + '</div>';
       html += '<div class="mem-actions">';
@@ -3770,7 +3773,7 @@
       html += '<div class="mem-section"><div class="mem-section-title">Relations ' + help('graphEdge') + '<span class="gd-count">' + fmtNum(rels.length) + (relTotal > rels.length ? ' of ' + fmtNum(relTotal) : '') + '</span></div>';
       if (data && data.relationsWarning) html += '<div class="mem-note">' + esc(data.relationsWarning) + '</div>';
       if (!rels.length) {
-        html += '<div class="empty-step-label">' + (d && d.loading ? 'Loading relations…' : 'No relations yet. ' + esc(graphLlmMode() === 'llm' ? 'Relations appear as later sessions mention this entity together with others.' : 'Without LLM extraction, a relation appears only when this entity shows up in the same observation as another file or concept.')) + '</div>';
+        html += '<div class="empty-step-label">' + (d && d.loading ? 'Loading relations…' : data ? 'No relations returned for this node.' : 'No relations in the preview.') + '</div>';
       } else {
         html += '<ul class="gd-rels">';
         rels.slice(0, 60).forEach(function(r) {
@@ -3851,11 +3854,8 @@
       var shown = graphNodeList().length;
       var html = '<div class="go">';
       html += '<div class="go-intro"><strong>Knowledge graph</strong> ' + help('graph') + ' The files, functions, concepts and decisions agents worked with, and how they relate. Click a node to see its relations and the observations it came from.</div>';
-      html += '<div class="go-stats"><div><b>' + fmtNum(t.nodes) + '</b><span>nodes ' + help('graphNode') + '</span></div><div><b>' + fmtNum(t.edges) + '</b><span>relations ' + help('graphEdge') + '</span></div><div><b>' + fmtNum(iso) + '</b><span>unlinked ' + help('graphIsolated') + '</span></div></div>';
-      if (shown >= 3 && (iso / shown > 0.4 || t.edges < shown / 2)) {
-        html += '<div class="mem-note go-sparse"><b>Sparse graph.</b> ' + fmtNum(iso) + ' of ' + fmtNum(shown) + ' nodes have no relations yet. ' + esc(graphLlmNote()) + (graphLlmMode() !== 'llm' ? cmdBlock('export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...') : '') + '</div>';
-      }
-      if (g.truncated && shown < t.nodes) html += '<div class="mem-note">Showing the ' + fmtNum(shown) + ' most connected of ' + fmtNum(t.nodes) + ' nodes. Search finds the rest on the server.</div>';
+      html += '<div class="go-stats"><div><b>' + fmtNum(t.nodes) + '</b><span>total nodes ' + help('graphNode') + '</span></div><div><b>' + fmtNum(t.edges) + '</b><span>total relations ' + help('graphEdge') + '</span></div><div><b>' + fmtNum(iso) + '</b><span>unlinked in preview ' + help('graphIsolated') + '</span></div></div>';
+      if (g.truncated && shown < t.nodes) html += '<div class="mem-note">Search for more nodes.</div>';
       if (g.warning) html += '<div class="mem-note">' + esc(g.warning) + '</div>';
 
       html += '<div class="mem-section"><div class="mem-section-title">Node types <span class="gd-count">click to hide or show</span></div><ul class="go-legend">';
@@ -3866,8 +3866,8 @@
       html += '</ul></div>';
 
       var edgeTypes = graphEdgeTypeCounts();
-      html += '<div class="mem-section"><div class="mem-section-title">Relation types ' + help('graphEdge') + '</div>';
-      if (!edgeTypes.length) html += '<div class="empty-step-label">No relations yet.</div>';
+      html += '<div class="mem-section"><div class="mem-section-title">Relation types in the graph ' + help('graphEdge') + '</div>';
+      if (!edgeTypes.length) html += '<div class="empty-step-label">No relation types available.</div>';
       else {
         html += '<ul class="go-legend go-edges">';
         edgeTypes.forEach(function(c) {
@@ -3877,12 +3877,15 @@
       }
       html += '</div>';
 
-      var top = graphNodeList().filter(graphNodeVisible).sort(function(a, b) { return graphDegree(b.id) - graphDegree(a.id) || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b))); }).slice(0, 12);
-      html += '<div class="mem-section"><div class="mem-section-title">Most connected</div><ol class="go-top">';
-      top.forEach(function(n) {
-        html += '<li><button type="button" class="gd-neighbor" data-action="graph-select" data-node-id="' + esc(n.id) + '" aria-current="' + (n.id === g.selectedId ? 'true' : 'false') + '">' + shapeSvg(n.type, 11) + '<span>' + esc(graphNodeLabel(n, 40)) + '</span><span class="go-num">' + fmtNum(graphDegree(n.id)) + '</span></button></li>';
-      });
-      html += '</ol></div>';
+      var degrees = graphLocalDegrees();
+      var top = graphNodeList().filter(function(n) { return graphNodeVisible(n) && degrees[n.id]; }).sort(function(a, b) { return degrees[b.id] - degrees[a.id] || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b))); }).slice(0, 12);
+      if (top.length) {
+        html += '<div class="mem-section"><div class="mem-section-title">Most connected in the preview</div><ol class="go-top">';
+        top.forEach(function(n) {
+          html += '<li><button type="button" class="gd-neighbor" data-action="graph-select" data-node-id="' + esc(n.id) + '" aria-current="' + (n.id === g.selectedId ? 'true' : 'false') + '">' + shapeSvg(n.type, 11) + '<span>' + esc(graphNodeLabel(n, 40)) + '</span><span class="go-num">' + fmtNum(degrees[n.id]) + '</span></button></li>';
+        });
+        html += '</ol></div>';
+      }
       html += '<div class="mem-section"><div class="mem-section-title">Add to the graph</div>';
       html += '<div class="empty-step-label">Import a structural code graph made by graphify:</div>' + cmdBlock(curlPost('graph/import-graphify', { cwd: '/path/to/repo' }));
       html += '<div class="empty-step-label" style="margin-top:8px;">Query it from an agent:</div>' + cmdBlock('memory_graph_query { "query": "checkout" }');
@@ -3938,7 +3941,8 @@
         if (!s) { tooltip.classList.remove('visible'); return; }
         var n = state.graph.nodeMap[s.id];
         if (!n) return;
-        tooltip.innerHTML = '<div class="tt-name">' + esc(n.name) + '</div><div class="tt-meta">' + shapeSvg(n.type, 11) + esc(n.type) + ' · ' + fmtNum(graphDegree(n.id)) + ' relation' + (graphDegree(n.id) === 1 ? '' : 's') + '</div><div class="tt-hint">click for relations and sources</div>';
+        var degree = graphLocalDegrees()[n.id] || 0;
+        tooltip.innerHTML = '<div class="tt-name">' + esc(n.name) + '</div><div class="tt-meta">' + shapeSvg(n.type, 11) + esc(n.type) + ' · ' + fmtNum(degree) + ' relation' + (degree === 1 ? '' : 's') + ' in the preview</div><div class="tt-hint">click for relations and sources</div>';
         var x = Math.min(p.x + 14, graphSim.w - 240);
         var y = p.y + 14 > graphSim.h - 70 ? p.y - 70 : p.y + 14;
         tooltip.style.left = Math.max(4, x) + 'px';

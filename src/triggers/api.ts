@@ -52,6 +52,7 @@ import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
 import { describeGraphNode } from "../functions/graph-node.js";
+import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { COMPACT_SCOPES, type GraphCompactScope } from "../functions/graph.js";
 import { getGraphCompactBootStatus } from "../functions/graph-compact-boot.js";
 import { getGraphIndexMigrationStatus } from "../state/graph-index-migration.js";
@@ -2302,16 +2303,7 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::graph-query",
-    async (
-      req: HttpRequest<{
-        startNodeId?: string;
-        nodeType?: string;
-        maxDepth?: number;
-        query?: string;
-        limit?: number;
-        offset?: number;
-      }>,
-    ): Promise<Response> => {
+    async (req: HttpRequest<IndexedGraphQuery>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       // Whitelist payload fields explicitly; AGENTS.md security rule:
@@ -2323,6 +2315,7 @@ export function registerApiTriggers(
         query: req.body?.query,
         limit: req.body?.limit,
         offset: req.body?.offset,
+        ...(req.body?.overview === true ? { overview: true } : {}),
       };
       try {
         const result = await sdk.trigger({ function_id: "mem::graph-query", payload });
