@@ -103,7 +103,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.142",
-    "@anthropic-ai/sdk": "^0.100.1",
+    "@anthropic-ai/sdk": "^1.17.0",
     "@clack/prompts": "^1.2.0",
     "dotenv": "^18.0.3",
     "@iii-dev/helpers": "0.25.1",
