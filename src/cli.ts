@@ -3050,6 +3050,8 @@ function upgradeDependencySkipReason(cwd: string): string | null {
     name?: string;
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
   } | null;
   try {
     manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf-8").replace(/^\uFEFF/, ""));
@@ -3060,7 +3062,8 @@ function upgradeDependencySkipReason(cwd: string): string | null {
   }
 
   const hasDependency = (name: string): boolean =>
-    typeof manifest?.dependencies?.[name] === "string" || typeof manifest?.devDependencies?.[name] === "string";
+    [manifest?.dependencies, manifest?.devDependencies, manifest?.optionalDependencies, manifest?.peerDependencies]
+      .some((dependencies) => typeof dependencies?.[name] === "string");
   if (
     manifest?.name === "@agentmemory/agentmemory" ||
     hasDependency("@agentmemory/agentmemory") ||

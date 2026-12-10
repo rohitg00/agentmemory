@@ -63,6 +63,8 @@ describe("agentmemory upgrade", () => {
     [{ name: "@agentmemory/agentmemory" }, false, "npm"],
     [{ dependencies: { "@agentmemory/agentmemory": "^0.9.0" } }, true, "pnpm"],
     [{ devDependencies: { "@agentmemory/agentmemory": "^0.9.0" } }, false, "npm"],
+    [{ optionalDependencies: { "@agentmemory/agentmemory": "^0.9.0" } }, false, "npm"],
+    [{ peerDependencies: { "@agentmemory/agentmemory": "^0.9.0" } }, false, "npm"],
     [{ dependencies: { "iii-sdk": "0.24.0" }, devDependencies: { "@iii-dev/helpers": "0.24.0" } }, true, "pnpm"],
   ])("preserves JS dependency refresh for %j", (manifest, pnpm, manager) => {
     const output = upgrade(JSON.stringify(manifest), pnpm);
