@@ -156,12 +156,14 @@ npx caches per version. Force the latest with `npx -y @agentmemory/agentmemory@l
 
 ### Docker Sandboxes
 
-If you use [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), add the experimental v3 kit [`sbx/agentmemory`](https://hub.docker.com/r/sbx/agentmemory) when launching Claude Code or Codex from your project directory:
+If you use [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), launch Claude Code or Codex from your project directory in a new, named sandbox with the experimental v3 kit [`sbx/agentmemory`](https://hub.docker.com/r/sbx/agentmemory):
 
 ```bash
-sbx run claude --kit docker.io/sbx/agentmemory:latest .
-sbx run codex --kit docker.io/sbx/agentmemory:latest .
+sbx run claude --name agentmemory-claude --kit docker.io/sbx/agentmemory:latest .
+sbx run codex --name agentmemory-codex --kit docker.io/sbx/agentmemory:latest .
 ```
+
+Use an unused name when adding the kit: [existing sandboxes keep the kits they were created with](https://docs.docker.com/ai/sandboxes/customize/use-kits/#reuse-a-sandbox). To reattach later, run `sbx run --name agentmemory-claude` or `sbx run --name agentmemory-codex` without `--kit`.
 
 The kit registers the `agentmemory-sbx` MCP server for keyword search and explicit memory storage without a model provider API key. Memory stays inside the sandbox, survives stop/start once written to disk, and is deleted when the sandbox is removed. The REST API and viewer listen only on loopback inside the sandbox; no ports are published.
 
