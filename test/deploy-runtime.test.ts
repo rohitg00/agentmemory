@@ -45,7 +45,7 @@ describe("deployment entrypoint", () => {
     }
   });
 
-  it.each([undefined, "", "high"])("forwards an explicit MiniMax effort override (%j)", (effort) => {
+  it.each([undefined, "", "high", "${UNSET_EFFORT}"])("forwards an explicit MiniMax effort override (%j)", (effort) => {
     const root = fixture();
     execFileSync(process.execPath, ["-e", renderProgram()], { env: {
       AGENTMEMORY_DATA_DIR: root, REST_ALLOWED_ORIGINS: "http://localhost:3111",
@@ -54,7 +54,7 @@ describe("deployment entrypoint", () => {
     const compose = parse(readFileSync(join(root, "worker-compose.runtime.yaml"), "utf8"));
     const env = compose.containers.agentmemory.environment;
     if (effort === undefined) expect(env).not.toHaveProperty("MINIMAX_REASONING_EFFORT");
-    else expect(env.MINIMAX_REASONING_EFFORT).toBe(effort);
+    else expect(env.MINIMAX_REASONING_EFFORT).toBe("${MINIMAX_REASONING_EFFORT:-}");
   });
 
   it.each([false, true])("migrates the legacy file without overriding an explicit secret (%s)", (explicit) => {
