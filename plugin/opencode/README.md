@@ -215,16 +215,17 @@ development. They are handled against the documented shape, reading both the
 V2 field names and the V1 fallbacks, and are not covered by the observed
 columns in the table below.
 
-### Injection happens on every call, fetched once per prompt
+### Stable system prefix
 
-`ctx.session.hook("context")` fires on every model call, so recalled memory is
-injected every time. The previous implementation injected once per session,
-which meant only the first prompt of a session carried memory.
+`ctx.session.hook("context")` fires on every model call. Recalled memory is
+fetched once per session and the same block is injected every time, so the
+provider's prompt cache can match the prefix byte-for-byte. A new prompt does
+not refresh it; the `compaction` hook refreshes it deliberately when the
+conversation is rebuilt.
 
-Because the hook also fires on each tool continuation, `/context` is requested
-at most once per prompt and then reused for the rest of the turn: the recalled
-set does not change while a prompt is being answered. A new prompt clears the
-cache. The `compaction` hook reuses the same turn cache.
+Volatile file enrichment is not written to the system prompt. It is attached
+to the latest user message in the message stream, so file reads and edits do
+not invalidate the cached prefix (#720, #1281).
 
 Compaction is also captured from the `session.compaction.started` / `.failed`
 events, which are observed.
@@ -346,11 +347,11 @@ twice.
 | File tool params | `tool.execute.before` → stash paths | `ctx.tool.hook("execute.before")` | - |
 | File edited | `file.edited` → stash paths | `file.edited` | - |
 | File part attached | `message.part.updated` (file) → stash paths | `message.part.updated` (file) | - |
-| Enrichment inject | `experimental.chat.system.transform` | `ctx.session.hook("context")` | POST /enrich → system prompt |
-| Memory context inject | `experimental.chat.system.transform` | `ctx.session.hook("context")` | POST /context → system prompt |
+| Enrichment inject | `experimental.chat.messages.transform` | `ctx.session.hook("context")` → message stream | POST /enrich → message stream |
+| Memory context inject | `experimental.chat.system.transform` | `ctx.session.hook("context")` | POST /context → system prompt, once per session |
 
-On V1 the two injects land in `output.system[]`. On V2 they are pushed as
-`SystemPart` objects onto `event.system`.
+Memory context lands in `output.system[]` on V1 and as `SystemPart` objects on
+`event.system` in V2. File enrichment lands in the last user message on both.
 
 ### Permissions
 

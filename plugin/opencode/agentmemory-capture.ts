@@ -1,3 +1,10 @@
+/**
+ * Prompt-cache stability for the OpenCode integrations (#720, #1281).
+ *
+ * - Memory context is injected once per session, not refreshed on every prompt.
+ * - Volatile file enrichment is attached to the message stream, never the system prompt.
+ * - Internal title requests do not consume the once-per-session injection.
+ */
 import type { Plugin } from "@opencode-ai/plugin";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -751,6 +758,16 @@ const v1Hooks: Plugin = async (ctx) => {
       const sid = input.sessionID || activeSessionId;
       if (!sid) return;
 
+      // Do not let an internal title request consume the once-per-session
+      // context injection (#1184).
+      if (Array.isArray(output.system)) {
+        const isTitleRequest = output.system.some((part: any) => {
+          const text = typeof part === "string" ? part : typeof part?.text === "string" ? part.text : "";
+          return /title generator|generate a (short|concise|brief) title|title for this conversation|thread title/i.test(text);
+        });
+        if (isTitleRequest) return;
+      }
+
       if (!contextInjectedSessions.has(sid)) {
         if (!Array.isArray(output.system)) return;
         output.system.push(AGENTMEMORY_INSTRUCTIONS);
@@ -773,22 +790,40 @@ const v1Hooks: Plugin = async (ctx) => {
         contextInjectedSessions.add(sid);
       }
 
+      // Volatile file enrichment is attached in
+      // `experimental.chat.messages.transform`, never to the system prompt.
+      // Mutating the system prefix invalidates the provider prompt cache on
+      // every file operation (#720, PR #1281).
+    },
+
+    // ── experimental.chat.messages.transform ──
+    // Attach volatile file enrichment to the tail of the latest user message
+    // in memory, without touching the durable transcript or the system prefix.
+    "experimental.chat.messages.transform": async (_input, output) => {
+      const messages = output?.messages;
+      if (!Array.isArray(messages) || messages.length === 0) return;
+
+      const lastUserMsg = messages.filter((message: any) => message?.info?.role === "user").pop();
+      if (!lastUserMsg) return;
+      const sid = lastUserMsg.info?.sessionID || activeSessionId;
+      if (!sid) return;
+
       const stash = stashFor(sid);
       if (stash.size === 0) return;
       const files = [...stash].slice(0, 10);
+      for (const file of files) stash.delete(file);
 
       const enrichResult = await postJson("/enrich", {
         sessionId: sid,
         files,
         toolName: "enrich_inject",
       });
-
       const enrichCtx = (enrichResult as any)?.context;
-      if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
-        if (Array.isArray(output.system)) {
-          output.system.push(enrichCtx);
+      if (typeof enrichCtx === "string" && enrichCtx.length > 0 && Array.isArray(lastUserMsg.parts)) {
+        const textPart = lastUserMsg.parts.filter((part: any) => part.type === "text").pop() as any;
+        if (textPart) {
+          textPart.text = (textPart.text || "") + `\n\n<agentmemory-file-context>\n${enrichCtx}\n</agentmemory-file-context>`;
         }
-        for (const f of files) stash.delete(f);
       }
     },
 
@@ -989,7 +1024,9 @@ async function v2Setup(ctx: any) {
       .map((f: any) => (typeof f === "string" ? f : f?.uri ?? f?.filename ?? f?.url))
       .filter(Boolean) as string[];
     stashAdd(sid, files);
-    turnContextCache.delete(sid);
+    // Context is refreshed once per session (or at compaction), never per prompt.
+    // Re-injecting it would mutate the system prefix and invalidate the provider
+    // prompt cache on every turn (#720).
     await observeV2(sid, "prompt_submit", {
       prompt: (event?.prompt?.text ?? "").slice(0, 8000),
       files: files.slice(0, 20),
@@ -1003,6 +1040,15 @@ async function v2Setup(ctx: any) {
     const sid = event?.sessionID || activeSessionId;
     if (!sid) return;
     if (!Array.isArray(event.system)) return;
+
+    // OpenCode fires an internal title request on the first turn. Do not let it
+    // consume the once-per-session context injection (#1184).
+    const isTitleRequest = event.system.some(
+      (part: any) =>
+        typeof part?.text === "string" &&
+        /title generator|generate a (short|concise|brief) title|title for this conversation|thread title/i.test(part.text),
+    );
+    if (isTitleRequest) return;
 
     if (!contextInjectedSessions.has(sid)) {
       event.system.push({ type: "text", text: AGENTMEMORY_INSTRUCTIONS });
@@ -1020,14 +1066,27 @@ async function v2Setup(ctx: any) {
       event.system.push({ type: "text", text: ctxText });
     }
 
+    // Volatile file enrichment goes into the message stream, never the system
+    // prompt. Mutating the system prefix invalidates the provider cache on every
+    // file operation (#720, PR #1281).
     const stash = stashFor(sid);
     if (stash.size === 0) return;
     const files = [...stash].slice(0, 10);
     const enrichResult = await postJson("/enrich", { sessionId: sid, files, toolName: "enrich_inject" });
     const enrichCtx = (enrichResult as any)?.context;
     if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
-      event.system.push({ type: "text", text: enrichCtx });
-      for (const f of files) stash.delete(f);
+      const messages = Array.isArray(event.messages) ? event.messages : [];
+      const lastUser = [...messages].reverse().find((message: any) => message?.role === "user");
+      if (lastUser) {
+        if (!Array.isArray(lastUser.content)) {
+          lastUser.content = [{ type: "text", text: String(lastUser.content ?? "") }];
+        }
+        lastUser.content.push({
+          type: "text",
+          text: `\n\n<agentmemory-file-context>\n${enrichCtx}\n</agentmemory-file-context>`,
+        });
+        for (const f of files) stash.delete(f);
+      }
     }
   });
 

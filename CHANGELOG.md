@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **OpenCode:** keep the system prompt byte-stable across turns. Memory context is injected once per session, and per-file enrichment is attached to the message stream instead of the system prompt, so provider prompt caching survives file reads and edits (#720, #1281).
+
 ## [0.9.35] — 2026-12-06
 
 ### Upgrade notes
