@@ -17,15 +17,18 @@ function fixture() {
 }
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
+function renderProgram() {
+  return entrypoint.split("node <<'NODE'\n")[1].split("\nNODE")[0]
+    .replace('"/opt/agentmemory/worker-compose.yaml"', JSON.stringify(resolve("deploy/runtime/worker-compose.yaml")))
+    .replace('"/opt/agentmemory/node_modules/yaml"', JSON.stringify(require.resolve("yaml")))
+    .replaceAll(/fs\.chownSync\([^;]+\);/g, "");
+}
+
 describe("deployment entrypoint", () => {
   it.each(["2000", "500"])("generates file and Redis configurations with save interval %s", (interval) => {
     const root = fixture();
-    const program = entrypoint.split("node <<'NODE'\n")[1].split("\nNODE")[0]
-      .replace('"/opt/agentmemory/worker-compose.yaml"', JSON.stringify(resolve("deploy/runtime/worker-compose.yaml")))
-      .replace('"/opt/agentmemory/node_modules/yaml"', JSON.stringify(require.resolve("yaml")))
-      .replaceAll(/fs\.chownSync\([^;]+\);/g, "");
     for (const backend of ["", "redis"]) {
-      execFileSync(process.execPath, ["-e", program], { env: {
+      execFileSync(process.execPath, ["-e", renderProgram()], { env: {
         PATH: process.env.PATH, AGENTMEMORY_DATA_DIR: root,
         AGENTMEMORY_STATE_SAVE_INTERVAL_MS: interval,
         REST_ALLOWED_ORIGINS: "https://viewer.example,https://other.example",
@@ -40,6 +43,18 @@ describe("deployment entrypoint", () => {
       expect(compose.containers.http.config_override.cors.allowed_origins).toEqual(["https://viewer.example", "https://other.example"]);
       expect(compose.containers.state.version).toBe("${STATE_VERSION}");
     }
+  });
+
+  it.each([undefined, "", "high"])("forwards an explicit MiniMax effort override (%j)", (effort) => {
+    const root = fixture();
+    execFileSync(process.execPath, ["-e", renderProgram()], { env: {
+      AGENTMEMORY_DATA_DIR: root, REST_ALLOWED_ORIGINS: "http://localhost:3111",
+      ...(effort === undefined ? {} : { MINIMAX_REASONING_EFFORT: effort }),
+    } });
+    const compose = parse(readFileSync(join(root, "worker-compose.runtime.yaml"), "utf8"));
+    const env = compose.containers.agentmemory.environment;
+    if (effort === undefined) expect(env).not.toHaveProperty("MINIMAX_REASONING_EFFORT");
+    else expect(env.MINIMAX_REASONING_EFFORT).toBe(effort);
   });
 
   it.each([false, true])("migrates the legacy file without overriding an explicit secret (%s)", (explicit) => {

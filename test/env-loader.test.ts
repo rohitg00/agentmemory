@@ -53,12 +53,14 @@ describe("loadEnvFile", () => {
     rmSync(sandboxHome, { recursive: true, force: true });
   });
 
-  it("uses saved MiniMax effort when Compose forwards an empty value", async () => {
+  it("uses stored MiniMax effort only when the process has no override", async () => {
     writeEnv("MINIMAX_REASONING_EFFORT=low");
     const cfg = await freshConfig();
     try {
-      vi.stubEnv("MINIMAX_REASONING_EFFORT", "");
+      vi.stubEnv("MINIMAX_REASONING_EFFORT", undefined);
       expect(cfg.getMinimaxReasoningEffort()).toBe("low");
+      vi.stubEnv("MINIMAX_REASONING_EFFORT", "");
+      expect(cfg.getMinimaxReasoningEffort()).toBe("");
       vi.stubEnv("MINIMAX_REASONING_EFFORT", "high");
       expect(cfg.getMinimaxReasoningEffort()).toBe("high");
     } finally {
