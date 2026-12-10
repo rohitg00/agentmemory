@@ -71,6 +71,30 @@ function options(overrides: Partial<QaRunOptions>): QaRunOptions {
   };
 }
 
+describe("batched reader runs", () => {
+  it("answers later questions while earlier ones wait on a batch", async () => {
+    const waiting: Array<() => void> = [];
+    let readerCalls = 0;
+    const batched: ChatClient = {
+      endpoint: "https://api.anthropic.com/v1",
+      batchMode: "anthropic-message-batches",
+      complete(request) {
+        readerCalls++;
+        return new Promise((resolve) => {
+          waiting.push(() => resolve({ text: "Lot B", responseModel: request.model, requestId: null,
+            usage: null, latencyMs: 1, attempts: 1 }));
+          if (waiting.length === 3) waiting.splice(0).forEach((release) => release());
+        });
+      },
+    };
+    const items = ["q1", "q2", "q3"].map((id) => item({ id, groupKey: id }));
+    const receipts = await runQa(options({ items, readerClient: batched, concurrency: 4,
+      client: scripted(["yes", "yes", "yes"]) }));
+    expect(readerCalls).toBe(3);
+    expect(receipts.map((r) => r.status)).toEqual(["ok", "ok", "ok"]);
+  });
+});
+
 describe("BEAM loading and judging", () => {
   it("loads the pinned local fixture and separate production shard pins", async () => {
     const loaded = await loadBeam("100K", { download: false, smoke: true });
@@ -389,7 +413,7 @@ describe("QA pipeline receipts", () => {
     { name: "official chain-of-thought prompt", cot: true, reason: null },
     { name: "official reading notes", con: true, reason: null },
     { name: "notes answered by another model", con: true, noteReported: "other",
-      reason: "endpoint answered with a note model other than the requested reader" },
+      reason: "endpoint answered with a note model other than the requested note model" },
     { name: "revised LoCoMo reader", locomoRun: true, reason: null },
     { name: "adversarial LoCoMo", locomoRun: true, adversarial: true, reason: "includes LoCoMo adversarial questions" },
   ])("assesses comparability with $name", async ({ k, reader, reported, noteReported, endpoint, cot, con, adversarial, locomoRun, reason }) => {
@@ -731,7 +755,7 @@ describe("LongMemEval official reader variants", () => {
     expect(reader.indexOf('{"session_summary": "note on Lot B"}')).toBeLessThan(reader.indexOf('{"session_summary": "note on tea"}'));
     expect(reader).not.toContain("I parked in Lot B");
     const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
-    expect(manifest.reader.notes).toEqual({ maxTokens: 500, request: { temperature: 0, max_tokens: 500 } });
+    expect(manifest.reader.notes).toEqual({ model: "reader-1", maxTokens: 500, request: { temperature: 0, max_tokens: 500 } });
     expect(manifest.reader).toMatchObject({ promptSource: expect.stringContaining("json history, chain-of-note"), mode: "non-cot, json history, chain-of-note" });
     const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
     expect(summary.usage.notes).toEqual({ promptTokens: 20, completionTokens: 4 });
@@ -750,6 +774,23 @@ describe("LongMemEval official reader variants", () => {
     expect(client.prompts[1]).toContain("Session Date: 2023/05/09 (Tue) 10:00\n");
     expect(client.prompts[2]).toContain('Session Date: 2023/05/01 (Mon) 09:00\nSession Content:\n\n{"session_summary": "note May 1"}');
     expect(client.prompts[2]).toContain('Session Date: 2023/05/09 (Tue) 10:00\nSession Content:\n\n{"session_summary": "note May 9"}');
+  });
+
+  it("writes reading notes with a separate note model", async () => {
+    const client = scripted(["note on tea", "note on Lot B", "Lot B", "yes"]);
+    const models: string[] = [];
+    const complete: ChatClient["complete"] = (request) => { models.push(request.model); return client.complete(request); };
+    const run = options({ benchmark: longMemEval({ cot: false, historyFormat: "json", con: true }), items: [withTurns()],
+      readerModel: "claude-opus-5-5", noteModel: "claude-haiku-5-5", client: { ...client, complete }, concurrency: 1 });
+    await runQa(run);
+    expect(models.slice(0, 3)).toEqual(["claude-haiku-5-5", "claude-haiku-5-5", "claude-opus-5-5"]);
+    const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
+    expect(manifest.reader.notes).toMatchObject({ model: "claude-haiku-5-5", request: { max_tokens: 500 + 4096 } });
+    const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
+    expect(summary).toMatchObject({ noteModel: "claude-haiku-5-5", noteResponseModels: ["claude-haiku-5-5-snapshot"] });
+    await expect(runQa(options({ noteModel: "claude-haiku-5-5" }))).rejects.toThrow(/note model/);
+    await expect(runQaCommand("longmemeval-s", ["--note-model", "claude-haiku-5-5"])).rejects.toThrow(/needs --con/);
+    await expect(runQaCommand("longmemeval-s", ["--con", "--history-format", "json", "--note-model", " "])).rejects.toThrow(/model name/);
   });
 
   it("keeps finished notes in the receipt when another note call fails", async () => {
