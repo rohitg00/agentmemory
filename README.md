@@ -353,17 +353,15 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.35
+### What's new in 0.9.36
 
-- **Your real store wins:** a populated platform data dir is no longer shadowed by an old `./data` folder in the directory you start from.
-- **Secret stays off plain HTTP:** the CLI, MCP, hooks, plugin bridge, fs-watcher and OpenCode plugin refuse to send `AGENTMEMORY_SECRET` over `http://` to a host that is not loopback.
-- **Much smaller graph index:** older indexes upgrade to a compact layout at startup, about 2.6 KB per graph record instead of 19.1 KB.
-- **`stop` only stops agentmemory:** processes such as Docker Desktop's backend are never signalled, even with `--force`.
-- **Reflect no longer stalls the worker,** and replay keeps lessons as whole sentences.
-- **OpenRouter reasoning models:** a cut-off or blank answer is retried once, and `OPENROUTER_REASONING_EFFORT` sets the effort.
-- **Benchmarks:** LongMemEval-S, LoCoMo and BEAM run end to end with their official judges.
+- **Viewer says when it needs the secret:** a `401` reads "secret needed", not "unreachable", and the live stream reconnects as soon as you enter it.
+- **Remember on this device:** opt in once and new viewer tabs open unlocked; **forget saved secret** removes it.
+- **Structured file history:** `file-context` returns each file's observations with session ids next to the Markdown context.
+- **Worker heap setting:** `AGENTMEMORY_WORKER_HEAP_MIB` sets the Compose worker's Node heap limit.
+- **More benchmarks:** EnterpriseRAG-Bench and ATM-Bench harnesses, plus new LongMemEval-S and LoCoMo reader modes.
 
-[Release notes and contributor credits](https://github.com/rohitg00/agentmemory/releases/tag/v0.9.35).
+[Release notes and contributor credits](https://github.com/rohitg00/agentmemory/releases/tag/v0.9.36).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
