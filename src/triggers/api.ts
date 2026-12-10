@@ -2170,10 +2170,17 @@ export function registerApiTriggers(
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.exportData) {
+      if (!req.body?.exportData || typeof req.body.exportData !== "object") {
         return { status_code: 400, body: { error: "exportData is required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::import", payload: req.body });
+      const strategy = req.body.strategy;
+      if (strategy !== undefined && !["merge", "replace", "skip"].includes(strategy)) {
+        return { status_code: 400, body: { error: "strategy must be merge, replace, or skip" } };
+      }
+      const result = await sdk.trigger({
+        function_id: "mem::import",
+        payload: { exportData: req.body.exportData, strategy },
+      });
       return { status_code: 200, body: result };
     },
   );

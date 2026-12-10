@@ -59,6 +59,8 @@ export const KV = {
   retentionScores: "mem:retention",
   accessLog: "mem:access",
   imageRefs: "mem:image-refs",
+  imageRefReleases: "mem:image-ref-releases",
+  imageRefOwners: (filePath: string) => `mem:image-ref-owners:${createHash("sha256").update(filePath).digest("hex")}`,
   imageEmbeddings: "mem:image-embeddings",
   slots: "mem:slots",
   globalSlots: "mem:slots:global",

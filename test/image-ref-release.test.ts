@@ -10,12 +10,12 @@ import { KV } from "../src/state/schema.js";
 
 function kvWithFailingWrite(count: number) {
   return {
-    get: async (scope: string) => (scope === KV.imageRefs ? count : null),
+    get: async (scope: string) => (scope === KV.imageRefs ? count : scope === KV.imageRefOwners("/tmp/img-a.png") ? { ownerId: "mem_1" } : null),
     set: async () => {
       throw new Error("image ref write failed");
     },
     delete: async () => {},
-    list: async () => [],
+    list: async (scope: string) => (scope === KV.imageRefOwners("/tmp/img-a.png") ? [{ ownerId: "mem_9" }] : []),
   };
 }
 
@@ -35,13 +35,13 @@ describe("releaseImageRef", () => {
   it("decrements the count when the write succeeds", async () => {
     const writes: Array<[string, string, unknown]> = [];
     const kv = {
-      get: async () => 3,
+      get: async (scope: string) => scope === KV.imageRefs ? 3 : scope === KV.imageRefOwners("/tmp/img-b.png") ? { ownerId: "mem_2" } : null,
       set: async (scope: string, key: string, value: unknown) => {
         writes.push([scope, key, value]);
         return value;
       },
       delete: async () => {},
-      list: async () => [],
+      list: async (scope: string) => (scope === KV.imageRefOwners("/tmp/img-b.png") ? [{ ownerId: "mem_9" }] : []),
     };
     await releaseImageRef(kv as never, { trigger: vi.fn() } as never, "mem_2", "/tmp/img-b.png");
     expect(writes).toEqual([[KV.imageRefs, "/tmp/img-b.png", 2]]);

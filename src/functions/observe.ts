@@ -71,18 +71,13 @@ async function evictForSessionCap(
   if (evicted.length === 0) return { evicted, needed };
 
   scheduleIndexSave();
-  const { decrementImageRef } = await import("./image-refs.js");
+  const { createImageReferenceScan, observationImageOwner, releaseImageRef } = await import("./image-refs.js");
+  const imageScan = createImageReferenceScan(kv);
   for (const victim of evicted) {
     await unindexObservationSession(kv, victim.id).catch(() => {});
     const refs = new Set([victim.imageData, victim.imageRef].filter((r): r is string => typeof r === "string" && r.length > 0));
     for (const ref of refs) {
-      await decrementImageRef(kv, sdk, ref).catch((err) => {
-        logger.warn("Session cap eviction image ref release failed", {
-          sessionId,
-          obsId: victim.id,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
+      await releaseImageRef(kv, sdk, observationImageOwner(sessionId, victim.id), ref, imageScan);
     }
   }
   await safeAudit(kv, "delete", "mem::observe", evicted.map((o) => o.id), {
@@ -309,8 +304,8 @@ export function registerObserveFunction(
         if (pendingImageData && (pendingImageData.startsWith("data:image/") || pendingImageData.startsWith("iVBORw0KGgo") || pendingImageData.startsWith("/9j/"))) {
           const { filePath, bytesWritten } = await saveImageToDisk(pendingImageData);
           raw.imageData = filePath;
-          const { incrementImageRef } = await import("./image-refs.js");
-          await incrementImageRef(kv, filePath);
+          const { acquireImageRef, observationImageOwner } = await import("./image-refs.js");
+          await acquireImageRef(kv, observationImageOwner(payload.sessionId, obsId), filePath);
           sdk.trigger({
             function_id: "mem::disk-size-delta",
             payload: { deltaBytes: bytesWritten },
@@ -365,8 +360,8 @@ export function registerObserveFunction(
             // If the rollback itself fails, log it but still surface the
             // original write error (the more useful failure to diagnose).
             try {
-              const { decrementImageRef } = await import("./image-refs.js");
-              await decrementImageRef(kv, sdk, raw.imageData);
+              const { observationImageOwner, releaseOwnedImageRef } = await import("./image-refs.js");
+              await releaseOwnedImageRef(kv, sdk, observationImageOwner(payload.sessionId, obsId), raw.imageData);
             } catch (rollbackError) {
               logger.error("Failed to roll back image ref after observation write failure", {
                 imageRef: raw.imageData,
