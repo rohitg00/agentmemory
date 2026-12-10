@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.36] — 2026-12-10
+
+### Upgrade notes
+
+- **Viewer: optional "Remember on this device".** The viewer unlock form has a **Remember on this device** box, unchecked by default. When it is ticked, `AGENTMEMORY_SECRET` is also kept in the browser's local storage, so new tabs open straight into the live viewer; **forget saved secret** in the footer removes it, and a secret the server rejects is removed automatically. Without the box, the secret stays in session storage for the tab, as before (#1928).
+
+### Added
+
+- `mem::file-context` and `POST /agentmemory/file-context` return a structured `files` list next to `context`: one entry per requested file with history, each observation with `sessionId`, `obsId`, `type`, `title`, `narrative`, `importance` and `timestamp`. Empty results return `files: []`. `context` is unchanged, so `mem::enrich` and the MCP file-history tool behave as before (#1921).
+- `AGENTMEMORY_WORKER_HEAP_MIB` sets the Node heap limit (`--max-old-space-size`) of the worker in the generated Compose project, as a positive integer of MiB; other values stop the start with an error (#1912).
+- **Benchmarks.** `npm run eval:enterpriseragbench` (keyless `:smoke` and a cost estimate) and `npm run eval:atmbench` (BM25 retrieval scored with the official ATM-Bench scorer, pinned and SHA256-checked dataset) join the eval harnesses. LongMemEval-S QA runs accept the official json history and chain-of-note reader modes and `--types` subsets; LoCoMo has a multi-hop/open-domain reader and `--categories` subsets; QA runs can use a separate reader endpoint (`READER_BASE_URL`, `READER_API_KEY`) with the official judge (#1908, #1909, #1910, #1911, #1912, #1913, #1914).
+
+### Fixed
+
+- **Viewer:** a `401` from the live stream shows "secret needed" and says the server answered, instead of "agentmemory is unreachable", `OFFLINE` and a reconnect countdown. A rejected secret is named as rejected, the dashboard and health page say they are waiting for `AGENTMEMORY_SECRET`, and saving a secret reconnects the live stream at once. Other failures still back off and show reconnecting, then offline (#1928, fixes #1926 reported by @anotherdoesnm).
+
+### Infrastructure
+
+- `docs/recipes/pairings.md` points Graphify at `Graphify-Labs/graphify` and its session memory pairing guide (#1921).
+- Website: a research section with RSS, categories, authors and posts on LLM Wiki v2 and "Beat grep first" (#1918).
+
+### Issues closed
+
+#1926.
+
 ## [0.9.35] — 2026-12-06
 
 ### Upgrade notes
@@ -469,6 +494,7 @@ Wave release closing several breaking regressions reported against v0.9.26, plus
 - `/agentmemory:forget` skill still calls `memory_governance_delete` which only touches `KV.memories` and never observations ([#833](https://github.com/rohitg00/agentmemory/issues/833)). Skill rewrite + new `memory_forget` MCP tool tracked separately.
 - `crypto.randomUUID()` global-only on Node <19 ([#715](https://github.com/rohitg00/agentmemory/issues/715)). Drop-in import fix tracked.
 
+[0.9.36]: https://github.com/rohitg00/agentmemory/compare/v0.9.35...v0.9.36
 [0.9.35]: https://github.com/rohitg00/agentmemory/compare/v0.9.34...v0.9.35
 [0.9.34]: https://github.com/rohitg00/agentmemory/compare/v0.9.33...v0.9.34
 [0.9.33]: https://github.com/rohitg00/agentmemory/compare/v0.9.32...v0.9.33
