@@ -23,6 +23,14 @@ const validResources = { resources: [
   { uri: "agentmemory://project/{name}/profile", name: "Profile", mimeType: "application/json" },
 ] };
 let resourcesResponse: unknown = validResources;
+const hasUnzip = (() => {
+  try {
+    execFileSync("unzip", ["-v"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 function startBridge() {
   const config = JSON.parse(readFileSync(join(extracted, ".mcp.json"), "utf8")).mcpServers.agentmemory;
@@ -61,6 +69,7 @@ function startBridge() {
 }
 
 beforeAll(async () => {
+  if (!hasUnzip) return;
   execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { build } from "tsdown";
     import configs from "./tsdown.config.ts";
@@ -115,7 +124,7 @@ afterAll(async () => {
   if (extracted) rmSync(extracted, { recursive: true, force: true });
 });
 
-describe("packaged local Codex MCP over real stdio and HTTP", () => {
+describe.skipIf(!hasUnzip)("packaged local Codex MCP over real stdio and HTTP", () => {
   it("loads from an extracted path with spaces and negotiates capabilities", async () => {
     const message = await request("initialize", { protocolVersion: "2025-06-18" });
     expect(message.result.protocolVersion).toBe("2025-06-18");
@@ -229,7 +238,7 @@ describe("packaged local Codex MCP over real stdio and HTTP", () => {
   });
 });
 
-describe("Codex release packaging", () => {
+describe.skipIf(!hasUnzip)("Codex release packaging", () => {
   it("ships the rebuilt bridge without references to an unshipped source map", () => {
     const bundled = readFileSync(join(extracted, "scripts/plugin-bridge.mjs"), "utf8");
     expect(bundled).toBe(readFileSync(join(root, "plugin/scripts/plugin-bridge.mjs"), "utf8"));
