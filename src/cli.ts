@@ -3052,7 +3052,7 @@ function upgradeDependencySkipReason(cwd: string): string | null {
     devDependencies?: Record<string, string>;
   } | null;
   try {
-    manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf-8"));
+    manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf-8").replace(/^\uFEFF/, ""));
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ENOENT"
       ? "No package.json in current directory."

@@ -54,6 +54,11 @@ describe("agentmemory upgrade", () => {
     expect(output).toContain("Re-run the iii-engine install script");
   });
 
+  it("preserves JS dependency refresh for a UTF-8 BOM-prefixed manifest", () => {
+    const output = upgrade(`\uFEFF${JSON.stringify({ name: "@agentmemory/agentmemory" })}`);
+    expect(output).toContain("package manager called: npm install");
+  });
+
   it.each([
     [{ name: "@agentmemory/agentmemory" }, false, "npm"],
     [{ dependencies: { "@agentmemory/agentmemory": "^0.9.0" } }, true, "pnpm"],
