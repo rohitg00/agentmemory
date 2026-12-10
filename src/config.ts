@@ -383,6 +383,12 @@ export function getEnvVar(key: string): string | undefined {
   return getMergedEnv()[key];
 }
 
+// Worker Compose forwards absent settings as empty strings. A nonempty
+// deployment value still takes precedence over the user's persisted preference.
+export function getMinimaxReasoningEffort(): string | undefined {
+  return process.env.MINIMAX_REASONING_EFFORT ?? loadEnvFile().MINIMAX_REASONING_EFFORT;
+}
+
 export function getProviderKey(key: string): string | undefined {
   const env = getMergedEnv();
   return isRealProviderKey(env, key) ? env[key] : undefined;

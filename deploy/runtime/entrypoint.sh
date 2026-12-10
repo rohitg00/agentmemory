@@ -102,6 +102,10 @@ fs.chownSync(observabilityDir, 1000, 1000);
 fs.chmodSync(observabilityDir, 0o700);
 fs.chownSync(tracesDir, 1000, 1000);
 fs.chmodSync(tracesDir, 0o700);
+// An absent override lets the worker read its saved setting. An empty override clears it.
+if (process.env.MINIMAX_REASONING_EFFORT === undefined) {
+  input = input.replace('      MINIMAX_REASONING_EFFORT: "${MINIMAX_REASONING_EFFORT:-}"\n', "");
+}
 if (process.env.AGENTMEMORY_STATE_BACKEND === "redis") {
   const compose = parse(input);
   if (!compose.containers?.state?.config_override?.adapter) throw new Error("Could not locate state adapter config");
