@@ -15,6 +15,9 @@ import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../src/version.
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
+import { registerEvictFunction } from "../src/functions/evict.js";
+import { registerSummarizeFunction } from "../src/functions/summarize.js";
+import { registerEventTriggers } from "../src/triggers/events.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerCaptureFunctions } from "../src/functions/capture.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
@@ -1760,6 +1763,143 @@ describe("Codex native text history", () => {
     expect(exported.version).toBe(CODEX_LIFECYCLE_V1);
     expect(exported.observations[sessionId]).toEqual(rows);
     expect(await load(exported)).toMatchObject({ success: true, observations: 0 });
+  });
+
+  it.each(["listed", "dispatching", "summarizing", "summarized", "ordinary"] as const)(
+    "keeps stale-session recovery bound to its original source when %s",
+    async (phase) => {
+      const kv = mockKV();
+      const sdk = mockSdk();
+      registerExportImportFunction(sdk as never, kv as never);
+      registerEvictFunction(sdk as never, kv as never);
+      registerRememberFunction(sdk as never, kv as never);
+      registerEventTriggers(sdk as never, kv as never);
+      let entered!: () => void;
+      let release!: () => void;
+      const paused = new Promise<void>(resolve => { entered = resolve; });
+      const resumed = new Promise<void>(resolve => { release = resolve; });
+      const summary = vi.fn(async (_system: string, prompt: string) => {
+        if (phase === "summarizing") {
+          entered();
+          await resumed;
+        }
+        return `<summary><title>Synthetic recovery</title><narrative>${prompt.includes(text) ? text : "An ordinary session recovery summary."}</narrative></summary>`;
+      });
+      registerSummarizeFunction(sdk as never, kv as never, { name: "synthetic", compress: async () => "", summarize: summary });
+      const graph = vi.fn(() => ({ success: true }));
+      sdk.registerFunction("mem::graph-extract", graph);
+
+      const positionKey = digest(JSON.stringify(["codex-native-v1", sessionId, "user",
+        ["legacy-position", timestamp, 4, 143]]));
+      const nativeRows = [original, {
+        ...original, id: "obs_codex_" + positionKey,
+        codexSource: { ...original.codexSource!, key: positionKey, nativeMessageId: null, ordinal: 4, byteOffset: 143 },
+      }];
+      const replacement = { ...backup, sessions: [{ ...session, observationCount: 2 }],
+        observations: { [sessionId]: nativeRows } };
+      const oldHeader = { ...testSession, id: sessionId, project: session.project, cwd: session.cwd,
+        startedAt: "2020-01-01T00:00:00Z", observationCount: phase === "listed" ? 0 : 1 };
+      const stale: CompressedObservation = { ...testObs, id: "synthetic-before-recovery", sessionId,
+        timestamp: "2020-01-01T00:00:01Z", narrative: "ordinary original" };
+      await kv.set(KV.sessions, sessionId, oldHeader);
+      if (phase !== "listed") await kv.set(KV.observations(sessionId), stale.id, stale);
+      if (phase === "listed") {
+        const list = kv.list.bind(kv);
+        let firstList = true;
+        vi.spyOn(kv, "list").mockImplementation(async scope => {
+          const rows = await list(scope);
+          if (scope === KV.sessions && firstList) {
+            firstList = false;
+            entered();
+            await resumed;
+          }
+          return rows;
+        });
+      }
+      if (phase === "dispatching" || phase === "summarized") {
+        const trigger = sdk.trigger.bind(sdk);
+        vi.spyOn(sdk, "trigger").mockImplementation(async (input, data) => {
+          const id = typeof input === "string" ? input : input.function_id;
+          if (phase === "dispatching" && id === "event::session::stopped") {
+            entered();
+            await resumed;
+          }
+          const result = await trigger(input, data);
+          if (phase === "summarized" && id === "mem::summarize") {
+            entered();
+            await resumed;
+          }
+          return result;
+        });
+      }
+      const recovery = sdk.trigger("mem::evict", {});
+      if (phase === "ordinary") {
+        expect(await recovery).toMatchObject({ staleSessions: 1 });
+        expect(await kv.get(KV.sessions, sessionId)).toBeNull();
+        expect(await kv.get(KV.summaries, sessionId)).toMatchObject({ narrative: "An ordinary session recovery summary." });
+        expect(summary).toHaveBeenCalledTimes(1);
+        expect(graph).toHaveBeenCalledExactlyOnceWith({ observations: [stale] });
+        return;
+      }
+      try {
+        await Promise.race([paused, recovery.then(() => { throw new Error("Eviction finished before the race gate"); })]);
+        if (phase === "summarized") {
+          expect(await kv.get(KV.summaries, sessionId)).toMatchObject({ narrative: "An ordinary session recovery summary." });
+          const empty = { version: VERSION, exportedAt: timestamp, sessions: [], observations: {}, summaries: [], memories: [] };
+          expect(await sdk.trigger("mem::import", { exportData: empty, strategy: "replace" }))
+            .toMatchObject({ success: true });
+        } else {
+          if (phase !== "listed") {
+            expect(await sdk.trigger("mem::forget", { sessionId, observationIds: [stale.id] }))
+              .toMatchObject({ success: true, deleted: 1 });
+          }
+          expect(await sdk.trigger("mem::evict", {})).toMatchObject({ staleSessions: 1 });
+        }
+        expect(await sdk.trigger("mem::import", { exportData: replacement, strategy: "skip" }))
+          .toMatchObject({ success: true, observations: 2 });
+      } finally {
+        release();
+      }
+      expect(await recovery).toMatchObject({ staleSessions: 0 });
+      expect(await kv.get(KV.summaries, sessionId)).toBeNull();
+      expect(graph).not.toHaveBeenCalled();
+      expect(summary).toHaveBeenCalledTimes(phase === "summarizing" || phase === "summarized" ? 1 : 0);
+      expect(summary.mock.calls.every(([, prompt]) => !prompt.includes(text))).toBe(true);
+      const exported = await sdk.trigger("mem::export", {});
+      expect(exported.observations[sessionId]).toEqual(nativeRows);
+      const destination = mockSdk();
+      const copy = mockKV();
+      registerExportImportFunction(destination as never, copy as never);
+      expect(await destination.trigger("mem::import", { exportData: exported, strategy: "skip" }))
+        .toMatchObject({ success: true, observations: 2 });
+    },
+  );
+
+  it("applies the live project eviction cap without removing imported native originals", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerEvictFunction(sdk as never, kv as never);
+    const stale = { ...session, startedAt: "2020-01-01T00:00:00Z" };
+    expect(await sdk.trigger("mem::import", { exportData: { ...backup, sessions: [stale] }, strategy: "skip" }))
+      .toMatchObject({ success: true, observations: 1 });
+    const live = { ...testSession, id: "synthetic-live-cap", project: session.project,
+      startedAt: new Date().toISOString(), observationCount: 2 };
+    await kv.set(KV.sessions, live.id, live);
+    for (const id of ["synthetic-live-cap-1", "synthetic-live-cap-2"]) {
+      await kv.set(KV.observations(live.id), id, { ...testObs, id, sessionId: live.id, importance: 7 });
+    }
+    await kv.set(KV.config, "eviction", { staleSessionDays: 30, lowImportanceMaxDays: 36500,
+      lowImportanceThreshold: 3, maxObservationsPerProject: 1 });
+    const dry = await sdk.trigger("mem::evict", { dryRun: true });
+    expect(dry).toMatchObject({ capEvictions: 1, staleSessions: 0 });
+    expect(await kv.count(KV.observations(live.id))).toBe(2);
+    expect(await sdk.trigger("mem::evict", {})).toMatchObject({ capEvictions: 1, staleSessions: 0 });
+    expect(await kv.count(KV.observations(live.id))).toBe(1);
+    expect(await kv.get(KV.sessions, sessionId)).toEqual(stale);
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported.observations[sessionId]).toEqual([original]);
+    expect(getSearchIndex().has(original.id)).toBe(true);
   });
 
   it("refuses live observations for imported history and keeps a restorable backup", async () => {
