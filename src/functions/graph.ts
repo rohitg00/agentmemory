@@ -286,14 +286,17 @@ function mergeEdge(existing: GraphEdge, incoming: GraphEdge): GraphEdge {
   };
 }
 
-function parseAttrs(raw: string): Record<string, string> {
+function parseAttrs(raw: string): Record<string, string> | null {
   const attrs: Record<string, string> = {};
-  const attrRegex = /([A-Za-z_][\w:-]*)="([^"]*)"/g;
-  let m;
-  while ((m = attrRegex.exec(raw)) !== null) {
-    attrs[m[1]] = m[2];
+  const attrRegex = /([A-Za-z_][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let offset = 0;
+  for (const match of raw.matchAll(attrRegex)) {
+    const [, key, doubleQuoted, singleQuoted] = match;
+    if (raw.slice(offset, match.index).trim() || Object.hasOwn(attrs, key)) return null;
+    attrs[key] = doubleQuoted ?? singleQuoted;
+    offset = match.index + match[0].length;
   }
-  return attrs;
+  return raw.slice(offset).trim() ? null : attrs;
 }
 
 function parseGraphXml(
@@ -306,15 +309,36 @@ function parseGraphXml(
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const now = new Date().toISOString();
+  const idByRef = new Map(observationIds.map((id, index) => [String(index + 1), id]));
+  const occurrences = new Map<string, number>();
+  for (const id of observationIds) occurrences.set(id, (occurrences.get(id) ?? 0) + 1);
+
+  const citedSources = (attrs: Record<string, string>): string[] => {
+    // Stored IDs may contain CSV delimiters or whitespace. Only split the batch-local references.
+    if (attrs.source_observation_ids !== undefined) return [];
+    // Legacy single-observation responses have only one possible input source.
+    const citation = attrs.source_refs ?? (observationIds.length === 1 ? "1" : "");
+
+    const ids = new Set<string>();
+    for (const ref of citation.split(",")) {
+      const id = idByRef.get(ref.trim());
+      // The graph stores IDs without session addresses, so repeat IDs cannot identify a unique row.
+      if (typeof id !== "string" || id.length === 0 || occurrences.get(id) !== 1) return [];
+      ids.add(id);
+    }
+    return [...ids];
+  };
 
   const entitySelfClose = /<entity\b([^>]*?)\/>/g;
   const entityWithBody = /<entity\b([^>]*[^/])>([\s\S]*?)<\/entity>/g;
 
   const addEntity = (rawAttrs: string, propsBlock = ""): void => {
     const attrs = parseAttrs(rawAttrs);
+    if (!attrs) return;
     const type = attrs["type"] as GraphNode["type"] | undefined;
     const name = attrs["name"];
-    if (!type || !name) return;
+    const sourceObservationIds = citedSources(attrs);
+    if (!type || !name || sourceObservationIds.length === 0) return;
     const properties: Record<string, string> = {};
     const propRegex = /<property\s+key="([^"]+)">([^<]*)<\/property>/g;
     let propMatch;
@@ -326,7 +350,7 @@ function parseGraphXml(
       type,
       name,
       properties,
-      sourceObservationIds: observationIds,
+      sourceObservationIds,
       createdAt: now,
     });
   };
@@ -342,10 +366,12 @@ function parseGraphXml(
   const relRegex = /<relationship\b([^>]*?)\/>/g;
   while ((match = relRegex.exec(xml)) !== null) {
     const attrs = parseAttrs(match[1]);
+    if (!attrs) continue;
     const type = attrs["type"] as GraphEdge["type"] | undefined;
     const sourceName = attrs["source"];
     const targetName = attrs["target"];
-    if (!type || !sourceName || !targetName) continue;
+    const sourceObservationIds = citedSources(attrs);
+    if (!type || !sourceName || !targetName || sourceObservationIds.length === 0) continue;
     const parsedWeight = parseFloat(attrs["weight"] ?? "");
     const weight = Number.isFinite(parsedWeight) ? parsedWeight : 0.5;
 
@@ -358,7 +384,7 @@ function parseGraphXml(
       sourceNodeId: sourceNode.id,
       targetNodeId: targetNode.id,
       weight: Math.max(0, Math.min(1, weight)),
-      sourceObservationIds: observationIds,
+      sourceObservationIds,
       createdAt: now,
     });
   }
