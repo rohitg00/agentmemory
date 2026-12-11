@@ -70,6 +70,7 @@ export const KV = {
   captureInbox: "mem:capture:inbox",
   captureEvents: (shard: string) => `mem:capture:events:${shard}`,
   capturePrompts: "mem:capture:prompts",
+  captureSessionForgets: "mem:capture:session-forgets",
 } as const;
 
 export function generateId(prefix: string): string {
