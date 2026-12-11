@@ -504,25 +504,21 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           // Collect observation deletes across all sessions, then run them in
           // one bounded pass: a runChunked nested inside a runChunked callback
           // multiplies in-flight deletes to chunk-size squared.
-          const obsDeletes: Array<{ sessionId: string; obsId: string; captureKey?: string }> = [];
-          await runChunked(obsBySession, async ({ session, obs }) => {
-            await kv.delete(KV.sessions, session.id);
-            await kv.delete(KV.summaryRepairs, session.id);
-            await removeSessionFromProjectIndex(
-              kv,
-              session.project,
-              session.id,
-            ).catch(() => {});
-            for (const o of obs) {
-              obsDeletes.push({ sessionId: session.id, obsId: o.id, captureKey: o.captureKey });
-            }
-          });
+          const obsDeletes = obsBySession.flatMap(({ session, obs }) =>
+            obs.map((o) => ({ sessionId: session.id, obsId: o.id, captureKey: o.captureKey })),
+          );
           await runChunked(obsDeletes, async (d) => {
             await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey });
             await kv.delete(KV.observations(d.sessionId), d.obsId);
             await unindexObservationSession(kv, d.obsId).catch(() => {});
             getSearchIndex().remove(d.obsId);
             vectorIndexRemove(d.obsId);
+          });
+          // Keep the session inventory intact until a retry no longer needs it to find observations.
+          await runChunked(existing, async (session) => {
+            await kv.delete(KV.sessions, session.id);
+            await kv.delete(KV.summaryRepairs, session.id);
+            await removeSessionFromProjectIndex(kv, session.project, session.id).catch(() => {});
           });
           await runChunked(memories, async (m) => {
             await kv.delete(KV.memories, m.id);
