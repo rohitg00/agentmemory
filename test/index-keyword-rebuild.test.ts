@@ -209,15 +209,18 @@ describe("rebuildKeywordIndex", () => {
     let release!: () => void;
     const held = withKeyedLock("mem:remember", () => new Promise<void>((resolve) => { release = resolve; }));
 
-    await rebuildKeywordIndex(kv as never);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect((await kv.get<Memory>("mem:memories", "mem_prev"))?.isLatest).toBe(true);
-
-    kv.store.get("mem:memories")!.delete("mem_prev");
-    release();
-    await held;
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    const rebuilding = rebuildKeywordIndex(kv as never);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect((await kv.get<Memory>("mem:memories", "mem_prev"))?.isLatest).toBe(true);
+      kv.store.get("mem:memories")!.delete("mem_prev");
+    } finally {
+      release();
+      await held;
+      await rebuilding;
+    }
     expect(kv.store.get("mem:memories")!.has("mem_prev")).toBe(false);
+    expect(getSearchIndex().has("mem_prev")).toBe(false);
   });
 
   it("demotes every older version of a chain, in any order", async () => {
@@ -264,14 +267,17 @@ describe("rebuildKeywordIndex", () => {
     const base = { type: "fact", concepts: [], files: [], sessionIds: [], strength: 5, version: 1, createdAt: "2026-09-01T00:00:00.000Z", updatedAt: "2026-09-01T00:00:00.000Z", isLatest: true };
     await kv.set("mem:memories", "mem_prev", { ...base, id: "mem_prev", title: "Deploy gate", content: "Deploys wait for the smoke suite" });
     await kv.set("mem:memories", "mem_next", { ...base, id: "mem_next", title: "Deploy gate", content: "Deploys wait for the acceptance suite", supersedes: ["mem_prev"], version: 2 });
-    let release!: () => void;
-    const held = withKeyedLock("mem:remember", () => new Promise<void>((resolve) => { release = resolve; }));
+    const get = kv.get;
+    let successorReads = 0;
+    kv.get = async <T>(scope: string, key: string) => {
+      // The first read publishes the current batch. The second read belongs to repair.
+      if (scope === "mem:memories" && key === "mem_next" && ++successorReads === 2) {
+        kv.store.get(scope)!.delete(key);
+      }
+      return get<T>(scope, key);
+    };
 
     await rebuildKeywordIndex(kv as never);
-    expect(getSearchIndex().has("mem_prev")).toBe(false);
-    kv.store.get("mem:memories")!.delete("mem_next");
-    release();
-    await held;
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect((await kv.get<Memory>("mem:memories", "mem_prev"))?.isLatest).toBe(true);

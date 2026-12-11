@@ -4,7 +4,24 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { inferMemoryProjects } from "../src/functions/migrate.js";
+
+const sqliteTables = vi.hoisted(() => ({} as Record<string, unknown[]>));
+
+vi.mock("better-sqlite3", () => ({
+  default: () => ({
+    prepare: (statement: string) => ({
+      all: () => sqliteTables[/\bFROM (\w+)/.exec(statement)![1]] ?? [],
+    }),
+    close: () => {},
+  }),
+}));
+vi.mock("../src/functions/path-guard.js", () => ({
+  confinePath: async (path: string) => ({ ok: true, path }),
+}));
+
+import { fileURLToPath } from "node:url";
+import { inferMemoryProjects, registerMigrateFunction } from "../src/functions/migrate.js";
+import { lookupObservationSession } from "../src/state/obs-index.js";
 import { KV } from "../src/state/schema.js";
 import type { Memory, Session } from "../src/types.js";
 
@@ -237,5 +254,39 @@ describe("inferMemoryProjects", () => {
 
     const stored = await kv.get<Memory>(KV.memories, "mem_a");
     expect(stored?.project).toBe("api");
+  });
+});
+
+describe("SQLite session exclusions", () => {
+  it("keeps excluded rows and locations absent while migrating a neighboring session", async () => {
+    const kv = makeMockKV();
+    const calls = new Map<string, (data: unknown) => unknown>();
+    const sdk = {
+      registerFunction: (name: string, handler: (data: unknown) => unknown) => calls.set(name, handler),
+    };
+    const excluded = "excluded-sqlite-codex";
+    const live = "normal-sqlite-session";
+    sqliteTables.sessions = [{ session_id: excluded }, { session_id: live }];
+    sqliteTables.observations = [
+      { session_id: excluded, id: "obs_sqlite_excluded", narrative: "Excluded source" },
+      { session_id: live, id: "obs_sqlite_live", narrative: "Normal source" },
+    ];
+    sqliteTables.session_summaries = [
+      { session_id: excluded, title: "Excluded summary" }, { session_id: live, title: "Normal summary" },
+    ];
+    const mark = { epoch: "forget", codexExclusion: { version: 1, sessionId: excluded } };
+    await kv.set(KV.captureSessionForgets, excluded, mark);
+    registerMigrateFunction(sdk as never, kv as never);
+    const result = await calls.get("mem::migrate")!({ dbPath: fileURLToPath(import.meta.url) });
+    expect(result).toEqual({ success: true, sessionCount: 1, obsCount: 1, summaryCount: 1, excludedSessions: 1 });
+    expect(await kv.get(KV.captureSessionForgets, excluded)).toEqual(mark);
+    expect(await kv.get(KV.sessions, excluded)).toBeNull();
+    expect(await kv.get(KV.summaries, excluded)).toBeNull();
+    expect(await kv.get(KV.observations(excluded), "obs_sqlite_excluded")).toBeNull();
+    expect(await lookupObservationSession(kv as never, "obs_sqlite_excluded")).toBeNull();
+    expect(await kv.get(KV.sessions, live)).toMatchObject({ id: live });
+    expect(await kv.get(KV.summaries, live)).toMatchObject({ title: "Normal summary" });
+    expect(await kv.get(KV.observations(live), "obs_sqlite_live")).toMatchObject({ narrative: "Normal source" });
+    expect(await lookupObservationSession(kv as never, "obs_sqlite_live")).toBe(live);
   });
 });
