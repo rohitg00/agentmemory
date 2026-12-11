@@ -39,7 +39,9 @@ import {
   unindexObservationSession,
 } from "../state/obs-index.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
-import { VERSION } from "../version.js";
+import { CODEX_LIFECYCLE_V1, VERSION } from "../version.js";
+import { isDeepStrictEqual } from "node:util";
+import { checkCodexLifecycleImport, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { recordAudit } from "./audit.js";
 import {
   indexRecords,
@@ -319,7 +321,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const importData = data.exportData;
 
       const supportedVersions = new Set(["0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.6.1", "0.7.0", "0.7.2", "0.7.3", "0.7.4", "0.7.5", "0.7.6", "0.7.7", "0.7.9", "0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5", "0.8.6", "0.8.7", "0.8.8", "0.8.9", "0.8.10", "0.8.11", "0.8.12", "0.8.13", "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8", "0.9.9", "0.9.10", "0.9.11", "0.9.12", "0.9.13", "0.9.14", "0.9.15", "0.9.16", "0.9.17", "0.9.18", "0.9.19", "0.9.20", "0.9.21", "0.9.22", "0.9.23", "0.9.24", "0.9.25", "0.9.26", "0.9.27", "0.9.28", "0.9.29", "0.9.30", "0.9.31", "0.9.32", "0.9.33", "0.9.34", "0.9.35"]);
-      if (!supportedVersions.has(importData.version)) {
+      if (importData.version !== CODEX_LIFECYCLE_V1 && !supportedVersions.has(importData.version)) {
         return {
           success: false,
           error: `Unsupported export version: ${importData.version}`,
@@ -452,6 +454,14 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         };
       }
 
+      const codexLifecycle = checkCodexLifecycleImport(importData, strategy);
+      if (!codexLifecycle.success) return codexLifecycle;
+      if (importData.version === CODEX_LIFECYCLE_V1 &&
+          Object.keys(importData).some(key => !EXPORT_COLLECTION_NAMES.has(key) &&
+            !["version", "exportedAt", "observations", "pagination", "collectionPagination"].includes(key))) {
+        return { success: false, error: "Codex lifecycle export contains an unknown field" };
+      }
+
       const stats = {
         sessions: 0,
         observations: 0,
@@ -469,17 +479,44 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const indexObs: CompressedObservation[] = [];
       const indexMems: Memory[] = [];
       const preflightError = await withKeyedLocks(sessionKeys, async () => {
+        const importedSessions = new Map<string, SessionWithCodexBinding>(
+          importData.sessions.map(session => [session.id, session]),
+        );
+        if (importedSessions.size !== importData.sessions.length) {
+          return { success: false, error: "Import has duplicate session IDs" };
+        }
         const forgottenSessions = new Map<string, CaptureSessionForget>();
+        const storedSessions = new Map<string, SessionWithCodexBinding>();
         await runChunked([...sessionIds], async (sessionId) => {
           const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
           if (forgotten) forgottenSessions.set(sessionId, forgotten);
+          const stored = await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId);
+          if (stored) storedSessions.set(sessionId, stored);
         });
         if ([...forgottenSessions.values()].some((forgotten) => forgotten.pending)) {
           return { success: false, error: "Import targets a session with an incomplete forget" };
         }
+        // Replace can remove a binding even if the backup has no row for that session.
+        for (const sessionId of sessionIds) {
+          const incoming = importedSessions.get(sessionId);
+          const stored = storedSessions.get(sessionId);
+          const incomingBound = incoming && Object.hasOwn(incoming, "codexNativeCapture");
+          const storedBound = stored && Object.hasOwn(stored, "codexNativeCapture");
+          if ((incomingBound && forgottenSessions.has(sessionId)) ||
+              (stored && (incomingBound || storedBound) && (!incomingBound || !storedBound ||
+                stored.project !== incoming.project || stored.cwd !== incoming.cwd || stored.agentId !== incoming.agentId ||
+                !isDeepStrictEqual(stored.codexNativeCapture, incoming.codexNativeCapture)))) {
+            return { success: false, error: "Codex source binding conflicts with a stored or forgotten session" };
+          }
+          // A partial import can store a summary or observations without a session header.
+          if (incomingBound && (await kv.get<SessionSummary>(KV.summaries, sessionId) ||
+              await kv.count(KV.observations(sessionId)) > 0)) {
+            return { success: false, error: "Codex source binding conflicts with stored observations or summary" };
+          }
+        }
         if (strategy === "merge") {
           for (const session of importData.sessions) {
-            const stored = await kv.get<Session>(KV.sessions, session.id);
+            const stored = storedSessions.get(session.id);
             if (!stored || stored.project === session.project) continue;
             const rows = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
             if (rows.some((row) => isCaptureKey(row.captureKey))) {
@@ -488,10 +525,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }
         }
         const plannedObservations = new Map<string, CompressedObservation[]>();
-        const importedProjects = new Map(importData.sessions.map((session) => [session.id, session.project]));
-        if (importedProjects.size !== importData.sessions.length) {
-          return { success: false, error: "Import has duplicate session IDs" };
-        }
         const importedCaptures = new Map<string, CaptureAddress & { sessionForgetEpoch?: string }>();
         const receiptsToRestore = new Map<string, CompletedEvent>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
@@ -501,9 +534,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const captured = observations.filter(
             (row): row is CompressedObservation & { captureKey: string } => isCaptureKey(row.captureKey),
           );
-          const storedSession = captured.length ? await kv.get<Session>(KV.sessions, sessionId) : null;
+          const storedSession = captured.length ? storedSessions.get(sessionId) : undefined;
           if (captured.length) {
-            const incomingProject = importedProjects.get(sessionId);
+            const incomingProject = importedSessions.get(sessionId)?.project;
             if (strategy === "skip" && storedSession && incomingProject !== undefined && storedSession.project !== incomingProject) {
               return { success: false, error: "Import would reassign a capture event" };
             }
@@ -675,12 +708,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         }
 
         await runChunked(importData.sessions, async (session) => {
-          if (strategy === "skip") {
-            const existing = await kv.get<Session>(KV.sessions, session.id).catch(() => null);
-            if (existing) {
-              stats.skipped++;
-              return;
-            }
+          if (strategy === "skip" && storedSessions.has(session.id)) {
+            stats.skipped++;
+            return;
           }
           await kv.set(KV.sessions, session.id, session);
           stats.sessions++;

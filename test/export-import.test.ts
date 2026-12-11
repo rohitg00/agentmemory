@@ -33,6 +33,7 @@ function mockKV() {
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
     },
+    count: async (scope: string): Promise<number> => store.get(scope)?.size ?? 0,
     list: async <T>(scope: string): Promise<T[]> => {
       const entries = store.get(scope);
       return entries ? (Array.from(entries.values()) as T[]) : [];
@@ -142,6 +143,171 @@ describe("Export/Import Functions", () => {
     expect(result.observations["ses_1"].length).toBe(1);
     expect(result.memories.length).toBe(1);
     expect(result.summaries.length).toBe(1);
+  });
+
+  const legacyBinding = {
+    version: 1,
+    initializedAt: testSession.startedAt,
+    source: {
+      sessionId: "ses_legacy_native", source: "cli", cwd: "D:\\synthetic",
+      relativePath: "sessions/fixture.jsonl", createdAt: testSession.startedAt,
+    },
+    status: "reconcile_required",
+    indexPending: true,
+  };
+  const legacySession = {
+    ...testSession, id: legacyBinding.source.sessionId, cwd: legacyBinding.source.cwd,
+    observationCount: 0, codexNativeCapture: legacyBinding,
+  };
+  const legacyBackup = {
+    version: "0.9.29-codex-lifecycle-1", exportedAt: testSession.startedAt,
+    sessions: [legacySession], observations: {}, summaries: [],
+    memories: [{ ...testMemory, id: "mem_legacy_migration" }],
+  };
+
+  it("keeps the inactive Codex source binding through skip retries and a standard export", async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await sdk.trigger("mem::import", { exportData: legacyBackup, strategy: "skip" }))
+        .toMatchObject({ success: true });
+    }
+    const exported = await sdk.trigger("mem::export", {}) as ExportData;
+    expect(exported.version).toBe(VERSION);
+    expect(exported.sessions.find(session => session.id === legacySession.id)).toEqual(legacySession);
+    expect(exported.memories.filter(memory => memory.id === "mem_legacy_migration")).toHaveLength(1);
+    expect(exported.observations[legacySession.id]).toBeUndefined();
+
+    const destination = mockSdk();
+    const destState = mockKV();
+    registerExportImportFunction(destination as never, destState as never);
+    expect(await destination.trigger("mem::import", { exportData: exported, strategy: "skip" }))
+      .toMatchObject({ success: true });
+    expect(await destState.get(KV.sessions, legacySession.id)).toEqual(legacySession);
+  });
+
+  it("refuses unsupported lifecycle fields, invalid bindings, and conflicting owners before writing", async () => {
+    const cases = [
+      { ...legacyBackup, version: VERSION, archiveStates: [{ state: "archived" }] },
+      { ...legacyBackup, codexCaptureExclusions: [{ match: { kind: "session" } }] },
+      { ...legacyBackup, graphObservationResults: {} },
+      { ...legacyBackup, exportedAt: "invalid" },
+      { ...legacyBackup, unrecognizedLifecycleState: {} },
+      { ...legacyBackup, sessions: [{ ...legacySession, project: "*" }] },
+      { ...legacyBackup, sessions: [{ ...legacySession, startedAt: "invalid" }] },
+      { ...legacyBackup, sessions: [{ ...legacySession, codexNativeCapture: undefined }] },
+      { ...legacyBackup, sessions: [{ ...legacySession, codexNativeCapture: { ...legacyBinding, indexPending: undefined } }] },
+      { ...legacyBackup, sessions: [{ ...legacySession, codexNativeCapture: { ...legacyBinding, source: { ...legacyBinding.source, sessionId: "other" } } }] },
+      { ...legacyBackup, sessions: [{ ...legacySession, codexNativeCapture: { ...legacyBinding, cursor: {} } }] },
+      { ...legacyBackup, observations: { [legacySession.id]: [{ ...testObs, sessionId: legacySession.id }] } },
+      { ...legacyBackup, observations: { ses_1: [{ ...testObs, codexSource: { legacyExcludedReason: "hidden" } }] } },
+    ];
+    for (const exportData of cases) {
+      expect(await sdk.trigger("mem::import", { exportData, strategy: "skip" })).toMatchObject({ success: false });
+      expect(await kv.get(KV.sessions, legacySession.id)).toBeNull();
+      expect(await kv.get(KV.memories, "mem_legacy_migration")).toBeNull();
+    }
+    for (const version of [legacyBackup.version, VERSION]) {
+      expect(await sdk.trigger("mem::import", { exportData: { ...legacyBackup, version }, strategy: "replace" }))
+        .toMatchObject({ success: false, error: "Codex lifecycle imports require skip strategy" });
+    }
+    expect(await kv.get(KV.sessions, testSession.id)).toEqual(testSession);
+
+    await kv.set(KV.sessions, legacySession.id, { ...legacySession, project: "other-project" });
+    expect(await sdk.trigger("mem::import", { exportData: legacyBackup, strategy: "skip" }))
+      .toMatchObject({ success: false, error: "Codex source binding conflicts with a stored or forgotten session" });
+    expect(await kv.get(KV.memories, "mem_legacy_migration")).toBeNull();
+
+    await kv.delete(KV.sessions, legacySession.id);
+    await kv.set(KV.captureSessionForgets, legacySession.id, { epoch: "forgotten-native-session" });
+    expect(await sdk.trigger("mem::import", { exportData: legacyBackup, strategy: "skip" }))
+      .toMatchObject({ success: false, error: "Codex source binding conflicts with a stored or forgotten session" });
+    expect(await kv.get(KV.sessions, legacySession.id)).toBeNull();
+    expect(await kv.get(KV.memories, "mem_legacy_migration")).toBeNull();
+  });
+
+  const { codexNativeCapture: _binding, ...unboundSession } = legacySession;
+  const otherSession = { ...testSession, id: "unrelated-lifecycle-session" };
+  const conflictError = "Codex source binding conflicts with a stored or forgotten session";
+
+  it.each([
+    { name: "merge removes the binding", strategy: "merge", sessions: [unboundSession] },
+    { name: "replace removes the binding", strategy: "replace", sessions: [unboundSession] },
+    { name: "replace leaves out the bound session", strategy: "replace", sessions: [] },
+    { name: "skip changes the project", strategy: "skip", sessions: [{ ...unboundSession, project: "other" }],
+      summaries: [{ ...testSummary, sessionId: legacySession.id, project: "other" }] },
+    { name: "skip changes the agent", strategy: "skip", sessions: [{ ...legacySession, agentId: "agent-b" }] },
+    { name: "skip adds a summary without a header", strategy: "skip", sessions: [],
+      summaries: [{ ...testSummary, sessionId: legacySession.id }] },
+    { name: "skip adds an observation without a header", strategy: "skip", sessions: [],
+      observations: { [legacySession.id]: [{ ...testObs, sessionId: legacySession.id }] } },
+  ])("rejects a stored Codex session conflict before another row is written when $name", async ({
+    strategy, sessions, summaries = [], observations = {},
+  }) => {
+    const ownedSession = { ...legacySession, agentId: "agent-a" };
+    expect(await sdk.trigger("mem::import", {
+      exportData: { ...legacyBackup, sessions: [ownedSession], memories: [] }, strategy: "skip",
+    })).toMatchObject({ success: true });
+    const { exportedAt: _before, ...before } = await sdk.trigger("mem::export", {}) as ExportData;
+
+    expect(await sdk.trigger("mem::import", {
+      exportData: { ...legacyBackup, version: VERSION, sessions: [...sessions, otherSession], observations, summaries },
+      strategy,
+    })).toMatchObject({ success: false, error: conflictError });
+
+    const { exportedAt: _after, ...after } = await sdk.trigger("mem::export", {}) as ExportData;
+    expect(after).toEqual(before);
+    expect(await kv.get(KV.sessions, legacySession.id)).toEqual(ownedSession);
+    expect(await kv.get(KV.sessions, otherSession.id)).toBeNull();
+  });
+
+  it.each([legacyBackup.version, VERSION])("requires metadata-only Codex source headers in %s", async version => {
+    expect(await sdk.trigger("mem::import", {
+      exportData: { ...legacyBackup, version,
+        sessions: [{ ...legacySession, observationCount: 1, firstPrompt: "Synthetic source prompt" }, otherSession] },
+      strategy: "skip",
+    })).toMatchObject({ success: false, error: "Codex lifecycle import requires metadata-only bound sessions" });
+    expect(await kv.get(KV.sessions, legacySession.id)).toBeNull();
+    expect(await kv.get(KV.sessions, otherSession.id)).toBeNull();
+    expect(await kv.get(KV.memories, "mem_legacy_migration")).toBeNull();
+  });
+
+  it.each(["summary", "observation"])("refuses a Codex binding over an existing %s without its session header", async kind => {
+    const source = mockSdk();
+    registerExportImportFunction(source as never, mockKV() as never);
+    const summary = { ...testSummary, sessionId: legacySession.id, project: legacySession.project };
+    const observation = { ...testObs, id: "obs_legacy_body", sessionId: legacySession.id };
+    expect(await source.trigger("mem::import", {
+      strategy: "skip",
+      exportData: {
+        ...legacyBackup, version: VERSION, sessions: [unboundSession], memories: [],
+        summaries: kind === "summary" ? [summary] : [],
+        observations: kind === "observation" ? { [legacySession.id]: [observation] } : {},
+      },
+    })).toMatchObject({ success: true });
+
+    const partial = await source.trigger("mem::export", {
+      ...(kind === "summary" ? { collections: ["summaries"] } : {}),
+    }) as ExportData;
+    expect(await sdk.trigger("mem::import", {
+      strategy: "skip", exportData: { ...partial, sessions: kind === "summary" ? partial.sessions : [] },
+    })).toMatchObject({ success: true });
+    expect(await kv.get(KV.sessions, legacySession.id)).toBeNull();
+    const observationsBefore = await kv.list<CompressedObservation>(KV.observations(legacySession.id));
+    expect(observationsBefore).toMatchObject(kind === "observation" ? [observation] : []);
+    const { exportedAt: _before, ...before } = await sdk.trigger("mem::export", {}) as ExportData;
+
+    expect(await sdk.trigger("mem::import", {
+      strategy: "skip", exportData: { ...legacyBackup, sessions: [legacySession, otherSession] },
+    })).toMatchObject({ success: false, error: "Codex source binding conflicts with stored observations or summary" });
+
+    const { exportedAt: _after, ...after } = await sdk.trigger("mem::export", {}) as ExportData;
+    expect(after).toEqual(before);
+    expect(await kv.get(KV.sessions, legacySession.id)).toBeNull();
+    expect(await kv.get(KV.sessions, otherSession.id)).toBeNull();
+    expect(await kv.get(KV.memories, "mem_legacy_migration")).toBeNull();
+    if (kind === "summary") {
+      expect(await kv.get(KV.summaries, legacySession.id)).toEqual(summary);
+    }
+    expect(await kv.list(KV.observations(legacySession.id))).toEqual(observationsBefore);
   });
 
   it("import with merge strategy adds data", async () => {
