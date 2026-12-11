@@ -46,6 +46,8 @@ function mockKV() {
       store.get(scope)?.delete(key);
     },
     count: async (scope: string): Promise<number> => store.get(scope)?.size ?? 0,
+    listGroups: async () => [...store.keys()],
+    listKeys: async (scope: string) => [...(store.get(scope)?.keys() ?? [])],
     list: async <T>(scope: string): Promise<T[]> => {
       const entries = store.get(scope);
       return entries ? (Array.from(entries.values()) as T[]) : [];
@@ -1708,6 +1710,211 @@ describe("Codex native text history", () => {
   const backup = { version: CODEX_LIFECYCLE_V1, exportedAt: timestamp, sessions: [session],
     observations: { [sessionId]: [original] }, graphObservationResults: { [sessionId]: [] }, memories: [], summaries: [] };
   const decoy = { ...testMemory, id: "mem_native_history_decoy" };
+
+  const sourceExclusion = {
+    version: 1 as const,
+    id: digest(JSON.stringify(["codex-forget-v1", sessionId, original.id])),
+    sessionId, project: session.project, forgottenAt: timestamp, observationId: original.id,
+    match: { kind: "source" as const, sourceKey: key },
+  };
+  const keptKey = digest(JSON.stringify(["codex-native-v1", sessionId, "user", "surviving-message"]));
+  const keptText = "Synthetic surviving question";
+  const kept = {
+    ...original, id: "obs_codex_" + keptKey, narrative: keptText, source: { ...original.source!, userPrompt: keptText },
+    codexSource: { ...original.codexSource!, key: keptKey, nativeMessageId: "surviving-message",
+      ordinal: 4, byteOffset: 244, textDigest: digest(keptText) },
+  };
+  const afterForget = { ...backup, observations: { [sessionId]: [kept] }, codexCaptureExclusions: [sourceExclusion] };
+
+  it("round-trips an r306 source exclusion and refuses the old backup before writing", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const importTo = (target: typeof sdk, exportData: object) => target.trigger("mem::import", { exportData, strategy: "skip" });
+    expect(await importTo(sdk, afterForget)).toMatchObject({ success: true, observations: 1 });
+    expect(await importTo(sdk, afterForget)).toMatchObject({ success: true, observations: 0 });
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported).toMatchObject({ observations: afterForget.observations, codexCaptureExclusions: [sourceExclusion] });
+    expect(JSON.stringify(exported)).not.toContain(text);
+
+    const restoredKV = mockKV();
+    const restored = mockSdk();
+    registerExportImportFunction(restored as never, restoredKV as never);
+    expect(await importTo(restored, exported)).toMatchObject({ success: true, observations: 1 });
+    expect(await importTo(restored, { ...backup, memories: [decoy] })).toMatchObject({
+      success: false, error: expect.stringMatching(/excluded Codex observation/),
+    });
+    expect(await restoredKV.get(KV.memories, decoy.id)).toBeNull();
+    expect(await restoredKV.get(KV.observations(sessionId), original.id)).toBeNull();
+    expect(await restored.trigger("mem::export", {})).toMatchObject({
+      observations: afterForget.observations, codexCaptureExclusions: [sourceExclusion],
+    });
+  });
+
+  it("refuses mismatched source exclusion requests without altering the destination", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const load = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    const secondOwner = "another-source-exclusion-session";
+    const otherOwner = { ...sourceExclusion, sessionId: secondOwner,
+      id: digest(JSON.stringify(["codex-forget-v1", secondOwner, original.id])) };
+    for (const bad of [
+      { ...afterForget, codexCaptureExclusions: [sourceExclusion, otherOwner] },
+      { ...afterForget, codexCaptureExclusions: [{ ...sourceExclusion, match: { kind: "source", sourceKey: keptKey } }] },
+      { ...afterForget, codexCaptureExclusions: [{ ...sourceExclusion, project: "wrong-project" }] },
+      { ...afterForget, codexCaptureExclusions: [sourceExclusion, sourceExclusion] },
+      { ...backup, codexCaptureExclusions: [sourceExclusion] },
+    ]) {
+      expect(await load({ ...bad, memories: [decoy] })).toMatchObject({ success: false, error: expect.stringMatching(/exclusion/) });
+    }
+    expect(await kv.get(KV.sessions, sessionId)).toBeNull();
+    expect(await kv.get(KV.codexSourceExclusions, sessionId)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+
+    expect(await load(backup)).toMatchObject({ success: true, observations: 1 });
+    expect(await load({ ...afterForget, memories: [decoy] })).toMatchObject({
+      success: false, error: expect.stringMatching(/stored observation/),
+    });
+    expect(await kv.get(KV.codexSourceExclusions, sessionId)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await sdk.trigger("mem::export", {})).toMatchObject({ observations: backup.observations });
+  });
+
+  it("keeps a source exclusion effective after a later session write fails", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const load = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    const save = kv.set;
+    const write = vi.spyOn(kv, "set").mockImplementation(async (scope, id, value) => {
+      if (scope === KV.sessions) throw new Error("synthetic session write failure");
+      return save(scope, id, value);
+    });
+    await expect(load(afterForget)).rejects.toThrow("synthetic session write failure");
+    write.mockRestore();
+    expect(await kv.get(KV.sessions, sessionId)).toBeNull();
+    expect(await kv.get(KV.codexSourceExclusions, sessionId)).toEqual([sourceExclusion]);
+    expect(await load(backup)).toMatchObject({ success: false, error: expect.stringMatching(/excluded Codex observation/) });
+    const { codexSource: _source, ...ordinary } = original;
+    expect(await load({
+      version: VERSION, exportedAt: timestamp, sessions: [], observations: { [sessionId]: [ordinary] },
+      memories: [], summaries: [],
+    })).toMatchObject({ success: false, error: expect.stringMatching(/excluded Codex observation/) });
+    expect(await load(afterForget)).toMatchObject({ success: true, observations: 1 });
+    expect(await sdk.trigger("mem::export", {})).toMatchObject({
+      observations: afterForget.observations, codexCaptureExclusions: [sourceExclusion],
+    });
+  });
+
+  it.each(["marker-first", "foreign-first"])("refuses excluded observation IDs across session buckets (%s)", async (order) => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerApiTriggers(sdk as never, kv as never);
+    getSearchIndex().remove(original.id);
+    const foreign = { ...testSession, id: "other-native-exclusion-owner", project: "unrelated-project" };
+    const { codexSource: _source, ...body } = original;
+    const alias = { ...body, sessionId: foreign.id, project: foreign.project };
+    const ordinary = { version: VERSION, exportedAt: timestamp, sessions: [foreign],
+      observations: { [foreign.id]: [alias] }, memories: [], summaries: [] };
+    const [first, second] = order === "marker-first" ? [afterForget, ordinary] : [ordinary, afterForget];
+    const load = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    const locate = () => sdk.trigger("api::observations-locate", { query_params: { ids: original.id } });
+    const inspect = async () => {
+      const { exportedAt: _stamp, ...data } = await sdk.trigger("mem::export", {});
+      return data;
+    };
+    expect(await load(first)).toMatchObject({ success: true });
+    const prior = await inspect();
+    const address = order === "foreign-first" ? { [original.id]: foreign.id } : {};
+    expect(await locate()).toEqual({ status_code: 200, body: { sessions: address } });
+    expect(await load({ ...second, memories: [decoy] })).toMatchObject({ success: false });
+    expect(await inspect()).toEqual(prior);
+    expect(await locate()).toEqual({ status_code: 200, body: { sessions: address } });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.get(KV.observations(foreign.id), original.id)).toEqual(order === "foreign-first" ? alias : null);
+    expect(await kv.get(KV.observations(sessionId), original.id)).toBeNull();
+
+    const ordinaryId = { ...alias, id: "obs_independent_ordinary_id" };
+    expect(await load({ ...ordinary, observations: { [foreign.id]: [ordinaryId] } }))
+      .toMatchObject({ success: true, observations: 1 });
+  });
+
+  it("checks unindexed observation addresses and refuses to export a previously combined conflict", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const foreign = { ...testSession, id: "other-exclusion-orphan", project: "foreign-project" };
+    const { codexSource: _source, ...body } = original;
+    const alias = { ...body, sessionId: foreign.id, project: foreign.project };
+    const load = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    await kv.set(KV.observations(foreign.id), alias.id, alias);
+    expect(await load({ ...afterForget, memories: [decoy] })).toMatchObject({ success: false });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.get(KV.observations(foreign.id), alias.id)).toEqual(alias);
+    await kv.delete(KV.observations(foreign.id), alias.id);
+    expect(await load(afterForget)).toMatchObject({ success: true });
+    await kv.set(KV.sessions, foreign.id, foreign);
+    await kv.set(KV.observations(foreign.id), alias.id, alias);
+    expect(await sdk.trigger("mem::export", {})).toMatchObject({
+      success: false, error: expect.stringMatching(/exclusion/),
+    });
+  });
+
+  it.each(["summary-first", "marker-first"])("refuses a detached summary and source exclusion together (%s)", async (order) => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerExportImportFunction(sdk as never, kv as never);
+    const standalone = { ...testSummary, sessionId, project: session.project };
+    const { graphObservationResults: _results, ...ordinary } = backup;
+    const blank = { ...ordinary, sessions: [], observations: {}, summaries: [] };
+    const source = mockSdk();
+    registerExportImportFunction(source as never, mockKV() as never);
+    await source.trigger("mem::import", { strategy: "skip", exportData: afterForget });
+    const markerOnly = await source.trigger("mem::export", { collections: ["codexCaptureExclusions"] });
+    const summarySource = mockSdk();
+    registerExportImportFunction(summarySource as never, mockKV() as never);
+    await summarySource.trigger("mem::import", {
+      strategy: "skip", exportData: { ...blank, version: VERSION, summaries: [standalone] },
+    });
+    const summaryOnly = await summarySource.trigger("mem::export", { collections: ["summaries"] });
+    const [first, second] = order === "summary-first" ? [summaryOnly, markerOnly] : [markerOnly, summaryOnly];
+    const load = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    expect(await load(first)).toMatchObject({ success: true });
+    expect(await load({ ...second, memories: [decoy] })).toMatchObject({
+      success: false, error: expect.stringMatching(/source-backed summary/),
+    });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.get(KV.summaries, sessionId)).toEqual(order === "summary-first" ? standalone : null);
+    expect(await kv.get(KV.codexSourceExclusions, sessionId)).toEqual(order === "marker-first" ? [sourceExclusion] : null);
+    expect(await load({ ...blank, version: VERSION, summaries: [testSummary] })).toMatchObject({ success: true, summaries: 1 });
+
+    await kv.set(KV.summaries, sessionId, standalone);
+    await kv.set(KV.codexSourceExclusions, sessionId, [sourceExclusion]);
+    expect(await sdk.trigger("mem::export", {})).toMatchObject({ success: false });
+    expect(await sdk.trigger("mem::export", { collections: ["summaries"] })).toMatchObject({ success: false });
+  });
+
+  it("preserves an existing source-backed summary when applying a compatible marker", async () => {
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, mockKV() as never);
+    const summary = {
+      ...backedSummary, narrative: "Only the surviving question is summarized.",
+      sourceDigest: digest(stableStringify([kept])),
+      coveredFingerprint: digest(JSON.stringify([sessionId, session.project, session.cwd, session.agentId, session.startedAt,
+        [[kept.id, kept.type, kept.title, kept.narrative, kept.facts, kept.files, kept.concepts]]])),
+    };
+    const load = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    expect(await load({ ...backup, observations: { [sessionId]: [kept] }, summaries: [summary] }))
+      .toMatchObject({ success: true, summaries: 1 });
+    const { graphObservationResults: _results, ...markerOnly } = afterForget;
+    expect(await load({ ...markerOnly, sessions: [], observations: {} }))
+      .toMatchObject({ success: true, summaries: 0 });
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported).toMatchObject({ observations: afterForget.observations, summaries: [summary],
+      codexCaptureExclusions: [sourceExclusion] });
+  });
 
   it("round-trips the original and blocks its backup after individual forget", async () => {
     const kv = mockKV();

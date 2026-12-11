@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 
 const snapshotContent = vi.hoisted(() => vi.fn(() => '{"version":"0.4.0","sessions":[],"memories":[]}'));
 const gitCalls = vi.hoisted(() => vi.fn());
@@ -37,6 +38,9 @@ vi.mock("node:fs", () => ({
 }));
 
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { getSearchIndex } from "../src/functions/search.js";
+import { CODEX_LIFECYCLE_V1 } from "../src/version.js";
 import { currentAuditScope } from "./helpers/mocks.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
@@ -57,6 +61,9 @@ function mockKV() {
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
     },
+    count: async (scope: string) => store.get(scope)?.size ?? 0,
+    listGroups: async () => [...store.keys()],
+    listKeys: async (scope: string) => [...(store.get(scope)?.keys() ?? [])],
     list: async <T>(scope: string): Promise<T[]> => {
       const entries = store.get(scope);
       return entries ? (Array.from(entries.values()) as T[]) : [];
@@ -289,6 +296,81 @@ describe("Snapshot Functions", () => {
     } finally { release(); await publishing; }
     expect(await restoring).toMatchObject({ success: true });
     expect(await kv.get(KV.observations("ses_1"), old.id)).toEqual(replacement);
+  });
+
+  it.each(["exclusion", "restore"])("serializes source exclusions with Git snapshot restoration (%s first)", async (first) => {
+    registerExportImportFunction(sdk as never, kv as never);
+    const sessionId = "synthetic-original-owner";
+    const sourceKey = "a".repeat(64);
+    const id = "obs_codex_" + sourceKey;
+    const excludedAt = "2026-02-01T00:00:00Z";
+    const marker = {
+      version: 1, sessionId, project: "source", forgottenAt: excludedAt, observationId: id,
+      id: createHash("sha256").update(JSON.stringify(["codex-forget-v1", sessionId, id])).digest("hex"),
+      match: { kind: "source", sourceKey },
+    };
+    const restoredSession = { id: "synthetic-foreign-owner", project: "foreign", cwd: "/synthetic",
+      startedAt: excludedAt, status: "active", observationCount: 1 };
+    const decoy = { ...restoredSession, id: "snapshot-decoy-header", observationCount: 0 };
+    const markerDecoy = { ...decoy, id: "exclusion-decoy-header" };
+    const alias = { id, sessionId: restoredSession.id, project: restoredSession.project, timestamp: excludedAt,
+      title: "Synthetic alias", narrative: "A snapshot row with the excluded canonical ID.",
+      type: "decision", facts: [], concepts: [], files: [], importance: 5 };
+    const archive = { sessions: [decoy, restoredSession], observations: { [restoredSession.id]: [alias] }, memories: [] };
+    const includeMarker = (withDecoy = false) => sdk.trigger("mem::import", {
+      strategy: "skip",
+      exportData: {
+        version: CODEX_LIFECYCLE_V1, exportedAt: excludedAt, sessions: withDecoy ? [markerDecoy] : [],
+        observations: {}, memories: [], summaries: [], codexCaptureExclusions: [marker],
+      },
+    });
+    const restore = () => sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+    getSearchIndex().remove(id);
+    snapshotContent.mockReturnValueOnce(JSON.stringify(archive));
+
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    const write = kv.set;
+    const parkedScope = first === "exclusion" ? KV.codexSourceExclusions : KV.observations(restoredSession.id);
+    const paused = vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === parkedScope) { entered(); await gate; }
+      return write(scope, key, value);
+    });
+
+    const winning = first === "exclusion" ? includeMarker() : restore();
+    await ready;
+    const contending = first === "exclusion" ? restore() : includeMarker(true);
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(await kv.get(KV.observations(restoredSession.id), id)).toBeNull();
+      expect(await kv.get(KV.sessions, first === "exclusion" ? decoy.id : markerDecoy.id)).toBeNull();
+    } finally {
+      release();
+      await Promise.allSettled([winning, contending]);
+      paused.mockRestore();
+    }
+    expect(await winning).toMatchObject({ success: true });
+    expect(await contending).toMatchObject({ success: false, error: expect.stringMatching(/excluded Codex observation|stored observation/) });
+    if (first === "exclusion") {
+      expect(await kv.get(KV.sessions, restoredSession.id)).toBeNull();
+      expect(await kv.get(KV.observations(restoredSession.id), id)).toBeNull();
+      expect(await kv.get(KV.codexSourceExclusions, sessionId)).toEqual([marker]);
+      expect(getSearchIndex().sessionOf(id)).toBeUndefined();
+      const normal = { ...alias, id: "obs_snapshot_ordinary_control" };
+      snapshotContent.mockReturnValueOnce(JSON.stringify({ ...archive, observations: { [restoredSession.id]: [normal] } }));
+      expect(await restore()).toMatchObject({ success: true });
+      expect(await kv.get(KV.observations(restoredSession.id), normal.id)).toEqual(normal);
+      expect(getSearchIndex().sessionOf(normal.id)).toBe(restoredSession.id);
+    } else {
+      expect(await kv.get(KV.sessions, markerDecoy.id)).toBeNull();
+      expect(await kv.get(KV.sessions, restoredSession.id)).toEqual(restoredSession);
+      expect(await kv.get(KV.observations(restoredSession.id), id)).toEqual(alias);
+      expect(await kv.get(KV.codexSourceExclusions, sessionId)).toBeNull();
+      expect(getSearchIndex().sessionOf(id)).toBe(restoredSession.id);
+    }
+    getSearchIndex().remove(id);
   });
 
   it("snapshot-create records an audit entry", async () => {

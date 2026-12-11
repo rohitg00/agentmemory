@@ -13,6 +13,7 @@ import type {
   CompressedObservation,
   AccessLogExport,
   CaptureSessionForget,
+  CodexSourceExclusion,
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
@@ -21,6 +22,7 @@ import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
+import { canonicalCodexObservationId, CODEX_SOURCE_EXCLUSION_LOCK, overlapsCodexSourceExclusions } from "./codex-lifecycle-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { VERSION } from "../version.js";
@@ -194,8 +196,9 @@ export function registerSnapshotFunction(
           accessLogs?: AccessLogExport[];
         };
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
+        const observationGroups = Object.entries(archive.observations ?? {});
         if (archive.sessions?.some(row => row.semanticGraphCompletionVersion === 1) ||
-            Object.values(archive.observations ?? {}).some(rows => rows.some(row => row.codexSource))) {
+            observationGroups.some(([, rows]) => rows.some(row => row.codexSource))) {
           throw new Error("Snapshot contains imported Codex text history; use export/import");
         }
         const assertSessionCanRestore = async (sessionId: string) => {
@@ -242,21 +245,36 @@ export function registerSnapshotFunction(
               memoryIds.add(memory.id);
             }
           };
-          if (archive.memories?.length) {
-            await withReentrantKeyedLock("mem:remember", restoreSessionsAndMemories);
-          } else {
-            await restoreSessionsAndMemories();
-          }
-          for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
-            await withKeyedLock(`obs:${sessionId}`, async () => {
-              await assertSessionCanRestore(sessionId);
-              for (const observation of observations) {
-                await kv.set(KV.observations(sessionId), observation.id, observation);
-                getSearchIndex().remove(observation.id);
-                vectorIndexRemove(observation.id);
-                observationSessions.set(observation.id, sessionId);
+          const restoreObservations = async () => {
+            for (const [sessionId, observations] of observationGroups) {
+              await withKeyedLock(`obs:${sessionId}`, async () => {
+                await assertSessionCanRestore(sessionId);
+                for (const observation of observations) {
+                  await kv.set(KV.observations(sessionId), observation.id, observation);
+                  getSearchIndex().remove(observation.id);
+                  vectorIndexRemove(observation.id);
+                  observationSessions.set(observation.id, sessionId);
+                }
+              });
+            }
+          };
+          const withMemoryLock = (restore: () => Promise<void>) => archive.memories?.length
+            ? withReentrantKeyedLock("mem:remember", restore) : restore();
+          const canonicalRows = observationGroups.flatMap(([, observations]) =>
+            observations.filter(row => canonicalCodexObservationId.test(row.id)));
+          if (canonicalRows.length) {
+            // Match import's memory → exclusion → session lock order. Keep the check and row writes together.
+            await withMemoryLock(() => withKeyedLock(CODEX_SOURCE_EXCLUSION_LOCK, async () => {
+              const exclusions = (await collectAll<CodexSourceExclusion[]>(kv, KV.codexSourceExclusions)).flat();
+              if (overlapsCodexSourceExclusions(canonicalRows, exclusions)) {
+                throw new Error("Snapshot targets an excluded Codex observation");
               }
-            });
+              await restoreSessionsAndMemories();
+              await restoreObservations();
+            }));
+          } else {
+            await withMemoryLock(restoreSessionsAndMemories);
+            await restoreObservations();
           }
           if (archive.graphNodes?.length || archive.graphEdges?.length) {
             await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });

@@ -27,6 +27,7 @@ import type {
   CaptureSessionForget,
   CodexArchivedMemory,
   CodexGraphObservationResult,
+  CodexSourceExclusion,
 } from "../types.js";
 import { importOrigin } from "../types.js";
 import { normalizeAccessLog } from "./access-tracker.js";
@@ -45,13 +46,16 @@ import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
 import { isDeepStrictEqual } from "node:util";
 import {
+  canonicalCodexObservationId,
   checkCodexLifecycleImport,
+  CODEX_SOURCE_EXCLUSION_LOCK,
   codexHistoryCaptureKey,
   codexHistoryPreviewRevision,
   firstCodexHistoryPrompt,
   hasCodexSummarySourceRevision,
   isSourceBackedHistorySummary,
   matchesR306SummarySources,
+  overlapsCodexSourceExclusions,
   r306SummaryObservation,
   r306SummarySourceDigest,
   type CodexHistoryPreviewPending,
@@ -80,6 +84,7 @@ import { budgetImportedObservationSources } from "./observation-source-budget.js
 const IMPORT_CHUNK_SIZE = 20;
 
 type CaptureAddress = { sessionId: string; observationId: string; project?: string };
+
 
 function portableHistoryObservation(row: CompressedObservation): CompressedObservation {
   if (!row.codexSource) return row;
@@ -363,13 +368,27 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         (collections as Record<string, unknown>)[field] = items;
       }
 
+      const exportedObservationGroups = Object.values(observations);
+      const sourceExclusions = isSelected("codexCaptureExclusions") || summaries.length > 0 ||
+          exportedObservationGroups.some(rows => rows.some(row => canonicalCodexObservationId.test(row.id)))
+        ? (await collectAll<CodexSourceExclusion[]>(kv, KV.codexSourceExclusions)).flat() : [];
+      if (sourceExclusions.length) {
+        const excludedSessions = new Set(sourceExclusions.map(row => row.sessionId));
+        if (overlapsCodexSourceExclusions(exportedObservationGroups.flat(), sourceExclusions) ||
+            summaries.some(summary => excludedSessions.has(summary.sessionId) && !historyCounts.has(summary.sessionId))) {
+          return { success: false, error: "Export conflicts with a Codex source exclusion" };
+        }
+      }
       const exclusions = isSelected("codexCaptureExclusions")
-        ? sliceCollection("codexCaptureExclusions", (await collectAll<CaptureSessionForget>(kv, KV.captureSessionForgets))
-            .flatMap(row => row.codexExclusion ? [row.codexExclusion] : []))
+        ? sliceCollection("codexCaptureExclusions", [
+            ...(await collectAll<CaptureSessionForget>(kv, KV.captureSessionForgets))
+              .flatMap(row => row.codexExclusion ? [row.codexExclusion] : []),
+            ...sourceExclusions,
+          ])
         : [];
       if (exclusions.length > 0 && !budget.fits(exclusions, "codexCaptureExclusions")) return refuse("codexCaptureExclusions");
 
-      const excludedIds = new Set(exclusions.map(row => row.sessionId));
+      const excludedIds = new Set(exclusions.flatMap(row => "observationId" in row ? [] : [row.sessionId]));
       if (paginatedSessions.some(row => excludedIds.has(row.id)) ||
           summaries.some(row => excludedIds.has(row.sessionId))) {
         return { success: false, error: "Export overlaps a Codex session exclusion; retry the export" };
@@ -418,10 +437,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         };
       }
 
-      if (historyCounts.size > 0) {
+      if (historyCounts.size > 0 || exclusions.length > 0) {
         const lifecycle = checkCodexLifecycleImport(exportData, "skip");
         if (!lifecycle.success) {
-          return { success: false, error: "Cannot export imported Codex text history: " + lifecycle.error };
+          const scope = historyCounts.size > 0 ? "imported Codex text history" : "Codex capture exclusions";
+          return { success: false, error: "Cannot export " + scope + ": " + lifecycle.error };
         }
       }
       const oversized = checkPayloadFrameSize(exportData, EXPORT_OVERSIZE_HINT);
@@ -623,16 +643,45 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const replaceSessions = strategy === "replace" ? await kv.list<Session>(KV.sessions) : [];
       const summarizedSessions = new Map(importData.summaries.map(summary => [summary.sessionId, summary]));
       const sessionIds = new Set([...obsBuckets, ...importData.sessions.map(session => session.id),
-        ...summarizedSessions.keys(), ...replaceSessions.map(session => session.id), ...codexLifecycle.exclusions.keys()]);
-      const sessionKeys = [...sessionIds].map((id) => `obs:${id}`);
+        ...summarizedSessions.keys(), ...replaceSessions.map(session => session.id),
+        ...codexLifecycle.exclusions.keys(), ...codexLifecycle.sourceExclusions.keys()]);
+      const suppliedCodexRows = Object.values(importData.observations)
+        .flatMap(rows => rows.filter(row => canonicalCodexObservationId.test(row.id)));
+      const suppliedExclusions = [...codexLifecycle.sourceExclusions.values()].flat();
+      const keys = [...sessionIds].map(id => `obs:${id}`);
+      // Serialize source exclusions with imports of canonical IDs across session buckets.
+      if (suppliedCodexRows.length || suppliedExclusions.length) keys.push(CODEX_SOURCE_EXCLUSION_LOCK);
       const observationIdsToIndex = new Map<string, string[]>();
       const memoryIdsToIndex: string[] = [];
-      const importSessionData = () => withKeyedLocks(sessionKeys, async () => {
+      const importSessionData = () => withKeyedLocks(keys, async () => {
         const importedSessions = new Map<string, SessionWithCodexBinding>(
           importData.sessions.map(session => [session.id, session]),
         );
         if (importedSessions.size !== importData.sessions.length) {
           return { success: false, error: "Import has duplicate session IDs" };
+        }
+        if (suppliedCodexRows.length || suppliedExclusions.length) {
+          const saved = (await collectAll<CodexSourceExclusion[]>(kv, KV.codexSourceExclusions)).flat();
+          if (overlapsCodexSourceExclusions(suppliedCodexRows, saved)) {
+            return { success: false, error: "Import targets an excluded Codex observation" };
+          }
+          if (suppliedExclusions.length) {
+            const savedByObservationId = new Map(saved.map(row => [row.observationId, row]));
+            if (suppliedExclusions.some(row => {
+              const prior = savedByObservationId.get(row.observationId);
+              return prior && (prior.sessionId !== row.sessionId || prior.project !== row.project);
+            })) {
+              return { success: false, error: "Codex source exclusion conflicts with an existing owner" };
+            }
+            const excludedIds = new Set(suppliedExclusions.map(row => row.observationId));
+            const scopes = (await kv.listGroups()).filter(scope => scope.startsWith(KV.observations("")));
+            let conflict = false;
+            // The location index is best effort; a live row may have no index or no session header.
+            await runChunked(scopes, async (scope) => {
+              if (!conflict && (await kv.listKeys(scope)).some(id => excludedIds.has(id))) conflict = true;
+            });
+            if (conflict) return { success: false, error: "Codex source exclusion conflicts with a stored observation" };
+          }
         }
         const forgottenSessions = new Map<string, CaptureSessionForget>();
         const storedSessions = new Map<string, SessionWithCodexBinding>();
@@ -647,6 +696,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         }
         const graphResultsToStore = new Map<string, CodexGraphObservationResult[]>();
         const retainedGraphResults = new Map<string, CodexGraphObservationResult[]>();
+        const sourceExclusionsToStore = new Map<string, CodexSourceExclusion[]>();
         // Replace can remove a binding even if the backup has no row for that session.
         for (const sessionId of sessionIds) {
           const incoming = importedSessions.get(sessionId);
@@ -661,16 +711,19 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               await kv.get<SessionSummary>(KV.summaries, sessionId) || await kv.count(KV.observations(sessionId)) > 0)) {
             return { success: false, error: "Codex session exclusion conflicts with destination state" };
           }
+          const hasIncomingRows = Object.hasOwn(importData.observations, sessionId);
+          const incomingSummary = summarizedSessions.get(sessionId);
+          const declared = codexLifecycle.sourceExclusions.get(sessionId) ?? [];
+          const sourceExclusionsOnly = declared.length > 0 && !incoming && !hasIncomingRows && !incomingSummary && !exclusion;
           const incomingBound = incoming && Object.hasOwn(incoming, "codexNativeCapture");
           const storedBound = stored && Object.hasOwn(stored, "codexNativeCapture");
           if ((incomingBound && forgottenSessions.has(sessionId)) ||
-              (stored && (incomingBound || storedBound) && (!incomingBound || !storedBound ||
+              (!sourceExclusionsOnly && stored && (incomingBound || storedBound) && (!incomingBound || !storedBound ||
                 stored.project !== incoming.project || stored.cwd !== incoming.cwd || stored.agentId !== incoming.agentId ||
                 stored.semanticGraphCompletionVersion !== incoming.semanticGraphCompletionVersion ||
                 !isDeepStrictEqual(stored.codexNativeCapture, incoming.codexNativeCapture)))) {
             return { success: false, error: "Codex source binding conflicts with a stored or forgotten session" };
           }
-          const hasIncomingRows = Object.hasOwn(importData.observations, sessionId);
           const progress = codexLifecycle.graphProgress.get(sessionId);
           if (progress) {
             const saved = await kv.get<CodexGraphObservationResult[]>(KV.codexGraphResults, sessionId);
@@ -683,12 +736,42 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             if (saved?.length) retainedGraphResults.set(sessionId, saved);
             else if (progress.length > 0) graphResultsToStore.set(sessionId, progress);
           }
-          const incomingSummary = summarizedSessions.get(sessionId);
           const scope = KV.observations(sessionId);
           const incomingRows = hasIncomingRows ? importData.observations[sessionId] : [];
+          const retained = (incoming || incomingRows.length || incomingSummary || declared.length || exclusion)
+            ? await kv.get<CodexSourceExclusion[]>(KV.codexSourceExclusions, sessionId) ?? [] : [];
+          const storedSummary = incomingBound || declared.length || retained.length
+            ? await kv.get<SessionSummary>(KV.summaries, sessionId) : null;
+          if (declared.length || retained.length) {
+            const project = stored?.project ?? incoming?.project ?? priorExclusion?.project ??
+              exclusion?.project ?? (retained[0] ?? declared[0]).project;
+            const owners = [stored?.project, incoming?.project, priorExclusion?.project, exclusion?.project];
+            if (owners.some(owner => owner !== undefined && owner !== project) ||
+                [...retained, ...declared].some(marker => marker.project !== project)) {
+              return { success: false, error: "Codex source exclusion conflicts with the session project" };
+            }
+            if (overlapsCodexSourceExclusions(incomingRows, [...retained, ...declared])) {
+              return { success: false, error: "Import targets an excluded Codex observation" };
+            }
+            const storedRows = declared.length ? await collectAll<CompressedObservation>(kv, scope) : [];
+            if (overlapsCodexSourceExclusions(storedRows, declared)) {
+              return { success: false, error: "Codex source exclusion conflicts with a stored observation" };
+            }
+            const summary = storedSummary ?? incomingSummary;
+            if (summary && !codexLifecycle.historySessions.has(sessionId)) {
+              if (!sourceExclusionsOnly || !storedBound || stored.semanticGraphCompletionVersion !== 1 ||
+                  stored.semanticGraphStatus !== "pending" ||
+                  !isSourceBackedHistorySummary(summary, stored, storedRows.map(portableHistoryObservation)) ||
+                  await hasExplicitlyDeletedCapture(kv, storedRows)) {
+                return { success: false, error: "Codex source-excluded session requires a source-backed summary" };
+              }
+            }
+            const retainedIds = new Set(retained.map(marker => marker.id));
+            const pending = declared.filter(marker => !retainedIds.has(marker.id));
+            if (pending.length) sourceExclusionsToStore.set(sessionId, [...retained, ...pending]);
+          }
           // A partial import can store a summary or observations without a session header.
           if (incomingBound) {
-            const storedSummary = await kv.get<SessionSummary>(KV.summaries, sessionId);
             const retainsHistory = storedBound && codexLifecycle.historySessions.has(sessionId);
             if ((storedSummary && (!retainsHistory || (incomingSummary && !isDeepStrictEqual(storedSummary, incomingSummary)))) ||
                 ((!retainsHistory || !hasIncomingRows) && await kv.count(scope) > 0)) {
@@ -1019,6 +1102,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             codexExclusion: exclusion,
           });
         });
+
+        await runChunked([...sourceExclusionsToStore], ([id, rows]) => kv.set(KV.codexSourceExclusions, id, rows));
 
         // Reserve the complete historical result set before exposing its session.
         // An incomplete set of original rows cannot be exported with these results.

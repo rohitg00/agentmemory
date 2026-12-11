@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
-import type { CodexGraphObservationResult, CodexSessionExclusion, CompressedObservation, ExportData, Session, SessionSummary } from "../types.js";
+import type { CodexGraphObservationResult, CodexSessionExclusion, CodexSourceExclusion, CompressedObservation, ExportData, Session, SessionSummary } from "../types.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2 } from "../version.js";
 import { stableStringify } from "../capture/event-id.js";
 import { summaryCovers, summaryObservations } from "./summary-state.js";
 import { validateCodexGraphTransfer } from "./codex-graph-transfer.js";
 
 export const CODEX_TEXT_HISTORY_CAPTURE_ERROR = "Cannot add observations to imported Codex text history";
+export const CODEX_SOURCE_EXCLUSION_LOCK = "codex:source-exclusion-import";
+export const canonicalCodexObservationId = /^obs_codex_[a-f0-9]{64}$/;
 
 type Row = Record<string, unknown>;
 export interface CodexHistoryPreviewPending {
@@ -32,16 +34,28 @@ function exactIdentity(value: unknown): boolean {
     && value === value.trim() && value !== "*" && !value.includes("\0");
 }
 
-function isSessionExclusion(row: unknown): row is CodexSessionExclusion {
+function supportedExclusion(row: unknown): CodexSessionExclusion | CodexSourceExclusion | undefined {
   const item = record(row);
   const match = record(item?.match);
   if (!item || item.version !== 1 || !exactIdentity(item.sessionId) || !exactIdentity(item.project) ||
-      !date(item.forgottenAt) || match?.kind !== "session" || Object.keys(match).length !== 1 ||
-      Object.keys(item).some(key => !["version", "id", "sessionId", "project", "forgottenAt", "match"].includes(key))) {
-    return false;
+      !date(item.forgottenAt) || !match ||
+      Object.keys(item).some(key => !["version", "id", "sessionId", "project", "forgottenAt", "observationId", "match"].includes(key))) {
+    return undefined;
   }
-  const expectedId = createHash("sha256").update(JSON.stringify(["codex-forget-v1", item.sessionId, null])).digest("hex");
-  return item.id === expectedId;
+  if (match.kind === "session") {
+    if (Object.hasOwn(item, "observationId") || Object.keys(match).length !== 1) return undefined;
+  } else if (match.kind !== "source" || Object.keys(match).length !== 2 ||
+      typeof match.sourceKey !== "string" || !/^[a-f0-9]{64}$/.test(match.sourceKey) ||
+      item.observationId !== "obs_codex_" + match.sourceKey) {
+    return undefined;
+  }
+  const expectedId = digest(JSON.stringify(["codex-forget-v1", item.sessionId, item.observationId ?? null]));
+  return item.id === expectedId ? row as CodexSessionExclusion | CodexSourceExclusion : undefined;
+}
+
+export function overlapsCodexSourceExclusions(rows: readonly CompressedObservation[], exclusions: readonly CodexSourceExclusion[]): boolean {
+  const ids = new Set(exclusions.map(row => row.observationId));
+  return rows.some(row => ids.has(row.id) || (row.codexSource && ids.has("obs_codex_" + row.codexSource.key)));
 }
 
 function cwdIdentity(value: unknown): string | undefined {
@@ -178,7 +192,8 @@ export function isSourceBackedHistorySummary(source: SessionSummary, session: Se
 
 export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   | { success: true; exclusions: Map<string, CodexSessionExclusion>; historySessions: Set<string>;
-      graphProgress: Map<string, CodexGraphObservationResult[]> }
+      graphProgress: Map<string, CodexGraphObservationResult[]>;
+      sourceExclusions: Map<string, CodexSourceExclusion[]> }
   | { success: false; error: string } {
   const legacy = data.version === CODEX_LIFECYCLE_V1 || data.version === CODEX_LIFECYCLE_V2;
   const deny = (detail: string) => ({ success: false as const, error: detail });
@@ -191,16 +206,38 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   const historySessions = new Set<string>();
   const graphProgress = new Map<string, CodexGraphObservationResult[]>();
   const exclusions = new Map<string, CodexSessionExclusion>();
+  const sourceExclusions = new Map<string, CodexSourceExclusion[]>();
   if (Object.hasOwn(data, "codexCaptureExclusions")) {
     const rows = data.codexCaptureExclusions;
     if (!legacy || !Array.isArray(rows) || rows.length > 100_000) {
       return deny("Invalid Codex lifecycle exclusion collection");
     }
+    const ids = new Set<string>();
+    const observationIds = new Set<string>();
     for (const row of rows) {
-      if (!isSessionExclusion(row) || exclusions.has(row.sessionId)) {
-        return deny("Invalid, duplicate, or unsupported Codex session exclusion");
+      const exclusion = supportedExclusion(row);
+      if (!exclusion || ids.has(exclusion.id)) {
+        return deny("Invalid, duplicate, or unsupported Codex capture exclusion");
       }
-      exclusions.set(row.sessionId, row);
+      ids.add(exclusion.id);
+      if ("observationId" in exclusion) {
+        if (observationIds.has(exclusion.observationId)) return deny("Conflicting owners for a Codex source exclusion");
+        observationIds.add(exclusion.observationId);
+        const pending = sourceExclusions.get(exclusion.sessionId) ?? [];
+        pending.push(exclusion);
+        sourceExclusions.set(exclusion.sessionId, pending);
+      } else {
+        exclusions.set(exclusion.sessionId, exclusion);
+      }
+    }
+    const sessions = new Map(data.sessions.map(session => [session.id, session]));
+    for (const [id, sources] of sourceExclusions) {
+      const project = sessions.get(id)?.project ?? exclusions.get(id)?.project ?? sources[0].project;
+      if (sources.some(row => row.project !== project)) return deny("Data conflicts with a Codex source exclusion");
+    }
+    if (sourceExclusions.size &&
+        overlapsCodexSourceExclusions(Object.values(data.observations).flat(), [...sourceExclusions.values()].flat())) {
+      return deny("Data conflicts with a Codex source exclusion");
     }
   }
 
@@ -247,9 +284,12 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   }
   if (legacy) {
     if (!date(data.exportedAt)) return deny("Invalid Codex lifecycle export timestamp");
-    if (data.version === CODEX_LIFECYCLE_V1 && !boundSessions.length && !exclusions.size && !historySessions.size) {
+    if (data.version === CODEX_LIFECYCLE_V1 && !boundSessions.length && !exclusions.size && !sourceExclusions.size && !historySessions.size) {
       return deny("Codex lifecycle export has no supported source binding or exclusion");
     }
+  }
+  if (data.summaries.some(summary => sourceExclusions.has(summary.sessionId) && !historySessions.has(summary.sessionId))) {
+    return deny("Codex source-excluded session requires a source-backed summary");
   }
   if (boundSessions.length > 0 || historySessions.size > 0) {
     const summarized = new Set<string>();
@@ -268,5 +308,5 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
       return deny("Codex lifecycle import requires metadata-only bound sessions");
     }
   }
-  return { success: true, exclusions, historySessions, graphProgress };
+  return { success: true, exclusions, sourceExclusions, historySessions, graphProgress };
 }

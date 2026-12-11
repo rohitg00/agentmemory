@@ -50,6 +50,11 @@ export interface CodexSessionExclusion {
   match: { kind: "session" };
 }
 
+export interface CodexSourceExclusion extends Omit<CodexSessionExclusion, "match"> {
+  observationId: string;
+  match: { kind: "source"; sourceKey: string };
+}
+
 export interface CaptureSessionForget {
   epoch: string;
   pending?: true;
@@ -502,7 +507,7 @@ export interface ExportData {
   lessons?: Lesson[];
   insights?: Insight[];
   accessLogs?: AccessLogExport[];
-  codexCaptureExclusions?: CodexSessionExclusion[];
+  codexCaptureExclusions?: Array<CodexSessionExclusion | CodexSourceExclusion>;
   archiveStates?: CodexArchivedMemoryState[];
   graphObservationResults?: Record<string, CodexGraphObservationResult[]>;
   pagination?: ExportPagination;
