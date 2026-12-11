@@ -10,6 +10,8 @@ interface IndexEntry {
   termCount: number;
   layer: SearchResultLayer;
   timestamp?: string;
+  agentId?: string | null;
+  project?: string;
 }
 
 const USER_PROMPT_TERM_CAP = 2000;
@@ -33,7 +35,7 @@ export class SearchIndex {
   private readonly k1 = 1.2;
   private readonly b = 0.75;
 
-  add(obs: CompressedObservation, layer: SearchResultLayer = "observation"): void {
+  add(obs: CompressedObservation, layer: SearchResultLayer = "observation", project?: string): void {
     this.invalidateAbsentRevision(obs.id);
     if (this.entries.has(obs.id)) this.remove(obs.id);
     const terms = this.extractTerms(obs);
@@ -51,6 +53,8 @@ export class SearchIndex {
       termCount,
       layer,
       timestamp: obs.timestamp,
+      agentId: obs.agentId ?? null,
+      project,
     });
     this.docTermCounts.set(obs.id, termFreq);
     this.totalDocLength += termCount;
@@ -113,6 +117,18 @@ export class SearchIndex {
 
   sessionOf(id: string): string | undefined {
     return this.entries.get(id)?.sessionId;
+  }
+
+  scopeFilter(project?: string, agentId?: string): ((id: string) => boolean) | undefined {
+    if (!project && !agentId) return undefined;
+    return (id) => {
+      const entry = this.entries.get(id);
+      // Missing metadata on older indexes and vector-only rows must fall through
+      // to the authoritative record checks. A null owner is known to be untagged.
+      if (!entry) return true;
+      if (agentId && entry.agentId !== undefined && entry.agentId !== agentId) return false;
+      return !project || entry.project === undefined || entry.project === project;
+    };
   }
 
   layerOf(id: string): SearchResultLayer | undefined {

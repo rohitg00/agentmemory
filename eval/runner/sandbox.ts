@@ -81,7 +81,8 @@ export class LocalSandbox implements Sandbox {
     this.port ||= await pickPort();
     this.ownerSignal?.throwIfAborted();
     this.env = {
-      PATH: [dirname(process.execPath), bin, "/usr/bin", "/bin"].join(":"),
+      // The macOS CLI uses /usr/sbin/lsof to verify ownership before stopping Compose.
+      PATH: [dirname(process.execPath), bin, "/usr/bin", "/bin", "/usr/sbin"].join(":"),
       HOME: this.home,
       USERPROFILE: this.home,
       TMPDIR: tmpdir(),

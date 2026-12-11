@@ -211,7 +211,7 @@ export function registerSmartSearchFunction(
         if ("content" in record && record.project !== undefined) return record.project === project;
         return (await read<{ project?: string }>(KV.sessions, sessionId))?.project === project;
       };
-      const hybridRequest: HybridSearchRequest = {};
+      const hybridRequest: HybridSearchRequest = { accepts: getSearchIndex().scopeFilter(project, filterAgentId) };
       const [hybridResults, lessons] = await Promise.all([
         searchFn(data.query, overFetchLimit, targetLayer, authorizeGraph, hybridRequest),
         includeLessons
@@ -320,7 +320,7 @@ export function registerSmartSearchFunction(
       }
 
       logger.info("Smart search compact", {
-        query: data.query,
+        queryLength: data.query.length,
         results: compact.length,
         lessons: lessons.length,
       });
@@ -402,8 +402,8 @@ async function detectFollowup(
   logger.info("Smart search followup detected", {
     sessionId,
     windowSeconds: Math.round(windowMs / 1000),
-    priorQuery: prior.query,
-    nextQuery: query,
+    priorQueryLength: typeof prior.query === "string" ? prior.query.length : 0,
+    nextQueryLength: query.length,
     priorResultCount: priorIds.length,
     nextResultCount: currentIds.length,
   });

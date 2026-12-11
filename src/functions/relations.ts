@@ -210,7 +210,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         });
 
         try {
-          getSearchIndex().add(memoryToObservation(evolved), "memory");
+          getSearchIndex().add(memoryToObservation(evolved), "memory", evolved.project);
           scheduleIndexSave();
         } catch (err) {
           logger.warn("Failed to index evolved memory into BM25", {
