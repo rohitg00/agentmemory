@@ -1,6 +1,6 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
-import type { Memory, Session } from "../types.js";
+import type { CaptureSessionForget, Memory, Session } from "../types.js";
 import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -381,25 +381,25 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       ) {
         const sessionId = data.sessionId;
         await withKeyedLock(`obs:${sessionId}`, async () => {
+          const session = await kv.get<Session>(KV.sessions, sessionId);
+          const previous = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
+          const epoch = previous?.pending ? previous.epoch : session ? generateId("forget") : undefined;
+          if (epoch && !previous?.pending) {
+            try {
+              await kv.set<CaptureSessionForget>(KV.captureSessionForgets, sessionId, { epoch, pending: true });
+            } catch (err) {
+              recordFailure(sessionId, err);
+              return;
+            }
+          }
+          const failureCount = failures.length;
           const observations = await kv.list<ObservationRef & { id: string }>(
             KV.observations(sessionId),
           );
           for (const obs of observations) {
             await attempt(obs.id, () => forgetObservation(sessionId, obs.id, obs));
           }
-          await attempt(sessionId, async () => {
-            const session = await kv.get<Session>(KV.sessions, sessionId);
-            if (!session) return false;
-            await kv.delete(KV.sessions, sessionId);
-            await kv.delete(KV.summaryRepairs, sessionId);
-            await removeSessionFromProjectIndex(
-              kv,
-              session.project,
-              sessionId,
-            ).catch(() => {});
-            deletedSession = true;
-            return true;
-          });
+          if (failures.length !== failureCount) return;
           try {
             const summary = await kv.get(KV.summaries, sessionId);
             if (summary) {
@@ -409,6 +409,21 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             }
           } catch (err) {
             recordFailure(`summary:${sessionId}`, err);
+            return;
+          }
+          try {
+            if (session) {
+              await kv.delete(KV.summaryRepairs, sessionId);
+              await removeSessionFromProjectIndex(kv, session.project, sessionId).catch(() => {});
+              await kv.delete(KV.sessions, sessionId);
+              deletedSession = true;
+              deleted++;
+            } else if (!epoch) {
+              notFound.push(sessionId);
+            }
+            if (epoch) await kv.set<CaptureSessionForget>(KV.captureSessionForgets, sessionId, { epoch });
+          } catch (err) {
+            recordFailure(sessionId, err);
           }
         });
       }

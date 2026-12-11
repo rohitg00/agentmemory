@@ -52,22 +52,23 @@ function fixture(options: { rejectPointRead?: boolean } = {}) {
       calls.push(structuredClone(call));
       if (!call.function_id.startsWith("state::")) return null;
       const scope = call.payload.scope!;
-      if (!data.has(scope)) data.set(scope, new Map());
-      const entries = data.get(scope)!;
       const key = call.payload.key!;
+      const stored = data.get(scope);
       if (call.function_id === "state::get") {
         if (scope === SCOPE && options.rejectPointRead) throw new Error("point read unavailable");
-        return structuredClone(entries.get(key) ?? null);
+        return structuredClone(stored?.get(key) ?? null);
       }
       if (call.function_id === "state::list") {
-        return structuredClone([...entries.values()]);
+        return structuredClone([...(stored?.values() ?? [])]);
       }
-      if (call.function_id === "state::list_keys") return [...entries.keys()];
+      if (call.function_id === "state::list_keys") return [...(stored?.keys() ?? [])];
+      if (call.function_id === "state::delete") return stored?.delete(key) ?? false;
+      const entries = stored ?? new Map<string, unknown>();
+      data.set(scope, entries);
       if (call.function_id === "state::set") {
         entries.set(key, structuredClone(call.payload.value));
         return call.payload.value;
       }
-      if (call.function_id === "state::delete") return entries.delete(key);
       if (call.function_id === "state::update") {
         const old_value = structuredClone(entries.get(key) ?? null);
         const new_value = applyUpdateOps(old_value, call.payload.ops!);

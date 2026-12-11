@@ -2,7 +2,7 @@ import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
-import { markCaptureEventDeleted } from "../capture/event-record.js";
+import { captureEventScope, isCaptureKey, markCaptureEventDeleted, type CompletedEvent } from "../capture/event-record.js";
 import type {
   Session,
   CompressedObservation,
@@ -23,6 +23,7 @@ import type {
   Insight,
   ExportPagination,
   AccessLogExport,
+  CaptureSessionForget,
 } from "../types.js";
 import { importOrigin } from "../types.js";
 import { normalizeAccessLog } from "./access-tracker.js";
@@ -58,6 +59,12 @@ import { budgetImportedObservationSources } from "./observation-source-budget.js
 // 20 keeps per-chunk fan-out low enough not to overwhelm the state
 // backend while collapsing wallclock by ~20x versus the serial path.
 const IMPORT_CHUNK_SIZE = 20;
+
+type CaptureAddress = { sessionId: string; observationId: string; project?: string };
+
+function sameCaptureAddress(a: CaptureAddress, b: CaptureAddress): boolean {
+  return a.sessionId === b.sessionId && a.observationId === b.observationId && a.project === b.project;
+}
 
 // Run `fn` over `items` in fixed-size chunks, awaiting each chunk before
 // starting the next. Preserves ordering guarantees across chunks (chunk N
@@ -456,15 +463,76 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       };
 
       const replaceSessions = strategy === "replace" ? await kv.list<Session>(KV.sessions) : [];
-      const sessionKeys = [...obsBuckets, ...importData.sessions.map((session) => session.id),
-        ...importData.summaries.map((summary) => summary.sessionId), ...replaceSessions.map((session) => session.id)]
-        .map((id) => `obs:${id}`);
+      const sessionIds = new Set([...obsBuckets, ...importData.sessions.map((session) => session.id),
+        ...importData.summaries.map((summary) => summary.sessionId), ...replaceSessions.map((session) => session.id)]);
+      const sessionKeys = [...sessionIds].map((id) => `obs:${id}`);
       const indexObs: CompressedObservation[] = [];
       const indexMems: Memory[] = [];
       const preflightError = await withKeyedLocks(sessionKeys, async () => {
+        const forgottenSessions = new Map<string, CaptureSessionForget>();
+        await runChunked([...sessionIds], async (sessionId) => {
+          const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
+          if (forgotten) forgottenSessions.set(sessionId, forgotten);
+        });
+        if ([...forgottenSessions.values()].some((forgotten) => forgotten.pending)) {
+          return { success: false, error: "Import targets a session with an incomplete forget" };
+        }
+        if (strategy === "merge") {
+          for (const session of importData.sessions) {
+            const stored = await kv.get<Session>(KV.sessions, session.id);
+            if (!stored || stored.project === session.project) continue;
+            const rows = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
+            if (rows.some((row) => isCaptureKey(row.captureKey))) {
+              return { success: false, error: "Import would reassign a capture event" };
+            }
+          }
+        }
         const plannedObservations = new Map<string, CompressedObservation[]>();
+        const importedProjects = new Map(importData.sessions.map((session) => [session.id, session.project]));
+        if (importedProjects.size !== importData.sessions.length) {
+          return { success: false, error: "Import has duplicate session IDs" };
+        }
+        const importedCaptures = new Map<string, CaptureAddress & { sessionForgetEpoch?: string }>();
+        const receiptsToRestore = new Map<string, CompletedEvent>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
+          if (new Set(observations.map((row) => row.id)).size !== observations.length) {
+            return { success: false, error: "Import has duplicate observation IDs in a session" };
+          }
+          const captured = observations.filter(
+            (row): row is CompressedObservation & { captureKey: string } => isCaptureKey(row.captureKey),
+          );
+          const storedSession = captured.length ? await kv.get<Session>(KV.sessions, sessionId) : null;
+          if (captured.length) {
+            const incomingProject = importedProjects.get(sessionId);
+            if (strategy === "skip" && storedSession && incomingProject !== undefined && storedSession.project !== incomingProject) {
+              return { success: false, error: "Import would reassign a capture event" };
+            }
+            const project = strategy === "replace" ? incomingProject : incomingProject ?? storedSession?.project;
+            if (typeof project !== "string") {
+              return { success: false, error: "Import has a capture without a destination session" };
+            }
+            const forgotten = forgottenSessions.get(sessionId);
+            for (const { id: observationId, sessionId: storedSessionId, captureKey } of captured) {
+              if (storedSessionId !== sessionId || importedCaptures.has(captureKey)) {
+                return { success: false, error: "Import has a duplicate or misplaced capture key" };
+              }
+              importedCaptures.set(captureKey, { sessionId, observationId, project, sessionForgetEpoch: forgotten?.epoch });
+            }
+          }
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
+          if (captured.length && existing.length) {
+            const keysByObservation = new Map(captured.map((row) => [row.id, row.captureKey]));
+            const conflicts = existing.some((row) => {
+              if (!isCaptureKey(row.captureKey)) return false;
+              const incoming = importedCaptures.get(row.captureKey);
+              const replacingKey = strategy === "merge" ? keysByObservation.get(row.id) : undefined;
+              return (replacingKey !== undefined && replacingKey !== row.captureKey) || (
+                incoming?.sessionId === sessionId &&
+                (incoming.observationId !== row.id || (storedSession && incoming.project !== storedSession.project))
+              );
+            });
+            if (conflicts) return { success: false, error: "Import would reassign a capture event" };
+          }
           const planned = budgetImportedObservationSources(observations.map((row) => ({
             ...row, origin: importOrigin(row.origin, row.timestamp),
           })), existing, strategy);
@@ -473,6 +541,23 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           stats.sourceTruncated += planned.sourceTruncated;
           stats.sourceOmitted += planned.sourceOmitted;
         }
+
+        let captureError: string | undefined;
+        await runChunked([...importedCaptures], async ([key, address]) => {
+          if (captureError) return;
+          const event = await kv.get<CompletedEvent>(captureEventScope(key), key);
+          if (event?.sessionForgetEpoch !== address.sessionForgetEpoch ||
+              (event?.state === "deleted" && event.removedByReplace !== true)) {
+            captureError = "Import targets a deleted capture event";
+          } else if (!event) {
+            return;
+          } else if (event.key !== key || !sameCaptureAddress(event, address)) {
+            captureError = "Import would reassign a capture event";
+          } else if (event.state === "deleted") {
+            receiptsToRestore.set(key, event);
+          }
+        });
+        if (captureError) return { success: false, error: captureError };
 
         if (strategy === "replace") {
           const existing = replaceSessions;
@@ -483,6 +568,18 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               session,
               obs: await collectAll<CompressedObservation>(kv, KV.observations(session.id)),
             })))));
+          }
+          const retainedCaptures = new Set<string>();
+          for (const { session, obs } of obsBySession) {
+            for (const row of obs) {
+              if (!row.captureKey) continue;
+              const incoming = importedCaptures.get(row.captureKey);
+              if (!incoming) continue;
+              if (!sameCaptureAddress(incoming, { sessionId: session.id, observationId: row.id, project: session.project })) {
+                return { success: false, error: "Import would reassign a capture event" };
+              }
+              retainedCaptures.add(row.captureKey);
+            }
           }
           const memories = await collectAll<Memory>(kv, KV.memories);
           const summaries = await kv.list<SessionSummary>(KV.summaries);
@@ -504,25 +601,23 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           // Collect observation deletes across all sessions, then run them in
           // one bounded pass: a runChunked nested inside a runChunked callback
           // multiplies in-flight deletes to chunk-size squared.
-          const obsDeletes: Array<{ sessionId: string; obsId: string; captureKey?: string }> = [];
-          await runChunked(obsBySession, async ({ session, obs }) => {
+          const obsDeletes = obsBySession.flatMap(({ session, obs }) =>
+            obs.map((o) => ({ sessionId: session.id, observationId: o.id, project: session.project, captureKey: o.captureKey })),
+          );
+          await runChunked(obsDeletes, async ({ sessionId, observationId, project, captureKey }) => {
+            if (!captureKey || !retainedCaptures.has(captureKey)) {
+              await markCaptureEventDeleted(kv, { id: observationId, sessionId, project, captureKey }, "replace");
+              await kv.delete(KV.observations(sessionId), observationId);
+            }
+            await unindexObservationSession(kv, observationId).catch(() => {});
+            getSearchIndex().remove(observationId);
+            vectorIndexRemove(observationId);
+          });
+          // Keep the session inventory intact until a retry no longer needs it to find observations.
+          await runChunked(existing, async (session) => {
             await kv.delete(KV.sessions, session.id);
             await kv.delete(KV.summaryRepairs, session.id);
-            await removeSessionFromProjectIndex(
-              kv,
-              session.project,
-              session.id,
-            ).catch(() => {});
-            for (const o of obs) {
-              obsDeletes.push({ sessionId: session.id, obsId: o.id, captureKey: o.captureKey });
-            }
-          });
-          await runChunked(obsDeletes, async (d) => {
-            await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey });
-            await kv.delete(KV.observations(d.sessionId), d.obsId);
-            await unindexObservationSession(kv, d.obsId).catch(() => {});
-            getSearchIndex().remove(d.obsId);
-            vectorIndexRemove(d.obsId);
+            await removeSessionFromProjectIndex(kv, session.project, session.id).catch(() => {});
           });
           await runChunked(memories, async (m) => {
             await kv.delete(KV.memories, m.id);
@@ -598,19 +693,25 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         for (const [sessionId, obs] of plannedObservations) {
           await runChunked(obs, async (o) => {
-            if (strategy === "skip") {
-              const existing = await kv
-                .get<CompressedObservation>(KV.observations(sessionId), o.id)
-                .catch(() => null);
-              if (existing) {
-                stats.skipped++;
-                return;
-              }
+            const receipt = o.captureKey && receiptsToRestore.get(o.captureKey);
+            const existing = strategy === "skip"
+              ? await kv.get<CompressedObservation>(KV.observations(sessionId), o.id)
+              : null;
+            if (existing) {
+              stats.skipped++;
+              if (!isCaptureKey(o.captureKey) || existing.captureKey !== o.captureKey || existing.sessionId !== sessionId) return;
+              if (!receipt && getSearchIndex().sessionOf(o.id) === sessionId) return;
+            } else {
+              await kv.set(KV.observations(sessionId), o.id, o);
+              stats.observations++;
             }
-            await kv.set(KV.observations(sessionId), o.id, o);
             await indexObservationSession(kv, o.id, sessionId).catch(() => {});
-            stats.observations++;
-            indexObs.push(o);
+            indexObs.push(existing ?? o);
+            if (receipt) {
+              // Clearing the marker before storing the row would allow a delayed capture to recreate it.
+              const { state, deletedAt, removedByReplace, ...restored } = receipt;
+              await kv.set(captureEventScope(receipt.key), receipt.key, restored);
+            }
           });
         }
 

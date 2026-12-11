@@ -15,6 +15,11 @@ export interface Session {
   agentId?: string;
 }
 
+export interface CaptureSessionForget {
+  epoch: string;
+  pending?: true;
+}
+
 export interface ProjectSessionIndexEntry {
   id: string;
   startedAt: string;
@@ -213,6 +218,7 @@ export interface HookPayload {
   eventId?: string;
   observationId?: string;
   captureKey?: string;
+  sessionForgetEpoch?: string;
 }
 
 export interface ProviderConfig {
