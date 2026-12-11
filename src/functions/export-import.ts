@@ -533,8 +533,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             });
             if (conflicts) return { success: false, error: "Import would reassign a capture event" };
           }
-          const planned = budgetImportedObservationSources(observations.map((row) => ({
+          const importedAt = Date.now();
+          const planned = budgetImportedObservationSources(observations.map(({ captureImportedAt: _previousImport, ...row }) => ({
             ...row, origin: importOrigin(row.origin, row.timestamp),
+            ...(isCaptureKey(row.captureKey) ? { captureImportedAt: importedAt } : {}),
           })), existing, strategy);
           if (!planned.success) return planned;
           plannedObservations.set(sessionId, planned.observations);

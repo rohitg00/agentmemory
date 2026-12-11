@@ -101,6 +101,14 @@ describe("durable observation lookup", () => {
     expect(f.observationLists()).toEqual([]);
   });
 
+  it("keeps a direct lookup fast when the stored capture key proves its identity", async () => {
+    const f = fixture();
+    const key = "cap_" + "a".repeat(40);
+    f.data.get(SCOPE)!.set(ID, { ...row(), captureKey: key });
+    expect(await f.observe(payload({ captureKey: key }))).toMatchObject({ existing: true, observationId: ID });
+    expect(f.observationLists()).toEqual([]);
+  });
+
   it("falls back to the session list when the point read fails", async () => {
     const f = fixture({ rejectPointRead: true });
     expect(await f.observe()).toMatchObject({ existing: true, observationId: ID });
@@ -114,6 +122,50 @@ describe("durable observation lookup", () => {
     expect(await f.observe()).toMatchObject({ existing: true, observationId: ID });
     expect(indexed.has("obs_wrong_id1")).toBe(false);
     expect(f.observationLists()).toHaveLength(1);
+  });
+
+  it("replays an imported capture under its original observation ID", async () => {
+    const f = fixture();
+    const key = "cap_" + "a".repeat(40);
+    const imported = { ...row(), captureKey: key, captureImportedAt: Date.now() };
+    f.data.get(SCOPE)!.set(ID, imported);
+    const before = structuredClone(f.data);
+    const result = await f.observe(payload({
+      observationId: "obs_new_replay", captureKey: key, hookType: "prompt_submit",
+      data: { prompt: "A replay must not record a second prompt" },
+    }));
+    expect(result).toEqual({
+      observationId: ID, deduplicated: true, existing: true, captureImportedAt: imported.captureImportedAt,
+    });
+    expect(indexed.has(ID)).toBe(false);
+    expect(f.data).toEqual(before);
+    expect(f.observationLists()).toHaveLength(1);
+  });
+
+  it("refuses an ambiguous or out-of-project imported capture key", async () => {
+    const f = fixture();
+    const key = "cap_" + "a".repeat(40);
+    const imported = { ...row(), captureKey: key, captureImportedAt: Date.now() };
+    f.data.get(SCOPE)!.set(ID, imported);
+    const replay = payload({ observationId: "obs_new_replay", captureKey: key });
+    const source = f.data.get(SCOPE)!;
+    expect(await f.observe({ ...replay, project: "other" })).toMatchObject({ success: false });
+    expect(source.has("obs_new_replay")).toBe(false);
+    source.set("obs_duplicate1", { ...imported, id: "obs_duplicate1" });
+    expect(await f.observe(replay)).toMatchObject({ success: false });
+    expect(source.has("obs_new_replay")).toBe(false);
+    expect(indexed.size).toBe(0);
+  });
+
+  it("keeps the configured retention window for imported capture keys", async () => {
+    const f = fixture();
+    vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
+    const key = "cap_" + "a".repeat(40);
+    f.data.get(SCOPE)!.set(ID, { ...row(), captureKey: key, captureImportedAt: Date.now() - 3601_000 });
+    const replayId = "obs_new_replay";
+    expect(await f.observe(payload({ observationId: replayId, captureKey: key })))
+      .toMatchObject({ observationId: replayId });
+    expect(f.data.get(SCOPE)!.has(replayId)).toBe(true);
   });
 
   it("writes a new durable observation after one session list", async () => {

@@ -123,6 +123,7 @@ export interface CompressedObservation {
   agentId?: string;
   origin?: Origin;
   captureKey?: string;
+  captureImportedAt?: number;
   compressedAt?: string;
   compression?: ObservationCompression;
 }
