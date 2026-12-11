@@ -15,6 +15,8 @@ export interface CompletedEvent {
   attempts: number;
   state?: "deleted";
   deletedAt?: string;
+  removedByReplace?: true;
+  sessionForgetEpoch?: string;
 }
 
 export function captureEventShard(key: string): string {
@@ -31,25 +33,27 @@ export function isCaptureKey(value: unknown): value is string {
 
 export async function markCaptureEventDeleted(
   kv: StateKV,
-  observation: { id: string; sessionId?: string; captureKey?: unknown } | null | undefined,
+  observation: { id: string; sessionId?: string; project?: string; captureKey?: unknown } | null | undefined,
+  removal?: "replace",
 ): Promise<void> {
   const key = observation?.captureKey;
   if (!observation || !isCaptureKey(key)) return;
   const scope = captureEventScope(key);
   const existing = await kv.get<CompletedEvent>(scope, key);
-  if (existing?.state === "deleted") return;
+  if (existing?.state === "deleted" && (removal === "replace" || existing.removedByReplace !== true)) return;
   const now = new Date().toISOString();
   const marker: CompletedEvent = {
     key,
     eventId: existing?.eventId ?? "",
     sessionId: existing?.sessionId ?? observation.sessionId ?? "",
-    project: existing?.project ?? "",
+    project: existing?.project || observation.project || "",
     observationId: existing?.observationId || observation.id,
     acceptedAt: existing?.acceptedAt ?? now,
     completedAt: existing?.completedAt ?? now,
     attempts: existing?.attempts ?? 0,
     state: "deleted",
     deletedAt: now,
+    ...(removal === "replace" ? { removedByReplace: true, sessionForgetEpoch: existing?.sessionForgetEpoch } : {}),
   };
   await kv.set(scope, key, marker);
 }

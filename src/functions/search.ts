@@ -2,7 +2,7 @@ import type { IIIClient } from 'iii-sdk'
 import type { GraphObservationAuthorization } from "./graph-retrieval.js";
 import type { HybridSearchRequest } from "../state/hybrid-search.js";
 import type { IndexPersistenceStatus } from "../state/index-persistence.js";
-import type { CompressedObservation, Memory, SearchResult, Session } from '../types.js'
+import type { CaptureSessionForget, CompressedObservation, Memory, SearchResult, Session } from '../types.js'
 import { KV } from '../state/schema.js'
 import { StateKV, collectAll } from '../state/kv.js'
 import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLayer, type SearchResultLayer } from "../state/search-layer.js";
@@ -234,23 +234,29 @@ export async function indexMemory(kv: StateKV, memory: Memory): Promise<void> {
         error: err instanceof Error ? err.message : String(err),
       })
     }
-    return current
+    return { memory: current, revision: getSearchIndex().watchRevision(current.id) }
   })
   if (!snapshot) return
-  const sessionId = snapshot.sessionIds?.[0] ?? "memory"
-  await vectorIndexAddGuarded(
-    memory.id,
-    sessionId,
-    observationEmbedText({ title: snapshot.title, narrative: snapshot.content, concepts: snapshot.concepts }),
-    { kind: "memory", logId: memory.id },
-    (embedding, isCurrent) => withKeyedLocks(locks, async () => {
-      const current = await kv.get<Memory>(KV.memories, memory.id).catch(() => null)
-      if (!isCurrent() || !current || current.isLatest === false || current.updatedAt !== snapshot.updatedAt) return false
-      vectorIndex?.add(memory.id, sessionId, embedding)
-      scheduleIndexSave()
-      return true
-    }),
-  )
+  const { memory: currentMemory, revision } = snapshot
+  const sessionId = currentMemory.sessionIds?.[0] ?? "memory"
+  try {
+    if (!revision.isCurrent()) return
+    await vectorIndexAddGuarded(
+      memory.id,
+      sessionId,
+      observationEmbedText({ title: currentMemory.title, narrative: currentMemory.content, concepts: currentMemory.concepts }),
+      { kind: "memory", logId: memory.id },
+      (embedding, isCurrent) => withKeyedLocks(locks, async () => {
+        const current = await kv.get<Memory>(KV.memories, memory.id).catch(() => null)
+        if (!isCurrent() || !current || current.isLatest === false || current.updatedAt !== currentMemory.updatedAt) return false
+        vectorIndex?.add(memory.id, sessionId, embedding)
+        scheduleIndexSave()
+        return true
+      }),
+    )
+  } finally {
+    revision.release()
+  }
 }
 
 export async function vectorIndexAddGuarded(
@@ -410,6 +416,31 @@ function getRebuildEmbedBatchSize(): number {
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_REBUILD_EMBED_BATCH
 }
 
+interface StoredObservationBatch {
+  kv: StateKV
+  idsBySession: ReadonlyMap<string, readonly string[]>
+}
+
+interface StoredMemoryBatch {
+  kv: StateKV
+  ids: readonly string[]
+}
+
+async function withCurrentMemories<T>(kv: StateKV, ids: readonly string[], publish: (rows: Memory[]) => T): Promise<T> {
+  if (ids.length === 0) return publish([])
+  return withReentrantKeyedLock("mem:remember", async () => {
+    const current: Memory[] = []
+    for (let offset = 0; offset < ids.length; offset += 20) {
+      const chunk = ids.slice(offset, offset + 20)
+      const rows = await Promise.all(chunk.map(id => kv.get<Memory>(KV.memories, id)))
+      for (const [index, row] of rows.entries()) {
+        if (row && row.id === chunk[index]) current.push(row)
+      }
+    }
+    return publish(current)
+  })
+}
+
 // Shared BM25 + batched-vector indexing for a set of records. The full
 // rebuild and every import path (export-import, jsonl replay) funnel
 // through this so they index identically and none can silently skip the
@@ -418,27 +449,34 @@ function getRebuildEmbedBatchSize(): number {
 // the vector enqueue entirely, so a keyless install never allocates embed
 // jobs it would immediately discard.
 export async function indexRecords(
-  observations: CompressedObservation[],
-  memories: Memory[],
+  observations: CompressedObservation[] | StoredObservationBatch,
+  memories: Memory[] | StoredMemoryBatch,
 ): Promise<number> {
   const idx = getSearchIndex()
   const vectorEnabled = Boolean(vectorIndex && currentEmbeddingProvider)
   const batchSize = getRebuildEmbedBatchSize()
   const revisions = new Map<Memory | CompressedObservation, SearchIndexRevision>()
+  const published: CompressedObservation[] = []
+  const publishedMemories: Memory[] = []
   let count = 0
-  for (const memory of memories) {
-    if (memory.isLatest === false || !memory.title || !memory.content) continue
+  const addMemory = (memory: Memory) => {
+    if (memory.isLatest === false || !memory.title || !memory.content) return
     idx.add(memoryToObservation(memory), "memory")
-    if (vectorEnabled) revisions.set(memory, idx.watchRevision(memory.id))
+    if (vectorEnabled) {
+      revisions.set(memory, idx.watchRevision(memory.id))
+      publishedMemories.push(memory)
+    }
     count++
   }
-  for (const obs of observations) {
-    if (!obs.title || !obs.narrative) continue
+  const addObservation = (obs: CompressedObservation) => {
+    if (!obs.title || !obs.narrative) return
     idx.add(obs)
-    if (vectorEnabled) revisions.set(obs, idx.watchRevision(obs.id))
+    if (vectorEnabled) {
+      revisions.set(obs, idx.watchRevision(obs.id))
+      published.push(obs)
+    }
     count++
   }
-  if (count > 0) scheduleIndexSave()
   const pending: VectorBackfillJob[] = []
   const flush = async (): Promise<void> => {
     if (pending.length === 0) return
@@ -450,7 +488,33 @@ export async function indexRecords(
     if (pending.length >= batchSize) await flush()
   }
   try {
-    for (const memory of memories) {
+    if (Array.isArray(memories)) {
+      for (const memory of memories) addMemory(memory)
+    } else {
+      await withCurrentMemories(memories.kv, memories.ids, rows => rows.forEach(addMemory))
+    }
+    if (Array.isArray(observations)) {
+      for (const obs of observations) addObservation(obs)
+    } else {
+      const { kv, idsBySession } = observations
+      for (const [sessionId, ids] of idsBySession) {
+        await withReentrantKeyedLock(`obs:${sessionId}`, async () => {
+          const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId)
+          if (forgotten?.codexExclusion || forgotten?.pending) return
+          const scope = KV.observations(sessionId)
+          for (let offset = 0; offset < ids.length; offset += 20) {
+            const chunk = ids.slice(offset, offset + 20)
+            const rows = await Promise.all(chunk.map(id => kv.get<CompressedObservation>(scope, id)))
+            for (const [index, row] of rows.entries()) {
+              if (row && row.id === chunk[index] && row.sessionId === sessionId) addObservation(row)
+            }
+          }
+        })
+      }
+    }
+    if (count > 0) scheduleIndexSave()
+    // Send vector work after the locks are released, guarded by the revisions above.
+    for (const memory of publishedMemories) {
       const revision = revisions.get(memory)
       if (!revision?.isCurrent()) continue
       await enqueue({
@@ -460,7 +524,7 @@ export async function indexRecords(
         context: { kind: "memory", logId: memory.id },
       })
     }
-    for (const obs of observations) {
+    for (const obs of published) {
       const revision = revisions.get(obs)
       if (!revision?.isCurrent()) continue
       await enqueue({
@@ -556,7 +620,7 @@ export async function rebuildIndex(kv: StateKV): Promise<number> {
     logger.warn('rebuildIndex: failed to load observations for sessions', { failedSessions })
   }
 
-  indexed += await indexRecords([], memories)
+  indexed += await indexRecords([], { kv, ids: memories.map(memory => memory.id) })
   if (memoriesLoaded) memoryIndexReady = true
   return indexed
 }
@@ -644,12 +708,11 @@ async function demoteInterruptedSupersedes(kv: StateKV, pairs: Array<{ id: strin
   await recordAudit(kv, "heal", "mem::rebuild-keyword-index", demoted, { reason: "interrupted_supersede" }).catch(() => {})
 }
 
-function setAsideInterruptedSupersedes(kv: StateKV, memories: Memory[]): Set<string> {
+function setAsideInterruptedSupersedes(memories: Memory[]) {
   const interrupted = supersededButLatest(memories)
   const ids = new Set(interrupted.map((pair) => pair.id))
   for (const id of ids) unindexMemory(id)
-  if (interrupted.length > 0) void demoteInterruptedSupersedes(kv, interrupted)
-  return ids
+  return { interrupted, ids }
 }
 
 async function runKeywordRebuild(
@@ -696,19 +759,30 @@ async function runKeywordRebuild(
   const listDeadline = performance.now() + LIST_RETRY_BUDGET_MS
   const memories = await listWithRetry<Memory>(kv, KV.memories, 'rebuildKeywordIndex: memories', listDeadline)
   const sessions = await listWithRetry<Session>(kv, KV.sessions, 'rebuildKeywordIndex: sessions', listDeadline)
-  if (memories === null) {
+  if (memories !== null) {
+    try {
+      const interrupted = await withCurrentMemories(kv, memories.map(memory => memory.id), active => {
+        const { interrupted, ids } = setAsideInterruptedSupersedes(active)
+        for (const memory of active) {
+          if (memory.isLatest === false || ids.has(memory.id)) continue
+          if (!memory.title || !memory.content) continue
+          idx.add(memoryToObservation(memory), "memory")
+          consider(memory.id, memory.sessionIds?.[0] ?? 'memory', observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }), memory.createdAt, "memory")
+          documents++
+        }
+        return interrupted
+      })
+      if (interrupted.length > 0) void demoteInterruptedSupersedes(kv, interrupted)
+      memoriesLoaded = true
+    } catch (err) {
+      logger.warn('rebuildKeywordIndex: failed to recheck current memories', {
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+  if (!memoriesLoaded) {
     bm25RebuildIncomplete = true
     keywordRetry.memories = true
-  } else {
-    memoriesLoaded = true
-    const interruptedIds = setAsideInterruptedSupersedes(kv, memories)
-    for (const memory of memories) {
-      if (memory.isLatest === false || interruptedIds.has(memory.id)) continue
-      if (!memory.title || !memory.content) continue
-      idx.add(memoryToObservation(memory), "memory")
-      consider(memory.id, memory.sessionIds?.[0] ?? 'memory', observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }), memory.createdAt, "memory")
-      documents++
-    }
   }
 
   if (sessions === null) {
@@ -861,15 +935,21 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
       const memories = await collectAll<Memory>(kv, KV.memories).catch(() => null)
       if (!current()) return
       if (memories) {
-        const interruptedIds = setAsideInterruptedSupersedes(kv, memories)
-        for (const memory of memories) {
-          if (memory.isLatest === false || interruptedIds.has(memory.id)) continue
-          if (!memory.title || !memory.content || idx.has(memory.id)) continue
-          idx.add(memoryToObservation(memory), "memory")
-          added++
-        }
-        keywordRetry.memories = false
-        memoryIndexReady = true
+        const interrupted = await withCurrentMemories(kv, memories.map(memory => memory.id), active => {
+          if (!current()) return []
+          const { interrupted, ids } = setAsideInterruptedSupersedes(active)
+          for (const memory of active) {
+            if (memory.isLatest === false || ids.has(memory.id)) continue
+            if (!memory.title || !memory.content || idx.has(memory.id)) continue
+            idx.add(memoryToObservation(memory), "memory")
+            added++
+          }
+          keywordRetry.memories = false
+          memoryIndexReady = true
+          return interrupted
+        })
+        if (!current()) return
+        if (interrupted.length > 0) void demoteInterruptedSupersedes(kv, interrupted)
       }
     }
     if (keywordRetry.sessionList) {

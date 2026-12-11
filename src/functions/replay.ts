@@ -1,10 +1,12 @@
 import { homedir } from "node:os";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { resolve, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { allowedFileRoots, confinePath } from "./path-guard.js";
 import { scrubRecord } from "./privacy.js";
 import type { IIIClient } from "iii-sdk";
 import type {
+  CaptureSessionForget,
   CompressedObservation,
   Crystal,
   Lesson,
@@ -27,6 +29,8 @@ import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
+
+const IMPORT_WRITE_BATCH_SIZE = 20;
 
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
@@ -99,6 +103,7 @@ async function deriveCrystalAndLessons(
   rawObs: RawObservation[],
   compressed: CompressedObservation[],
   firstPrompt: string | undefined,
+  forgetEpoch: string | undefined,
 ): Promise<void> {
   if (rawObs.length === 0) return;
   const createdAt = new Date().toISOString();
@@ -131,83 +136,108 @@ async function deriveCrystalAndLessons(
     }
   }
 
-  const lessonEntries = Array.from(lessonMatches.values()).slice(0, 20);
-  const lessonIds: string[] = [];
-  for (const content of lessonEntries) {
-    // Content-addressed ID so re-importing the same JSONL does not
-    // duplicate lessons. fingerprintId hashes the normalized content,
-    // giving a stable lesson_xxx for identical text.
-    const lessonId = fingerprintId("lesson", content.trim().toLowerCase());
-    try {
-      const live = await withKeyedLock(lessonLockKey(lessonId), async () => {
-        const existing = await kv.get<Lesson>(KV.lessons, lessonId);
-        if (existing?.deleted) return false;
-        if (existing) {
-          const existingSources = existing.sourceIds || [];
-          const existingTags = existing.tags || [];
-          const newEvidence = !existingSources.includes(sessionId);
-          if (newEvidence || !existingTags.includes("auto-import")) {
-            const merged: Lesson = {
-              ...existing,
-              sourceIds: newEvidence ? [...existingSources, sessionId] : existingSources,
-              tags: existingTags.includes("auto-import") ? existingTags : [...existingTags, "auto-import"],
-              reinforcements: existing.reinforcements || 0,
-              updatedAt: createdAt,
-            };
-            if (newEvidence) reinforceLesson(merged);
-            await kv.set(KV.lessons, lessonId, merged);
-          }
-        } else {
-          const lesson: Lesson = {
-            id: lessonId,
-            content,
-            context: firstPrompt || project,
-            confidence: 0.4,
-            reinforcements: 0,
-            source: "consolidation",
-            sourceIds: [sessionId],
-            project,
-            tags: ["auto-import"],
-            createdAt,
-            updatedAt: createdAt,
-            decayRate: 0.05,
-          };
-          await kv.set(KV.lessons, lessonId, lesson);
-        }
-        return true;
-      });
-      if (live) lessonIds.push(lessonId);
-    } catch {}
-  }
-  if (lessonIds.length > 0) resetLessonIndex();
-
-  // Content-addressed on sessionId so re-importing the same session
-  // upserts the crystal in place instead of creating a new one.
+  // Get the prior crystal before opening the write phase. Deletion may finish
+  // during this read, so establish the source's liveness only after it returns.
   const crystalId = fingerprintId("crystal", sessionId);
-  const narrativePreview = firstPrompt
-    ? firstPrompt.slice(0, 300)
-    : compressed
-        .slice(0, 5)
-        .map((c) => c.narrative || c.title)
-        .filter(Boolean)
-        .join(" · ")
-        .slice(0, 300);
+  await withKeyedLock(`crystal:${crystalId}`, async () => {
+    const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId).catch(() => undefined);
+    await withKeyedLock(`obs:${sessionId}`, async () => {
+      const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
+      if (forgotten?.codexExclusion || forgotten?.pending || forgotten?.epoch !== forgetEpoch ||
+          !await kv.get<Session>(KV.sessions, sessionId)) return;
+      const scope = KV.observations(sessionId);
+      for (let offset = 0; offset < compressed.length; offset += IMPORT_WRITE_BATCH_SIZE) {
+        const expected = compressed.slice(offset, offset + IMPORT_WRITE_BATCH_SIZE);
+        const rows = await Promise.all(expected.map(row => kv.get<CompressedObservation>(scope, row.id)));
+        for (const [index, row] of rows.entries()) {
+          if (!row || row.sessionId !== sessionId) return;
+          // KV transports JSON, which omits undefined optional properties.
+          const current: unknown = JSON.parse(JSON.stringify(row));
+          const replayed: unknown = JSON.parse(JSON.stringify(expected[index]));
+          if (!isDeepStrictEqual(current, replayed)) return;
+        }
+      }
+      const lessonEntries = Array.from(lessonMatches.values()).slice(0, 20);
+      const lessonIds: string[] = [];
+      for (const content of lessonEntries) {
+        // Content-addressed ID so re-importing the same JSONL does not
+        // duplicate lessons. fingerprintId hashes the normalized content,
+        // giving a stable lesson_xxx for identical text.
+        const lessonId = fingerprintId("lesson", content.trim().toLowerCase());
+        try {
+          const live = await withKeyedLock(lessonLockKey(lessonId), async () => {
+            const existing = await kv.get<Lesson>(KV.lessons, lessonId);
+            if (existing?.deleted) return false;
+            if (existing) {
+              const existingSources = existing.sourceIds || [];
+              const existingTags = existing.tags || [];
+              const newEvidence = !existingSources.includes(sessionId);
+              if (newEvidence || !existingTags.includes("auto-import")) {
+                const merged: Lesson = {
+                  ...existing,
+                  sourceIds: newEvidence ? [...existingSources, sessionId] : existingSources,
+                  tags: existingTags.includes("auto-import") ? existingTags : [...existingTags, "auto-import"],
+                  reinforcements: existing.reinforcements || 0,
+                  updatedAt: createdAt,
+                };
+                if (newEvidence) reinforceLesson(merged);
+                await kv.set(KV.lessons, lessonId, merged);
+              }
+            } else {
+              const lesson: Lesson = {
+                id: lessonId,
+                content,
+                context: firstPrompt || project,
+                confidence: 0.4,
+                reinforcements: 0,
+                source: "consolidation",
+                sourceIds: [sessionId],
+                project,
+                tags: ["auto-import"],
+                createdAt,
+                updatedAt: createdAt,
+                decayRate: 0.05,
+              };
+              await kv.set(KV.lessons, lessonId, lesson);
+            }
+            return true;
+          });
+          if (live) lessonIds.push(lessonId);
+        } catch {}
+      }
+      if (lessonIds.length > 0) resetLessonIndex();
 
-  try {
-    const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId);
-    const crystal: Crystal = {
-      id: crystalId,
-      narrative: narrativePreview || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
-      keyOutcomes: Array.from(tools).slice(0, 8),
-      filesAffected: Array.from(files).slice(0, 20),
-      lessons: lessonIds,
-      sourceActionIds: existingCrystal?.sourceActionIds ?? [],
+      const narrativePreview = firstPrompt
+        ? firstPrompt.slice(0, 300)
+        : compressed
+            .slice(0, 5)
+            .map((c) => c.narrative || c.title)
+            .filter(Boolean)
+            .join(" · ")
+            .slice(0, 300);
+
+      try {
+        if (existingCrystal === undefined) return;
+        const crystal: Crystal = {
+          id: crystalId,
+          narrative: narrativePreview || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
+          keyOutcomes: Array.from(tools).slice(0, 8),
+          filesAffected: Array.from(files).slice(0, 20),
+          lessons: lessonIds,
+          sourceActionIds: existingCrystal?.sourceActionIds ?? [],
+          sessionId,
+          project,
+          createdAt: existingCrystal?.createdAt ?? createdAt,
+        };
+        await kv.set(KV.crystals, crystalId, crystal);
+      } catch {}
+    });
+  }).catch(err => {
+    logger.warn("Replay derivation failed", {
       sessionId,
-      project,
-      createdAt: existingCrystal?.createdAt ?? createdAt,
-    };
-    await kv.set(KV.crystals, crystalId, crystal);
-  } catch {}
+      error: err instanceof Error ? err.message : String(err),
+    });
+  });
 }
 
 function isRawShape(o: unknown): o is RawObservation {
@@ -450,10 +480,15 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           return synthetic;
         });
         const committed = await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
+          const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, parsed.sessionId);
+          if (forgotten?.codexExclusion) return { success: false as const, error: "Codex session is excluded" };
+          const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
+          if (existing?.semanticGraphCompletionVersion === 1) {
+            return { success: false as const, error: "Replay cannot replace imported Codex text history" };
+          }
           const existingRows = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
           const planned = budgetImportedObservationSources(incoming, existingRows);
           if (!planned.success) return planned;
-          const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
           const sessionRow: Session = existing ?? {
             id: parsed.sessionId,
             project: parsed.project,
@@ -474,28 +509,28 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           if (!sessionRow.tags?.includes("jsonl-import")) sessionRow.tags = [...(sessionRow.tags || []), "jsonl-import"];
           if (!sessionRow.firstPrompt && firstPrompt) sessionRow.firstPrompt = firstPrompt;
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
-          for (let i = 0; i < planned.observations.length; i += 20) {
-            const batch = planned.observations.slice(i, i + 20);
+          for (let i = 0; i < planned.observations.length; i += IMPORT_WRITE_BATCH_SIZE) {
+            const batch = planned.observations.slice(i, i + IMPORT_WRITE_BATCH_SIZE);
             const results = await Promise.allSettled(batch.map((obs) => kv.set(KV.observations(parsed.sessionId), obs.id, obs)));
             const failure = results.find((result) => result.status === "rejected");
             if (failure) throw failure.reason;
           }
-          return { ...planned, sessionRow, added };
+          await addSessionToProjectIndex(kv, sessionRow.project, {
+            id: sessionRow.id,
+            startedAt: sessionRow.startedAt,
+            ...(sessionRow.agentId ? { agentId: sessionRow.agentId } : {}),
+          }).catch(() => {});
+          return { ...planned, added, forgetEpoch: forgotten?.epoch };
         });
         if (!committed.success) return { ...committed, imported: sessionIds.length, sessionIds, observations: observationCount };
-        const { sessionRow, observations: compressed } = committed;
+        const { observations: compressed } = committed;
         sourceTruncated += committed.sourceTruncated;
         sourceOmitted += committed.sourceOmitted;
-        await addSessionToProjectIndex(kv, sessionRow.project, {
-          id: sessionRow.id,
-          startedAt: sessionRow.startedAt,
-          ...(sessionRow.agentId ? { agentId: sessionRow.agentId } : {}),
-        }).catch(() => {});
 
         // BM25 + vector in one path so jsonl-imported observations are
         // reachable by semantic search, not just keyword.
         try {
-          await indexRecords(compressed, []);
+          await indexRecords({ kv, idsBySession: new Map([[parsed.sessionId, compressed.map(row => row.id)]]) }, []);
         } catch (err) {
           logger.warn("Import indexing failed; restart rebuild will recover", {
             error: err instanceof Error ? err.message : String(err),
@@ -511,6 +546,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           parsed.observations,
           compressed,
           firstPrompt,
+          committed.forgetEpoch,
         );
       }
 
