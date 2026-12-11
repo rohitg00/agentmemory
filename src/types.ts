@@ -15,6 +15,21 @@ export interface Session {
   agentId?: string;
 }
 
+export interface CodexSessionExclusion {
+  version: 1;
+  id: string;
+  sessionId: string;
+  project: string;
+  forgottenAt: string;
+  match: { kind: "session" };
+}
+
+export interface CaptureSessionForget {
+  epoch: string;
+  pending?: true;
+  codexExclusion?: CodexSessionExclusion;
+}
+
 export interface ProjectSessionIndexEntry {
   id: string;
   startedAt: string;
@@ -118,6 +133,7 @@ export interface CompressedObservation {
   agentId?: string;
   origin?: Origin;
   captureKey?: string;
+  captureImportedAt?: number;
   compressedAt?: string;
   compression?: ObservationCompression;
 }
@@ -213,6 +229,7 @@ export interface HookPayload {
   eventId?: string;
   observationId?: string;
   captureKey?: string;
+  sessionForgetEpoch?: string;
 }
 
 export interface ProviderConfig {
@@ -405,8 +422,26 @@ export interface ExportCollectionPagination {
   hasMore: boolean;
 }
 
+export interface CodexArchivedMemoryState {
+  version: 1;
+  id: string;
+  target: { kind: "memory"; id: string };
+  project: string;
+  state: "archived";
+  revision: number;
+  changedAt: string;
+  reason: string;
+  auditId: string;
+  targetDigest: string;
+}
+
+export interface CodexArchivedMemory {
+  memory: Memory;
+  archive: CodexArchivedMemoryState;
+}
+
 export interface ExportData {
-  version: "0.3.0" | "0.4.0" | "0.5.0" | "0.6.0" | "0.6.1" | "0.7.0" | "0.7.2" | "0.7.3" | "0.7.4" | "0.7.5" | "0.7.6" | "0.7.7" | "0.7.9" | "0.8.0" | "0.8.1" | "0.8.2" | "0.8.3" | "0.8.4" | "0.8.5" | "0.8.6" | "0.8.7" | "0.8.8" | "0.8.9" | "0.8.10" | "0.8.11" | "0.8.12" | "0.8.13" | "0.9.0" | "0.9.1" | "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10" | "0.9.11" | "0.9.12" | "0.9.13" | "0.9.14" | "0.9.15" | "0.9.16" | "0.9.17" | "0.9.18" | "0.9.19" | "0.9.20" | "0.9.21" | "0.9.22" | "0.9.23" | "0.9.24" | "0.9.25" | "0.9.26" | "0.9.27" | "0.9.28" | "0.9.29" | "0.9.30" | "0.9.31" | "0.9.32" | "0.9.33" | "0.9.34" | "0.9.35";
+  version: "0.3.0" | "0.4.0" | "0.5.0" | "0.6.0" | "0.6.1" | "0.7.0" | "0.7.2" | "0.7.3" | "0.7.4" | "0.7.5" | "0.7.6" | "0.7.7" | "0.7.9" | "0.8.0" | "0.8.1" | "0.8.2" | "0.8.3" | "0.8.4" | "0.8.5" | "0.8.6" | "0.8.7" | "0.8.8" | "0.8.9" | "0.8.10" | "0.8.11" | "0.8.12" | "0.8.13" | "0.9.0" | "0.9.1" | "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10" | "0.9.11" | "0.9.12" | "0.9.13" | "0.9.14" | "0.9.15" | "0.9.16" | "0.9.17" | "0.9.18" | "0.9.19" | "0.9.20" | "0.9.21" | "0.9.22" | "0.9.23" | "0.9.24" | "0.9.25" | "0.9.26" | "0.9.27" | "0.9.28" | "0.9.29" | "0.9.30" | "0.9.31" | "0.9.32" | "0.9.33" | "0.9.34" | "0.9.35" | typeof import("./version.js").CODEX_LIFECYCLE_V1 | typeof import("./version.js").CODEX_LIFECYCLE_V2;
   exportedAt: string;
   sessions: Session[];
   observations: Record<string, CompressedObservation[]>;
@@ -429,6 +464,8 @@ export interface ExportData {
   lessons?: Lesson[];
   insights?: Insight[];
   accessLogs?: AccessLogExport[];
+  codexCaptureExclusions?: CodexSessionExclusion[];
+  archiveStates?: CodexArchivedMemoryState[];
   pagination?: ExportPagination;
   collectionPagination?: ExportCollectionPagination;
 }

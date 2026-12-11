@@ -2,7 +2,7 @@ import { InvocationError, TriggerAction, type IIIClient } from "iii-sdk";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
-import type { Session, CompressedObservation, HookPayload, CommitLink, SessionSummary, HealthSnapshot, AuditQueryResult, AuditMigrationState, Lesson } from "../types.js";
+import type { Session, CompressedObservation, HookPayload, CommitLink, SessionSummary, HealthSnapshot, AuditQueryResult, AuditMigrationState, Lesson, CaptureSessionForget } from "../types.js";
 import { AUDIT_MIGRATION_STATE_KEY, recordAudit } from "../functions/audit.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { KV } from "../state/schema.js";
@@ -1215,6 +1215,8 @@ export function registerApiTriggers(
         ...(agentId ? { agentId } : {}),
       };
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
+        const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
+        if (forgotten?.codexExclusion) return null;
         const existing = await kv.get<Session>(KV.sessions, sessionId);
         const merged: Session = {
           ...freshSession,
@@ -1226,6 +1228,7 @@ export function registerApiTriggers(
         await kv.set(KV.sessions, sessionId, merged);
         return merged;
       });
+      if (!session) return { status_code: 409, body: { error: "Codex session is excluded" } };
       await addSessionToProjectIndex(kv, project, {
         id: sessionId,
         startedAt: session.startedAt,

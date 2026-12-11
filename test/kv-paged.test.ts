@@ -48,6 +48,21 @@ const seed = (store: Map<string, Map<string, unknown>>, scope: string, entries: 
 const id = (time36: string, suffix: string) => `mem_x_kwghexc${time36}_${suffix}`;
 
 describe("StateKV paged reads", () => {
+  it("does not allow active and archived copies of the same memory even with two simultaneous writes", async () => {
+    const store = new Map();
+    const kv = new StateKV(fakeSdk(store, { slow: 1 }) as never);
+    const row = { id: "same-memory", content: "Synthetic example" };
+    const results = await Promise.allSettled([
+      kv.set(KV.archivedMemories, row.id, { memory: row, archive: { state: "archived" } }),
+      kv.set(KV.memories, row.id, row),
+    ]);
+    expect(results.map(result => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect(await kv.get(KV.memories, row.id)).toBeNull();
+    expect(await kv.get(KV.archivedMemories, row.id)).toMatchObject({ memory: row });
+    await expect(kv.update(KV.memories, row.id, [{ type: "set", path: "content", value: "Reappears" }]))
+      .rejects.toThrow("Cannot write a memory in both active and archived state");
+  });
+
   it("listKeys accepts both {keys} and bare-array responses", async () => {
     const store = new Map();
     seed(store, KV.insights, { a: { id: "a" }, b: { id: "b" } });

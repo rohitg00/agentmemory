@@ -12,13 +12,14 @@ import type {
   GraphEdge,
   CompressedObservation,
   AccessLogExport,
+  CaptureSessionForget,
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
@@ -193,35 +194,56 @@ export function registerSnapshotFunction(
           accessLogs?: AccessLogExport[];
         };
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
+        const assertSessionCanRestore = async (sessionId: string) => {
+          const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
+          if (forgotten?.codexExclusion) throw new Error("Snapshot targets an excluded Codex session");
+        };
+        const sessionIds = new Set([...Object.keys(archive.observations ?? {}), ...(archive.sessions ?? []).map(row => row.id)]);
+        for (const sessionId of sessionIds) await assertSessionCanRestore(sessionId);
+
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         let restoreError: unknown;
         try {
-          if (archive.sessions) {
-            for (const session of archive.sessions) {
-              await withKeyedLock(`obs:${session.id}`, () =>
-                kv.set(KV.sessions, session.id, session),
-              );
-              const project = session.project;
-              const startedAt = session.startedAt;
-              if (typeof project === "string" && typeof startedAt === "string") {
-                const agentId = session.agentId;
-                await addSessionToProjectIndex(kv, project, {
-                  id: session.id,
-                  startedAt,
-                  ...(typeof agentId === "string" ? { agentId } : {}),
-                }).catch(() => {});
+          const restoreSessionsAndMemories = async () => {
+            for (const memory of archive.memories ?? []) {
+              if (await kv.get(KV.archivedMemories, memory.id)) {
+                throw new Error("Snapshot targets an archived memory");
               }
             }
-          }
-          for (const memory of archive.memories ?? []) {
-            await kv.set(KV.memories, memory.id, memory);
-            getSearchIndex().remove(memory.id);
-            vectorIndexRemove(memory.id);
-            memoryIds.add(memory.id);
+            if (archive.sessions) {
+              for (const session of archive.sessions) {
+                await withKeyedLock(`obs:${session.id}`, async () => {
+                  await assertSessionCanRestore(session.id);
+                  await kv.set(KV.sessions, session.id, session);
+                });
+                const project = session.project;
+                const startedAt = session.startedAt;
+                if (typeof project === "string" && typeof startedAt === "string") {
+                  const agentId = session.agentId;
+                  await addSessionToProjectIndex(kv, project, {
+                    id: session.id,
+                    startedAt,
+                    ...(typeof agentId === "string" ? { agentId } : {}),
+                  }).catch(() => {});
+                }
+              }
+            }
+            for (const memory of archive.memories ?? []) {
+              await kv.set(KV.memories, memory.id, memory);
+              getSearchIndex().remove(memory.id);
+              vectorIndexRemove(memory.id);
+              memoryIds.add(memory.id);
+            }
+          };
+          if (archive.memories?.length) {
+            await withReentrantKeyedLock("mem:remember", restoreSessionsAndMemories);
+          } else {
+            await restoreSessionsAndMemories();
           }
           for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
             await withKeyedLock(`obs:${sessionId}`, async () => {
+              await assertSessionCanRestore(sessionId);
               for (const observation of observations) {
                 await kv.set(KV.observations(sessionId), observation.id, observation);
                 getSearchIndex().remove(observation.id);
