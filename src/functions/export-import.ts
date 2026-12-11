@@ -43,7 +43,14 @@ import {
 import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
 import { isDeepStrictEqual } from "node:util";
-import { checkCodexLifecycleImport, codexHistoryCaptureKey, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
+import {
+  checkCodexLifecycleImport,
+  codexHistoryCaptureKey,
+  codexHistoryPreviewRevision,
+  firstCodexHistoryPrompt,
+  type CodexHistoryPreviewPending,
+  type SessionWithCodexBinding,
+} from "./codex-lifecycle-import.js";
 import { checkCodexArchiveImport } from "./codex-archive-import.js";
 import { recordAudit } from "./audit.js";
 import {
@@ -201,7 +208,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           stoppedAt: collection,
         };
       };
-      const allSessions = await kv.list<Session>(KV.sessions);
+      const allSessions = await kv.list<SessionWithCodexBinding>(KV.sessions);
       const sessionWindow = maxSessions !== undefined
         ? allSessions.slice(offset, offset + maxSessions)
         : allSessions;
@@ -235,12 +242,39 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const observations: Record<string, CompressedObservation[]> = {};
       const historyCounts = new Map<string, number>();
       for (const session of paginatedSessions) {
-        let obs = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
-        if (session.semanticGraphCompletionVersion === 1 && session.semanticGraphStatus === "pending") {
-          historyCounts.set(session.id, obs.length);
-          obs = obs.map(portableHistoryObservation);
-        } else if (obs.some(row => row?.codexSource !== undefined)) {
-          return { success: false, error: "Cannot export imported Codex text history without its session binding" };
+        if (session.codexHistoryPreviewPending) {
+          return { success: false, error: "Codex history preview import is incomplete; retry the original backup" };
+        }
+        const history = session.semanticGraphCompletionVersion === 1 && session.semanticGraphStatus === "pending";
+        const readRows = () => collectAll<CompressedObservation>(kv, KV.observations(session.id));
+        let obs: CompressedObservation[];
+        if (history) {
+          const snapshot = await withKeyedLock(`obs:${session.id}`, async () => {
+            const current = await kv.get<Session>(KV.sessions, session.id);
+            if (!isDeepStrictEqual(current, session)) {
+              return { error: "Codex history preview changed; retry the export" };
+            }
+            const rows = await readRows();
+            // A failed forget can leave a row behind after its explicit deletion receipt was written.
+            let hasDeletedCapture = false;
+            await runChunked(rows, async (row) => {
+              if (hasDeletedCapture || !isCaptureKey(row.captureKey)) return;
+              const event = await kv.get<CompletedEvent>(captureEventScope(row.captureKey), row.captureKey);
+              if (event?.state === "deleted" && event.removedByReplace !== true) hasDeletedCapture = true;
+            });
+            if (hasDeletedCapture) {
+              return { error: "Cannot export imported Codex text history with a deleted capture; retry the forget" };
+            }
+            return { rows };
+          });
+          if (snapshot.error !== undefined) return { success: false, error: snapshot.error };
+          historyCounts.set(session.id, snapshot.rows.length);
+          obs = snapshot.rows.map(portableHistoryObservation);
+        } else {
+          obs = await readRows();
+          if (obs.some(row => row?.codexSource !== undefined)) {
+            return { success: false, error: "Cannot export imported Codex text history without its session binding" };
+          }
         }
         if (obs.length === 0) continue;
         if (!budget.fits(obs, session.id)) return refuse("observations");
@@ -601,6 +635,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }
         }
         const plannedObservations = new Map<string, CompressedObservation[]>();
+        const storedPreviewOwners = new Map<string, string>();
+        const previewsToPublish = new Map<string, { source: CompressedObservation; pending: CodexHistoryPreviewPending }>();
         const importedCaptures = new Map<string, CaptureAddress & { sessionForgetEpoch?: string }>();
         const receiptsToRestore = new Map<string, CompletedEvent>();
         for (const [sessionId, rows] of Object.entries(importData.observations)) {
@@ -638,6 +674,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             if (existing.some(row => row.captureKey !== codexHistoryCaptureKey(row) ||
                 stableStringify(portableHistoryObservation(row)) !== stableStringify(inputById.get(row.id)))) {
               return { success: false, error: "Codex text history conflicts with stored observations" };
+            }
+            const stored = storedSessions.get(sessionId);
+            if (stored?.firstPrompt || stored?.summary) {
+              const owner = firstCodexHistoryPrompt(existing);
+              if (owner) storedPreviewOwners.set(sessionId, owner.id);
             }
           }
           if (captured.length && existing.length) {
@@ -684,6 +725,29 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }
         });
         if (captureError) return { success: false, error: captureError };
+        for (const id of codexLifecycle.historySessions) {
+          const stored = storedSessions.get(id);
+          const incoming = importedSessions.get(id)!;
+          const source = incoming.firstPrompt || incoming.summary
+            ? firstCodexHistoryPrompt(importData.observations[id] ?? []) : undefined;
+          const captureKey = source && codexHistoryCaptureKey(source);
+          const preview = source && captureKey ? { source, pending: {
+            observationId: source.id, captureKey, revision: codexHistoryPreviewRevision(incoming, source),
+          } } : undefined;
+          if (stored?.codexHistoryPreviewPending) {
+            if (!isDeepStrictEqual(preview?.pending, stored.codexHistoryPreviewPending)) {
+              return { success: false, error: "Codex history preview conflicts with an incomplete import" };
+            }
+          } else if (stored) {
+            if ((stored.firstPrompt ?? "") !== (incoming.firstPrompt ?? "") ||
+                (stored.summary ?? "") !== (incoming.summary ?? "") ||
+                source?.id !== storedPreviewOwners.get(id)) {
+              return { success: false, error: "Codex history preview conflicts with the stored session" };
+            }
+            continue;
+          }
+          if (preview) previewsToPublish.set(id, preview);
+        }
 
         if (strategy === "replace") {
           const existing = replaceSessions;
@@ -815,7 +879,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             stats.skipped++;
             return;
           }
-          await kv.set(KV.sessions, session.id, session);
+          const preview = previewsToPublish.get(session.id);
+          if (preview) {
+            const { firstPrompt: _prompt, summary: _preview, ...header } = session;
+            await kv.set(KV.sessions, session.id, { ...header, codexHistoryPreviewPending: preview.pending });
+          } else {
+            await kv.set(KV.sessions, session.id, session);
+          }
           stats.sessions++;
           await addSessionToProjectIndex(kv, session.project, {
             id: session.id,
@@ -848,6 +918,25 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
           });
           if (idsToIndex.length) observationIdsToIndex.set(sessionId, idsToIndex);
+        }
+
+        // Publish derived header text only after the exact source was stored.
+        // On failure the source revision remains reserved for an exact retry.
+        for (const [id, preview] of previewsToPublish) {
+          const row = await kv.get<CompressedObservation>(KV.observations(id), preview.source.id);
+          const header = await kv.get<SessionWithCodexBinding>(KV.sessions, id);
+          if (!header || !isDeepStrictEqual(header.codexHistoryPreviewPending, preview.pending) || !row ||
+              row.captureKey !== preview.pending.captureKey ||
+              stableStringify(portableHistoryObservation(row)) !== stableStringify(preview.source)) {
+            throw new Error("Cannot publish Codex history preview without its stored source");
+          }
+          const { codexHistoryPreviewPending: _pending, ...session } = header;
+          const { firstPrompt, summary } = importedSessions.get(id)!;
+          await kv.set(KV.sessions, id, {
+            ...session,
+            ...(firstPrompt !== undefined ? { firstPrompt } : {}),
+            ...(summary !== undefined ? { summary } : {}),
+          });
         }
 
         await runChunked(importData.summaries, async (summary) => {

@@ -2,11 +2,20 @@ import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import type { CodexSessionExclusion, CompressedObservation, ExportData, Session } from "../types.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2 } from "../version.js";
+import { stableStringify } from "../capture/event-id.js";
 
 export const CODEX_TEXT_HISTORY_CAPTURE_ERROR = "Cannot add observations to imported Codex text history";
 
 type Row = Record<string, unknown>;
-export type SessionWithCodexBinding = Session & { codexNativeCapture?: unknown };
+export interface CodexHistoryPreviewPending {
+  observationId: string;
+  captureKey: string;
+  revision: string;
+}
+export type SessionWithCodexBinding = Session & {
+  codexNativeCapture?: unknown;
+  codexHistoryPreviewPending?: CodexHistoryPreviewPending;
+};
 
 function record(value: unknown): Row | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Row : undefined;
@@ -92,6 +101,38 @@ function isNativeTextObservation(row: CompressedObservation, session: Session): 
       : retained.hookType === "post_tool_use" && retained.toolName === "assistant_response" && retained.toolOutput === row.narrative);
 }
 
+export function firstCodexHistoryPrompt(rows: readonly CompressedObservation[]): CompressedObservation | undefined {
+  let first: CompressedObservation | undefined;
+  let firstOrdinal = Infinity;
+  let ambiguous = false;
+  for (const row of rows) {
+    const source = row.codexSource;
+    if (source?.kind !== "user") continue;
+    if (source.ordinal < firstOrdinal) {
+      first = row;
+      firstOrdinal = source.ordinal;
+      ambiguous = false;
+    } else if (source.ordinal === firstOrdinal) {
+      ambiguous = true;
+    }
+  }
+  return ambiguous ? undefined : first;
+}
+
+export function codexHistoryPreviewRevision(session: Session, source: CompressedObservation): string {
+  return digest(stableStringify([source, session.firstPrompt ?? null, session.summary ?? null]));
+}
+
+function hasSupportedHistoryPreview(session: Session, rows: readonly CompressedObservation[]): boolean {
+  const present = [session.firstPrompt, session.summary].filter(value => value !== undefined && value !== "");
+  if (present.length === 0) return true;
+  const first = firstCodexHistoryPrompt(rows);
+  if (!first) return false;
+  // r306 trims session titles and collapses whitespace when repairing a source preview.
+  const previews = [first.narrative.trim().slice(0, 200), first.narrative.replace(/\s+/g, " ").trim().slice(0, 200)];
+  return present.every(value => typeof value === "string" && previews.includes(value));
+}
+
 export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   | { success: true; exclusions: Map<string, CodexSessionExclusion>; historySessions: Set<string> }
   | { success: false; error: string } {
@@ -121,7 +162,7 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   const boundSessions: Session[] = [];
   for (const session of data.sessions) {
     const row = session as Session & Row;
-    if (["captureExcluded", "captureExclusionReason", "codexCaptureTurnId", "codexAgentReconciliation"]
+    if (["captureExcluded", "captureExclusionReason", "codexCaptureTurnId", "codexAgentReconciliation", "codexHistoryPreviewPending"]
         .some(key => Object.hasOwn(row, key)) || Object.keys(row).some(key => key.startsWith("semanticGraph") &&
           !["semanticGraphCompletionVersion", "semanticGraphStatus"].includes(key))) {
       return deny("Import contains unsupported Codex session lifecycle state");
@@ -131,8 +172,9 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
       const observations = Object.hasOwn(data.observations, session.id) ? data.observations[session.id] : [];
       if (!legacy || row.semanticGraphCompletionVersion !== 1 || row.semanticGraphStatus !== "pending" ||
           !Object.hasOwn(graphResults ?? {}, session.id) || !isPassiveBinding(session, row.codexNativeCapture) ||
-          session.firstPrompt || session.summary || session.observationCount !== observations.length ||
-          observations.some(observation => !isNativeTextObservation(observation, session))) {
+          session.observationCount !== observations.length ||
+          observations.some(observation => !isNativeTextObservation(observation, session)) ||
+          !hasSupportedHistoryPreview(session, observations)) {
         return deny("Invalid or unsupported Codex text history");
       }
       historySessions.add(session.id);

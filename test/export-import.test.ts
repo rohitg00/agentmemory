@@ -1902,6 +1902,376 @@ describe("Codex native text history", () => {
     expect(getSearchIndex().has(original.id)).toBe(true);
   });
 
+  it("round-trips a backed native prompt preview and clears it before deleting its original", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    const laterText = "Synthetic unrelated follow-up";
+    const laterKey = digest(JSON.stringify(["codex-native-v1", sessionId, "user", "synthetic-later"]));
+    const later: CompressedObservation = {
+      ...original, id: "obs_codex_" + laterKey, narrative: laterText,
+      source: { ...original.source!, userPrompt: laterText },
+      codexSource: { ...original.codexSource!, key: laterKey, nativeMessageId: "synthetic-later", ordinal: 6,
+        byteOffset: 94, textDigest: digest(laterText) },
+    };
+    const titled = { ...session, firstPrompt: text, summary: text, observationCount: 2 };
+    const titledBackup = { ...backup, sessions: [titled], observations: { [sessionId]: [later, original] } };
+    const load = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    const forget = (observationId: string) => sdk.trigger("mem::forget", { sessionId, observationIds: [observationId] });
+    for (const fields of [{ firstPrompt: laterText, summary: laterText }, { summary: "Independent session summary" }]) {
+      expect(await load({ ...titledBackup, sessions: [{ ...titled, ...fields }], memories: [decoy] }))
+        .toMatchObject({ success: false });
+    }
+    expect(await kv.get(KV.sessions, sessionId)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await load(titledBackup)).toMatchObject({ success: true, observations: 2 });
+    expect((await sdk.trigger("mem::export", {})).sessions).toEqual([titled]);
+
+    expect(await forget(later.id)).toMatchObject({ success: true });
+    const remaining = await sdk.trigger("mem::export", {});
+    expect(remaining.sessions).toEqual([{ ...titled, observationCount: 1 }]);
+    expect(remaining.observations[sessionId]).toEqual([original]);
+
+    const set = kv.set.bind(kv);
+    const failingWrite = vi.spyOn(kv, "set").mockImplementation(async (scope, id, value) => {
+      if (scope === KV.sessions && id === sessionId) throw new Error("Preview header write failed");
+      return set(scope, id, value);
+    });
+    try {
+      expect(await forget(original.id)).toMatchObject({ success: false, deleted: 0, failed: 1 });
+      expect(await kv.get(KV.observations(sessionId), original.id)).toMatchObject(original);
+      expect(await kv.get(KV.sessions, sessionId)).toEqual(titled);
+    } finally {
+      failingWrite.mockRestore();
+    }
+    expect(await forget(original.id)).toMatchObject({ success: true, deleted: 1 });
+    expect(await kv.get(KV.observations(sessionId), original.id)).toBeNull();
+    const header = await kv.get<Session>(KV.sessions, sessionId);
+    expect(header).not.toHaveProperty("firstPrompt");
+    expect(header).not.toHaveProperty("summary");
+    const clean = await sdk.trigger("mem::export", {});
+    expect(clean.version).toBe(CODEX_LIFECYCLE_V1);
+    expect(clean.sessions).toEqual([{ ...session, observationCount: 0 }]);
+    expect(JSON.stringify(clean)).not.toContain(text);
+    expect(await load(titledBackup)).toMatchObject({ success: false, error: expect.stringMatching(/deleted capture/) });
+  });
+
+  it("supports r306's truncated title and normalized source preview, but does not overwrite a skipped header", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const narrative = "Synthetic first line.\n  " + "Original source wording. ".repeat(12);
+    const row: CompressedObservation = { ...original, narrative,
+      source: { ...original.source!, userPrompt: narrative,
+        originalBytes: Buffer.byteLength(JSON.stringify({ hookType: "prompt_submit", userPrompt: narrative })) },
+      codexSource: { ...original.codexSource!, textDigest: digest(narrative) } };
+    const plain = { ...backup, observations: { [sessionId]: [row] } };
+    const header = { ...session, firstPrompt: narrative.slice(0, 200),
+      summary: narrative.replace(/\s+/g, " ").slice(0, 200) };
+    const withPreview = { ...plain, sessions: [header] };
+    const load = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    expect(await load(withPreview)).toMatchObject({ success: true, observations: 1 });
+    expect(await load(withPreview)).toMatchObject({ success: true, observations: 0 });
+    expect(await load({ ...plain, memories: [decoy] })).toMatchObject({
+      success: false, error: expect.stringMatching(/preview conflicts/),
+    });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await sdk.trigger("mem::export", {})).toMatchObject({
+      sessions: [header], observations: { [sessionId]: [row] }, summaries: [],
+    });
+  });
+
+  it("does not export a previously read preview after its first source is forgotten", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    const laterId = "synthetic-repeat-question";
+    const laterKey = digest(JSON.stringify(["codex-native-v1", sessionId, "user", laterId]));
+    const later: CompressedObservation = { ...original, id: "obs_codex_" + laterKey,
+      codexSource: { ...original.codexSource!, key: laterKey, nativeMessageId: laterId, ordinal: 8, byteOffset: 334 } };
+    const loaded = await sdk.trigger("mem::import", { strategy: "skip", exportData: { ...backup,
+      sessions: [{ ...session, summary: text, observationCount: 2 }], observations: { [sessionId]: [later, original] } } });
+    expect(loaded).toMatchObject({ success: true, observations: 2 });
+
+    let notifyListed!: () => void;
+    let releaseExport!: () => void;
+    const listed = new Promise<void>(resolve => { notifyListed = resolve; });
+    const resume = new Promise<void>(resolve => { releaseExport = resolve; });
+    const list = kv.list.bind(kv);
+    vi.spyOn(kv, "list").mockImplementation(async (scope) => {
+      const rows = await list(scope);
+      if (scope === KV.sessions) {
+        notifyListed();
+        await resume;
+      }
+      return rows;
+    });
+    const exporting = sdk.trigger("mem::export", {});
+    await listed;
+    try {
+      expect(await sdk.trigger("mem::forget", { sessionId, observationIds: [original.id] }))
+        .toMatchObject({ success: true, deleted: 1 });
+    } finally {
+      releaseExport();
+    }
+    expect(await exporting).toMatchObject({ success: false, error: expect.stringMatching(/preview changed/) });
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported.sessions).toEqual([session]);
+    expect(exported.observations[sessionId]).toEqual([later]);
+  });
+
+
+  it("keeps a stored Codex history preview bound to the same source when adding earlier or later rows", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const prefix = "a".repeat(200);
+    function prompt(nativeMessageId: string, ordinal: number): CompressedObservation {
+      const narrative = prefix + " " + nativeMessageId;
+      const key = digest(JSON.stringify(["codex-native-v1", sessionId, "user", nativeMessageId]));
+      return { ...original, id: "obs_codex_" + key, narrative,
+        source: { ...original.source!, userPrompt: narrative, originalBytes: 600 },
+        codexSource: { ...original.codexSource!, key, nativeMessageId, ordinal, byteOffset: ordinal * 100,
+          textDigest: digest(narrative) } };
+    }
+    const earlier = prompt("synthetic-earlier-source", 3);
+    const owner = prompt("synthetic-current-owner", 7);
+    const later = prompt("synthetic-later-another-source", 10);
+    const header = { ...session, firstPrompt: prefix, summary: prefix };
+    const load = (rows: CompressedObservation[], memories: Memory[] = []) => sdk.trigger("mem::import", {
+      strategy: "skip", exportData: { ...backup, sessions: [{ ...header, observationCount: rows.length }],
+        observations: { [sessionId]: rows }, memories },
+    });
+    expect(await load([owner])).toMatchObject({ success: true, observations: 1 });
+    expect(await load([owner])).toMatchObject({ success: true, observations: 0 });
+    expect(await load([owner, earlier], [decoy])).toMatchObject({ success: false, error: expect.stringMatching(/preview conflicts/) });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.get(KV.observations(sessionId), earlier.id)).toBeNull();
+    expect(await kv.get(KV.sessions, sessionId)).toEqual(header);
+    expect(await load([later, owner])).toMatchObject({ success: true, observations: 1 });
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported.sessions).toEqual([{ ...header, observationCount: 2 }]);
+    expect(exported.observations[sessionId]).toHaveLength(2);
+    expect(exported.observations[sessionId]).toEqual(expect.arrayContaining([owner, later]));
+  });
+
+  it.each(["first source write", "preview publication", "publication followed by forget"])(
+    "recovers or cancels an interrupted preview import after %s", async (phase) => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    function repeatedPrompt(nativeMessageId: string, ordinal: number): CompressedObservation {
+      const key = digest(JSON.stringify(["codex-native-v1", sessionId, "user", nativeMessageId]));
+      return { ...original, id: "obs_codex_" + key,
+        codexSource: { ...original.codexSource!, key, nativeMessageId, ordinal, byteOffset: ordinal * 100 } };
+    }
+    const later = repeatedPrompt("synthetic-equal-prompt-later", 8);
+    const last = repeatedPrompt("synthetic-equal-prompt-last", 10);
+    const header = { ...session, firstPrompt: text, summary: text, observationCount: 3 };
+    const input = { ...backup, sessions: [header], observations: { [sessionId]: [later, original, last] } };
+    const load = (exportData: object, worker = sdk) => worker.trigger("mem::import", { strategy: "skip", exportData });
+    const set = kv.set.bind(kv);
+    const failingWrite = vi.spyOn(kv, "set").mockImplementation(async (scope, id, value) => {
+      if ((phase === "first source write" && scope === KV.observations(sessionId) && id === original.id) ||
+          (phase !== "first source write" && scope === KV.sessions && id === sessionId &&
+            (value as Session).firstPrompt === text)) {
+        throw new Error("Synthetic preview import write failure");
+      }
+      return set(scope, id, value);
+    });
+    try {
+      await expect(load(input)).rejects.toThrow("Synthetic preview import write failure");
+    } finally {
+      failingWrite.mockRestore();
+    }
+    expect(await kv.get(KV.observations(sessionId), later.id)).toMatchObject(later);
+    const interrupted = await kv.get<Session>(KV.sessions, sessionId);
+    expect(interrupted).not.toHaveProperty("firstPrompt");
+    expect(interrupted).not.toHaveProperty("summary");
+    expect(await sdk.trigger("mem::export", {})).toEqual({
+      success: false, error: expect.stringMatching(/preview import is incomplete/),
+    });
+
+    const restarted = mockSdk();
+    registerExportImportFunction(restarted as never, kv as never);
+    if (phase === "publication followed by forget") {
+      registerRememberFunction(restarted as never, kv as never);
+      expect(await restarted.trigger("mem::forget", { sessionId, observationIds: [original.id] }))
+        .toMatchObject({ success: true, deleted: 1 });
+      const remaining = await restarted.trigger("mem::export", {});
+      expect(remaining.sessions).toEqual([{ ...session, observationCount: 2 }]);
+      expect(remaining.observations[sessionId]).toEqual([later, last]);
+      expect(await load(input, restarted)).toMatchObject({ success: false, error: expect.stringMatching(/deleted capture/) });
+      return;
+    }
+    expect(await load({ ...input, sessions: [{ ...header, observationCount: 2 }],
+      observations: { [sessionId]: [later, last] }, memories: [decoy] }, restarted))
+      .toMatchObject({ success: false });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await load(input, restarted)).toMatchObject({
+      success: true, observations: phase === "first source write" ? 1 : 0,
+    });
+    expect(await load(input, restarted)).toMatchObject({ success: true, observations: 0 });
+    const exported = await restarted.trigger("mem::export", {});
+    expect(exported.sessions).toEqual([header]);
+    expect(exported.observations[sessionId]).toHaveLength(3);
+    expect(exported.observations[sessionId]).toEqual(expect.arrayContaining([original, later, last]));
+
+    const target = mockSdk();
+    registerExportImportFunction(target as never, mockKV() as never);
+    expect(await load(exported, target)).toMatchObject({ success: true, observations: 3 });
+  });
+
+
+  async function importWithInterruptedPreview(extraRows: readonly CompressedObservation[] = []) {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    const laterId = "synthetic-later-after-pending-preview";
+    const key = digest(JSON.stringify(["codex-native-v1", sessionId, "user", laterId]));
+    const later: CompressedObservation = { ...original, id: "obs_codex_" + key,
+      codexSource: { ...original.codexSource!, key, nativeMessageId: laterId, ordinal: 7, byteOffset: 260 } };
+    const rows = [later, original, ...extraRows];
+    const header = { ...session, firstPrompt: text, summary: text, observationCount: rows.length };
+    const input = { ...backup, sessions: [header], observations: { [sessionId]: rows } };
+    const load = (exportData: object) => sdk.trigger("mem::import", { strategy: "skip", exportData });
+    const set = kv.set.bind(kv);
+    const failingPublish = vi.spyOn(kv, "set").mockImplementation(async (scope, id, value) => {
+      if (scope === KV.sessions && id === sessionId && (value as Session).firstPrompt === text) {
+        throw new Error("Synthetic preview publication failure");
+      }
+      return set(scope, id, value);
+    });
+    try {
+      await expect(load(input)).rejects.toThrow("Synthetic preview publication failure");
+    } finally {
+      failingPublish.mockRestore();
+    }
+    const first = await kv.get<CompressedObservation>(KV.observations(sessionId), original.id);
+    expect(first).toMatchObject(original);
+    return { kv, sdk, header, input, load, first: first!, later };
+  }
+
+  it.each(["row removal", "preview cleanup"])(
+    "blocks export and completes the same forget request after failed %s", async (step) => {
+      const { kv, sdk, input, load, first, later } = await importWithInterruptedPreview();
+      const forget = () => sdk.trigger("mem::forget", { sessionId, observationIds: [first.id] });
+      const remove = kv.delete.bind(kv);
+      const set = kv.set.bind(kv);
+      const failingWrite = step === "row removal"
+        ? vi.spyOn(kv, "delete").mockImplementation(async (scope, key) => {
+            if (scope === KV.observations(sessionId) && key === first.id) throw new Error("Synthetic row removal failure");
+            return remove(scope, key);
+          })
+        : vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+            if (scope === KV.sessions && key === sessionId) throw new Error("Synthetic preview cleanup failure");
+            return set(scope, key, value);
+          });
+      try {
+        expect(await forget()).toMatchObject({ success: false, deleted: 0, failed: 1 });
+      } finally {
+        failingWrite.mockRestore();
+      }
+      const receiptAddress = captureEventScope(first.captureKey!);
+      const marker = await kv.get(receiptAddress, first.captureKey!);
+      expect(marker).toMatchObject({ state: "deleted", sessionId, observationId: first.id, project: session.project });
+      const remaining = await kv.get(KV.observations(sessionId), first.id);
+      if (step === "row removal") expect(remaining).toMatchObject(original);
+      else expect(remaining).toBeNull();
+      expect(await sdk.trigger("mem::export", {})).toEqual({
+        success: false, error: expect.stringMatching(/preview import is incomplete/),
+      });
+      expect(await load(input)).toMatchObject({ success: false, error: expect.stringMatching(/deleted capture/) });
+      const restarted = mockSdk();
+      registerRememberFunction(restarted as never, kv as never);
+      expect(await restarted.trigger("mem::forget", { sessionId, observationIds: [first.id] }))
+        .toMatchObject({ success: true, deleted: 1, failed: 0 });
+      expect(await kv.get(KV.observations(sessionId), first.id)).toBeNull();
+      expect(await kv.get(receiptAddress, first.captureKey!)).toEqual(marker);
+      expect(getSearchIndex().has(first.id)).toBe(false);
+      const exported = await sdk.trigger("mem::export", {});
+      expect(exported.sessions).toEqual([session]);
+      expect(exported.observations[sessionId]).toEqual([later]);
+      const target = mockSdk();
+      registerExportImportFunction(target as never, mockKV() as never);
+      expect(await target.trigger("mem::import", { strategy: "skip", exportData: exported }))
+        .toMatchObject({ success: true, observations: 1 });
+    });
+
+  it("keeps the first preview reserved when a later observation is forgotten during import", async () => {
+    const { kv, sdk, header, input, load, later } = await importWithInterruptedPreview();
+    expect(await sdk.trigger("mem::forget", { sessionId, observationIds: [later.id] }))
+      .toMatchObject({ success: true, deleted: 1 });
+    expect(await sdk.trigger("mem::export", {})).toEqual({
+      success: false, error: expect.stringMatching(/preview import is incomplete/),
+    });
+    expect(await load(input)).toMatchObject({ success: false, error: expect.stringMatching(/deleted capture/) });
+    const reduced = { ...input, sessions: [{ ...header, observationCount: 1 }],
+      observations: { [sessionId]: [original] } };
+    expect(await load(reduced)).toMatchObject({ success: true, observations: 0 });
+    expect(await kv.get(KV.observations(sessionId), later.id)).toBeNull();
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported.sessions).toEqual(reduced.sessions);
+    expect(exported.observations[sessionId]).toEqual([original]);
+  });
+
+
+  it.each(["one forget request", "two forget requests"])(
+    "refuses native history with a partially deleted row after %s", async (calls) => {
+      const narrative = "Synthetic retained assistant answer";
+      const messageId = "synthetic-retained-answer-after-delete";
+      const key = digest(JSON.stringify(["codex-native-v1", sessionId, "assistant_final", messageId]));
+      const reply: CompressedObservation = { ...original, id: "obs_codex_" + key, narrative,
+        codexSource: { ...original.codexSource!, key, nativeMessageId: messageId, ordinal: 5, byteOffset: 155,
+          kind: "assistant_final", textDigest: digest(narrative) },
+        source: { hookType: "post_tool_use", toolName: "assistant_response", toolOutput: narrative,
+          originalBytes: 200, truncated: false } };
+      const { kv, sdk, first, later } = await importWithInterruptedPreview([reply]);
+      const forget = (observationIds: string[]) => sdk.trigger("mem::forget", { sessionId, observationIds });
+      const remove = kv.delete.bind(kv);
+      const failingDelete = vi.spyOn(kv, "delete").mockImplementation(async (scope, id) => {
+        if (scope === KV.observations(sessionId) && id === later.id) throw new Error("Synthetic later row deletion failure");
+        return remove(scope, id);
+      });
+      const storedLater = await kv.get<CompressedObservation>(KV.observations(sessionId), later.id);
+      expect(storedLater).toMatchObject(later);
+      try {
+        if (calls === "one forget request") {
+          expect(await forget([later.id, first.id])).toMatchObject({ success: false, deleted: 1, failed: 1 });
+        } else {
+          expect(await forget([later.id])).toMatchObject({ success: false, deleted: 0, failed: 1 });
+          expect(await forget([first.id])).toMatchObject({ success: true, deleted: 1, failed: 0 });
+        }
+      } finally {
+        failingDelete.mockRestore();
+      }
+      expect(await kv.get(KV.sessions, sessionId)).not.toHaveProperty("codexHistoryPreviewPending");
+      expect(await kv.get(KV.observations(sessionId), first.id)).toBeNull();
+      expect(await kv.get(KV.observations(sessionId), later.id)).toEqual(storedLater);
+      const captureKey = storedLater!.captureKey!;
+      const marker = await kv.get(captureEventScope(captureKey), captureKey);
+      expect(marker).toMatchObject({ key: captureKey, observationId: later.id, state: "deleted",
+        sessionId, project: session.project });
+      expect(await sdk.trigger("mem::export", {})).toEqual({
+        success: false, error: expect.stringMatching(/deleted capture/),
+      });
+
+      expect(await forget([later.id])).toMatchObject({ success: true, deleted: 1, failed: 0 });
+      const exported = await sdk.trigger("mem::export", {});
+      expect(exported.sessions).toEqual([session]);
+      expect(exported.observations[sessionId]).toEqual([reply]);
+      expect(await kv.get(captureEventScope(captureKey), captureKey)).toEqual(marker);
+      const target = mockSdk();
+      registerExportImportFunction(target as never, mockKV() as never);
+      expect(await target.trigger("mem::import", { strategy: "skip", exportData: exported }))
+        .toMatchObject({ success: true, observations: 1 });
+      expect((await target.trigger("mem::export", {})).observations[sessionId]).toEqual([reply]);
+    });
+
+
   it("refuses live observations for imported history and keeps a restorable backup", async () => {
     const kv = mockKV();
     const sdk = mockSdk();
