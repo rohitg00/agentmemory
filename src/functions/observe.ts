@@ -1,5 +1,5 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
+import type { CaptureSessionForget, RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
 
 const TOOL_HOOKS = new Set(["pre_tool_use", "post_tool_use", "post_tool_failure"]);
 import { KV, generateId } from "../state/schema.js";
@@ -273,6 +273,10 @@ export function registerObserveFunction(
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+        const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, payload.sessionId);
+        if (forgotten?.pending || forgotten?.epoch !== payload.sessionForgetEpoch) {
+          return { success: false, error: "Capture belongs to a forgotten session" };
+        }
         const direct = durable
           ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
           : null;

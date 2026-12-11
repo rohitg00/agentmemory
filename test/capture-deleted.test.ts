@@ -90,6 +90,84 @@ describe("deleted captured observations", () => {
     expect(searchIndex().has(first.observationId as string)).toBe(false);
   });
 
+  it("records proof for a new capture and can restore it after the same session ID resumes", async () => {
+    const kv = mockKV();
+    const { capture, forget, sdk } = await boot(kv);
+    const { registerExportImportFunction } = await import("../src/functions/export-import.js");
+    registerExportImportFunction(sdk as never, kv as never);
+    await capture(payload("before session forget"), "evc_before_session_forget");
+    expect(await forget("ses_deleted", [])).toMatchObject({ success: true });
+    const latest = await capture(payload("new session generation"), "evc_after_session_forget");
+    expect(latest).toMatchObject({ status: "accepted", state: "completed" });
+    const marker = await kv.get<{ epoch: string }>(KV.captureSessionForgets, "ses_deleted");
+    expect(marker?.epoch).toBeTruthy();
+    const current = eventRecords(kv).find(row => row.observationId === latest.observationId);
+    expect(current).toMatchObject({ sessionForgetEpoch: marker?.epoch });
+    const data = await sdk.trigger("mem::export", {}) as import("../src/types.js").ExportData;
+    expect(await sdk.trigger("mem::import", { exportData: data, strategy: "merge" })).toMatchObject({ success: true });
+    expect(await sdk.trigger("mem::import", {
+      exportData: { ...data, observations: {} }, strategy: "replace",
+    })).toMatchObject({ success: true });
+    expect(await sdk.trigger("mem::import", { exportData: data, strategy: "skip" })).toMatchObject({ success: true });
+    expect(observations(kv).map(row => row.id)).toEqual([latest.observationId]);
+    expect(eventRecords(kv).find(row => row.observationId === latest.observationId)).toMatchObject({
+      sessionForgetEpoch: marker?.epoch,
+    });
+  });
+
+  it("does not restore a search entry after the observation is forgotten during duplicate repair", async () => {
+    const kv = mockKV();
+    const { capture, forget, searchIndex } = await boot(kv);
+    await forget("ses_warm_import", ["obs_absent"]);
+    const body = payload("forget during repair");
+    const eventId = "evc_repair_races_forget";
+    const accepted = await capture(body, eventId);
+    const observationId = accepted.observationId as string;
+    searchIndex().remove(observationId);
+
+    const get = kv.get;
+    let signalRead!: () => void;
+    let releaseRead!: () => void;
+    const readReached = new Promise<void>((resolve) => { signalRead = resolve; });
+    const readAllowed = new Promise<void>((resolve) => { releaseRead = resolve; });
+    let hold = true;
+    kv.get = async <T>(scope: string, key: string) => {
+      const stored = await get<T>(scope, key);
+      if (hold && scope === KV.observations("ses_deleted") && key === observationId) {
+        hold = false;
+        signalRead();
+        await readAllowed;
+      }
+      return stored;
+    };
+    const replay = capture(body, eventId);
+    await readReached;
+    const forgetting = forget("ses_deleted", [observationId]);
+    await Promise.race([
+      forgetting,
+      new Promise<void>((resolve) => setTimeout(resolve, 100)),
+    ]);
+    releaseRead();
+
+    expect(await replay).toMatchObject({ status: "duplicate", observationId });
+    expect(await forgetting).toMatchObject({ success: true, deleted: 1 });
+    expect(observations(kv)).toHaveLength(0);
+    expect(searchIndex().has(observationId)).toBe(false);
+  });
+
+  it("repairs a missing index entry for an observation that survives duplicate processing", async () => {
+    const kv = mockKV();
+    const { capture, searchIndex } = await boot(kv);
+    const body = payload("normal index repair");
+    const eventId = "evc_repair_live_observation";
+    const accepted = await capture(body, eventId);
+    const observationId = accepted.observationId as string;
+    searchIndex().remove(observationId);
+    expect(await capture(body, eventId)).toMatchObject({ status: "duplicate", observationId });
+    expect(observations(kv)).toHaveLength(1);
+    expect(searchIndex().has(observationId)).toBe(true);
+  });
+
   it("keeps it deleted when the event record was lost in a crash before the delete", async () => {
     const kv = mockKV();
     const { capture, forget } = await boot(kv);
