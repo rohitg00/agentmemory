@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
-import type { CodexSessionExclusion, ExportData, Session } from "../types.js";
+import type { CodexSessionExclusion, CompressedObservation, ExportData, Session } from "../types.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2 } from "../version.js";
+
+export const CODEX_TEXT_HISTORY_CAPTURE_ERROR = "Cannot add observations to imported Codex text history";
 
 type Row = Record<string, unknown>;
 export type SessionWithCodexBinding = Session & { codexNativeCapture?: unknown };
@@ -59,14 +61,47 @@ function isPassiveBinding(session: Session, value: unknown): boolean {
     !path.split(/[\\/]/).some(part => !part || part === "." || part === ".." || /[:\0]/.test(part));
 }
 
+function digest(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function codexHistoryCaptureKey(row: CompressedObservation): string | undefined {
+  return row.codexSource && "cap_" + digest(JSON.stringify(["codex-history-import", row.sessionId, row.codexSource.key])).slice(0, 40);
+}
+
+function isNativeTextObservation(row: CompressedObservation, session: Session): boolean {
+  const source = record(row.codexSource);
+  if (!source || source.version !== 1 || !exactIdentity(source.nativeMessageId) ||
+      (source.kind !== "user" && source.kind !== "assistant_final") ||
+      !date(source.timestamp) || source.timestamp !== row.timestamp ||
+      !Number.isSafeInteger(source.ordinal) || Number(source.ordinal) < 1 ||
+      !Number.isSafeInteger(source.byteOffset) || Number(source.byteOffset) < 0 ||
+      Object.keys(source).some(key => !["version", "key", "nativeMessageId", "kind", "timestamp", "ordinal", "byteOffset", "textDigest"].includes(key))) return false;
+  const key = digest(JSON.stringify(["codex-native-v1", session.id, source.kind, source.nativeMessageId]));
+  const retained = row.source;
+  const user = source.kind === "user";
+  return row.sessionId === session.id && row.project === session.project && row.agentId === session.agentId &&
+    row.id === "obs_codex_" + key && source.key === key && row.captureKey === undefined &&
+    row.captureImportedAt === undefined && row.imageRef === undefined && row.imageData === undefined &&
+    (row.modality === undefined || row.modality === "text") &&
+    typeof row.narrative === "string" && source.textDigest === digest(row.narrative) &&
+    retained?.truncated === false &&
+    (user ? retained.hookType === "prompt_submit" && retained.userPrompt === row.narrative
+      : retained.hookType === "post_tool_use" && retained.toolName === "assistant_response" && retained.toolOutput === row.narrative);
+}
+
 export function checkCodexLifecycleImport(data: ExportData, strategy: string):
-  | { success: true; exclusions: Map<string, CodexSessionExclusion> }
+  | { success: true; exclusions: Map<string, CodexSessionExclusion>; historySessions: Set<string> }
   | { success: false; error: string } {
   const legacy = data.version === CODEX_LIFECYCLE_V1 || data.version === CODEX_LIFECYCLE_V2;
   const deny = (detail: string) => ({ success: false as const, error: detail });
-  if (Object.hasOwn(data, "graphObservationResults")) {
+  const hasGraphResults = Object.hasOwn(data, "graphObservationResults");
+  const graphResults = record(data.graphObservationResults);
+  if (hasGraphResults && (!legacy || !graphResults || Object.keys(graphResults).length === 0 ||
+      Object.values(graphResults).some(rows => !Array.isArray(rows) || rows.length !== 0))) {
     return deny("Import contains unsupported graph completion state");
   }
+  const historySessions = new Set<string>();
   const exclusions = new Map<string, CodexSessionExclusion>();
   if (Object.hasOwn(data, "codexCaptureExclusions")) {
     const rows = data.codexCaptureExclusions;
@@ -85,16 +120,31 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   for (const session of data.sessions) {
     const row = session as Session & Row;
     if (["captureExcluded", "captureExclusionReason", "codexCaptureTurnId", "codexAgentReconciliation"]
-        .some(key => Object.hasOwn(row, key)) || Object.keys(row).some(key => key.startsWith("semanticGraph"))) {
+        .some(key => Object.hasOwn(row, key)) || Object.keys(row).some(key => key.startsWith("semanticGraph") &&
+          !["semanticGraphCompletionVersion", "semanticGraphStatus"].includes(key))) {
       return deny("Import contains unsupported Codex session lifecycle state");
     }
-    if (!Object.hasOwn(row, "codexNativeCapture")) continue;
-    if (!isPassiveBinding(session, row.codexNativeCapture)) return deny("Invalid or unsupported Codex source binding");
-    boundSessions.push(session);
+    const graphPending = Object.hasOwn(row, "semanticGraphCompletionVersion") || Object.hasOwn(row, "semanticGraphStatus");
+    if (graphPending) {
+      const observations = Object.hasOwn(data.observations, session.id) ? data.observations[session.id] : [];
+      if (!legacy || row.semanticGraphCompletionVersion !== 1 || row.semanticGraphStatus !== "pending" ||
+          !Object.hasOwn(graphResults ?? {}, session.id) || !isPassiveBinding(session, row.codexNativeCapture) ||
+          session.firstPrompt || session.summary || session.observationCount !== observations.length ||
+          observations.some(observation => !isNativeTextObservation(observation, session))) {
+        return deny("Invalid or unsupported Codex text history");
+      }
+      historySessions.add(session.id);
+    } else if (Object.hasOwn(row, "codexNativeCapture")) {
+      if (!isPassiveBinding(session, row.codexNativeCapture)) return deny("Invalid or unsupported Codex source binding");
+      boundSessions.push(session);
+    }
   }
-  for (const observations of Object.values(data.observations)) {
-    if (observations.some(row => Object.hasOwn(row, "codexSource") || Object.hasOwn(row, "emptyDeletion")
-        || Object.hasOwn(row, "logicalBodyBinding"))) {
+  if (graphResults && Object.keys(graphResults).some(sessionId => !historySessions.has(sessionId))) {
+    return deny("Import contains unsupported graph completion state");
+  }
+  for (const [sessionId, observations] of Object.entries(data.observations)) {
+    if (observations.some(row => (Object.hasOwn(row, "codexSource") && !historySessions.has(sessionId)) ||
+        Object.hasOwn(row, "emptyDeletion") || Object.hasOwn(row, "logicalBodyBinding"))) {
       return deny("Import contains unsupported Codex observation source or recovery state");
     }
   }
@@ -106,16 +156,19 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   }
   if (legacy) {
     if (!date(data.exportedAt)) return deny("Invalid Codex lifecycle export timestamp");
-    if (data.version === CODEX_LIFECYCLE_V1 && !boundSessions.length && !exclusions.size) {
+    if (data.version === CODEX_LIFECYCLE_V1 && !boundSessions.length && !exclusions.size && !historySessions.size) {
       return deny("Codex lifecycle export has no supported source binding or exclusion");
     }
   }
-  if (boundSessions.length > 0) {
+  if (boundSessions.length > 0 || historySessions.size > 0) {
     const summarized = new Set(data.summaries.map(summary => summary.sessionId));
+    if ([...historySessions].some(sessionId => summarized.has(sessionId))) {
+      return deny("Codex text history import does not support session summaries");
+    }
     if (boundSessions.some(session => session.observationCount !== 0 || session.firstPrompt || session.summary ||
         summarized.has(session.id) || (Object.hasOwn(data.observations, session.id) && data.observations[session.id].length > 0))) {
       return deny("Codex lifecycle import requires metadata-only bound sessions");
     }
   }
-  return { success: true, exclusions };
+  return { success: true, exclusions, historySessions };
 }

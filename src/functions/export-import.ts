@@ -3,6 +3,7 @@ import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingest
 import { MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
 import { captureEventScope, isCaptureKey, markCaptureEventDeleted, type CompletedEvent } from "../capture/event-record.js";
+import { stableStringify } from "../capture/event-id.js";
 import type {
   Session,
   CompressedObservation,
@@ -42,7 +43,7 @@ import {
 import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
 import { isDeepStrictEqual } from "node:util";
-import { checkCodexLifecycleImport, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
+import { checkCodexLifecycleImport, codexHistoryCaptureKey, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { checkCodexArchiveImport } from "./codex-archive-import.js";
 import { recordAudit } from "./audit.js";
 import {
@@ -65,6 +66,12 @@ import { budgetImportedObservationSources } from "./observation-source-budget.js
 const IMPORT_CHUNK_SIZE = 20;
 
 type CaptureAddress = { sessionId: string; observationId: string; project?: string };
+
+function portableHistoryObservation(row: CompressedObservation): CompressedObservation {
+  if (!row.codexSource) return row;
+  const { captureKey: _captureKey, captureImportedAt: _importedAt, ...portable } = row;
+  return portable;
+}
 
 function sameCaptureAddress(a: CaptureAddress, b: CaptureAddress): boolean {
   return a.sessionId === b.sessionId && a.observationId === b.observationId && a.project === b.project;
@@ -226,8 +233,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       if (!budget.fits(summaries)) return refuse("summaries");
 
       const observations: Record<string, CompressedObservation[]> = {};
+      const historyCounts = new Map<string, number>();
       for (const session of paginatedSessions) {
-        const obs = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
+        let obs = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
+        if (session.semanticGraphCompletionVersion === 1 && session.semanticGraphStatus === "pending") {
+          historyCounts.set(session.id, obs.length);
+          obs = obs.map(portableHistoryObservation);
+        } else if (obs.some(row => row?.codexSource !== undefined)) {
+          return { success: false, error: "Cannot export imported Codex text history without its session binding" };
+        }
         if (obs.length === 0) continue;
         if (!budget.fits(obs, session.id)) return refuse("observations");
         observations[session.id] = obs;
@@ -276,11 +290,16 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         return { success: false, error: "Export overlaps a Codex session exclusion; retry the export" };
       }
       const exportData: ExportData = {
-        version: archiveStates.length > 0 ? CODEX_LIFECYCLE_V2 : exclusions.length > 0 ? CODEX_LIFECYCLE_V1 : VERSION,
+        version: archiveStates.length > 0 ? CODEX_LIFECYCLE_V2 : exclusions.length > 0 || historyCounts.size > 0 ? CODEX_LIFECYCLE_V1 : VERSION,
+        ...(historyCounts.size > 0 ? {
+          graphObservationResults: Object.fromEntries([...historyCounts.keys()].map(id => [id, []])),
+        } : {}),
         ...(archiveStates.length > 0 ? { archiveStates } : {}),
         ...(exclusions.length > 0 ? { codexCaptureExclusions: exclusions } : {}),
         exportedAt: new Date().toISOString(),
-        sessions: paginatedSessions,
+        sessions: paginatedSessions.map(session => historyCounts.has(session.id)
+          ? { ...session, observationCount: historyCounts.get(session.id)! }
+          : session),
         observations,
         memories,
         summaries,
@@ -314,6 +333,12 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         };
       }
 
+      if (historyCounts.size > 0) {
+        const lifecycle = checkCodexLifecycleImport(exportData, "skip");
+        if (!lifecycle.success) {
+          return { success: false, error: "Cannot export imported Codex text history: " + lifecycle.error };
+        }
+      }
       const oversized = checkPayloadFrameSize(exportData, EXPORT_OVERSIZE_HINT);
       if (oversized) {
         logger.warn("Export exceeds transport message limit", {
@@ -496,7 +521,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       if (!codexArchive.success) return codexArchive;
       if (codexBackup &&
           Object.keys(importData).some(key => !EXPORT_COLLECTION_NAMES.has(key) &&
-            !["version", "exportedAt", "observations", "profiles", "archiveStates", "pagination", "collectionPagination"].includes(key))) {
+            !["version", "exportedAt", "observations", "profiles", "archiveStates", "graphObservationResults", "pagination", "collectionPagination"].includes(key))) {
         return { success: false, error: "Codex lifecycle export contains an unknown field" };
       }
 
@@ -554,12 +579,14 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           if ((incomingBound && forgottenSessions.has(sessionId)) ||
               (stored && (incomingBound || storedBound) && (!incomingBound || !storedBound ||
                 stored.project !== incoming.project || stored.cwd !== incoming.cwd || stored.agentId !== incoming.agentId ||
+                stored.semanticGraphCompletionVersion !== incoming.semanticGraphCompletionVersion ||
                 !isDeepStrictEqual(stored.codexNativeCapture, incoming.codexNativeCapture)))) {
             return { success: false, error: "Codex source binding conflicts with a stored or forgotten session" };
           }
           // A partial import can store a summary or observations without a session header.
           if (incomingBound && (await kv.get<SessionSummary>(KV.summaries, sessionId) ||
-              await kv.count(KV.observations(sessionId)) > 0)) {
+              ((!storedBound || !codexLifecycle.historySessions.has(sessionId) ||
+                !Object.hasOwn(importData.observations, sessionId)) && await kv.count(KV.observations(sessionId)) > 0))) {
             return { success: false, error: "Codex source binding conflicts with stored observations or summary" };
           }
         }
@@ -576,7 +603,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         const plannedObservations = new Map<string, CompressedObservation[]>();
         const importedCaptures = new Map<string, CaptureAddress & { sessionForgetEpoch?: string }>();
         const receiptsToRestore = new Map<string, CompletedEvent>();
-        for (const [sessionId, observations] of Object.entries(importData.observations)) {
+        for (const [sessionId, rows] of Object.entries(importData.observations)) {
+          const nativeHistory = codexLifecycle.historySessions.has(sessionId);
+          const observations = nativeHistory
+            ? rows.map(row => ({ ...row, captureKey: codexHistoryCaptureKey(row) }))
+            : rows;
           if (new Set(observations.map((row) => row.id)).size !== observations.length) {
             return { success: false, error: "Import has duplicate observation IDs in a session" };
           }
@@ -602,6 +633,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
           }
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
+          if (nativeHistory) {
+            const inputById = new Map(rows.map(row => [row.id, row]));
+            if (existing.some(row => row.captureKey !== codexHistoryCaptureKey(row) ||
+                stableStringify(portableHistoryObservation(row)) !== stableStringify(inputById.get(row.id)))) {
+              return { success: false, error: "Codex text history conflicts with stored observations" };
+            }
+          }
           if (captured.length && existing.length) {
             const keysByObservation = new Map(captured.map((row) => [row.id, row.captureKey]));
             const conflicts = existing.some((row) => {
@@ -621,6 +659,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             ...(isCaptureKey(row.captureKey) ? { captureImportedAt: importedAt } : {}),
           })), existing, strategy);
           if (!planned.success) return planned;
+          if (nativeHistory && planned.observations.some((row, index) =>
+              stableStringify(portableHistoryObservation(row)) !== stableStringify(rows[index]))) {
+            return { success: false, error: "Codex text history import would change an original observation" };
+          }
           plannedObservations.set(sessionId, planned.observations);
           stats.sourceTruncated += planned.sourceTruncated;
           stats.sourceOmitted += planned.sourceOmitted;

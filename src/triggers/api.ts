@@ -1216,8 +1216,9 @@ export function registerApiTriggers(
       };
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
         const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
-        if (forgotten?.codexExclusion) return null;
+        if (forgotten?.codexExclusion) return "excluded" as const;
         const existing = await kv.get<Session>(KV.sessions, sessionId);
+        if (existing?.semanticGraphCompletionVersion === 1) return "imported_history" as const;
         const merged: Session = {
           ...freshSession,
           observationCount: existing?.observationCount ?? freshSession.observationCount,
@@ -1228,7 +1229,10 @@ export function registerApiTriggers(
         await kv.set(KV.sessions, sessionId, merged);
         return merged;
       });
-      if (!session) return { status_code: 409, body: { error: "Codex session is excluded" } };
+      if (session === "excluded") return { status_code: 409, body: { error: "Codex session is excluded" } };
+      if (session === "imported_history") {
+        return { status_code: 409, body: { error: "Cannot start a session with imported Codex text history" } };
+      }
       await addSessionToProjectIndex(kv, project, {
         id: sessionId,
         startedAt: session.startedAt,

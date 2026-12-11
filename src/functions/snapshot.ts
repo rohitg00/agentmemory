@@ -194,9 +194,15 @@ export function registerSnapshotFunction(
           accessLogs?: AccessLogExport[];
         };
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
+        if (archive.sessions?.some(row => row.semanticGraphCompletionVersion === 1) ||
+            Object.values(archive.observations ?? {}).some(rows => rows.some(row => row.codexSource))) {
+          throw new Error("Snapshot contains imported Codex text history; use export/import");
+        }
         const assertSessionCanRestore = async (sessionId: string) => {
           const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
           if (forgotten?.codexExclusion) throw new Error("Snapshot targets an excluded Codex session");
+          const stored = await kv.get<Session>(KV.sessions, sessionId);
+          if (stored?.semanticGraphCompletionVersion === 1) throw new Error("Snapshot targets imported Codex text history");
         };
         const sessionIds = new Set([...Object.keys(archive.observations ?? {}), ...(archive.sessions ?? []).map(row => row.id)]);
         for (const sessionId of sessionIds) await assertSessionCanRestore(sessionId);

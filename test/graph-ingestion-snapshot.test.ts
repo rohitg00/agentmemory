@@ -213,6 +213,18 @@ describe("Git snapshot ingestion", () => {
     expect(vectors.has(normal.id)).toBe(true);
   });
 
+  it("refuses a snapshot overlay of imported native text history before writing unrelated sessions", async () => {
+    const r = await setup();
+    const past = { id: "native-history", project: "synthetic", startedAt: timestamp };
+    await r.kv.set(KV.sessions, past.id, { ...past, semanticGraphCompletionVersion: 1, semanticGraphStatus: "pending" });
+    const unrelated = { id: "unrelated-snapshot-session", project: "synthetic", startedAt: timestamp };
+    const commitHash = r.archive({ sessions: [unrelated, past] });
+    expect(await r.call("mem::snapshot-restore", { commitHash }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/Codex text history/) });
+    expect(await r.kv.get(KV.sessions, unrelated.id)).toBeNull();
+    expect(await r.kv.get(KV.sessions, past.id)).toMatchObject({ semanticGraphCompletionVersion: 1 });
+  });
+
   it("restores legacy nodes-only archives as an overlay without changing the Git worktree", async () => {
     const r = await setup();
     await persistGraphDelta(r.kv, [node("existing")], []);

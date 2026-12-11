@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
-import type { CaptureSessionForget, CompressedObservation, HookPayload } from "../types.js";
+import type { CaptureSessionForget, CompressedObservation, HookPayload, Session } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -17,6 +17,7 @@ import {
   type CompletedEvent,
 } from "../capture/event-record.js";
 import { restoreIndexEntries } from "./observe.js";
+import { CODEX_TEXT_HISTORY_CAPTURE_ERROR } from "./codex-lifecycle-import.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
@@ -310,7 +311,7 @@ export function registerCaptureFunctions(
   async function attempt(rec: InboxRecord): Promise<CaptureResult | null> {
     rec.attempts++;
     type ObserveResult = {
-      observationId?: string; captureImportedAt?: number; captureDeleted?: boolean; deduplicated?: boolean; error?: string;
+      observationId?: string; captureImportedAt?: number; captureDeleted?: boolean; captureBlocked?: boolean; deduplicated?: boolean; error?: string;
     };
     let result: ObserveResult | null = null;
     let failure: string | null = null;
@@ -332,6 +333,11 @@ export function registerCaptureFunctions(
       } catch (err) {
         failure = errorText(err);
       }
+    }
+    if (result?.captureBlocked) {
+      await removeInboxRecord(rec.key);
+      counters.rejected++;
+      return { status: "rejected", eventId: rec.eventId, error: CODEX_TEXT_HISTORY_CAPTURE_ERROR, retryable: false };
     }
     if (result?.captureDeleted) {
       await removeInboxRecord(rec.key);
@@ -393,6 +399,10 @@ export function registerCaptureFunctions(
         }
         if (forgotten?.pending) {
           return { result: { status: "rejected", eventId, error: "Session forget is incomplete", retryable: false } };
+        }
+        const session = await kv.get<Session>(KV.sessions, payload.sessionId);
+        if (session?.semanticGraphCompletionVersion === 1) {
+          return { result: { status: "rejected", eventId, error: CODEX_TEXT_HISTORY_CAPTURE_ERROR, retryable: false } };
         }
         const epoch = forgotten?.epoch;
         const done = clientEventId ? await kv.get<CompletedEvent>(eventScope(key), key) : null;
@@ -473,7 +483,7 @@ export function registerCaptureFunctions(
       const outcome = await attempt({ ...rec });
       if (!outcome) return "gone";
       if ((outcome.status === "accepted" || outcome.status === "duplicate") && outcome.state === "completed") return "recovered";
-      if (outcome.status === "rejected") return "dead";
+      if (outcome.status === "rejected") return outcome.observationId ? "dead" : "gone";
       return "waiting";
     });
   }

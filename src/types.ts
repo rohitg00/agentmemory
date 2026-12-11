@@ -13,6 +13,8 @@ export interface Session {
   summary?: string;
   commitShas?: string[];
   agentId?: string;
+  semanticGraphCompletionVersion?: 1;
+  semanticGraphStatus?: "pending";
 }
 
 export interface CodexSessionExclusion {
@@ -111,7 +113,19 @@ export interface ObservationCompression {
   error?: "dispatch_failed" | "compression_failed" | "compression_timeout" | "parse_failed" | "validation_failed" | "source_unavailable";
 }
 
+export interface CodexObservationSource {
+  version: 1;
+  key: string;
+  nativeMessageId: string;
+  kind: "user" | "assistant_final";
+  timestamp: string;
+  ordinal: number;
+  byteOffset: number;
+  textDigest: string;
+}
+
 export interface CompressedObservation {
+  codexSource?: CodexObservationSource;
   id: string;
   sessionId: string;
   timestamp: string;
@@ -466,6 +480,7 @@ export interface ExportData {
   accessLogs?: AccessLogExport[];
   codexCaptureExclusions?: CodexSessionExclusion[];
   archiveStates?: CodexArchivedMemoryState[];
+  graphObservationResults?: Record<string, []>;
   pagination?: ExportPagination;
   collectionPagination?: ExportCollectionPagination;
 }

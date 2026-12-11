@@ -26,6 +26,7 @@ import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
+import { CODEX_TEXT_HISTORY_CAPTURE_ERROR } from "./codex-lifecycle-import.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -278,6 +279,10 @@ export function registerObserveFunction(
         if (forgotten?.pending || forgotten?.epoch !== payload.sessionForgetEpoch) {
           return { success: false, error: "Capture belongs to a forgotten session" };
         }
+        const existingSession = await kv.get<Session>(KV.sessions, payload.sessionId);
+        if (existingSession?.semanticGraphCompletionVersion === 1) {
+          return { success: false, captureBlocked: true, error: CODEX_TEXT_HISTORY_CAPTURE_ERROR };
+        }
         const replayKey = durable && isCaptureKey(payload.captureKey) ? payload.captureKey : undefined;
         if (replayKey && (await kv.get<CompletedEvent>(captureEventScope(replayKey), replayKey))?.state === "deleted") {
           return { captureDeleted: true };
@@ -298,10 +303,9 @@ export function registerObserveFunction(
           const cutoff = acceptedAt - getCaptureDedupRetentionHours() * 3600_000;
           const imported = matches.find((row) => typeof row.captureImportedAt === "number" && row.captureImportedAt >= cutoff);
           if (imported) {
-            const owner = await kv.get<Pick<Session, "id" | "project">>(KV.sessions, payload.sessionId);
             if (matches.length !== 1 || typeof imported.id !== "string" || !imported.id ||
-                imported.sessionId !== payload.sessionId || owner?.id !== payload.sessionId ||
-                owner.project !== payload.project) {
+                imported.sessionId !== payload.sessionId || existingSession?.id !== payload.sessionId ||
+                existingSession.project !== payload.project) {
               return { success: false, error: "Capture key does not identify a unique observation in this project" };
             }
             return { observationId: imported.id, deduplicated: true, existing: true, captureImportedAt: imported.captureImportedAt };
@@ -325,12 +329,6 @@ export function registerObserveFunction(
         // undefined). Env AGENT_ID only fires when no session row
         // exists yet — otherwise an unscoped session would get
         // retroactively scoped by a later AGENT_ID export.
-        const existingSession = await kv.get<{
-          agentId?: string;
-          observationCount?: number;
-          firstPrompt?: string;
-          status?: Session["status"];
-        }>(KV.sessions, payload.sessionId);
         const inheritedAgentId = existingSession
           ? existingSession.agentId
           : getAgentId();

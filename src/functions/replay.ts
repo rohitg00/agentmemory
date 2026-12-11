@@ -482,10 +482,13 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         const committed = await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
           const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, parsed.sessionId);
           if (forgotten?.codexExclusion) return { success: false as const, error: "Codex session is excluded" };
+          const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
+          if (existing?.semanticGraphCompletionVersion === 1) {
+            return { success: false as const, error: "Replay cannot replace imported Codex text history" };
+          }
           const existingRows = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
           const planned = budgetImportedObservationSources(incoming, existingRows);
           if (!planned.success) return planned;
-          const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
           const sessionRow: Session = existing ?? {
             id: parsed.sessionId,
             project: parsed.project,

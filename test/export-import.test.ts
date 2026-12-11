@@ -11,10 +11,12 @@ vi.mock("../src/logger.js", () => ({
 import { captureEventScope, markCaptureEventDeleted } from "../src/capture/event-record.js";
 import { stableStringify } from "../src/capture/event-id.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
-import { CODEX_LIFECYCLE_V2, VERSION } from "../src/version.js";
+import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
+import { registerObserveFunction } from "../src/functions/observe.js";
+import { registerCaptureFunctions } from "../src/functions/capture.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { getSearchIndex } from "../src/functions/search.js";
@@ -1675,5 +1677,236 @@ describe("Export collection allowlist", () => {
     expect(result.collectionPagination?.limit).toBeUndefined();
     expect(result.collectionPagination?.totals["graphNodes"]).toBe(20);
     expect(result.collectionPagination?.hasMore).toBe(false);
+  });
+});
+
+describe("Codex native text history", () => {
+  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+  const sessionId = "synthetic-native-history";
+  const timestamp = "2026-11-10T00:00:01Z";
+  const session = {
+    id: sessionId, project: "synthetic", cwd: "/synthetic", startedAt: timestamp, observationCount: 1,
+    status: "active" as const, agentId: "codex-global", semanticGraphCompletionVersion: 1 as const,
+    semanticGraphStatus: "pending" as const, codexNativeCapture: {
+      version: 1, status: "reconcile_required", indexPending: true, initializedAt: timestamp,
+      source: { sessionId, cwd: "/synthetic", relativePath: "sessions/synthetic.jsonl", source: "cli", createdAt: timestamp },
+    },
+  };
+  const key = digest(JSON.stringify(["codex-native-v1", sessionId, "user", "synthetic-message"]));
+  const text = "Synthetic Codex original question";
+  const original: CompressedObservation = {
+    id: "obs_codex_" + key, sessionId, timestamp, project: session.project, agentId: session.agentId,
+    type: "conversation", title: "prompt_submit", narrative: text, concepts: [], files: [], facts: [], importance: 5,
+    origin: { channel: "user", capturedAt: timestamp },
+    source: { hookType: "prompt_submit", originalBytes: 200, truncated: false, userPrompt: text },
+    codexSource: { version: 1, key, nativeMessageId: "synthetic-message", kind: "user", timestamp,
+      ordinal: 3, byteOffset: 48, textDigest: digest(text) },
+  };
+  const backup = { version: CODEX_LIFECYCLE_V1, exportedAt: timestamp, sessions: [session],
+    observations: { [sessionId]: [original] }, graphObservationResults: { [sessionId]: [] }, memories: [], summaries: [] };
+  const decoy = { ...testMemory, id: "mem_native_history_decoy" };
+
+  it("round-trips the original and blocks its backup after individual forget", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    const install = (exportData: object = backup) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    expect(await install()).toMatchObject({ success: true, observations: 1 });
+    expect(await install()).toMatchObject({ success: true, observations: 0 });
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported).toMatchObject({ ...backup, exportedAt: expect.any(String) });
+    expect(exported.observations[sessionId]).toEqual([original]);
+    expect(getSearchIndex().has(original.id)).toBe(true);
+    expect(await sdk.trigger("mem::forget", { sessionId, observationIds: [original.id] })).toMatchObject({ success: true });
+    expect(await install({ ...backup, memories: [decoy] })).toMatchObject({ success: false, error: expect.stringMatching(/deleted capture/) });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.get(KV.observations(sessionId), original.id)).toBeNull();
+    expect(getSearchIndex().has(original.id)).toBe(false);
+    const remaining = await sdk.trigger("mem::export", {});
+    expect(remaining.sessions).toEqual([{ ...session, observationCount: 0 }]);
+    expect(JSON.stringify(remaining)).not.toContain(text);
+    expect(await install(remaining)).toMatchObject({ success: true, observations: 0 });
+  });
+
+  it("refuses live observations for imported history and keeps a restorable backup", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerObserveFunction(sdk as never, kv as never);
+    registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+    registerApiTriggers(sdk as never, kv as never);
+    expect(await sdk.trigger("mem::import", { exportData: backup, strategy: "skip" }))
+      .toMatchObject({ success: true });
+    const before = await kv.list(KV.observations(sessionId));
+    const live = {
+      sessionId, project: session.project, cwd: session.cwd, hookType: "post_tool_use",
+      timestamp: "2026-11-10T00:02:00Z", data: { tool_name: "SyntheticTool", tool_input: "synthetic input", tool_output: "synthetic result" },
+    };
+
+    expect(await sdk.trigger("mem::observe", live)).toMatchObject({ success: false, error: expect.stringMatching(/Codex text history/) });
+    expect(await sdk.trigger("api::observe", { body: live })).toMatchObject({ status_code: 422, body: {
+      success: false, status: "rejected", retryable: false, error: expect.stringMatching(/Codex text history/),
+    } });
+    expect(await kv.count(KV.captureInbox)).toBe(0);
+    expect(await kv.get(KV.sessions, sessionId)).toEqual(session);
+    expect(await kv.list(KV.observations(sessionId))).toEqual(before);
+
+    const otherId = "synthetic-other-session";
+    expect(await sdk.trigger("api::observe", { body: { ...live, sessionId: otherId } }))
+      .toMatchObject({ status_code: 201, body: { observationId: expect.any(String) } });
+    expect(await kv.count(KV.observations(otherId))).toBe(1);
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported.observations[sessionId]).toEqual([original]);
+    const dest = mockKV();
+    const restore = mockSdk();
+    registerExportImportFunction(restore as never, dest as never);
+    expect(await restore.trigger("mem::import", { exportData: exported, strategy: "skip" }))
+      .toMatchObject({ success: true, observations: 2 });
+  });
+
+  it("cleans a pending capture when native history is imported before its observation write", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerObserveFunction(sdk as never, kv as never);
+    registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+    const save = kv.set.bind(kv);
+    let atInbox!: () => void;
+    const waiting = new Promise<void>(resolve => { atInbox = resolve; });
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, row) => {
+      if (scope === KV.captureInbox) {
+        atInbox();
+        await ready;
+      }
+      return save(scope, key, row);
+    });
+
+    const capturing = sdk.trigger("mem::capture", { eventId: "synthetic-capture-race", payload: {
+      sessionId, project: session.project, cwd: session.cwd, hookType: "post_tool_use",
+      timestamp, data: { tool_name: "SyntheticTool", tool_output: "synthetic result" },
+    } });
+    try {
+      await Promise.race([waiting, capturing.then(() => { throw new Error("Capture finished before the inbox gate"); })]);
+      expect(await sdk.trigger("mem::import", { exportData: backup, strategy: "skip" }))
+        .toMatchObject({ success: true, observations: 1 });
+    } finally {
+      release();
+    }
+    const result = await capturing;
+    expect(result).toMatchObject({ status: "rejected", retryable: false, error: expect.stringMatching(/Codex text history/) });
+    expect(result).not.toHaveProperty("observationId");
+    expect(await kv.count(KV.captureInbox)).toBe(0);
+    expect(await kv.count(KV.observations(sessionId))).toBe(1);
+    expect(await kv.get(KV.observations(sessionId), original.id)).toMatchObject(original);
+  });
+
+  it("refuses to export an existing mixed history without changing either observation", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    expect(await sdk.trigger("mem::import", { exportData: backup, strategy: "skip" }))
+      .toMatchObject({ success: true });
+    const ordinary = { ...testObs, id: "synthetic-mixed-observation", sessionId };
+    await kv.set(KV.observations(sessionId), ordinary.id, ordinary);
+    const before = await kv.list(KV.observations(sessionId));
+
+    expect(await sdk.trigger("mem::export", {}))
+      .toEqual({ success: false, error: expect.stringMatching(/Codex text history/) });
+    expect(before).toHaveLength(2);
+    expect(await kv.list(KV.observations(sessionId))).toEqual(before);
+    expect(await kv.get(KV.sessions, sessionId)).toEqual(session);
+  });
+
+  it("preserves native history when the same owner starts its session again", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerApiTriggers(sdk as never, kv as never);
+    sdk.registerFunction("mem::context", () => ({ context: "" }));
+    expect(await sdk.trigger("mem::import", { exportData: backup, strategy: "skip" }))
+      .toMatchObject({ success: true });
+    const before = await kv.list(KV.observations(sessionId));
+    const identity = { sessionId, project: session.project, cwd: session.cwd, agentId: session.agentId };
+    expect(await sdk.trigger("api::session::start", { body: identity }))
+      .toEqual({ status_code: 409, body: { error: expect.stringMatching(/Codex text history/) } });
+    expect(await kv.get(KV.sessions, sessionId)).toEqual(session);
+    expect(await kv.list(KV.observations(sessionId))).toEqual(before);
+
+    const ordinaryId = "synthetic-native-history-start-control";
+    expect(await sdk.trigger("api::session::start", { body: { ...identity, sessionId: ordinaryId } }))
+      .toMatchObject({ status_code: 200, body: { session: { id: ordinaryId, status: "active" } } });
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported.version).toBe(CODEX_LIFECYCLE_V1);
+    expect(exported.observations[sessionId]).toEqual([original]);
+    const dest = mockKV();
+    const restore = mockSdk();
+    registerExportImportFunction(restore as never, dest as never);
+    expect(await restore.trigger("mem::import", { exportData: exported, strategy: "skip" }))
+      .toMatchObject({ success: true, observations: 1 });
+    expect(await dest.get(KV.sessions, sessionId)).toEqual(session);
+  });
+
+  it("refuses to export native rows after the source and pending header fields have been lost", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    expect(await sdk.trigger("mem::import", { exportData: backup, strategy: "skip" }))
+      .toMatchObject({ success: true });
+    const { codexNativeCapture: _source, semanticGraphCompletionVersion: _graphVersion,
+      semanticGraphStatus: _graphStatus, ...oldHeader } = session;
+    await kv.set(KV.sessions, sessionId, oldHeader);
+    const before = await kv.list<CompressedObservation>(KV.observations(sessionId));
+    expect(before[0]?.captureKey).toMatch(/^cap_/);
+
+    expect(await sdk.trigger("mem::export", {}))
+      .toEqual({ success: false, error: expect.stringMatching(/Codex text history.*session binding/) });
+    expect(await kv.get(KV.sessions, sessionId)).toEqual(oldHeader);
+    expect(await kv.list(KV.observations(sessionId))).toEqual(before);
+  });
+
+  it("refuses JSONL replay of a session with imported native history", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerReplayFunctions(sdk as never, kv as never);
+    expect(await sdk.trigger("mem::import", { exportData: backup, strategy: "skip" }))
+      .toMatchObject({ success: true });
+    const folder = mkdtempSync(join(tmpdir(), "agentmemory-native-history-replay-"));
+    vi.stubEnv("AGENTMEMORY_IMPORT_ROOT", folder);
+    try {
+      const path = join(folder, "history.jsonl");
+      writeFileSync(path, JSON.stringify({ type: "user", sessionId, cwd: folder, timestamp,
+        message: { role: "user", content: text },
+      }) + "\n");
+      expect(await sdk.trigger("mem::replay::import-jsonl", { path }))
+        .toMatchObject({ success: false, error: expect.stringMatching(/Codex text history/) });
+      expect(await kv.count(KV.observations(sessionId))).toBe(1);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("refuses substituted originals and unsupported graph completion before writes", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const install = (changes: object) => sdk.trigger("mem::import", {
+      exportData: { ...backup, memories: [decoy], ...changes }, strategy: "skip",
+    });
+    const invalid = [
+      { graphObservationResults: { [sessionId]: [{ id: original.id }] } },
+      { observations: { [sessionId]: [{ ...original, narrative: "Different body" }] } },
+      { observations: { [sessionId]: [{ ...original, project: "other-owner" }] } },
+      { observations: { [sessionId]: [{ ...original, id: "different-id" }] } },
+      { observations: { [sessionId]: [{ ...original, source: { ...original.source, originalBytes: 1 } }] } },
+    ];
+    for (const changes of invalid) expect(await install(changes)).toMatchObject({ success: false });
+    expect(await kv.get(KV.sessions, sessionId)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.get(KV.observations(sessionId), original.id)).toBeNull();
   });
 });
