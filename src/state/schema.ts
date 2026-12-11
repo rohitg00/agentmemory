@@ -4,7 +4,9 @@ import { hasCjk, segmentCjk } from "./cjk-segmenter.js";
 export const KV = {
   sessions: "mem:sessions",
   observations: (sessionId: string) => `mem:obs:${sessionId}`,
+  codexGraphResults: "mem:codex:graph-results",
   memories: "mem:memories",
+  archivedMemories: "mem:archived-memories",
   summaries: "mem:summaries",
   summaryRepairs: "mem:summary:repairs",
   config: "mem:config",
@@ -70,6 +72,7 @@ export const KV = {
   captureInbox: "mem:capture:inbox",
   captureEvents: (shard: string) => `mem:capture:events:${shard}`,
   capturePrompts: "mem:capture:prompts",
+  captureSessionForgets: "mem:capture:session-forgets",
 } as const;
 
 export function generateId(prefix: string): string {
