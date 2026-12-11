@@ -101,6 +101,121 @@ describe("Graph Functions", () => {
     expect(edges[0].type).toBe("uses");
   });
 
+  it("stores each graph record with only its cited observations", async () => {
+    const second = { ...testObs, id: "obs_2", narrative: "HarborMorrow imports MangoWeir. SharedBeacon uses SharedLedger." };
+    const first = { ...testObs, narrative: "Lumicairn uses QuartzRelay. SharedBeacon uses SharedLedger." };
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="Lumicairn" source_refs="1"/>
+<entity type="library" name="QuartzRelay" source_refs="1"/>
+<entity type="function" name="HarborMorrow" source_refs="2"/>
+<entity type="library" name="MangoWeir" source_refs="2"/>
+<entity type="function" name="SharedBeacon" source_refs="1,2"/>
+<entity type="library" name="SharedLedger" source_refs="1, 2, 1"><property key="usage">Shared</property></entity>
+<entity type="concept" name="Uncited"/>
+<entity type="concept" name="Foreign" source_refs="77"/>
+<entity type="concept" name="Mixed" source_refs="1,77"/>
+<entity type="concept" name="Empty" source_refs=""/>
+</entities>
+<relationships>
+<relationship type="uses" source="Lumicairn" target="QuartzRelay" source_refs="1"/>
+<relationship type="imports" source="HarborMorrow" target="MangoWeir" source_refs="2"/>
+<relationship type="uses" source="SharedBeacon" target="SharedLedger" source_refs="1,2"/>
+<relationship type="uses" source="Lumicairn" target="SharedLedger"/>
+<relationship type="related_to" source="HarborMorrow" target="SharedLedger" source_refs="2,77"/>
+<relationship type="related_to" source="SharedLedger" target="Foreign" source_refs="1"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations: [first, second] }))
+      .toMatchObject({ success: true, nodesAdded: 6, edgesAdded: 3 });
+    expect(mockProvider.compress.mock.calls[0][1]).toContain("Source reference: 1");
+    expect(mockProvider.compress.mock.calls[0][1]).toContain("Source reference: 2");
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    expect(Object.fromEntries(nodes.map(node => [node.name, node.sourceObservationIds]))).toEqual({
+      Lumicairn: ["obs_1"],
+      QuartzRelay: ["obs_1"],
+      HarborMorrow: ["obs_2"],
+      MangoWeir: ["obs_2"],
+      SharedBeacon: ["obs_1", "obs_2"],
+      SharedLedger: ["obs_1", "obs_2"],
+    });
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    const names = new Map(nodes.map(node => [node.id, node.name]));
+    expect(Object.fromEntries(edges.map(edge => [
+      `${names.get(edge.sourceNodeId)}→${names.get(edge.targetNodeId)}`,
+      edge.sourceObservationIds,
+    ]))).toEqual({
+      "Lumicairn→QuartzRelay": ["obs_1"],
+      "HarborMorrow→MangoWeir": ["obs_2"],
+      "SharedBeacon→SharedLedger": ["obs_1", "obs_2"],
+    });
+  });
+
+  it("infers an omitted citation only for a single input, and rejects explicit invalid references", async () => {
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main"/>
+<entity type="file" name="src/index.ts" source_refs = '1'/>
+<entity type="concept" name="Foreign" source_refs = '2'/>
+<entity type="concept" name="Malformed" source_refs=2/>
+<entity type="concept" name="LegacyCitation" source_observation_ids="obs_other"/>
+<entity type="concept" name="Duplicate" source_refs="2" source_refs="1"/>
+</entities>
+<relationships>
+<relationship type="uses" source="main" target="src/index.ts"/>
+<relationship type="related_to" source="main" target="src/index.ts" source_refs="77"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations: [testObs] }))
+      .toMatchObject({ success: true, nodesAdded: 2, edgesAdded: 1 });
+    for (const node of await kv.list<GraphNode>("mem:graph:nodes")) {
+      expect(node.sourceObservationIds).toEqual(["obs_1"]);
+    }
+    const [edge] = await kv.list<GraphEdge>("mem:graph:edges");
+    expect(edge.sourceObservationIds).toEqual(["obs_1"]);
+  });
+  it("keeps comma and whitespace IDs distinct when resolving node and edge sources", async () => {
+    const observations = ["obs_A", "obs_B", "obs_A,obs_B", "obs_X", " obs_X ", "obs_duplicate", "obs_duplicate"]
+      .map((id, index) => ({ ...testObs, id, sessionId: "session_" + index }));
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="CommaRecord" source_refs="3"/>
+<entity type="function" name="JointRecord" source_refs="1,2"/>
+<entity type="function" name="PlainRecord" source_refs="4"/>
+<entity type="function" name="SpaceRecord" source_refs="5"/>
+<entity type="library" name="Target" source_refs="1,2,3,4,5"/>
+<entity type="concept" name="Ambiguous" source_refs="6"/>
+<entity type="concept" name="MixedAmbiguous" source_refs="1,7"/>
+<entity type="concept" name="Noncanonical" source_refs="01"/>
+</entities><relationships>
+<relationship type="uses" source="CommaRecord" target="Target" source_refs="3"/>
+<relationship type="uses" source="JointRecord" target="Target" source_refs="1,2"/>
+<relationship type="uses" source="PlainRecord" target="Target" source_refs="4"/>
+<relationship type="uses" source="SpaceRecord" target="Target" source_refs="5"/>
+<relationship type="related_to" source="PlainRecord" target="Target" source_refs="6"/>
+<relationship type="fixes" source="CommaRecord" target="Target" source_observation_ids="obs_A,obs_B"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations }))
+      .toMatchObject({ success: true, nodesAdded: 5, edgesAdded: 4 });
+    const prompt = mockProvider.compress.mock.calls[0][1];
+    expect(prompt).toContain("Source reference: 3");
+    expect(prompt).toContain("Source reference: 5");
+    expect(prompt).not.toContain("obs_A,obs_B");
+
+    const expected = {
+      CommaRecord: ["obs_A,obs_B"],
+      JointRecord: ["obs_A", "obs_B"],
+      PlainRecord: ["obs_X"],
+      SpaceRecord: [" obs_X "],
+    };
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const names = new Map(nodes.map(node => [node.id, node.name]));
+    expect(Object.fromEntries(nodes.map(node => [node.name, node.sourceObservationIds]))).toEqual({
+      ...expected,
+      Target: ["obs_A", "obs_B", "obs_A,obs_B", "obs_X", " obs_X "],
+    });
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    expect(Object.fromEntries(edges.map(edge => [names.get(edge.sourceNodeId), edge.sourceObservationIds])))
+      .toEqual(expected);
+  });
   it("graph-extract accepts self-closing entity tags", async () => {
     mockProvider.compress.mockResolvedValueOnce(`<entities>
 <entity type="file" name="src/index.ts"/>
