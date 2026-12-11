@@ -7,6 +7,7 @@ import { addSessionToProjectIndex } from "../state/session-index.js";
 import { indexObservationSession } from "../state/obs-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import type {
+  CaptureSessionForget,
   Memory,
   Session,
   CompressedObservation,
@@ -136,6 +137,17 @@ export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
         let sessionCount = 0;
         let obsCount = 0;
         let summaryCount = 0;
+        const excludedSessions = new Set<string>();
+        const writeSessionRecord = (sessionId: string, write: () => Promise<void>) =>
+          withKeyedLock(`obs:${sessionId}`, async () => {
+            const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
+            if (forgotten?.codexExclusion) {
+              excludedSessions.add(sessionId);
+              return false;
+            }
+            await write();
+            return true;
+          });
 
         const sessions = db
           .prepare("SELECT * FROM sessions ORDER BY created_at DESC")
@@ -151,15 +163,14 @@ export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
             status: "completed",
             observationCount: 0,
           };
-          await withKeyedLock(`obs:${session.id}`, () =>
-            kv.set(KV.sessions, session.id, session),
-          );
-          await addSessionToProjectIndex(kv, session.project, {
-            id: session.id,
-            startedAt: session.startedAt,
-            ...(session.agentId ? { agentId: session.agentId } : {}),
-          }).catch(() => {});
-          sessionCount++;
+          if (await writeSessionRecord(session.id, async () => {
+            await kv.set(KV.sessions, session.id, session);
+            await addSessionToProjectIndex(kv, session.project, {
+              id: session.id,
+              startedAt: session.startedAt,
+              ...(session.agentId ? { agentId: session.agentId } : {}),
+            }).catch(() => {});
+          })) sessionCount++;
         }
 
         let observations: any[] = [];
@@ -194,9 +205,10 @@ export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
             files: safeJsonParse(row.files, []),
             importance: row.importance || 5,
           };
-          await kv.set(KV.observations(sessionId), obs.id, obs);
-          await indexObservationSession(kv, obs.id, sessionId);
-          obsCount++;
+          if (await writeSessionRecord(sessionId, async () => {
+            await kv.set(KV.observations(sessionId), obs.id, obs);
+            await indexObservationSession(kv, obs.id, sessionId);
+          })) obsCount++;
         }
 
         let summaries: any[] = [];
@@ -220,8 +232,9 @@ export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
             concepts: safeJsonParse(row.concepts, []),
             observationCount: row.observation_count || 0,
           };
-          await kv.set(KV.summaries, row.session_id, summary);
-          summaryCount++;
+          if (await writeSessionRecord(summary.sessionId, async () => {
+            await kv.set(KV.summaries, summary.sessionId, summary);
+          })) summaryCount++;
         }
 
         logger.info("Migration complete", {
@@ -229,7 +242,10 @@ export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
           obsCount,
           summaryCount,
         });
-        return { success: true, sessionCount, obsCount, summaryCount };
+        return {
+          success: true, sessionCount, obsCount, summaryCount,
+          ...(excludedSessions.size ? { excludedSessions: excludedSessions.size } : {}),
+        };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logger.error("Migration failed", { error: msg });
