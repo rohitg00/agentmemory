@@ -223,6 +223,21 @@ describe("Snapshot Functions", () => {
     expect(await kv.get(KV.observations(id), "old-source-row")).toBeNull();
   });
 
+  it("refuses a snapshot that carries a retained archived memory before writing other rows", async () => {
+    const archived = { memory: { id: "mem_archived_snapshot" }, archive: { state: "archived" } };
+    await kv.set(KV.archivedMemories, archived.memory.id, archived);
+    snapshotContent.mockReturnValueOnce(JSON.stringify({
+      sessions: [{ id: "unrelated" }],
+      memories: [{ id: "unrelated-memory" }, archived.memory],
+    }));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" }))
+      .toEqual({ success: false, error: "Snapshot targets an archived memory" });
+    expect(await kv.get(KV.sessions, "unrelated")).toBeNull();
+    expect(await kv.get(KV.memories, "unrelated-memory")).toBeNull();
+    expect(await kv.get(KV.memories, archived.memory.id)).toBeNull();
+    expect(await kv.get(KV.archivedMemories, archived.memory.id)).toEqual(archived);
+  });
+
   it("snapshot-restore self-heals the project session index for restored sessions", async () => {
     const restoredSession: Session = {
       id: "ses_restored",

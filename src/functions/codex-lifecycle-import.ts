@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import type { CodexSessionExclusion, ExportData, Session } from "../types.js";
-import { CODEX_LIFECYCLE_V1 } from "../version.js";
+import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2 } from "../version.js";
 
 type Row = Record<string, unknown>;
 export type SessionWithCodexBinding = Session & { codexNativeCapture?: unknown };
@@ -62,10 +62,10 @@ function isPassiveBinding(session: Session, value: unknown): boolean {
 export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   | { success: true; exclusions: Map<string, CodexSessionExclusion> }
   | { success: false; error: string } {
-  const legacy = data.version === CODEX_LIFECYCLE_V1;
+  const legacy = data.version === CODEX_LIFECYCLE_V1 || data.version === CODEX_LIFECYCLE_V2;
   const deny = (detail: string) => ({ success: false as const, error: detail });
-  if (["archiveStates", "graphObservationResults"].some(key => Object.hasOwn(data, key))) {
-    return deny("Import contains unsupported archive or graph completion state");
+  if (Object.hasOwn(data, "graphObservationResults")) {
+    return deny("Import contains unsupported graph completion state");
   }
   const exclusions = new Map<string, CodexSessionExclusion>();
   if (Object.hasOwn(data, "codexCaptureExclusions")) {
@@ -106,7 +106,9 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   }
   if (legacy) {
     if (!date(data.exportedAt)) return deny("Invalid Codex lifecycle export timestamp");
-    if (!boundSessions.length && !exclusions.size) return deny("Codex lifecycle export has no supported source binding or exclusion");
+    if (data.version === CODEX_LIFECYCLE_V1 && !boundSessions.length && !exclusions.size) {
+      return deny("Codex lifecycle export has no supported source binding or exclusion");
+    }
   }
   if (boundSessions.length > 0) {
     const summarized = new Set(data.summaries.map(summary => summary.sessionId));

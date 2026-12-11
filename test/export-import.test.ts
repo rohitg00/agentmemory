@@ -9,8 +9,9 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { captureEventScope, markCaptureEventDeleted } from "../src/capture/event-record.js";
+import { stableStringify } from "../src/capture/event-id.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
-import { VERSION } from "../src/version.js";
+import { CODEX_LIFECYCLE_V2, VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
@@ -553,6 +554,121 @@ describe("Export/Import Functions", () => {
       }
     },
   );
+
+  const archivedMemory = { ...testMemory, id: "mem_archive_original", project: testSession.project, content: "Archived CopperLoom pin" };
+  const archiveState = {
+    version: 1 as const,
+    id: createHash("sha256").update(JSON.stringify(["memory", archivedMemory.id, null])).digest("hex"),
+    target: { kind: "memory" as const, id: archivedMemory.id },
+    project: archivedMemory.project, state: "archived" as const, revision: 1,
+    changedAt: testSession.startedAt, reason: "Synthetic archive", auditId: "aud_synthetic",
+    targetDigest: createHash("sha256").update(stableStringify(archivedMemory)).digest("hex"),
+  };
+  const archiveBackup = {
+    version: CODEX_LIFECYCLE_V2, exportedAt: testSession.startedAt,
+    sessions: [], observations: {}, summaries: [], memories: [archivedMemory], archiveStates: [archiveState],
+  };
+
+  it("preserves the archived memory and its state in a v2 round trip without publishing it as a live memory", async () => {
+    registerApiTriggers(sdk as never, kv as never);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await sdk.trigger("mem::import", { exportData: archiveBackup, strategy: "skip" }))
+        .toMatchObject({ success: true, memories: attempt === 0 ? 1 : 0 });
+    }
+    expect(await kv.get(KV.archivedMemories, archivedMemory.id)).toEqual({ memory: archivedMemory, archive: archiveState });
+    expect(await kv.get(KV.memories, archivedMemory.id)).toBeNull();
+    expect(await sdk.trigger("api::memory-by-id", { path_params: { id: archivedMemory.id } }))
+      .toMatchObject({ status_code: 404 });
+    expect(getSearchIndex().has(archivedMemory.id)).toBe(false);
+
+    const ordinaryPage = await sdk.trigger("mem::export", { collections: ["memories"], collectionLimit: 1 }) as ExportData;
+    expect(ordinaryPage.version).toBe(VERSION);
+    expect(ordinaryPage.memories).toEqual([testMemory]);
+    expect(ordinaryPage.archiveStates).toBeUndefined();
+    const archivedPage = await sdk.trigger("mem::export", {
+      collections: ["memories"], collectionLimit: 1, collectionOffset: 1,
+    }) as ExportData;
+    expect(archivedPage.version).toBe(CODEX_LIFECYCLE_V2);
+    expect(archivedPage.memories).toEqual([archivedMemory]);
+    expect(archivedPage.archiveStates).toEqual([archiveState]);
+
+    const destination = mockSdk();
+    const copy = mockKV();
+    registerExportImportFunction(destination as never, copy as never);
+    expect(await destination.trigger("mem::import", { exportData: archivedPage, strategy: "skip" }))
+      .toMatchObject({ success: true, memories: 1 });
+    expect(await copy.get(KV.memories, archivedMemory.id)).toBeNull();
+    expect(await copy.get(KV.archivedMemories, archivedMemory.id)).toEqual({ memory: archivedMemory, archive: archiveState });
+  });
+
+  it("refuses incomplete or conflicting archive inputs before writing any of their other records", async () => {
+    const withDecoy = { ...archiveBackup, sessions: [otherSession] };
+    const unsafe = [
+      { ...withDecoy, version: VERSION },
+      { ...withDecoy, memories: [] },
+      { ...withDecoy, memories: [{ ...archivedMemory, content: "Loses original" }] },
+      { ...withDecoy, archiveStates: [{ ...archiveState, state: "restored" }] },
+      { ...withDecoy, archiveStates: [{ ...archiveState, project: "not-the-owner" }] },
+      { ...withDecoy, archiveStates: [{ ...archiveState, importPendingDigest: archiveState.targetDigest }] },
+    ];
+    for (const exportData of unsafe) {
+      expect(await sdk.trigger("mem::import", { exportData, strategy: "skip" }))
+        .toMatchObject({ success: false });
+    }
+    await kv.set(KV.memories, archivedMemory.id, archivedMemory);
+    expect(await sdk.trigger("mem::import", { exportData: withDecoy, strategy: "skip" }))
+      .toEqual({ success: false, error: "Archive import conflicts with an active memory" });
+    expect(await kv.get(KV.memories, archivedMemory.id)).toEqual(archivedMemory);
+    expect(await kv.get(KV.sessions, otherSession.id)).toBeNull();
+    expect(await kv.get(KV.archivedMemories, archivedMemory.id)).toBeNull();
+    await kv.delete(KV.memories, archivedMemory.id);
+    expect(await sdk.trigger("mem::import", { exportData: archiveBackup, strategy: "skip" }))
+      .toMatchObject({ success: true });
+    const { archiveStates: _marker, ...plain } = withDecoy;
+    for (const strategy of ["skip", "merge", "replace"]) {
+      expect(await sdk.trigger("mem::import", { exportData: { ...plain, version: VERSION }, strategy }))
+        .toMatchObject({ success: false });
+    }
+    expect(await kv.get(KV.sessions, otherSession.id)).toBeNull();
+    expect(await kv.get(KV.sessions, testSession.id)).toEqual(testSession);
+    expect(await kv.get(KV.memories, archivedMemory.id)).toBeNull();
+    expect(await kv.get(KV.archivedMemories, archivedMemory.id)).toEqual({ memory: archivedMemory, archive: archiveState });
+  });
+
+  it("does not index an older live import after that memory has been forgotten and archived", async () => {
+    registerRememberFunction(sdk as never, kv as never);
+    const action = { id: "action-hold-archive" };
+    let pauseReached!: () => void;
+    const paused = new Promise<void>(resolve => { pauseReached = resolve; });
+    let releaseWrite!: () => void;
+    const released = new Promise<void>(resolve => { releaseWrite = resolve; });
+    const set = kv.set.bind(kv);
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.actions && key === action.id) {
+        pauseReached();
+        await released;
+      }
+      return set(scope, key, value);
+    });
+    const { archiveStates: _marker, ...plain } = archiveBackup;
+    const importing = sdk.trigger("mem::import", {
+      strategy: "skip", exportData: { ...structuredClone(plain), version: VERSION, actions: [action] },
+    });
+    try {
+      await Promise.race([paused, importing.then(() => { throw new Error("Import did not pause"); })]);
+      expect(await kv.get(KV.memories, archivedMemory.id)).not.toBeNull();
+      expect(await sdk.trigger("mem::forget", { memoryId: archivedMemory.id })).toMatchObject({ success: true });
+      expect(await sdk.trigger("mem::import", { exportData: archiveBackup, strategy: "skip" }))
+        .toMatchObject({ success: true });
+    } finally {
+      releaseWrite();
+      await importing;
+    }
+    expect(await importing).toMatchObject({ success: true });
+    expect(await kv.get(KV.memories, archivedMemory.id)).toBeNull();
+    expect(await kv.get(KV.archivedMemories, archivedMemory.id)).toEqual({ memory: archivedMemory, archive: archiveState });
+    expect(getSearchIndex().has(archivedMemory.id)).toBe(false);
+  });
 
   it("import with merge strategy adds data", async () => {
     const exportData: ExportData = {

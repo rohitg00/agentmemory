@@ -5,6 +5,7 @@ export const KV = {
   sessions: "mem:sessions",
   observations: (sessionId: string) => `mem:obs:${sessionId}`,
   memories: "mem:memories",
+  archivedMemories: "mem:archived-memories",
   summaries: "mem:summaries",
   summaryRepairs: "mem:summary:repairs",
   config: "mem:config",

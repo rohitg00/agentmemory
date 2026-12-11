@@ -24,6 +24,7 @@ import type {
   ExportPagination,
   AccessLogExport,
   CaptureSessionForget,
+  CodexArchivedMemory,
 } from "../types.js";
 import { importOrigin } from "../types.js";
 import { normalizeAccessLog } from "./access-tracker.js";
@@ -38,10 +39,11 @@ import {
   indexObservationSession,
   unindexObservationSession,
 } from "../state/obs-index.js";
-import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
-import { CODEX_LIFECYCLE_V1, VERSION } from "../version.js";
+import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
 import { isDeepStrictEqual } from "node:util";
 import { checkCodexLifecycleImport, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
+import { checkCodexArchiveImport } from "./codex-archive-import.js";
 import { recordAudit } from "./audit.js";
 import {
   indexRecords,
@@ -132,6 +134,10 @@ export class ExportBudget {
 
   fits(items: readonly unknown[], key = ""): boolean {
     this.bytes += key.length + 6;
+    return this.append(items);
+  }
+
+  append(items: readonly unknown[]): boolean {
     for (const item of items) {
       this.bytes += payloadByteLength(item) + 1;
       if (this.bytes > this.limit) return false;
@@ -195,8 +201,23 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const paginatedSessions = isSelected("sessions") ? sessionWindow : [];
       if (!budget.fits(paginatedSessions)) return refuse("sessions");
 
-      const memories = sliceCollection("memories", await collectAll<Memory>(kv, KV.memories));
-      if (!budget.fits(memories)) return refuse("memories");
+      const live = await collectAll<Memory>(kv, KV.memories);
+      const selectedLive = sliceCollection("memories", live);
+      if (!budget.fits(selectedLive)) return refuse("memories");
+
+      const archived = isSelected("memories") ? await collectAll<CodexArchivedMemory>(kv, KV.archivedMemories) : [];
+      const pairedStates = new Map(archived.map(row => [row.memory.id, row.archive]));
+      if (live.some(memory => pairedStates.has(memory.id))) {
+        return { success: false, error: "Export overlaps active and archived memory state; retry the export" };
+      }
+      const memories = sliceCollection("memories", [...live, ...archived.map(row => row.memory)]);
+      const archiveStates = memories.flatMap(row => {
+        const state = pairedStates.get(row.id);
+        return state ? [state] : [];
+      });
+      if (memories.length > selectedLive.length &&
+          !budget.append(memories.slice(selectedLive.length))) return refuse("memories");
+      if (archiveStates.length && !budget.fits(archiveStates, "archiveStates")) return refuse("archiveStates");
 
       const summaries = sliceCollection(
         "summaries",
@@ -255,7 +276,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         return { success: false, error: "Export overlaps a Codex session exclusion; retry the export" };
       }
       const exportData: ExportData = {
-        version: exclusions.length > 0 ? CODEX_LIFECYCLE_V1 : VERSION,
+        version: archiveStates.length > 0 ? CODEX_LIFECYCLE_V2 : exclusions.length > 0 ? CODEX_LIFECYCLE_V1 : VERSION,
+        ...(archiveStates.length > 0 ? { archiveStates } : {}),
         ...(exclusions.length > 0 ? { codexCaptureExclusions: exclusions } : {}),
         exportedAt: new Date().toISOString(),
         sessions: paginatedSessions,
@@ -334,7 +356,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const importData = data.exportData;
 
       const supportedVersions = new Set(["0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.6.1", "0.7.0", "0.7.2", "0.7.3", "0.7.4", "0.7.5", "0.7.6", "0.7.7", "0.7.9", "0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5", "0.8.6", "0.8.7", "0.8.8", "0.8.9", "0.8.10", "0.8.11", "0.8.12", "0.8.13", "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8", "0.9.9", "0.9.10", "0.9.11", "0.9.12", "0.9.13", "0.9.14", "0.9.15", "0.9.16", "0.9.17", "0.9.18", "0.9.19", "0.9.20", "0.9.21", "0.9.22", "0.9.23", "0.9.24", "0.9.25", "0.9.26", "0.9.27", "0.9.28", "0.9.29", "0.9.30", "0.9.31", "0.9.32", "0.9.33", "0.9.34", "0.9.35"]);
-      if (importData.version !== CODEX_LIFECYCLE_V1 && !supportedVersions.has(importData.version)) {
+      const codexBackup = importData.version === CODEX_LIFECYCLE_V1 || importData.version === CODEX_LIFECYCLE_V2;
+      if (!codexBackup && !supportedVersions.has(importData.version)) {
         return {
           success: false,
           error: `Unsupported export version: ${importData.version}`,
@@ -469,9 +492,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
       const codexLifecycle = checkCodexLifecycleImport(importData, strategy);
       if (!codexLifecycle.success) return codexLifecycle;
-      if (importData.version === CODEX_LIFECYCLE_V1 &&
+      const codexArchive = checkCodexArchiveImport(importData);
+      if (!codexArchive.success) return codexArchive;
+      if (codexBackup &&
           Object.keys(importData).some(key => !EXPORT_COLLECTION_NAMES.has(key) &&
-            !["version", "exportedAt", "observations", "profiles", "pagination", "collectionPagination"].includes(key))) {
+            !["version", "exportedAt", "observations", "profiles", "archiveStates", "pagination", "collectionPagination"].includes(key))) {
         return { success: false, error: "Codex lifecycle export contains an unknown field" };
       }
 
@@ -491,8 +516,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         ...summarizedSessions, ...replaceSessions.map(session => session.id), ...codexLifecycle.exclusions.keys()]);
       const sessionKeys = [...sessionIds].map((id) => `obs:${id}`);
       const observationIdsToIndex = new Map<string, string[]>();
-      const indexMems: Memory[] = [];
-      const preflightError = await withKeyedLocks(sessionKeys, async () => {
+      const memoryIdsToIndex: string[] = [];
+      const importSessionData = () => withKeyedLocks(sessionKeys, async () => {
         const importedSessions = new Map<string, SessionWithCodexBinding>(
           importData.sessions.map(session => [session.id, session]),
         );
@@ -799,28 +824,63 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         return null;
       });
-      if (preflightError) return preflightError;
+      const importMemoryData = () => withReentrantKeyedLock("mem:remember", async () => {
+        if (strategy === "replace" && (await kv.list(KV.archivedMemories)).length) {
+          return { success: false, error: "Replace cannot preserve archived memory originals" };
+        }
+        const retained = new Set<string>();
+        let conflict: string | undefined;
+        await runChunked(importData.memories, async (memory) => {
+          const incoming = codexArchive.archived.get(memory.id);
+          const prior = await kv.get<CodexArchivedMemory>(KV.archivedMemories, memory.id);
+          if (prior && (!incoming || !isDeepStrictEqual(prior, incoming))) {
+            conflict = "Import conflicts with a retained archived memory";
+            return;
+          }
+          if (incoming && await kv.get<Memory>(KV.memories, memory.id)) {
+            conflict = "Archive import conflicts with an active memory";
+            return;
+          }
+          if (prior) retained.add(memory.id);
+        });
+        if (conflict) return { success: false, error: conflict };
+        const sessionError = await importSessionData();
+        if (sessionError) return sessionError;
 
-      await runChunked(importData.memories, async (memory) => {
-        if (strategy === "skip") {
-          const existing = await kv
-            .get<Memory>(KV.memories, memory.id)
-            .catch(() => null);
-          if (existing) {
+        await runChunked([...codexArchive.archived.values()], async (row) => {
+          if (retained.has(row.memory.id)) {
             stats.skipped++;
             return;
           }
-        }
-        // Older exports + hand-edited dumps can omit this field.
-        if (!Array.isArray(memory.sessionIds)) {
-          memory.sessionIds = [];
-        }
-        memory.origin = importOrigin(memory.origin, memory.createdAt);
-        await kv.set(KV.memories, memory.id, memory);
-        stats.memories++;
-        if (memory.isLatest === false) unindexMemory(memory.id);
-        else indexMems.push(memory);
+          await kv.set(KV.archivedMemories, row.memory.id, row);
+          unindexMemory(row.memory.id);
+          stats.memories++;
+        });
+
+        await runChunked(importData.memories.filter(memory => !codexArchive.archived.has(memory.id)), async (memory) => {
+          if (strategy === "skip") {
+            const existing = await kv.get<Memory>(KV.memories, memory.id);
+            if (existing) {
+              stats.skipped++;
+              return;
+            }
+          }
+          // Older exports + hand-edited dumps can omit this field.
+          if (!Array.isArray(memory.sessionIds)) {
+            memory.sessionIds = [];
+          }
+          memory.origin = importOrigin(memory.origin, memory.createdAt);
+          await kv.set(KV.memories, memory.id, memory);
+          stats.memories++;
+          if (memory.isLatest === false) unindexMemory(memory.id);
+          else memoryIdsToIndex.push(memory.id);
+        });
+        return null;
       });
+      const preflightError = importData.memories.length || strategy === "replace"
+        ? await importMemoryData()
+        : await importSessionData();
+      if (preflightError) return preflightError;
 
       if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
         const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
@@ -994,7 +1054,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       // failures are logged, not fatal — the KV writes already committed
       // and the restart rebuild is the backstop.
       try {
-        await indexRecords({ kv, idsBySession: observationIdsToIndex }, indexMems);
+        await indexRecords({ kv, idsBySession: observationIdsToIndex }, { kv, ids: memoryIdsToIndex });
       } catch (err) {
         logger.warn("Import indexing failed; restart rebuild will recover", {
           error: err instanceof Error ? err.message : String(err),
