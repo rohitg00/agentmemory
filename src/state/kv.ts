@@ -1,5 +1,6 @@
 import type { IIIClient } from 'iii-sdk'
-import { withKeyedLock } from './keyed-mutex.js'
+import { withKeyedLock, withReentrantKeyedLock } from './keyed-mutex.js'
+import { KV } from './schema.js'
 import { decodeCursor, encodeCursor } from './list-query.js'
 import { resolveGraphScope, notifyGraphGenerationChange } from './graph-generation.js'
 import { ensureGraphConsistency, noteGraphSnapshotWrite } from './graph-consistency.js'
@@ -146,6 +147,7 @@ export class StateKV {
     key: string,
     operation: (resolvedScope: string) => Promise<T>,
     knownValue?: { value: unknown },
+    allowDelete = false,
   ): Promise<T> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
@@ -157,9 +159,17 @@ export class StateKV {
         noteGraphSnapshotWrite(this, scope, key)
       }
     }
-    const orderedWrite = () => this.backend === 'redis'
+    const backendWrite = () => this.backend === 'redis'
       ? withKeyedLock(`state-update:${scope}\u0000${key}`, write)
       : write()
+    const orderedWrite = () => {
+      if (allowDelete || (scope !== KV.memories && scope !== KV.archivedMemories)) return backendWrite()
+      return withReentrantKeyedLock('mem:remember', async () => {
+        const conflictScope = scope === KV.memories ? KV.archivedMemories : KV.memories
+        if (await this.get(conflictScope, key)) throw new Error('Cannot write a memory in both active and archived state')
+        return backendWrite()
+      })
+    }
     const result = await withGraphIndexMutation(this, scope, key, () =>
       knownValue
         ? withGraphSnapshotIndexBarrier(this, scope, key, knownValue.value, orderedWrite)
@@ -203,7 +213,7 @@ export class StateKV {
         function_id: 'state::delete',
         payload: { scope: resolvedScope, key },
       })
-    })
+    }, undefined, true)
   }
 
   async list<T = unknown>(scope: string): Promise<T[]> {
