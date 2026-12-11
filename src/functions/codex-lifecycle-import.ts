@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
-import type { CodexSessionExclusion, CompressedObservation, ExportData, Session, SessionSummary } from "../types.js";
+import type { CodexGraphObservationResult, CodexSessionExclusion, CompressedObservation, ExportData, Session, SessionSummary } from "../types.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2 } from "../version.js";
 import { stableStringify } from "../capture/event-id.js";
 import { summaryCovers, summaryObservations } from "./summary-state.js";
+import { validateCodexGraphTransfer } from "./codex-graph-transfer.js";
 
 export const CODEX_TEXT_HISTORY_CAPTURE_ERROR = "Cannot add observations to imported Codex text history";
 
@@ -176,17 +177,19 @@ export function isSourceBackedHistorySummary(source: SessionSummary, session: Se
 }
 
 export function checkCodexLifecycleImport(data: ExportData, strategy: string):
-  | { success: true; exclusions: Map<string, CodexSessionExclusion>; historySessions: Set<string> }
+  | { success: true; exclusions: Map<string, CodexSessionExclusion>; historySessions: Set<string>;
+      graphProgress: Map<string, CodexGraphObservationResult[]> }
   | { success: false; error: string } {
   const legacy = data.version === CODEX_LIFECYCLE_V1 || data.version === CODEX_LIFECYCLE_V2;
   const deny = (detail: string) => ({ success: false as const, error: detail });
   const hasGraphResults = Object.hasOwn(data, "graphObservationResults");
   const graphResults = record(data.graphObservationResults);
   if (hasGraphResults && (!legacy || !graphResults || Object.keys(graphResults).length === 0 ||
-      Object.values(graphResults).some(rows => !Array.isArray(rows) || rows.length !== 0))) {
+      Object.values(graphResults).some(rows => !Array.isArray(rows)))) {
     return deny("Import contains unsupported graph completion state");
   }
   const historySessions = new Set<string>();
+  const graphProgress = new Map<string, CodexGraphObservationResult[]>();
   const exclusions = new Map<string, CodexSessionExclusion>();
   if (Object.hasOwn(data, "codexCaptureExclusions")) {
     const rows = data.codexCaptureExclusions;
@@ -205,11 +208,10 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   for (const session of data.sessions) {
     const row = session as Session & Row;
     if (["captureExcluded", "captureExclusionReason", "codexCaptureTurnId", "codexAgentReconciliation", "codexHistoryPreviewPending"]
-        .some(key => Object.hasOwn(row, key)) || Object.keys(row).some(key => key.startsWith("semanticGraph") &&
-          !["semanticGraphCompletionVersion", "semanticGraphStatus"].includes(key))) {
+        .some(key => Object.hasOwn(row, key))) {
       return deny("Import contains unsupported Codex session lifecycle state");
     }
-    const graphPending = Object.hasOwn(row, "semanticGraphCompletionVersion") || Object.hasOwn(row, "semanticGraphStatus");
+    const graphPending = Object.keys(row).some(key => key.startsWith("semanticGraph"));
     if (graphPending) {
       const observations = Object.hasOwn(data.observations, session.id) ? data.observations[session.id] : [];
       if (!legacy || row.semanticGraphCompletionVersion !== 1 || row.semanticGraphStatus !== "pending" ||
@@ -219,6 +221,9 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
           !hasSupportedHistoryPreview(session, observations)) {
         return deny("Invalid or unsupported Codex text history");
       }
+      const progress = validateCodexGraphTransfer(session, observations, graphResults![session.id] as unknown[]);
+      if (!progress) return deny("Import contains unsupported graph completion state or mismatched source");
+      graphProgress.set(session.id, progress);
       historySessions.add(session.id);
     } else if (Object.hasOwn(row, "codexNativeCapture")) {
       if (!isPassiveBinding(session, row.codexNativeCapture)) return deny("Invalid or unsupported Codex source binding");
@@ -263,5 +268,5 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
       return deny("Codex lifecycle import requires metadata-only bound sessions");
     }
   }
-  return { success: true, exclusions, historySessions };
+  return { success: true, exclusions, historySessions, graphProgress };
 }

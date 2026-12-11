@@ -15,6 +15,28 @@ export interface Session {
   agentId?: string;
   semanticGraphCompletionVersion?: 1;
   semanticGraphStatus?: "pending";
+  semanticGraphAnalyzer?: string;
+  semanticGraphBootstrapSkipped?: number;
+  semanticGraphDeferredReason?: string;
+  semanticGraphLastAttemptAt?: string;
+  semanticGraphLastError?: string;
+  semanticGraphThroughObservationId?: string;
+}
+
+// Archived r306 processing evidence. The active graph uses its own generation and indexes.
+export interface CodexGraphObservationResult {
+  version: 1;
+  id: string;
+  sessionId: string;
+  project: string;
+  inputDigest: string;
+  sourceKeyDigest: string;
+  graphEpoch: string;
+  completedAt: string;
+  analyzer: string;
+  extractionRunId?: string;
+  outcome: "extracted";
+  importedGraphVerified: boolean;
 }
 
 export interface CodexSessionExclusion {
@@ -480,7 +502,7 @@ export interface ExportData {
   accessLogs?: AccessLogExport[];
   codexCaptureExclusions?: CodexSessionExclusion[];
   archiveStates?: CodexArchivedMemoryState[];
-  graphObservationResults?: Record<string, []>;
+  graphObservationResults?: Record<string, CodexGraphObservationResult[]>;
   pagination?: ExportPagination;
   collectionPagination?: ExportCollectionPagination;
 }

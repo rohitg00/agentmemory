@@ -1732,6 +1732,134 @@ describe("Codex native text history", () => {
     expect(await install(remaining)).toMatchObject({ success: true, observations: 0 });
   });
 
+  const graphResult = {
+    version: 1 as const, id: original.id, sessionId, project: session.project,
+    inputDigest: digest(JSON.stringify({
+      version: 1, sessionId, id: original.id, title: original.title, narrative: original.narrative,
+      concepts: original.concepts, files: original.files, type: original.type,
+    })),
+    sourceKeyDigest: digest(key), graphEpoch: "", completedAt: timestamp, analyzer: "synthetic",
+    extractionRunId: "b77cded8-42e5-4af7-9649-900cedcb4af5", outcome: "extracted" as const,
+    importedGraphVerified: true,
+  };
+  const graphBackup = {
+    ...backup,
+    sessions: [{ ...session, semanticGraphThroughObservationId: original.id, semanticGraphAnalyzer: graphResult.analyzer }],
+    graphObservationResults: { [sessionId]: [graphResult] },
+  };
+
+  it.each([original.id, undefined])("preserves a historical graph result and forgets it (cursor %s)", async (cursor) => {
+    const narrowed = {
+      ...graphBackup,
+      sessions: [{ ...graphBackup.sessions[0], semanticGraphThroughObservationId: cursor }],
+    };
+    if (!cursor) delete narrowed.sessions[0].semanticGraphThroughObservationId;
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    const install = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    expect(await install(narrowed)).toMatchObject({ success: true, observations: 1 });
+    expect(await install(narrowed)).toMatchObject({ success: true, observations: 0 });
+    expect(await install(backup)).toMatchObject({ success: true, observations: 0 });
+    expect(await install({ ...narrowed, memories: [decoy], graphObservationResults: {
+      [sessionId]: [{ ...graphResult, completedAt: "2026-11-11T00:00:00Z" }],
+    } })).toMatchObject({ success: false, error: expect.stringMatching(/conflicts with stored history/) });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    const exported = await sdk.trigger("mem::export", { collections: ["sessions"] });
+    expect(exported.sessions).toEqual(narrowed.sessions);
+    expect(exported.observations).toEqual(graphBackup.observations);
+    expect(exported.graphObservationResults).toEqual({
+      [sessionId]: [{ ...graphResult, importedGraphVerified: false }],
+    });
+    const restored = mockSdk();
+    registerExportImportFunction(restored as never, mockKV() as never);
+    expect(await restored.trigger("mem::import", { exportData: exported, strategy: "skip" }))
+      .toMatchObject({ success: true, observations: 1 });
+    expect(await restored.trigger("mem::export", {})).toMatchObject({
+      observations: exported.observations, graphObservationResults: exported.graphObservationResults,
+    });
+
+    expect(await sdk.trigger("mem::forget", { sessionId, observationIds: [original.id] }))
+      .toMatchObject({ success: true, deleted: 1 });
+    expect(await kv.get(KV.codexGraphResults, sessionId)).toBeNull();
+    expect(await sdk.trigger("mem::export", {})).toMatchObject({
+      sessions: [{ ...session, observationCount: 0 }], observations: {}, graphObservationResults: { [sessionId]: [] },
+    });
+    expect(await install(narrowed)).toMatchObject({ success: false });
+    expect(await kv.count(KV.observations(sessionId))).toBe(0);
+    expect(await kv.get(KV.codexGraphResults, sessionId)).toBeNull();
+  });
+
+  it("rejects misplaced, duplicate, or mismatched graph evidence before writing", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const cases = [
+      { [sessionId]: [{ ...graphResult, inputDigest: "0".repeat(64) }] },
+      { [sessionId]: [{ ...graphResult, sourceKeyDigest: "0".repeat(64) }] },
+      { [sessionId]: [{ ...graphResult, project: "wrong-project" }] },
+      { [sessionId]: [graphResult, graphResult] },
+      { [sessionId]: [graphResult], "other-session": [graphResult] },
+    ];
+    for (const graphObservationResults of cases) {
+      expect(await sdk.trigger("mem::import", { strategy: "skip", exportData: {
+        ...graphBackup, graphObservationResults, memories: [decoy],
+      } })).toMatchObject({ success: false, error: expect.stringMatching(/graph completion/) });
+    }
+    expect(await kv.get(KV.sessions, sessionId)).toBeNull();
+    expect(await kv.get(KV.codexGraphResults, sessionId)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.count(KV.observations(sessionId))).toBe(0);
+  });
+
+  it("reserves the original of a partially imported graph result until an exact retry", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const save = kv.set;
+    const write = vi.spyOn(kv, "set").mockImplementation(async (scope, id, data) => {
+      if (scope === KV.observations(sessionId)) throw new Error("synthetic observation write failure");
+      return save(scope, id, data);
+    });
+    const install = (exportData: object = graphBackup) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    await expect(install()).rejects.toThrow("synthetic observation write failure");
+    write.mockRestore();
+    const storedHeader = await kv.get(KV.sessions, sessionId);
+    const storedResults = await kv.get(KV.codexGraphResults, sessionId);
+    expect(storedHeader).toEqual(graphBackup.sessions[0]);
+    expect(storedResults).toEqual([{ ...graphResult, importedGraphVerified: false }]);
+    expect(await kv.count(KV.observations(sessionId))).toBe(0);
+    expect(await sdk.trigger("mem::export", {})).toMatchObject({ success: false, error: expect.stringMatching(/graph completion/) });
+
+    const fresh = mockSdk();
+    registerExportImportFunction(fresh as never, mockKV() as never);
+    const changed = { ...backup, observations: { [sessionId]: [{ ...original, concepts: ["different input"] }] } };
+    expect(await fresh.trigger("mem::import", { exportData: changed, strategy: "skip" }))
+      .toMatchObject({ success: true, observations: 1 });
+    expect(await install({ ...changed, memories: [decoy] }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/graph completion/) });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.count(KV.observations(sessionId))).toBe(0);
+    expect(await kv.get(KV.sessions, sessionId)).toEqual(storedHeader);
+    expect(await kv.get(KV.codexGraphResults, sessionId)).toEqual(storedResults);
+
+    expect(await install()).toMatchObject({ success: true, observations: 1 });
+    expect(await install(backup)).toMatchObject({ success: true, observations: 0 });
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported).toMatchObject({
+      observations: graphBackup.observations,
+      graphObservationResults: { [sessionId]: storedResults },
+    });
+    const restored = mockSdk();
+    registerExportImportFunction(restored as never, mockKV() as never);
+    expect(await restored.trigger("mem::import", { exportData: exported, strategy: "skip" }))
+      .toMatchObject({ success: true, observations: 1 });
+    expect(await restored.trigger("mem::export", {})).toMatchObject({
+      observations: graphBackup.observations, graphObservationResults: { [sessionId]: storedResults },
+    });
+  });
+
   it("round-trips distinct native text rows addressed by source position", async () => {
     const kv = mockKV();
     const sdk = mockSdk();

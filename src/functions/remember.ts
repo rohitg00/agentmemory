@@ -1,6 +1,7 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import { captureEventScope, markCaptureEventDeleted, type CompletedEvent } from "../capture/event-record.js";
-import type { CaptureSessionForget, CompressedObservation, Memory, Session, SessionSummary } from "../types.js";
+import type { CaptureSessionForget, CodexGraphObservationResult, CompressedObservation, Memory, Session, SessionSummary } from "../types.js";
+import { clearCodexGraphTransferMetadata } from "./codex-graph-transfer.js";
 import { firstCodexHistoryPrompt, hasCodexSummarySourceRevision, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
@@ -320,7 +321,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         const obs =
           known ??
           (await kv.get<ObservationRef>(KV.observations(sessionId), obsId));
-        const session = !obs || obs.codexSource ? await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId) : null;
+        let session = !obs || obs.codexSource ? await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId) : null;
         const pending = session?.codexHistoryPreviewPending;
         const deletesPreviewOwner = pending?.observationId === obsId;
         if (!obs && !deletesPreviewOwner) return false;
@@ -330,6 +331,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           if (firstCodexHistoryPrompt(rows)?.id === obsId) {
             const { firstPrompt: _prompt, summary: _preview, ...header } = session;
             await kv.set(KV.sessions, sessionId, header);
+            session = header;
           }
         }
         if (obs) {
@@ -343,6 +345,19 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             deletedSummary = true;
           }
           await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
+          if (obs.codexSource && session?.semanticGraphCompletionVersion === 1) {
+            const results = await kv.get<CodexGraphObservationResult[]>(KV.codexGraphResults, sessionId);
+            const remaining = results?.filter(result => result.id !== obsId) ?? [];
+            const removedLastResult = remaining.length === 0 && Boolean(results?.length);
+            if (removedLastResult || session.semanticGraphThroughObservationId === obsId) {
+              session = clearCodexGraphTransferMetadata(session);
+              await kv.set(KV.sessions, sessionId, session);
+            }
+            if (removedLastResult) await kv.delete(KV.codexGraphResults, sessionId);
+            else if (results && remaining.length < results.length) {
+              await kv.set(KV.codexGraphResults, sessionId, remaining);
+            }
+          }
           await kv.delete(KV.observations(sessionId), obsId);
         }
         if (deletesPreviewOwner) {
@@ -452,6 +467,9 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             return;
           }
           try {
+            if (session?.semanticGraphCompletionVersion === 1 || !session) {
+              await kv.delete(KV.codexGraphResults, sessionId);
+            }
             if (session) {
               await kv.delete(KV.summaryRepairs, sessionId);
               await removeSessionFromProjectIndex(kv, session.project, sessionId).catch(() => {});

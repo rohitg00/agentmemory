@@ -4,6 +4,7 @@ import { hasCjk, segmentCjk } from "./cjk-segmenter.js";
 export const KV = {
   sessions: "mem:sessions",
   observations: (sessionId: string) => `mem:obs:${sessionId}`,
+  codexGraphResults: "mem:codex:graph-results",
   memories: "mem:memories",
   archivedMemories: "mem:archived-memories",
   summaries: "mem:summaries",

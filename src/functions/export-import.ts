@@ -26,6 +26,7 @@ import type {
   AccessLogExport,
   CaptureSessionForget,
   CodexArchivedMemory,
+  CodexGraphObservationResult,
 } from "../types.js";
 import { importOrigin } from "../types.js";
 import { normalizeAccessLog } from "./access-tracker.js";
@@ -57,6 +58,7 @@ import {
   type SessionWithCodexBinding,
 } from "./codex-lifecycle-import.js";
 import { checkCodexArchiveImport } from "./codex-archive-import.js";
+import { codexGraphTransferMetadata, validateCodexGraphTransfer } from "./codex-graph-transfer.js";
 import { recordAudit } from "./audit.js";
 import {
   indexRecords,
@@ -285,6 +287,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
       const observations: Record<string, CompressedObservation[]> = {};
       const historyCounts = new Map<string, number>();
+      const historyGraphResults = new Map<string, CodexGraphObservationResult[]>();
       for (const session of paginatedSessions) {
         if (session.codexHistoryPreviewPending) {
           return { success: false, error: "Codex history preview import is incomplete; retry the original backup" };
@@ -310,9 +313,12 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             if (await hasExplicitlyDeletedCapture(kv, rows)) {
               return { error: "Cannot export imported Codex text history with a deleted capture; retry the forget" };
             }
-            return { rows };
+            const graphResults = await kv.get<CodexGraphObservationResult[]>(KV.codexGraphResults, session.id) ?? [];
+            return { rows, graphResults };
           });
           if (snapshot.error !== undefined) return { success: false, error: snapshot.error };
+          if (!budget.fits(snapshot.graphResults, session.id)) return refuse("graphObservationResults");
+          historyGraphResults.set(session.id, snapshot.graphResults);
           historyCounts.set(session.id, snapshot.rows.length);
           obs = snapshot.rows.map(portableHistoryObservation);
         } else {
@@ -371,7 +377,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const exportData: ExportData = {
         version: archiveStates.length > 0 ? CODEX_LIFECYCLE_V2 : exclusions.length > 0 || historyCounts.size > 0 ? CODEX_LIFECYCLE_V1 : VERSION,
         ...(historyCounts.size > 0 ? {
-          graphObservationResults: Object.fromEntries([...historyCounts.keys()].map(id => [id, []])),
+          graphObservationResults: Object.fromEntries(historyGraphResults),
         } : {}),
         ...(archiveStates.length > 0 ? { archiveStates } : {}),
         ...(exclusions.length > 0 ? { codexCaptureExclusions: exclusions } : {}),
@@ -639,6 +645,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         if ([...forgottenSessions.values()].some((forgotten) => forgotten.pending)) {
           return { success: false, error: "Import targets a session with an incomplete forget" };
         }
+        const graphResultsToStore = new Map<string, CodexGraphObservationResult[]>();
+        const retainedGraphResults = new Map<string, CodexGraphObservationResult[]>();
         // Replace can remove a binding even if the backup has no row for that session.
         for (const sessionId of sessionIds) {
           const incoming = importedSessions.get(sessionId);
@@ -662,9 +670,21 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
                 !isDeepStrictEqual(stored.codexNativeCapture, incoming.codexNativeCapture)))) {
             return { success: false, error: "Codex source binding conflicts with a stored or forgotten session" };
           }
+          const hasIncomingRows = Object.hasOwn(importData.observations, sessionId);
+          const progress = codexLifecycle.graphProgress.get(sessionId);
+          if (progress) {
+            const saved = await kv.get<CodexGraphObservationResult[]>(KV.codexGraphResults, sessionId);
+            if ((progress.length > 0 && stored &&
+                !isDeepStrictEqual(codexGraphTransferMetadata(stored), codexGraphTransferMetadata(incoming!))) ||
+                (saved?.length && (!hasIncomingRows ||
+                  ((progress.length > 0 || !stored) && !isDeepStrictEqual(saved, progress))))) {
+              return { success: false, error: "Codex graph completion conflicts with stored history" };
+            }
+            if (saved?.length) retainedGraphResults.set(sessionId, saved);
+            else if (progress.length > 0) graphResultsToStore.set(sessionId, progress);
+          }
           const incomingSummary = summarizedSessions.get(sessionId);
           const scope = KV.observations(sessionId);
-          const hasIncomingRows = Object.hasOwn(importData.observations, sessionId);
           const incomingRows = hasIncomingRows ? importData.observations[sessionId] : [];
           // A partial import can store a summary or observations without a session header.
           if (incomingBound) {
@@ -762,6 +782,16 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           if (nativeHistory && planned.observations.some((row, index) =>
               stableStringify(portableHistoryObservation(row)) !== stableStringify(rows[index]))) {
             return { success: false, error: "Codex text history import would change an original observation" };
+          }
+          const retainedGraph = retainedGraphResults.get(sessionId);
+          if (retainedGraph) {
+            // Skip retains the header and stored rows even when the backup omits graph results.
+            const destination = new Map(planned.observations.map(row => [row.id, row]));
+            for (const row of existing) destination.set(row.id, row);
+            const owner = storedSessions.get(sessionId) ?? importedSessions.get(sessionId)!;
+            if (!validateCodexGraphTransfer(owner, [...destination.values()], retainedGraph)) {
+              return { success: false, error: "Codex graph completion conflicts with destination observations" };
+            }
           }
           plannedObservations.set(sessionId, planned.observations);
           stats.sourceTruncated += planned.sourceTruncated;
@@ -989,6 +1019,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             codexExclusion: exclusion,
           });
         });
+
+        // Reserve the complete historical result set before exposing its session.
+        // An incomplete set of original rows cannot be exported with these results.
+        await runChunked([...graphResultsToStore], ([id, rows]) => kv.set(KV.codexGraphResults, id, rows));
 
         await runChunked(importData.sessions, async (session) => {
           if (strategy === "skip" && storedSessions.has(session.id)) {
