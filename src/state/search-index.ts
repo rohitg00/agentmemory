@@ -204,29 +204,25 @@ export class SearchIndex {
     const scores = new Map<string, number>();
     const sorted = this.getSortedTerms();
 
+    const idf = (df: number) => Math.log((N - df + 0.5) / (df + 0.5) + 1);
+    const scoreMatch = (obsId: string, tf: number, termWeight: number): void => {
+      const entry = this.entries.get(obsId)!;
+      if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, entry.layer)) return;
+      const denominator = tf + this.k1 * (1 - this.b + this.b * (entry.termCount / avgDocLen));
+      const normalized = tf * (this.k1 + 1) / denominator;
+      scores.set(obsId, (scores.get(obsId) ?? 0) + termWeight * normalized);
+    };
+
     for (const { term, weight } of queryTerms) {
       const matchingDocs = this.invertedIndex.get(term);
       if (matchingDocs) {
-        const df = matchingDocs.size;
-        const idf = Math.log((N - df + 0.5) / (df + 0.5) + 1);
-
+        const termWeight = idf(matchingDocs.size) * weight;
         for (const obsId of matchingDocs) {
-          const entry = this.entries.get(obsId)!;
-          if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, entry.layer)) continue;
-          const docTerms = this.docTermCounts.get(obsId);
-          const tf = docTerms?.get(term) || 0;
-          const docLen = entry.termCount;
-
-          const numerator = tf * (this.k1 + 1);
-          const denominator =
-            tf + this.k1 * (1 - this.b + this.b * (docLen / avgDocLen));
-          const bm25Score = idf * (numerator / denominator) * weight;
-
-          scores.set(obsId, (scores.get(obsId) || 0) + bm25Score);
+          scoreMatch(obsId, this.docTermCounts.get(obsId)?.get(term) ?? 0, termWeight);
         }
       }
 
-      const prefixScores = new Map<string, number>();
+      const prefixFrequencies = new Map<string, number>();
       const startIdx = this.lowerBound(sorted, term);
       for (let si = startIdx; si < sorted.length; si++) {
         const indexTerm = sorted[si];
@@ -234,25 +230,18 @@ export class SearchIndex {
         if (indexTerm === term) continue;
 
         const obsIds = this.invertedIndex.get(indexTerm)!;
-        const prefixDf = obsIds.size;
-        const prefixIdf =
-          Math.log((N - prefixDf + 0.5) / (prefixDf + 0.5) + 1) * 0.5;
         for (const obsId of obsIds) {
           if (matchingDocs?.has(obsId)) continue;
-          const entry = this.entries.get(obsId)!;
-          if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, entry.layer)) continue;
-          const docTerms = this.docTermCounts.get(obsId);
-          const tf = docTerms?.get(indexTerm) || 0;
-          const docLen = entry.termCount;
-          const numerator = tf * (this.k1 + 1);
-          const denominator =
-            tf + this.k1 * (1 - this.b + this.b * (docLen / avgDocLen));
-          const score = prefixIdf * (numerator / denominator) * weight;
-          prefixScores.set(obsId, Math.max(prefixScores.get(obsId) ?? 0, score));
+          const tf = this.docTermCounts.get(obsId)?.get(indexTerm) ?? 0;
+          prefixFrequencies.set(obsId, Math.max(prefixFrequencies.get(obsId) ?? 0, tf));
         }
       }
-      for (const [obsId, score] of prefixScores) {
-        scores.set(obsId, (scores.get(obsId) ?? 0) + score);
+      // Count each document once so rare completions cannot inflate a common prefix's IDF.
+      if (!prefixFrequencies.size) continue;
+      const prefixDf = (matchingDocs?.size ?? 0) + prefixFrequencies.size;
+      const prefixWeight = idf(prefixDf) * 0.5 * weight;
+      for (const [obsId, tf] of prefixFrequencies) {
+        scoreMatch(obsId, tf, prefixWeight);
       }
     }
 
