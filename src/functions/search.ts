@@ -2,7 +2,7 @@ import type { IIIClient } from 'iii-sdk'
 import type { GraphObservationAuthorization } from "./graph-retrieval.js";
 import type { HybridSearchRequest } from "../state/hybrid-search.js";
 import type { IndexPersistenceStatus } from "../state/index-persistence.js";
-import type { CompressedObservation, Memory, SearchResult, Session } from '../types.js'
+import type { CaptureSessionForget, CompressedObservation, Memory, SearchResult, Session } from '../types.js'
 import { KV } from '../state/schema.js'
 import { StateKV, collectAll } from '../state/kv.js'
 import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLayer, type SearchResultLayer } from "../state/search-layer.js";
@@ -410,6 +410,11 @@ function getRebuildEmbedBatchSize(): number {
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_REBUILD_EMBED_BATCH
 }
 
+interface StoredObservationBatch {
+  kv: StateKV
+  idsBySession: ReadonlyMap<string, readonly string[]>
+}
+
 // Shared BM25 + batched-vector indexing for a set of records. The full
 // rebuild and every import path (export-import, jsonl replay) funnel
 // through this so they index identically and none can silently skip the
@@ -418,27 +423,24 @@ function getRebuildEmbedBatchSize(): number {
 // the vector enqueue entirely, so a keyless install never allocates embed
 // jobs it would immediately discard.
 export async function indexRecords(
-  observations: CompressedObservation[],
+  observations: CompressedObservation[] | StoredObservationBatch,
   memories: Memory[],
 ): Promise<number> {
   const idx = getSearchIndex()
   const vectorEnabled = Boolean(vectorIndex && currentEmbeddingProvider)
   const batchSize = getRebuildEmbedBatchSize()
   const revisions = new Map<Memory | CompressedObservation, SearchIndexRevision>()
+  const published: CompressedObservation[] = []
   let count = 0
-  for (const memory of memories) {
-    if (memory.isLatest === false || !memory.title || !memory.content) continue
-    idx.add(memoryToObservation(memory), "memory")
-    if (vectorEnabled) revisions.set(memory, idx.watchRevision(memory.id))
-    count++
-  }
-  for (const obs of observations) {
-    if (!obs.title || !obs.narrative) continue
+  const addObservation = (obs: CompressedObservation) => {
+    if (!obs.title || !obs.narrative) return
     idx.add(obs)
-    if (vectorEnabled) revisions.set(obs, idx.watchRevision(obs.id))
+    if (vectorEnabled) {
+      revisions.set(obs, idx.watchRevision(obs.id))
+      published.push(obs)
+    }
     count++
   }
-  if (count > 0) scheduleIndexSave()
   const pending: VectorBackfillJob[] = []
   const flush = async (): Promise<void> => {
     if (pending.length === 0) return
@@ -451,6 +453,33 @@ export async function indexRecords(
   }
   try {
     for (const memory of memories) {
+      if (memory.isLatest === false || !memory.title || !memory.content) continue
+      idx.add(memoryToObservation(memory), "memory")
+      if (vectorEnabled) revisions.set(memory, idx.watchRevision(memory.id))
+      count++
+    }
+    if (Array.isArray(observations)) {
+      for (const obs of observations) addObservation(obs)
+    } else {
+      const { kv, idsBySession } = observations
+      for (const [sessionId, ids] of idsBySession) {
+        await withReentrantKeyedLock(`obs:${sessionId}`, async () => {
+          const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId)
+          if (forgotten?.codexExclusion || forgotten?.pending) return
+          const scope = KV.observations(sessionId)
+          for (let offset = 0; offset < ids.length; offset += 20) {
+            const chunk = ids.slice(offset, offset + 20)
+            const rows = await Promise.all(chunk.map(id => kv.get<CompressedObservation>(scope, id)))
+            for (const [index, row] of rows.entries()) {
+              if (row && row.id === chunk[index] && row.sessionId === sessionId) addObservation(row)
+            }
+          }
+        })
+      }
+    }
+    if (count > 0) scheduleIndexSave()
+    // Send vector work after the locks are released, guarded by the revisions above.
+    for (const memory of memories) {
       const revision = revisions.get(memory)
       if (!revision?.isCurrent()) continue
       await enqueue({
@@ -460,7 +489,7 @@ export async function indexRecords(
         context: { kind: "memory", logId: memory.id },
       })
     }
-    for (const obs of observations) {
+    for (const obs of published) {
       const revision = revisions.get(obs)
       if (!revision?.isCurrent()) continue
       await enqueue({

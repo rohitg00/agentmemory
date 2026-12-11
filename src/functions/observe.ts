@@ -274,6 +274,7 @@ export function registerObserveFunction(
 
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
         const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, payload.sessionId);
+        if (forgotten?.codexExclusion) return { captureDeleted: true };
         if (forgotten?.pending || forgotten?.epoch !== payload.sessionForgetEpoch) {
           return { success: false, error: "Capture belongs to a forgotten session" };
         }

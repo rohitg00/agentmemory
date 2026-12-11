@@ -251,6 +251,7 @@ export function registerCaptureFunctions(
       const confirmed = await withKeyedLock(`obs:${rec.sessionId}`, async () => {
         const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, rec.sessionId);
         const imported = rec.importedCaptureAt !== undefined;
+        if (forgotten?.codexExclusion) return false;
         if (forgotten?.pending || forgotten?.epoch !== rec.sessionForgetEpoch) return !imported;
         const existing = await kv.get<CompletedEvent>(eventScope(rec.key), rec.key);
         if (imported) {
@@ -387,6 +388,9 @@ export function registerCaptureFunctions(
         epoch?: string; observationId?: string; result?: CaptureResult;
       }>(`obs:${payload.sessionId}`, async () => {
         const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, payload.sessionId);
+        if (forgotten?.codexExclusion) {
+          return { result: { status: "rejected", eventId, error: "Codex session is excluded", retryable: false } };
+        }
         if (forgotten?.pending) {
           return { result: { status: "rejected", eventId, error: "Session forget is incomplete", retryable: false } };
         }

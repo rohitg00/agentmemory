@@ -27,7 +27,7 @@ import type {
 } from "../types.js";
 import { importOrigin } from "../types.js";
 import { normalizeAccessLog } from "./access-tracker.js";
-import { KV } from "../state/schema.js";
+import { KV, generateId } from "../state/schema.js";
 import { checkPayloadFrameSize, oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import {
@@ -111,6 +111,7 @@ const EXPORT_COLLECTION_NAMES: ReadonlySet<string> = new Set([
   "sessions",
   "memories",
   "summaries",
+  "codexCaptureExclusions",
   ...EXPORT_COLLECTIONS.map(([field]) => field),
 ]);
 
@@ -242,8 +243,20 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         (collections as Record<string, unknown>)[field] = items;
       }
 
+      const exclusions = isSelected("codexCaptureExclusions")
+        ? sliceCollection("codexCaptureExclusions", (await collectAll<CaptureSessionForget>(kv, KV.captureSessionForgets))
+            .flatMap(row => row.codexExclusion ? [row.codexExclusion] : []))
+        : [];
+      if (exclusions.length > 0 && !budget.fits(exclusions, "codexCaptureExclusions")) return refuse("codexCaptureExclusions");
+
+      const excludedIds = new Set(exclusions.map(row => row.sessionId));
+      if (paginatedSessions.some(row => excludedIds.has(row.id)) ||
+          summaries.some(row => excludedIds.has(row.sessionId))) {
+        return { success: false, error: "Export overlaps a Codex session exclusion; retry the export" };
+      }
       const exportData: ExportData = {
-        version: VERSION,
+        version: exclusions.length > 0 ? CODEX_LIFECYCLE_V1 : VERSION,
+        ...(exclusions.length > 0 ? { codexCaptureExclusions: exclusions } : {}),
         exportedAt: new Date().toISOString(),
         sessions: paginatedSessions,
         observations,
@@ -458,7 +471,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       if (!codexLifecycle.success) return codexLifecycle;
       if (importData.version === CODEX_LIFECYCLE_V1 &&
           Object.keys(importData).some(key => !EXPORT_COLLECTION_NAMES.has(key) &&
-            !["version", "exportedAt", "observations", "pagination", "collectionPagination"].includes(key))) {
+            !["version", "exportedAt", "observations", "profiles", "pagination", "collectionPagination"].includes(key))) {
         return { success: false, error: "Codex lifecycle export contains an unknown field" };
       }
 
@@ -473,10 +486,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       };
 
       const replaceSessions = strategy === "replace" ? await kv.list<Session>(KV.sessions) : [];
-      const sessionIds = new Set([...obsBuckets, ...importData.sessions.map((session) => session.id),
-        ...importData.summaries.map((summary) => summary.sessionId), ...replaceSessions.map((session) => session.id)]);
+      const summarizedSessions = new Set(importData.summaries.map(summary => summary.sessionId));
+      const sessionIds = new Set([...obsBuckets, ...importData.sessions.map(session => session.id),
+        ...summarizedSessions, ...replaceSessions.map(session => session.id), ...codexLifecycle.exclusions.keys()]);
       const sessionKeys = [...sessionIds].map((id) => `obs:${id}`);
-      const indexObs: CompressedObservation[] = [];
+      const observationIdsToIndex = new Map<string, string[]>();
       const indexMems: Memory[] = [];
       const preflightError = await withKeyedLocks(sessionKeys, async () => {
         const importedSessions = new Map<string, SessionWithCodexBinding>(
@@ -500,6 +514,16 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         for (const sessionId of sessionIds) {
           const incoming = importedSessions.get(sessionId);
           const stored = storedSessions.get(sessionId);
+          const exclusion = codexLifecycle.exclusions.get(sessionId);
+          const priorExclusion = forgottenSessions.get(sessionId)?.codexExclusion;
+          if ((exclusion || priorExclusion) && (incoming || summarizedSessions.has(sessionId) ||
+              (Object.hasOwn(importData.observations, sessionId) && importData.observations[sessionId].length > 0))) {
+            return { success: false, error: "Import targets an excluded Codex session" };
+          }
+          if (exclusion && ((priorExclusion && priorExclusion.project !== exclusion.project) || stored ||
+              await kv.get<SessionSummary>(KV.summaries, sessionId) || await kv.count(KV.observations(sessionId)) > 0)) {
+            return { success: false, error: "Codex session exclusion conflicts with destination state" };
+          }
           const incomingBound = incoming && Object.hasOwn(incoming, "codexNativeCapture");
           const storedBound = stored && Object.hasOwn(stored, "codexNativeCapture");
           if ((incomingBound && forgottenSessions.has(sessionId)) ||
@@ -709,6 +733,16 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           );
         }
 
+        // Write the source exclusion before installing the rest of the backup.
+        await runChunked([...codexLifecycle.exclusions.values()], async (exclusion) => {
+          const previous = forgottenSessions.get(exclusion.sessionId);
+          if (previous?.codexExclusion && Date.parse(previous.codexExclusion.forgottenAt) >= Date.parse(exclusion.forgottenAt)) return;
+          await kv.set<CaptureSessionForget>(KV.captureSessionForgets, exclusion.sessionId, {
+            epoch: previous?.epoch ?? generateId("forget"),
+            codexExclusion: exclusion,
+          });
+        });
+
         await runChunked(importData.sessions, async (session) => {
           if (strategy === "skip" && storedSessions.has(session.id)) {
             stats.skipped++;
@@ -724,6 +758,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
 
         for (const [sessionId, obs] of plannedObservations) {
+          const idsToIndex: string[] = [];
           await runChunked(obs, async (o) => {
             const receipt = o.captureKey && receiptsToRestore.get(o.captureKey);
             const existing = strategy === "skip"
@@ -738,13 +773,14 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               stats.observations++;
             }
             await indexObservationSession(kv, o.id, sessionId).catch(() => {});
-            indexObs.push(existing ?? o);
+            idsToIndex.push(o.id);
             if (receipt) {
               // Clearing the marker before storing the row would allow a delayed capture to recreate it.
               const { state, deletedAt, removedByReplace, ...restored } = receipt;
               await kv.set(captureEventScope(receipt.key), receipt.key, restored);
             }
           });
+          if (idsToIndex.length) observationIdsToIndex.set(sessionId, idsToIndex);
         }
 
         await runChunked(importData.summaries, async (summary) => {
@@ -958,7 +994,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       // failures are logged, not fatal — the KV writes already committed
       // and the restart rebuild is the backstop.
       try {
-        await indexRecords(indexObs, indexMems);
+        await indexRecords({ kv, idsBySession: observationIdsToIndex }, indexMems);
       } catch (err) {
         logger.warn("Import indexing failed; restart rebuild will recover", {
           error: err instanceof Error ? err.message : String(err),

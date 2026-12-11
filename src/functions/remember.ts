@@ -384,9 +384,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           const session = await kv.get<Session>(KV.sessions, sessionId);
           const previous = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
           const epoch = previous?.pending ? previous.epoch : session ? generateId("forget") : undefined;
+          const exclusion = previous?.codexExclusion ? { codexExclusion: previous.codexExclusion } : {};
           if (epoch && !previous?.pending) {
             try {
-              await kv.set<CaptureSessionForget>(KV.captureSessionForgets, sessionId, { epoch, pending: true });
+              await kv.set<CaptureSessionForget>(KV.captureSessionForgets, sessionId, { epoch, ...exclusion, pending: true });
             } catch (err) {
               recordFailure(sessionId, err);
               return;
@@ -421,7 +422,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             } else if (!epoch) {
               notFound.push(sessionId);
             }
-            if (epoch) await kv.set<CaptureSessionForget>(KV.captureSessionForgets, sessionId, { epoch });
+            if (epoch) await kv.set<CaptureSessionForget>(KV.captureSessionForgets, sessionId, { epoch, ...exclusion });
           } catch (err) {
             recordFailure(sessionId, err);
           }

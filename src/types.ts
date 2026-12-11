@@ -15,9 +15,19 @@ export interface Session {
   agentId?: string;
 }
 
+export interface CodexSessionExclusion {
+  version: 1;
+  id: string;
+  sessionId: string;
+  project: string;
+  forgottenAt: string;
+  match: { kind: "session" };
+}
+
 export interface CaptureSessionForget {
   epoch: string;
   pending?: true;
+  codexExclusion?: CodexSessionExclusion;
 }
 
 export interface ProjectSessionIndexEntry {
@@ -436,6 +446,7 @@ export interface ExportData {
   lessons?: Lesson[];
   insights?: Insight[];
   accessLogs?: AccessLogExport[];
+  codexCaptureExclusions?: CodexSessionExclusion[];
   pagination?: ExportPagination;
   collectionPagination?: ExportCollectionPagination;
 }

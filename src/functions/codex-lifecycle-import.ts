@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
-import type { ExportData, Session } from "../types.js";
+import type { CodexSessionExclusion, ExportData, Session } from "../types.js";
 import { CODEX_LIFECYCLE_V1 } from "../version.js";
 
 type Row = Record<string, unknown>;
@@ -16,6 +17,18 @@ function date(value: unknown): boolean {
 function exactIdentity(value: unknown): boolean {
   return typeof value === "string" && value.length > 0 && value.length <= 512
     && value === value.trim() && value !== "*" && !value.includes("\0");
+}
+
+function isSessionExclusion(row: unknown): row is CodexSessionExclusion {
+  const item = record(row);
+  const match = record(item?.match);
+  if (!item || item.version !== 1 || !exactIdentity(item.sessionId) || !exactIdentity(item.project) ||
+      !date(item.forgottenAt) || match?.kind !== "session" || Object.keys(match).length !== 1 ||
+      Object.keys(item).some(key => !["version", "id", "sessionId", "project", "forgottenAt", "match"].includes(key))) {
+    return false;
+  }
+  const expectedId = createHash("sha256").update(JSON.stringify(["codex-forget-v1", item.sessionId, null])).digest("hex");
+  return item.id === expectedId;
 }
 
 function cwdIdentity(value: unknown): string | undefined {
@@ -47,12 +60,25 @@ function isPassiveBinding(session: Session, value: unknown): boolean {
 }
 
 export function checkCodexLifecycleImport(data: ExportData, strategy: string):
-  | { success: true }
+  | { success: true; exclusions: Map<string, CodexSessionExclusion> }
   | { success: false; error: string } {
   const legacy = data.version === CODEX_LIFECYCLE_V1;
   const deny = (detail: string) => ({ success: false as const, error: detail });
-  if (["archiveStates", "codexCaptureExclusions", "graphObservationResults"].some(key => Object.hasOwn(data, key))) {
-    return deny("Import contains unsupported archive, Codex exclusion, or graph completion state");
+  if (["archiveStates", "graphObservationResults"].some(key => Object.hasOwn(data, key))) {
+    return deny("Import contains unsupported archive or graph completion state");
+  }
+  const exclusions = new Map<string, CodexSessionExclusion>();
+  if (Object.hasOwn(data, "codexCaptureExclusions")) {
+    const rows = data.codexCaptureExclusions;
+    if (!legacy || !Array.isArray(rows) || rows.length > 100_000) {
+      return deny("Invalid Codex lifecycle exclusion collection");
+    }
+    for (const row of rows) {
+      if (!isSessionExclusion(row) || exclusions.has(row.sessionId)) {
+        return deny("Invalid, duplicate, or unsupported Codex session exclusion");
+      }
+      exclusions.set(row.sessionId, row);
+    }
   }
 
   const boundSessions: Session[] = [];
@@ -80,7 +106,7 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   }
   if (legacy) {
     if (!date(data.exportedAt)) return deny("Invalid Codex lifecycle export timestamp");
-    if (!boundSessions.length) return deny("Codex lifecycle export has no supported source binding");
+    if (!boundSessions.length && !exclusions.size) return deny("Codex lifecycle export has no supported source binding or exclusion");
   }
   if (boundSessions.length > 0) {
     const summarized = new Set(data.summaries.map(summary => summary.sessionId));
@@ -89,5 +115,5 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
       return deny("Codex lifecycle import requires metadata-only bound sessions");
     }
   }
-  return { success: true };
+  return { success: true, exclusions };
 }
