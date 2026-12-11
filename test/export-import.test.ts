@@ -1791,6 +1791,54 @@ describe("Codex native text history", () => {
     expect(await kv.get(KV.codexGraphResults, sessionId)).toBeNull();
   });
 
+  it.each(["partial", "complete"])("round-trips %s graph input coverage as historical evidence", async (mode) => {
+    const narrative = 'Synthetic compass 🧭 records a "turn" in café.';
+    const source = { ...original, narrative, source: { ...original.source!, userPrompt: narrative },
+      codexSource: { ...original.codexSource!, textDigest: digest(narrative) } };
+    const projected = { id: original.id, title: original.title, narrative, concepts: original.concepts,
+      files: original.files, type: original.type };
+    const encoded = JSON.stringify(projected);
+    const splitPair = encoded.indexOf("🧭") + 1;
+    const progress = {
+      ...graphResult,
+      inputDigest: digest(JSON.stringify({ version: 1, sessionId, ...projected })),
+      importedGraphVerified: mode === "complete",
+      coverage: { version: 1, nextOffset: mode === "complete" ? encoded.length : splitPair + 1, totalLength: encoded.length },
+    };
+    const data = { ...graphBackup, observations: { [sessionId]: [source] }, graphObservationResults: { [sessionId]: [progress] } };
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const load = (exportData: object) => sdk.trigger("mem::import", { strategy: "skip", exportData });
+    for (const delta of [
+      { totalLength: Buffer.byteLength(encoded) }, { nextOffset: splitPair }, { version: 2 },
+      { nextOffset: 0 }, { nextOffset: 1.5 }, { nextOffset: encoded.length + 1 }, { mode: "unknown" },
+    ]) {
+      const changed = { ...progress, coverage: { ...progress.coverage, ...delta } };
+      expect(await load({ ...data, memories: [decoy], graphObservationResults: { [sessionId]: [changed] } }))
+        .toMatchObject({ success: false, error: expect.stringMatching(/graph completion/) });
+    }
+    expect(await kv.get(KV.sessions, sessionId)).toBeNull();
+    expect(await kv.get(KV.codexGraphResults, sessionId)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.count(KV.observations(sessionId))).toBe(0);
+
+    expect(await load(data)).toMatchObject({ success: true, observations: 1 });
+    expect(await load(data)).toMatchObject({ success: true, observations: 0 });
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported).toMatchObject({
+      sessions: data.sessions, observations: data.observations,
+      graphObservationResults: { [sessionId]: [{ ...progress, importedGraphVerified: false }] },
+    });
+    const restored = mockSdk();
+    registerExportImportFunction(restored as never, mockKV() as never);
+    expect(await restored.trigger("mem::import", { strategy: "skip", exportData: exported }))
+      .toMatchObject({ success: true, observations: 1 });
+    expect(await restored.trigger("mem::export", {})).toMatchObject({
+      observations: exported.observations, graphObservationResults: exported.graphObservationResults,
+    });
+  });
+
   it("rejects misplaced, duplicate, or mismatched graph evidence before writing", async () => {
     const kv = mockKV();
     const sdk = mockSdk();

@@ -26,6 +26,8 @@ export interface Session {
 // Archived r306 processing evidence. The active graph uses its own generation and indexes.
 export interface CodexGraphObservationResult {
   version: 1;
+  /** Offset and length of the UTF-16 JSON input recorded by r306. */
+  coverage?: { version: 1; nextOffset: number; totalLength: number };
   id: string;
   sessionId: string;
   project: string;

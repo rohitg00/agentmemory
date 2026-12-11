@@ -28,9 +28,19 @@ function label(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= 512 && !value.includes("\0");
 }
 
+function matchesCoverage(coverage: NonNullable<CodexGraphObservationResult["coverage"]>, source: string): boolean {
+  if (!coverage || typeof coverage !== "object" || Array.isArray(coverage) ||
+      Object.keys(coverage).some(key => key !== "version" && key !== "nextOffset" && key !== "totalLength")) return false;
+  const { version, nextOffset, totalLength } = coverage;
+  return version === 1 && totalLength === source.length &&
+    Number.isSafeInteger(nextOffset) && nextOffset > 0 && nextOffset <= totalLength &&
+    // r306 never splits a surrogate pair between two excerpts.
+    !/[\uDC00-\uDFFF]/.test(source.charAt(nextOffset));
+}
+
 const resultFields = new Set([
   "version", "id", "sessionId", "project", "inputDigest", "sourceKeyDigest", "graphEpoch", "completedAt",
-  "analyzer", "extractionRunId", "outcome", "importedGraphVerified",
+  "analyzer", "extractionRunId", "outcome", "importedGraphVerified", "coverage",
 ]);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
@@ -70,9 +80,11 @@ export function validateCodexGraphTransfer(
     if (!original?.codexSource) return undefined;
     const { id, title, narrative, concepts, files, type } = original;
     // Match r306's ordered extraction payload. Runtime capture metadata is outside this digest.
-    const input = { version: 1, sessionId: session.id, id, title, narrative, concepts, files, type };
+    const source = { id, title, narrative, concepts, files, type };
+    const input = { version: 1, sessionId: session.id, ...source };
     if (result.inputDigest !== digest(JSON.stringify(input)) ||
-        result.sourceKeyDigest !== digest(original.codexSource.key)) return undefined;
+        result.sourceKeyDigest !== digest(original.codexSource.key) ||
+        (result.coverage !== undefined && !matchesCoverage(result.coverage, JSON.stringify(source)))) return undefined;
     results.set(result.id, { ...result, importedGraphVerified: false });
   }
   const through = metadata.semanticGraphThroughObservationId;
