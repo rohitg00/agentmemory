@@ -12,6 +12,7 @@ import type {
   GraphEdge,
   CompressedObservation,
   AccessLogExport,
+  CaptureSessionForget,
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
@@ -193,15 +194,22 @@ export function registerSnapshotFunction(
           accessLogs?: AccessLogExport[];
         };
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
+        const assertSessionCanRestore = async (sessionId: string) => {
+          const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
+          if (forgotten?.codexExclusion) throw new Error("Snapshot targets an excluded Codex session");
+        };
+        const sessionIds = new Set([...Object.keys(archive.observations ?? {}), ...(archive.sessions ?? []).map(row => row.id)]);
+        for (const sessionId of sessionIds) await assertSessionCanRestore(sessionId);
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         let restoreError: unknown;
         try {
           if (archive.sessions) {
             for (const session of archive.sessions) {
-              await withKeyedLock(`obs:${session.id}`, () =>
-                kv.set(KV.sessions, session.id, session),
-              );
+              await withKeyedLock(`obs:${session.id}`, async () => {
+                await assertSessionCanRestore(session.id);
+                await kv.set(KV.sessions, session.id, session);
+              });
               const project = session.project;
               const startedAt = session.startedAt;
               if (typeof project === "string" && typeof startedAt === "string") {
@@ -222,6 +230,7 @@ export function registerSnapshotFunction(
           }
           for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
             await withKeyedLock(`obs:${sessionId}`, async () => {
+              await assertSessionCanRestore(sessionId);
               for (const observation of observations) {
                 await kv.set(KV.observations(sessionId), observation.id, observation);
                 getSearchIndex().remove(observation.id);
