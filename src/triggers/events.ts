@@ -12,7 +12,8 @@ import {
   isConsolidationEnabled,
 } from "../config.js";
 import { logger } from "../logger.js";
-import { getSummaryTriggerTimeoutMs } from "../functions/summary-state.js";
+import { getSummaryTriggerTimeoutMs, matchesStaleRecoverySession } from "../functions/summary-state.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
 import { noteMemoryChange, noteSessionChange } from "../state/viewer-counts.js";
 
 // Global marker recording when corpus consolidation last ran, used to debounce
@@ -46,13 +47,26 @@ function consolidationDue(kv: StateKV): Promise<boolean> {
 }
 
 export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
-  sdk.registerFunction("event::session::stopped", async (data: { sessionId: string; skipConsolidation?: boolean }) => {
-    const summary = await sdk.trigger<typeof data, { unchanged?: boolean } | undefined>({
+  sdk.registerFunction("event::session::stopped", async (data: {
+    sessionId: string;
+    skipConsolidation?: boolean;
+    recoverySessionRevision?: string;
+  }) => {
+    const summary = await sdk.trigger<typeof data, { success?: boolean; unchanged?: boolean } | undefined>({
       function_id: "mem::summarize",
       payload: data,
       timeoutMs: getSummaryTriggerTimeoutMs(),
     });
-    if (summary?.unchanged === true) return summary;
+    const recoveryRevision = data.recoverySessionRevision;
+    if (summary?.unchanged === true || (recoveryRevision !== undefined && summary?.success !== true)) return summary;
+    const readObservations = () => kv.list<CompressedObservation>(KV.observations(data.sessionId));
+    const recoveryObservations = recoveryRevision === undefined ? undefined :
+      await withKeyedLock(`obs:${data.sessionId}`, async () => {
+        const current = await kv.get<Session>(KV.sessions, data.sessionId);
+        return matchesStaleRecoverySession(current, recoveryRevision) ? readObservations() : null;
+      });
+    if (recoveryObservations === null) return { success: false, error: "source_changed" };
+
     const fireVoid = (function_id: string, payload: unknown) =>
       sdk
         .trigger({ function_id, payload, action: TriggerAction.Void() })
@@ -67,9 +81,7 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
     }
     // Unconditional: mem::graph-extract gates its LLM pass internally.
     try {
-      const observations = await kv.list<CompressedObservation>(
-        KV.observations(data.sessionId),
-      );
+      const observations = recoveryObservations ?? await readObservations();
       const compressed = observations.filter((o) => o.title);
       if (compressed.length > 0) {
         fireVoid("mem::graph-extract", { observations: compressed });
