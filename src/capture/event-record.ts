@@ -31,6 +31,20 @@ export function isCaptureKey(value: unknown): value is string {
   return typeof value === "string" && /^cap_[0-9a-f]{40}$/.test(value);
 }
 
+export async function hasExplicitlyDeletedCapture(
+  kv: StateKV,
+  rows: readonly { captureKey?: unknown }[],
+): Promise<boolean> {
+  const keys = rows.map(row => row.captureKey).filter(isCaptureKey);
+  const batchSize = 20;
+  for (let start = 0; start < keys.length; start += batchSize) {
+    const events = await Promise.all(keys.slice(start, start + batchSize)
+      .map(key => kv.get<CompletedEvent>(captureEventScope(key), key)));
+    if (events.some(event => event?.state === "deleted" && event.removedByReplace !== true)) return true;
+  }
+  return false;
+}
+
 export async function markCaptureEventDeleted(
   kv: StateKV,
   observation: { id: string; sessionId?: string; project?: string; captureKey?: unknown } | null | undefined,

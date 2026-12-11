@@ -281,6 +281,9 @@ export function registerSummarizeFunction(
           logger.warn("Session not found for summarize", { sessionId });
           return { success: false as const, error: "session_not_found" };
         }
+        if (session.semanticGraphCompletionVersion === 1) {
+          return { success: false as const, error: "imported_history" };
+        }
         const observations = await kv.list<CompressedObservation>(KV.observations(sessionId));
         return { success: true as const, session, observations };
       };
@@ -430,7 +433,7 @@ export function registerSummarizeFunction(
 
         const published = await withKeyedLock(`obs:${sessionId}`, async () => {
           const currentSession = await kv.get<Session>(KV.sessions, sessionId);
-          if (!currentSession || currentSession.id !== sessionId ||
+          if (!currentSession || currentSession.id !== sessionId || currentSession.semanticGraphCompletionVersion === 1 ||
               (recoveryRevision !== undefined && !matchesStaleRecoverySession(currentSession, recoveryRevision))) return false;
           const currentObservations = summaryObservations(await kv.list<CompressedObservation>(KV.observations(sessionId)));
           if (summaryFingerprint(currentSession, currentObservations) !== fingerprint ||

@@ -1,7 +1,7 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import { captureEventScope, markCaptureEventDeleted, type CompletedEvent } from "../capture/event-record.js";
-import type { CaptureSessionForget, CompressedObservation, Memory, Session } from "../types.js";
-import { firstCodexHistoryPrompt, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
+import type { CaptureSessionForget, CompressedObservation, Memory, Session, SessionSummary } from "../types.js";
+import { firstCodexHistoryPrompt, hasCodexSummarySourceRevision, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -271,7 +271,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       observationIds?: string[];
       memoryId?: string;
     }) => {
-      type ObservationRef = Partial<Pick<CompressedObservation, "id" | "imageData" | "imageRef" | "captureKey" | "codexSource">>;
+      type ObservationRef = Partial<Pick<CompressedObservation, "id" | "imageData" | "imageRef" | "captureKey" | "codexSource" | "title">>;
       let deleted = 0;
       const deletedMemoryIds: string[] = [];
       const deletedObservationIds: string[] = [];
@@ -335,6 +335,12 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         if (obs) {
           if (deletesPreviewOwner && obs.captureKey !== pending.captureKey) {
             throw new Error("Codex preview source capture key changed");
+          }
+          const summary = session?.semanticGraphCompletionVersion === 1 || obs.title
+            ? await kv.get<SessionSummary>(KV.summaries, sessionId) : null;
+          if (summary && (session?.semanticGraphCompletionVersion === 1 || hasCodexSummarySourceRevision(summary))) {
+            await kv.delete(KV.summaries, sessionId);
+            deletedSummary = true;
           }
           await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
           await kv.delete(KV.observations(sessionId), obsId);

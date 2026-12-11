@@ -1,5 +1,5 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { CaptureSessionForget, RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
+import type { CaptureSessionForget, RawObservation, CompressedObservation, HookPayload, Origin, Session, SessionSummary } from "../types.js";
 
 const TOOL_HOOKS = new Set(["pre_tool_use", "post_tool_use", "post_tool_failure"]);
 import { KV, generateId } from "../state/schema.js";
@@ -12,7 +12,7 @@ import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { getCaptureDedupRetentionHours, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { captureEventScope, isCaptureKey, markCaptureEventDeleted, type CompletedEvent } from "../capture/event-record.js";
+import { captureEventScope, hasExplicitlyDeletedCapture, isCaptureKey, markCaptureEventDeleted, type CompletedEvent } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -26,7 +26,7 @@ import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
-import { CODEX_TEXT_HISTORY_CAPTURE_ERROR } from "./codex-lifecycle-import.js";
+import { CODEX_TEXT_HISTORY_CAPTURE_ERROR, matchesR306SummarySources } from "./codex-lifecycle-import.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -374,8 +374,19 @@ export function registerObserveFunction(
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();
+        const observationScope = KV.observations(payload.sessionId);
+        let invalidatedSummary: SessionSummary | undefined;
         try {
-          await kv.set(KV.observations(payload.sessionId), obsId, synthetic);
+          if (existingSession && synthetic.title) {
+            const summary = await kv.get<SessionSummary>(KV.summaries, payload.sessionId);
+            if (summary && matchesR306SummarySources(summary, existingSession, existing) &&
+                !await hasExplicitlyDeletedCapture(kv, existing)) {
+              // Remove the previous derivation before publishing any additional source.
+              invalidatedSummary = summary;
+              await kv.delete(KV.summaries, payload.sessionId);
+            }
+          }
+          await kv.set(observationScope, obsId, synthetic);
           await indexObservationSession(kv, obsId, payload.sessionId).catch(
             (err) => {
               logger.warn("observation index update failed", {
@@ -387,6 +398,19 @@ export function registerObserveFunction(
           );
 
         } catch (error) {
+          if (invalidatedSummary) {
+            try {
+              // A failed response does not prove the observation was never committed.
+              if (!await kv.get(observationScope, obsId)) {
+                await kv.set(KV.summaries, payload.sessionId, invalidatedSummary);
+              }
+            } catch (restoreError) {
+              logger.warn("Could not restore the previous r306 summary after a failed observation write", {
+                sessionId: payload.sessionId,
+                error: restoreError instanceof Error ? restoreError.message : String(restoreError),
+              });
+            }
+          }
           if (raw.imageData) {
             // Roll back the ref taken above. decrementImageRef deletes the file
             // only when no other observation still references it (deduped images

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
-import type { CodexSessionExclusion, CompressedObservation, ExportData, Session } from "../types.js";
+import type { CodexSessionExclusion, CompressedObservation, ExportData, Session, SessionSummary } from "../types.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2 } from "../version.js";
 import { stableStringify } from "../capture/event-id.js";
+import { summaryCovers, summaryObservations } from "./summary-state.js";
 
 export const CODEX_TEXT_HISTORY_CAPTURE_ERROR = "Cannot add observations to imported Codex text history";
 
@@ -133,6 +134,47 @@ function hasSupportedHistoryPreview(session: Session, rows: readonly CompressedO
   return present.every(value => typeof value === "string" && previews.includes(value));
 }
 
+type CodexHistorySummary = SessionSummary & { visibilityRevision: 2; sourceDigest?: string };
+
+export function hasCodexSummarySourceRevision(summary: SessionSummary): summary is CodexHistorySummary {
+  return (summary as Partial<CodexHistorySummary>).visibilityRevision === 2;
+}
+
+function r306SummaryRows(rows: readonly CompressedObservation[]): CompressedObservation[] {
+  return rows.filter(row => row.title).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export function r306SummaryObservation(row: CompressedObservation): CompressedObservation {
+  // This timestamp controls the destination's capture replay horizon, not the original.
+  const { captureImportedAt: _importedAt, ...observation } = row;
+  return observation;
+}
+
+export function r306SummarySourceDigest(rows: readonly CompressedObservation[]): string {
+  return digest(stableStringify(r306SummaryRows(rows).map(r306SummaryObservation)));
+}
+
+export function matchesR306SummarySources(source: SessionSummary, session: Session, rows: readonly CompressedObservation[]): boolean {
+  if (!hasCodexSummarySourceRevision(source) || source.sessionId !== session.id || source.project !== session.project) return false;
+  const original = r306SummaryRows(rows);
+  return original.length > 0 && source.observationCount === original.length &&
+    original.every(row => row.sessionId === session.id) &&
+    (source.sourceDigest === r306SummarySourceDigest(original) || source.sourceDigest === digest(stableStringify(original)));
+}
+
+export function isSourceBackedHistorySummary(source: SessionSummary, session: Session, rows: CompressedObservation[]): boolean {
+  const covered = summaryObservations(rows);
+  const last = covered.at(-1);
+  return Boolean(last && covered.length === rows.length &&
+    matchesR306SummarySources(source, session, rows) && date(source.createdAt) &&
+    typeof source.title === "string" && source.title.trim() &&
+    typeof source.narrative === "string" && source.narrative.trim() &&
+    [source.keyDecisions, source.filesModified, source.concepts].every(
+      items => Array.isArray(items) && items.every(item => typeof item === "string"),
+    ) && source.coveredThrough === (last.compressedAt ?? last.timestamp) &&
+    summaryCovers(session, covered, source));
+}
+
 export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   | { success: true; exclusions: Map<string, CodexSessionExclusion>; historySessions: Set<string> }
   | { success: false; error: string } {
@@ -205,9 +247,16 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
     }
   }
   if (boundSessions.length > 0 || historySessions.size > 0) {
-    const summarized = new Set(data.summaries.map(summary => summary.sessionId));
-    if ([...historySessions].some(sessionId => summarized.has(sessionId))) {
-      return deny("Codex text history import does not support session summaries");
+    const summarized = new Set<string>();
+    const sessionsById = new Map(data.sessions.map(session => [session.id, session]));
+    for (const summary of data.summaries) {
+      const id = summary.sessionId;
+      if (historySessions.has(id) && (summarized.has(id) ||
+          !Object.hasOwn(data.observations, id) ||
+          !isSourceBackedHistorySummary(summary, sessionsById.get(id)!, data.observations[id]))) {
+        return deny("Codex history summary requires its complete original observations");
+      }
+      summarized.add(id);
     }
     if (boundSessions.some(session => session.observationCount !== 0 || session.firstPrompt || session.summary ||
         summarized.has(session.id) || (Object.hasOwn(data.observations, session.id) && data.observations[session.id].length > 0))) {

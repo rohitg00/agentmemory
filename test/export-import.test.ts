@@ -2272,6 +2272,372 @@ describe("Codex native text history", () => {
     });
 
 
+  const backedSummary = {
+    sessionId, project: session.project, createdAt: timestamp, title: "Synthetic session summary",
+    narrative: "An independent summary of the synthetic Codex question.", keyDecisions: [], filesModified: [], concepts: [],
+    visibilityRevision: 2, sourceDigest: digest(stableStringify([original])),
+    coveredThrough: timestamp, observationCount: 1,
+    coveredFingerprint: digest(JSON.stringify([sessionId, session.project, session.cwd, session.agentId, session.startedAt,
+      [[original.id, original.type, original.title, original.narrative, original.facts, original.files, original.concepts]]])),
+  };
+  const backedSummaryBackup = { ...backup, summaries: [backedSummary] };
+
+
+  it("round-trips a source-backed r306 session summary and removes it when its original is forgotten", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    const summary = backedSummary;
+    const input = backedSummaryBackup;
+    const load = (exportData: object, worker = sdk) => worker.trigger("mem::import", { exportData, strategy: "skip" });
+    for (const row of [{ ...summary, project: "different-project" }, { ...summary, sourceDigest: "0".repeat(64) },
+      { ...summary, coveredFingerprint: "1".repeat(64) }, { ...summary, observationCount: 2 }]) {
+      expect(await load({ ...input, summaries: [row], memories: [decoy] }))
+        .toMatchObject({ success: false, error: expect.stringMatching(/complete original observations/) });
+    }
+    expect(await kv.get(KV.sessions, sessionId)).toBeNull();
+    expect(await kv.get(KV.observations(sessionId), original.id)).toBeNull();
+    expect(await kv.get(KV.summaries, sessionId)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+
+    let notifyListed!: () => void;
+    let continueExport!: () => void;
+    const listed = new Promise<void>(resolve => { notifyListed = resolve; });
+    const resume = new Promise<void>(resolve => { continueExport = resolve; });
+    const list = kv.list.bind(kv);
+    let heldExport = false;
+    const holdList = vi.spyOn(kv, "list").mockImplementation(async (scope) => {
+      const snapshot = await list(scope);
+      if (scope === KV.sessions && !heldExport) {
+        heldExport = true;
+        notifyListed();
+        await resume;
+      }
+      return snapshot;
+    });
+    const concurrentExport = sdk.trigger("mem::export", {});
+    await listed;
+    try {
+      expect(await load(input)).toMatchObject({ success: true, observations: 1, summaries: 1 });
+    } finally {
+      continueExport();
+      holdList.mockRestore();
+    }
+    expect(await concurrentExport).toMatchObject({ success: false, error: expect.stringMatching(/requires its session/) });
+    expect(await load(input)).toMatchObject({ success: true, observations: 0, summaries: 0 });
+    expect(await load({ ...input, summaries: [{ ...summary, title: "Different summary" }], memories: [decoy] }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/conflicts with stored observations or summary/) });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await sdk.trigger("mem::export", { collections: ["summaries"] }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/requires its session/) });
+
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported.summaries).toEqual([summary]);
+    expect(exported.observations[sessionId]).toEqual([original]);
+    const destination = mockSdk();
+    registerExportImportFunction(destination as never, mockKV() as never);
+    expect(await load(exported, destination)).toMatchObject({ success: true, observations: 1, summaries: 1 });
+    expect((await destination.trigger("mem::export", {})).summaries).toEqual([summary]);
+
+    expect(await sdk.trigger("mem::forget", { sessionId, observationIds: [original.id] }))
+      .toMatchObject({ success: true, deleted: 1, failed: 0 });
+    expect(await kv.get(KV.summaries, sessionId)).toBeNull();
+    const remaining = await sdk.trigger("mem::export", {});
+    expect(remaining.summaries).toEqual([]);
+    expect(await load(input)).toMatchObject({ success: false, error: expect.stringMatching(/deleted capture/) });
+  });
+
+
+  it("refuses a detached r306 summary in both ordinary headers and after a session forget", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    const load = (exportData: object) => sdk.trigger("mem::import", { strategy: "skip", exportData });
+    const detached = { version: "0.9.34", exportedAt: timestamp, sessions: [], observations: {},
+      memories: [decoy], summaries: [backedSummary] };
+    expect(await load({ ...detached, version: VERSION })).toMatchObject({ success: false });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await load(backedSummaryBackup)).toMatchObject({ success: true, summaries: 1 });
+    expect(await sdk.trigger("mem::forget", { sessionId })).toMatchObject({ success: true });
+    expect(await load(detached)).toMatchObject({ success: false });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.get(KV.summaries, sessionId)).toBeNull();
+
+    // A summary left by an older importer must not be exported without its original session.
+    await kv.set(KV.summaries, sessionId, backedSummary);
+    expect(await sdk.trigger("mem::export", { collections: ["summaries"] }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/requires its session/) });
+    expect(await kv.get(KV.summaries, sessionId)).toEqual(backedSummary);
+  });
+
+  it("retains ordinary summary-only import and accepts an r306 summary with its stored ordinary sources", async () => {
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, mockKV() as never);
+    const load = (data: object) => sdk.trigger("mem::import", { strategy: "skip", exportData: {
+      version: VERSION, exportedAt: timestamp, sessions: [], observations: {}, memories: [], summaries: [], ...data,
+    } });
+    const independent = { ...testSummary, sessionId: "ordinary-summary-only" };
+    expect(await load({ summaries: [independent] })).toMatchObject({ success: true, summaries: 1 });
+    expect(await load({ sessions: [testSession], observations: { [testSession.id]: [testObs] } }))
+      .toMatchObject({ success: true, observations: 1 });
+    const existing = await sdk.trigger("mem::export", {});
+    const [source] = existing.observations[testSession.id];
+    const ordinaryR306 = { ...testSummary, observationCount: 1, visibilityRevision: 2,
+      sourceDigest: digest(stableStringify([source])) };
+    expect(await load({ summaries: [ordinaryR306] })).toMatchObject({ success: true, summaries: 1 });
+    const summaries = await sdk.trigger("mem::export", { collections: ["summaries"] });
+    expect(summaries.summaries).toEqual([independent, ordinaryR306]);
+  });
+
+
+  it("validates a native summary against the header that skip keeps", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const earlier = { ...session, startedAt: new Date(Date.parse(timestamp) - 1000).toISOString() };
+    const load = (exportData: object) => sdk.trigger("mem::import", { strategy: "skip", exportData });
+    expect(await load({ ...backup, sessions: [earlier] })).toMatchObject({ success: true, observations: 1 });
+    expect(await load({ ...backedSummaryBackup, memories: [decoy] })).toMatchObject({ success: false });
+    expect(await kv.get(KV.sessions, sessionId)).toEqual(earlier);
+    expect(await kv.get(KV.summaries, sessionId)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await sdk.trigger("mem::export", {})).toMatchObject({ sessions: [earlier], summaries: [] });
+  });
+
+  it("retains the existing native summary when a session-only backup has the same originals", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const load = (exportData: object) => sdk.trigger("mem::import", { strategy: "skip", exportData });
+    expect(await load(backedSummaryBackup)).toMatchObject({ success: true, summaries: 1 });
+    const sessionOnly = await sdk.trigger("mem::export", { collections: ["sessions"] });
+    expect(sessionOnly.sessions).toEqual([session]);
+    expect(sessionOnly.summaries).toEqual([]);
+    expect(await load(sessionOnly)).toMatchObject({ success: true, observations: 0, summaries: 0 });
+
+    const laterId = "synthetic-summary-does-not-cover-later";
+    const laterKey = digest(JSON.stringify(["codex-native-v1", sessionId, "user", laterId]));
+    const later = { ...original, id: "obs_codex_" + laterKey,
+      codexSource: { ...original.codexSource!, key: laterKey, nativeMessageId: laterId, ordinal: 13, byteOffset: 401 } };
+    expect(await load({ ...sessionOnly, sessions: [{ ...session, observationCount: 2 }],
+      observations: { [sessionId]: [original, later] }, memories: [decoy] })).toMatchObject({ success: false });
+    expect(await kv.get(KV.observations(sessionId), later.id)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect((await sdk.trigger("mem::export", {})).summaries).toEqual([backedSummary]);
+  });
+
+  it("exports a native summary on the page containing its original session", async () => {
+    const sdk = mockSdk();
+    const destination = mockSdk();
+    registerExportImportFunction(sdk as never, mockKV() as never);
+    registerExportImportFunction(destination as never, mockKV() as never);
+    const load = (exportData: object, worker = sdk) =>
+      worker.trigger("mem::import", { strategy: "skip", exportData });
+    expect(await load({ version: VERSION, exportedAt: timestamp, sessions: [testSession],
+      observations: {}, memories: [], summaries: [] })).toMatchObject({ success: true });
+    expect(await load(backedSummaryBackup)).toMatchObject({ success: true, summaries: 1 });
+
+    const firstPage = await sdk.trigger("mem::export", { maxSessions: 1, offset: 0 });
+    expect(firstPage.sessions).toEqual([testSession]);
+    expect(firstPage.summaries).toEqual([]);
+    expect(firstPage.pagination).toMatchObject({ hasMore: true, total: 2 });
+    const secondPage = await sdk.trigger("mem::export", { maxSessions: 1, offset: 1 });
+    expect(secondPage.sessions).toEqual([session]);
+    expect(secondPage.observations[sessionId]).toEqual([original]);
+    expect(secondPage.summaries).toEqual([backedSummary]);
+    expect(secondPage.pagination).toMatchObject({ hasMore: false, total: 2 });
+    expect(await load(firstPage, destination)).toMatchObject({ success: true, summaries: 0 });
+    expect(await load(secondPage, destination)).toMatchObject({ success: true, summaries: 1, observations: 1 });
+  });
+
+
+  const r306OrdinaryRows = [1, 2].map(index => ({
+    ...testObs, id: "obs_r306_ordinary_" + index, captureKey: "cap_" + String(index).repeat(40),
+    origin: { channel: "user" as const, capturedAt: testObs.timestamp },
+    narrative: index === 1 ? "Synthetic only-in-the-forgotten-row token." : "Synthetic retained ordinary original.",
+  }));
+  const r306OrdinaryHeader = { ...testSession, observationCount: r306OrdinaryRows.length };
+  const r306OrdinarySummary = { ...testSummary, observationCount: 2, visibilityRevision: 2,
+    sourceDigest: digest(stableStringify(r306OrdinaryRows)), narrative: r306OrdinaryRows[0].narrative };
+  const r306OrdinaryBackup = { version: "0.9.34", exportedAt: timestamp, sessions: [r306OrdinaryHeader],
+    observations: { [testSession.id]: r306OrdinaryRows }, memories: [], summaries: [r306OrdinarySummary] };
+
+  it("reapplies and restores an r306 ordinary summary without binding it to the import clock", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const load = (data: object, worker = sdk) => worker.trigger("mem::import", { strategy: "skip", exportData: data });
+    expect(await load(r306OrdinaryBackup)).toMatchObject({ success: true, observations: 2, summaries: 1 });
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported.summaries).toEqual([r306OrdinarySummary]);
+    expect(exported.observations[testSession.id]).toHaveLength(2);
+    for (const { captureImportedAt, ...source } of exported.observations[testSession.id]) {
+      expect(captureImportedAt).toEqual(expect.any(Number));
+      expect(r306OrdinaryRows).toContainEqual(source);
+    }
+    expect(await load(r306OrdinaryBackup)).toMatchObject({ success: true, observations: 0, summaries: 0 });
+
+    const fresh = mockSdk();
+    registerExportImportFunction(fresh as never, mockKV() as never);
+    expect(await load(exported, fresh)).toMatchObject({ success: true, observations: 2, summaries: 1 });
+    expect((await fresh.trigger("mem::export", {})).summaries).toEqual([r306OrdinarySummary]);
+
+    const corrected = { ...r306OrdinaryRows[0], narrative: "A different original." };
+    expect(await load({ ...r306OrdinaryBackup,
+      observations: { [testSession.id]: [corrected, r306OrdinaryRows[1]] }, memories: [decoy] }))
+      .toMatchObject({ success: false });
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+  });
+
+  it("removes an r306 ordinary summary when a source observation is forgotten", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    const load = (exportData: object) => sdk.trigger("mem::import", { strategy: "skip", exportData });
+    expect(await load({ ...r306OrdinaryBackup, summaries: [] })).toMatchObject({ success: true, observations: 2 });
+    const stored = await sdk.trigger("mem::export", {});
+    const summary = { ...r306OrdinarySummary, sourceDigest: digest(stableStringify(stored.observations[testSession.id])) };
+    expect(await load({ ...stored, sessions: [], observations: {}, summaries: [summary] }))
+      .toMatchObject({ success: true, summaries: 1 });
+    expect(await sdk.trigger("mem::forget", { sessionId: testSession.id, observationIds: [r306OrdinaryRows[0].id] }))
+      .toMatchObject({ success: true, deleted: 1 });
+    expect(await kv.get(KV.summaries, testSession.id)).toBeNull();
+
+    const full = await sdk.trigger("mem::export", {});
+    expect(full.observations[testSession.id]).toHaveLength(1);
+    expect(full.summaries).toEqual([]);
+    expect((await sdk.trigger("mem::export", { collections: ["summaries"] })).summaries).toEqual([]);
+    expect(await load(r306OrdinaryBackup)).toMatchObject({ success: false });
+  });
+
+  it("exports an r306 ordinary summary only on the page containing its source session", async () => {
+    const sdk = mockSdk();
+    const destination = mockSdk();
+    registerExportImportFunction(sdk as never, mockKV() as never);
+    registerExportImportFunction(destination as never, mockKV() as never);
+    const load = (exportData: object, worker = sdk) => worker.trigger("mem::import", { strategy: "skip", exportData });
+    const first = { ...testSession, id: "ordinary-page-control" };
+    expect(await load({ ...r306OrdinaryBackup, sessions: [first], observations: {}, summaries: [] }))
+      .toMatchObject({ success: true });
+    expect(await load(r306OrdinaryBackup)).toMatchObject({ success: true, summaries: 1 });
+
+    const before = await sdk.trigger("mem::export", { maxSessions: 1, offset: 0 });
+    const after = await sdk.trigger("mem::export", { maxSessions: 1, offset: 1 });
+    expect(before.sessions).toEqual([first]);
+    expect(before.summaries).toEqual([]);
+    expect(after.sessions).toEqual([r306OrdinaryHeader]);
+    expect(after.summaries).toEqual([r306OrdinarySummary]);
+    expect(await load(before, destination)).toMatchObject({ success: true, summaries: 0 });
+    expect(await load(after, destination)).toMatchObject({ success: true, observations: 2, summaries: 1 });
+  });
+
+
+  it.each(["with a new summary", "without a summary"])(
+    "refuses an r306 ordinary append that would strand the skipped summary %s", async (mode) => {
+      const kv = mockKV();
+      const sdk = mockSdk();
+      registerExportImportFunction(sdk as never, kv as never);
+      const load = (exportData: object, worker = sdk) =>
+        worker.trigger("mem::import", { strategy: "skip", exportData });
+      expect(await load(r306OrdinaryBackup)).toMatchObject({ success: true, observations: 2, summaries: 1 });
+
+      const newRow = { ...testObs, id: "obs_r306_ordinary_3", narrative: "Synthetic newly appended ordinary observation.",
+        origin: { channel: "user" as const, capturedAt: testObs.timestamp } };
+      const rows = [...r306OrdinaryRows, newRow];
+      const nextSummary = { ...r306OrdinarySummary, observationCount: rows.length,
+        narrative: "Synthetic summary of all three source observations.", sourceDigest: digest(stableStringify(rows)) };
+      const changed = { ...r306OrdinaryBackup, sessions: [{ ...r306OrdinaryHeader, observationCount: rows.length }],
+        observations: { [testSession.id]: rows }, summaries: mode === "with a new summary" ? [nextSummary] : [],
+        memories: [decoy] };
+      const fresh = mockSdk();
+      registerExportImportFunction(fresh as never, mockKV() as never);
+      expect(await load(changed, fresh)).toMatchObject({ success: true, observations: 3, summaries: changed.summaries.length });
+
+      expect(await load(changed)).toMatchObject({ success: false, error: expect.stringMatching(/stored r306 summary/) });
+      expect(await kv.get(KV.observations(testSession.id), newRow.id)).toBeNull();
+      expect(await kv.get(KV.sessions, testSession.id)).toEqual(r306OrdinaryHeader);
+      expect(await kv.get(KV.summaries, testSession.id)).toEqual(r306OrdinarySummary);
+      expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+
+      const originalExport = await sdk.trigger("mem::export", {});
+      expect(originalExport.observations[testSession.id]).toHaveLength(2);
+      expect(originalExport.summaries).toEqual([r306OrdinarySummary]);
+      const restored = mockSdk();
+      registerExportImportFunction(restored as never, mockKV() as never);
+      expect(await load(originalExport, restored)).toMatchObject({ success: true, observations: 2, summaries: 1 });
+    });
+
+
+  it("keeps the r306 summary on a failed live observation write and expires it on a successful append", async () => {
+    const state = mockKV();
+    const kv = Object.assign(state, {
+      async update(scope: string, key: string, operations: Array<{ type: "set" | "remove"; path: string; value?: unknown }>) {
+        const current = { ...await state.get<Record<string, unknown>>(scope, key) };
+        for (const operation of operations) {
+          if (operation.type === "set") current[operation.path] = operation.value;
+          else delete current[operation.path];
+        }
+        return state.set(scope, key, current);
+      },
+    });
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerObserveFunction(sdk as never, kv as never);
+    const load = (exportData: object, worker = sdk) =>
+      worker.trigger("mem::import", { strategy: "skip", exportData });
+    expect(await load({ ...r306OrdinaryBackup, sessions: [{ ...r306OrdinaryHeader, status: "active" }] }))
+      .toMatchObject({ success: true, observations: 2, summaries: 1 });
+    const payload = { sessionId: testSession.id, project: testSession.project, cwd: testSession.cwd,
+      hookType: "post_tool_use", timestamp: new Date().toISOString(),
+      data: { tool_name: "SyntheticSummaryProbe", tool_output: "A new synthetic ordinary observation." } };
+    const set = kv.set.bind(kv);
+    const failingWrite = vi.spyOn(kv, "set").mockImplementation(async (scope, id, value) => {
+      if (scope === KV.observations(testSession.id)) throw new Error("Synthetic live observation write failure");
+      return set(scope, id, value);
+    });
+    try {
+      await expect(sdk.trigger("mem::observe", payload)).rejects.toThrow("Synthetic live observation write failure");
+    } finally {
+      failingWrite.mockRestore();
+    }
+    expect(await kv.get(KV.summaries, testSession.id)).toEqual(r306OrdinarySummary);
+    expect((await kv.list(KV.observations(testSession.id)))).toHaveLength(2);
+
+    const receiptsBefore = await Promise.all(r306OrdinaryRows.map(row =>
+      kv.get(captureEventScope(row.captureKey), row.captureKey)));
+    expect(await sdk.trigger("mem::observe", payload)).toMatchObject({ observationId: expect.any(String) });
+    expect(await kv.get(KV.summaries, testSession.id)).toBeNull();
+    expect(await Promise.all(r306OrdinaryRows.map(row =>
+      kv.get(captureEventScope(row.captureKey), row.captureKey)))).toEqual(receiptsBefore);
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported.observations[testSession.id]).toHaveLength(3);
+    expect(exported.summaries).toEqual([]);
+    const restored = mockSdk();
+    registerExportImportFunction(restored as never, mockKV() as never);
+    expect(await load(exported, restored)).toMatchObject({ success: true, observations: 3, summaries: 0 });
+  });
+
+  it("refuses a merge append before retaining an invalid r306 ordinary summary", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    expect(await sdk.trigger("mem::import", { strategy: "skip", exportData: r306OrdinaryBackup }))
+      .toMatchObject({ success: true, observations: 2, summaries: 1 });
+    const added = { ...testObs, id: "obs_r306_ordinary_merge_append", narrative: "Synthetic later merged observation." };
+    expect(await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      ...r306OrdinaryBackup, sessions: [], observations: { [testSession.id]: [added] }, memories: [decoy], summaries: [],
+    } })).toMatchObject({ success: false, error: expect.stringMatching(/invalidate the stored r306 summary/) });
+    expect(await kv.get(KV.observations(testSession.id), added.id)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    const complete = await sdk.trigger("mem::export", {});
+    expect(complete.observations[testSession.id]).toHaveLength(2);
+    expect(complete.summaries).toEqual([r306OrdinarySummary]);
+  });
+
+
   it("refuses live observations for imported history and keeps a restorable backup", async () => {
     const kv = mockKV();
     const sdk = mockSdk();
