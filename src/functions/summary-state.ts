@@ -19,6 +19,14 @@ export function getSummaryTriggerTimeoutMs(): number {
   return getSummaryTimeoutMs() + SUMMARY_TRIGGER_HEADROOM_MS;
 }
 
+export function staleRecoveryRevision(session: Session): string {
+  return createHash("sha256").update(JSON.stringify(session)).digest("hex");
+}
+
+export function matchesStaleRecoverySession(session: Session | null, revision: string): session is Session {
+  return Boolean(session && session.semanticGraphCompletionVersion !== 1 && staleRecoveryRevision(session) === revision);
+}
+
 export function summaryObservations(observations: CompressedObservation[]): CompressedObservation[] {
   return observations.filter((row) => row.title).sort((a, b) =>
     (a.compressedAt ?? a.timestamp).localeCompare(b.compressedAt ?? b.timestamp) || a.id.localeCompare(b.id));

@@ -415,6 +415,10 @@ function positiveIntEnv(key: string, fallback: number): number {
   return parsed > 0 ? parsed : fallback;
 }
 
+export function getCaptureDedupRetentionHours(): number {
+  return positiveIntEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", 168);
+}
+
 export function getGraphImportMaxNodes(): number {
   return positiveIntEnv("AGENTMEMORY_GRAPH_IMPORT_MAX_NODES", GRAPH_IMPORT_MAX_NODES_DEFAULT);
 }
