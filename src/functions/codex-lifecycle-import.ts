@@ -71,13 +71,15 @@ export function codexHistoryCaptureKey(row: CompressedObservation): string | und
 
 function isNativeTextObservation(row: CompressedObservation, session: Session): boolean {
   const source = record(row.codexSource);
-  if (!source || source.version !== 1 || !exactIdentity(source.nativeMessageId) ||
+  if (!source || source.version !== 1 || (source.nativeMessageId !== null && !exactIdentity(source.nativeMessageId)) ||
       (source.kind !== "user" && source.kind !== "assistant_final") ||
       !date(source.timestamp) || source.timestamp !== row.timestamp ||
       !Number.isSafeInteger(source.ordinal) || Number(source.ordinal) < 1 ||
       !Number.isSafeInteger(source.byteOffset) || Number(source.byteOffset) < 0 ||
       Object.keys(source).some(key => !["version", "key", "nativeMessageId", "kind", "timestamp", "ordinal", "byteOffset", "textDigest"].includes(key))) return false;
-  const key = digest(JSON.stringify(["codex-native-v1", session.id, source.kind, source.nativeMessageId]));
+  // r306 hashes the recorded timestamp string for positions, including its fractional precision.
+  const identity = source.nativeMessageId ?? ["legacy-position", source.timestamp, source.ordinal, source.byteOffset];
+  const key = digest(JSON.stringify(["codex-native-v1", session.id, source.kind, identity]));
   const retained = row.source;
   const user = source.kind === "user";
   return row.sessionId === session.id && row.project === session.project && row.agentId === session.agentId &&

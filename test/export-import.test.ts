@@ -1729,6 +1729,39 @@ describe("Codex native text history", () => {
     expect(await install(remaining)).toMatchObject({ success: true, observations: 0 });
   });
 
+  it("round-trips distinct native text rows addressed by source position", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    const positionRow = (ordinal: number, byteOffset: number): CompressedObservation => {
+      const key = digest(JSON.stringify(["codex-native-v1", sessionId, "user",
+        ["legacy-position", timestamp, ordinal, byteOffset]]));
+      return {
+        ...original,
+        id: "obs_codex_" + key,
+        codexSource: { ...original.codexSource!, key, nativeMessageId: null, ordinal, byteOffset },
+      };
+    };
+    const rows = [positionRow(3, 48), positionRow(4, 143)];
+    const positionalBackup = { ...backup, sessions: [{ ...session, observationCount: rows.length }],
+      observations: { [sessionId]: rows } };
+    const load = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "skip" });
+    for (const change of [{ ordinal: 12 }, { byteOffset: 800 }, { nativeMessageId: undefined }]) {
+      const wrong = { ...rows[0], codexSource: { ...rows[0].codexSource!, ...change } };
+      expect(await load({ ...positionalBackup, memories: [decoy], observations: { [sessionId]: [wrong, rows[1]] } }))
+        .toMatchObject({ success: false });
+    }
+    expect(await kv.get(KV.sessions, sessionId)).toBeNull();
+    expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+    expect(await kv.count(KV.observations(sessionId))).toBe(0);
+
+    expect(await load(positionalBackup)).toMatchObject({ success: true, observations: 2 });
+    const exported = await sdk.trigger("mem::export", {});
+    expect(exported.version).toBe(CODEX_LIFECYCLE_V1);
+    expect(exported.observations[sessionId]).toEqual(rows);
+    expect(await load(exported)).toMatchObject({ success: true, observations: 0 });
+  });
+
   it("refuses live observations for imported history and keeps a restorable backup", async () => {
     const kv = mockKV();
     const sdk = mockSdk();

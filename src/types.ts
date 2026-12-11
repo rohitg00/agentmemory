@@ -116,7 +116,7 @@ export interface ObservationCompression {
 export interface CodexObservationSource {
   version: 1;
   key: string;
-  nativeMessageId: string;
+  nativeMessageId: string | null;
   kind: "user" | "assistant_final";
   timestamp: string;
   ordinal: number;
