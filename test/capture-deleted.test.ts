@@ -63,6 +63,44 @@ describe("deleted captured observations", () => {
     vi.useRealTimers();
   });
 
+  it.each(["tool", "backfill"])("discards the %s inbox payload if a bound session is forgotten before completion", async kind => {
+    const kv = mockKV();
+    const { sdk, capture, forget } = await boot(kv);
+    const tool = payload("private tool text");
+    const { sessionId, project, cwd, timestamp } = tool;
+    await kv.set(KV.sessions, sessionId, {
+      id: sessionId, project, cwd, startedAt: timestamp, observationCount: 0, status: "active",
+      codexNativeCapture: {
+        version: 1, initializedAt: timestamp, status: "reconcile_required", indexPending: true,
+        source: { sessionId, source: "cli", cwd, createdAt: timestamp, relativePath: "sessions/test.jsonl" },
+      },
+    });
+    const live = { ...tool, hookType: "prompt_submit", data: { prompt: "private prompt text" } };
+    if (kind === "backfill") expect(await capture(live, "evt_live_prompt")).toMatchObject({ status: "accepted" });
+    const observe = sdk.fns.get("mem::observe")!;
+    let observed: unknown;
+    let deletion: unknown;
+    sdk.fns.set("mem::observe", async input => {
+      observed = await observe(input);
+      deletion = await forget(sessionId, []);
+      return observed;
+    });
+    const body = kind === "tool" ? tool : { ...live, data: { ...live.data, backfill: true } };
+    const result = await capture(body, "evt_forget_during_completion");
+    if (kind === "tool") expect(observed).toHaveProperty("observationId");
+    else {
+      expect(observed).toMatchObject({ deduplicated: true });
+      expect(observed).not.toHaveProperty("observationId");
+    }
+    expect(deletion).toMatchObject({ success: true, deleted: 2 });
+    expect(await kv.get(KV.captureSessionForgets, sessionId)).toHaveProperty("codexExclusion");
+    expect(observations(kv)).toEqual([]);
+    expect(eventRecords(kv).filter(row => row.state !== "deleted")).toEqual([]);
+    expect(await kv.list(KV.captureInbox)).toEqual([]);
+    expect(result).toMatchObject({ status: "duplicate", state: "completed" });
+    expect(result).not.toHaveProperty("observationId");
+  });
+
   it("uses the imported key when the computed observation ID belongs to a different row", async () => {
     const kv = mockKV();
     const { capture, searchIndex } = await boot(kv);
@@ -142,6 +180,11 @@ describe("deleted captured observations", () => {
         expect(searchIndex().has(originalId)).toBe(true);
       } else {
         expect(retried).toMatchObject({ matched: 1, recovered: 0 });
+        if (state === "replaced" || state === "moved") {
+          expect(await kv.get(KV.captureInbox, original.captureKey!)).toMatchObject({
+            status: "dead", lastError: "Imported capture no longer owns its original observation",
+          });
+        }
         expect(eventRecords(kv).filter(row => row.state !== "deleted")).toHaveLength(0);
         expect(searchIndex().has(originalId)).toBe(false);
       }

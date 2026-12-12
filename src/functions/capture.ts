@@ -225,7 +225,7 @@ export function registerCaptureFunctions(
     if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
   }
 
-  async function complete(rec: InboxRecord, observationId: string): Promise<boolean> {
+  async function complete(rec: InboxRecord, observationId: string): Promise<"completed" | "deleted" | "conflict"> {
     const done: CompletedEvent = {
       key: rec.key,
       eventId: rec.eventId,
@@ -241,7 +241,7 @@ export function registerCaptureFunctions(
       const confirmed = await withKeyedLock(`obs:${rec.sessionId}`, async () => {
         const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, rec.sessionId);
         const imported = rec.importedCaptureAt !== undefined;
-        if (forgotten?.codexExclusion) return false;
+        if (forgotten?.codexExclusion) return "deleted" as const;
         if (forgotten?.pending || forgotten?.epoch !== rec.sessionForgetEpoch) return !imported;
         return withCaptureEventRecordLock(rec.key, async () => {
           const existing = await kv.get<CompletedEvent>(eventScope(rec.key), rec.key);
@@ -261,11 +261,12 @@ export function registerCaptureFunctions(
           return true;
         });
       });
-      if (!confirmed) return false;
+      if (confirmed === "deleted") return "deleted";
+      if (!confirmed) return "conflict";
     }
     await removeInboxRecord(rec.key);
     counters.completed++;
-    return true;
+    return "completed";
   }
 
   async function storedObservation(done: CompletedEvent): Promise<CompressedObservation | null | undefined> {
@@ -298,7 +299,13 @@ export function registerCaptureFunctions(
     return observationId;
   }
 
-  // Null means a deletion won before the observation could be written.
+  async function discardDeleted(rec: InboxRecord): Promise<null> {
+    await removeInboxRecord(rec.key);
+    counters.duplicates++;
+    return null;
+  }
+
+  // Null means a deletion won before capture completed.
   async function attempt(rec: InboxRecord): Promise<CaptureResult | null> {
     rec.attempts++;
     type ObserveResult = {
@@ -336,19 +343,21 @@ export function registerCaptureFunctions(
       counters.rejected++;
       return { status: "rejected", eventId: rec.eventId, error: CODEX_TEXT_HISTORY_CAPTURE_ERROR, retryable: false };
     }
-    if (result?.captureDeleted) {
-      await removeInboxRecord(rec.key);
-      counters.duplicates++;
-      return null;
-    }
+    if (result?.captureDeleted) return discardDeleted(rec);
     const now = new Date();
-    if (!failure && result && typeof result.observationId === "string") {
-      const observationId = result.observationId;
+    if (!failure && result && (typeof result.observationId === "string" || result.deduplicated)) {
+      const observationId = result.observationId ?? "";
       if (rec.importedCaptureAt === undefined && result.captureImportedAt !== undefined && rec.eventSource === "client") {
         rec = { ...rec, observationId, importedCaptureAt: result.captureImportedAt };
         await kv.set(KV.captureInbox, rec.key, rec);
       }
-      if (await complete(rec, observationId)) {
+      const completion = await complete(rec, observationId);
+      if (completion === "deleted") return discardDeleted(rec);
+      if (completion === "completed") {
+        if (!observationId) {
+          counters.duplicates++;
+          return { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true };
+        }
         if (rec.attempts > 1) counters.recovered++;
         if (rec.importedCaptureAt !== undefined) {
           counters.duplicates++;
@@ -357,11 +366,6 @@ export function registerCaptureFunctions(
         return { status: "accepted", state: "completed", eventId: rec.eventId, observationId, attempts: rec.attempts };
       }
       result = { error: "Imported capture no longer owns its original observation" };
-    }
-    if (!failure && result?.deduplicated) {
-      await complete(rec, "");
-      counters.duplicates++;
-      return { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true };
     }
     const permanent = !failure;
     const message = failure ?? (result && typeof result.error === "string" ? result.error : "mem::observe returned no observation");
