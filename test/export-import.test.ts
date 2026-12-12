@@ -758,6 +758,51 @@ describe("Export/Import Functions", () => {
     expect((await dest.save()).observations[id]).toHaveLength(3);
   });
 
+  it.each(["auto-forget", "low importance", "project cap"])("keeps the receipt owner during %s after a partial session forget", async kind => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T08:02:00Z") });
+    vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
+    try {
+      const s = passiveStore();
+      const { id, project } = legacySession;
+      const scope = KV.observations(id);
+      await s.load(legacyBackup);
+      const first = (await s.tool(legacySession, project, "reused-tool-event")).body.observationId;
+      vi.setSystemTime(Date.now() + 3601_000);
+      expect(await s.controller.prune()).toBe(1);
+      const owner = (await s.tool(legacySession, project, "reused-tool-event", "2024-02-01T00:00:00Z")).body.observationId;
+      await s.kv.update(scope, owner, [{ type: "set", path: "importance", value: 2 }]);
+      const key = (await s.kv.get(scope, first)).captureKey;
+      const receipt = () => s.kv.get(captureEventScope(key), key);
+      const original = await receipt();
+      expect(original).toMatchObject({ observationId: owner });
+      const remove = s.kv.delete;
+      const interrupted = vi.spyOn(s.kv, "delete").mockImplementation(async (group, k) => {
+        if (group === scope && k === first) throw new Error("older row unavailable");
+        return remove(group, k);
+      });
+      expect(await s.forget()).toMatchObject({ success: false, failed: 1 });
+      interrupted.mockRestore();
+      const rows = structuredClone(await s.kv.list(scope));
+      expect(rows).toHaveLength(2);
+      registerAutoForgetFunction(s.sdk as never, s.kv as never);
+      registerEvictFunction(s.sdk as never, s.kv as never);
+      await s.kv.set(KV.config, "eviction", { staleSessionDays: 99999, lowImportanceThreshold: 3,
+        lowImportanceMaxDays: kind === "low importance" ? 180 : 99999, maxObservationsPerProject: kind === "project cap" ? 1 : 100 });
+      const task = kind === "auto-forget" ? "mem::auto-forget" : "mem::evict";
+      const dryRun = await s.sdk.trigger(task, { dryRun: true });
+      if (kind === "auto-forget") expect(dryRun.lowValueObs).toEqual([owner]);
+      else expect(dryRun[kind === "project cap" ? "capEvictions" : "lowImportanceObs"]).toBe(1);
+      await s.sdk.trigger(task, {});
+      expect(await s.kv.list(scope)).toEqual(rows);
+      expect(await receipt()).toEqual(original);
+      expect(await s.forget()).toMatchObject({ success: true, deleted: 3 });
+      expect(await s.kv.count(scope)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     "live", "interrupted", "expired again", "owner first", "owner during retry", "owner after expiry", "owner is a prompt",
   ])("forgets both rows after receipt expiry (%s)", async state => {
