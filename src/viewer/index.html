@@ -496,20 +496,51 @@
       .graph-toolbar .graph-search { font-size: 16px; }
     }
     .graph-body { display: grid; grid-template-columns: minmax(0, 1fr) 360px; flex: 1 1 auto; min-height: 0; }
-    .graph-stage { position: relative; overflow: hidden; background: var(--bg); min-height: 0; min-width: 0; }
+    .graph-stage {
+      position: relative; overflow: hidden; min-height: 0; min-width: 0;
+      background-color: var(--bg);
+      background-image: radial-gradient(circle, color-mix(in srgb, var(--border) 62%, transparent) .8px, transparent 1px);
+      background-size: 20px 20px;
+    }
+    .graph-side .mem-section-title {
+      font: 550 14px/1.4 var(--font-ui); text-transform: none;
+      letter-spacing: -.01em; color: var(--ink); margin-bottom: 10px;
+    }
+    .graph-side .gd-neighbor { font-size: 13px; min-height: 30px; padding-inline: 3px; border-radius: 5px; }
+    .graph-side .gd-neighbor:hover { background: var(--bg-subtle); }
+    .graph-side .gd-count { font-size: 12px; letter-spacing: 0; font-weight: 400; }
+    .graph-side .go-type { min-height: 30px; font-size: 13px; border-radius: 6px; }
+    .graph-side .go-desc { font-size: 12px; }
+    .graph-side .go-stats { background: var(--bg-subtle); border-radius: 9px; padding-block: 5px; }
+    .graph-side .go-stats span { text-transform: none; font-size: 12px; letter-spacing: 0; }
+    .graph-side .go-stats b { font-weight: 540; }
+    .graph-side .go-intro { font-size: 13px; }
+    .graph-side .go-intro strong { display: block; font-size: 17px; font-weight: 570; letter-spacing: -.02em; margin-bottom: 4px; }
+    .graph-side .gd .mem-actions > button { font-size: 12px; min-height: 32px; }
+    .graph-side .gd .mem-actions button:first-child { color: var(--accent); background: var(--selected); border-color: transparent; }
+    .graph-side .gd .mem-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .graph-side .detail-panel.gd { border: 0; border-bottom: 1px solid var(--border-light); border-radius: 0; }
+    .graph-toolbar .graph-search:focus { box-shadow: 0 0 0 3px var(--selected); border-color: var(--accent); }
+    .graph-search-wrap .graph-search-results { border-radius: 9px; background: var(--panel); box-shadow: 0 6px 20px #0001; }
+    .graph-search-results .gs-hit { min-height: 40px; font-size: 13px; }
     .graph-stage canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none; }
     .graph-stage canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
-    .graph-zoom { position: absolute; top: 12px; right: 12px; display: flex; flex-direction: column; gap: 4px; z-index: 5; }
-    .graph-zoom button { width: 34px; height: 30px; background: var(--bg); color: var(--ink); border: 1px solid var(--border); font-family: var(--font-ui); font-size: 15px; font-weight: 600; cursor: pointer; line-height: 1; }
-    .graph-zoom button:last-child { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
-    .graph-zoom button:hover, .graph-zoom button:focus-visible { background: var(--ink); color: var(--bg); outline: none; }
+    .graph-zoom {
+      position: absolute; top: 14px; right: 14px; display: flex; flex-direction: column; z-index: 5;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 2px 6px #00000008;
+    }
+    .graph-zoom button { width: 38px; height: 38px; background: none; color: var(--ink); border: 0; cursor: pointer; font: 500 18px var(--font-ui); }
+    .graph-zoom button + button { border-top: 1px solid var(--border-light); }
+    .graph-zoom button:last-child { font-size: 12px; text-transform: capitalize; }
+    .graph-zoom button:hover { color: var(--accent); }
+    .graph-zoom button:focus-visible { outline: 2px solid var(--accent); border-radius: 7px; }
     .graph-stage-msg { position: absolute; inset: 0; overflow-y: auto; padding: 24px; background: var(--bg); z-index: 7; }
     .graph-stage-msg .empty-state { max-width: 760px; margin: 0 auto; }
     .graph-msg-actions { max-width: 760px; margin: 12px auto 0; display: flex; gap: 8px; }
     .graph-loading { max-width: 520px; margin: 40px auto; }
     .graph-page.is-empty .graph-body { grid-template-columns: minmax(0, 1fr); }
     .graph-page.is-empty .graph-side, .graph-page.is-empty .graph-zoom { display: none; }
-    .graph-side { border-left: 2px solid var(--border); overflow-y: auto; background: var(--bg); min-width: 0; }
+    .graph-side { border-left: 1px solid var(--border-light); overflow-y: auto; background: var(--panel); min-width: 0; }
     .graph-side .detail-panel { margin: 0; border: none; border-bottom: 2px solid var(--border); box-shadow: none; }
     .detail-panel h3.gd-name { font-family: var(--font-display); font-size: 17px; line-height: 1.3; color: var(--ink); overflow-wrap: anywhere; margin: 2px 0 4px; outline: none; text-transform: none; letter-spacing: 0; padding: 0; border: none; }
     .gd-typetext { font-family: var(--font-ui); font-size: 12px; color: var(--ink-muted); }
@@ -576,11 +607,12 @@
       .graph-summary { margin-left: 0; flex: 1 1 100%; order: 3; }
       .graph-body { display: flex; flex-direction: column; }
       .graph-stage { height: 62vh; min-height: 320px; flex: 0 0 auto; }
+      .graph-page.has-detail .graph-stage { min-height: 210px; height: calc(58dvh - 222px); }
       .graph-page.is-empty .graph-stage { height: auto; min-height: 0; }
       .graph-page.is-empty .graph-stage canvas { display: none; }
       .graph-stage-msg { position: static; padding: 16px; }
       .graph-side { border-left: none; border-top: 2px solid var(--border); overflow: visible; display: contents; }
-      #graph-detail:not(:empty) { position: sticky; bottom: 0; z-index: 9; max-height: 45vh; overflow-y: auto; border-top: 2px solid var(--border); background: var(--bg); box-shadow: 0 -8px 24px rgba(0,0,0,0.12); order: 2; }
+      #graph-detail:not(:empty) { border-top: 1px solid var(--border); background: var(--panel); order: 2; }
       #graph-overview { order: 3; border-top: 2px solid var(--border); }
       .go { padding: 14px 16px 20px; }
       .gd-rels li { grid-template-columns: 14px 78px minmax(0, 1fr); }
@@ -662,17 +694,23 @@
     .tag-list { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
     mark { background: rgba(204, 0, 0, 0.12); color: var(--ink); padding: 0 2px; border-radius: 2px; }
     .tag {
-      font-size: 10px;
-      padding: 1px 6px;
-      border: 1px solid var(--blue);
-      color: var(--blue);
-      font-family: var(--font-mono);
-      font-weight: 500;
+      font: 450 12px/1.5 var(--font-ui);
+      color: var(--ink-secondary);
+      background: var(--bg-subtle);
+      border-radius: 5px;
+      padding: 2px 7px;
       max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      overflow-wrap: anywhere;
     }
-    .tag.file-tag { border-color: var(--green); color: var(--green); }
+    .tag.file-tag { color: var(--green); font: 12px/1.5 var(--font-mono); }
+    .detail-panel .mem-section-title { color: var(--ink); font-size: 13px; letter-spacing: 0; text-transform: none; font-weight: 560; }
+    .detail-panel .mem-meta dt { font-size: 12px; text-transform: none; font-weight: 500; letter-spacing: 0; }
+    .detail-panel .mem-meta { gap: 8px 12px; font-size: 13px; }
+    .detail-panel .mem-detail-head { font-size: 12px; }
+    .detail-panel .mem-actions > button { min-height: 34px; }
+    .detail-panel .ses-links .entity-link { font: 13px/1.5 var(--font-ui); }
+    .mem-table .mem-head { font-weight: 530; }
+    .mem-table .mem-excerpt { font-size: 13px; }
 
     /* Two-pane sessions: list left, detail pinned right on wide screens.
        The detail panel previously rendered below the full list — selecting
@@ -960,27 +998,57 @@
     .loading { color: var(--ink-faint); padding: 20px; text-align: center; font-style: italic; font-family: var(--font-body); }
     .empty { color: var(--ink-muted); padding: 24px; text-align: center; font-family: var(--font-body); font-style: italic; border: 1px dashed var(--border); }
 
-    .replay-controls { display: flex; align-items: center; gap: 6px; padding: 10px 0; flex-wrap: wrap; font-family: var(--font-ui); font-size: 12px; }
-    .replay-controls button { padding: 4px 10px; border: 1px solid var(--border); background: var(--bg); color: var(--ink); cursor: pointer; font-family: var(--font-ui); font-size: 12px; }
-    .replay-controls button:hover { background: var(--bg-alt); }
-    .replay-controls button.active { background: var(--ink); color: var(--bg); }
+    .replay-controls { display: flex; align-items: center; gap: 6px; padding: 6px 0 12px; flex-wrap: wrap; font: 13px var(--font-ui); color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+    .replay-controls button { min-height: 36px; padding: 6px 12px; border: 1px solid var(--border-light); border-radius: 8px; background: var(--panel); color: var(--ink); cursor: pointer; font: 13px var(--font-ui); }
+    .replay-controls button:hover { border-color: var(--border-heavy); }
     .replay-controls .sep { width: 12px; }
-    .replay-progress { height: 3px; background: var(--border-light); margin: 4px 0 12px 0; }
-    .replay-progress-bar { height: 100%; background: var(--ink); transition: width 100ms linear; }
-    .replay-grid { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
-    .replay-list { max-height: 60vh; overflow-y: auto; border: 1px solid var(--border); }
-    .replay-event { display: grid; grid-template-columns: 90px 1fr 60px; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border-light); font-family: var(--font-ui); font-size: 11px; cursor: default; }
+    .replay-progress {
+      position: relative; height: 40px; margin: 0 8px 15px; cursor: pointer;
+      background: repeating-linear-gradient(to right, var(--border) 0 1px, transparent 1px 2%) 0 50% / 100% 7px no-repeat;
+    }
+    .replay-progress::before, .replay-progress-bar {
+      content: ''; position: absolute; inset: 50% 0 auto 0; height: 2px;
+      background: var(--border-heavy); transform: translateY(-50%);
+    }
+    .replay-progress-bar { background: var(--accent-light); }
+    .replay-progress-bar::after {
+      content: ''; position: absolute; top: 50%; right: 0; width: 11px; height: 11px;
+      transform: translate(50%, -50%); background: var(--accent-light); border-radius: 50%;
+      border: 2px solid var(--bg); z-index: 1;
+    }
+    .replay-progress svg { position: absolute; top: 8px; width: 100%; height: 24px; overflow: visible; }
+    .replay-progress path { stroke: var(--ink-muted); stroke-width: 3; vector-effect: non-scaling-stroke; }
+    .replay-progress path.error { stroke: var(--red); }
+    .replay-progress:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 5px; }
+    .replay-narrative { white-space: pre-wrap; font-size: 16px; margin: 14px 0 0; color: var(--ink); }
+    .replay-detail .obs-code { font-size: 13px; padding: 12px; border-radius: 8px; background: var(--bg-subtle); }
+    .replay-grid { display: grid; grid-template-columns: minmax(300px, 39%) minmax(0, 1fr); gap: 16px; align-items: start; }
+    .replay-list, .replay-detail { min-width: 0; max-height: 60vh; overflow-y: auto; border: 1px solid var(--border-light); border-radius: 12px; background: var(--panel); }
+    .replay-event {
+      display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; width: 100%;
+      gap: 8px; padding: 13px 12px; border: 0; background: none; color: var(--ink); text-align: left;
+      font: 13px/1.4 var(--font-ui); cursor: pointer;
+    }
+    .replay-event + .replay-event { border-top: 1px solid var(--border-light); }
     .replay-event:hover { background: var(--bg-alt); }
-    .replay-event-active { background: var(--bg-alt); border-left: 2px solid var(--ink); }
-    .replay-event-kind { font-size: 9px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-muted); align-self: center; }
+    .replay-event:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+    .replay-event[aria-current="step"] { background: var(--selected); box-shadow: inset 3px 0 var(--accent-light); }
+    .replay-event-kind { font-size: 12px; font-weight: 500; color: var(--ink-muted); align-self: center; text-transform: capitalize; }
     .replay-event-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .replay-event-time { text-align: right; font-family: var(--font-mono); color: var(--ink-muted); }
+    .replay-event-time { text-align: right; font: 12px var(--font-mono); color: var(--ink-muted); }
+    @media (max-width: 720px) {
+      .replay-list { max-height: 28vh; }
+      .replay-controls .sep { flex-basis: 100%; }
+      .replay-controls button { min-height: 40px; padding-inline: 10px; }
+      .replay-event { grid-template-columns: 68px minmax(0, 1fr) auto; }
+    }
     .replay-event-prompt .replay-event-kind { color: var(--blue, #0366d6); }
     .replay-event-response .replay-event-kind { color: var(--green, #2ea043); }
     .replay-event-tool_call .replay-event-kind { color: var(--orange, #bf8700); }
     .replay-event-tool_result .replay-event-kind { color: var(--ink-muted); }
     .replay-event-tool_error .replay-event-kind { color: var(--red, #cf222e); }
-    .replay-detail { border: 1px solid var(--border); padding: 14px; max-height: 60vh; overflow-y: auto; font-family: var(--font-body); font-size: 13px; }
+    .replay-detail { padding: 18px; font: 14px/1.55 var(--font-body); overflow-wrap: anywhere; }
+    .replay-detail .mem-detail-head { color: var(--ink); font-size: 13px; }
     .replay-detail-header { margin-bottom: 6px; }
     .replay-body { background: var(--bg-alt); padding: 10px; white-space: pre-wrap; word-break: break-word; font-family: var(--font-mono); font-size: 12px; }
     .replay-tool { margin-top: 10px; font-family: var(--font-ui); font-size: 12px; }
@@ -1310,7 +1378,7 @@
       .col-opt { display: none; }
       .toolbar input { min-width: 0; }
       .sessions-layout { grid-template-columns: 1fr; }
-      .replay-grid { grid-template-columns: 1fr; }
+      .replay-grid { grid-template-columns: minmax(0, 1fr); }
       .detail-row { flex-direction: column; }
       .detail-row .dl { width: auto; }
     }
@@ -1405,15 +1473,74 @@
     .src-list .src-text { color: var(--ink-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 140px; }
     .conf-line { display: flex; gap: 10px; align-items: center; }
     .conf-line .hbar { flex: 1 1 auto; max-width: 180px; margin: 0; }
-    .ready-badge { font-family: var(--font-ui); font-size: 9px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--green); border: 1px solid var(--green); padding: 0 5px; line-height: 16px; white-space: nowrap; }
-    .crystal-card.selected { box-shadow: 0 0 0 2px var(--accent); }
+    .ready-badge { font: 520 12px/1.7 var(--font-ui); color: var(--green); text-transform: capitalize; white-space: nowrap; display: inline-block; }
+    .crystal-intro { color: var(--ink-muted); line-height: 1.55; margin-bottom: 16px; font-size: 14px; }
+    .crystal-layout {
+      display: grid; grid-template-columns: minmax(270px, 34%) minmax(0, 1fr);
+      align-items: start; gap: 20px; max-width: 1440px;
+    }
+    .crystal-filters { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .crystal-filters .search-input { flex: 1; min-width: 0; }
+    .crystal-list { margin: 0; padding: 0; list-style: none; }
+    .crystal-list a {
+      display: grid; gap: 6px; padding: 15px 14px; margin-bottom: 4px;
+      border-radius: 9px; color: var(--ink-secondary); text-decoration: none;
+      transition: background-color 130ms ease;
+    }
+    .crystal-list a:hover { background: var(--bg-alt); }
+    .crystal-list a[aria-current] { background: var(--selected); color: var(--ink); }
+    .crystal-list a[aria-current] strong { color: var(--accent); }
+    .crystal-list a:focus-visible, .crystal-card a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .crystal-project { display: flex; align-items: baseline; gap: 12px; font-size: 12px; color: var(--ink-muted); }
+    .crystal-project strong { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 540; }
+    .crystal-preview {
+      font: 500 14px/1.45 var(--font-ui); letter-spacing: -.012em; overflow-wrap: anywhere;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .crystal-card {
+      margin: 0; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55;
+      padding: clamp(18px, 2.2vw, 36px); position: sticky; top: 0;
+      max-height: calc(100dvh - 145px); overflow: auto; scrollbar-width: thin;
+    }
+    .crystal-head { display: flex; align-items: center; gap: 14px; }
+    .crystal-head svg { flex: none; color: var(--accent-light); }
+    .crystal-head h2 { margin: 0; font: 580 20px/1.25 var(--font-ui); letter-spacing: -.035em; color: var(--ink); }
+    .crystal-head .rel-time { font: 12px var(--font-ui); color: var(--ink-muted); }
+    .crystal-story { font-size: 16px; line-height: 1.55; color: var(--ink); margin: 18px 0; white-space: pre-wrap; }
+    .crystal-detail { display: grid; gap: 6px; margin-block: 14px; }
+    .crystal-detail h3 { margin: 0; font: 550 13px/1.5 var(--font-ui); color: var(--ink-muted); }
+    .crystal-detail ul { display: grid; gap: 5px; padding: 0; margin: 0; list-style: none; }
+    .crystal-detail .entity-link, .crystal-head .entity-link {
+      font: inherit; color: var(--ink); border: 0; text-decoration: underline;
+      text-decoration-color: var(--border-heavy); text-underline-offset: 3px;
+    }
+    .crystal-head .entity-link { font-size: 13px; }
+    .crystal-detail .entity-link:hover, .crystal-head .entity-link:hover { color: var(--accent); text-decoration-color: currentColor; }
+    .crystal-detail.lesson { background: var(--bg-subtle); padding: 13px 16px; border-radius: 8px; }
+    .crystal-detail.lesson h3 { color: var(--accent); }
+    .crystal-detail .file { font: 13px/1.55 var(--font-mono); color: var(--ink-secondary); }
+    .crystal-detail .file::before { content: '/'; color: var(--accent); margin-right: 7px; }
+    .crystal-card .mem-actions { border-top: 1px solid var(--border-light); padding-top: 16px; margin-top: 20px; }
+    .crystal-card .id-chip { margin-left: auto; }
+    .crystal-card .copy-btn { min-height: 32px; padding: 6px 9px; font: 12px var(--font-ui); text-transform: none; letter-spacing: 0; }
+    .crystal-back { display: none; }
+    @media (max-width: 1000px) {
+      .crystal-layout { display: block; }
+      .crystal-layout.has-crystal .crystal-index, .crystal-layout:not(.has-crystal) .crystal-card { display: none; }
+      .crystal-list a[aria-current] { background: none; }
+      .crystal-list li + li { border-top: 1px solid var(--border-light); }
+      .crystal-card { max-height: none; overflow: visible; position: static; padding: 16px; }
+      .crystal-card .id-chip { margin-left: 0; }
+      .crystal-card .mem-actions { gap: 10px; }
+      .crystal-card .copy-btn { min-height: 38px; }
+      .crystal-back { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 8px; color: var(--accent); font-weight: 500; }
+    }
     tr.fresh td, .crystal-card.fresh { animation: feed-in 2.5s ease-out; }
     .mem-table th { white-space: nowrap; }
     @media (prefers-reduced-motion: reduce) { tr.fresh td, .crystal-card.fresh, .audit-row.fresh, .obs-item.fresh { animation: none; } }
     .inline-status { font-family: var(--font-ui); font-size: 12px; padding: 8px 12px; border-left: 3px solid var(--blue); background: var(--bg-subtle); margin: 0 0 12px; color: var(--ink-secondary); line-height: 1.5; }
     .inline-status.ok { border-left-color: var(--green); }
     .inline-status.err { border-left-color: var(--accent); color: var(--ink); }
-    .replay-event { width: 100%; background: none; border: none; border-bottom: 1px solid var(--border-light); text-align: left; color: var(--ink); cursor: pointer; }
     .replay-controls button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
     .prof-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
     .prof-cols > .card { margin-bottom: 0; min-width: 0; }
@@ -1829,7 +1956,7 @@
       activity: { loaded: false, observations: [], sessionCount: 0, typeFilter: '', fileFilter: '', day: '' },
       lessons: { search: '', selectedId: null, projectFilter: '', notice: null, busy: '' },
       actions: { frontier: [], statusFilter: '', search: '', selectedId: null, notice: null, busy: '', detailLoading: '', detailAttemptedId: '', detailRequestFailedId: '', loadError: false },
-      crystals: { search: '', selectedId: null },
+      crystals: { search: '', selectedId: null, loadError: false, limit: 100 },
       profile: { loaded: false, selectedProject: '', data: null, dataProject: '', userPicked: false, notice: null },
       health: { error: null, checking: false, consolidating: false, reveal: '', engineDetailsOpen: false },
       replay: { loaded: false, selectedId: '', timeline: null, cursor: 0, playing: false, speed: 1, timer: null, startAt: 0, offsetAt: 0, loadingTimeline: false, loadError: '', importPath: '', importing: false, importOpen: false, importStatus: null },
@@ -2326,11 +2453,15 @@
     }
 
     function applyRouteEntity(tab, id, obs) {
+      if (tab === 'crystals') {
+        if (id && state.activeTab !== tab) state.crystals.search = '';
+        state.crystals.selectedId = id || null;
+        return;
+      }
       if (!id) return;
       if (tab === 'memories') state.memories.selectedId = id;
       else if (tab === 'lessons') state.lessons.selectedId = id;
       else if (tab === 'actions') state.actions.selectedId = id;
-      else if (tab === 'crystals') state.crystals.selectedId = id;
       else if (tab === 'audit') state.audit.selectedIdx = id;
       else if (tab === 'health') state.health.reveal = id;
       else if (tab === 'graph') {
@@ -2430,7 +2561,11 @@
       }
       if (tab === 'profile') ensureProfileData();
       if (tab === 'activity' && !state.activity.loaded) await loadActivity();
-      if (tab === 'replay' && !state.replay.loaded) await loadReplay();
+      if (tab === 'replay' && state.activeTab === tab) {
+        if (!state.replay.loaded) await loadReplay();
+        var route = parseRoute(window.location.hash);
+        if (route.tab === 'replay' && (route.id || '') !== state.replay.selectedId) await selectReplaySession(route.id || '');
+      }
       if (opts.id) revealRouteEntity(tab, opts.id);
     }
 
@@ -2443,7 +2578,18 @@
       }
       else if (tab === 'lessons') sel = window.matchMedia('(max-width: 1100px)').matches ? '#lesson-detail' : '[data-lesson-id="' + cssEscape(id) + '"]';
       else if (tab === 'actions') sel = window.matchMedia('(max-width: 1100px)').matches ? '#action-detail' : '[data-action-id="' + cssEscape(id) + '"]';
-      else if (tab === 'crystals') sel = '[data-crystal-id="' + cssEscape(id) + '"]';
+      else if (tab === 'crystals') {
+        if (!store.entities.crystal[id]) return;
+        var mobile = window.matchMedia('(max-width: 1000px)').matches;
+        var view = document.getElementById('view-crystals');
+        var target = view.querySelector(mobile ? '.crystal-card' : '.crystal-list a[aria-current]');
+        if (target) {
+          if (mobile) view.scrollTop = 0;
+          else target.scrollIntoView({ block: 'nearest' });
+          target.focus({ preventScroll: true });
+        }
+        return;
+      }
       else if (tab === 'audit') sel = '[data-audit-row="' + cssEscape(id) + '"]';
       else if (tab === 'health') sel = '#health-' + cssEscape(id);
       if (!sel) return;
@@ -2514,7 +2660,9 @@
           await bootGate;
           var seqAtStart = eventSeq;
           var result;
-          if (spec.allPages) {
+          if (kind === 'crystal') {
+            result = await apiGet('crystals?limit=' + state.crystals.limit);
+          } else if (spec.allPages) {
             result = await loadAllPages(spec, apiGet);
           } else {
             result = await apiGet(spec.path);
@@ -2548,6 +2696,7 @@
         } finally {
           if (kind === 'memory') state.memories.loadError = !store.loaded.memory;
           if (kind === 'session') state.sessions.loadError = !store.loaded.session;
+          if (kind === 'crystal') state.crystals.loadError = !store.loaded.crystal;
           store.loading[kind] = null;
         }
       })();
@@ -3288,6 +3437,12 @@
         return;
       }
       var changed = g.selectedId !== id;
+      var node = g.nodeMap[id];
+      if (node && g.hidden[node.type]) {
+        delete g.hidden[node.type];
+        renderGraphToolbar();
+        renderGraphOverview();
+      }
       g.selectedId = id;
       if (!opts.keepRoute) setRouteEntity('graph', id);
       if (changed || !g.detail || g.detail.id !== id) fetchGraphDetail(id);
@@ -3375,7 +3530,7 @@
         minX = Math.min(minX, s.x - s.r); maxX = Math.max(maxX, s.x + s.r);
         minY = Math.min(minY, s.y - s.r); maxY = Math.max(maxY, s.y + s.r);
       });
-      var cellW = 118, cellH = 46;
+      var cellW = 128, cellH = 52;
       var aspect = graphSim.w && graphSim.h ? graphSim.w / graphSim.h : 1.6;
       var cols = Math.max(2, Math.round(Math.sqrt(iso.length * aspect * cellH / cellW) * 1.3));
       if (conn.length && aspect > 1) cols = Math.max(cols, Math.min(14, Math.floor((maxX - minX) / cellW) + 1));
@@ -3392,7 +3547,7 @@
         s.pinned = true;
       });
       var rows = Math.ceil(iso.length / cols);
-      graphSim.isolatedBox = { x: x0 - 24, y: top - 30, w: width + 48, h: (rows - 1) * cellH + 50, count: iso.length };
+      graphSim.isolatedBox = { x: x0 - 62, y: top - 24, w: width + 124, h: rows * cellH + 12, count: iso.length };
     }
 
     function graphTick() {
@@ -3403,6 +3558,7 @@
       var active = nodes.filter(function(s) { return !s.isolated; });
       var n = active.length;
       var repulse = n > 300 ? 1400 : 2200;
+      var aspect = graphSim.h ? Math.min(2, Math.max(0.8, graphSim.w / graphSim.h)) : 1;
       for (var i = 0; i < n; i++) {
         var a = active[i];
         for (var j = i + 1; j < n; j++) {
@@ -3430,7 +3586,7 @@
       });
       var moved = 0;
       active.forEach(function(s) {
-        s.vx -= s.x * 0.012 * alpha;
+        s.vx -= s.x * 0.007 * alpha / aspect;
         s.vy -= s.y * 0.012 * alpha;
         if (s.pinned || (graphSim.drag && graphSim.drag.id === s.id)) { s.vx = 0; s.vy = 0; return; }
         s.vx *= 0.55; s.vy *= 0.55;
@@ -3464,26 +3620,35 @@
       });
     }
 
-    function graphBounds(onlyVisible) {
+    function graphBounds(onlyVisible, subset) {
       var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       graphSim.nodes.forEach(function(s) {
-        if (onlyVisible && !graphTypeVisible(s.type)) return;
+        if ((subset && !subset.has(s.id)) || (onlyVisible && !graphTypeVisible(s.type))) return;
         minX = Math.min(minX, s.x - s.r); maxX = Math.max(maxX, s.x + s.r);
         minY = Math.min(minY, s.y - s.r); maxY = Math.max(maxY, s.y + s.r + 16);
       });
       if (!isFinite(minX)) return null;
       return { minX: minX, maxX: maxX, minY: minY, maxY: maxY };
     }
-    function fitGraph() {
+    function graphNeighborhood(id) {
+      var subset = new Set([id]);
+      graphSim.edges.forEach(function(e) {
+        var other = e.sourceNodeId === id ? e.targetNodeId : e.targetNodeId === id ? e.sourceNodeId : null;
+        if (other && graphNodeVisible(state.graph.nodeMap[other])) subset.add(other);
+      });
+      return subset;
+    }
+
+    function fitGraph(subset) {
       if (!graphSim.w || !graphSim.h) return;
-      var b = graphBounds(true) || graphBounds(false);
+      var b = graphBounds(true, subset) || graphBounds(false);
       if (!b) return;
       var narrow = graphSim.w < 600;
-      var padX = narrow ? 46 : 70, padTop = narrow ? 40 : 70, padBottom = narrow ? 24 : 40;
+      var padX = narrow ? 50 : 76, padTop = narrow ? 42 : 54, padBottom = narrow ? 34 : 46;
       var spanX = Math.max(1, b.maxX - b.minX);
       var spanY = Math.max(1, b.maxY - b.minY);
       var z = Math.min((graphSim.w - padX * 2) / spanX, (graphSim.h - padTop - padBottom) / spanY);
-      graphSim.zoom = Math.max(0.2, Math.min(1.6, z));
+      graphSim.zoom = Math.max(0.2, Math.min(subset ? 2.4 : 1.6, z));
       graphSim.panX = graphSim.w / 2 - ((b.minX + b.maxX) / 2) * graphSim.zoom;
       graphSim.panY = padTop + (graphSim.h - padTop - padBottom) / 2 - ((b.minY + b.maxY) / 2) * graphSim.zoom;
       graphSim.fitted = true;
@@ -3504,8 +3669,7 @@
       if (!s || !graphSim.w) return;
       if (graphSim.zoom < 0.9) graphSim.zoom = 1.1;
       graphSim.panX = graphSim.w / 2 - s.x * graphSim.zoom;
-      var narrow = window.matchMedia('(max-width: 720px)').matches && state.graph.selectedId;
-      graphSim.panY = (narrow ? Math.max(40, (graphSim.h - window.innerHeight * 0.45) / 2) : graphSim.h / 2) - s.y * graphSim.zoom;
+      graphSim.panY = graphSim.h / 2 - s.y * graphSim.zoom;
       requestGraphDraw();
     }
     function toScreen(s) {
@@ -3614,7 +3778,7 @@
         });
       }
       var matches = {};
-      var searching = g.search.trim().length > 0;
+      var searching = g.search.trim().length > 0 && (!selected || g.searchOpen);
       if (searching) graphSearchMatches(500).forEach(function(n) { matches[n.id] = true; });
       function dimmed(id) {
         if (searching && !matches[id]) return true;
@@ -3639,7 +3803,7 @@
         ctx.restore();
       }
 
-      var placed = [];
+      var placed = [{ x: graphSim.w - 59, y: 8, w: 55, h: 130 }];
       function free(r) {
         if (r.x < 2 || r.y < 2 || r.x + r.w > graphSim.w - 2 || r.y + r.h > graphSim.h - 2) return false;
         for (var i = 0; i < placed.length; i++) {
@@ -3665,7 +3829,7 @@
         var x1 = a.x + ux * (ra + 2), y1 = a.y + uy * (ra + 2);
         var x2 = b.x - ux * (rb + 3), y2 = b.y - uy * (rb + 3);
         if (len < ra + rb + 6) return;
-        var alpha = dim ? 0.12 : hot ? 0.9 : 0.42;
+        var alpha = dim ? 0.09 : hot ? 0.9 : 0.33;
         ctx.strokeStyle = edgeBase + alpha + ')';
         ctx.fillStyle = edgeBase + alpha + ')';
         ctx.lineWidth = hot ? 1.8 : 1.1 + Math.min(0.8, (e.weight || 0.5) * 0.6);
@@ -3721,7 +3885,7 @@
           ctx.strokeStyle = dark ? 'rgba(92,192,143,0.9)' : 'rgba(45,106,79,0.9)';
           ctx.stroke();
         }
-        placed.push({ x: p.x - r, y: p.y - r, w: r * 2, h: r * 2, node: s.id });
+        if (!dimmed(s.id)) placed.push({ x: p.x - r, y: p.y - r, w: r * 2, h: r * 2 });
       });
 
       var labelList = order.slice().sort(function(p, q) {
@@ -3743,31 +3907,31 @@
         var node = g.nodeMap[s.id];
         if (!node) return;
         var strong = s.id === selected || s.id === graphSim.hoverId;
-        var text = graphNodeLabel(node, strong ? 48 : 26);
-        ctx.font = (strong ? '700 12px ' : '500 11px ') + 'Inter, system-ui, sans-serif';
+        var text = graphNodeLabel(node, graphSim.w < 500 ? (strong ? 32 : 18) : (strong ? 48 : 26));
+        ctx.font = (strong ? '650 13px ' : '500 12px ') + 'system-ui, sans-serif';
         var tw = ctx.measureText(text).width;
         var p = toScreen(s);
         var r = screenRadius(s);
-        var h = strong ? 15 : 14;
+        var h = strong ? 18 : 16;
         var spots = [
           { x: p.x - tw / 2, y: p.y + r + 3 },
           { x: p.x + r + 5, y: p.y - h / 2 },
           { x: p.x - tw / 2, y: p.y - r - 3 - h },
           { x: p.x - r - 5 - tw, y: p.y - h / 2 }
         ];
-        var own = placed.filter(function(pl) { return pl.node === s.id; });
-        own.forEach(function(pl) { placed.splice(placed.indexOf(pl), 1); });
         var spot = null;
         for (var i = 0; i < spots.length; i++) {
           var rect = { x: spots[i].x - 2, y: spots[i].y, w: tw + 4, h: h };
-          if (strong || free(rect)) { spot = rect; break; }
+          if (free(rect)) { spot = rect; break; }
         }
-        own.forEach(function(pl) { placed.push(pl); });
+        if (!spot && strong) {
+          spot = { x: Math.min(graphSim.w - tw - 6, Math.max(2, p.x - tw / 2)), y: Math.max(2, Math.min(graphSim.h - h, p.y + r + 3)), w: tw + 4, h: h };
+        }
         if (!spot) return;
         placed.push(spot);
         labeled++;
         ctx.strokeStyle = bg;
-        ctx.lineWidth = 3.5;
+        ctx.lineWidth = 4.5;
         ctx.strokeText(text, spot.x + 2, spot.y + h / 2);
         ctx.fillStyle = strong ? ink : (dark ? '#d6d8dc' : '#26282c');
         ctx.fillText(text, spot.x + 2, spot.y + h / 2);
@@ -3779,7 +3943,7 @@
         var hot = focus && (e.sourceNodeId === focus || e.targetNodeId === focus);
         if (focus && !hot) return;
         if (searching && !(matches[s.id] || matches[t.id])) return;
-        if (!hot && e.type === 'related_to' && graphSim.zoom < 1.3) return;
+        if (!hot && graphSim.zoom < 1.35) return;
         var a = toScreen(s), b = toScreen(t);
         var len = Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
         var text = String(e.type || '').replace(/_/g, ' ');
@@ -3996,6 +4160,7 @@
       html += '<h3 class="gd-name" tabindex="-1">' + esc(node.name) + '</h3>';
       if (NODE_TYPE_TEXT[node.type]) html += '<div class="gd-typetext">' + esc(NODE_TYPE_TEXT[node.type]) + '</div>';
       html += '<div class="mem-actions">';
+      if (graphNeighborhood(id).size > 1) html += '<button type="button" class="btn" data-action="graph-fit-neighbors" data-node-id="' + esc(id) + '">Fit connections</button>';
       html += '<button type="button" class="btn" data-action="graph-center" data-node-id="' + esc(id) + '">Center</button>';
       html += copyBtn(id, 'node id').replace('>copy<', '>copy id<');
       html += copyBtn(node.name, 'node name').replace('>copy<', '>copy name<');
@@ -4089,15 +4254,21 @@
       var iso = graphIsolatedCount();
       var shown = graphNodeList().length;
       var html = '<div class="go">';
-      html += '<div class="go-intro"><strong>Knowledge graph</strong> ' + help('graph') + ' The files, functions, concepts and decisions agents worked with, and how they relate. Click a node to see its relations and the observations it came from.</div>';
-      html += '<div class="go-stats"><div><b>' + fmtNum(t.nodes) + '</b><span>nodes ' + help('graphNode') + '</span></div><div><b>' + fmtNum(t.edges) + '</b><span>relations ' + help('graphEdge') + '</span></div><div><b>' + fmtNum(iso) + '</b><span>unlinked ' + help('graphIsolated') + '</span></div></div>';
+      html += '<div class="go-intro"><strong>Knowledge graph ' + help('graph') + '</strong> Select a node to trace its connections and see where it came from.</div>';
+      html += '<div class="go-stats"><div><b>' + fmtNum(t.nodes) + '</b><span>Nodes ' + help('graphNode') + '</span></div><div><b>' + fmtNum(t.edges) + '</b><span>Relations ' + help('graphEdge') + '</span></div><div><b>' + fmtNum(iso) + '</b><span>Unlinked ' + help('graphIsolated') + '</span></div></div>';
       if (shown >= 3 && (iso / shown > 0.4 || t.edges < shown / 2)) {
         html += '<div class="mem-note go-sparse"><b>Sparse graph.</b> ' + fmtNum(iso) + ' of ' + fmtNum(shown) + ' nodes have no relations yet. ' + esc(graphLlmNote()) + (graphLlmMode() !== 'llm' ? cmdBlock('export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...') : '') + '</div>';
       }
       if (g.truncated && shown < t.nodes) html += '<div class="mem-note">Showing the ' + fmtNum(shown) + ' most connected of ' + fmtNum(t.nodes) + ' nodes. Search finds the rest on the server.</div>';
       if (g.warning) html += '<div class="mem-note">' + esc(g.warning) + '</div>';
 
-      html += '<div class="mem-section"><div class="mem-section-title">Node types <span class="gd-count">click to hide or show</span></div><ul class="go-legend">';
+      var top = graphNodeList().filter(graphNodeVisible).sort(function(a, b) { return graphDegree(b.id) - graphDegree(a.id) || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b))); }).slice(0, 5);
+      html += '<div class="mem-section"><div class="mem-section-title">Most connected</div><ol class="go-top">';
+      top.forEach(function(n) {
+        html += '<li><button type="button" class="gd-neighbor" data-action="graph-select" data-node-id="' + esc(n.id) + '" aria-current="' + (n.id === g.selectedId ? 'true' : 'false') + '">' + shapeSvg(n.type, 11) + '<span>' + esc(graphNodeLabel(n, 40)) + '</span><span class="go-num">' + fmtNum(graphDegree(n.id)) + '</span></button></li>';
+      });
+      html += '</ol></div>';
+      html += '<div class="mem-section"><div class="mem-section-title">Node types <span class="gd-count">Toggle visibility</span></div><ul class="go-legend">';
       graphTypeCounts().forEach(function(c) {
         var on = !g.hidden[c.type];
         html += '<li><button type="button" class="go-type' + (on ? '' : ' off') + '" data-action="graph-toggle-type" data-type="' + esc(c.type) + '" aria-pressed="' + (on ? 'true' : 'false') + '" title="' + esc(NODE_TYPE_TEXT[c.type] || c.type) + '">' + shapeSvg(c.type, 14) + '<span class="go-name">' + esc(c.type) + '</span><span class="go-num">' + fmtNum(c.total) + '</span></button><div class="go-desc">' + esc(NODE_TYPE_TEXT[c.type] || '') + '</div></li>';
@@ -4116,12 +4287,6 @@
       }
       html += '</div>';
 
-      var top = graphNodeList().filter(graphNodeVisible).sort(function(a, b) { return graphDegree(b.id) - graphDegree(a.id) || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b))); }).slice(0, 12);
-      html += '<div class="mem-section"><div class="mem-section-title">Most connected</div><ol class="go-top">';
-      top.forEach(function(n) {
-        html += '<li><button type="button" class="gd-neighbor" data-action="graph-select" data-node-id="' + esc(n.id) + '" aria-current="' + (n.id === g.selectedId ? 'true' : 'false') + '">' + shapeSvg(n.type, 11) + '<span>' + esc(graphNodeLabel(n, 40)) + '</span><span class="go-num">' + fmtNum(graphDegree(n.id)) + '</span></button></li>';
-      });
-      html += '</ol></div>';
       html += '<div class="mem-section"><div class="mem-section-title">Add to the graph</div>';
       html += '<div class="empty-step-label">Import a structural code graph made by graphify:</div>' + cmdBlock(curlPost('graph/import-graphify', { cwd: '/path/to/repo' }));
       html += '<div class="empty-step-label" style="margin-top:8px;">Query it from an agent:</div>' + cmdBlock('memory_graph_query { "query": "checkout" }');
@@ -4151,7 +4316,8 @@
         canvas.height = Math.round(h * dpr);
         canvas.style.width = w + 'px';
         canvas.style.height = h + 'px';
-        if (!graphSim.fitted) { layoutIsolated(); fitGraph(); }
+        layoutIsolated();
+        fitGraph(state.graph.selectedId ? graphNeighborhood(state.graph.selectedId) : null);
         drawGraph();
       }
       if (graphSim.ro) graphSim.ro.disconnect();
@@ -4282,6 +4448,7 @@
       if (input) {
         bindImeSafeSearch(input, 120, function(v) {
           var g = state.graph;
+          if (input.value !== v || document.activeElement !== input) return;
           g.search = v;
           g.searchOpen = !!v.trim();
           g.searchIndex = 0;
@@ -4307,6 +4474,7 @@
             if (pick) {
               g.searchOpen = false;
               renderGraphSearchResults();
+              if (window.matchMedia('(max-width: 720px)').matches) input.blur();
               selectGraphNode(pick.id, { center: true });
             } else if (g.truncated && input.value.trim()) {
               searchGraphRemote(input.value.trim());
@@ -4348,6 +4516,7 @@
       fitGraph();
       renderGraphToolbar();
       renderGraphOverview();
+      if (g.selectedId) renderGraphDetail();
     }
 
     async function searchGraphRemote(q) {
@@ -4384,6 +4553,11 @@
         selectGraphNode(null);
         var canvas = document.getElementById('graph-canvas');
         if (canvas) canvas.focus({ preventScroll: true });
+        return true;
+      }
+      if (action === 'graph-fit-neighbors' && id) {
+        fitGraph(graphNeighborhood(id));
+        if (window.matchMedia('(max-width: 720px)').matches) document.getElementById('view-graph').scrollTop = 0;
         return true;
       }
       if (action === 'graph-center' && id) { centerGraphOn(id); return true; }
@@ -6219,7 +6393,7 @@
       html += copyBtn(id, 'session id').replace('>copy<', '>copy id<');
       html += copyBtn(curlGet('observations?sessionId=' + encodeURIComponent(id) + '&limit=50'), 'curl command').replace('>copy<', '>copy curl<');
       html += copyBtn('memory_timeline { "anchor": ' + JSON.stringify(s.startedAt || '') + ', "project": ' + JSON.stringify(s.project || '') + ', "after": 20 }', 'MCP call').replace('>copy<', '>copy MCP call<');
-      html += '<a class="btn" href="#replay" data-replay-session="' + esc(id) + '">Replay</a>';
+      html += '<a class="btn" href="#replay/' + encodeURIComponent(id) + '">Replay</a>';
       html += '<span class="ses-danger-actions">';
       if (s.status === 'active') html += '<button type="button" class="btn btn-danger" data-action="ses-end" data-session-id="' + esc(id) + '">End session…</button>';
       html += '<button type="button" class="btn" data-action="ses-summarize" data-session-id="' + esc(id) + '"' + (state.sessions.summarizing === id ? ' disabled' : '') + '>' + (state.sessions.summarizing === id ? 'Summarizing…' : 'Summarize…') + '</button>';
@@ -6958,9 +7132,9 @@
       var frontierIds = {};
       (a.frontier || []).forEach(function(f) {
         var fid = f && (f.id || (f.action && f.action.id));
-        if (fid) frontierIds[fid] = true;
+        if (fid && store.entities.action[fid] && store.entities.action[fid].status === 'pending') frontierIds[fid] = true;
       });
-      listDetailShell(el, 'actions', all.length ? '<div class="inline-note"><strong>Actions</strong> ' + help('action') + ' are follow-ups agents track between sessions. Status moves pending, active, done or blocked; <span class="ready-badge">ready</span> ' + help('frontierReady') + ' marks what is unblocked. Pick a row to change its status or see where it came from.</div>' : '');
+      listDetailShell(el, 'actions', all.length ? '<div class="inline-note"><strong>Actions</strong> ' + help('action') + ' track work across sessions. <span class="ready-badge">Ready</span> ' + help('frontierReady') + ' marks pending tasks with no open dependencies. Pick a row to update it or trace its source.</div>' : '');
       var focus = captureSearchFocus(['actions-search']);
       var tb = '';
       if (all.length) {
@@ -6970,7 +7144,7 @@
           var n = all.filter(function(x) { return x.status === s; }).length;
           tb += '<option value="' + s + '"' + (a.statusFilter === s ? ' selected' : '') + '>' + s + ' (' + n + ')</option>';
         });
-        tb += '</select><span class="tb-count">' + fmtNum(rows.length) + ' action' + (rows.length === 1 ? '' : 's') + ' · ' + fmtNum(Object.keys(frontierIds).length) + ' ready</span></div>';
+        tb += '</select><span class="tb-count">' + fmtNum(rows.length) + ' action' + (rows.length === 1 ? '' : 's') + ' · ' + fmtNum(rows.filter(function(x) { return frontierIds[x.id]; }).length) + ' ready</span></div>';
       }
       setViewHtml(document.getElementById('actions-toolbar'), tb);
       var input = document.getElementById('actions-search');
@@ -7096,8 +7270,61 @@
       renderActions();
     }
 
+    async function resolveActionLinks(article, ids) {
+      var links = article.querySelectorAll('.crystal-actions a');
+      await Promise.all(ids.slice(0, 4).map(async function(id, i) {
+        if (!links[i] || store.entities.action[id]) return;
+        var result = await apiGet('actions/get?actionId=' + encodeURIComponent(id));
+        if (links[i].isConnected && result && result.action && result.action.id === id && result.action.title) {
+          links[i].textContent = result.action.title;
+        }
+      }));
+    }
+
+    function crystalDetail(c) {
+      var lessonMap = store.entities.lesson;
+      var actions = store.entities.action;
+      var gem = '<svg viewBox="0 0 48 48" width="48" height="48" aria-hidden="true" fill="currentColor">' +
+        '<path opacity=".2" d="M3 18 13 6H35L45 18 24 43Z"/><path opacity=".5" d="M3 18 13 6 16 18 24 43ZM24 6H35L32 18Z"/>' +
+        '<path d="M16 18H32L24 43ZM13 6H24L16 18ZM32 18 35 6 45 18Z"/>' +
+        '<path opacity=".75" d="M32 18H45L24 43Z"/></svg>';
+      var html = '<article class="card crystal-card" tabindex="-1" aria-label="Crystal summary" data-crystal-id="' + esc(c.id) + '">';
+      html += '<div class="crystal-head">' + gem + '<div><h2>' + esc(c.project || 'Session summary') + '</h2>' +
+        relTime(c.createdAt) + (c.sessionId ? ' · ' + entityLink('session', c.sessionId, 'Open session') +
+        ' · <a class="entity-link" href="#replay/' + encodeURIComponent(c.sessionId) + '">Replay</a>' : '') + '</div></div>';
+      html += '<p class="crystal-story">' + esc(c.narrative || 'Untitled crystal') + '</p>';
+      if ((c.lessons || []).length) {
+        html += '<section class="crystal-detail lesson"><h3>Lessons ' + help('lesson') + '</h3><ul>' + c.lessons.map(function(item) {
+          var lesson = lessonMap[item];
+          var text = lesson ? entityLink('lesson', item, lesson.content) : idKind(item) === 'lesson' ? anyIdLink(item) : esc(item);
+          return '<li>' + text + '</li>';
+        }).join('') + '</ul></section>';
+      }
+      if ((c.filesAffected || []).length) {
+        html += '<section class="crystal-detail"><h3>Files touched</h3><ul>' + c.filesAffected.map(function(file) {
+          return '<li class="file">' + esc(file) + '</li>';
+        }).join('') + '</ul></section>';
+      }
+      if ((c.keyOutcomes || []).length) {
+        var compact = c.keyOutcomes.every(function(item) { return /^\S{1,40}$/.test(item); });
+        html += '<section class="crystal-detail"><h3>Tools and outcomes</h3>' + (compact
+          ? esc(c.keyOutcomes.join(' · '))
+          : '<ul>' + c.keyOutcomes.map(function(item) { return '<li>' + esc(item) + '</li>'; }).join('') + '</ul>') + '</section>';
+      }
+      if ((c.sourceActionIds || []).length) {
+        html += '<section class="crystal-detail crystal-actions"><h3>Source actions ' + help('action') + '</h3><ul>' + c.sourceActionIds.map(function(id) {
+          return '<li>' + entityLink('action', id, actions[id] && actions[id].title) + '</li>';
+        }).join('') + '</ul></section>';
+      }
+      var query = c.sessionId ? '?sessionId=' + encodeURIComponent(c.sessionId) : '';
+      html += '<div class="mem-actions">' + copyBtn(c.narrative, 'crystal text').replace('>copy<', '>Copy text<') +
+        copyBtn(curlGet('crystals' + query), 'curl command').replace('>copy<', '>Copy curl<') + idChip('crystal', c.id) + '</div>';
+      return html + '</article>';
+    }
+
     function renderCrystals() {
       var el = document.getElementById('view-crystals');
+      if (state.crystals.loadError) { renderListError(el, 'crystal', 'crystals'); return; }
       if (!store.loaded.crystal) {
         setViewHtml(el, skeleton(8));
         return;
@@ -7128,44 +7355,78 @@
         setViewHtml(el, html);
         return;
       }
-      html += '<div class="inline-note"><strong>Crystals</strong> ' + help('crystal') + ' are compact summaries of finished work. They outlive pruned observations, so the next session gets the outcome, the files and the lessons in one read.</div>';
-      html += '<div class="toolbar"><input id="crystals-search" class="search-input" type="search" placeholder="Filter crystals by text, file, project or lesson (press /)" value="' + esc(state.crystals.search) + '" style="flex:1" aria-label="Filter crystals" /><span class="tb-count">' + fmtNum(items.length) + ' crystal' + (items.length === 1 ? '' : 's') + '</span></div>';
-      if (!items.length) {
-        html += emptyState({
-          title: 'No crystals match',
-          what: 'The filter matches crystal narratives, outcomes, files, project and lesson text.',
-          why: 'None of the ' + fmtNum(all.length) + ' crystals contain &ldquo;' + esc(state.crystals.search) + '&rdquo;.',
-          steps: [{ label: 'List every crystal from a terminal:', cmd: curlGet('crystals') }]
-        });
+      html += '<p class="crystal-intro">A crystal ' + help('crystal') + ' keeps the outcome, files and lessons from a piece of work after the raw observations expire.</p>';
+      var selected = items.find(function(c) { return c.id === state.crystals.selectedId; });
+      if (!selected && state.crystals.selectedId && search && store.entities.crystal[state.crystals.selectedId]) {
+        state.crystals.search = '';
+        return renderCrystals();
       }
-      items.forEach(function(c) {
-        var selected = state.crystals.selectedId === c.id;
-        html += '<article class="card crystal-card' + (selected ? ' selected' : '') + (isFresh(c.id) ? ' fresh' : '') + '" data-crystal-id="' + esc(c.id) + '" style="border-left:3px solid var(--accent);">';
-        html += '<div class="mem-detail-head">' + (c.project ? '<span class="mem-chip" style="cursor:default;">' + esc(c.project) + '</span>' : '') + (c.sessionId ? '<span>session ' + entityLink('session', c.sessionId, sessionDisplayName(store.entities.session[c.sessionId] || { id: c.sessionId })) + '</span>' : '') + '<span>· ' + relTime(c.createdAt) + '</span><span style="margin-left:auto;">' + idChip('crystal', c.id) + '</span></div>';
-        html += '<div class="mem-detail-content" style="font-weight:600;">' + esc(truncate(c.narrative || 'Untitled crystal', 600)) + '</div>';
-        if ((c.keyOutcomes || []).length) html += '<div class="mem-section"><div class="mem-section-title">Tools used</div><div class="tag-list" style="margin:0;">' + c.keyOutcomes.map(function(o) { return '<span class="tag">' + esc(o) + '</span>'; }).join('') + '</div></div>';
-        if ((c.filesAffected || []).length) html += '<div class="mem-section"><div class="mem-section-title">Files touched</div><div class="tag-list" style="margin:0;">' + c.filesAffected.slice(0, 16).map(function(f) { return '<span class="tag file-tag" title="' + esc(f) + '">' + esc(f) + '</span>'; }).join('') + (c.filesAffected.length > 16 ? '<span class="ses-foot">+' + (c.filesAffected.length - 16) + ' more</span>' : '') + '</div></div>';
-        if ((c.lessons || []).length) {
-          html += '<div class="mem-section"><div class="mem-section-title">Lessons surfaced ' + help('lesson') + '</div><ul class="ses-links">' + c.lessons.slice(0, 8).map(function(lid) {
-            var l = lessonMap[lid];
-            return '<li>' + (l ? entityLink('lesson', lid, truncate(l.content, 120)) : anyIdLink(lid)) + '</li>';
-          }).join('') + '</ul>' + (c.lessons.length > 8 ? '<div class="ses-foot">+' + (c.lessons.length - 8) + ' more</div>' : '') + '</div>';
-        }
-        if ((c.sourceActionIds || []).length) html += '<div class="mem-section"><div class="mem-section-title">Built from actions ' + help('action') + '</div><ul class="src-list">' + c.sourceActionIds.slice(0, 12).map(sourceItemHtml).join('') + '</ul></div>';
-        html += '<div class="mem-actions">' + copyBtn(c.narrative || '', 'crystal text').replace('>copy<', '>copy text<') + copyBtn(curlGet('crystals'), 'curl command').replace('>copy<', '>copy curl<') + '</div>';
-        html += '</article>';
-      });
+      if (!selected && state.crystals.selectedId) {
+        html += '<div class="mem-note" role="status">This crystal is outside the loaded results or is no longer available.</div>';
+      }
+      var current = selected || items[0];
+      html += '<div class="crystal-layout' + (selected ? ' has-crystal' : '') + '">';
+      if (selected) html += '<a class="crystal-back" href="#crystals">← All results</a>';
+      html += '<div class="crystal-index"><div class="crystal-filters"><input id="crystals-search" class="search-input" type="search" placeholder="Search crystals" value="' + esc(state.crystals.search) + '" aria-label="Filter crystals" />' +
+        '<span class="tb-count" role="status">' + fmtNum(items.length) + (search ? ' of ' + fmtNum(all.length) : ' crystal' + (items.length === 1 ? '' : 's')) + '</span></div>';
+      if (!items.length) {
+        html += '<p class="crystal-intro">No matches. Try a file, project or lesson.</p><button type="button" class="btn" data-action="crystal-clear">Clear search</button>';
+      } else {
+        html += '<ol class="crystal-list">';
+        items.forEach(function(c) {
+          var active = current === c;
+          html += '<li><a href="' + entityHref('crystal', c.id) + '"' + (active ? ' aria-current="true"' : '') + '>' +
+            '<span class="crystal-project"><strong>' + esc(c.project || 'Session summary') + '</strong>' + relTime(c.createdAt) + '</span>' +
+            '<span class="crystal-preview">' + esc(truncate(c.narrative || 'Untitled crystal', 180)) + '</span></a></li>';
+        });
+        html += '</ol>';
+      }
+      if (all.length >= state.crystals.limit) {
+        html += '<button type="button" class="btn" data-action="crystal-more">Load older crystals</button>';
+      }
+      html += '</div>' + (current ? crystalDetail(current) : '') + '</div>';
       var focus = captureSearchFocus(['crystals-search']);
+      var previous = el.querySelector('.crystal-card');
+      var oldId = previous && previous.dataset.crystalId;
+      var top = previous && previous.scrollTop;
       setViewHtml(el, html);
+      var detail = el.querySelector('.crystal-card');
+      if (detail && detail !== previous) {
+        if (current.id === oldId) detail.scrollTop = top;
+        if (current.sourceActionIds && current.sourceActionIds.length) resolveActionLinks(detail, current.sourceActionIds);
+      }
       var cs = document.getElementById('crystals-search');
       if (cs && !cs.__bound) {
         cs.__bound = true;
-        bindImeSafeSearch(cs, 200, function(v) { state.crystals.search = v; renderCrystals(); });
+        bindImeSafeSearch(cs, 160, function(v) {
+          if (!cs.isConnected) return;
+          state.crystals.search = v;
+          state.crystals.selectedId = null;
+          setRouteEntity('crystals', '');
+          renderCrystals();
+        });
       }
       restoreSearchFocus(focus);
     }
 
     function handlePageAction(action, target) {
+      if (action === 'crystal-more') {
+        target.disabled = true;
+        state.crystals.limit += 100;
+        store.loaded.crystal = false;
+        ensureLoaded('crystal').then(function() {
+          if (state.activeTab !== 'crystals') return;
+          renderCrystals();
+          if (state.crystals.selectedId) revealRouteEntity('crystals', state.crystals.selectedId);
+        });
+        return true;
+      }
+      if (action === 'crystal-clear') {
+        state.crystals.search = '';
+        renderCrystals();
+        document.getElementById('crystals-search').focus();
+        return true;
+      }
       if (action === 'lesson-close') { state.lessons.selectedId = null; setRouteEntity('lessons', ''); renderLessons(); return true; }
       if (action === 'lesson-strengthen') { strengthenLesson(target.getAttribute('data-lesson-id')); return true; }
       if (action === 'lesson-delete') { openLessonDeleteModal(target.getAttribute('data-lesson-id')); return true; }
@@ -8532,7 +8793,7 @@
       memory: ['memories', 'dashboard'],
       session: ['sessions', 'dashboard', 'profile', 'activity', 'replay'],
       lesson: ['lessons', 'crystals', 'sessions'],
-      action: ['actions'],
+      action: ['actions', 'crystals'],
       crystal: ['crystals', 'sessions'],
       semantic: ['dashboard', 'health'],
       procedural: ['dashboard', 'health'],
@@ -8960,6 +9221,9 @@
     function focusPageSearch() {
       var view = document.getElementById('view-' + state.activeTab);
       if (!view) return false;
+      if (state.activeTab === 'crystals' && state.crystals.selectedId && window.matchMedia('(max-width: 1000px)').matches) {
+        switchTab('crystals', { replaceRoute: true });
+      }
       var input = view.querySelector('input[type="search"], input[type="text"], .graph-search');
       if (!input) {
         if (state.activeTab !== 'dashboard') return false;
@@ -9005,6 +9269,9 @@
           renderMemories();
         } else if (!closed && !typing && state.activeTab === 'lessons' && state.lessons.selectedId) {
           handlePageAction('lesson-close', document.body);
+        } else if (!closed && !typing && state.activeTab === 'crystals' && state.crystals.selectedId) {
+          switchTab('crystals', { replaceRoute: true });
+          focusPageSearch();
         } else if (!closed && !typing && state.activeTab === 'actions' && state.actions.selectedId) {
           handlePageAction('action-close', document.body);
         } else if (!closed && !typing && state.activeTab === 'audit' && state.audit.selectedIdx) {
@@ -9080,14 +9347,6 @@
         return;
       }
       if (!e.target.closest('#help-pop')) hideHelpPop();
-      var replayLink = e.target.closest('[data-replay-session]');
-      if (replayLink) {
-        e.preventDefault();
-        var replayId = replayLink.getAttribute('data-replay-session');
-        switchTab('replay');
-        if (replayId) selectReplaySession(replayId);
-        return;
-      }
       if (!e.target.closest('#tab-bar, #nav-toggle')) closeNav();
       var target = e.target.closest('[data-action]');
       if (!target) return;
@@ -9243,6 +9502,17 @@
       }
       if (action === 'audit-load-more') { loadMoreAudit(); return; }
       if (action === 'audit-clear-filters') { clearAuditFilters(); return; }
+      if (action === 'replay-seek') {
+        var bounds = target.getBoundingClientRect();
+        var percent = (e.clientX - bounds.left) / bounds.width * 100;
+        var tl = state.replay.timeline;
+        var nearest = 0;
+        tl.events.forEach(function(_, i) {
+          if (Math.abs(replayPosition(tl, i) - percent) < Math.abs(replayPosition(tl, nearest) - percent)) nearest = i;
+        });
+        jumpReplay(nearest);
+        return;
+      }
       if (handlePageAction(action, target)) return;
       if (action === 'replay-select') {
         var rSid = target.getAttribute('data-session-id');
@@ -9315,10 +9585,30 @@
       return html;
     }
 
+    function replayPosition(timeline, i) {
+      return timeline.totalDurationMs > 0 ? Math.min(100, timeline.events[i].offsetMs / timeline.totalDurationMs * 100)
+        : 100 * i / Math.max(1, timeline.events.length - 1);
+    }
+
+    function replayTrack(tl, cursor, progress) {
+      var marks = '', errors = '';
+      tl.events.forEach(function(event, i) {
+        var x = replayPosition(tl, i).toFixed(2);
+        if (event.kind === 'tool_error') errors += 'M' + x + ' 0v24';
+        else marks += 'M' + x + ' 5v14';
+      });
+      return '<div class="replay-progress" tabindex="0" role="slider" data-action="replay-seek" aria-label="Replay event" aria-valuemin="1" aria-valuemax="' +
+        tl.events.length + '" aria-valuenow="' + (cursor + 1) + '" aria-valuetext="' + esc(tl.events[cursor].label) + '">' +
+        '<div class="replay-progress-bar" style="width:' + progress.toFixed(2) + '%"></div>' +
+        '<svg viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true"><path d="' + marks + '"/><path class="error" d="' + errors + '"/></svg></div>';
+    }
+
     function replayDetailHtml(ev) {
-      if (!ev) return '<div class="empty-step-label">Pick an event on the left.</div>';
-      var html = '<div class="mem-detail-head"><span class="badge ' + ({ prompt: 'badge-blue', response: 'badge-green', tool_call: 'badge-orange', tool_error: 'badge-red' }[ev.kind] || 'badge-muted') + '">' + esc(String(ev.kind || '').replace(/_/g, ' ')) + '</span><span>' + esc(ev.label || '') + '</span>' + (ev.ts ? '<span>· ' + esc(formatTime(ev.ts)) + '</span>' : '') + '</div>';
-      if (ev.body) html += obsCodeHtml(ev.body, ev.kind === 'prompt' ? 'Prompt' : ev.kind === 'response' ? 'Response' : 'Text');
+      if (!ev) return '<div class="empty-step-label">Pick an event to inspect.</div>';
+      var narrative = ev.body && (ev.kind === 'prompt' || ev.kind === 'response');
+      var html = '<div class="mem-detail-head"><span class="badge ' + ({ prompt: 'badge-blue', response: 'badge-green', tool_call: 'badge-orange', tool_error: 'badge-red' }[ev.kind] || 'badge-muted') + '">' + esc(String(ev.kind || '').replace(/_/g, ' ')) + '</span>' + (narrative ? '' : '<span>' + esc(ev.label || '') + '</span>') + (ev.ts ? '<span>· ' + esc(formatTime(ev.ts)) + '</span>' : '') + '</div>';
+      if (narrative) html += '<p class="replay-narrative">' + esc(ev.body) + '</p>';
+      else if (ev.body) html += obsCodeHtml(ev.body, 'Text');
       if (ev.toolName) html += '<dl class="obs-fields"><dt>tool</dt><dd><code>' + esc(ev.toolName) + '</code></dd></dl>';
       if (ev.toolInput !== undefined && ev.toolInput !== null) {
         var input = ev.toolInput;
@@ -9329,6 +9619,19 @@
       return html;
     }
 
+    function replaySessionOptions(sessions, selectedId) {
+      var matched = false;
+      var options = sessions.map(function(s) {
+        var id = sessionId(s);
+        if (id === selectedId) matched = true;
+        return '<option value="' + esc(id) + '"' + (id === selectedId ? ' selected' : '') + '>' + esc(sessionPickerLabel(s)) + '</option>';
+      }).join('');
+      if (selectedId && !matched) {
+        options = '<option value="' + esc(selectedId) + '" selected>' + esc(shortId(selectedId, 24)) + '</option>' + options;
+      }
+      return '<option value="">Pick a session…</option>' + options;
+    }
+
     function renderReplay() {
       var el = document.getElementById('view-replay');
       var r = state.replay;
@@ -9337,11 +9640,8 @@
       var focusAction = document.activeElement && el.contains(document.activeElement) ? document.activeElement.getAttribute('data-action') : '';
       var focusKey = focusAction ? (document.activeElement.getAttribute('data-speed') || document.activeElement.getAttribute('data-dir') || '') : '';
       var html = sessions.length ? '<div class="inline-note"><strong>Replay</strong> ' + help('replay') + ' plays a recorded session back step by step: prompts, responses and tool calls in order, with their real timing. It works for sessions from every connected agent. <kbd>Space</kbd> plays or pauses, <kbd>&larr;</kbd> <kbd>&rarr;</kbd> step.</div>' : '';
-      if (sessions.length) {
-        html += '<div class="toolbar"><select id="replay-session-select" aria-label="Session to replay" style="flex:1;min-width:0;max-width:720px;"><option value="">Pick a session…</option>' + sessions.map(function(s) {
-          var id = sessionId(s);
-          return '<option value="' + esc(id) + '"' + (id === r.selectedId ? ' selected' : '') + '>' + esc(sessionPickerLabel(s)) + '</option>';
-        }).join('') + '</select>';
+      if (sessions.length || r.selectedId) {
+        html += '<div class="toolbar"><select id="replay-session-select" aria-label="Session to replay" style="flex:1;min-width:0;max-width:720px;">' + replaySessionOptions(sessions, r.selectedId) + '</select>';
         if (r.selectedId) html += '<a class="btn" href="' + entityHref('session', r.selectedId) + '">Open session</a>';
         html += '</div>';
       }
@@ -9370,8 +9670,8 @@
           var on = Math.abs(r.speed - parseFloat(sp)) < 0.01;
           html += '<button type="button" data-action="replay-speed" data-speed="' + sp + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-describedby="replay-speed-label">' + sp + '&times;</button>';
         });
-        html += '<span class="sep"></span><span aria-live="polite">event ' + (r.cursor + 1) + ' of ' + tl.eventCount + ' · ' + (r.offsetAt / 1000).toFixed(1) + 's of ' + (tl.totalDurationMs / 1000).toFixed(1) + 's</span></div>';
-        html += '<div class="replay-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(progress) + '" aria-label="Playback position"><div class="replay-progress-bar" style="width:' + progress.toFixed(1) + '%"></div></div>';
+        html += '<span class="sep"></span><span aria-live="polite">event ' + (r.cursor + 1) + ' of ' + tl.eventCount + ' · <span id="replay-time" aria-live="off">' + (r.offsetAt / 1000).toFixed(1) + 's</span> of ' + (tl.totalDurationMs / 1000).toFixed(1) + 's</span></div>';
+        html += replayTrack(tl, r.cursor, tl.totalDurationMs ? progress : replayPosition(tl, r.cursor));
         html += '<div class="replay-grid"><div class="replay-list" id="replay-list">';
         tl.events.forEach(function(ev, i) {
           html += '<button type="button" class="replay-event replay-event-' + esc(ev.kind) + (i === r.cursor ? ' replay-event-active' : '') + '" data-action="replay-jump" data-replay-idx="' + i + '" aria-current="' + (i === r.cursor ? 'step' : 'false') + '">' +
@@ -9407,7 +9707,8 @@
       }
       if (focusAction) {
         var again = el.querySelector('[data-action="' + focusAction + '"]' + (focusKey ? '[data-speed="' + focusKey + '"], [data-action="' + focusAction + '"][data-dir="' + focusKey + '"]' : ''));
-        if (again && document.activeElement !== again) again.focus();
+        if (focusAction === 'replay-jump') again = active;
+        if (again && document.activeElement !== again) again.focus({ preventScroll: true });
       }
     }
 
@@ -9415,12 +9716,13 @@
       var r = state.replay;
       stopReplayTimer();
       r.selectedId = id;
+      setRouteEntity('replay', id);
       r.timeline = null;
       r.cursor = 0;
       r.offsetAt = 0;
       r.playing = false;
       r.loadError = '';
-      if (!id) { renderReplay(); return; }
+      if (!id) { r.loadingTimeline = false; renderReplay(); return; }
       r.loadingTimeline = true;
       renderReplay();
       var res = await apiGet('replay/load?sessionId=' + encodeURIComponent(id));
@@ -9468,6 +9770,14 @@
           return;
         }
         if (changed) renderReplay();
+        else {
+          var bar = document.querySelector('.replay-progress');
+          if (!bar) return;
+          var pct = Math.min(100, r.offsetAt / r.timeline.totalDurationMs * 100);
+          bar.firstElementChild.style.width = pct + '%';
+          var time = document.getElementById('replay-time');
+          if (time) time.textContent = (r.offsetAt / 1000).toFixed(1) + 's';
+        }
       }, 100);
     }
 
@@ -9529,7 +9839,7 @@
         r.importStatus = { err: true, html: 'No .jsonl transcripts found under ' + esc(pathVal || '~/.claude/projects') + '. Nothing was imported.' };
       } else {
         var ids = res.sessionIds || [];
-        r.importStatus = { html: 'Imported ' + fmtNum(res.imported) + ' file' + (res.imported === 1 ? '' : 's') + ' with ' + fmtNum(res.observations || 0) + ' observations' + (res.truncated ? ' (stopped at ' + fmtNum(res.maxFiles) + ' files; pass maxFiles to import more)' : '') + '. ' + (ids.length ? 'New sessions: ' + ids.slice(0, 6).map(function(id) { return '<a class="entity-link" href="#replay" data-replay-session="' + esc(id) + '">' + esc(shortId(id, 18)) + '</a>'; }).join(' ') + (ids.length > 6 ? ' +' + (ids.length - 6) + ' more' : '') + '. They also appear on Sessions.' : '') };
+        r.importStatus = { html: 'Imported ' + fmtNum(res.imported) + ' file' + (res.imported === 1 ? '' : 's') + ' with ' + fmtNum(res.observations || 0) + ' observations' + (res.truncated ? ' (stopped at ' + fmtNum(res.maxFiles) + ' files; pass maxFiles to import more)' : '') + '. ' + (ids.length ? 'New sessions: ' + ids.slice(0, 6).map(function(id) { return '<a class="entity-link" href="#replay/' + encodeURIComponent(id) + '">' + esc(shortId(id, 18)) + '</a>'; }).join(' ') + (ids.length > 6 ? ' +' + (ids.length - 6) + ' more' : '') + '. They also appear on Sessions.' : '') };
       }
       renderReplay();
     }
@@ -9539,6 +9849,18 @@
       var t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.tagName === 'SUMMARY' || (t.tagName === 'BUTTON' && e.key === ' '))) return;
       if (document.getElementById('modal-overlay').classList.contains('open')) return;
+      if (t && t.dataset && t.dataset.action === 'replay-seek') {
+        if (e.key === 'Home' || e.key === 'End') {
+          e.preventDefault();
+          jumpReplay(e.key === 'Home' ? 0 : state.replay.timeline.events.length - 1);
+          return;
+        }
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          stepReplay(e.key === 'ArrowUp' ? 1 : -1);
+          return;
+        }
+      }
       if (e.key === ' ') { e.preventDefault(); toggleReplayPlay(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); stepReplay(-1); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); stepReplay(1); }
