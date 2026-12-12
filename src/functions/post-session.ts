@@ -34,11 +34,12 @@ export function registerPostSessionFunctions(sdk: IIIClient, kv: StateKV): void 
     if (pending.size === 0 && marker && cooldownMs > 0 && Date.now() - Date.parse(marker.updatedAt) < cooldownMs) {
       return { skipped: "cooldown", updatedAt: marker.updatedAt };
     }
-    const since = marker?.lastObservationTimestamp ? Date.parse(marker.lastObservationTimestamp) : 0;
+    const checkpoint = Date.parse(marker?.lastObservationTimestamp ?? "");
+    const since = Number.isFinite(checkpoint) ? checkpoint : 0;
     const observations = await collectAll<CompressedObservation>(kv, KV.observations(data.sessionId));
     const imported = observations.filter((o) => o.title && pending.has(o.id));
     const fresh = observations.filter((o) => o.title && !pending.has(o.id) && Date.parse(graphStamp(o)) > since);
-    let maxTs = marker?.lastObservationTimestamp ?? "";
+    let maxTs = since;
     let extracted = 0;
     for (const batch of [fresh, imported]) {
       if (batch.length === 0) continue;
@@ -47,11 +48,14 @@ export function registerPostSessionFunctions(sdk: IIIClient, kv: StateKV): void 
         payload: { observations: batch },
       });
       if (result?.success === false || result?.partial === true) return { extracted, error: result.error ?? "graph extraction failed" };
-      maxTs = batch.reduce((max, o) => graphStamp(o) > max ? graphStamp(o) : max, maxTs);
+      for (const observation of batch) {
+        const timestamp = Date.parse(graphStamp(observation));
+        if (Number.isFinite(timestamp)) maxTs = Math.max(maxTs, timestamp);
+      }
       extracted += batch.length;
       await kv.set<GraphExtractMark>(KV.graphExtractMarks, data.sessionId, {
         sessionId: data.sessionId,
-        lastObservationTimestamp: maxTs,
+        lastObservationTimestamp: new Date(maxTs).toISOString(),
         extractedCount: (marker?.extractedCount ?? 0) + extracted,
         updatedAt: new Date().toISOString(),
         graphGeneration,

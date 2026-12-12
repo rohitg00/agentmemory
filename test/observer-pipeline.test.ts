@@ -171,7 +171,7 @@ describe("post-session-graph delta marker", () => {
     const result = await sdk.functions.get("mem::post-session-graph")!({ sessionId: "s1" });
     const call = sdk.trigger.mock.calls.find((c) => c[0].function_id === "mem::graph-extract")!;
     expect((call[0].payload as { observations: Array<{ id: string }> }).observations.map((o) => o.id)).toEqual(["o2", "o3"]);
-    expect(marks.get("s1")!.lastObservationTimestamp).toBe("2026-03-01T00:00:00Z");
+    expect(marks.get("s1")!.lastObservationTimestamp).toBe("2026-03-01T00:00:00.000Z");
     expect(marks.get("s1")!.extractedCount).toBe(3);
     expect(result).toEqual({ extracted: 2 });
   });
@@ -271,7 +271,7 @@ describe("post-session-graph marker validity", () => {
     });
     await t.functions.get("mem::post-session-graph")!({ sessionId: "s1" });
     expect(t.extracted().map((o) => o.id)).toEqual(["o1"]);
-    expect(t.marks.get("s1")!.lastObservationTimestamp).toBe("2026-04-01T00:00:00Z");
+    expect(t.marks.get("s1")!.lastObservationTimestamp).toBe("2026-04-01T00:00:00.000Z");
   });
 
   it("passes a saved memory's files to graph extraction", async () => {

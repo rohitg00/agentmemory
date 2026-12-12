@@ -193,7 +193,7 @@ describe("Export/Import Functions", () => {
     extract.mockImplementationOnce(async () => ({ success: true, partial: true }));
     expect(await sdk.trigger("mem::post-session-graph", { sessionId: testSession.id })).toMatchObject({ extracted: 1, error: expect.any(String) });
     expect(extract).toHaveBeenNthCalledWith(1, { observations: [fresh] });
-    expect(await kv.get(KV.graphExtractMarks, testSession.id)).toMatchObject({ lastObservationTimestamp: fresh.timestamp, pendingImportIds: [older.id] });
+    expect(await kv.get(KV.graphExtractMarks, testSession.id)).toMatchObject({ lastObservationTimestamp: new Date(fresh.timestamp).toISOString(), pendingImportIds: [older.id] });
     sdk.registerFunction("mem::summarize", async () => ({ unchanged: true }));
     await stop();
     await vi.waitFor(async () => expect(await kv.get(KV.graphExtractMarks, testSession.id)).not.toHaveProperty("pendingImportIds"));
@@ -206,6 +206,25 @@ describe("Export/Import Functions", () => {
     const afterRetry = await kv.get(KV.graphExtractMarks, testSession.id);
     expect(await sdk.trigger("mem::import", { strategy: "skip", exportData })).toMatchObject({ success: true, observations: 0 });
     expect(await kv.get(KV.graphExtractMarks, testSession.id)).toEqual(afterRetry);
+  });
+
+  it("extracts a malformed import without blocking later live observations", async () => {
+    registerPostSessionFunctions(sdk as never, kv as never);
+    const extract = vi.fn(async (_payload: unknown) => ({ success: true }));
+    sdk.registerFunction("mem::graph-extract", extract);
+    const graph = () => sdk.trigger("mem::post-session-graph", { sessionId: testSession.id });
+    await graph();
+    const imported = { ...testObs, id: "obs_bad_stamp", compressedAt: "unknown" };
+    expect(await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: VERSION, exportedAt: new Date().toISOString(), sessions: [],
+      observations: { [testSession.id]: [imported] }, memories: [], summaries: [],
+    } })).toMatchObject({ success: true, observations: 1 });
+    expect(await graph()).toEqual({ extracted: 1 });
+    expect(extract).toHaveBeenLastCalledWith({ observations: [expect.objectContaining({ id: imported.id })] });
+    const live = { ...testObs, id: "obs_live", timestamp: "2026-03-01T00:00:00Z" };
+    await kv.set(KV.observations(testSession.id), live.id, live);
+    expect(await graph()).toEqual({ extracted: 1 });
+    expect(extract).toHaveBeenLastCalledWith({ observations: [live] });
   });
 
   it("relates a memory imported with ID remember without blocking later saves", async () => {
