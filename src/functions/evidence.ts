@@ -41,20 +41,46 @@ function* slices(text: string) {
   }
 }
 
+function startsSentence(text: string, index: number): boolean {
+  return /(?:^|[.!?\n])[\s"'`([{>*-]*$/u.test(text.slice(0, index));
+}
+
+function nameContext(text: string, match: RegExpExecArray) {
+  const word = match[0];
+  if (/[\p{N}_-]|\p{L}\p{Lu}/u.test(word)) return "identifier";
+  if (!startsSentence(text, match.index)) return /\p{Lu}/u.test(word) ? "identifier" : "plain";
+  const suffix = text.slice(match.index + word.length);
+  return /^(?:['’]s\b|\s+(?:is|was|will|can|may|must|should|would|[a-z]{2,}(?:s|ed))\b)/u.test(suffix)
+    ? "subject" : "plain";
+}
+
 // A name or code identifier in the strongest match can connect a question
 // to a second source that shares no terms with the original query.
-function references(text: string, query: string): string[] {
+function references(text: string, query: string) {
   const known = new Set(query.toLowerCase().match(/[\p{L}\p{N}_-]+/gu));
-  const names = new Set<string>();
+  const names = new Map<string, { word: string; context: ReturnType<typeof nameContext> }>();
   for (const match of text.matchAll(/[\p{L}\p{N}_-]{3,}/gu)) {
     const word = match[0];
-    if (!known.has(word.toLowerCase()) && /[\p{Lu}\p{N}_-]/u.test(word) &&
-        text[match.index + word.length] !== ":" && (match.index > 0 || !OPENERS.has(word.toLowerCase()))) {
-      names.add(word);
-    }
+    const key = word.toLowerCase();
+    if (known.has(key) || !/[\p{Lu}\p{N}_-]/u.test(word) || text[match.index + word.length] === ":") continue;
+    if (OPENERS.has(key) && startsSentence(text, match.index)) continue;
+    const context = nameContext(text, match);
+    if (context === "identifier" || !names.has(key)) names.set(key, { word, context });
     if (names.size === 6) break;
   }
-  return [...names];
+  return names;
+}
+
+function sharesReference(text: string, names: ReturnType<typeof references>): boolean {
+  for (const match of text.matchAll(/[\p{L}\p{N}_-]+/gu)) {
+    const seed = names.get(match[0].toLowerCase());
+    if (!seed) continue;
+    if (seed.context === "identifier") return true;
+    // Initial capitalization alone cannot distinguish a name from a command.
+    const context = nameContext(text, match);
+    if (context === "identifier" || (context === "subject" && seed.context === "subject")) return true;
+  }
+  return false;
 }
 
 export class EvidenceIndex {
@@ -103,13 +129,10 @@ export class EvidenceIndex {
         for (const id of this.adjacent.get(seed.id) ?? []) promote(id, weight * 0.57, seed.id, "neighbor");
         if (rank > 1) continue;
         const names = references(seed.content, query);
-        if (!names.length) continue;
-        const exact = new Set(names.map(word => word.toLowerCase()));
-        const links = this.index.search(names.join(" "), 6, "all", id => {
-          if (id === seed.id) return false;
-          const words = this.passages.get(id)!.content.toLowerCase().match(/[\p{L}\p{N}_-]+/gu);
-          return words?.some(word => exact.has(word)) ?? false;
-        });
+        if (!names.size) continue;
+        const terms = Array.from(names.values(), name => name.word).join(" ");
+        const links = this.index.search(terms, 6, "all", id =>
+          id !== seed.id && sharesReference(this.passages.get(id)!.content, names));
         for (const [i, link] of links.entries()) {
           promote(link.obsId, weight * 0.7 * (link.score / links[0].score) / (1 + i * 0.3), seed.id, "reference");
         }

@@ -37,6 +37,8 @@ Replace both placeholders below with distinct lowercase hex digests. Use a tempo
 
 Set `AM_URL` to the server origin and use the developer's token. Use the same event ID for retries. A new ID represents a new event even when the message is identical.
 
+The server filters private text before storing a batch or comparing a retry. A change confined to redacted values still counts as a retry. JSON strings under credential keys such as `auth` and `token` are redacted even when short. For nonsecret metadata, use more specific keys such as `authMode` and `tokenKind` so readers can search for those values.
+
 ```sh
 curl -fsS "$AM_URL/agentmemory/workspace" \
   -H "Authorization: Bearer $AM_WORKSPACE_TOKEN" -H 'Content-Type: application/json' \
@@ -53,7 +55,7 @@ curl -fsS "$AM_URL/agentmemory/workspace" \
 
 | Operation | Team permission | Request and response |
 | --- | --- | --- |
-| `save` | `write` | Supply up to 512 messages with `role`, `content` and optional millisecond `timestamp`. The request limit is 1 MiB. A successful write returns HTTP 201 and an ID. A retry returns 200 with the same ID. A changed payload for the same actor, project, team and event returns 409. Omitting `eventId` creates a new ID each time. |
+| `save` | `write` | Supply up to 512 messages with `role`, `content` and optional millisecond `timestamp`. The request limit is 1 MiB. A successful write returns HTTP 201 and an ID. A retry returns 200 with the same ID. A change to the filtered payload for the same actor, project, team and event returns 409. Omitting `eventId` creates a new ID each time. |
 | `search` | `read` | Supply a query. Limit defaults to 10 and accepts 1 through 100. Set `expand` to false to search only direct passages. |
 | `get` | `read` | Supply a result's `sourceId` as `id` to recover its complete batch under the same scope. |
 | `forget` | `forget` | Supply `id`. The operation removes content from the live store and invalidates recall. A content-free tombstone prevents delayed replay and returns 410 on retry. Manage old backups separately. |
