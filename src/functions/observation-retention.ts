@@ -4,7 +4,7 @@ import { KV } from "../state/schema.js";
 import {
   captureEventScope, isCaptureKey, markCaptureEventDeleted, withCaptureEventRecordLock, type CompletedEvent,
 } from "../capture/event-record.js";
-import { ownsBoundCapture, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
+import { ownsBoundCapture, passiveHeaderAfterRemoval, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 
 // Caller holds obs:<sessionId> and has rechecked the retention rule on this row.
 export async function expireObservation(kv: StateKV, sessionId: string, row: CompressedObservation): Promise<boolean> {
@@ -30,7 +30,7 @@ export async function expireObservation(kv: StateKV, sessionId: string, row: Com
     if (count < 1) return false;
     await markCaptureEventDeleted(kv, { ...row, project: session.project });
     // Count from storage so retrying a failed row deletion cannot subtract twice.
-    await kv.set(KV.sessions, sessionId, { ...session, observationCount: count - 1 });
+    await kv.set(KV.sessions, sessionId, passiveHeaderAfterRemoval(session, row, count));
     await kv.delete(scope, row.id);
     return true;
   };

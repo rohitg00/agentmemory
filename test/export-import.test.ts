@@ -270,6 +270,71 @@ describe("Export/Import Functions", () => {
     expect(await s.sdk.trigger("mem::forget", { sessionId, observationIds: [id] })).toMatchObject({ deleted: 1, failed: 0 });
   });
 
+  it.each([undefined, "bound-question-01"])("round-trips a passive question and clears its preview on forget (%s)", async eventId => {
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    const { id: sessionId, project, cwd } = legacySession;
+    const prompt = "  Original   prompt\n" + "more text ".repeat(24);
+    const firstPrompt = prompt.replace(/\s+/g, " ").trim().slice(0, 200);
+    const ask = (text: string, timestamp: string, event?: string) => src.sdk.trigger("api::observe", { body: {
+      sessionId, project, cwd, eventId: event, hookType: "prompt_submit", timestamp, data: { prompt: text },
+    } });
+    const first = (await ask(prompt, "2026-12-12T09:00:00Z", eventId)).body.observationId;
+    const later = (await ask("Another question", "2026-12-12T09:01:00Z")).body.observationId;
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    expect(saved.sessions[0].firstPrompt).toBe(firstPrompt);
+    const dest = passiveStore();
+    const invalid = structuredClone(saved);
+    invalid.sessions[0].firstPrompt = "invented";
+    expect(await dest.load(invalid)).toMatchObject({ success: false });
+    expect(await dest.kv.count(KV.sessions)).toBe(0);
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 2 });
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+    const restored = await dest.save();
+    expect(restored.sessions).toEqual(saved.sessions);
+    for (const row of saved.observations[sessionId]) {
+      expect(restored.observations[sessionId]).toContainEqual(expect.objectContaining(row));
+    }
+    const forget = (id: string) => dest.sdk.trigger("mem::forget", { sessionId, observationIds: [id] });
+    expect(await forget(later)).toMatchObject({ deleted: 1 });
+    expect((await dest.save()).sessions[0]).toMatchObject({ observationCount: 1, firstPrompt });
+    expect(await dest.load(saved)).toMatchObject({ success: false });
+    expect(await forget(first)).toMatchObject({ deleted: 1 });
+    const empty = await dest.save();
+    expect(empty.sessions[0].observationCount).toBe(0);
+    expect(empty.sessions[0]).not.toHaveProperty("firstPrompt");
+    expect(await passiveStore().load(empty)).toMatchObject({ success: true, observations: 0 });
+  });
+
+  it.each(["", null, false, 0])("refuses an invalid passive preview (%j) while recovering a tool row", async firstPrompt => {
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    await src.tool(legacySession, legacySession.project, "probe-tool-01");
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    expect(saved.sessions[0]).not.toHaveProperty("firstPrompt");
+    const dest = passiveStore();
+    const { kv } = dest;
+    const id = legacySession.id;
+    const scope = KV.observations(id);
+    const set = kv.set;
+    const write = vi.spyOn(kv, "set").mockImplementation(async (group, key, data) => {
+      if (group === scope) throw new Error("missing tool row");
+      return set(group, key, data);
+    });
+    await expect(dest.load(saved)).rejects.toThrow("missing tool row");
+    write.mockRestore();
+    const pending = structuredClone(await kv.get(KV.sessions, id));
+    expect(pending).toHaveProperty("codexToolImportPending");
+    const changed = { ...saved, sessions: [{ ...saved.sessions[0], firstPrompt }, testSession], memories: [testMemory] };
+    expect(await dest.load(changed)).toMatchObject({ success: false });
+    expect(await kv.get(KV.sessions, id)).toEqual(pending);
+    expect(await kv.get(KV.sessions, testSession.id)).toBeNull();
+    expect(await kv.get(KV.memories, testMemory.id)).toBeNull();
+    expect(await kv.count(scope)).toBe(0);
+    for (const observations of [1, 0]) expect(await dest.load(saved)).toMatchObject({ success: true, observations });
+    expect((await dest.save()).sessions).toEqual(saved.sessions);
+  });
+
   it("does not reassign a passive binding on session start", async () => {
     const src = passiveStore();
     await src.load(legacyBackup);

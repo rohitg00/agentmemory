@@ -11,6 +11,7 @@ import {
   CODEX_TOOL_IMPORT_PENDING,
   codexHistoryCaptureKey,
   firstCodexHistoryPrompt,
+  passiveHeaderAfterRemoval,
   hasCodexSummarySourceRevision,
   makeCodexSessionExclusion,
   makeCodexSourceExclusion,
@@ -288,7 +289,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
     }) => {
       type ObservationRef = Partial<Pick<CompressedObservation,
         "id" | "sessionId" | "imageData" | "imageRef" | "captureKey" | "codexSource" | "title" |
-        "timestamp" | "origin" | "captureImportedAt">> & { project?: string };
+        "timestamp" | "origin" | "source" | "captureImportedAt">> & { project?: string };
       let deleted = 0;
       const deletedMemoryIds: string[] = [];
       const deletedObservationIds: string[] = [];
@@ -429,7 +430,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             // not look like an interrupted import on the next skip. Recount on retry.
             const count = await kv.count(KV.observations(sessionId));
             if (count < 1) throw new Error("Cannot count the stored Codex tool observation");
-            await kv.set(KV.sessions, sessionId, { ...options.passive, observationCount: count - 1 });
+            await kv.set(KV.sessions, sessionId, passiveHeaderAfterRemoval(options.passive, obs, count));
           }
           if (obs.codexSource && session?.semanticGraphCompletionVersion === 1) {
             const results = await kv.get<CodexGraphObservationResult[]>(KV.codexGraphResults, sessionId);
@@ -511,11 +512,11 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           const retainSourceExclusion = canonicalCodexObservationId.test(obsId);
           const remove = () => withKeyedLock(`obs:${sessionId}`, async () => {
             const known = await kv.get<ObservationRef>(KV.observations(sessionId), obsId) ?? undefined;
-            const tool = known?.origin?.channel === "tool";
-            const header = !retainSourceExclusion && (tool || isCaptureKey(known?.captureKey))
+            const local = known?.origin?.channel === "tool" || known?.origin?.channel === "user";
+            const header = !retainSourceExclusion && (local || isCaptureKey(known?.captureKey))
               ? await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId) : null;
             const bound = header?.codexNativeCapture && header.semanticGraphCompletionVersion !== 1 ? header : undefined;
-            const passive = tool ? bound : undefined;
+            const passive = local ? bound : undefined;
             const forget = async () => {
               if (passive?.codexToolImportPending) throw new Error(CODEX_TOOL_IMPORT_PENDING);
               if (passive && known) {

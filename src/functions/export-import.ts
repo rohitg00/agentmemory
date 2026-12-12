@@ -471,10 +471,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         };
       }
 
-      if (historyCounts.size > 0 || exclusions.length > 0) {
+      if (historyCounts.size > 0 || exclusions.length > 0 || paginatedSessions.some(s => s.codexNativeCapture)) {
         const lifecycle = checkCodexLifecycleImport(exportData, "skip");
         if (!lifecycle.success) {
-          const scope = historyCounts.size > 0 ? "imported Codex text history" : "Codex capture exclusions";
+          const scope = historyCounts.size > 0 ? "imported Codex text history" :
+            exclusions.length > 0 ? "Codex capture exclusions" : "Codex session binding";
           return { success: false, error: "Cannot export " + scope + ": " + lifecycle.error };
         }
       }
@@ -813,6 +814,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const retainsHistory = storedBound && codexLifecycle.historySessions.has(sessionId);
             const retainsTools = storedBound && !retainsHistory;
             if ((storedSummary && (!retainsHistory || (incomingSummary && !isDeepStrictEqual(storedSummary, incomingSummary)))) ||
+                (retainsTools && !stored.codexToolImportPending && stored.firstPrompt !== incoming.firstPrompt &&
+                  !(resumingBatch && incoming.firstPrompt === undefined && stored.observationCount > incomingRows.length)) ||
                 (retainsTools && stored.observationCount !== incomingRows.length &&
                   !(resumingBatch && !stored.codexToolImportPending && incomingRows.length && stored.observationCount > incomingRows.length)) ||
                 ((!retainsTools || !incomingRows.length) && (!retainsHistory || !hasIncomingRows) && await kv.count(scope) > 0)) {
@@ -879,7 +882,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const stored = storedSessions.get(sessionId);
             if (!stored || stored.codexToolImportPending) {
               // Reserve the actual input, not just its size. Only the original set can fill missing slots.
-              const revision = codexToolImportDigest(rows);
+              const revision = codexToolImportDigest(rows, importedSessions.get(sessionId)?.firstPrompt);
               if (stored && stored.codexToolImportPending?.split(":")[0] !== revision) {
                 return { success: false, error: CODEX_TOOL_IMPORT_PENDING };
               }
@@ -931,7 +934,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             ...(isCaptureKey(row.captureKey) ? { captureImportedAt: importedAt } : {}),
           })), existing, strategy);
           if (!planned.success) return planned;
-          if (toolImports.has(sessionId) && codexToolImportDigest(planned.observations) !== toolImports.get(sessionId)) {
+          if (toolImports.has(sessionId) && codexToolImportDigest(planned.observations, importedSessions.get(sessionId)?.firstPrompt) !== toolImports.get(sessionId)) {
             return { success: false, error: "Codex tool import would change an original observation" };
           }
           if (nativeHistory && planned.observations.some((row, index) =>
@@ -1195,7 +1198,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             await kv.set(KV.sessions, session.id, { ...header, codexHistoryPreviewPending: preview.pending });
           } else if (toolImports.has(session.id)) {
             const revision = toolImports.get(session.id)!;
-            await kv.set(KV.sessions, session.id, { ...session, codexToolImportPending: batch ? revision + ":" + batch : revision });
+            const { firstPrompt: _prompt, ...header } = session;
+            await kv.set(KV.sessions, session.id, { ...header, codexToolImportPending: batch ? revision + ":" + batch : revision });
           } else {
             await kv.set(KV.sessions, session.id, session);
           }
@@ -1248,7 +1252,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
           });
           if (toolImports.has(sessionId)) {
-            await kv.update(KV.sessions, sessionId, [{ type: "remove", path: "codexToolImportPending" }]);
+            const preview = importedSessions.get(sessionId)?.firstPrompt;
+            await kv.update(KV.sessions, sessionId, [
+              ...(preview !== undefined ? [{ type: "set" as const, path: "firstPrompt", value: preview }] : []),
+              { type: "remove", path: "codexToolImportPending" },
+            ]);
           }
           if (idsToIndex.length) observationIdsToIndex.set(sessionId, idsToIndex);
         }

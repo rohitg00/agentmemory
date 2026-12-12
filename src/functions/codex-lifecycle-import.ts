@@ -84,10 +84,10 @@ export function ownsBoundCapture(
 ): boolean {
   if (!isCaptureKey(row.captureKey) || receipt.key !== row.captureKey || receipt.sessionId !== session.id ||
       row.sessionId !== session.id || !row.id || receipt.observationId !== row.id) return false;
-  // Only a locally captured tool can prove that its project label changed.
+  // Only a local capture can prove that its project label changed.
   // Use the stored row, never the incoming backup, for both derivations.
   if (session.semanticGraphCompletionVersion !== 1 && row.codexSource === undefined &&
-      !canonicalCodexObservationId.test(row.id) && row.origin?.channel === "tool" &&
+      !canonicalCodexObservationId.test(row.id) && (row.origin?.channel === "tool" || passivePromptPreview(row) !== undefined) &&
       row.captureImportedAt === undefined && receipt.eventId !== "") {
     return isValidEventId(receipt.eventId) &&
       captureKey(receipt.project, session.id, receipt.eventId) === row.captureKey &&
@@ -208,9 +208,22 @@ export function r306SummaryObservation(row: CompressedObservation): CompressedOb
   return observation;
 }
 
+export function passivePromptPreview(row: Partial<CompressedObservation>): string | undefined {
+  if (row.origin?.channel !== "user" || row.source?.hookType !== "prompt_submit" ||
+      typeof row.source.userPrompt !== "string") return undefined;
+  return row.source.userPrompt.replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+export function passiveHeaderAfterRemoval(session: Session, row: Partial<CompressedObservation>, count: number): Session {
+  const header = { ...session, observationCount: count - 1 };
+  if (header.firstPrompt !== undefined && passivePromptPreview(row) === header.firstPrompt) delete header.firstPrompt;
+  return header;
+}
+
 // Include untitled rows and ignore only destination replay timestamps and list order.
-export function codexToolImportDigest(rows: readonly CompressedObservation[]): string {
-  return digest(rows.map(row => digest(stableStringify(r306SummaryObservation(row)))).sort().join(""));
+export function codexToolImportDigest(rows: readonly CompressedObservation[], preview?: string): string {
+  const hashes = rows.map(row => digest(stableStringify(r306SummaryObservation(row)))).sort().join("");
+  return digest(preview !== undefined ? hashes + ":" + preview : hashes);
 }
 
 export function r306SummarySourceDigest(rows: readonly CompressedObservation[]): string {
@@ -354,12 +367,15 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
     }
     for (const session of boundSessions) {
       const rows = Object.hasOwn(data.observations, session.id) ? data.observations[session.id] : [];
-      // A passive binding can collect local tool events, but has no native history or derived preview.
-      if (session.firstPrompt || session.summary || summarized.has(session.id) || session.observationCount !== rows.length) {
+      // The first prompt is a preview of a retained local question, never a standalone source.
+      if ((Object.hasOwn(session, "firstPrompt") && (typeof session.firstPrompt !== "string" ||
+          !session.firstPrompt.trim() || !rows.some(row => passivePromptPreview(row) === session.firstPrompt))) ||
+          session.summary || summarized.has(session.id) || session.observationCount !== rows.length) {
         return deny("Codex lifecycle import requires metadata-only bound sessions");
       }
       if (rows.some(row => row.sessionId !== session.id || canonicalCodexObservationId.test(row.id) ||
-          row.origin?.channel !== "tool" || (row.source && !["pre_tool_use", "post_tool_use", "post_tool_failure"].includes(row.source.hookType)) ||
+          (passivePromptPreview(row) === undefined && (row.origin?.channel !== "tool" ||
+            (row.source && !["pre_tool_use", "post_tool_use", "post_tool_failure"].includes(row.source.hookType)))) ||
           ("project" in row && row.project !== session.project) ||
           (row.captureKey !== undefined && !isCaptureKey(row.captureKey)))) {
         return deny("Invalid ordinary tool observation on a passive Codex binding");

@@ -24,6 +24,7 @@ import { withoutObservationSource } from "./observation-source.js";
 import { budgetLiveObservationSource } from "./observation-source-budget.js";
 import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
+import { expireObservation } from "./observation-retention.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
 import {
@@ -50,6 +51,7 @@ async function evictForSessionCap(
   incomingId: string,
   existing: CompressedObservation[],
   cap: number,
+  bound: boolean,
 ): Promise<{ evicted: CompressedObservation[]; needed: number }> {
   const needed = existing.length - cap + 1;
   const candidates = evictionCandidates(existing, incomingId);
@@ -57,8 +59,12 @@ async function evictForSessionCap(
   for (const victim of candidates) {
     if (evicted.length >= needed) break;
     try {
-      await markCaptureEventDeleted(kv, victim);
-      await kv.delete(KV.observations(sessionId), victim.id);
+      if (bound) {
+        if (!await expireObservation(kv, sessionId, victim)) continue;
+      } else {
+        await markCaptureEventDeleted(kv, victim);
+        await kv.delete(KV.observations(sessionId), victim.id);
+      }
     } catch (err) {
       logger.warn("Session cap eviction delete failed", {
         sessionId,
@@ -445,6 +451,7 @@ export function registerObserveFunction(
             obsId,
             existing,
             cap,
+            !!existingSession?.codexNativeCapture,
           );
           evictedCount = evicted.length;
           if (evicted.length < needed) {
