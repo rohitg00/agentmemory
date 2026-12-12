@@ -255,6 +255,17 @@ export function registerSmartSearchFunction(
         }
       }
 
+      if ((filterAgentId || project) && !filteredHybrid.length && getSearchIndex().canSearchLiteralFallback(data.query)) {
+        const retryLimit = getSearchIndex().size > overFetchLimit ? SCOPED_RETRY_CANDIDATES : overFetchLimit;
+        hybridRequest.literalFallback = true;
+        hybridRequest.candidateCount = undefined;
+        filteredHybrid = await scopeResults(await searchFn(data.query, retryLimit, targetLayer, authorizeGraph, hybridRequest));
+        if (!filteredHybrid.length && (hybridRequest.candidateCount ?? 0) >= retryLimit) {
+          hybridRequest.literalFallback = "bm25";
+          filteredHybrid = await scopeResults(await searchFn(data.query, retryLimit, targetLayer, authorizeGraph, hybridRequest));
+        }
+      }
+
       const compact: CompactSearchResult[] = await Promise.all(filteredHybrid.map(async (r) => {
         const layer = r.layer ?? getSearchIndex().layerOf(r.observation.id) ?? getSearchResultLayer(r.observation.id, r.sessionId);
         const memoryType = layer === "memory"

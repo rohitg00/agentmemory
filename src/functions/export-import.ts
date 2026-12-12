@@ -38,6 +38,7 @@ import {
   unindexObservationSession,
 } from "../state/obs-index.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
+import type { SearchIndexRevision } from "../state/search-index.js";
 import { VERSION } from "../version.js";
 import { recordAudit } from "./audit.js";
 import {
@@ -460,8 +461,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         ...importData.summaries.map((summary) => summary.sessionId), ...replaceSessions.map((session) => session.id)]
         .map((id) => `obs:${id}`);
       const indexObs: CompressedObservation[] = [];
-      const indexMems: Memory[] = [];
-      const preflightError = await withKeyedLocks(sessionKeys, async () => {
+      const indexMems = new Map<Memory, SearchIndexRevision>();
+      const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
@@ -630,206 +631,213 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         return null;
       });
-      if (preflightError) return preflightError;
+      try {
+        const preflightError = await writeSessions();
+        if (preflightError) return preflightError;
 
-      await runChunked(importData.memories, async (memory) => {
-        if (strategy === "skip") {
-          const existing = await kv
-            .get<Memory>(KV.memories, memory.id)
-            .catch(() => null);
-          if (existing) {
-            stats.skipped++;
-            return;
-          }
-        }
-        // Older exports + hand-edited dumps can omit this field.
-        if (!Array.isArray(memory.sessionIds)) {
-          memory.sessionIds = [];
-        }
-        memory.origin = importOrigin(memory.origin, memory.createdAt);
-        await kv.set(KV.memories, memory.id, memory);
-        stats.memories++;
-        if (memory.isLatest === false) unindexMemory(memory.id);
-        else indexMems.push(memory);
-      });
-
-      if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
-        const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
-          mode: strategy === "skip" ? "skip" : "merge",
-          replace: strategy === "replace",
-        });
-        stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
-      }
-      if (importData.semanticMemories) {
-        await runChunked(importData.semanticMemories, async (sem) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.semantic, sem.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.semantic, sem.id, sem);
-        });
-      }
-      if (importData.proceduralMemories) {
-        await runChunked(importData.proceduralMemories, async (proc) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.procedural, proc.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.procedural, proc.id, proc);
-        });
-      }
-      if (importData.profiles) {
-        await runChunked(importData.profiles, async (profile) => {
-          if (strategy === "skip") {
-            const existing = await kv
-              .get<ProjectProfile>(KV.profiles, profile.project)
-              .catch(() => null);
-            if (existing) {
-              stats.skipped++;
-              return;
-            }
-          }
-          await kv.set(KV.profiles, profile.project, profile);
-        });
-      }
-
-      if (importData.actions) {
-        await runChunked(importData.actions, async (action) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.actions, action.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.actions, action.id, action);
-        });
-      }
-      if (importData.actionEdges) {
-        await runChunked(importData.actionEdges, async (edge) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.actionEdges, edge.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.actionEdges, edge.id, edge);
-        });
-      }
-      if (importData.routines) {
-        await runChunked(importData.routines, async (routine) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.routines, routine.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.routines, routine.id, routine);
-        });
-      }
-      if (importData.signals) {
-        await runChunked(importData.signals, async (signal) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.signals, signal.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.signals, signal.id, signal);
-        });
-      }
-      if (importData.checkpoints) {
-        await runChunked(importData.checkpoints, async (checkpoint) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.checkpoints, checkpoint.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.checkpoints, checkpoint.id, checkpoint);
-        });
-      }
-      if (importData.sentinels) {
-        await runChunked(importData.sentinels, async (sentinel) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.sentinels, sentinel.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.sentinels, sentinel.id, sentinel);
-        });
-      }
-      if (importData.sketches) {
-        await runChunked(importData.sketches, async (sketch) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.sketches, sketch.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.sketches, sketch.id, sketch);
-        });
-      }
-      if (importData.crystals) {
-        await runChunked(importData.crystals, async (crystal) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.crystals, crystal.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.crystals, crystal.id, crystal);
-        });
-      }
-      if (importData.facets) {
-        await runChunked(importData.facets, async (facet) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.facets, facet.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.facets, facet.id, facet);
-        });
-      }
-      if (importData.lessons) {
-        await runChunked(importData.lessons, (lesson) =>
-          withKeyedLock(lessonLockKey(lesson.id), async () => {
+        await runChunked(importData.memories, memory =>
+          withKeyedLock(`mem:memory:${memory.id}`, async () => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.lessons, lesson.id).catch(() => null);
-              if (existing) { stats.skipped++; return; }
+              const existing = await kv
+                .get<Memory>(KV.memories, memory.id)
+                .catch(() => null);
+              if (existing) {
+                stats.skipped++;
+                return;
+              }
             }
-            await kv.set(KV.lessons, lesson.id, lesson);
+            // Older exports + hand-edited dumps can omit this field.
+            if (!Array.isArray(memory.sessionIds)) {
+              memory.sessionIds = [];
+            }
+            memory.origin = importOrigin(memory.origin, memory.createdAt);
+            await kv.set(KV.memories, memory.id, memory);
+            stats.memories++;
+            if (memory.isLatest === false) unindexMemory(memory.id);
+            else indexMems.set(memory, getSearchIndex().watchRevision(memory.id));
           }),
         );
-        resetLessonIndex();
-      }
-      if (importData.insights) {
-        await runChunked(importData.insights, async (insight) => {
-          if (strategy === "skip") {
-            const existing = await kv.get(KV.insights, insight.id).catch(() => null);
-            if (existing) { stats.skipped++; return; }
-          }
-          await kv.set(KV.insights, insight.id, insight);
-        });
-      }
-      if (importData.accessLogs) {
-        const memoryIds = new Set<string>(
-          importData.memories.map((m) => m.id),
-        );
-        await runChunked(importData.accessLogs, async (raw) => {
-          const log = normalizeAccessLog(raw);
-          if (!log.memoryId || !memoryIds.has(log.memoryId)) return;
-          if (strategy === "skip") {
-            const existing = await kv
-              .get(KV.accessLog, log.memoryId)
-              .catch(() => null);
-            if (existing) {
-              stats.skipped++;
-              return;
-            }
-          }
-          await kv.set(KV.accessLog, log.memoryId, log);
-        });
-      }
 
-      // Imported rows are now in KV but invisible to search: the boot
-      // rebuild gate only fires when BM25 is empty, so on any existing
-      // install (non-empty persisted index) imported observations and
-      // memories never surface via mem::search / smart-search until a
-      // manual rebuild. Add them to BM25 (synchronous) and enqueue the
-      // vector embeddings in batches (one embedBatch call per chunk)
-      // rather than one giant Promise.all over 500k docs. Indexing
-      // failures are logged, not fatal — the KV writes already committed
-      // and the restart rebuild is the backstop.
-      try {
-        await indexRecords(indexObs, indexMems);
-      } catch (err) {
-        logger.warn("Import indexing failed; restart rebuild will recover", {
-          error: err instanceof Error ? err.message : String(err),
-        });
+        if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
+          const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
+            mode: strategy === "skip" ? "skip" : "merge",
+            replace: strategy === "replace",
+          });
+          stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
+        }
+        if (importData.semanticMemories) {
+          await runChunked(importData.semanticMemories, async (sem) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.semantic, sem.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.semantic, sem.id, sem);
+          });
+        }
+        if (importData.proceduralMemories) {
+          await runChunked(importData.proceduralMemories, async (proc) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.procedural, proc.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.procedural, proc.id, proc);
+          });
+        }
+        if (importData.profiles) {
+          await runChunked(importData.profiles, async (profile) => {
+            if (strategy === "skip") {
+              const existing = await kv
+                .get<ProjectProfile>(KV.profiles, profile.project)
+                .catch(() => null);
+              if (existing) {
+                stats.skipped++;
+                return;
+              }
+            }
+            await kv.set(KV.profiles, profile.project, profile);
+          });
+        }
+
+        if (importData.actions) {
+          await runChunked(importData.actions, async (action) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.actions, action.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.actions, action.id, action);
+          });
+        }
+        if (importData.actionEdges) {
+          await runChunked(importData.actionEdges, async (edge) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.actionEdges, edge.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.actionEdges, edge.id, edge);
+          });
+        }
+        if (importData.routines) {
+          await runChunked(importData.routines, async (routine) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.routines, routine.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.routines, routine.id, routine);
+          });
+        }
+        if (importData.signals) {
+          await runChunked(importData.signals, async (signal) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.signals, signal.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.signals, signal.id, signal);
+          });
+        }
+        if (importData.checkpoints) {
+          await runChunked(importData.checkpoints, async (checkpoint) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.checkpoints, checkpoint.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.checkpoints, checkpoint.id, checkpoint);
+          });
+        }
+        if (importData.sentinels) {
+          await runChunked(importData.sentinels, async (sentinel) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.sentinels, sentinel.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.sentinels, sentinel.id, sentinel);
+          });
+        }
+        if (importData.sketches) {
+          await runChunked(importData.sketches, async (sketch) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.sketches, sketch.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.sketches, sketch.id, sketch);
+          });
+        }
+        if (importData.crystals) {
+          await runChunked(importData.crystals, async (crystal) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.crystals, crystal.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.crystals, crystal.id, crystal);
+          });
+        }
+        if (importData.facets) {
+          await runChunked(importData.facets, async (facet) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.facets, facet.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.facets, facet.id, facet);
+          });
+        }
+        if (importData.lessons) {
+          await runChunked(importData.lessons, (lesson) =>
+            withKeyedLock(lessonLockKey(lesson.id), async () => {
+              if (strategy === "skip") {
+                const existing = await kv.get(KV.lessons, lesson.id).catch(() => null);
+                if (existing) { stats.skipped++; return; }
+              }
+              await kv.set(KV.lessons, lesson.id, lesson);
+            }),
+          );
+          resetLessonIndex();
+        }
+        if (importData.insights) {
+          await runChunked(importData.insights, async (insight) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.insights, insight.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.insights, insight.id, insight);
+          });
+        }
+        if (importData.accessLogs) {
+          const memoryIds = new Set<string>(
+            importData.memories.map((m) => m.id),
+          );
+          await runChunked(importData.accessLogs, async (raw) => {
+            const log = normalizeAccessLog(raw);
+            if (!log.memoryId || !memoryIds.has(log.memoryId)) return;
+            if (strategy === "skip") {
+              const existing = await kv
+                .get(KV.accessLog, log.memoryId)
+                .catch(() => null);
+              if (existing) {
+                stats.skipped++;
+                return;
+              }
+            }
+            await kv.set(KV.accessLog, log.memoryId, log);
+          });
+        }
+      } finally {
+        // Keep slow embeddings behind all restore writes. runChunked settles
+        // siblings before throwing, so these lists contain only committed rows.
+        if (indexObs.length || indexMems.size) {
+          try {
+            // A sync or deletion during the restore owns the newer search entry.
+            const current: Memory[] = [];
+            for (const [memory, revision] of indexMems) {
+              if (revision.isCurrent()) current.push(memory);
+            }
+            await indexRecords(indexObs, current);
+          } catch (err) {
+            logger.warn("Import indexing failed; restart rebuild will recover", {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          } finally {
+            for (const revision of indexMems.values()) revision.release();
+          }
+        }
       }
 
       logger.info("Import complete", { strategy, ...stats });

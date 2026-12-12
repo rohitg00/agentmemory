@@ -45,6 +45,8 @@ Use HTTPS outside loopback. Keep credentials out of arguments, prompts and check
 
 Both transports list the same 14 tools. Prefix each operation below with `workspace_` and omit `op` from its arguments. For example, call `workspace_search` with `{"team":"atlas","project":"release","query":"billing"}`. Listing a tool does not grant access. The server checks the current policy for every call.
 
+Legacy Streamable HTTP batches accept only read-only tools. Send writes and job transitions such as `workspace_claim` as individual requests. The server rejects a batch containing a state change with HTTP 400 before running any call, so a large export cannot hide a lease receipt.
+
 After building, run `node --import tsx eval/runner/workspace-mcp.ts` to verify both transports with disposable credentials.
 
 ## Save and recall

@@ -1,3 +1,6 @@
+import { hasCjk } from "../state/cjk-segmenter.js";
+import { queryKeywords } from "../state/search-index.js";
+import { stem } from "../state/stemmer.js";
 import type { CompactSearchResult, SearchResult } from "../types.js";
 
 export type RecallFormat = "full" | "compact" | "narrative";
@@ -79,7 +82,7 @@ function passageFrequencies(text: string, words: Set<string>): Map<string, numbe
   if (words.size < 2 || !text.includes(":")) return;
   const labels = new Set<string>();
   for (const match of text.matchAll(/^([\p{L}\p{N}]+):(?=\s)/gmu)) {
-    const label = match[1].toLowerCase();
+    const label = stem(match[1].toLowerCase());
     if (!words.has(label)) continue;
     if (!labels.has(label)) {
       labels.add(label);
@@ -90,49 +93,114 @@ function passageFrequencies(text: string, words: Set<string>): Map<string, numbe
     // only query terms and leave ordinary notes on the single-pass path.
     const counts = new Map<string, number>();
     for (const token of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-      const word = token[0].toLowerCase();
+      const word = stem(token[0].toLowerCase());
       if (words.has(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
     }
     return counts;
   }
 }
 
-function excerptCenter(text: string, query: string, width: number): number {
-  const terms = query.slice(0, 1024).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const words = new Set(terms.filter((word) => word.length > 1).slice(0, 32));
-  if (!words.size) return 0;
-  if (query.length <= width && (words.size > 1 || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(query))) {
-    const literal = text.indexOf(query);
-    if (literal >= 0) return literal + Math.floor(query.length / 2);
+function literalPattern(phrase: string): string {
+  const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (phrase.startsWith("/")) {
+    // Inspect the authority only at a slash and leave the hostname available as a separate quote.
+    const authority = "(?<=[a-z][a-z0-9+.-]{0,63}://[^\\s/?#]{1,1024})";
+    return "(?=/)(?:(?<![\\p{L}\\p{N}_./~-])|" + authority + ")(" + literal + ")(?![\\p{L}\\p{N}_/~-]|\\.[\\p{L}\\p{N}])";
   }
+  const segmented = !hasCjk(phrase);
+  const left = segmented && /^[\p{L}\p{N}_]/u.test(phrase) ? "(?<![\\p{L}\\p{N}_])" : "";
+  const right = segmented && /[\p{L}\p{N}_]$/u.test(phrase) ? "(?![\\p{L}\\p{N}_])" : "";
+  return left + "(" + literal + ")" + right;
+}
+
+function literalCenter(text: string, phrases: string[], width: number): number | undefined {
+  const candidates = phrases.filter(value => value && value.length <= Math.min(width, 1024))
+    .sort((a, b) => b.length - a.length);
+  if (!candidates.length) return;
+  const pattern = new RegExp(candidates.map(literalPattern).join("|"), "giu");
+  const latest = new Map<number, number>();
+  let best = 0;
+  let bestPriority = 0;
+  let center: number | undefined;
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (candidates.length === 1) return Math.floor((start + end) / 2);
+
+    // Coverage wins. For ties, earlier quotes get higher bits in the four-phrase mask.
+    const matched = candidates[match.slice(1).findIndex(Boolean)];
+    latest.set(phrases.indexOf(matched), start);
+    let priority = 0;
+    for (const [index, last] of latest) {
+      if (end - last > width) latest.delete(index);
+      else priority |= 1 << (phrases.length - index - 1);
+    }
+    if (latest.size < best || (latest.size === best && priority <= bestPriority)) continue;
+    best = latest.size;
+    bestPriority = priority;
+    center = Math.floor((Math.min(...latest.values()) + end) / 2);
+    if (best === candidates.length) break;
+  }
+  return center;
+}
+
+function excerptCenter(text: string, query: string, width: number): number {
+  const phrase = query.trim();
+  if (!phrase) return 0;
+  const literal = literalCenter(text, [phrase], width);
+  if (literal !== undefined) return literal;
+
+  const bounded = phrase.slice(0, 1024);
+  const quoted = bounded.matchAll(/(?<![\p{L}\p{N}_])(["'`])(.+?)\1(?![\p{L}\p{N}_])/gu);
+  const comparison = literalCenter(text, Array.from(quoted, match => match[2].trim()).slice(0, 4), width);
+  if (comparison !== undefined) return comparison;
+
+  const keywords = queryKeywords(bounded);
+  const terms = (keywords.length ? keywords.join(" ") : bounded).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const forms = new Set(terms.filter(word => word.length > 1).slice(0, 32));
+  const words = new Set(Array.from(forms, stem));
+  if (!words.size) return 0;
 
   // Score distinct terms in a sliding window. Repetition of one word should
   // not bury a short passage that matches the rest of the query.
   const frequencies = passageFrequencies(text, words);
   const latest = new Map<string, number>();
+  const latestExact = new Map<string, number>();
   let best = 0;
+  let bestExact = 0;
   let center = 0;
   for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-    const word = match[0].toLowerCase();
+    const form = match[0].toLowerCase();
+    const word = stem(form);
     if (!words.has(word)) continue;
     const end = match.index + match[0].length;
     latest.set(word, match.index);
+    if (forms.has(form)) latestExact.set(word, match.index);
     let start = match.index;
     let score = 0;
+    let exact = 0;
     let weightedPosition = 0;
-    for (const [term, at] of latest) {
-      if (end - at > width) latest.delete(term);
-      else {
-        start = Math.min(start, at);
-        const weight = frequencies ? term.length / Math.sqrt(frequencies.get(term)!) : term.length;
-        score += weight;
-        if (frequencies) weightedPosition += weight * (at + term.length / 2);
+    for (const [term, last] of latest) {
+      if (end - last > width) {
+        latest.delete(term);
+        continue;
       }
+      let at = last;
+      const position = latestExact.get(term);
+      if (position !== undefined && end - position <= width) {
+        at = position;
+        exact++;
+      }
+      start = Math.min(start, at);
+      const weight = frequencies ? term.length / Math.sqrt(frequencies.get(term)!) : term.length;
+      score += weight;
+      if (frequencies) weightedPosition += weight * (at + term.length / 2);
     }
-    if (score > best) {
+    if (score > best || (score === best && exact > bestExact)) {
       best = score;
+      bestExact = exact;
       center = Math.floor(frequencies ? weightedPosition / score : (start + end) / 2);
-      if (latest.size === (frequencies?.size ?? words.size)) break;
+      if (exact === (frequencies?.size ?? words.size)) break;
     }
   }
   return center;

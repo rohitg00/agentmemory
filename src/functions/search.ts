@@ -1249,8 +1249,13 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         }
         const candidateLimit = useHybridRanker ? hybridLimit : fetchLimit
         if (enriched.length >= effectiveLimit || (hybridRequest.candidateCount ?? results.length) < candidateLimit || fetchLimit >= MAX_CANDIDATES) {
-          if (!filtering || enriched.length > 0 || hybridRequest.literalFallback || !idx.canSearchLiteralFallback(query)) break
-          hybridRequest.literalFallback = true
+          if (!filtering || enriched.length > 0 || !idx.canSearchLiteralFallback(query)) break
+          if (!hybridRequest.literalFallback) {
+            hybridRequest.literalFallback = true
+          } else if (useHybridRanker && (hybridRequest.candidateCount ?? results.length) >= candidateLimit) {
+            // Vector-only matches can displace a local literal result before scope checks.
+            useHybridRanker = false
+          } else break
           continue
         }
         fetchLimit = Math.min(fetchLimit * 2, MAX_CANDIDATES)

@@ -13756,7 +13756,7 @@
       "post": {
         "operationId": "postWorkspaceMcp",
         "summary": "POST /agentmemory/workspace/mcp",
-        "description": "POST /agentmemory/workspace/mcp. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
+        "description": "POST /agentmemory/workspace/mcp. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal. Legacy batches accept only read-only tools. A state-changing tool rejects the entire batch with HTTP 400 before execution. Send it as a single request.",
         "tags": [
           "workspace"
         ],

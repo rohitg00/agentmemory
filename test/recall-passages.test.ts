@@ -103,7 +103,87 @@ describe("budgeted narrative passages", () => {
   it("finds a literal inside an unsegmented passage and preserves the prefix when no term matches", () => {
     const row = note("a", "Start here. " + padding + "明天交接时间是上午十点");
     expect(pack([row], 170, "交接时间").text).toContain("上午十点");
+    expect(pack([row], 170, 'What is "交接时间"?').text).toContain("上午十点");
     expect(pack([row], 170, "unmatched").results[0].narrative.startsWith("Start here.")).toBe(true);
+  });
+
+  it("centers previews on inflected keywords instead of question words", () => {
+    const row = note("a", "What did we do with the notes?" + padding + "They migrated all databases on Friday.");
+    expect(pack([row], 170, "What did we migrate?").text).toContain("migrated all databases");
+  });
+
+  it("prefers a complete phrase over partial word matches", () => {
+    const row = note("a", "A noncanary deployment runs nightly. " + padding + "Canary deploy starts Friday.");
+    expect(pack([row], 170, "canary deploy").text).toContain("starts Friday");
+  });
+
+  it("finds a URL path after a hostname without accepting a longer endpoint", () => {
+    const row = note("a", "API users call /api/usersExtra. " + padding + "GET https://example.com/api/users returns accounts.");
+    expect(pack([row], 170, "/api/users").text).toContain("returns accounts");
+  });
+
+  it("prefers the exact endpoint to a nested or longer route", () => {
+    const earlier = "See /internal/api/users, https://example.com/internal/api/users or /api/users/42. ";
+    for (const route of ["/api/users", "https://example.com:8443/api/users"]) {
+      const row = note("a", earlier + padding + "GET " + route + " lists everyone.");
+      expect(pack([row], 170, "/api/users").text).toContain("lists everyone");
+    }
+  });
+
+  it("matches exact paths after non-HTTP authorities ahead of keyword-only mentions", () => {
+    const row = note("a", "Daily exports run at midnight. See s3://staging/tmp/exports/daily. " + padding +
+      "Billing reports live at s3://example-bucket/exports/daily.");
+    expect(pack([row], 170, "/exports/daily").text).toContain("Billing reports");
+  });
+
+  it("counts the quoted host and endpoint together in one URL", () => {
+    const row = note("a", "prod.example.com is online. " + padding + "Use /api/users in development. " + padding +
+      "GET https://prod.example.com/api/users returns active accounts.");
+    const queries = [
+      'What does "/api/users" return on "prod.example.com"?',
+      'On "prod.example.com", what does "/api/users" return?',
+    ];
+    for (const query of queries) expect(pack([row], 170, query).text).toContain("returns active accounts");
+  });
+
+  it("breaks equal coverage ties in query order", () => {
+    const row = note("a", "Literal types have dedicated tests. " + padding + "Use as const to keep inferred values narrow.");
+    expect(pack([row], 170, 'Why does "as const" preserve "literal types"?').text).toContain("inferred values");
+    expect(pack([row], 170, 'Compare "literal types" with "as const"').text).toContain("dedicated tests");
+
+    const pairs = note("b", "Staging mirrors test. " + padding + "Staging mirrors production.");
+    expect(pack([pairs], 170, 'Compare "staging", "production" and "test"').text).toContain("mirrors production");
+  });
+
+  it("prefers a comparison over a separate mention of either quoted term", () => {
+    const row = note("a", "Staging is online. " + padding + "Production is online. " + padding +
+      "Staging mirrors production without real customer data.");
+    for (const query of ['What is the difference between "staging" and "production"?', 'Compare "production" and "staging"']) {
+      expect(pack([row], 170, query).text).toContain("without real customer data");
+    }
+  });
+
+  it("preserves contiguous code phrases when comparing quoted terms", () => {
+    const row = note("a", "Compare const and satisfies. " + padding + "Use as const for literals and satisfies to validate.");
+    expect(pack([row], 170, "Compare `as const` and `satisfies`").text).toContain("for literals");
+  });
+
+  it("prefers exact query terms when two passages cover the same stems", () => {
+    const row = note("a", "The users handler returns a list. " + padding + "The user handler returns one profile.");
+    expect(pack([row], 170, "What does the user handler return?").text).toContain("one profile");
+  });
+
+  it("preserves stop words inside code phrases and falls back when the phrase is missing", () => {
+    const row = note("a", "Use const for variables. " + padding + "Use `as const` to preserve literal types.");
+    for (const query of ["What does `as const` do?", 'What does "as const" do?']) {
+      expect(pack([row], 170, query).text).toContain("literal types");
+    }
+    expect(pack([row], 170, "What does `unknown` mean for literal types?").text).toContain("literal types");
+  });
+
+  it.each(["C++", "C#"])("keeps a literal %s query visible even without long words", (query) => {
+    const row = note("a", padding + "Use " + query + " for the runtime.");
+    expect(pack([row], 170, query.toLowerCase()).text).toContain("for the runtime");
   });
 
   it("preserves a large leading identity, the true minimum and unbudgeted output", () => {

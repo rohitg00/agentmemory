@@ -820,6 +820,9 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
       workspace ? "Requires a workspace bearer token provisioned for the calling principal."
         : secured ? "Requires the bearer secret." : "Public: no bearer secret is needed.",
     ];
+    if (workspace && isMcp && route.method === "POST") {
+      descriptionParts.push("Legacy batches accept only read-only tools. A state-changing tool rejects the entire batch with HTTP 400 before execution. Send it as a single request.");
+    }
     if (analysis.forwardsBody) descriptionParts.push("The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.");
 
     const operation: Record<string, unknown> = {

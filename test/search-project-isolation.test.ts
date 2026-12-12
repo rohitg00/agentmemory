@@ -184,6 +184,27 @@ describe.each(["keyword", "hybrid", "hybrid-fallback"] as const)(
       expect(await recall()).toEqual([]);
     });
 
+    it.runIf(ranking === "hybrid")("recovers a local literal hit crowded out of the hybrid window", async () => {
+      const vectors = Array.from({ length: 2000 }, (_, i) => {
+        const text = i < 700 ? "use at" : "other";
+        const m = addMemory({ id: "mem_" + i, project: "project-b", title: text, content: text });
+        return { obsId: m.id, sessionId: "memory", score: 1 };
+      });
+      const local = addMemory({ id: "mem_local", project: "project-a", title: "Schedule", content: "Schedule a job with at" });
+      const index = getSearchIndex();
+      const query = "How do I use at?";
+      expect(index.searchLiteralFallback(query, 1000, "memory").at(-1)?.obsId).toBe(local.id);
+      const embed = vi.fn(async () => new Float32Array([1]));
+      const hybrid = new HybridSearch(index, {
+        size: vectors.length, search: (_v: unknown, k: number) => vectors.slice(0, k),
+      } as never, { embed } as never, {
+        get: async (scope: string, key: string) => records.get(scope)?.get(key) ?? null,
+      } as never, 0.4, 0.6, 0);
+      setHybridRanker(hybrid.search.bind(hybrid));
+      expect(await recall({ query })).toEqual([local.id]);
+      expect(embed).toHaveBeenCalledTimes(1);
+    });
+
     it.runIf(ranking === "hybrid")("reranks scoped literal fallback candidates when configured", async () => {
       addMemory({ id: "mem_foreign", project: "project-b", title: "use", content: "use" });
       addMemory({ id: "mem_decoy", project: "project-a", title: "How do I", content: "How do I" });
