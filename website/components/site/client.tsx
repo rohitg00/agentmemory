@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 
 async function copyText(text: string): Promise<boolean> {
@@ -160,13 +160,30 @@ export function Reveal({
   );
 }
 
+const darkScheme = "(prefers-color-scheme: dark)";
+
+function subscribeToTheme(sync: () => void) {
+  const system = window.matchMedia(darkScheme);
+  system.addEventListener("change", sync);
+  window.addEventListener("am-theme", sync);
+  return () => {
+    system.removeEventListener("change", sync);
+    window.removeEventListener("am-theme", sync);
+  };
+}
+
+function siteTheme(): "light" | "dark" {
+  const theme = document.documentElement.dataset.theme;
+  if (theme === "light" || theme === "dark") return theme;
+  return window.matchMedia(darkScheme).matches ? "dark" : "light";
+}
+
+export function useSiteTheme() {
+  return useSyncExternalStore(subscribeToTheme, siteTheme, () => "light" as const);
+}
+
 export function ThemeToggle({ className }: { className?: string }) {
-  const [theme, setTheme] = useState<"light" | "dark" | null>(null);
-  useEffect(() => {
-    const explicit = document.documentElement.dataset.theme as "light" | "dark" | undefined;
-    const system = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-    setTheme(explicit ?? system);
-  }, []);
+  const theme = useSiteTheme();
   const next = theme === "dark" ? "light" : "dark";
   return (
     <button
@@ -178,7 +195,6 @@ export function ThemeToggle({ className }: { className?: string }) {
         try {
           localStorage.setItem("am-theme", next);
         } catch {}
-        setTheme(next);
         window.dispatchEvent(new Event("am-theme"));
       }}
     >

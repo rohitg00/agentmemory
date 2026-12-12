@@ -586,6 +586,19 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.doesNotMatch(local, /0 bytes sent|Everything runs inside your machine/);
   });
 
+  test("both viewer themes have a poster and a seekable tour", async () => {
+    for (const base of ["/demo", "/demo-light"]) {
+      const poster = await get(`${base}-poster.jpg`, { method: "HEAD" });
+      assert.equal(poster.status, 200, base);
+      assert.match(poster.headers.get("content-type"), /^image\/jpeg/);
+
+      const video = await get(`${base}.mp4`, { headers: { Range: "bytes=0-31" } });
+      assert.equal(video.status, 206, base);
+      assert.match(video.headers.get("content-type"), /^video\/mp4/);
+      assert.equal(Buffer.from(await video.arrayBuffer()).toString("ascii", 4, 8), "ftyp");
+    }
+  });
+
   test("setup commands work without assuming a global CLI install", async () => {
     const home = await (await get("/")).text();
     const hero = home.match(/<main[^>]*>\s*<section[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? "";
@@ -595,6 +608,7 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.match(text(hero), /Claude Code saves the fix.*Codex picks up the work.*Cursor checks the change/);
     assert.match(text(hero), /src\/auth\/refresh\.ts.*npm test -- auth/);
     assert.match(text(hero), /Agent handoff.*Viewer tour/);
+    assert.doesNotMatch(hero, /<video\b/);
     assert.ok(hero.replaceAll("<wbr/>", "").includes("npx skills add rohitg00/agentmemory"));
     const install = home.match(/<section id="install"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(install, /<button[^>]+id="connect-agent"[^>]+aria-expanded="false"/);

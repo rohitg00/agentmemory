@@ -1,36 +1,40 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { VIEWER } from "@/lib/rest";
+import { useSiteTheme } from "./client";
 import s from "./HeroTour.module.css";
 
 export function HeroTour() {
-  const ref = useRef<HTMLVideoElement | null>(null);
-  const [ready, setReady] = useState(false);
+  const theme = useSiteTheme();
+  const recording = VIEWER.recordings[theme];
+  const ref = useRef<HTMLVideoElement>(null);
+  const playback = useRef<{ time: number; playing: boolean } | null>(null);
   const [still, setStill] = useState(false);
   const [playing, setPlaying] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const video = ref.current;
     if (!video) return;
     const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const apply = () => {
+    const apply = (play: boolean) => {
       setStill(query.matches);
-      if (query.matches) video.pause();
-      else void video.play().catch(() => {});
+      if (!play) return video.pause();
+      void video.play().catch(() => {
+        if (ref.current === video && video.paused) setPlaying(false);
+      });
     };
-    const sync = () => setPlaying(!video.paused);
-    setReady(true);
-    apply();
-    video.addEventListener("play", sync);
-    video.addEventListener("pause", sync);
-    query.addEventListener("change", apply);
+    const onChange = () => apply(!query.matches);
+    apply(playback.current?.playing ?? !query.matches);
+    query.addEventListener("change", onChange);
     return () => {
-      video.removeEventListener("play", sync);
-      video.removeEventListener("pause", sync);
-      query.removeEventListener("change", apply);
+      query.removeEventListener("change", onChange);
+      playback.current = {
+        time: video.readyState ? video.currentTime : playback.current?.time ?? 0,
+        playing: !video.paused,
+      };
     };
-  }, []);
+  }, [theme]);
 
   const toggle = () => {
     const video = ref.current;
@@ -50,12 +54,12 @@ export function HeroTour() {
           </div>
           <span className={s.address}>localhost:3113</span>
           <span className={s.recording}>Recorded tour</span>
-          {ready && !still && (
+          {!still && (
             <button type="button" className={s.toggle} onClick={toggle}>
               {playing ? "Pause" : "Play"}
             </button>
           )}
-          <a href={VIEWER.video} className={s.expand} target="_blank" rel="noreferrer"
+          <a href={recording.video} className={s.expand} target="_blank" rel="noreferrer"
             aria-label="Open the recorded tour in a new tab" onClick={() => ref.current?.pause()}>
             <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.4" fill="none"
               strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -64,17 +68,23 @@ export function HeroTour() {
           </a>
         </div>
         <video
+          key={theme}
           ref={ref}
           className={s.shot}
-          src={VIEWER.video}
-          poster={VIEWER.poster}
+          src={recording.video}
+          poster={recording.poster}
           width={VIEWER.width}
           height={VIEWER.height}
           aria-label={VIEWER.alt}
           muted
           loop
           playsInline
-          controls={!ready || still}
+          controls={still}
+          onLoadedMetadata={({ currentTarget }) => {
+            if (playback.current?.time) currentTarget.currentTime = playback.current.time;
+          }}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
           preload="metadata"
         />
       </div>
