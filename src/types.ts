@@ -681,6 +681,7 @@ export interface WorkspaceJob {
   requirements: string[];
   revision: number;
   checkpoint?: JobCheckpoint;
+  finalStep?: number;
   runAt: number;
   expiresAt: number;
   attempts: number;
