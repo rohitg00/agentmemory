@@ -162,16 +162,15 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
             </nav>
           </aside>
           <article className={s.article}>
-            <nav className={s.crumbs} aria-label="Breadcrumb">
-              <Link href="/research">Research</Link>
-              {post.categories.map((c) => (
-                <span key={c}>
-                  {" | "}
-                  <Link href={categoryPath(c)}>{categoryLabel(c)}</Link>
-                </span>
-              ))}
-            </nav>
-            <RssLine />
+            <div className={s.postTools}>
+              <nav className={s.crumbs} aria-label="Breadcrumb">
+                <Link href="/research">← All articles</Link>
+                {post.categories.map((c) => (
+                  <Link key={c} href={categoryPath(c)}>{categoryLabel(c)}</Link>
+                ))}
+              </nav>
+              <RssLine />
+            </div>
             <header className={s.postHead}>
               <p className={s.postMeta}>
                 <time dateTime={post.date}>{longDate(post.date)}</time>
@@ -256,6 +255,10 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
                 </div>
               </section>
               {post.ps && <p className={s.ps}>ps: {rich(post.ps, "ps")}</p>}
+              <nav className={s.postTools} aria-label="Further reading">
+                <Link href="/research">← All articles</Link>
+                <Link href="/benchmarks">Current benchmarks →</Link>
+              </nav>
             </div>
           </article>
         </div>

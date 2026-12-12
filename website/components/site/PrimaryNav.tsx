@@ -59,7 +59,7 @@ export function PrimaryNav({ links }: { links: { href: string; label: string }[]
           <Link
             key={href}
             href={href}
-            aria-current={href === pathname ? "page" : undefined}
+            aria-current={href === pathname ? "page" : pathname.startsWith(href + "/") ? "location" : undefined}
             onClick={() => setOpen(false)}
           >
             {label}

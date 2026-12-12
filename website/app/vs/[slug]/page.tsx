@@ -1,150 +1,67 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { DocPage, Prose } from "@/components/site/Doc";
-import { AGENTMEMORY, CHECKED_ON, COMPETITORS, ROWS, getCompetitor, type Fact } from "@/lib/compare";
-import { REPO_URL } from "@/lib/site";
-import s from "../vs.module.css";
+import { AGENTMEMORY, COMPETITORS, ROWS, getCompetitor } from "@/lib/compare";
 import { pageMetadata } from "@/lib/seo";
+import { ComparisonPage } from "../ComparisonPage";
+import { FactLink } from "../FactLink";
+import s from "../vs.module.css";
 
 export function generateStaticParams() {
-  return COMPETITORS.map((c) => ({ slug: c.slug }));
+  return COMPETITORS.map(({ slug }) => ({ slug }));
 }
 
-export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
-  const { slug } = await params;
-  const c = getCompetitor(slug);
+type Props = { params: Promise<{ slug: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const c = getCompetitor((await params).slug);
   if (!c) return {};
-  return pageMetadata({ path: `/vs/${c.slug}`, title: `agentmemory vs ${c.name}`, description: c.summary });
+  return pageMetadata({ path: `/vs/${c.slug}`, title: `agentmemory vs ${c.name}`, description: c.scenario });
 }
 
-function Cell({ fact }: { fact: Fact }) {
-  return (
-    <>
-      <span>{fact.value}</span>
-      {fact.src && (
-        <a className={`src ${s.cite}`} href={fact.src} target="_blank" rel="noreferrer">
-          source
-        </a>
-      )}
-    </>
-  );
-}
-
-export default async function Page({ params }: { params: Promise<{ slug: string }> }) {
-  const { slug } = await params;
-  const c = getCompetitor(slug);
+export default async function Page({ params }: Props) {
+  const c = getCompetitor((await params).slug);
   if (!c) notFound();
-  const others = COMPETITORS.filter((o) => o.slug !== c.slug);
   return (
-    <DocPage eyebrow="Compare" title={`agentmemory vs ${c.name}`} lede={c.summary}>
-      <Prose>
-        <h2>At a glance</h2>
-        <div className={s.scroller} role="region" aria-label={`agentmemory and ${c.name} compared`} tabIndex={0}>
-          <table className={s.table}>
-            <thead>
-              <tr>
-                <th scope="col" className={s.rowHead}>
-                  <span className="sr-only">Aspect</span>
-                </th>
-                <th scope="col">agentmemory</th>
-                <th scope="col">{c.name}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ROWS.map((r) => (
-                <tr key={r.key}>
-                  <th scope="row" className={s.rowHead}>
-                    {r.label}
-                  </th>
-                  <td data-label="agentmemory">
-                    <Cell fact={AGENTMEMORY[r.key]} />
-                  </td>
-                  <td data-label={c.name}>
-                    <Cell fact={c.rows[r.key]} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <p className={s.note}>
-          No competitor was run in our current evaluation. Product capabilities are sourced separately; compare scores only with matched datasets, metrics and configurations.
-        </p>
-
-        <h2>How they differ</h2>
-        {c.differ.map((p, i) => (
-          <p key={i}>{p}</p>
-        ))}
-
-        <div className={s.choose}>
-          <div>
-            <h3>Choose {c.name} if</h3>
-            <ul>
-              {c.chooseThem.map((x) => (
-                <li key={x}>{x}</li>
-              ))}
-            </ul>
-          </div>
-          <div>
-            <h3>Choose agentmemory if</h3>
-            <ul>
-              {c.chooseUs.map((x) => (
-                <li key={x}>{x}</li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        {c.moving && (
-          <>
-            <h2>Moving from {c.name}</h2>
-            <ol>
-              {c.moving.map((m) => (
-                <li key={m}>{m}</li>
-              ))}
-            </ol>
-          </>
-        )}
-
-        <h2>Links</h2>
-        <ul>
-          <li>
-            <a href={c.links.home} target="_blank" rel="noreferrer">
-              {c.name} website
-            </a>
-          </li>
-          <li>
-            <a href={c.links.docs} target="_blank" rel="noreferrer">
-              {c.name} docs
-            </a>
-          </li>
-          {c.links.github && (
-            <li>
-              <a href={c.links.github} target="_blank" rel="noreferrer">
-                {c.name} on GitHub
-              </a>
-            </li>
-          )}
-        </ul>
-
-        <p className={s.checked}>
-          Facts checked on {CHECKED_ON}. Spot something wrong?{" "}
-          <a href={`${REPO_URL}/issues`} target="_blank" rel="noreferrer">
-            open an issue
-          </a>
-          .
-        </p>
-
-        <h2>Other comparisons</h2>
-        <ul className={s.others}>
-          {others.map((o) => (
-            <li key={o.slug}>
-              <Link href={`/vs/${o.slug}`}>agentmemory vs {o.name}</Link>
-            </li>
+    <ComparisonPage>
+      <div className="wrap">
+        <header className={s.intro}>
+          <Link href="/vs"><span aria-hidden="true">←</span> All comparisons</Link>
+          <h1>agentmemory <span>vs</span> {c.name}</h1>
+          <p>{c.scenario}</p>
+        </header>
+        <nav className={s.topics} aria-label="Compare agentmemory with">
+          {COMPETITORS.map(({ slug, name }) => (
+            <Link key={slug} href={"/vs/" + slug} aria-current={slug === c.slug ? "page" : undefined}>{name}</Link>
           ))}
-        </ul>
-      </Prose>
-    </DocPage>
+        </nav>
+        <table className={s.table}>
+          <caption className="sr-only">agentmemory and {c.name} compared</caption>
+          <thead><tr><th scope="col">Topic</th><th scope="col">agentmemory</th><th scope="col">{c.name}</th></tr></thead>
+          <tbody>
+            <tr>
+              <th scope="row">When to choose</th>
+              <td data-tool="agentmemory">{c.chooseUs}</td>
+              <td data-tool={c.name}>{c.chooseThem}</td>
+            </tr>
+            {ROWS.map(({ key, label }) => (
+              <tr key={key}>
+                <th scope="row">{label}</th>
+                {[AGENTMEMORY, c].map((tool) => (
+                  <td data-tool={tool.name} key={tool.name}>
+                    <FactLink fact={tool.rows[key]} label={tool.name + " " + label} />
+                  </td>
+                ))}
+              </tr>
+            ))}
+            <tr>
+              <th scope="row">Get started</th>
+              <td data-tool="agentmemory"><Link href="/#install">Install agentmemory →</Link></td>
+              <td data-tool={c.name}><a href={c.docs} target="_blank" rel="noreferrer">{c.name} docs ↗</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </ComparisonPage>
   );
 }

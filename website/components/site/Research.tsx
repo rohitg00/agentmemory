@@ -8,13 +8,13 @@ export function Research() {
       <div className="wrap">
         <div className="section-head">
           <span className="eyebrow">Research</span>
-          <h2 id="research-title">Cited in agent memory research.</h2>
+          <h2 id="research-title">Papers that cite the project</h2>
           <p>
-            Researchers designing memory for AI agents cite{" "}
+            These papers discuss AgentMemory or{" "}
             <a className={s.inline} href={src.wiki} target="_blank" rel="noreferrer">
               LLM Wiki v2
             </a>
-            , the design agentmemory implements, and agentmemory itself. Every entry links to the paper.
+            , the design it implements. Open a title to read the paper.
           </p>
         </div>
 

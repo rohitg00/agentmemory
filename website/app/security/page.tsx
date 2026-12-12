@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { DocPage, Prose } from "@/components/site/Doc";
+import { Article, DocPage } from "@/components/site/Doc";
 import { GATE_SOURCE, GATE_WORKFLOW } from "@/lib/trust";
 import { REPO_URL } from "@/lib/site";
 import { Durability } from "@/components/site/Durability";
@@ -16,9 +16,10 @@ export default function SecurityPage() {
     <DocPage
       eyebrow="Security"
       title="The security model, in plain language"
+      actions={<a href="/privacy">Privacy policy <span aria-hidden>→</span></a>}
       lede="agentmemory is a local process that remembers what your coding agent did. This page lists what runs where, what is protected, and what is not."
     >
-      <Prose>
+      <Article>
         <h2>What runs where</h2>
         <p>Everything runs on your machine. A default install starts these listeners, all bound to 127.0.0.1:</p>
         <table>
@@ -159,7 +160,7 @@ export default function SecurityPage() {
           Please report privately through{" "}
           <a href={`${REPO_URL}/security/advisories/new`}>GitHub security advisories</a> rather than a public issue.
         </p>
-      </Prose>
+      </Article>
       <Durability />
     </DocPage>
   );

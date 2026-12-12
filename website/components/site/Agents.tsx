@@ -1,80 +1,116 @@
+"use client";
+
+import { useState } from "react";
 import { AGENTS, type Agent } from "@/lib/site";
-import { LOGO_OVERRIDES } from "@/lib/rest";
-import { CopyButton, Reveal } from "./client";
+import { LOGO_OVERRIDES, MCP_JSON } from "@/lib/rest";
+import { CopyButton } from "./client";
 import s from "./Agents.module.css";
 
-const LABEL: Record<Agent["support"], string> = {
-  plugin: "native plugin",
-  mcp: "MCP server",
-  rest: "REST API",
-};
+const filters = [
+  { id: "all", label: "All" },
+  { id: "plugin", label: "Native" },
+  { id: "mcp", label: "MCP" },
+  { id: "rest", label: "REST" },
+] as const;
 
-function Card({ agent, index }: { agent: Agent; index: number }) {
-  const cmd = agent.connect ? `agentmemory connect ${agent.connect}` : null;
+function Setup({ agent }: { agent: Agent }) {
+  if (agent.connect) {
+    const command = "agentmemory connect " + agent.connect;
+    return (
+      <CopyButton text={command} label={`Copy ${command}`} className={s.command}>
+        <code>{command}</code>
+      </CopyButton>
+    );
+  }
+
+  if (agent.support === "rest") {
+    return <a className={s.manual} href="/openapi.json">View REST specification <span aria-hidden="true">→</span></a>;
+  }
+
   return (
-    <Reveal as="li" delay={Math.min(index, 12) * 40} className={s.cell}>
-      <div className={s.card} tabIndex={0} aria-label={`${agent.name}: ${agent.detail}`}>
-        <div className={s.top}>
-          <span className={s.tile}>
-            <img className={s.logo} src={LOGO_OVERRIDES[agent.name] ?? agent.logo} alt="" width={28} height={28} loading="lazy" decoding="async" />
-          </span>
-          <div className={s.name}>
-            <a href={agent.href} target="_blank" rel="noreferrer">
-              {agent.name}
-            </a>
-            <span className="mono">{LABEL[agent.support]}</span>
-          </div>
-        </div>
-        <div className={s.more}>
-          {agent.detail !== LABEL[agent.support] ? <span className={s.detail}>{agent.detail}</span> : <span />}
-          {cmd ? (
-            <CopyButton text={cmd} label={`Copy ${cmd}`} className={s.cmd}>
-              <code>{cmd}</code>
-            </CopyButton>
-          ) : (
-            <span className={`mono ${s.cmdNone}`}>add the MCP block below</span>
-          )}
-        </div>
-      </div>
-    </Reveal>
+    <CopyButton
+      text={MCP_JSON}
+      label={`Copy MCP configuration for ${agent.name}`}
+      labels={{ idle: "Copy MCP configuration", done: "Configuration copied" }}
+      className={s.manual}
+    />
   );
 }
 
 export function Agents() {
-  const plugins = AGENTS.filter((a) => a.support === "plugin");
-  const rest = AGENTS.filter((a) => a.support !== "plugin");
-  const groups = [
-    { title: "Native plugins", note: "Capture requires an installed native plugin or hooks. Use --with-hooks where hook capture is opt-in.", items: plugins, offset: 0 },
-    { title: "MCP and REST", note: "Any MCP client gets the memory tools. Anything that speaks HTTP can use the REST API.", items: rest, offset: plugins.length },
-  ];
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | Agent["support"]>("all");
+  const term = query.trim().toLowerCase();
+  const results = AGENTS.filter((a) =>
+    (filter === "all" || a.support === filter || (filter === "mcp" && /\bMCP\b/.test(a.detail))) &&
+    [a.name, a.connect, a.detail].some((value) => value?.toLowerCase().includes(term)),
+  );
+
   return (
-    <section id="agents" className="section" aria-labelledby="agents-title">
-      <div className="wrap">
-        <div className="section-head">
-          <span className="eyebrow">Works with</span>
-          <h2 id="agents-title">
-            {AGENTS.length} agents. One memory.
-          </h2>
-          <p>
-            Switch agents mid-project and the memory comes with you. Every agent below reads and writes the same memory store.
-          </p>
+    <section id="agents" className={`wrap ${s.directory}`} aria-labelledby="agents-title">
+      <h2 className="sr-only" id="agents-title">Supported agents</h2>
+      <div className={s.toolbar}>
+        <div className={s.filters} role="group" aria-label="Connection type">
+          {filters.map(({ id, label }) => (
+            <button
+              type="button"
+              key={id}
+              onClick={() => setFilter(id)}
+              aria-pressed={filter === id}
+              aria-controls="agent-list"
+            >
+              {label}
+            </button>
+          ))}
         </div>
-        {groups.map((g) => (
-          <div key={g.title} className={s.group}>
-            <div className={s.groupHead}>
-              <h3>
-                {g.title} <span className="mono">{g.items.length}</span>
-              </h3>
-              <p>{g.note}</p>
-            </div>
-            <ul className={s.grid}>
-              {g.items.map((a, i) => (
-                <Card key={a.name} agent={a} index={g.offset + i} />
-              ))}
-            </ul>
-          </div>
-        ))}
+        <label className={s.search}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <circle cx="6.75" cy="6.75" r="5" />
+            <path d="m10.5 10.5 4 4" strokeLinecap="round" />
+          </svg>
+          <input
+            type="search"
+            aria-label="Find an agent"
+            aria-controls="agent-list"
+            placeholder="Find an agent"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
       </div>
+      <div className={s.sheet}>
+        <div className={s.head}>
+          <span role="status">{results.length} {results.length === 1 ? "agent" : "agents"}</span>
+          <span>Available integrations</span>
+          <span>Setup</span>
+        </div>
+        <ul id="agent-list" className={s.list}>
+          {results.map((agent) => (
+            <li key={agent.name}>
+              <a href={agent.href} target="_blank" rel="noreferrer" className={s.name}>
+                <img
+                  src={LOGO_OVERRIDES[agent.name] ?? agent.logo}
+                  alt=""
+                  width={34}
+                  height={34}
+                  loading="lazy"
+                  decoding="async"
+                />
+                {agent.name}
+              </a>
+              <span className={s.detail}>{agent.detail}</span>
+              <Setup agent={agent} />
+            </li>
+          ))}
+        </ul>
+        {!results.length && (
+          <div className={s.empty}>
+            <p>No agents match this search.</p>
+            <button type="button" onClick={() => { setQuery(""); setFilter("all"); }}>Clear filters</button>
+          </div>
+        )}
+      </div>
+      <p className={s.note}>Using a different client? <a href="#install">See the MCP and REST examples below.</a></p>
     </section>
   );
 }

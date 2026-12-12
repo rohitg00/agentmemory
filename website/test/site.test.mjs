@@ -82,7 +82,7 @@ async function assertCard(path) {
 
 function comparisonSlugs() {
   const source = readFileSync(join(websiteDir, "lib", "compare.ts"), "utf8");
-  return [...source.matchAll(/^ {4}"slug": "([^"]+)"/gm)].map((m) => m[1]);
+  return [...source.matchAll(/^ {4}slug: "([^"]+)"/gm)].map((m) => m[1]);
 }
 
 function researchPosts() {
@@ -200,6 +200,28 @@ describe("markdown content negotiation", () => {
     for (const [value, type] of cases) {
       const res = await accept("/", value);
       assert.match(res.headers.get("content-type"), type, value);
+    }
+  });
+});
+
+describe("tool comparisons", () => {
+  test("every listed tool has a side-by-side guide with sources in the initial HTML", async () => {
+    const slugs = comparisonSlugs();
+    assert.ok(slugs.length > 0);
+    const directory = await accept("/vs", "text/html").then((r) => r.text());
+    const main = directory.slice(directory.indexOf("<main"), directory.indexOf("</main>"));
+    assert.ok(main.includes('href="#retrieval"'));
+    for (const slug of slugs) {
+      assert.ok(main.includes(`href="/vs/${slug}"`));
+      const res = await accept(`/vs/${slug}`, "text/html");
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      const table = html.slice(html.indexOf("<table"), html.indexOf("</table>"));
+      assert.match(text(table), /When to choose/);
+      assert.equal((table.match(/<th scope="row"/g) || []).length, 8);
+      assert.equal((table.match(/Source for /g) || []).length, 12);
+      assert.ok(html.includes('href="/benchmarks"'));
+      assert.ok(text(html).includes("the same setup"));
     }
   });
 });

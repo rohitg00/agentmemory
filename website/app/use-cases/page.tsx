@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Nav } from "@/components/site/Nav";
+import { GuideHeader } from "@/components/site/GuideHeader";
 import { UseCases } from "@/components/site/UseCases";
 import { InTheWild } from "@/components/site/InTheWild";
 import { Install } from "@/components/site/Install";
@@ -11,7 +12,7 @@ export const revalidate = 3600;
 export const metadata: Metadata = pageMetadata({
   path: "/use-cases",
   title: "Use cases",
-  description: "What teams and solo developers use agentmemory for, and where it is used in public projects.",
+  description: "Follow six example coding sessions, from sharing a fix between agents to tracing a decision back to a commit.",
 });
 
 export default function Page() {
@@ -19,6 +20,14 @@ export default function Page() {
     <>
       <Nav />
       <main id="top">
+        <GuideHeader
+          eyebrow="Use cases"
+          title="Memory at work"
+          lede="Follow a login fix from Claude Code to Cursor or Codex. Switch examples to see how a new session picks up a task, a project rule or a past decision."
+        >
+          <a href="#wild">User feedback <span aria-hidden="true">↓</span></a>
+          <a href="/agents">Connect your agent <span aria-hidden="true">→</span></a>
+        </GuideHeader>
         <UseCases />
         <InTheWild />
         <Install />

@@ -25,6 +25,7 @@ const COLUMNS = [
       { label: "How it works", href: "/how-it-works" },
       { label: "Benchmarks", href: "/benchmarks" },
       { label: "Research", href: "/research" },
+      { label: "Agent integrations", href: "/agents" },
       { label: "Install", href: "/#install" },
       { label: "Changelog", href: "/changelog" },
     ],

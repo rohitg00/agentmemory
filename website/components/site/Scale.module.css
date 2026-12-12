@@ -1,8 +1,8 @@
 .figure {
-  border: 1px solid var(--ink);
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--line-2);
+  border-radius: 16px;
   background: var(--surface);
-  padding: var(--s-5);
+  padding: clamp(16px, 2vw, 32px);
   display: grid;
   gap: var(--s-4);
   box-shadow: var(--shadow);
@@ -10,6 +10,7 @@
 
 .figHead {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
   gap: var(--s-3);
@@ -19,7 +20,7 @@
   text-transform: uppercase;
 }
 
-.figHead .src {
+.figHead :global(.src) {
   text-transform: none;
   letter-spacing: 0;
 }
@@ -72,12 +73,8 @@
   background: var(--line-2);
 }
 
-.after .step {
-  border-color: var(--ink);
-}
-
 .after .step + .step::before {
-  background: var(--ink);
+  background: var(--accent);
 }
 
 :global(.js) .step {
@@ -141,6 +138,8 @@
   padding-top: var(--s-4);
   border-top: 1px solid var(--line-2);
 }
+
+.gain a { justify-self: start; }
 
 .gain h3 {
   margin: 0;

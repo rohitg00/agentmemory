@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { DocPage, Prose } from "@/components/site/Doc";
+import { Article, DocPage } from "@/components/site/Doc";
 import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
@@ -11,11 +11,12 @@ export const metadata: Metadata = pageMetadata({
 export default function PrivacyPage() {
   return (
     <DocPage
-      eyebrow="Privacy"
+      eyebrow="Project"
       title="Privacy"
+      actions={<a href="/security">Security model <span aria-hidden>→</span></a>}
       lede="agentmemory is open-source software that runs on your computer. There is no account, no hosted service and no analytics. The project never receives your data."
     >
-      <Prose>
+      <Article>
         <p>
           <em>Last updated: 3 November 2026.</em> This policy covers the agentmemory server, its plugins for coding
           agents such as the Claude Code plugin, and its MCP server.
@@ -146,7 +147,7 @@ export default function PrivacyPage() {
         <p>
           <a href="https://github.com/rohitg00/agentmemory/issues">github.com/rohitg00/agentmemory/issues</a>
         </p>
-      </Prose>
+      </Article>
     </DocPage>
   );
 }

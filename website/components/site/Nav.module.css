@@ -105,6 +105,11 @@
   padding: 0 14px;
 }
 
+@media (min-width: 1061px) and (max-width: 1140px) {
+  .links { gap: var(--s-4); }
+  .inner { gap: var(--s-5); }
+}
+
 @media (max-width: 1060px) {
   .inner {
     gap: var(--s-2);
