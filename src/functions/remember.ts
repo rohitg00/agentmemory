@@ -199,7 +199,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         }
 
         try {
-          getSearchIndex().add(memoryToObservation(memory), "memory");
+          getSearchIndex().add(memoryToObservation(memory), "memory", memory.project);
           scheduleIndexSave();
         } catch (err) {
           logger.warn("Failed to index saved memory into BM25", {

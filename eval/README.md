@@ -54,6 +54,14 @@ commands download the pinned public release from
 (CC BY-NC 4.0). Use `--offline` to require cached files under
 `eval/data/atmbench/`; cached and downloaded files must match their pinned SHA256s.
 
+To compare BM25 with AgentMemory's local BM25/vector fusion, add
+`--local-hybrid`. This runs the existing weighted RRF ranker with graph and
+reranking disabled and embeds the same corpus text with pinned
+`Xenova/all-MiniLM-L6-v2` q8 weights on-device; it does not call a model API.
+Run it once without `--offline` to cache the model, then add `--offline`
+to require both the dataset and model to be cached. Hybrid reports record
+the model revision and ranking settings; the keyless smoke remains BM25-only.
+
 The vendored [official scorer](https://github.com/JingbiaoMei/ATM-Bench/blob/ef4e5dff1a47ec71213a06e359f02753defa8fb1/memqa/utils/evaluator/evaluate_retrieval/comprehensive_eval.py)
 computes **recall@10** as the mean fraction of distinct gold IDs retrieved in
 the first ten results per question. The harness separately reports

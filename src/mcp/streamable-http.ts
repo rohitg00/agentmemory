@@ -48,6 +48,7 @@ type RestHandler = (req: HttpRequest<never>) => Promise<McpHttpResponse>;
 export type McpHttpDeps = {
   secret?: string;
   isKnownTool: (name: string) => boolean;
+  singleRequestTools?: ReadonlySet<string>;
   rest: Record<
     "listTools" | "callTool" | "listResources" | "readResource" | "listPrompts" | "getPrompt",
     RestHandler
@@ -265,7 +266,7 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
   return fail(METHOD_NOT_FOUND, `Method not found: ${clip(method)}`, modern ? 404 : 200);
 }
 
-function errorResponse(id: string | number | undefined, failure: Failure): McpHttpResponse {
+function errorResponse(id: string | number | null | undefined, failure: Failure): McpHttpResponse {
   const error: JsonObject = { code: failure.code, message: failure.message };
   if (failure.data !== undefined) error["data"] = failure.data;
   const body: JsonObject = { jsonrpc: "2.0", error };
@@ -311,6 +312,16 @@ export function createMcpHttpHandler(deps: McpHttpDeps): (req: HttpRequest) => P
     }
     if (message.length === 0) {
       return errorResponse(undefined, fail(INVALID_REQUEST, "Invalid JSON-RPC message: empty batch", 400));
+    }
+    // A large sibling reply can overflow the frame after a write has committed and hide its receipt.
+    if (deps.singleRequestTools) {
+      for (const entry of message) {
+        if (!isObject(entry) || !("id" in entry) || entry["method"] !== "tools/call" || !isObject(entry["params"])) continue;
+        const name = entry["params"]["name"];
+        if (typeof name === "string" && deps.singleRequestTools.has(name)) {
+          return errorResponse(null, fail(INVALID_REQUEST, `Send ${clip(name)} as a single request. Only read-only tools are allowed in a batch.`, 400));
+        }
+      }
     }
     const replies = await Promise.all(message.map((entry) => handleMessage(deps, req, entry, true)));
     const bodies = replies.filter((reply): reply is McpHttpResponse => reply !== null).map((reply) => reply.body);

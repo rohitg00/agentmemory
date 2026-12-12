@@ -26,6 +26,59 @@ Its optional lesson list accompanies mixed search only. Use `memory_lesson_recal
 for lessons and `memory_insight_list` for insights. Layer selection is separate
 from `project` and `agentId`; preserve scope filters when expanding results.
 
+## Hand off a decision to a cloud worker or scheduled bot
+
+Use a stable project name across machines. A checkout path can change on every
+job. Give each writer a distinct `agentId`. For example, a local coding agent
+can send this to `memory_save` or POST it to `/agentmemory/remember`.
+
+```json
+{
+  "content": "Quartz handoff requires a database snapshot before the maintenance window.",
+  "project": "demo/atlas",
+  "agentId": "developer"
+}
+```
+
+A cloud worker can read the developer's decisions with `agentId: "developer"`.
+A scheduled bot that needs notes from every writer in this trusted project can
+explicitly request a shared read through `memory_recall` or `/agentmemory/search`.
+
+```json
+{
+  "query": "quartz handoff",
+  "project": "demo/atlas",
+  "agentId": "*",
+  "targetLayer": "memory",
+  "format": "narrative",
+  "token_budget": 400
+}
+```
+
+Read `results` for each source's `obsId` and optional `agentId`. Expand a clipped
+note before relying on it. A bot should check live state before acting on an
+old decision, including whether the work is already complete.
+
+For a scheduled handoff on the full server, the writer can call
+`memory_signal_send` with `from`, `to`, `type: "handoff"` and the saved ID as
+`content`. On its next run, the recipient can call `memory_signal_read` with
+its own `agentId` and `unreadOnly: "true"`. Reading marks the signal read.
+Use a durable task for work that needs retries. Validate the sender and expand
+the ID under the recipient's configured project and allowed writer scope.
+A signal alone grants no permission to act.
+
+Point the standalone MCP client at the same server with `AGENTMEMORY_URL` and
+supply `AGENTMEMORY_SECRET` through the host's secret manager. Set
+`AGENTMEMORY_FORCE_PROXY=1` if an unavailable server should fail the job
+instead of letting it write to a local fallback. Use HTTPS for remote access.
+Project and agent filters are caller-selected. Isolate mutually untrusted
+users or teams behind separate stores or an access-controlled service.
+
+Keyword and vector searches now apply known agent IDs and explicit saved
+memory projects before candidate limits. Older index entries without those
+fields and session-derived projects still rely on stored-record checks after
+ranking. Those checks also run for entries with known scope.
+
 ## Original memory types
 
 Saved memories have their own `type`, such as `fact`, `preference`, or
@@ -70,6 +123,20 @@ raw narrative MCP text should parse the JSON and read `text`.
   smallest identity-bearing preview. Increase the budget or expand the reference.
 - `truncated` covers either shortened content or omitted results.
 
+With a query and a budget, narrative recall gives higher-ranked notes more
+room. When at least 360 estimated tokens remain, it reserves up to half for
+the next note. A short next note needs only its actual cost. For example,
+a budget of 1,200 typically gives three long notes 600, 300 and 300 tokens.
+A clipped narrative is a verbatim passage near matching query terms. It can
+start in the middle of the source and falls back to the beginning when no
+terms match. Selecting a passage requires no model calls.
+
+In transcripts and logs, repeated labels such as `Builder:` can dominate a
+search for that writer's decision. When a query word appears as a repeated
+line label, the preview gives more weight to less frequent matching words in
+that record. This affects only the choice of passage. Record order, scope
+and stored content stay the same.
+
 The highest-ranked match is kept first, with a preview when necessary. Packing
 preserves rank order; it does not replace a long top match with smaller,
 lower-ranked records. `matched_count: 0` means no selected matches. Empty results
@@ -109,4 +176,6 @@ budget response contract as the full server.
 Run `npm run build` followed by `npm run eval:recall`. The evaluation creates a
 fresh local iii instance, imports synthetic tool observations and saved memories,
 and checks recall through REST and MCP without model calls or personal data.
+Run `npm run eval:handoff` to check project and agent scope under load,
+shared excerpts, restricted expansion and recall after restart.
 See [evaluation setup](../eval/README.md) for engine and sandbox requirements.
