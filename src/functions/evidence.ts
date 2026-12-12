@@ -15,14 +15,26 @@ interface Passage {
 }
 
 const MAX_WIDTH = 900;
+const OPENERS = new Set("and are but can for from how our that the then they this use was what when where which who why you".split(" "));
+
+function conversationKey(record: Pick<WorkspaceRecord, "author" | "session">) {
+  return JSON.stringify([record.author, record.session]);
+}
 
 function* slices(text: string) {
   for (let start = 0; start < text.length;) {
     let end = Math.min(text.length, start + MAX_WIDTH);
     if (end < text.length) {
-      const boundary = Math.max(text.lastIndexOf("\n", end), text.lastIndexOf(" ", end));
-      if (boundary > start + MAX_WIDTH / 2) end = boundary;
       if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+      const chunk = text.slice(start, end);
+      const boundary = Math.max(chunk.lastIndexOf("\n"), chunk.lastIndexOf(" "));
+      if (boundary > MAX_WIDTH / 2) {
+        end = start + boundary;
+      } else if (/[\p{L}\p{N}./\\_-]/u.test(text[end])) {
+        // Keep identifiers intact in compact logs without spaces.
+        const tail = /[\p{L}\p{N}./\\_-]+$/u.exec(chunk);
+        if (tail?.index) end = start + tail.index;
+      }
     }
     yield { start, end, content: text.slice(start, end) };
     start = end;
@@ -37,7 +49,7 @@ function references(text: string, query: string): string[] {
   for (const match of text.matchAll(/[\p{L}\p{N}_-]{3,}/gu)) {
     const word = match[0];
     if (!known.has(word.toLowerCase()) && /[\p{Lu}\p{N}_-]/u.test(word) &&
-        text[match.index + word.length] !== ":" && (match.index > 0 || /[\p{N}_-]/u.test(word))) {
+        text[match.index + word.length] !== ":" && (match.index > 0 || !OPENERS.has(word.toLowerCase()))) {
       names.add(word);
     }
     if (names.size === 6) break;
@@ -46,7 +58,7 @@ function references(text: string, query: string): string[] {
 }
 
 export class EvidenceIndex {
-  private readonly index = new SearchIndex();
+  private readonly index = new SearchIndex({ indexType: false });
   private readonly passages = new Map<string, Passage>();
   private readonly adjacent = new Map<string, string[]>();
 
@@ -55,6 +67,7 @@ export class EvidenceIndex {
     const ordered = [...records].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     for (const record of ordered) {
       if (record.forgottenAt) continue;
+      const key = conversationKey(record);
       for (const [message, row] of record.messages.entries()) {
         const date = row.timestamp === undefined ? undefined : new Date(row.timestamp).toISOString();
         for (const slice of slices(row.content)) {
@@ -64,10 +77,10 @@ export class EvidenceIndex {
             role: row.role, message, ...slice, ...(date && { date }) });
           this.index.add({ id, sessionId: session, title: "", narrative: slice.content, type: "conversation",
             timestamp: date ?? record.createdAt, facts: [], files: [], concepts: [], importance: 5 });
-          const last = previous.get(session);
+          const last = previous.get(key);
           this.adjacent.set(id, last ? [last] : []);
           if (last) this.adjacent.get(last)!.push(id);
-          previous.set(session, id);
+          previous.set(key, id);
         }
       }
     }
@@ -91,7 +104,12 @@ export class EvidenceIndex {
         if (rank > 1) continue;
         const names = references(seed.content, query);
         if (!names.length) continue;
-        const links = this.index.search(names.join(" "), 6).filter(row => row.obsId !== seed.id);
+        const exact = new Set(names.map(word => word.toLowerCase()));
+        const links = this.index.search(names.join(" "), 6, "all", id => {
+          if (id === seed.id) return false;
+          const words = this.passages.get(id)!.content.toLowerCase().match(/[\p{L}\p{N}_-]+/gu);
+          return words?.some(word => exact.has(word)) ?? false;
+        });
         for (const [i, link] of links.entries()) {
           promote(link.obsId, weight * 0.7 * (link.score / links[0].score) / (1 + i * 0.3), seed.id, "reference");
         }
