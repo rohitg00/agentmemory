@@ -607,8 +607,16 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.match(text(hero), /No API key required/);
     assert.match(text(hero), /Claude Code saves the fix.*Codex picks up the work.*Cursor checks the change/);
     assert.match(text(hero), /src\/auth\/refresh\.ts.*npm test -- auth/);
-    assert.match(text(hero), /Agent handoff.*Viewer tour/);
-    assert.doesNotMatch(hero, /<video\b/);
+    const views = [...hero.matchAll(/<button[^>]*aria-pressed="(true|false)"[^>]*aria-controls="hero-demo"[^>]*>(.*?)<\/button>/gs)];
+    assert.deepEqual(views.map(([, pressed, label]) => [text(label).trim(), pressed]), [
+      ["Viewer tour", "true"],
+      ["Agent handoff", "false"],
+    ]);
+    assert.match(hero, /Recorded tour/);
+    assert.doesNotMatch(hero, /<video\b/, "wait for the site theme before requesting a video");
+    const agents = home.match(/<section[^>]*aria-label="Supported coding agents"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.match(agents, /href="\/agents"/);
+    assert.doesNotMatch(agents, /<button\b/);
     assert.ok(hero.replaceAll("<wbr/>", "").includes("npx skills add rohitg00/agentmemory"));
     const install = home.match(/<section id="install"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(install, /<button[^>]+id="connect-agent"[^>]+aria-expanded="false"/);

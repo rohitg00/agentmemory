@@ -22,22 +22,24 @@ function Row({ hidden }: { hidden?: boolean }) {
 }
 
 export function AgentMarquee() {
-  const [paused, setPaused] = useState(false);
+  const [held, setHeld] = useState(false);
   return (
     <section className={s.strip} aria-label="Supported coding agents">
       <div className={`wrap ${s.head}`}>
         <span className={`mono ${s.label}`}>One memory across {AGENTS.length} coding agents</span>
-        <span className={s.actions}>
-          <button type="button" className={`mono ${s.pause}`} aria-pressed={paused} onClick={() => setPaused((p) => !p)}>
-            {paused ? "Play" : "Pause"}
-          </button>
-          <Link className={`mono ${s.all}`} href="/agents">
-            See how each one connects
-          </Link>
-        </span>
+        <Link className={`mono ${s.all}`} href="/agents">
+          See how each one connects
+        </Link>
       </div>
-      <div className={s.viewport}>
-        <div className={s.track} data-paused={paused || undefined} style={{ ["--count" as string]: AGENTS.length }}>
+      <div
+        className={s.viewport}
+        onPointerDown={(event) => {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          setHeld(true);
+        }}
+        onLostPointerCapture={() => setHeld(false)}
+      >
+        <div className={s.track} data-held={held || undefined} style={{ ["--count" as string]: AGENTS.length }}>
           <Row />
           <Row hidden />
         </div>

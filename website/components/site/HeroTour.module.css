@@ -81,7 +81,7 @@
   width: 100%;
   height: auto;
   aspect-ratio: 1080 / 610;
-  background: var(--sunk);
+  background: var(--sunk) center / cover no-repeat;
 }
 
 @container (min-width: 460px) {

@@ -179,7 +179,7 @@ function siteTheme(): "light" | "dark" {
 }
 
 export function useSiteTheme() {
-  return useSyncExternalStore(subscribeToTheme, siteTheme, () => "light" as const);
+  return useSyncExternalStore(subscribeToTheme, siteTheme, () => null);
 }
 
 export function ThemeToggle({ className }: { className?: string }) {
