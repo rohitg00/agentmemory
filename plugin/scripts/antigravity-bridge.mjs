@@ -59,6 +59,7 @@ function normalizePayload(event, raw) {
 		const args = normalizeToolArgs(asObject(toolCall["args"]) ?? asObject(toolCall["toolArgs"]));
 		const rawName = firstString(toolCall["name"], toolCall["toolName"], args["ToolName"], args["toolName"]);
 		if (rawName) {
+			if (rawName === "read_file" && args["file_path"] === void 0 && typeof args["Path"] === "string") args["file_path"] = args["Path"];
 			out["tool_name"] = TOOL_NAME_MAP[rawName] ?? rawName;
 			out["native_tool_name"] = rawName;
 		}
