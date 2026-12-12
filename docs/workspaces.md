@@ -75,6 +75,62 @@ curl -fsS "$AM_URL/agentmemory/workspace" \
 
 Search returns verbatim slices of the stored, privacy-scrubbed text. The message number and UTF-16 offsets are zero-based with an exclusive end. The author is authenticated. Roles and event dates are supplied by writers. Missing dates stay absent. The same session can contain multiple disjoint matches. A result with `via` names an earlier passage that led to it through a neighboring message or a matching name or identifier. These are leads to verify. A name match establishes neither causality nor which decision is current.
 
+## Follow an answer back to the source
+
+When a result leaves a question open, request the surrounding passages. Pass its `sourceId` as `id` and copy `message` and `start` from the result. The example values below assume the match was at the beginning of the second message.
+
+```json
+{
+  "op": "get",
+  "team": "atlas",
+  "project": "release",
+  "id": "REPLACE_WITH_SOURCE_ID",
+  "window": { "message": 1, "start": 0, "before": 2, "after": 3 }
+}
+```
+
+The response contains `window.anchor`, `window.passages`, `hasBefore` and `hasAfter`. The window stays in the anchor's session. It can cross saved batches. Batches follow server creation time, then ID, then message and slice order. Each side defaults to two passages and accepts 0 through 10. Use the first or last returned passage as the next anchor. A missing slice returns 404. Omit `window` for the original batch.
+
+An agent can then search a second time for a name or identifier it found. Set `session` to restrict the search to that session, or omit it to look across this project. Set `from` and `until` to select message timestamps in Unix milliseconds. The lower bound is inclusive and the upper bound is exclusive. Undated passages are skipped when a bound is present. Pass up to 100 passage IDs in `exclude` to avoid repeating earlier results. The filters apply before the limit, including to linked neighbors and semantic matches. Every follow-up checks the current grants. Set a call and context budget in the caller.
+
+## Search across conversations
+
+Set `"groupBy": "session"` when the question spans several conversations. For example, send `{"op":"search","project":"release","query":"billing dates","groupBy":"session","limit":5}` to get up to five different sessions. The default search can return several passages from one session.
+
+With grouping, lexical search combines two rankings using reciprocal rank fusion with a constant of 60. One ranks each session by its strongest matching passage. The other searches all eligible text in each session together. Both honor time and exclusion filters. The result still points to a single passage you can inspect with a window. Follow up with `session` and omit `groupBy` to find more evidence in that conversation.
+
+Hybrid search uses the grouped lexical order for its ranking bonus and keeps the best final passage per session before applying the limit. In a large project the candidate pool is then up to 100 separate sessions. Grouping builds a second text index on demand. Filtered searches rebuild it for the selected passages.
+
+## Correct a decision
+
+A writer can attach an optional `summary` of up to 2,048 characters when saving a batch. It is scrubbed with the message text. Search indexes it with the first passage and returns it separately from the original content. Summaries are supplied by the writer. Verify them against the stored messages.
+
+To replace a batch, save a new event with a new `eventId` and set `supersedes` to the earlier batch ID. This operation requires both `write` and `forget` in a shared team. Two different corrections of the same batch cannot both succeed. The second returns 409. Retry the same correction with the same event ID and payload for idempotent delivery.
+
+Search and windows use only current batches. A direct `get` of a superseded batch includes `supersededBy` beside `record`. Follow the link to find the replacement. A window anchored on the outdated batch returns 409. Export includes live historical versions with their replacement IDs. Forgetting a replacement removes its text and summary and retains the link on its tombstone, so earlier decisions stay superseded. A link can point to a forgotten record. Correcting a batch keeps the historical text available by ID. To remove that text, forget the corresponding version explicitly.
+
+## Use local semantic search
+
+The default `lexical` ranking needs no model. For semantic matches, start the [optional Python worker](../examples/workers/python/embed.py) on the trusted engine. It uses the CPU, verifies the model and tokenizer by SHA-256 and sends no text to a model service. Download the two files once. Set the engine URL and namespace to match the daemon. The values below are the defaults for port 3111.
+
+```sh
+export AGENTMEMORY_EMBED_DIR="$HOME/.agentmemory/models/bge-small-en-v1.5"
+mkdir -p "$AGENTMEMORY_EMBED_DIR"
+base=https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/aa8f8b060edb00e03bfdd08813a2949946c8ba55
+for file in model_optimized.onnx tokenizer.json; do
+  curl -fsSL "$base/$file" -o "$AGENTMEMORY_EMBED_DIR/$file" || exit 1
+done
+export AGENTMEMORY_III_URL=ws://127.0.0.1:49134
+export AGENTMEMORY_III_NAMESPACE=agentmemory-3111
+uv run --python 3.12 examples/workers/python/embed.py
+```
+
+Send `{"op":"search","project":"release","query":"cycling","ranking":"hybrid","limit":5}` to the workspace endpoint. The same option works with `workspace_search` over either MCP transport. A hybrid request with candidates returns 503 if the embedding worker fails. To retry with word matches only, request `ranking: "lexical"`.
+
+Hybrid search ranks up to 1,024 passages totaling at most 131,072 UTF-16 code units after filters by cosine similarity plus a bounded bonus for the leading 100 lexical matches. With expansion enabled, a strong adjacent match by a different role can also raise a short reply in the ranking. This uses the original scores once and never brings back excluded passages. For larger scopes hybrid search reorders only those 100 lexical matches. It applies the requested limit last. A high similarity does not establish that a claim is true. Check the original source. The first search can take several seconds. Passage vectors stay in the scoped in-memory index until a write, deletion, eviction or restart. Queries are embedded on each request.
+
+A trusted worker written in any language can register `workspace::embed` with the same iii namespace. Its input is `{texts: string[]}` with 1 to 32 scrubbed texts. Return `{model: string, vectors: number[][]}` in input order. Each vector needs 1 to 4,096 finite coordinates and a nonzero norm. Give each model and preprocessing configuration its own stable identifier. Only run workers authorized to process private text for the whole instance. The caller cannot select an endpoint or a worker.
+
 ## Scheduled work and handoff
 
 A scheduled job stores an instruction and an execution window. A bot or cloud worker calls `claim` from its existing scheduler. The memory server never executes instructions or contacts a model on its own. For private work, the principal owns the queue. For a shared project, give the coordinator `schedule`, `steer`, `cancel` and `read`. Give workers `run`. A worker with this grant can see a claimed job and its latest checkpoint but has no general memory access unless separately granted.

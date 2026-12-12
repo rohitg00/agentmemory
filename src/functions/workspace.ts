@@ -62,11 +62,40 @@ export function workspaceRequest(authorization: unknown, body: unknown) {
   if (!tokenHash) return;
   const parsed = input.safeParse(body);
   if (!parsed.success) return null;
-  return { tokenHash, request: parsed.data };
+  const request = parsed.data;
+  if (request.op === "search" && request.from !== undefined && request.until !== undefined &&
+      request.from >= request.until) return null;
+  return { tokenHash, request };
+}
+
+class WorkspaceHistory {
+  readonly supersededBy = new Map<string, string>();
+  readonly records: WorkspaceRecord[];
+  private current?: EvidenceIndex;
+
+  constructor(rows: WorkspaceRecord[]) {
+    for (const row of rows) {
+      // A forgotten correction must never bring back the earlier decision.
+      if (row.supersedes) this.supersededBy.set(row.supersedes, row.id);
+    }
+    this.records = rows.filter(row => !row.forgottenAt);
+  }
+
+  get index() {
+    return this.current ??= new EvidenceIndex(this.records.filter(row => !this.supersededBy.has(row.id)));
+  }
 }
 
 export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
-  const cache = new Map<string, EvidenceIndex>();
+  const cache = new Map<string, WorkspaceHistory>();
+  async function history(scope: string) {
+    const hit = cache.get(scope);
+    if (hit) return hit;
+    const snapshot = new WorkspaceHistory(await collectAll<WorkspaceRecord>(kv, scope));
+    if (cache.size >= 16) cache.delete(cache.keys().next().value!);
+    cache.set(scope, snapshot);
+    return snapshot;
+  }
   sdk.registerFunction("mem::workspace", async ({ tokenHash, request }: NonNullable<ReturnType<typeof workspaceRequest>>) => {
     const actor = await principal(tokenHash).catch(() => null);
     if (actor === null) return error(503, "Workspace policy unavailable");
@@ -74,14 +103,19 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
     const scope = KV.workspace(digest(JSON.stringify([
       request.team ? "team" : "private", request.team ?? actor.id, request.project,
     ])));
-    return withKeyedLock(scope, async () => {
-      // A queued request must not inherit a grant that has since been revoked.
+    const checkGrant = async () => {
       const current = await principal(tokenHash).catch(() => null);
       if (!current || current.id !== actor.id) return error(401, "Unauthorized");
-      const required = requiredPermission[request.op];
-      if (request.team && !current.grants.some(g => g.team === request.team && g.permissions.includes(required))) {
-        return error(403, "Permission denied");
-      }
+      if (!request.team) return;
+      const has = (right: z.infer<typeof permission>) => current.grants.some(
+        g => g.team === request.team && g.permissions.includes(right),
+      );
+      if (!has(requiredPermission[request.op])) return error(403, "Permission denied");
+      if (request.op === "save" && request.supersedes && !has("forget")) return error(403, "Permission denied");
+    };
+    return withKeyedLock(scope, async () => {
+      const denied = await checkGrant();
+      if (denied) return denied;
 
       if (request.op === "save") {
         const messages = request.messages.map(row => ({
@@ -91,7 +125,11 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
           ? "evt_" + digest(JSON.stringify([scope, actor.id, request.eventId]))
           : generateId("note");
         const session = stripPrivateData(request.session ?? id);
-        const fingerprint = digest(JSON.stringify([session, messages]));
+        const summary = request.summary === undefined ? undefined : stripPrivateData(request.summary);
+        const supersedes = request.supersedes;
+        const fingerprint = digest(JSON.stringify(
+          summary === undefined && !supersedes ? [session, messages] : [session, messages, summary, supersedes],
+        ));
         if (request.eventId) {
           const previous = await kv.get<WorkspaceRecord>(scope, id);
           if (previous?.forgottenAt) return error(410, "Record forgotten");
@@ -99,8 +137,13 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
             ? { status_code: 200, body: { id, replay: true } }
             : error(409, "Event conflicts with an earlier write");
         }
+        if (supersedes) {
+          const target = await kv.get<WorkspaceRecord>(scope, supersedes);
+          if (!target || target.forgottenAt) return error(404, "Record not found");
+          if ((await history(scope)).supersededBy.has(supersedes)) return error(409, "Record already superseded");
+        }
         const record: WorkspaceRecord = { id, author: actor.id, session, fingerprint, messages,
-          createdAt: new Date().toISOString() };
+          ...(summary && { summary }), ...(supersedes && { supersedes }), createdAt: new Date().toISOString() };
         cache.delete(scope);
         await kv.set(scope, id, record);
         await recordAudit(kv, "remember", "mem::workspace", [id], {}, undefined, actor.id);
@@ -110,10 +153,18 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
       if (request.op === "get" || request.op === "forget") {
         const row = await kv.get<WorkspaceRecord>(scope, request.id);
         if (!row || row.forgottenAt) return error(404, "Record not found");
-        if (request.op === "get") return { status_code: 200, body: { record: row } };
-        // Retain only a tombstone so a delayed retry cannot resurrect forgotten text.
+        if (request.op === "get") {
+          const snapshot = await history(scope);
+          const supersededBy = snapshot.supersededBy.get(row.id);
+          if (!request.window) return { status_code: 200, body: { record: row, ...(supersededBy && { supersededBy }) } };
+          if (supersededBy) return error(409, "Record superseded");
+          const window = snapshot.index.window(row.id, request.window);
+          if (!window) return error(404, "Passage not found");
+          return { status_code: 200, body: { window } };
+        }
         cache.delete(scope);
-        await kv.set(scope, row.id, { id: row.id, forgottenAt: new Date().toISOString() });
+        await kv.set(scope, row.id, { id: row.id, forgottenAt: new Date().toISOString(),
+          ...(row.supersedes && { supersedes: row.supersedes }) });
         await recordAudit(kv, "forget", "mem::workspace", [row.id], {}, undefined, actor.id);
         return { status_code: 200, body: { id: row.id } };
       }
@@ -121,19 +172,25 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
       if (request.op !== "search" && request.op !== "export") {
         return runJob(kv, KV.workspaceJobs(scope), actor.id, request);
       }
-      const records = async () => (await collectAll<WorkspaceRecord>(kv, scope)).filter(r => !r.forgottenAt);
+      const snapshot = await history(scope);
       if (request.op === "export") {
-        const data = await records();
+        const data = snapshot.records.map(row => {
+          const supersededBy = snapshot.supersededBy.get(row.id);
+          return supersededBy ? { ...row, supersededBy } : row;
+        });
         await recordAudit(kv, "export", "mem::workspace", [], { count: data.length }, undefined, actor.id);
         return { status_code: 200, body: { records: data } };
       }
-      let index = cache.get(scope);
-      if (!index) {
-        index = new EvidenceIndex(await records());
-        if (cache.size >= 16) cache.delete(cache.keys().next().value!);
-        cache.set(scope, index);
+      const index = snapshot.index;
+      if (request.ranking === "hybrid") {
+        try {
+          const results = await index.hybrid(sdk, stripPrivateData(request.query), request.limit, request.expand, request);
+          return (await checkGrant()) ?? { status_code: 200, body: { results } };
+        } catch {
+          return error(503, "Workspace embedding worker unavailable");
+        }
       }
-      return { status_code: 200, body: { results: index.search(request.query, request.limit, request.expand) } };
+      return { status_code: 200, body: { results: index.search(request.query, request.limit, request.expand, request) } };
     });
   });
 }

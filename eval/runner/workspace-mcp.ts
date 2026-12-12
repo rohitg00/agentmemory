@@ -80,6 +80,21 @@ try {
     const search = tool("workspace_search", { query: "Zephyr" });
     const hits = read((await remote("tools/call", search)).result);
     assert.equal(hits.results[0].sourceId, saved.id);
+    const hit = hits.results[0];
+    const window = tool("workspace_get", { id: hit.sourceId, window: { message: hit.message, start: hit.start } });
+    const nearby = read((await remote("tools/call", window)).result);
+    assert.deepEqual(nearby, read(await call("tools/call", window)));
+    assert.equal(nearby.window.passages[0].content, "Ship Zephyr");
+    const followUp = tool("workspace_search", { query: "Zephyr", exclude: [hit.id], session: hit.session });
+    assert.deepEqual(read((await remote("tools/call", followUp)).result).results, []);
+    assert.deepEqual(read(await call("tools/call", followUp)).results, []);
+    const more = tool("workspace_save", { session: hit.session, messages: [{ role: "assistant", content: "Zephyr arrived" }] });
+    read(await call("tools/call", more));
+    const grouped = tool("workspace_search", { query: "Zephyr", groupBy: "session" });
+    assert.equal(read(await call("tools/call", search)).results.length, 2);
+    const sessions = read((await remote("tools/call", grouped)).result);
+    assert.equal(sessions.results.length, 1);
+    assert.deepEqual(sessions, read(await call("tools/call", grouped)));
     assert.ok((await remote("tools/call", tool("workspace_search", { query: "x", op: "export" }))).result.isError);
     console.log("pass isolated inventory, grant enforcement and stdio write to HTTP recall");
 
