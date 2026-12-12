@@ -451,6 +451,27 @@ describe("Export/Import Functions", () => {
     expect(await dest.kv.get(KV.observations(legacySession.id), id)).toEqual(saved.observations[legacySession.id][0]);
   });
 
+  it.each([undefined, "repaired-event-001"])("repairs a failed durable location write with a warm search index (%s)", async (eventId) => {
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    const id = (await src.tool(legacySession, legacySession.project, eventId)).body.observationId;
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    getSearchIndex().clear();
+    const dest = passiveStore();
+    const set = dest.kv.set;
+    const write = vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, data) => {
+      if (scope.startsWith("mem:idx:obs:") && key === id) throw new Error("location write failed");
+      return set(scope, key, data);
+    });
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 1 });
+    write.mockRestore();
+    expect(await lookupObservationSession(dest.kv as never, id)).toBeNull();
+    expect(getSearchIndex().sessionOf(id)).toBe(legacySession.id);
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+    expect(await lookupObservationSession(dest.kv as never, id)).toBe(legacySession.id);
+    expect(getSearchIndex().sessionOf(id)).toBe(legacySession.id);
+  });
+
   it("repairs a missing passive tool location when the owner lookup returns null", async () => {
     const dest = passiveStore();
     await dest.load(legacyBackup);

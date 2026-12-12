@@ -1207,14 +1207,18 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             if (existing) {
               stats.skipped++;
               if (existing.id !== o.id || existing.sessionId !== sessionId || existing.captureKey !== o.captureKey) return;
-              if (!isCaptureKey(o.captureKey)) {
-                // A later session can fail after this binding was published but before deferred indexing.
-                // Only repair a missing location for the identical tool rows validated above.
-                if (!passive || getSearchIndex().has(o.id)) return;
-                // A failed ownership read must never authorize a new location.
+              if (passive && !receipt) {
+                // A previous attempt can publish either index without the other.
+                // Repair only missing locations for the identical rows validated above.
+                const index = getSearchIndex();
+                if (index.has(o.id) && index.sessionOf(o.id) !== sessionId) return;
                 const owner = await lookupObservationSession(kv, o.id, { throwOnError: true });
                 if (owner !== null && owner !== sessionId) return;
-              } else if (!receipt && getSearchIndex().sessionOf(o.id) === sessionId) return;
+                if (index.sessionOf(o.id) === sessionId) {
+                  if (owner === null) await indexObservationSession(kv, o.id, sessionId);
+                  return;
+                }
+              } else if (!isCaptureKey(o.captureKey) || (!receipt && getSearchIndex().sessionOf(o.id) === sessionId)) return;
             } else {
               await kv.set(KV.observations(sessionId), o.id, o);
               stats.observations++;
