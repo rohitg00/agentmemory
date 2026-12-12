@@ -185,12 +185,13 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
       if (request.ranking === "hybrid") {
         try {
           const results = await index.hybrid(sdk, stripPrivateData(request.query), request.limit, request.expand, request);
-          return (await checkGrant()) ?? { status_code: 200, body: { results } };
+          return (await checkGrant()) ?? { status_code: 200, body: { indexedSessions: index.indexedSessions, results } };
         } catch {
           return error(503, "Workspace embedding worker unavailable");
         }
       }
-      return { status_code: 200, body: { results: index.search(request.query, request.limit, request.expand, request) } };
+      return { status_code: 200, body: { indexedSessions: index.indexedSessions,
+        results: index.search(request.query, request.limit, request.expand, request) } };
     });
   });
 }

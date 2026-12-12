@@ -6,12 +6,13 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createAgentMemoryAdapter } from "./adapters/agentmemory.js";
+import { WorkspaceAdapter, workspaceMode, workspaceReceipt } from "./adapters/workspace.js";
 import { fingerprint, repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
 import { redact } from "./qa/llm.js";
 import { ensureEngine, ensurePython, ensureRelease } from "./qa/dolphinbench/release.js";
 import { startSandbox } from "./sandbox.js";
-import type { RankedDoc, Session } from "./types.js";
+import type { Adapter, RankedDoc, Session } from "./types.js";
 
 const JUDGE = "gpt-5.6-sol";
 const PERSONA = "morgan";
@@ -22,13 +23,15 @@ const workerPath = fileURLToPath(new URL("./qa/dolphinbench/worker.py", import.m
 
 export function parseDolphinArgs(args: string[]) {
   const { values } = parseArgs({ args, options: {
+    adapter: { type: "string" },
     smoke: { type: "boolean", default: false },
     k: { type: "string", default: "10" },
     out: { type: "string" },
   } });
   const k = Number(values.k);
   if (!Number.isInteger(k) || k < 1 || k > 100) throw new Error("--k must be an integer from 1 to 100");
-  return { smoke: values.smoke, k, out: values.out };
+  const mode = workspaceMode(values.adapter);
+  return { smoke: values.smoke, k, out: values.out, ...(mode && { mode }) };
 }
 
 export function azureOrigin(value: string): string {
@@ -84,7 +87,7 @@ type WorkerMessage =
   | { action: "receipt"; receipt: Receipt };
 
 async function run(args: string[]) {
-  const { smoke, k, out } = parseDolphinArgs(args);
+  const { smoke, k, out, mode } = parseDolphinArgs(args);
   const apiKey = smoke ? "" : process.env.AZURE_OPENAI_API_KEY;
   const endpoint = smoke ? "" : process.env.AZURE_OPENAI_ENDPOINT;
   if (!smoke && (!apiKey || !endpoint)) {
@@ -112,12 +115,13 @@ async function run(args: string[]) {
   const planned = smoke ? 1 : MAX_PUBLISHED_TESTS;
   const selection = smoke ? { persona: PERSONA, historyMessages: SMOKE_MESSAGES, testId: SMOKE_TEST } : "all";
   const controller = new AbortController();
-  const agentmemoryAdapter = createAgentMemoryAdapter(() => startSandbox(controller.signal));
+  const start = () => startSandbox(controller.signal);
+  const agentmemoryAdapter: Adapter = mode ? new WorkspaceAdapter(mode, start) : createAgentMemoryAdapter(start);
   const manifest = { benchmark: "DolphinBench", startedAt, command, source, dataset: release.dataset, smoke, selection,
     model: { answer, judge: smoke ? null : JUDGE, judgeReasoning: smoke ? null : "medium", endpoint: origin },
     runtime: { python: execFileSync(python, ["--version"], { encoding: "utf8" }).trim(),
       pythonPackages: execFileSync(python, ["-m", "pip", "freeze", "--all"], { encoding: "utf8" }).trim().split("\n") },
-    runner: { adapter: agentmemoryAdapter.name, k, maxAgentTurns: 12 }, planned };
+    runner: { adapter: agentmemoryAdapter.name, ...workspaceReceipt(agentmemoryAdapter), k, maxAgentTurns: 12 }, planned };
   writeFileSync(join(directory, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   const receiptsPath = join(directory, "receipts.ndjson");
   writeFileSync(receiptsPath, "");

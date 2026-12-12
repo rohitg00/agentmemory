@@ -62,16 +62,20 @@ export function scoreAtmRetrieval(details: RetrievalDetail[]) {
 
 export async function retrieveAtmBench(sessions: Session[], questions: AtmQuestion[], adapter: Adapter = bm25Adapter): Promise<RetrievalDetail[]> {
   const state = await adapter.init(sessions);
-  const details: RetrievalDetail[] = [];
-  for (const item of questions) {
-    const ranked = await adapter.query(item.question, state, TOP_K);
-    details.push({
-      question_id: item.id,
-      question_type: item.type,
-      evidence_modality: item.modality,
-      gt_evidence_ids: item.evidenceIds,
-      retrieval_ids: ranked.map((row) => row.sessionId),
-    });
+  try {
+    const details: RetrievalDetail[] = [];
+    for (const item of questions) {
+      const ranked = await adapter.query(item.question, state, TOP_K);
+      details.push({
+        question_id: item.id,
+        question_type: item.type,
+        evidence_modality: item.modality,
+        gt_evidence_ids: item.evidenceIds,
+        retrieval_ids: ranked.map((row) => row.sessionId),
+      });
+    }
+    return details;
+  } finally {
+    await adapter.teardown?.(state);
   }
-  return details;
 }

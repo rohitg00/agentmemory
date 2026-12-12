@@ -114,6 +114,10 @@ export class EvidenceIndex {
     }
   }
 
+  get indexedSessions() {
+    return this.sessions.size;
+  }
+
   window(sourceId: string, anchor: { message: number; start: number; before: number; after: number }) {
     const id = [sourceId, anchor.message, anchor.start].join(".");
     const passage = this.passages.get(id);

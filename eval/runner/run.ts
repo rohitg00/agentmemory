@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { WorkspaceAdapter, withWorkspaceRun, workspaceReceipt } from "./adapters/workspace.js";
 import { aggregate, scoreQuestion } from "./score.js";
 import { fingerprint, fileDigest } from "./fingerprint.js";
 import { validateQuestion } from "./load.js";
@@ -23,6 +24,10 @@ function errorText(error: unknown): string {
 }
 
 export async function runEvaluation(options: RunOptions): Promise<ScoreRow[]> {
+  return withWorkspaceRun(options.adapters, adapters => evaluateQuestions({ ...options, adapters }));
+}
+
+async function evaluateQuestions(options: RunOptions): Promise<ScoreRow[]> {
   const { adapters, k } = options;
   const questions = options.questions.map(validateQuestion);
   if (!questions.length || !adapters.length) throw new Error("A run needs questions and adapters");
@@ -39,12 +44,13 @@ export async function runEvaluation(options: RunOptions): Promise<ScoreRow[]> {
     benchmark: options.benchmark,
     scope: "supplied-session retrieval; no reader, judge, or capture-quality score",
     startedAt: new Date().toISOString(),
-    source: fingerprint(adapters.some((a) => a.name === "agentmemory-http-bm25")),
+    source: fingerprint(adapters.some((a) => a instanceof WorkspaceAdapter || a.name === "agentmemory-http-bm25")),
     datasetFiles: options.datasetFiles.map((path) => ({ name: path.split(/[\\/]/).pop(), sha256: fileDigest(path) })),
     datasetSha256: createHash("sha256").update(JSON.stringify(options.datasetFiles.map(fileDigest))).digest("hex"),
     selectedQuestionIds: questions.map((q) => q.id),
     coalescedRepeatedSources: questions.reduce((count, q) => count + (q.coalescedSources ?? 0), 0),
     adapters: adapters.map((a) => a.name),
+    workspaces: adapters.filter(a => a instanceof WorkspaceAdapter).map(a => ({ name: a.name, ...workspaceReceipt(a) })),
     k,
     retrievalUnit: "top k distinct source sessions",
     config: options.config ?? {},

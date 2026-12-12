@@ -2,6 +2,54 @@
 
 Development evaluations for retrieval and persistent-memory behavior. These are separate from end-to-end answer accuracy, agent task success, and competitor rankings. Current component results are in the [2026-10-28 retrieval report](../docs/benchmarks/2026-10-28-retrieval-evaluation.md). The [2026-10-09 baseline](../docs/benchmarks/2026-10-09-evaluation-baseline.md) preserves the earlier runtime results and failures.
 
+## Test workspaces across all eight benchmarks
+
+```sh
+npm run eval:workspace:smoke -- --adapter workspace-session
+```
+
+This runs LongMemEval-S, LoCoMo, BEAM, MemoryAgentBench, PersonaMem, DolphinBench,
+ATM-Bench and EnterpriseRAG-Bench through an authenticated, disposable local server.
+The suite passes no provider keys to its children. It uses fixtures or small samples
+with local stubs for generation and judging. The first run may fetch pinned public
+data, Python dependencies and the iii binary. Inspect `checks.json` and each
+runner's receipts. Passing smoke tests checks the wiring and is insufficient for
+an answer-quality or leaderboard claim.
+
+| Adapter | Ranking | Selection |
+| --- | --- | --- |
+| `workspace` | Lexical | First passage per source from up to 100 hits |
+| `workspace-session` | Lexical | Server groups and ranks sessions |
+| `workspace-hybrid` | Local MiniLM and lexical | First passage per source from up to 100 hits |
+| `workspace-hybrid-session` | Local MiniLM and lexical | Server groups hybrid hits by session |
+
+The hybrid adapters require the cached q8 model from the ATM-Bench
+`--local-hybrid` run below. They reject missing local weights or a missing worker.
+Every source keeps its original benchmark ID in the runner. Only opaque keys
+go into the session and event ID fields. Source text uses the same date prefix
+as the HTTP baseline. Messages over 128,000 characters are split within one
+session. Queries over 4,096 characters use reciprocal rank fusion across windows
+with a constant of 60. The runner checks the indexed session count and verifies
+the source and session of every hit before hydrating the original benchmark
+context. A fresh project isolates each history, including PersonaMem prefixes.
+The QA and retrieval loops restart their disposable host after 32 histories.
+
+Use `--adapter` on any individual QA runner or `--adapters` on the LongMemEval
+retrieval runner. The original defaults are unchanged. For example, after
+building and caching the data, run
+
+```sh
+npm run eval:longmemeval -- --data eval/data/longmemeval/longmemeval_s_cleaned.json --adapters bm25,workspace-session --k 5
+npm run eval:locomo -- --offline --mock --adapter workspace-session
+npm run eval:atmbench -- --offline --adapter workspace-session
+npm run eval:enterpriseragbench -- --estimate --adapter workspace-session
+```
+
+The EnterpriseRAG estimate scans the corpus and indexes the upstream sample.
+The full run still requires explicit budget approval. The workspace path keeps
+the same title and body limits as the import baseline. It saves the latest
+document version, then verifies the number of indexed sessions before searching.
+
 ## Run locally
 
 ```sh
