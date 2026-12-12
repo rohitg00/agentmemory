@@ -59,12 +59,10 @@
   border-radius: inherit;
   object-fit: contain;
   filter: none;
-  opacity: 0;
   background: #fff;
   box-shadow: inset 0 0 0 1px #21201d14;
 }
 
-.mark img[data-loaded] { opacity: 1; }
 .mark img[hidden] { display: none; }
 
 .panel {

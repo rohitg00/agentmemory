@@ -23,7 +23,7 @@ export default function Page() {
         <GuideHeader
           eyebrow="Use cases"
           title="Memory at work"
-          lede="Follow a login fix from Claude Code to Cursor or Codex. Switch examples to see how a new session picks up a task, a project rule or a past decision."
+          lede="Follow a login fix from Claude Code to Grok Build or Codex. Switch examples to see how a new session picks up a task, a project rule or a past decision."
         >
           <a href="#wild">User feedback <span aria-hidden="true">↓</span></a>
           <a href="/agents">Connect your agent <span aria-hidden="true">→</span></a>

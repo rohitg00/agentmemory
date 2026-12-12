@@ -4,6 +4,8 @@ import { COMPETITORS } from "./compare";
 import {
   AGENTS,
   AGENT_INSTALL_PROMPT,
+  agentCommand,
+  agentId,
   CLI_BIN,
   CONTACT_URL,
   FAQ,
@@ -69,7 +71,7 @@ export function llmsTxt(): string {
     "**When to use agentmemory**",
     "",
     "- A coding agent should remember decisions, fixes, conventions and file history from earlier sessions instead of starting from an empty context.",
-    "- Several agents on one machine (for example Claude Code, Codex CLI and Cursor) should share one memory.",
+    "- Several agents on one machine (for example Claude Code, Codex CLI and Grok Build) should share one memory.",
     "- For local search without a model key, use the default keyword index. Set `EMBEDDING_PROVIDER=local` for on-device semantic recall. Remote storage and model providers receive the data they process.",
     "- Not a fit when you need a hosted memory API: agentmemory has no hosted tier, so the user runs the server.",
     "",
@@ -85,6 +87,7 @@ export function llmsTxt(): string {
     "",
     "## Pages",
     "",
+    `- [Agent setup guides](${SITE_URL}/agents) for ${AGENTS.length} agents and clients, including Grok Build and Antigravity CLI`,
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
     `- [Benchmarks](${SITE_URL}/benchmarks) with local results and [source revisions](${SITE_URL}/benchmark-runs.json)`,
     `- [Research](${SITE_URL}/research): engineering notes, methods and measurements, each number linked to its source`,
@@ -132,8 +135,10 @@ export function llmsFullTxt(): string {
   const summary = evaluationProse();
   const plugins = AGENTS.filter((a) => a.support === "plugin");
   const others = AGENTS.filter((a) => a.support !== "plugin");
-  const agentLine = (a: (typeof AGENTS)[number]) =>
-    `- ${a.name}: ${a.detail}${a.connect ? `. Connect with \`${INSTALL_CMD} connect ${a.connect}\`` : ""}`;
+  const agentLine = (a: (typeof AGENTS)[number]) => {
+    const command = agentCommand(a);
+    return `- [${a.name}](${SITE_URL}/agents#agent/${agentId(a)}): ${a.detail}${command ? ` Run \`${command}\`` : ""}`;
+  };
   return [
     "# agentmemory",
     "",
@@ -177,7 +182,7 @@ export function llmsFullTxt(): string {
     "",
     "## Agents",
     "",
-    `Native plugins (${plugins.length}): capture requires an installed plugin or hooks. Use --with-hooks where hook capture is opt-in.`,
+    `Native integrations (${plugins.length}): capture requires an installed plugin or hooks. Use --with-hooks where hook capture is opt-in.`,
     "",
     ...plugins.map(agentLine),
     "",

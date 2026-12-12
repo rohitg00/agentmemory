@@ -605,7 +605,7 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.match(text(hero), /persistent memory across your agents/);
     assert.match(hero, /Copy install command.*?Copy skills command/s);
     assert.match(text(hero), /No API key required/);
-    assert.match(text(hero), /Claude Code saves the fix.*Codex picks up the work.*Cursor checks the change/);
+    assert.match(text(hero), /Claude Code saves the fix.*Codex picks up the work.*Grok Build checks the change/);
     assert.match(text(hero), /src\/auth\/refresh\.ts.*npm test -- auth/);
     const views = [...hero.matchAll(/<button[^>]*aria-pressed="(true|false)"[^>]*aria-controls="hero-demo"[^>]*>(.*?)<\/button>/gs)];
     assert.deepEqual(views.map(([, pressed, label]) => [text(label).trim(), pressed]), [
@@ -614,7 +614,7 @@ describe("structured data, canonical URLs and discovery", () => {
     ]);
     assert.match(hero, /Recorded tour/);
     assert.doesNotMatch(hero, /<video\b/, "wait for the site theme before requesting a video");
-    const agents = home.match(/<section[^>]*aria-label="Supported coding agents"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const agents = home.match(/<section[^>]*aria-label="Supported agents and clients"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(agents, /href="\/agents"/);
     assert.doesNotMatch(agents, /<button\b/);
     assert.ok(hero.replaceAll("<wbr/>", "").includes("npx skills add rohitg00/agentmemory"));
@@ -635,6 +635,29 @@ describe("structured data, canonical URLs and discovery", () => {
     }
     assert.match(directory, /id="client-examples"/);
     assert.deepEqual(new Set(commands), new Set(options));
+    const ids = (html) => [...html.matchAll(/data-agent="([^"]+)"/g)].map((m) => m[1]);
+    const entries = ids(directory);
+    assert.equal(entries.length, new Set(entries).size);
+    assert.ok(entries.length >= 50);
+    assert.deepEqual(ids(install), entries);
+    assert.ok(text(agents).includes(`${Math.floor(entries.length / 10) * 10}+ agents and clients`));
+    assert.ok(text(agents).includes(`Browse all ${entries.length} setups`));
+    assert.match(text(agents), /Grok Build.*Antigravity CLI/);
+    assert.doesNotMatch(text(agents), /Gemini CLI|Cursor/);
+    for (const id of ["grok-build", "grok-build-tui", "antigravity", "antigravity-cli", "vs-code", "amp"]) {
+      assert.ok(entries.includes(id), id);
+    }
+    const reference = readFileSync(join(repoRoot, "plugin/skills/agentmemory-agents/REFERENCE.md"), "utf8");
+    const adapters = [...reference.matchAll(/^\| [^|]+ \| \`([^\`]+)\` \|/gm)].map((m) => m[1]);
+    // OpenHuman has manual REST setup. Legacy Gemini CLI lives inside the Antigravity CLI guide.
+    assert.deepEqual(new Set(commands.map((cmd) => cmd.split(" ")[0])),
+      new Set(adapters.filter((id) => id !== "openhuman" && id !== "gemini-cli")));
+    const guide = await (await get("/llms-full.txt")).text();
+    for (const id of entries) assert.ok(guide.includes("/agents#agent/" + id + ")"), id);
+    assert.match(guide, /Grok Build\].*connect cursor`/);
+    assert.match(guide, /Grok Build TUI\].*grok mcp add agentmemory -- npx -y @agentmemory\/mcp/);
+    assert.match(guide, /Antigravity CLI\].*connect antigravity-cli --with-hooks/);
+    assert.doesNotMatch(guide, /@latest connect grok/);
     assert.ok(install.includes('aria-label="Copy npx -y @agentmemory/agentmemory@latest connect ' + options[0] + '"'));
     assert.match(install, /<details[^>]*id="client-examples"/);
     assert.doesNotMatch(install, /<details[^>]* open/);

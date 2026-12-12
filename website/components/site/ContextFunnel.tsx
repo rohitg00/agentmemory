@@ -118,7 +118,7 @@ export function ContextFunnel() {
             </div>
           </div>
           <p className={s.note}>
-            Illustrative token estimates for previews from Claude Code, Cursor and Codex.
+            Illustrative token estimates for previews from Claude Code, Grok Build and Codex.
             The full records stay in memory.
           </p>
         </div>

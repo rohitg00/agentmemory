@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AGENTS, INSTALL_CMD, type Agent } from "@/lib/site";
+import { AGENTS, INSTALL_CMD, agentCommand, agentId, type Agent } from "@/lib/site";
 import { MCP_JSON } from "@/lib/rest";
-import { AgentMark, normalize } from "./AgentPicker";
+import { AgentMark, matchesAgent } from "./AgentPicker";
 import { ClientExamples, MemorySkills, REST_CURL } from "./Install";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
@@ -15,12 +15,12 @@ const filters = [
   { id: "mcp", label: "MCP" },
   { id: "rest", label: "REST" },
 ] as const;
-const agentId = (agent: Agent) => agent.connect?.split(" ")[0] ?? agent.name.toLowerCase().replaceAll(" ", "-");
 
 function Setup({ agent }: { agent: Agent }) {
   const rest = agent.support === "rest";
   const type = rest ? "REST" : "MCP";
-  const config = rest ? REST_CURL : MCP_JSON;
+  const config = rest ? REST_CURL : agent.config ?? MCP_JSON;
+  const command = agentCommand(agent);
   return (
     <article key={agent.name} className={s.guide} aria-labelledby="selected-agent">
       <header>
@@ -30,7 +30,7 @@ function Setup({ agent }: { agent: Agent }) {
           <p>{agent.detail}</p>
         </div>
         <a className={s.external} href={agent.href} target="_blank" rel="noreferrer" aria-label={`Visit ${agent.name}`}>
-          Website <span aria-hidden="true">↗</span>
+          {agent.config || agent.command || agent.href.includes("/docs/") ? "Docs" : "Website"} <span aria-hidden="true">↗</span>
         </a>
       </header>
       <ol>
@@ -40,18 +40,29 @@ function Setup({ agent }: { agent: Agent }) {
           <ShellCommand command={INSTALL_CMD} />
         </li>
         <li>
-          {agent.connect ? (
+          {command ? (
             <>
               <h3>Connect {agent.name}</h3>
-              <p>{agent.connect.includes("--with-hooks")
+              {agent.connect && <p>{agent.connect.includes("--with-hooks")
                 ? "This command enables capture hooks. Review the changes before you confirm."
-                : "If you already chose this agent during setup, skip this command."}</p>
-              <ShellCommand command={`${INSTALL_CMD} connect ${agent.connect}`} />
+                : "If you already chose this agent during setup, skip this command."}</p>}
+              <ShellCommand command={command} />
+              {agent.connect === "cursor" && (
+                <p>For capture, follow the <a href="https://github.com/rohitg00/agentmemory/tree/main/integrations/cursor">desktop plugin guide ↗</a>. In a terminal, use <a href="#agent/grok-build-tui">Grok Build TUI</a>.</p>
+              )}
+              {agentId(agent) === "antigravity-cli" && (
+                <details className={s.legacy}>
+                  <summary>Still using Gemini CLI?</summary>
+                  <p>The older client reads ~/.gemini/settings.json. Use this command only for that client.</p>
+                  <ShellCommand command={`${INSTALL_CMD} connect gemini-cli`} />
+                </details>
+              )}
             </>
           ) : (
             <>
               <h3>{rest ? "Try a local search" : "Add the MCP server"}</h3>
               <p>{rest ? "Replace <secret> with your local server secret. Use the same HTTP request from your client."
+                : agent.config ? "Use agentmemory as the server name. Keep your existing servers."
                 : "Merge this entry into the mcpServers object in your client’s configuration."}</p>
               <div className={s.config}>
                 <CopyButton text={config} label={`Copy ${type} configuration for ${agent.name}`}
@@ -61,7 +72,7 @@ function Setup({ agent }: { agent: Agent }) {
             </>
           )}
         </li>
-        {agent.connect && <li><MemorySkills connector={agent.connect} /></li>}
+        {(agent.connect || agent.skill) && <li><MemorySkills agent={agent} /></li>}
         <li>
           <h3>{rest ? "Check the response" : "Verify recall"}</h3>
           {rest ? (
@@ -83,8 +94,8 @@ export function Agents() {
   const [selected, setSelected] = useState(AGENTS[0]);
   const list = useRef<HTMLDivElement>(null);
   const results = AGENTS.filter((a) =>
-    (filter === "all" || a.support === filter || (filter === "mcp" && /\bMCP\b/.test(a.detail))) &&
-    [a.name, a.connect, a.detail].some((value) => value && normalize(value).includes(normalize(query))),
+    (filter === "all" || a.support === filter || (filter === "mcp" && a.support === "plugin")) &&
+    matchesAgent(a, query),
   );
   const current = results.includes(selected) ? selected : results[0];
 
@@ -95,7 +106,9 @@ export function Agents() {
 
   useEffect(() => {
     function sync() {
-      const agent = AGENTS.find((a) => location.hash === "#agent/" + agentId(a));
+      const agent = AGENTS.find((a) =>
+        [agentId(a), ...(a.aliases ?? [])].some((id) => location.hash === "#agent/" + id.toLowerCase().replaceAll(" ", "-")),
+      );
       if (!agent) return;
       setFilter("all");
       setQuery("");
@@ -142,7 +155,7 @@ export function Agents() {
           </div>
           <div className={s.list} id="agent-list" ref={list} role="group" aria-label="Choose an agent">
             {results.map((agent, i) => (
-              <button type="button" key={agent.name} data-connect={agent.connect} aria-pressed={agent === current}
+              <button type="button" key={agent.name} data-connect={agent.connect} data-agent={agentId(agent)} aria-pressed={agent === current}
                 aria-controls="setup-guide" tabIndex={agent === current ? 0 : -1} onClick={() => select(agent)}
                 onKeyDown={(e) => {
                   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;

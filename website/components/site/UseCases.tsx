@@ -7,7 +7,7 @@ import s from "./UseCases.module.css";
 
 const LOGO = {
   claude: "https://github.com/anthropics.png",
-  cursor: "https://svgl.app/library/cursor_light.svg",
+  grok: "https://svgl.app/library/grok-light.svg",
   codex: "https://github.com/openai.png",
 };
 
@@ -69,7 +69,7 @@ function Transfer() {
 }
 
 function AgentsScene() {
-  const [other, setOther] = useState<"cursor" | "codex">("cursor");
+  const [other, setOther] = useState<"grok" | "codex">("grok");
   return (
     <div className={s.agents}>
       <span className={s.phase}>Capture</span>
@@ -103,8 +103,8 @@ function AgentsScene() {
       <div className={s.destination}>
         <span className={s.phase}>Recall</span>
         <div className={s.switch} role="group" aria-label="Second agent">
-          <button type="button" aria-pressed={other === "cursor"} onClick={() => setOther("cursor")}>
-            Cursor
+          <button type="button" aria-pressed={other === "grok"} onClick={() => setOther("grok")}>
+            Grok Build
           </button>
           <button type="button" aria-pressed={other === "codex"} onClick={() => setOther("codex")}>
             Codex
@@ -112,9 +112,9 @@ function AgentsScene() {
         </div>
       </div>
       <div className={s.result} aria-live="polite">
-        {other === "cursor" ? (
-          <Win title="cursor · tuesday 10:15" logo={LOGO.cursor} key="cursor">
-            <div className={s.cursor}>
+        {other === "grok" ? (
+          <Win title="Grok Build · tuesday 10:15" logo={LOGO.grok} key="grok">
+            <div className={s.editorChat}>
               <div className={s.files} aria-hidden="true">
                 <span className="mono">src</span>
                 <span className="mono">  auth</span>

@@ -3,6 +3,7 @@ import { Nav } from "@/components/site/Nav";
 import { GuideHeader } from "@/components/site/GuideHeader";
 import { Agents } from "@/components/site/Agents";
 import { Footer } from "@/components/site/Footer";
+import { AGENTS } from "@/lib/site";
 import { pageMetadata } from "@/lib/seo";
 
 export const revalidate = 3600;
@@ -21,7 +22,7 @@ export default function Page() {
         <GuideHeader
           eyebrow="Integrations"
           title="Connect your agent"
-          lede="Choose your agent for setup and a quick recall check. Automatic capture requires a plugin or supported hooks."
+          lede={<>Find setup instructions for {AGENTS.length} agents and clients. Native integrations can capture work automatically. With MCP or REST, your agent calls memory tools directly.</>}
         >
           <a href="/use-cases">Example sessions <span aria-hidden="true">→</span></a>
           <a href="/docs">Read the docs <span aria-hidden="true">→</span></a>

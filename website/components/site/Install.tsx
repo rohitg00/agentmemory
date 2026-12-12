@@ -2,14 +2,12 @@
 
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { AGENTS, AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, SKILLS_CMD } from "@/lib/site";
+import { AGENTS, AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, SKILLS_CMD, agentCommand, agentId, type Agent } from "@/lib/site";
 import { MCP_JSON } from "@/lib/rest";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
 import { AgentPicker } from "./AgentPicker";
 import s from "./Install.module.css";
-
-const CONNECTABLE = AGENTS.filter((a): a is typeof a & { connect: string } => Boolean(a.connect));
 
 const HTTP_JSON = `{
   "mcpServers": {
@@ -96,8 +94,9 @@ export function ClientExamples() {
   );
 }
 
-export function MemorySkills({ connector }: { connector: string }) {
-  const bundled = ["hermes", "openclaw", "pi", "omp"].includes(connector);
+export function MemorySkills({ agent }: { agent: Agent }) {
+  const bundled = ["hermes", "openclaw", "pi", "omp"].includes(agent.connect ?? "");
+  const command = agent.skill ? `${SKILLS_CMD} -a ${agent.skill}` : SKILLS_CMD;
   return (
     <>
       <h3>{bundled ? "Memory skills included" : "Add memory skills"}</h3>
@@ -106,13 +105,15 @@ export function MemorySkills({ connector }: { connector: string }) {
         : "Teach your agent when to save decisions, recall context and hand off work. Skip this if your plugin includes skills."}
         {" "}<a href={REPO_URL + "/tree/main/plugin/skills"}>Browse skills <span aria-hidden="true">↗</span></a>
       </p>
-      {!bundled && <ShellCommand command={SKILLS_CMD} />}
+      {!bundled && <ShellCommand command={command} />}
     </>
   );
 }
 
 export function Install() {
-  const [pick, setPick] = useState(CONNECTABLE[0]);
+  const [pick, setPick] = useState(AGENTS[0]);
+  const command = agentCommand(pick);
+  const guide = "/agents#agent/" + agentId(pick);
   return (
     <section id="install" className={`section ${s.install}`} aria-labelledby="install-title">
       <div className="wrap">
@@ -127,23 +128,35 @@ export function Install() {
         <div className={s.row}>
           <div>
             <h3>Run setup in a terminal</h3>
-            <p>With Node.js 20 or newer, run the command and pick your agent. Confirm the connection, then restart the agent.</p>
+            <p>Use Node.js 20 or newer. Keep the server running, then follow your agent’s setup below.</p>
           </div>
           <ShellCommand command={INSTALL_CMD} />
         </div>
         <div className={s.row}>
           <div className={s.connect}>
             <div>
-              <h3 id="agent-picker-title">Add another agent</h3>
-              <a href={"/agents#agent/" + pick.connect.split(" ")[0]}>All integrations <span aria-hidden="true">→</span></a>
+              <h3 id="agent-picker-title">Choose your agent</h3>
+              <a href={guide}>Setup guide <span aria-hidden="true">→</span></a>
             </div>
-            <AgentPicker agents={CONNECTABLE} selected={pick} onSelect={setPick} />
+            <AgentPicker selected={pick} onSelect={setPick} />
           </div>
-          <ShellCommand command={`${INSTALL_CMD} connect ${pick.connect}`} />
+          {command ? (
+            <div className={s.instructions}>
+              <ShellCommand command={command} />
+              {(pick.command || pick.connect === "cursor" || pick.connect?.includes("--with-hooks")) && <p>{pick.detail}</p>}
+            </div>
+          ) : (
+            <div className={s.instructions}>
+              <p>{pick.detail}</p>
+              <a href={guide}>View {pick.name} {pick.support === "rest" ? "REST example" : "MCP configuration"} <span aria-hidden="true">→</span></a>
+            </div>
+          )}
         </div>
-        <div id="skills" className={`${s.row} ${s.skills}`}>
-          <MemorySkills connector={pick.connect} />
-        </div>
+        {(pick.connect || pick.skill) && (
+          <div id="skills" className={`${s.row} ${s.skills}`}>
+            <MemorySkills agent={pick} />
+          </div>
+        )}
         <ClientExamples />
         <div className={s.after}>
           <p>Check saved memories in the <a href="http://127.0.0.1:3113" target="_blank" rel="noreferrer">local viewer <span aria-hidden="true">↗</span></a> after setup.</p>

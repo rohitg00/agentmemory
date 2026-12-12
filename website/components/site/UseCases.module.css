@@ -137,6 +137,7 @@
 }
 
 .barLogo {
+  background: #fff;
   width: 14px;
   height: 14px;
   border-radius: 3px;
@@ -318,7 +319,7 @@
   color: var(--accent-ink);
 }
 
-.cursor {
+.editorChat {
   display: grid;
   grid-template-columns: 112px minmax(0, 1fr);
   gap: 12px;
@@ -579,7 +580,7 @@
 }
 
 @media (min-width: 1051px) and (max-width: 1200px) {
-  .cursor { grid-template-columns: minmax(0, 1fr); }
+  .editorChat { grid-template-columns: minmax(0, 1fr); }
   .files { display: none; }
 }
 
@@ -590,7 +591,7 @@
   .stage { padding-block: 18px; }
   .example { flex-wrap: wrap; }
   .copy, .switch button { min-height: 44px; }
-  .cursor { grid-template-columns: minmax(0, 1fr); }
+  .editorChat { grid-template-columns: minmax(0, 1fr); }
   .code { font-size: var(--t-12); }
   .codeLine { grid-template-columns: 18px minmax(0, 1fr); }
   .winBody { padding: 12px; }

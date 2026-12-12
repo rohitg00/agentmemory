@@ -1,32 +1,36 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { Agent } from "@/lib/site";
-import { LOGO_OVERRIDES } from "@/lib/rest";
+import { AGENTS, agentId, type Agent } from "@/lib/site";
 import s from "./AgentPicker.module.css";
 
-type Choice = Agent & { connect: string };
-type Props = { agents: Choice[]; selected: Choice; onSelect: (agent: Choice) => void };
+type Props = { selected: Agent; onSelect: (agent: Agent) => void };
 
 export function AgentMark({ agent }: { agent: Agent }) {
   return (
     <span className={s.mark} aria-hidden="true" data-letter={agent.name[0]}>
-      <img
-        key={agent.name}
-        src={LOGO_OVERRIDES[agent.name] ?? agent.logo}
-        alt="" width="24" height="24" loading="lazy"
-        onLoad={(e) => { e.currentTarget.dataset.loaded = "true"; }}
-        onError={(e) => { e.currentTarget.hidden = true; }}
-      />
+      {agent.logo && (
+        <img
+          key={agent.name}
+          src={agent.logo}
+          alt="" width="24" height="24" loading="lazy"
+          onError={(e) => { e.currentTarget.hidden = true; }}
+        />
+      )}
     </span>
   );
 }
 
-export function normalize(value: string) {
+function normalize(value: string) {
   return value.toLowerCase().replace(/[\s_-]+/g, "");
 }
 
-export function AgentPicker({ agents, selected, onSelect }: Props) {
+export function matchesAgent(agent: Agent, query: string) {
+  const term = normalize(query);
+  return [agent.name, agentId(agent), ...(agent.aliases ?? [])].some((name) => normalize(name).includes(term));
+}
+
+export function AgentPicker({ selected, onSelect }: Props) {
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -34,14 +38,11 @@ export function AgentPicker({ agents, selected, onSelect }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const term = normalize(query);
-  const matches = agents.filter((a) =>
-    normalize(a.name).includes(term) || normalize(a.connect.split(" ")[0]).includes(term),
-  );
+  const matches = AGENTS.filter((a) => matchesAgent(a, query));
 
   function show(text = "") {
     setQuery(text);
-    setActive(text ? 0 : agents.indexOf(selected));
+    setActive(text ? 0 : AGENTS.indexOf(selected));
     setOpen(true);
   }
 
@@ -50,7 +51,7 @@ export function AgentPicker({ agents, selected, onSelect }: Props) {
     trigger.current?.focus({ preventScroll: true });
   }
 
-  function choose(agent: Choice) {
+  function choose(agent: Agent) {
     onSelect(agent);
     close();
   }
@@ -164,8 +165,8 @@ export function AgentPicker({ agents, selected, onSelect }: Props) {
         <ul tabIndex={-1} id="connect-agent-list" ref={list} role="listbox" aria-label="Agents" className={s.list}>
           {matches.map((agent, index) => (
             <li
-              key={agent.connect} role="option" aria-selected={agent === selected}
-              data-connect={agent.connect} data-active={index === active || undefined} id={`connect-option-${index}`}
+              key={agent.name} role="option" aria-selected={agent === selected}
+              data-connect={agent.connect} data-agent={agentId(agent)} data-active={index === active || undefined} id={`connect-option-${index}`}
               onClick={() => choose(agent)} onMouseMove={() => setActive(index)}
             >
               <AgentMark agent={agent} />

@@ -9,7 +9,8 @@ export const KEYWORDS = [
   "MCP memory server",
   "Claude Code memory",
   "Codex CLI memory",
-  "Cursor memory",
+  "Grok Build memory",
+  "Antigravity CLI memory",
   "local-first memory",
   "long-term memory for LLM agents",
 ];

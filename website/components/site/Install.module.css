@@ -44,6 +44,9 @@
 .connect h3 { margin: 0; }
 .connect a { font-size: var(--t-14); }
 
+.instructions { display: grid; gap: 8px; min-width: 0; }
+.instructions p { overflow-wrap: anywhere; }
+.instructions a { justify-self: start; font-size: var(--t-14); }
 .skills { row-gap: 0; }
 .skills h3 { align-self: end; }
 .skills p { grid-column: 1; align-self: start; }

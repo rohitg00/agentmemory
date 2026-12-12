@@ -19,8 +19,8 @@ const steps = [
   },
   {
     time: "Wed · 10:12",
-    title: "Cursor checks the change",
-    detail: "During review, Cursor finds the original timeout and runs the saved auth tests to check the new sign-in flow.",
+    title: "Grok Build checks the change",
+    detail: "Grok Build finds the original timeout and runs the saved auth tests to check the new sign-in flow.",
   },
 ];
 

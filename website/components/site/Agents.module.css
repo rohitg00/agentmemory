@@ -70,7 +70,7 @@
   padding: 3px;
 }
 .list button {
-  gap: 12px;
+  gap: 10px;
   width: 100%;
   min-height: 46px;
   padding: 8px 10px;
@@ -83,13 +83,14 @@
 .list button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); }
 .list button[aria-pressed=true] .kind { color: inherit; }
 .clear { margin-left: 10px; color: var(--accent-ink); min-height: 44px; }
-.panel { padding: clamp(22px, 3vw, 56px); }
+.panel { min-width: 0; padding: clamp(22px, 3vw, 56px); }
 .guide header { gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 22px; }
 .guide header > span { width: 48px; height: 48px; border-radius: 12px; font-size: var(--t-20); }
 .guide header img { padding: 7px; }
 .guide h2 { font-size: var(--t-31); letter-spacing: var(--track-display); }
 .guide h3 { font-size: var(--t-16); }
-.guide p { font-size: var(--t-14); line-height: 1.5; color: var(--muted); }
+.guide h3 + button { margin-top: 10px; }
+.guide p { overflow-wrap: anywhere; font-size: var(--t-14); line-height: 1.5; color: var(--muted); }
 .guide header p { margin-top: 3px; }
 .external { gap: 6px; margin-left: auto; font-size: var(--t-14); min-height: 44px; }
 .external span, .guide li a, .copy { color: var(--accent-ink); font-weight: 510; }
@@ -108,6 +109,8 @@
   font: 500 var(--t-12)/24px var(--font-mono), monospace;
 }
 .guide li p { margin: 6px 0 12px; }
+.legacy { margin-top: 12px; font-size: var(--t-14); }
+.legacy summary { cursor: pointer; color: var(--muted); }
 .guide li > button, .config { background: var(--bg); }
 .config { border: 1px solid var(--line-2); border-radius: 8px; position: relative; }
 .copy { position: absolute; right: 10px; top: 4px; font-size: var(--t-14); min-height: 36px; }
@@ -127,7 +130,7 @@
 @media (max-width: 770px) {
   .setup { display: block; }
   .browser { display: block; border-right: none; border-bottom: 1px solid var(--line); }
-  .list { height: auto; min-height: 0; max-height: 162px; }
+  .list { height: auto; min-height: 0; max-height: 144px; }
   .filters button { flex: 1; }
   .search input { font-size: 1rem; }
   .panel { padding: 20px 16px; }

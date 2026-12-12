@@ -2,22 +2,10 @@ export const MCP_JSON = `{
   "mcpServers": {
     "agentmemory": {
       "command": "npx",
-      "args": ["-y", "@agentmemory/mcp"],
-      "env": {
-        "AGENTMEMORY_URL": "\${AGENTMEMORY_URL}",
-        "AGENTMEMORY_SECRET": "\${AGENTMEMORY_SECRET}"
-      }
+      "args": ["-y", "@agentmemory/mcp"]
     }
   }
 }`;
-
-export const LOGO_OVERRIDES: Record<string, string> = {
-  "Copilot CLI": "https://svgl.app/library/github_light.svg",
-  Cursor: "https://svgl.app/library/cursor_light.svg",
-  Zed: "https://svgl.app/library/zed-logo.svg",
-  "Qwen Code": "https://svgl.app/library/qwen_light.svg",
-  OpenHuman: "https://github.com/tinyhumansai.png",
-};
 
 export const FEATURED_LOGOS: Record<string, { src: string; wide?: boolean }> = {
   OpenUK: { src: "/featured/openuk-logo.png", wide: true },

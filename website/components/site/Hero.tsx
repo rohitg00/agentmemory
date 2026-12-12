@@ -20,7 +20,7 @@ export async function Hero() {
           </a>
           <h1>persistent memory <br />across your agents<span>.</span></h1>
           <p className={s.lede}>
-            Start in Claude Code. Continue in Codex. Come back tomorrow in Cursor. Your project decisions and fixes stay on your machine, ready for the next agent.
+            Start in Claude Code. Continue in Codex. Review the change in Grok Build. Your project decisions and fixes stay on your machine, ready for the next agent.
           </p>
           <div className={s.install}>
             <div className={s.commands} role="group" aria-label="Install AgentMemory and add optional skills">
