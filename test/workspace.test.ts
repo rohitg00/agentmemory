@@ -320,12 +320,16 @@ describe("workspace history", () => {
     expect(JSON.stringify([...store.values()][0].get(next))).not.toContain("Topaz");
   });
 
-  it("opens an exact window across batches without crossing a session or reading forgotten passages", async () => {
+  it("opens an exact window across batches without crossing a session or reading forgotten passages", async ({ onTestFinished }) => {
+    // Equal creation times are ordered by random record ID, not insertion order.
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1), toFake: ["Date"] });
+    onTestFinished(() => { vi.useRealTimers(); });
     const saveBatch = (session: string, ...lines: string[]) => request(0, {
       op: "save", session, messages: lines.map(line => message(line)),
     });
     const first = (await saveBatch("blue", "First", "Quartz")).body.id;
     await saveBatch("other", "Not in the window");
+    vi.setSystemTime(Date.now() + 1);
     const last = (await saveBatch("blue", "Third", "Fourth")).body.id;
     const read = { op: "get", id: first, window: { message: 1, before: 0, after: 1 } };
     const result = (await request(0, read)).body.window;
