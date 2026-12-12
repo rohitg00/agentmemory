@@ -212,27 +212,19 @@ export const RESEARCH: Paper[] = [
 
 export const FAQ = [
   {
-    q: "What does agentmemory actually store?",
-    a: "Observations from your agent's sessions: the prompts you typed, the tools it called and a bounded copy of their output, and the session summaries built from them. Consolidation turns related observations into memories, lessons and graph facts. By default, records live in a data folder on your machine, for example ~/Library/Application Support/agentmemory on macOS.",
+    q: "How do I check that memory works?",
+    a: "Ask your agent to save the project’s test command with memory_save. Start a new session in the same project and ask it to find that command with memory_recall.",
   },
   {
-    q: "Does anything leave my machine?",
-    a: "Memory text stays local when you use local storage and keyless search or local models. Keyless search does not guarantee local storage: a configured remote Redis backend stores memory records remotely. Installation, updates and the first local model download need network access. Configured remote LLM or embedding services receive the text they process. AgentMemory starts its runtime with usage telemetry disabled.",
+    q: "Will my agent remember work automatically?",
+    a: "It depends on the integration. A capture plugin or supported hooks can record prompts, tool calls and parts of their output. An MCP connection alone gives your agent tools it must call to save and recall memories.",
   },
   {
-    q: "Do I need an API key?",
-    a: "No. Keyless mode works out of the box with BM25 and graph recall. Set EMBEDDING_PROVIDER=local for free on-device semantic recall. For LLM consolidation, set AGENTMEMORY_LLM_PROVIDER and that provider's key; a key alone sends nothing out.",
+    q: "Can I use sessions from before I installed it?",
+    a: "You can import existing Claude Code transcripts. With the local server running, open Replay in the viewer and choose Import past transcripts. Enter the path to a file or folder.",
   },
   {
-    q: "Which agents does it work with?",
-    a: "Any MCP client. Claude Code, Codex CLI, Copilot CLI, Cursor, OpenCode, Devin and others get native plugins with hooks that capture automatically. Run agentmemory connect <agent> to wire one.",
-  },
-  {
-    q: "What happens if the server crashes mid-session?",
-    a: "Hooks write to an offline spool while the server is down and drain it when it comes back. Each event has a restart-safe id, so replays are stored once. Vectors survive a crash through a pending log. Every publish runs a release gate that force-kills the installed package and checks nothing was lost.",
-  },
-  {
-    q: "How is it licensed?",
-    a: "Apache-2.0. The whole runtime is open source, including the parts that run on your machine. There is no hosted tier and no feature held back.",
+    q: "When does data leave my computer?",
+    a: "The default server stores and searches records locally. Remote storage receives the records you save, and hosted models receive the text they process. Connected agents can also send recalled context to their own providers.",
   },
 ];

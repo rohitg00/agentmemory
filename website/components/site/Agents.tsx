@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { AGENTS, type Agent } from "@/lib/site";
+import { AGENTS, INSTALL_CMD, type Agent } from "@/lib/site";
 import { LOGO_OVERRIDES, MCP_JSON } from "@/lib/rest";
 import { CopyButton } from "./client";
+import { ShellCommand } from "./ShellCommand";
 import s from "./Agents.module.css";
 
 const filters = [
@@ -15,12 +16,7 @@ const filters = [
 
 function Setup({ agent }: { agent: Agent }) {
   if (agent.connect) {
-    const command = "agentmemory connect " + agent.connect;
-    return (
-      <CopyButton text={command} label={`Copy ${command}`} className={s.command}>
-        <code>{command}</code>
-      </CopyButton>
-    );
+    return <ShellCommand command={`${INSTALL_CMD} connect ${agent.connect}`} className={s.command} />;
   }
 
   if (agent.support === "rest") {
@@ -110,7 +106,7 @@ export function Agents() {
           </div>
         )}
       </div>
-      <p className={s.note}>Using a different client? <a href="#install">See the MCP and REST examples below.</a></p>
+      <p className={s.note}>Using a different client? <a href="#client-examples">See the MCP and REST examples below.</a></p>
     </section>
   );
 }

@@ -23,17 +23,13 @@
 
 .hero h1 {
   margin: 10px 0 14px;
-  font-size: clamp(2.25rem, 4.3vw, 4.25rem);
-  font-weight: 550;
-  line-height: 1.06;
-  letter-spacing: -.045em;
   text-wrap: initial;
 }
 
 .hero p {
   color: var(--quiet);
   max-width: min(56%, 34rem);
-  font-size: clamp(1rem, 1.3vw, 1.15rem);
+  font-size: var(--t-lead);
   line-height: 1.5;
 }
 
@@ -343,8 +339,8 @@
 
 @media (max-width: 630px) {
   .hero { padding: 32px 0 20px; }
-  .hero h1 { font-size: clamp(1.75rem, 8.6vw, 2.7rem); margin: 16px 0 10px; }
-  .hero p { max-width: none; font-size: .96875rem; }
+  .hero h1 { margin: 16px 0 10px; }
+  .hero p { max-width: none; }
   .horizon { top: 6px; bottom: auto; right: 0; width: 43%; max-width: 178px; }
   .toolbar { font-size: .75rem; }
   .toolbar > span > span { display: none; }

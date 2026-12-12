@@ -9,16 +9,12 @@
 
 .head h1 {
   margin: 10px 0 14px;
-  font-size: clamp(2.25rem, 4.3vw, 4.25rem);
-  font-weight: 550;
-  line-height: 1.06;
-  letter-spacing: -.045em;
 }
 
 .head p {
   max-width: 36rem;
   color: var(--muted);
-  font-size: clamp(1rem, 1.3vw, 1.15rem);
+  font-size: var(--t-lead);
   line-height: 1.5;
 }
 
@@ -55,7 +51,6 @@
 
 @media (max-width: 630px) {
   .head { padding: 32px 0 20px; gap: 10px; }
-  .head h1 { font-size: clamp(1.75rem, 8.6vw, 2.7rem); margin-bottom: 10px; }
-  .head p { font-size: .96875rem; }
+  .head h1 { margin-bottom: 10px; }
   .actions { column-gap: 18px; }
 }

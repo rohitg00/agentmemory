@@ -12,14 +12,11 @@
 .intro a span, .evidence a span { color: var(--accent-ink); }
 .intro h1 {
   margin: .6rem 0 1rem;
-  font-size: clamp(2rem, 4.2vw, 4.25rem);
-  letter-spacing: -.045em;
-  line-height: 1.08;
 }
 .intro h1 span { color: var(--accent-ink); font-weight: 410; }
 .intro p {
   color: var(--muted);
-  font-size: clamp(1rem, 1.3vw, 1.15rem);
+  font-size: var(--t-lead);
   line-height: 1.5;
   max-width: 48rem;
 }
@@ -80,7 +77,7 @@
   border-radius: var(--radius);
   border: 1px solid var(--accent-soft);
 }
-.entry h2 { font-size: 1.0125rem; font-weight: 570; }
+.entry h2 { font-size: var(--t-16); }
 .entry h2 a::after { content: ""; position: absolute; inset: 0; }
 .arrow {
   position: absolute;
@@ -172,8 +169,6 @@
   .switcher a { justify-content: center; font-size: .84rem; }
   .directory a { scroll-margin-top: 106px; }
   .intro { padding: 16px 0 24px; }
-  .intro h1 { font-size: clamp(1.6rem, 6.7vw, 2.3rem); }
-  .intro p { font-size: .96rem; }
   .columns { display: none; }
   .entry {
     display: block;

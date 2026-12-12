@@ -210,12 +210,11 @@
 
 .preview h2 {
   margin: 14px 0;
-  font-size: var(--t-39);
-  letter-spacing: var(--track-display);
-  line-height: 1.1;
 }
 
 .preview p {
+  font-size: var(--t-lead);
+  line-height: 1.5;
   color: var(--muted);
   margin-bottom: var(--s-5);
 }

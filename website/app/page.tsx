@@ -31,8 +31,8 @@ export default function Page() {
         <Layers />
         <Benchmarks />
         <LocalFirst />
-        <Faq />
         <Install />
+        <Faq />
       </main>
       <Footer />
       <script

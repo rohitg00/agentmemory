@@ -11,7 +11,7 @@ export function Benchmarks() {
       <div className={"wrap " + s.preview}>
         <div>
           <span className="eyebrow">Benchmarks</span>
-          <h2 id="benchmarks-title">Where does hybrid search help?</h2>
+          <h2 className="section-title" id="benchmarks-title">Where does hybrid search help?</h2>
           <p>
             Across {all.n.toLocaleString("en-US")} ATM-Bench questions, local hybrid search found more of the
             evidence needed for lists and numbers. Keyword search did better on open-ended questions.

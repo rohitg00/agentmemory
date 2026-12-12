@@ -1,6 +1,6 @@
 .directory { padding-bottom: var(--section-y); }
 
-.toolbar, .filters, .search, .name, .command, .manual {
+.toolbar, .filters, .search, .name, .manual {
   display: flex;
   align-items: center;
 }
@@ -70,7 +70,7 @@
 .head, .list li {
   display: grid;
   align-items: center;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(340px, 1.65fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(340px, 2.5fr);
   gap: 16px;
   padding: 13px clamp(16px, 2vw, 32px);
 }
@@ -107,7 +107,7 @@
 .note { margin-top: 20px; }
 .note a, .manual, .empty button { color: var(--accent-ink); font-weight: 510; }
 
-.command, .manual {
+.manual {
   min-height: 42px;
   gap: 12px;
   text-align: left;
@@ -115,24 +115,16 @@
 }
 
 .manual { justify-self: start; }
-.command {
-  justify-content: space-between;
+.list .command {
+  min-height: 42px;
+  font-size: .8125rem;
   padding: 9px 12px;
-  color: var(--ink);
   background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  transition: border-color var(--dur-1) ease;
 }
-
-.command code { overflow-wrap: anywhere; line-height: 1.5; }
-.command :global(.copy-state) { color: var(--muted); font-size: var(--t-12); }
-.command[data-copied] :global(.copy-state) { color: var(--accent-ink); }
 .empty { padding: 52px 16px; text-align: center; }
 .empty button { min-height: 44px; }
 
 @media (hover: hover) and (pointer: fine) {
-  .command:hover { border-color: var(--accent); }
   .filters button:hover, .name:hover { color: var(--accent-ink); }
   .manual:hover, .note a:hover, .empty button:hover { text-decoration: underline; text-underline-offset: 3px; }
 }
@@ -152,5 +144,4 @@
   .head span:last-child { display: none; }
   .list li { padding: 16px; }
   .command, .manual { grid-area: auto; margin-top: 8px; min-height: 44px; }
-  .command { font-size: var(--t-12); }
 }

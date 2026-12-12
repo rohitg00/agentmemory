@@ -153,7 +153,11 @@ describe("markdown content negotiation", () => {
       accept("/", "text/html").then((r) => r.text()),
       accept("/", "text/markdown").then((r) => r.text()),
     ]);
-    const questions = [...html.matchAll(/<summary><span>([^<]+)<\/span>/g)].map((m) => m[1].replace(/&#x27;/g, "'"));
+    const faq = html.match(/<section id="faq"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.doesNotMatch(faq, /<details[^>]* open/);
+    const questions = [...faq.matchAll(/<summary><span>([^<]+)<\/span>/g)].map((m) => m[1].replace(/&#x27;/g, "'"));
+    const structured = jsonLd(html).find((item) => item["@type"] === "FAQPage");
+    assert.deepEqual(questions, structured.mainEntity.map((item) => item.name));
     assert.ok(questions.length >= 3);
     for (const q of questions) assert.ok(markdown.includes(`### ${q}`), `markdown is missing FAQ "${q}"`);
   });
@@ -466,6 +470,28 @@ describe("structured data, canonical URLs and discovery", () => {
       assert.equal(org.contactPoint[invented], undefined);
     }
     assert.ok(byType.FAQPage);
+  });
+
+  test("the homepage shows local defaults and offers self-hosted and team examples", async () => {
+    const home = await (await get("/")).text();
+    const local = home.match(/<section id="local"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.match(local, /aria-pressed="true"[^>]*>Local</);
+    assert.match(local, /href="[^"]+\/tree\/main\/deploy"/);
+    assert.match(local, /href="[^"]+#mcp-server"/);
+    assert.doesNotMatch(local, /0 bytes sent|Everything runs inside your machine/);
+  });
+
+  test("setup commands work without assuming a global CLI install", async () => {
+    const home = await (await get("/")).text();
+    const install = home.match(/<section id="install"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const options = [...install.matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
+    assert.ok(options.length);
+    const directory = await (await get("/agents")).text();
+    const commands = [...directory.matchAll(/aria-label="Copy npx -y @agentmemory\/agentmemory@latest connect ([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(new Set(commands), new Set(options));
+    assert.ok(install.includes('aria-label="Copy npx -y @agentmemory/agentmemory@latest connect ' + options[0] + '"'));
+    assert.match(install, /<details[^>]*id="client-examples"/);
+    assert.doesNotMatch(install, /<details[^>]* open/);
   });
 
   test("the homepage provides all five stages of the memory example without scroll scripting", async () => {

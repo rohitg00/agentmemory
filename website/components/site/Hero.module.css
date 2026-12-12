@@ -37,9 +37,6 @@
 
 .copy h1 {
   font-size: min(13cqi, 5.25rem);
-  font-weight: 560;
-  letter-spacing: -.045em;
-  line-height: 1.05;
 }
 
 .copy h1 span { color: var(--accent-strong); }
@@ -58,7 +55,7 @@
   gap: 12px;
 }
 
-.cmd, .promptBtn, .bench {
+.promptBtn, .bench {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -70,23 +67,7 @@
   transition: border-color 160ms ease, background-color 160ms ease, transform 160ms var(--ease-out);
 }
 
-.cmd {
-  min-height: 52px;
-  padding: 10px 14px;
-  background: var(--surface);
-  text-align: left;
-  box-shadow: 0 2px 3px #301e0c05;
-}
-
-.cmd code {
-  flex: 1;
-  min-width: 0;
-  font-size: min(.875rem, 3.25cqi);
-  overflow-wrap: anywhere;
-}
-
-.cmd :global(.copy-state) { color: var(--muted); font-size: .75rem; }
-.prompt { color: var(--accent-ink); font-family: var(--font-mono), monospace; }
+.install .cmd { box-shadow: 0 2px 3px #301e0c05; }
 
 .row {
   display: flex;
@@ -143,13 +124,13 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .cmd:hover, .bench:hover { border-color: var(--muted); }
+  .bench:hover { border-color: var(--muted); }
   .promptBtn:hover { background: var(--ink-2); }
   .more a:hover, .release:hover { color: var(--accent-ink); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .cmd:active, .promptBtn:active, .bench:active { transform: scale(.98); }
+  .promptBtn:active, .bench:active { transform: scale(.98); }
 }
 
 @media (max-width: 1050px) {
@@ -171,8 +152,6 @@
   .promptBtn, .bench { padding: 10px 8px; flex-grow: 1; gap: 6px; font-size: .8125rem; }
   .glyphs { gap: 4px; }
   .glyph { width: 13px; height: 13px; }
-  .cmd { gap: 6px; padding: 8px 10px; }
-  .cmd code { font-size: clamp(.6875rem, 3.25cqi, .8125rem); }
   .visual { padding-top: 48px; }
   .art { top: 48px; width: 110%; right: -6%; }
 }

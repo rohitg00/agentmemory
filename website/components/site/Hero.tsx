@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, src } from "@/lib/site";
 import { getLiveProjectMeta } from "@/lib/meta";
 import { CopyButton } from "./client";
+import { ShellCommand } from "./ShellCommand";
 import { HeroTour } from "./HeroTour";
 import { Horizon } from "./Horizon";
 import s from "./Hero.module.css";
@@ -27,12 +28,7 @@ export async function Hero() {
             Pick up in Codex where Claude Code left off. AgentMemory keeps project decisions and fixes on your machine so your next agent can find them.
           </p>
           <div className={s.install}>
-            <CopyButton text={INSTALL_CMD} label="Copy install command" className={s.cmd}>
-              <span className={s.prompt} aria-hidden="true">
-                $
-              </span>
-              <code>{INSTALL_CMD}</code>
-            </CopyButton>
+            <ShellCommand command={INSTALL_CMD} label="Copy install command" className={s.cmd} />
             <div className={s.row}>
               <CopyButton
                 text={AGENT_INSTALL_PROMPT}

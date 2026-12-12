@@ -25,7 +25,7 @@
   --t-25: 1.5625rem;
   --t-31: clamp(1.5rem, 1.2rem + 1.2vw, 1.953rem);
   --t-39: clamp(1.75rem, 1.3rem + 1.9vw, 2.441rem);
-  --t-49: clamp(2rem, 1.3rem + 2.9vw, 3.052rem);
+  --t-lead: clamp(1rem, .82rem + .4vw, 1.125rem);
   --t-76: clamp(2.5rem, 1.2rem + 5.4vw, 4.768rem);
 
   --lh-tight: 1.04;
@@ -140,6 +140,13 @@ h4 {
   text-wrap: balance;
 }
 
+h1 {
+  font-size: clamp(2.25rem, 4.3vw, 4.25rem);
+  letter-spacing: -.045em;
+  line-height: 1.06;
+  overflow-wrap: anywhere;
+}
+
 p {
   margin: 0;
   text-wrap: pretty;
@@ -150,9 +157,15 @@ a {
   text-decoration: none;
 }
 
+input,
+select,
+textarea,
 button {
   font: inherit;
   color: inherit;
+}
+
+button {
   background: none;
   border: 0;
   padding: 0;
@@ -225,24 +238,25 @@ video {
   display: grid;
   gap: var(--s-4);
   max-width: 48rem;
-  margin-bottom: var(--s-7);
+  margin-bottom: var(--s-6);
 }
 
+.section-title,
 .section-head h2 {
-  font-size: var(--t-49);
+  font-size: var(--t-39);
   letter-spacing: var(--track-display);
-  line-height: 1.08;
+  line-height: 1.1;
 }
 
 .section-head p {
-  font-size: var(--t-20);
+  font-size: var(--t-lead);
   line-height: 1.5;
   color: var(--muted);
   max-width: 640px;
 }
 
 @media (min-width: 1000px) {
-  .section-head {
+  .section-head:has(> p) {
     max-width: none;
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
     column-gap: var(--s-8);
@@ -410,12 +424,8 @@ video {
 }
 
 @media (max-width: 720px) {
-  .section-head {
-    margin-bottom: var(--s-6);
-  }
-  .section-head p {
-    font-size: var(--t-16);
-  }
+  h1 { font-size: clamp(1.75rem, 8.6vw, 2.25rem); }
+  .section-head { gap: var(--s-3); margin-bottom: var(--s-5); }
 }
 
 @media (prefers-reduced-motion: reduce) {

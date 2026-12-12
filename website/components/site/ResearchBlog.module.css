@@ -247,16 +247,9 @@
   color: var(--muted);
 }
 
-.postHead h1 {
-  font-size: var(--t-49);
-  letter-spacing: var(--track-display);
-  line-height: 1.06;
-  font-weight: 600;
-}
-
 .dek {
   margin: 0;
-  font-size: clamp(1rem, 1.4vw, 1.2rem);
+  font-size: var(--t-lead);
   line-height: 1.55;
   color: var(--muted);
 }

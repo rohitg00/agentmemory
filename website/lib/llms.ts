@@ -22,7 +22,7 @@ import { getProjectMeta } from "./meta";
 import { FEED_PATH, POSTS, longDate, postUrl } from "./research";
 
 const SUMMARY =
-  "agentmemory is open-source persistent memory for AI coding agents. Hooks capture what an agent does during a session, the server stores and indexes it on the user's machine by default, and the next session starts with the relevant memories already in context. It runs locally with no account and no API key, and is licensed Apache-2.0.";
+  "agentmemory is open-source persistent memory for AI agents. Save project decisions and recall them across sessions over MCP or HTTP. The server runs locally by default without an account or a model key. You can also host it on your infrastructure for cloud agents. It is licensed Apache-2.0.";
 
 export function benchmarkMarkdown(): string {
   return [
@@ -66,7 +66,7 @@ export function llmsTxt(): string {
     "",
     "- A coding agent should remember decisions, fixes, conventions and file history from earlier sessions instead of starting from an empty context.",
     "- Several agents on one machine (for example Claude Code, Codex CLI and Cursor) should share one memory.",
-    "- Memory has to stay on the user's machine, with no account and no API key. Keyword recall works keyless; semantic recall needs `EMBEDDING_PROVIDER=local` or a configured provider.",
+    "- For local search without a model key, use the default keyword index. Set `EMBEDDING_PROVIDER=local` for on-device semantic recall. Remote storage and model providers receive the data they process.",
     "- Not a fit when you need a hosted memory API: agentmemory has no hosted tier, so the user runs the server.",
     "",
     "**How an agent should use it**",
@@ -128,7 +128,7 @@ export function llmsFullTxt(): string {
   const plugins = AGENTS.filter((a) => a.support === "plugin");
   const others = AGENTS.filter((a) => a.support !== "plugin");
   const agentLine = (a: (typeof AGENTS)[number]) =>
-    `- ${a.name}: ${a.detail}${a.connect ? `. Wire it with \`agentmemory connect ${a.connect}\`` : ""}`;
+    `- ${a.name}: ${a.detail}${a.connect ? `. Connect with \`${INSTALL_CMD} connect ${a.connect}\`` : ""}`;
   return [
     "# agentmemory",
     "",
@@ -140,9 +140,9 @@ export function llmsFullTxt(): string {
     "",
     "Requires Node.js 20 or newer.",
     "",
-    `1. Start the memory server: \`${INSTALL_CMD}\`. The first run installs the pinned engine, starts the server on port 3111 and the viewer on port 3113, and asks which agents to wire.`,
-    "2. Wire another agent at any time: `agentmemory connect <agent>`. Add `--with-hooks` for automatic capture where the agent supports it.",
-    `3. Or hand a coding agent this instruction: "${AGENT_INSTALL_PROMPT}"`,
+    `1. Run \`${INSTALL_CMD}\` in a terminal. On first run, choose which agents to connect and confirm. The server listens on port 3111 and the viewer on 3113. Restart your agent.`,
+    `2. To add another agent later, use \`${INSTALL_CMD} connect <agent>\`. Automatic capture requires a supported integration, plugin or hooks.`,
+    `Or give your coding agent this setup prompt instead: "${AGENT_INSTALL_PROMPT}"`,
     "",
     "Any other MCP client: merge this entry into its mcpServers object. With no variables set it talks to http://localhost:3111.",
     "",
@@ -151,6 +151,8 @@ export function llmsFullTxt(): string {
     "```",
     "",
     "## Operate",
+    "",
+    `These examples assume a global CLI install (\`${GLOBAL_INSTALL_CMD}\`). Otherwise replace \`agentmemory\` with \`${INSTALL_CMD}\`.`,
     "",
     "- `agentmemory demo --serve` seeds sample sessions, shows recall and stops the server it started.",
     "- `agentmemory doctor` finds configuration problems and offers a fix for each one.",
