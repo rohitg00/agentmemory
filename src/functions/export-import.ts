@@ -725,6 +725,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         if ([...forgottenSessions.values()].some((forgotten) => forgotten.pending)) {
           return { success: false, error: "Import targets a session with an incomplete forget" };
         }
+        // A published sibling can grow while a later session is still pending.
+        // Bind that exception to this batch, keeping the per-session digest for standalone recovery.
+        const passiveInputs = Object.entries(importData.observations).filter(([id, rows]) =>
+          rows.length && importedSessions.get(id)?.codexNativeCapture && !codexLifecycle.historySessions.has(id));
+        const batch = passiveInputs.length > 1 ? codexToolImportDigest(passiveInputs.flatMap(([, rows]) => rows)) : undefined;
+        const resumingBatch = batch && passiveInputs.some(([id]) =>
+          storedSessions.get(id)?.codexToolImportPending?.endsWith(":" + batch));
         const graphResultsToStore = new Map<string, CodexGraphObservationResult[]>();
         const retainedGraphResults = new Map<string, CodexGraphObservationResult[]>();
         const sourceExclusionsToStore = new Map<string, CodexSourceExclusion[]>();
@@ -806,7 +813,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const retainsHistory = storedBound && codexLifecycle.historySessions.has(sessionId);
             const retainsTools = storedBound && !retainsHistory;
             if ((storedSummary && (!retainsHistory || (incomingSummary && !isDeepStrictEqual(storedSummary, incomingSummary)))) ||
-                (retainsTools && stored.observationCount !== incomingRows.length) ||
+                (retainsTools && stored.observationCount !== incomingRows.length &&
+                  !(resumingBatch && !stored.codexToolImportPending && incomingRows.length && stored.observationCount > incomingRows.length)) ||
                 ((!retainsTools || !incomingRows.length) && (!retainsHistory || !hasIncomingRows) && await kv.count(scope) > 0)) {
               return { success: false, error: "Codex source binding conflicts with stored observations or summary" };
             }
@@ -872,18 +880,20 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             if (!stored || stored.codexToolImportPending) {
               // Reserve the actual input, not just its size. Only the original set can fill missing slots.
               const revision = codexToolImportDigest(rows);
-              if (stored && stored.codexToolImportPending !== revision) {
+              if (stored && stored.codexToolImportPending?.split(":")[0] !== revision) {
                 return { success: false, error: CODEX_TOOL_IMPORT_PENDING };
               }
               toolImports.set(sessionId, revision);
-            } else if (existing.length !== rows.length) {
+            } else if (existing.length !== stored.observationCount) {
               return { success: false, error: "Codex tool observations conflict with the stored session" };
             }
           }
           if (passive && existing.length) {
-            // Skip must not combine different tool rows under a retained binding.
-            const inputById = new Map(rows.map(row => [row.id, r306SummaryObservation(row)]));
-            if (existing.some(row => stableStringify(r306SummaryObservation(row)) !== stableStringify(inputById.get(row.id)))) {
+            // Only the pending session can fill gaps. Published siblings must still
+            // contain every original row, even when later captures changed the count.
+            const [required, available] = toolImports.has(sessionId) ? [existing, rows] : [rows, existing];
+            const byId = new Map(available.map(row => [row.id, r306SummaryObservation(row)]));
+            if (required.some(row => stableStringify(r306SummaryObservation(row)) !== stableStringify(byId.get(row.id)))) {
               return { success: false, error: "Codex tool observations conflict with the stored session" };
             }
             for (const row of existing) {
@@ -1184,7 +1194,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const { firstPrompt: _prompt, summary: _preview, ...header } = session;
             await kv.set(KV.sessions, session.id, { ...header, codexHistoryPreviewPending: preview.pending });
           } else if (toolImports.has(session.id)) {
-            await kv.set(KV.sessions, session.id, { ...session, codexToolImportPending: toolImports.get(session.id) });
+            const revision = toolImports.get(session.id)!;
+            await kv.set(KV.sessions, session.id, { ...session, codexToolImportPending: batch ? revision + ":" + batch : revision });
           } else {
             await kv.set(KV.sessions, session.id, session);
           }
