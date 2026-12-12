@@ -484,10 +484,21 @@ describe("structured data, canonical URLs and discovery", () => {
   test("setup commands work without assuming a global CLI install", async () => {
     const home = await (await get("/")).text();
     const install = home.match(/<section id="install"[\s\S]*?<\/section>/)?.[0] ?? "";
-    const options = [...install.matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
+    assert.match(install, /<button[^>]+id="connect-agent"[^>]+aria-expanded="false"/);
+    assert.match(install, /role="combobox"[^>]+aria-controls="connect-agent-list"/);
+    assert.match(install, /id="connect-agent-list"[^>]+role="listbox"/);
+    const options = [...install.matchAll(/role="option"[^>]+data-connect="([^"]+)"/g)].map((match) => match[1]);
+    assert.equal(options.length, new Set(options).size);
     assert.ok(options.length);
     const directory = await (await get("/agents")).text();
-    const commands = [...directory.matchAll(/aria-label="Copy npx -y @agentmemory\/agentmemory@latest connect ([^"]+)"/g)].map((m) => m[1]);
+    const commands = [...directory.matchAll(/<button[^>]+data-connect="([^"]+)"/g)].map((m) => m[1]);
+    assert.match(directory, /id="setup-guide"/);
+    assert.match(directory, /Verify recall/);
+    for (const setup of [install, directory]) {
+      assert.ok(setup.includes('aria-label="Copy npx skills add rohitg00/agentmemory"'));
+      assert.ok(setup.includes("github.com/rohitg00/agentmemory/tree/main/plugin/skills"));
+    }
+    assert.match(directory, /id="client-examples"/);
     assert.deepEqual(new Set(commands), new Set(options));
     assert.ok(install.includes('aria-label="Copy npx -y @agentmemory/agentmemory@latest connect ' + options[0] + '"'));
     assert.match(install, /<details[^>]*id="client-examples"/);
@@ -551,6 +562,7 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.match(llms, /\*\*When to use agentmemory\*\*/);
     assert.ok(llms.includes("npm install -g @agentmemory/agentmemory@latest"));
     assert.ok(llms.includes("`agentmemory connect <agent>`"));
+    assert.ok(llms.includes("npx skills add rohitg00/agentmemory"));
     assert.ok(llms.includes("memory_smart_search"));
     assert.ok(llms.includes(`${SITE}/openapi.json`));
     assert.ok(llms.includes("https://github.com/rohitg00/agentmemory/issues/new"));

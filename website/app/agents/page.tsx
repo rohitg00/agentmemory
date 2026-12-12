@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import { Nav } from "@/components/site/Nav";
 import { GuideHeader } from "@/components/site/GuideHeader";
 import { Agents } from "@/components/site/Agents";
-import { Install } from "@/components/site/Install";
 import { Footer } from "@/components/site/Footer";
 import { pageMetadata } from "@/lib/seo";
 
@@ -22,13 +21,12 @@ export default function Page() {
         <GuideHeader
           eyebrow="Integrations"
           title="Connect your agent"
-          lede={<>Start the <a href="#install">local server</a>, then find your agent below. For automatic capture, install its plugin or add <code>--with-hooks</code> where supported.</>}
+          lede="Choose your agent for setup and a quick recall check. Automatic capture requires a plugin or supported hooks."
         >
           <a href="/use-cases">Example sessions <span aria-hidden="true">→</span></a>
           <a href="/docs">Read the docs <span aria-hidden="true">→</span></a>
         </GuideHeader>
         <Agents />
-        <Install />
       </main>
       <Footer />
     </>

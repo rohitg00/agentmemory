@@ -6,6 +6,7 @@ export const DOCS_URL = "/docs";
 export const NPM_PACKAGE = "@agentmemory/agentmemory";
 export const CLI_BIN = "agentmemory";
 export const INSTALL_CMD = `npx -y ${NPM_PACKAGE}@latest`;
+export const SKILLS_CMD = `npx skills add ${REPO}`;
 export const GLOBAL_INSTALL_CMD = `npm install -g ${NPM_PACKAGE}@latest`;
 export const CONTACT_URL = `https://github.com/rohitg00/agentmemory/issues/new`;
 export const SECURITY_POLICY_URL = "https://github.com/rohitg00/agentmemory/blob/main/SECURITY.md";
@@ -60,9 +61,9 @@ export const AGENTS: Agent[] = [
   { name: "Cursor", logo: "https://svgl.app/library/cursor_dark.svg", href: `${REPO_URL}/tree/main/.cursor-plugin`, support: "plugin", detail: "7 hooks, 17 skills, MCP", connect: "cursor" },
   { name: "OpenCode", logo: "/opencode.png", href: `${REPO_URL}/tree/main/plugin/opencode`, support: "plugin", detail: "capture plugin, MCP", connect: "opencode" },
   { name: "Devin", logo: "/devin.png", href: "https://devin.ai", support: "plugin", detail: "6 hooks, skills, MCP", connect: "devin" },
-  { name: "OpenClaw", logo: "https://github.com/openclaw.png", href: "https://github.com/openclaw/openclaw", support: "plugin", detail: "gateway plugin, MCP", connect: "openclaw" },
-  { name: "Hermes", logo: "https://github.com/NousResearch.png", href: "https://github.com/NousResearch", support: "plugin", detail: "Python plugin, MCP", connect: "hermes" },
-  { name: "pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/pi`, support: "plugin", detail: "installable package, capture, recall, skills", connect: "pi" },
+  { name: "OpenClaw", logo: "https://github.com/openclaw.png", href: "https://github.com/openclaw/openclaw", support: "plugin", detail: "Gateway plugin, skills, optional MCP", connect: "openclaw" },
+  { name: "Hermes", logo: "https://github.com/NousResearch.png", href: "https://github.com/NousResearch", support: "plugin", detail: "Python plugin, skills, optional MCP", connect: "hermes" },
+  { name: "pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/pi`, support: "plugin", detail: "Capture, recall, skills, optional MCP", connect: "pi" },
   { name: "Oh My Pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/omp`, support: "plugin", detail: "capture, recall, skills, optional MCP", connect: "omp" },
   { name: "OpenHuman", logo: "https://raw.githubusercontent.com/tinyhumansai/openhuman/main/app/src-tauri/icons/128x128.png", href: "https://github.com/tinyhumansai/openhuman", support: "rest", detail: "Manual REST integration" },
   { name: "Gemini CLI", logo: "https://github.com/google-gemini.png", href: "https://github.com/google-gemini/gemini-cli", support: "mcp", detail: "MCP server", connect: "gemini-cli" },

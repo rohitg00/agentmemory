@@ -2,10 +2,11 @@
 
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { AGENTS, AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL } from "@/lib/site";
+import { AGENTS, AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, SKILLS_CMD } from "@/lib/site";
 import { MCP_JSON } from "@/lib/rest";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
+import { AgentPicker } from "./AgentPicker";
 import s from "./Install.module.css";
 
 const CONNECTABLE = AGENTS.filter((a): a is typeof a & { connect: string } => Boolean(a.connect));
@@ -20,7 +21,7 @@ const HTTP_JSON = `{
   }
 }`;
 
-const REST_CURL = `curl http://localhost:3111/agentmemory/smart-search \\
+export const REST_CURL = `curl http://localhost:3111/agentmemory/smart-search \\
   -H "Authorization: Bearer <secret>" \\
   -H "Content-Type: application/json" \\
   -d '{"query": "auth refresh"}'`;
@@ -46,7 +47,7 @@ const OTHER = [
   },
 ];
 
-function ClientExamples() {
+export function ClientExamples() {
   const [otherId, setOtherId] = useState(OTHER[0]!.id);
   const other = OTHER.find((o) => o.id === otherId) ?? OTHER[0]!;
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -95,8 +96,23 @@ function ClientExamples() {
   );
 }
 
+export function MemorySkills({ connector }: { connector: string }) {
+  const bundled = ["hermes", "openclaw", "pi", "omp"].includes(connector);
+  return (
+    <>
+      <h3>{bundled ? "Memory skills included" : "Add memory skills"}</h3>
+      <p>{bundled
+        ? "This connector installs the skills for you. Add --with-mcp to the connection command for the full toolset."
+        : "Teach your agent when to save decisions, recall context and hand off work. Skip this if your plugin includes skills."}
+        {" "}<a href={REPO_URL + "/tree/main/plugin/skills"}>Browse skills <span aria-hidden="true">↗</span></a>
+      </p>
+      {!bundled && <ShellCommand command={SKILLS_CMD} />}
+    </>
+  );
+}
+
 export function Install() {
-  const [pick, setPick] = useState(CONNECTABLE[0].connect);
+  const [pick, setPick] = useState(CONNECTABLE[0]);
   return (
     <section id="install" className={`section ${s.install}`} aria-labelledby="install-title">
       <div className="wrap">
@@ -116,18 +132,17 @@ export function Install() {
           <ShellCommand command={INSTALL_CMD} />
         </div>
         <div className={s.row}>
-          <div>
-            <h3><label htmlFor="connect-agent">Add another agent</label></h3>
-            <div className={s.connect}>
-              <select id="connect-agent" value={pick} onChange={(event) => setPick(event.target.value)}>
-                {CONNECTABLE.map((agent) => (
-                  <option key={agent.connect} value={agent.connect}>{agent.name}</option>
-                ))}
-              </select>
-              <a href="/agents#agents">All integrations</a>
+          <div className={s.connect}>
+            <div>
+              <h3 id="agent-picker-title">Add another agent</h3>
+              <a href={"/agents#agent/" + pick.connect.split(" ")[0]}>All integrations <span aria-hidden="true">→</span></a>
             </div>
+            <AgentPicker agents={CONNECTABLE} selected={pick} onSelect={setPick} />
           </div>
-          <ShellCommand command={`${INSTALL_CMD} connect ${pick}`} />
+          <ShellCommand command={`${INSTALL_CMD} connect ${pick.connect}`} />
+        </div>
+        <div id="skills" className={`${s.row} ${s.skills}`}>
+          <MemorySkills connector={pick.connect} />
         </div>
         <ClientExamples />
         <div className={s.after}>

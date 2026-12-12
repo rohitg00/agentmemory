@@ -14,12 +14,15 @@ import {
   REPO_URL,
   SECURITY_POLICY_URL,
   SITE_URL,
+  SKILLS_CMD,
   src,
 } from "./site";
 import { MCP_JSON } from "./rest";
 import { EVALUATION, evaluationProse, percent } from "./bench";
 import { getProjectMeta } from "./meta";
 import { FEED_PATH, POSTS, longDate, postUrl } from "./research";
+
+const SKILLS = `Run \`${SKILLS_CMD}\` to choose skills for your connected agent. Hermes, OpenClaw, Pi and Oh My Pi already include them through their native connectors.`;
 
 const SUMMARY =
   "agentmemory is open-source persistent memory for AI agents. Save project decisions and recall them across sessions over MCP or HTTP. The server runs locally by default without an account or a model key. You can also host it on your infrastructure for cloud agents. It is licensed Apache-2.0.";
@@ -74,6 +77,7 @@ export function llmsTxt(): string {
     `- CLI: the official \`${CLI_BIN}\` CLI is published on npm as [${NPM_PACKAGE}](${src.npm}). \`${INSTALL_CMD}\` starts the server (REST and MCP HTTP on 127.0.0.1:3111, viewer on 3113). For a permanent \`${CLI_BIN}\` command run \`${GLOBAL_INSTALL_CMD}\`. Wire an agent with \`${CLI_BIN} connect <agent>\`, check health with \`${CLI_BIN} status\` and \`${CLI_BIN} doctor\`. Requires Node.js 20 or newer.`,
     "- MCP: add the `@agentmemory/mcp` server (`npx -y @agentmemory/mcp`). Save with `memory_save` or `memory_lesson_save`; recall with `memory_smart_search`, `memory_recall` or `memory_lesson_recall`; list past work with `memory_sessions`.",
     `- REST: call \`http://localhost:3111/agentmemory/*\` with \`Authorization: Bearer <secret>\`, where the secret is \`AGENTMEMORY_SECRET\` or the file \`~/.agentmemory/secret\`. For example \`POST /agentmemory/remember\` saves and \`POST /agentmemory/smart-search\` searches. The OpenAPI 3.1 description is at ${SITE_URL}/openapi.json; agent-memory.dev itself serves no API.`,
+    `- ${SKILLS}`,
     `- Step-by-step install runbook for agents: ${REPO_URL}/blob/main/INSTALL_FOR_AGENTS.md`,
     "",
     `Contact: open a GitHub issue at ${CONTACT_URL}. Report vulnerabilities privately as described in ${SECURITY_POLICY_URL}.`,
@@ -142,6 +146,7 @@ export function llmsFullTxt(): string {
     "",
     `1. Run \`${INSTALL_CMD}\` in a terminal. On first run, choose which agents to connect and confirm. The server listens on port 3111 and the viewer on 3113. Restart your agent.`,
     `2. To add another agent later, use \`${INSTALL_CMD} connect <agent>\`. Automatic capture requires a supported integration, plugin or hooks.`,
+    `3. ${SKILLS}`,
     `Or give your coding agent this setup prompt instead: "${AGENT_INSTALL_PROMPT}"`,
     "",
     "Any other MCP client: merge this entry into its mcpServers object. With no variables set it talks to http://localhost:3111.",

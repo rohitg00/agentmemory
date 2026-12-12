@@ -31,22 +31,23 @@
 
 .install a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 .install a span { color: var(--accent-ink); }
-.connect { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; font-size: var(--t-14); }
-
-.connect select {
-  min-width: 0;
-  max-width: 100%;
-  width: 12rem;
-  cursor: pointer;
-  min-height: 42px;
-  padding: 10px 14px;
-  background: var(--surface);
-  color: var(--ink);
-  border: 1px solid var(--line-2);
-  border-radius: 8px;
-  font-size: var(--t-14);
-  transition: border-color var(--dur-1) ease;
+.connect { max-width: 23rem; }
+.connect > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
 }
+
+.connect h3 { margin: 0; }
+.connect a { font-size: var(--t-14); }
+
+.skills { row-gap: 0; }
+.skills h3 { align-self: end; }
+.skills p { grid-column: 1; align-self: start; }
+.skills > button { grid-area: 1 / 2 / 3 / 3; }
 
 .examples { border-block: 1px solid var(--line); }
 .examples summary {
@@ -101,18 +102,18 @@
 
 .after { margin-top: 18px; }
 @media (hover: hover) and (pointer: fine) {
-  .connect select:hover { border-color: var(--muted); }
   .install a:hover, .examples summary:hover, .tabs button:hover { color: var(--accent-ink); }
 }
 
 @media (max-width: 1040px) {
   .row { grid-template-columns: minmax(0, 1fr); }
+  .skills > button { grid-area: auto; margin-top: 16px; }
 }
 
 @media (max-width: 720px) {
   .heading { margin-bottom: var(--s-5); }
-  .connect select { font-size: var(--t-16); }
-  .connect a { padding-block: 8px; }
+  .connect { max-width: none; }
+  .connect a { padding-block: 4px; }
   .examples pre { padding: 12px; font-size: .8125rem; }
   .after { gap: 8px; }
 }
