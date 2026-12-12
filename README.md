@@ -374,6 +374,7 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 - **Secret stays off plain HTTP:** the CLI, MCP, hooks, plugin bridge, fs-watcher and OpenCode plugin refuse to send `AGENTMEMORY_SECRET` over `http://` to a host that is not loopback.
 - **Much smaller graph index:** older indexes upgrade to a compact layout at startup, about 2.6 KB per graph record instead of 19.1 KB.
 - **`stop` only stops agentmemory:** processes such as Docker Desktop's backend are never signalled, even with `--force`.
+- **State-store persistence checks:** for a managed engine, `status` prints `State store: <path>` (or `redis`, or `unverified (...)` if the Compose file cannot be read) when the check passes, and logs an error and exits 1 if the engine is not configured for persistent storage or has not created its store file; `doctor` reports `state-store-not-persistent`.
 - **Reflect no longer stalls the worker,** and replay keeps lessons as whole sentences.
 - **OpenRouter reasoning models:** a cut-off or blank answer is retried once, and `OPENROUTER_REASONING_EFFORT` sets the effort.
 - **Benchmarks:** LongMemEval-S, LoCoMo and BEAM run end to end with their official judges.
