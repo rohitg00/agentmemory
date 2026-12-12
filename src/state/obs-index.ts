@@ -1,5 +1,6 @@
 import { KV } from "./schema.js";
-import { StateKV } from "./kv.js";
+import { collectAll, type StateKV } from "./kv.js";
+import type { CaptureSessionForget } from "../types.js";
 
 const OBS_INDEX_SHARDS = 64;
 
@@ -9,6 +10,22 @@ function shardFor(obsId: string): number {
     hash = ((hash << 5) + hash + obsId.charCodeAt(i)) | 0;
   }
   return Math.abs(hash) % OBS_INDEX_SHARDS;
+}
+
+// Under the source-exclusion lock, a pending forget still owns its rows even
+// if writing their individual exclusion markers failed. Markers precede deletion.
+export async function overlapsPendingCodexForget(
+  kv: StateKV,
+  rows: readonly { id: string }[],
+): Promise<boolean> {
+  if (!rows.length) return false;
+  const ids = new Set(rows.map(row => row.id));
+  for (const { pending, codexExclusion } of await collectAll<CaptureSessionForget>(kv, KV.captureSessionForgets)) {
+    if (!pending || !codexExclusion) continue;
+    const keys = await kv.listKeys(KV.observations(codexExclusion.sessionId));
+    if (keys.some(id => ids.has(id))) return true;
+  }
+  return false;
 }
 
 export async function hasStoredObservationKey(

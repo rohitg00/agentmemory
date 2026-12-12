@@ -373,6 +373,30 @@ describe("Snapshot Functions", () => {
     getSearchIndex().remove(id);
   });
 
+  it("reserves canonical IDs during a pending Codex forget before the source markers are written", async () => {
+    const owner = "pending-owner";
+    const id = "obs_codex_" + "b".repeat(64);
+    const forgottenAt = "2026-02-01T00:00:00Z";
+    await kv.set(KV.captureSessionForgets, owner, { epoch: "forget_pending", pending: true, codexExclusion: {
+      version: 1, sessionId: owner, project: "source", forgottenAt, match: { kind: "session" },
+      id: createHash("sha256").update(JSON.stringify(["codex-forget-v1", owner, null])).digest("hex"),
+    } });
+    const original = { id, sessionId: owner, title: "Original" };
+    await kv.set(KV.observations(owner), id, original);
+    const session = { id: "foreign", project: "other", cwd: "/other", startedAt: forgottenAt, status: "active", observationCount: 1 };
+    const alias = { ...original, sessionId: session.id, title: "Alias" };
+    snapshotContent.mockReturnValueOnce(JSON.stringify({
+      sessions: [session], observations: { [session.id]: [alias] }, memories: [{ id: "decoy", content: "Unrelated" }],
+    }));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/excluded Codex observation/) });
+    expect(await kv.get(KV.sessions, session.id)).toBeNull();
+    expect(await kv.get(KV.observations(session.id), id)).toBeNull();
+    expect(await kv.get(KV.memories, "decoy")).toBeNull();
+    expect(await kv.get(KV.observations(owner), id)).toEqual(original);
+    expect(getSearchIndex().sessionOf(id)).toBeUndefined();
+  });
+
   it("snapshot-create records an audit entry", async () => {
     await sdk.trigger("mem::snapshot-create", { message: "Audit test" });
 

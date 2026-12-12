@@ -20,6 +20,7 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
+import { overlapsPendingCodexForget } from "../state/obs-index.js";
 import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { canonicalCodexObservationId, CODEX_SOURCE_EXCLUSION_LOCK, overlapsCodexSourceExclusions } from "./codex-lifecycle-import.js";
@@ -266,7 +267,8 @@ export function registerSnapshotFunction(
             // Match import's memory → exclusion → session lock order. Keep the check and row writes together.
             await withMemoryLock(() => withKeyedLock(CODEX_SOURCE_EXCLUSION_LOCK, async () => {
               const exclusions = (await collectAll<CodexSourceExclusion[]>(kv, KV.codexSourceExclusions)).flat();
-              if (overlapsCodexSourceExclusions(canonicalRows, exclusions)) {
+              if (overlapsCodexSourceExclusions(canonicalRows, exclusions) ||
+                  await overlapsPendingCodexForget(kv, canonicalRows)) {
                 throw new Error("Snapshot targets an excluded Codex observation");
               }
               await restoreSessionsAndMemories();

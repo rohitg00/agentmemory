@@ -38,10 +38,20 @@ function codexExclusionId(sessionId: string, observationId?: string): string {
   return digest(JSON.stringify(["codex-forget-v1", sessionId, observationId ?? null]));
 }
 
-export function makeCodexSourceExclusion(session: Session, observationId: string, sourceKey: string): CodexSourceExclusion {
+export function makeCodexSessionExclusion(session: SessionWithCodexBinding): CodexSessionExclusion {
+  if (!isPassiveBinding(session, session.codexNativeCapture)) throw new Error("Invalid Codex session binding");
+  return {
+    version: 1, id: codexExclusionId(session.id), sessionId: session.id,
+    project: session.project, forgottenAt: new Date().toISOString(), match: { kind: "session" },
+  };
+}
+
+export function makeCodexSourceExclusion(
+  session: Session, observationId: string, sourceKey: string, forgottenAt = new Date().toISOString(),
+): CodexSourceExclusion {
   const marker: CodexSourceExclusion = {
     version: 1, id: codexExclusionId(session.id, observationId), sessionId: session.id,
-    project: session.project, forgottenAt: new Date().toISOString(), observationId, match: { kind: "source", sourceKey },
+    project: session.project, forgottenAt, observationId, match: { kind: "source", sourceKey },
   };
   if (!supportedExclusion(marker)) throw new Error("Invalid Codex source exclusion");
   return marker;

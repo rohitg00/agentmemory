@@ -1,6 +1,6 @@
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
-import { withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 
 export const EVENT_SHARD_CHARS = 2;
 export const EVENT_SHARDS = 16 ** EVENT_SHARD_CHARS;
@@ -28,9 +28,15 @@ export function captureEventScope(key: string): string {
   return KV.captureEvents(captureEventShard(key));
 }
 
+const receiptLock = (key: string) => `capture-record:${key}`;
+
 // Acquire after any session lock. The capture queue uses a separate capture:<key> → session order.
 export function withCaptureEventRecordLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
-  return withReentrantKeyedLock(`capture-record:${key}`, operation);
+  return withReentrantKeyedLock(receiptLock(key), operation);
+}
+
+export function withCaptureEventRecordLocks<T>(keys: string[], operation: () => Promise<T>): Promise<T> {
+  return withKeyedLocks(keys.map(receiptLock), operation);
 }
 
 export function isCaptureKey(value: unknown): value is string {

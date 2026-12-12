@@ -43,6 +43,7 @@ import {
 } from "../state/session-index.js";
 import {
   hasStoredObservationKey,
+  overlapsPendingCodexForget,
   indexObservationSession,
   unindexObservationSession,
 } from "../state/obs-index.js";
@@ -373,9 +374,22 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       }
 
       const exportedObservationGroups = Object.values(observations);
-      const sourceExclusions = isSelected("codexCaptureExclusions") || summaries.length > 0 ||
-          exportedObservationGroups.some(rows => rows.some(row => canonicalCodexObservationId.test(row.id)))
-        ? (await collectAll<CodexSourceExclusion[]>(kv, KV.codexSourceExclusions)).flat() : [];
+      const includeExclusions = isSelected("codexCaptureExclusions");
+      const checkSessions = includeExclusions || summaries.length > 0 || paginatedSessions.some(s => s.codexNativeCapture);
+      const checkSources = includeExclusions || summaries.length > 0 ||
+        exportedObservationGroups.some(rows => rows.some(row => canonicalCodexObservationId.test(row.id)));
+      // A whole-session forget reserves both scopes before it can remove the original rows.
+      const [sessionForgets, sourceGroups] = checkSessions || checkSources
+        ? await withKeyedLock(CODEX_SOURCE_EXCLUSION_LOCK, () => Promise.all([
+            checkSessions ? collectAll<CaptureSessionForget>(kv, KV.captureSessionForgets) : [],
+            checkSources ? collectAll<CodexSourceExclusion[]>(kv, KV.codexSourceExclusions) : [],
+          ]))
+        : [[], []];
+      if (includeExclusions && sessionForgets.some(row => row.pending && row.codexExclusion)) {
+        return { success: false, error: "Codex session forget is incomplete; retry the forget" };
+      }
+      const sessionExclusions = sessionForgets.flatMap(row => row.codexExclusion ? [row.codexExclusion] : []);
+      const sourceExclusions = sourceGroups.flat();
       if (sourceExclusions.length) {
         const excludedSessions = new Set(sourceExclusions.map(row => row.sessionId));
         if (overlapsCodexSourceExclusions(exportedObservationGroups.flat(), sourceExclusions) ||
@@ -383,16 +397,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           return { success: false, error: "Export conflicts with a Codex source exclusion" };
         }
       }
-      const exclusions = isSelected("codexCaptureExclusions")
-        ? sliceCollection("codexCaptureExclusions", [
-            ...(await collectAll<CaptureSessionForget>(kv, KV.captureSessionForgets))
-              .flatMap(row => row.codexExclusion ? [row.codexExclusion] : []),
-            ...sourceExclusions,
-          ])
-        : [];
+      const exclusions = includeExclusions
+        ? sliceCollection("codexCaptureExclusions", [...sessionExclusions, ...sourceExclusions]) : [];
       if (exclusions.length > 0 && !budget.fits(exclusions, "codexCaptureExclusions")) return refuse("codexCaptureExclusions");
 
-      const excludedIds = new Set(exclusions.flatMap(row => "observationId" in row ? [] : [row.sessionId]));
+      const excludedIds = new Set(sessionExclusions.map(row => row.sessionId));
       if (paginatedSessions.some(row => excludedIds.has(row.id)) ||
           summaries.some(row => excludedIds.has(row.sessionId))) {
         return { success: false, error: "Export overlaps a Codex session exclusion; retry the export" };
@@ -666,7 +675,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         }
         if (suppliedCodexRows.length || suppliedExclusions.length) {
           const saved = (await collectAll<CodexSourceExclusion[]>(kv, KV.codexSourceExclusions)).flat();
-          if (overlapsCodexSourceExclusions(suppliedCodexRows, saved)) {
+          if (overlapsCodexSourceExclusions(suppliedCodexRows, saved) ||
+              await overlapsPendingCodexForget(kv, suppliedCodexRows)) {
             return { success: false, error: "Import targets an excluded Codex observation" };
           }
           if (suppliedExclusions.length) {

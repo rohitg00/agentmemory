@@ -13,6 +13,7 @@ import { stableStringify } from "../src/capture/event-id.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
+import { applyUpdateOps } from "../src/state/kv.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
 import { registerEvictFunction } from "../src/functions/evict.js";
@@ -41,6 +42,10 @@ function mockKV() {
       if (!store.has(scope)) store.set(scope, new Map());
       store.get(scope)!.set(key, data);
       return data;
+    },
+    update: async (scope: string, key: string, ops: Parameters<typeof applyUpdateOps>[1]) => {
+      const rows = store.get(scope)!;
+      rows.set(key, applyUpdateOps(rows.get(key), ops));
     },
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
@@ -1726,6 +1731,161 @@ describe("Codex native text history", () => {
   };
   const afterForget = { ...backup, observations: { [sessionId]: [kept] }, codexCaptureExclusions: [sourceExclusion] };
 
+  const sessionExclusion = {
+    version: 1, sessionId, project: session.project, forgottenAt: expect.any(String),
+    id: digest(JSON.stringify(["codex-forget-v1", sessionId, null])), match: { kind: "session" },
+  };
+
+  function sessionForgetStore(kv = mockKV()) {
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    return {
+      kv, sdk,
+      load: (exportData: object) => sdk.trigger("mem::import", { strategy: "skip", exportData }),
+      save: (options = {}) => sdk.trigger("mem::export", options),
+      forget: () => sdk.trigger("mem::forget", { sessionId }),
+    };
+  }
+
+  it("retains whole Codex session and source exclusions together after restoring to an empty store", async () => {
+    const source = sessionForgetStore();
+    expect(await source.load(afterForget)).toMatchObject({ success: true, observations: 1 });
+    expect(await source.forget()).toMatchObject({ success: true, deleted: 2 });
+    const saved = await source.save();
+    expect(saved).toMatchObject({ version: CODEX_LIFECYCLE_V1, sessions: [], observations: {}, summaries: [] });
+    expect(saved.codexCaptureExclusions).toEqual([
+      sessionExclusion, sourceExclusion, {
+        ...sourceExclusion, id: digest(JSON.stringify(["codex-forget-v1", sessionId, kept.id])),
+        observationId: kept.id, match: { kind: "source", sourceKey: keptKey },
+        forgottenAt: saved.codexCaptureExclusions[0].forgottenAt,
+      },
+    ]);
+    expect(JSON.stringify(saved)).not.toContain(keptText);
+    const fresh = sessionForgetStore();
+    expect(await fresh.load(saved)).toMatchObject({ success: true });
+    expect(await fresh.load(saved)).toMatchObject({ success: true });
+    expect(await fresh.load({ ...backup, memories: [decoy] })).toMatchObject({ success: false });
+    const alias = { ...testObs, id: kept.id };
+    expect(await fresh.load({ version: VERSION, exportedAt: timestamp, summaries: [],
+      sessions: [testSession], observations: { [testSession.id]: [alias] }, memories: [decoy] }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/excluded Codex observation/) });
+    expect(await fresh.save()).toMatchObject({ codexCaptureExclusions: saved.codexCaptureExclusions,
+      sessions: [], observations: {}, memories: [] });
+  });
+
+  it.each(["sources", "row", "finish"])("resumes a whole Codex session forget after a failed %s write", async phase => {
+    const { kv, load, forget, save } = sessionForgetStore();
+    const pair = { ...backup, sessions: [{ ...session, observationCount: 2, firstPrompt: text }],
+      observations: { [sessionId]: [original, kept] } };
+    expect(await load(pair)).toMatchObject({ success: true, observations: 2 });
+    const set = kv.set;
+    const del = kv.delete;
+    const write = vi.spyOn(kv, "set").mockImplementation(async (scope, id, value) => {
+      if ((phase === "sources" && scope === KV.codexSourceExclusions) ||
+          (phase === "finish" && scope === KV.captureSessionForgets && !(value as { pending?: true }).pending)) {
+        throw new Error("interrupted marker write");
+      }
+      return set(scope, id, value);
+    });
+    const remove = vi.spyOn(kv, "delete").mockImplementation(async (scope, id) => {
+      if (phase === "row" && scope === KV.observations(sessionId) && id === kept.id) throw new Error("interrupted delete");
+      await del(scope, id);
+    });
+    expect(await forget()).toMatchObject({ success: false, failed: 1 });
+    write.mockRestore();
+    remove.mockRestore();
+    const pending = await kv.get<{ codexExclusion: { forgottenAt: string } }>(KV.captureSessionForgets, sessionId);
+    expect(pending).toMatchObject({ pending: true, codexExclusion: sessionExclusion });
+    expect(await kv.count(KV.observations(sessionId))).toBe(phase === "sources" ? 2 : phase === "row" ? 1 : 0);
+    expect(await save()).toMatchObject({ success: false });
+    expect(await save({ collections: ["codexCaptureExclusions"] })).toMatchObject({ success: false });
+    if (phase !== "finish") expect(await save({ collections: ["sessions"] })).toMatchObject({ success: false });
+    const retry = sessionForgetStore(kv);
+    expect(await retry.load(pair)).toMatchObject({ success: false });
+    if (phase === "sources") {
+      expect(await kv.get(KV.codexSourceExclusions, sessionId)).toBeNull();
+      const alias = { ...testObs, id: original.id };
+      expect(await retry.load({ version: VERSION, exportedAt: timestamp, summaries: [],
+        sessions: [testSession], observations: { [testSession.id]: [alias] }, memories: [decoy] }))
+        .toMatchObject({ success: false, error: expect.stringMatching(/excluded Codex observation/) });
+      expect(await kv.get(KV.sessions, testSession.id)).toBeNull();
+      expect(await kv.get(KV.observations(testSession.id), alias.id)).toBeNull();
+      expect(await kv.get(KV.memories, decoy.id)).toBeNull();
+      expect(getSearchIndex().sessionOf(original.id)).toBe(sessionId);
+    }
+    expect(await retry.forget()).toMatchObject({ success: true });
+    const result = await retry.save();
+    expect(result.codexCaptureExclusions).toHaveLength(3);
+    expect(result.codexCaptureExclusions.map((row: { forgottenAt: string }) => row.forgottenAt))
+      .toEqual(Array(3).fill(pending!.codexExclusion.forgottenAt));
+    expect(result).toMatchObject({ sessions: [], observations: {}, summaries: [] });
+    const fresh = sessionForgetStore();
+    expect(await fresh.load(result)).toMatchObject({ success: true });
+    expect(await fresh.load(pair)).toMatchObject({ success: false });
+  });
+
+  it("does not split a whole Codex session forget between the two exclusion reads", async () => {
+    const { kv, load, save, forget } = sessionForgetStore();
+    expect(await load(backup)).toMatchObject({ success: true });
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    const list = kv.list;
+    const read = vi.spyOn(kv, "list").mockImplementation(async scope => {
+      const snapshot = await list(scope);
+      if (scope === KV.captureSessionForgets) {
+        entered();
+        await gate;
+      }
+      return snapshot;
+    });
+    const exporting = save({ collections: ["codexCaptureExclusions"] });
+    await ready;
+    const removing = forget();
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(await kv.get(KV.captureSessionForgets, sessionId)).toBeNull();
+    } finally {
+      release();
+      await Promise.allSettled([exporting, removing]);
+      read.mockRestore();
+    }
+    expect(await exporting).toMatchObject({ version: VERSION, sessions: [] });
+    expect((await exporting).codexCaptureExclusions).toBeUndefined();
+    expect(await removing).toMatchObject({ success: true });
+    expect((await save()).codexCaptureExclusions).toEqual([
+      sessionExclusion, { ...sourceExclusion, forgottenAt: expect.any(String) },
+    ]);
+  });
+
+  it.each(["none", "server", "client"])("forgets a passive binding with no native rows (ordinary event ID: %s)", async mode => {
+    const { semanticGraphCompletionVersion: _version, semanticGraphStatus: _status, ...header } = session;
+    const source = sessionForgetStore();
+    const input = { version: CODEX_LIFECYCLE_V1, exportedAt: timestamp, memories: [],
+      sessions: [{ ...header, observationCount: 0 }], observations: {}, summaries: [] };
+    expect(await source.load(input)).toMatchObject({ success: true });
+    if (mode !== "none") {
+      registerObserveFunction(source.sdk as never, source.kv as never);
+      registerCaptureFunctions(source.sdk as never, source.kv as never, { durableAfterMs: 0 });
+      registerApiTriggers(source.sdk as never, source.kv as never);
+      expect(await source.sdk.trigger("api::observe", { body: {
+        sessionId, project: session.project, cwd: session.cwd, hookType: "post_tool_use",
+        eventId: mode === "client" ? "synthetic-passive-event" : undefined,
+        timestamp: "2026-12-12T08:02:00Z", data: { tool_name: "SyntheticTool", tool_input: "input", tool_output: "result" },
+      } })).toMatchObject({ status_code: 201 });
+      expect(await source.kv.count(KV.observations(sessionId))).toBe(1);
+    }
+    expect(await source.forget()).toMatchObject({ success: true, deleted: mode === "none" ? 1 : 2 });
+    expect(await source.kv.count(KV.observations(sessionId))).toBe(0);
+    const saved = await source.save();
+    expect(saved.codexCaptureExclusions).toEqual([sessionExclusion]);
+    const fresh = sessionForgetStore();
+    expect(await fresh.load(saved)).toMatchObject({ success: true });
+    expect(await fresh.load(input)).toMatchObject({ success: false });
+  });
+
   it("round-trips an r306 source exclusion and refuses the old backup before writing", async () => {
     const kv = mockKV();
     const sdk = mockSdk();
@@ -2026,6 +2186,9 @@ describe("Codex native text history", () => {
     expect(await sdk.trigger("mem::forget", { sessionId, observationIds: [original.id] }))
       .toMatchObject({ success: false, deleted: 0, failed: 1 });
     expect(await kv.get(scope, captureKey)).toEqual(receipt);
+    expect(await sdk.trigger("mem::forget", { sessionId })).toMatchObject({ success: false, deleted: 0, failed: 1 });
+    expect(await kv.get(KV.captureSessionForgets, sessionId)).toBeNull();
+    expect(await kv.get(scope, captureKey)).toEqual(receipt);
     expect(await kv.get(KV.observations(sessionId), original.id)).toEqual(native);
     expect(await kv.get(KV.observations(foreign.id), row.id)).toEqual(before);
     expect(await kv.get(KV.sessions, sessionId)).toEqual(owner);
@@ -2034,9 +2197,12 @@ describe("Codex native text history", () => {
     expect(await kv.get(KV.codexSourceExclusions, sessionId)).toBeNull();
   });
 
-  it.each(["native", "foreign"])("serializes forgets that share a capture receipt (%s first)", async (first) => {
+  it.each([
+    ["native", "individual"], ["foreign", "individual"], ["native", "session"], ["foreign", "session"],
+  ])("serializes forgets that share a capture receipt (%s first, %s)", async (first, kind) => {
     const { kv, sdk, owner, native, foreign, row, key: captureKey, scope } = await prepareSharedCaptureKey();
-    const forgetNative = () => sdk.trigger("mem::forget", { sessionId, observationIds: [original.id] });
+    const forgetNative = () => sdk.trigger("mem::forget",
+      kind === "session" ? { sessionId } : { sessionId, observationIds: [original.id] });
     const forgetForeign = () => sdk.trigger("mem::forget", { sessionId: foreign.id, observationIds: [row.id] });
     let release!: () => void;
     let entered!: () => void;
@@ -2063,7 +2229,7 @@ describe("Codex native text history", () => {
       await Promise.allSettled([started, contending]);
       write.mockRestore();
     }
-    expect(await started).toMatchObject({ deleted: 1, failed: 0 });
+    expect(await started).toMatchObject({ deleted: first === "native" && kind === "session" ? 2 : 1, failed: 0 });
     if (first === "native") {
       expect(await contending).toMatchObject({ deleted: 1, failed: 0 });
       expect(await kv.get(scope, captureKey)).toMatchObject({ state: "deleted", sessionId, observationId: original.id });

@@ -1,6 +1,7 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import {
-  captureEventScope, isCaptureKey, markCaptureEventDeleted, withCaptureEventRecordLock, type CompletedEvent,
+  captureEventScope, isCaptureKey, markCaptureEventDeleted,
+  withCaptureEventRecordLock, withCaptureEventRecordLocks, type CompletedEvent,
 } from "../capture/event-record.js";
 import type { CaptureSessionForget, CodexGraphObservationResult, CodexSourceExclusion, CompressedObservation, Memory, Session, SessionSummary } from "../types.js";
 import { clearCodexGraphTransferMetadata } from "./codex-graph-transfer.js";
@@ -10,6 +11,7 @@ import {
   codexHistoryCaptureKey,
   firstCodexHistoryPrompt,
   hasCodexSummarySourceRevision,
+  makeCodexSessionExclusion,
   makeCodexSourceExclusion,
   type SessionWithCodexBinding,
 } from "./codex-lifecycle-import.js";
@@ -282,7 +284,8 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       observationIds?: string[];
       memoryId?: string;
     }) => {
-      type ObservationRef = Partial<Pick<CompressedObservation, "id" | "sessionId" | "project" | "imageData" | "imageRef" | "captureKey" | "codexSource" | "title">>;
+      type ObservationRef = Partial<Pick<CompressedObservation,
+        "id" | "sessionId" | "imageData" | "imageRef" | "captureKey" | "codexSource" | "title">> & { project?: string };
       let deleted = 0;
       const deletedMemoryIds: string[] = [];
       const deletedObservationIds: string[] = [];
@@ -323,6 +326,47 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         }
       };
 
+      const prepareSourceExclusions = async (
+        session: Session, rows: readonly ObservationRef[], forgottenAt?: string,
+      ) => {
+        if (!rows.length) return;
+        const existing = await kv.get<CodexSourceExclusion[]>(KV.codexSourceExclusions, session.id) ?? [];
+        const markers = new Map(existing.map(row => [row.observationId, row]));
+        const ids = new Set<string>();
+        for (const obs of rows) {
+          const key = obs.captureKey;
+          if (!obs.id || obs.sessionId !== session.id || (obs.project !== undefined && obs.project !== session.project) ||
+              (key !== undefined && !isCaptureKey(key))) {
+            throw new Error("Cannot retain a Codex source exclusion with a mismatched observation owner");
+          }
+          const receipt = key && await kv.get<CompletedEvent>(captureEventScope(key), key);
+          if (receipt && (receipt.key !== key || receipt.sessionId !== session.id ||
+              receipt.project !== session.project || receipt.observationId !== obs.id)) {
+            throw new Error("Capture receipt belongs to another observation");
+          }
+          // A metadata-only binding can collect ordinary tool observations.
+          // Never infer a native source for those, or downgrade a damaged native row.
+          if (obs.codexSource === undefined && session.semanticGraphCompletionVersion !== 1 &&
+              !canonicalCodexObservationId.test(obs.id)) continue;
+          if (!obs.codexSource || !key || obs.project !== session.project ||
+              key !== codexHistoryCaptureKey({ sessionId: session.id, codexSource: obs.codexSource })) {
+            throw new Error("Cannot retain a Codex source exclusion with a mismatched observation owner");
+          }
+          const marker = makeCodexSourceExclusion(session, obs.id, obs.codexSource.key, forgottenAt);
+          const prior = markers.get(obs.id);
+          if (prior && (prior.id !== marker.id || prior.sessionId !== session.id || prior.project !== session.project ||
+              prior.match.sourceKey !== marker.match.sourceKey)) {
+            throw new Error("Conflicting Codex source exclusion");
+          }
+          if (!prior) markers.set(obs.id, marker);
+          ids.add(obs.id);
+        }
+        if (ids.size && await hasStoredObservationKey(kv, ids, session.id)) {
+          throw new Error("Codex source exclusion conflicts with a stored observation in another session");
+        }
+        return markers.size > existing.length ? [...markers.values()] : undefined;
+      };
+
       const forgetObservation = async (
         sessionId: string,
         obsId: string,
@@ -339,28 +383,9 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           throw new Error("Codex preview source capture key changed");
         }
         if (options.retainSourceExclusion && obs?.codexSource && session?.semanticGraphCompletionVersion === 1) {
-          const key = obs.captureKey;
-          if (!isCaptureKey(key) || obs.id !== obsId || obs.sessionId !== sessionId || session.id !== sessionId ||
-              obs.project !== session.project || key !== codexHistoryCaptureKey({ sessionId, codexSource: obs.codexSource })) {
-            throw new Error("Cannot retain a Codex source exclusion with a mismatched observation owner");
-          }
-          const receipt = await kv.get<CompletedEvent>(captureEventScope(key), key);
-          if (receipt && (receipt.key !== key || receipt.sessionId !== sessionId ||
-              receipt.project !== session.project || receipt.observationId !== obsId)) {
-            throw new Error("Capture receipt belongs to another observation");
-          }
-          const marker = makeCodexSourceExclusion(session, obsId, obs.codexSource.key);
-          const existing = await kv.get<CodexSourceExclusion[]>(KV.codexSourceExclusions, sessionId) ?? [];
-          const prior = existing.find(row => row.observationId === obsId);
-          if (prior && (prior.id !== marker.id || prior.sessionId !== marker.sessionId || prior.project !== marker.project ||
-              prior.match.sourceKey !== marker.match.sourceKey)) {
-            throw new Error("Conflicting Codex source exclusion");
-          }
-          if (await hasStoredObservationKey(kv, new Set([obsId]), sessionId)) {
-            throw new Error("Codex source exclusion conflicts with a stored observation in another session");
-          }
-          // Reserve the source before changing the row or its derived data. Export refuses an overlap until the forget is retried.
-          if (!prior) await kv.set(KV.codexSourceExclusions, sessionId, [...existing, marker]);
+          if (obs.id !== obsId || session.id !== sessionId) throw new Error("Mismatched Codex observation address");
+          const sources = await prepareSourceExclusions(session, [obs]);
+          if (sources) await kv.set(KV.codexSourceExclusions, sessionId, sources);
         }
         if (obs?.codexSource?.kind === "user" &&
             session?.semanticGraphCompletionVersion === 1 && (session.firstPrompt || session.summary)) {
@@ -475,39 +500,45 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         !data.memoryId
       ) {
         const sessionId = data.sessionId;
-        await withKeyedLock(`obs:${sessionId}`, async () => {
-          const session = await kv.get<Session>(KV.sessions, sessionId);
+        const bound = Boolean((await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId))?.codexNativeCapture);
+        const remove = () => withKeyedLock(`obs:${sessionId}`, async () => {
+          const session = await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId);
+          if (Boolean(session?.codexNativeCapture) !== bound) throw new Error("Codex binding changed; retry the forget");
           const previous = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
-          const epoch = previous?.pending ? previous.epoch : session ? generateId("forget") : undefined;
-          const exclusion = previous?.codexExclusion ? { codexExclusion: previous.codexExclusion } : {};
-          if (epoch && !previous?.pending) {
-            try {
+          const observations = await kv.list<ObservationRef & { id: string }>(KV.observations(sessionId));
+          const erase = async () => {
+            const epoch = previous?.pending ? previous.epoch : session ? generateId("forget") : undefined;
+            let codexExclusion = previous?.codexExclusion;
+            let sources: CodexSourceExclusion[] | undefined;
+            if (session?.codexNativeCapture) {
+              if (session.id !== sessionId || (codexExclusion && codexExclusion.project !== session.project)) {
+                throw new Error("Codex session owner changed");
+              }
+              codexExclusion ??= makeCodexSessionExclusion(session);
+              sources = await prepareSourceExclusions(session, observations, codexExclusion.forgottenAt);
+            }
+            const exclusion = codexExclusion ? { codexExclusion } : {};
+            if (epoch && (!previous?.pending || codexExclusion !== previous.codexExclusion)) {
               await kv.set<CaptureSessionForget>(KV.captureSessionForgets, sessionId, { epoch, ...exclusion, pending: true });
+            }
+            if (sources) await kv.set(KV.codexSourceExclusions, sessionId, sources);
+            const failureCount = failures.length;
+            for (const obs of observations) {
+              const known = session?.codexNativeCapture && obs.project === undefined ? { ...obs, project: session.project } : obs;
+              await attempt(obs.id, () => forgetObservation(sessionId, obs.id, { known }));
+            }
+            if (failures.length !== failureCount) return;
+            try {
+              const summary = await kv.get(KV.summaries, sessionId);
+              if (summary) {
+                await kv.delete(KV.summaries, sessionId);
+                deletedSummary = true;
+                deleted++;
+              }
             } catch (err) {
-              recordFailure(sessionId, err);
+              recordFailure(`summary:${sessionId}`, err);
               return;
             }
-          }
-          const failureCount = failures.length;
-          const observations = await kv.list<ObservationRef & { id: string }>(
-            KV.observations(sessionId),
-          );
-          for (const obs of observations) {
-            await attempt(obs.id, () => forgetObservation(sessionId, obs.id, { known: obs }));
-          }
-          if (failures.length !== failureCount) return;
-          try {
-            const summary = await kv.get(KV.summaries, sessionId);
-            if (summary) {
-              await kv.delete(KV.summaries, sessionId);
-              deletedSummary = true;
-              deleted++;
-            }
-          } catch (err) {
-            recordFailure(`summary:${sessionId}`, err);
-            return;
-          }
-          try {
             if (session?.semanticGraphCompletionVersion === 1 || !session) {
               await kv.delete(KV.codexGraphResults, sessionId);
             }
@@ -521,10 +552,17 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
               notFound.push(sessionId);
             }
             if (epoch) await kv.set<CaptureSessionForget>(KV.captureSessionForgets, sessionId, { epoch, ...exclusion });
-          } catch (err) {
-            recordFailure(sessionId, err);
-          }
+          };
+          if (!bound) return erase();
+          // Keep every receipt stable from the first ownership check through the last deletion.
+          return withCaptureEventRecordLocks(observations.map(row => row.captureKey).filter(isCaptureKey), erase);
         });
+        try {
+          if (bound) await withKeyedLock(CODEX_SOURCE_EXCLUSION_LOCK, remove);
+          else await remove();
+        } catch (err) {
+          recordFailure(sessionId, err);
+        }
       }
 
       if (deletedObservationIds.length > 0) {
