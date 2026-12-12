@@ -130,6 +130,31 @@ describe("budgeted narrative passages", () => {
     }
   });
 
+  it("matches exact paths after non-HTTP authorities ahead of keyword-only mentions", () => {
+    const row = note("a", "Daily exports run at midnight. See s3://staging/tmp/exports/daily. " + padding +
+      "Billing reports live at s3://example-bucket/exports/daily.");
+    expect(pack([row], 170, "/exports/daily").text).toContain("Billing reports");
+  });
+
+  it("counts the quoted host and endpoint together in one URL", () => {
+    const row = note("a", "prod.example.com is online. " + padding + "Use /api/users in development. " + padding +
+      "GET https://prod.example.com/api/users returns active accounts.");
+    const queries = [
+      'What does "/api/users" return on "prod.example.com"?',
+      'On "prod.example.com", what does "/api/users" return?',
+    ];
+    for (const query of queries) expect(pack([row], 170, query).text).toContain("returns active accounts");
+  });
+
+  it("breaks equal coverage ties in query order", () => {
+    const row = note("a", "Literal types have dedicated tests. " + padding + "Use as const to keep inferred values narrow.");
+    expect(pack([row], 170, 'Why does "as const" preserve "literal types"?').text).toContain("inferred values");
+    expect(pack([row], 170, 'Compare "literal types" with "as const"').text).toContain("dedicated tests");
+
+    const pairs = note("b", "Staging mirrors test. " + padding + "Staging mirrors production.");
+    expect(pack([pairs], 170, 'Compare "staging", "production" and "test"').text).toContain("mirrors production");
+  });
+
   it("prefers a comparison over a separate mention of either quoted term", () => {
     const row = note("a", "Staging is online. " + padding + "Production is online. " + padding +
       "Staging mirrors production without real customer data.");

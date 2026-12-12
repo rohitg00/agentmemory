@@ -103,8 +103,9 @@ function passageFrequencies(text: string, words: Set<string>): Map<string, numbe
 function literalPattern(phrase: string): string {
   const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (phrase.startsWith("/")) {
-    // Match a whole path after a delimiter or URL authority. Capture only the path for centering.
-    return "(?<![\\p{L}\\p{N}_./~-])(?:https?://[^\\s/?#]+)?(" + literal + ")(?![\\p{L}\\p{N}_/~-]|\\.[\\p{L}\\p{N}])";
+    // Inspect the authority only at a slash and leave the hostname available as a separate quote.
+    const authority = "(?<=[a-z][a-z0-9+.-]{0,63}://[^\\s/?#]{1,1024})";
+    return "(?=/)(?:(?<![\\p{L}\\p{N}_./~-])|" + authority + ")(" + literal + ")(?![\\p{L}\\p{N}_/~-]|\\.[\\p{L}\\p{N}])";
   }
   const segmented = !hasCjk(phrase);
   const left = segmented && /^[\p{L}\p{N}_]/u.test(phrase) ? "(?<![\\p{L}\\p{N}_])" : "";
@@ -117,22 +118,26 @@ function literalCenter(text: string, phrases: string[], width: number): number |
     .sort((a, b) => b.length - a.length);
   if (!candidates.length) return;
   const pattern = new RegExp(candidates.map(literalPattern).join("|"), "giu");
-  const latest = new Map<string, number>();
+  const latest = new Map<number, number>();
   let best = 0;
+  let bestPriority = 0;
   let center: number | undefined;
   for (const match of text.matchAll(pattern)) {
-    const literal = match.slice(1).find(Boolean)!;
-    const end = match.index + match[0].length;
-    const start = end - literal.length;
+    const start = match.index;
+    const end = start + match[0].length;
     if (candidates.length === 1) return Math.floor((start + end) / 2);
 
-    // Prefer a passage containing both sides of a comparison to an isolated mention.
-    latest.set(literal.toLowerCase(), start);
-    for (const [term, last] of latest) {
-      if (end - last > width) latest.delete(term);
+    // Coverage wins. For ties, earlier quotes get higher bits in the four-phrase mask.
+    const matched = candidates[match.slice(1).findIndex(Boolean)];
+    latest.set(phrases.indexOf(matched), start);
+    let priority = 0;
+    for (const [index, last] of latest) {
+      if (end - last > width) latest.delete(index);
+      else priority |= 1 << (phrases.length - index - 1);
     }
-    if (latest.size <= best) continue;
+    if (latest.size < best || (latest.size === best && priority <= bestPriority)) continue;
     best = latest.size;
+    bestPriority = priority;
     center = Math.floor((Math.min(...latest.values()) + end) / 2);
     if (best === candidates.length) break;
   }
