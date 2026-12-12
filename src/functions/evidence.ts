@@ -89,14 +89,16 @@ function startsSentence(text: string, index: number): boolean {
 
 function nameContext(text: string, match: RegExpExecArray) {
   const word = match[0];
-  if (text[match.index - 1] === "`" && text[match.index + word.length] === "`") return "identifier";
   if (/[\p{N}_-]|\p{L}\p{Lu}/u.test(word)) return "identifier";
+  if (text[match.index - 1] === "`" && text[match.index + word.length] === "`") return "quoted";
   if (OPENERS.has(word.toLowerCase())) return "plain";
   if (!startsSentence(text, match.index)) return /\p{Lu}/u.test(word) ? "identifier" : "plain";
   const suffix = text.slice(match.index + word.length);
   return /^(?:['’]s\b|\s+(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must|shall|should|went|[a-z]{2,}(?:s|ed))\b)/u.test(suffix)
     ? "subject" : "plain";
 }
+
+const referenceStrength = { plain: 0, subject: 1, quoted: 2, identifier: 3 };
 
 // A name or code identifier in the strongest match can connect a question
 // to a second source that shares no terms with the original query.
@@ -110,8 +112,8 @@ function references(text: string, query: string) {
     const previous = names.get(key)?.context;
     if (!previous && names.size === 6) continue;
     const context = nameContext(text, match);
-    if (context !== "identifier" && (OPENERS.has(key) || !/\p{Lu}/u.test(word))) continue;
-    if (!previous || context === "identifier" || (previous === "plain" && context === "subject")) {
+    if (context !== "identifier" && context !== "quoted" && (OPENERS.has(key) || !/\p{Lu}/u.test(word))) continue;
+    if (!previous || referenceStrength[context] > referenceStrength[previous]) {
       names.set(key, { word, context });
     }
   }
@@ -124,9 +126,9 @@ function sharesReference(text: string, names: ReturnType<typeof references>): bo
     const seed = names.get(key);
     if (!seed) continue;
     if (seed.context === "identifier" && !OPENERS.has(key)) return true;
-    // Initial capitalization alone cannot distinguish a name from a command.
+    // A quoted word like `build` needs a second code reference to exclude ordinary prose.
     const context = nameContext(text, match);
-    if (context === "identifier" || (context === "subject" && seed.context === "subject")) return true;
+    if (context === "identifier" || context === "quoted" || (context === "subject" && seed.context === "subject")) return true;
   }
   return false;
 }
