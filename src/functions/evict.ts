@@ -166,7 +166,9 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
       const summaryIds = new Set(summaries.map((s) => s.sessionId));
 
       for (const session of sessions) {
-        if (!session.startedAt) continue;
+        // The binding owns the only restorable address for its rows, even
+        // while a changed observation is waiting for a fresh summary.
+        if (!session.startedAt || session.codexNativeCapture) continue;
         const age = now - new Date(session.startedAt).getTime();
         const staleDays = cfg.staleSessionDays * MS_PER_DAY;
         if (age > staleDays && !summaryIds.has(session.id)) {

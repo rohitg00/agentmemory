@@ -789,6 +789,35 @@ describe("Export/Import Functions", () => {
     expect(await passiveStore().load(final)).toMatchObject({ success: true, observations: 1 });
   });
 
+  it("keeps a stale passive binding discoverable when compression invalidates its summary", async () => {
+    const s = passiveStore();
+    const { sdk, kv } = s;
+    const { id, project } = legacySession;
+    await s.load({ ...legacyBackup, sessions: [{ ...legacySession, startedAt: "2021-01-01T00:00:00Z" }] });
+    const first = (await s.tool(legacySession, project, "stale-revision-01")).body.observationId;
+    await kv.update(KV.observations(id), first, [{ type: "set", path: "compression", value: pendingCompression() }]);
+    await kv.set(KV.config, "eviction", { staleSessionDays: 30, lowImportanceMaxDays: 99999 });
+    registerEvictFunction(sdk as never, kv as never);
+    registerEventTriggers(sdk as never, kv as never);
+    await summarizePassive(s);
+    const evict = (dryRun: boolean) => sdk.trigger("mem::evict", { dryRun });
+    expect(await evict(true)).toMatchObject({ staleSessions: 0 });
+    registerCompressFunction(sdk as never, kv as never, {
+      name: "synthetic", summarize: async () => "",
+      compress: async () => "<observation><type>file_read</type><title>Revised note</title><facts><fact>One.</fact></facts><narrative>Revised synthetic note.</narrative><concepts></concepts><files></files><importance>6</importance></observation>",
+    });
+    expect(await sdk.trigger("mem::compress", { sessionId: id, observationId: first })).toMatchObject({ success: true });
+    expect(await kv.get(KV.summaries, id)).toBeNull();
+    const before = await s.save();
+    const dry = await evict(true);
+    const live = await evict(false);
+    expect([dry.staleSessions, live.staleSessions]).toEqual([0, 0]);
+    expect(await lookupObservationSession(kv as never, first)).toBe(id);
+    const backup = await s.save();
+    expect(backup).toMatchObject({ sessions: before.sessions, observations: before.observations, summaries: [] });
+    expect(await passiveStore().load(backup)).toMatchObject({ success: true, observations: 1 });
+  });
+
   it.each(["auto-forget", "evict"])("keeps completed passive backups restorable after %s", async kind => {
     const src = passiveStore();
     const { id, project } = legacySession;
