@@ -10,7 +10,7 @@ import {
 } from "./search.js";
 import { KV, generateId } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
-import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
+import { memoryRecordLockKey, withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { safeAudit } from "./audit.js";
 import { recordAccessBatch } from "./access-tracker.js";
 import { logger } from "../logger.js";
@@ -61,7 +61,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
       type: MemoryRelation["type"];
       confidence?: number;
     }) => {
-      const memoryKeys = [data.sourceId, data.targetId].map((id) => `mem:${id}`);
+      const memoryKeys = [data.sourceId, data.targetId].map(memoryRecordLockKey);
       return withKeyedLocks(memoryKeys, () => withKeyedLock("mem:remember", async () => {
         const source = await kv.get<Memory>(KV.memories, data.sourceId);
         const target = await kv.get<Memory>(KV.memories, data.targetId);

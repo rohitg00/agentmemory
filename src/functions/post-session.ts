@@ -29,28 +29,40 @@ export function registerPostSessionFunctions(sdk: IIIClient, kv: StateKV): void 
     const stored = await kv.get<GraphExtractMark>(KV.graphExtractMarks, data.sessionId);
     const graphGeneration = await getGraphGeneration(kv);
     const marker = stored && (stored.graphGeneration ?? null) === graphGeneration ? stored : null;
+    const pending = new Set(stored?.pendingImportIds);
     const cooldownMs = graphExtractCooldownMs();
-    if (marker && cooldownMs > 0 && Date.now() - Date.parse(marker.updatedAt) < cooldownMs) {
+    if (pending.size === 0 && marker && cooldownMs > 0 && Date.now() - Date.parse(marker.updatedAt) < cooldownMs) {
       return { skipped: "cooldown", updatedAt: marker.updatedAt };
     }
-    const since = marker ? Date.parse(marker.lastObservationTimestamp) : 0;
+    const since = marker?.lastObservationTimestamp ? Date.parse(marker.lastObservationTimestamp) : 0;
     const observations = await collectAll<CompressedObservation>(kv, KV.observations(data.sessionId));
-    const fresh = observations.filter((o) => o.title && Date.parse(graphStamp(o)) > since);
-    if (fresh.length === 0) return { extracted: 0 };
-    const result = await sdk.trigger<{ observations: CompressedObservation[] }, { success?: boolean; partial?: boolean; error?: string } | null>({
-      function_id: "mem::graph-extract",
-      payload: { observations: fresh },
-    });
-    if (result?.success === false || result?.partial === true) return { extracted: 0, error: result.error ?? "graph extraction failed" };
-    const maxTs = fresh.reduce((max, o) => (graphStamp(o) > max ? graphStamp(o) : max), marker?.lastObservationTimestamp ?? "");
-    await kv.set(KV.graphExtractMarks, data.sessionId, {
-      sessionId: data.sessionId,
-      lastObservationTimestamp: maxTs,
-      extractedCount: (marker?.extractedCount ?? 0) + fresh.length,
-      updatedAt: new Date().toISOString(),
-      graphGeneration,
-    } satisfies GraphExtractMark);
-    return { extracted: fresh.length };
+    const imported = observations.filter((o) => o.title && pending.has(o.id));
+    const fresh = observations.filter((o) => o.title && !pending.has(o.id) && Date.parse(graphStamp(o)) > since);
+    let maxTs = marker?.lastObservationTimestamp ?? "";
+    let extracted = 0;
+    for (const batch of [fresh, imported]) {
+      if (batch.length === 0) continue;
+      const result = await sdk.trigger<{ observations: CompressedObservation[] }, { success?: boolean; partial?: boolean; error?: string } | null>({
+        function_id: "mem::graph-extract",
+        payload: { observations: batch },
+      });
+      if (result?.success === false || result?.partial === true) return { extracted, error: result.error ?? "graph extraction failed" };
+      maxTs = batch.reduce((max, o) => graphStamp(o) > max ? graphStamp(o) : max, maxTs);
+      extracted += batch.length;
+      await kv.set<GraphExtractMark>(KV.graphExtractMarks, data.sessionId, {
+        sessionId: data.sessionId,
+        lastObservationTimestamp: maxTs,
+        extractedCount: (marker?.extractedCount ?? 0) + extracted,
+        updatedAt: new Date().toISOString(),
+        graphGeneration,
+        ...(batch === fresh && imported.length > 0 ? { pendingImportIds: [...pending] } : {}),
+      });
+    }
+    if (stored && pending.size > 0 && extracted === 0) {
+      const { pendingImportIds, ...current } = stored;
+      await kv.set(KV.graphExtractMarks, data.sessionId, current);
+    }
+    return { extracted };
   }));
 
   registerObserverTarget(sdk, "mem::post-session-reflect", "input", async (data: { sessionId: string }) => {

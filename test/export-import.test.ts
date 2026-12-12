@@ -7,6 +7,8 @@ vi.mock("../src/logger.js", () => ({
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerPostSessionFunctions } from "../src/functions/post-session.js";
 import { registerEventTriggers } from "../src/triggers/events.js";
+import { registerRelationsFunction } from "../src/functions/relations.js";
+import { registerRememberFunction } from "../src/functions/remember.js";
 import { VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
@@ -170,24 +172,51 @@ describe("Export/Import Functions", () => {
   it("extracts an older merged observation on a later session stop", async () => {
     registerPostSessionFunctions(sdk as never, kv as never);
     registerEventTriggers(sdk as never, kv as never);
-    const extract = vi.fn(async () => ({ success: true }));
+    const extract = vi.fn(async (_payload: unknown): Promise<{ success: boolean; partial?: boolean }> => ({ success: true }));
     sdk.registerFunction("mem::graph-extract", extract);
     sdk.registerFunction("mem::summarize", async () => ({ unchanged: false }));
     const stop = () => sdk.trigger("event::session::stopped", { sessionId: testSession.id, skipConsolidation: true });
     await stop();
     await vi.waitFor(async () => expect(await kv.get(KV.graphExtractMarks, testSession.id)).not.toBeNull());
+    const mark = await kv.get(KV.graphExtractMarks, testSession.id);
     extract.mockClear();
     const older = { ...testObs, id: "obs_imported", timestamp: "2026-01-01T00:00:00Z", compressedAt: "2026-01-02T00:00:00Z" };
-    expect(await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+    const exportData = {
       version: VERSION, exportedAt: new Date().toISOString(), sessions: [],
       observations: { [testSession.id]: [older] }, memories: [], summaries: [],
-    } })).toMatchObject({ success: true, observations: 1 });
+    };
+    expect(await sdk.trigger("mem::import", { strategy: "merge", exportData })).toMatchObject({ success: true, observations: 1 });
+    expect(await kv.get(KV.graphExtractMarks, testSession.id)).toEqual({ ...(mark as object), pendingImportIds: [older.id] });
+    const fresh = { ...testObs, id: "obs_fresh", timestamp: "2026-03-01T00:00:00Z" };
+    await kv.set(KV.observations(testSession.id), fresh.id, fresh);
+    extract.mockImplementationOnce(async () => ({ success: true }));
+    extract.mockImplementationOnce(async () => ({ success: true, partial: true }));
+    expect(await sdk.trigger("mem::post-session-graph", { sessionId: testSession.id })).toMatchObject({ extracted: 1, error: expect.any(String) });
+    expect(extract).toHaveBeenNthCalledWith(1, { observations: [fresh] });
+    expect(await kv.get(KV.graphExtractMarks, testSession.id)).toMatchObject({ lastObservationTimestamp: fresh.timestamp, pendingImportIds: [older.id] });
+    sdk.registerFunction("mem::summarize", async () => ({ unchanged: true }));
     await stop();
-    await vi.waitFor(() => expect(extract).toHaveBeenCalledWith({
-      observations: expect.arrayContaining([expect.objectContaining({
+    await vi.waitFor(async () => expect(await kv.get(KV.graphExtractMarks, testSession.id)).not.toHaveProperty("pendingImportIds"));
+    expect(extract).toHaveBeenCalledTimes(3);
+    expect(extract).toHaveBeenNthCalledWith(3, {
+      observations: [expect.objectContaining({
         id: older.id, timestamp: older.timestamp, compressedAt: older.compressedAt,
-      })]),
-    }));
+      })],
+    });
+    const afterRetry = await kv.get(KV.graphExtractMarks, testSession.id);
+    expect(await sdk.trigger("mem::import", { strategy: "skip", exportData })).toMatchObject({ success: true, observations: 0 });
+    expect(await kv.get(KV.graphExtractMarks, testSession.id)).toEqual(afterRetry);
+  });
+
+  it("relates a memory imported with ID remember without blocking later saves", async () => {
+    registerRelationsFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    expect(await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: VERSION, exportedAt: new Date().toISOString(), sessions: [],
+      observations: {}, memories: [{ ...testMemory, id: "remember" }], summaries: [],
+    } })).toMatchObject({ success: true, memories: 1 });
+    expect(await sdk.trigger("mem::relate", { sourceId: testMemory.id, targetId: "remember", type: "related" })).toMatchObject({ success: true });
+    expect(await sdk.trigger("mem::remember", { content: "A new memory after writing the relation" })).toMatchObject({ success: true });
   });
 
   it("import adds imported records to the search index", async () => {

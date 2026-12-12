@@ -1,5 +1,5 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { Memory, Session } from "../types.js";
+import type { GraphExtractMark, Memory, Session } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import { emitLiveEvent } from "../viewer/live-events.js";
@@ -54,7 +54,6 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       payload: data,
       timeoutMs: getSummaryTriggerTimeoutMs(),
     });
-    if (summary?.unchanged === true) return summary;
     const bindings = getBindings(sdk);
     const fireVoid = (function_id: string, payload: unknown) =>
       sdk
@@ -65,6 +64,11 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
             error: err instanceof Error ? err.message : String(err),
           }),
         );
+    if (summary?.unchanged === true) {
+      const marker = await kv.get<GraphExtractMark>(KV.graphExtractMarks, data.sessionId);
+      if (marker?.pendingImportIds?.length) fireVoid("mem::post-session-graph", { sessionId: data.sessionId });
+      return summary;
+    }
     if (isReflectEnabled() && !bindings.observing("mem::post-session-reflect")) {
       fireVoid("mem::slot-reflect", { sessionId: data.sessionId });
     }

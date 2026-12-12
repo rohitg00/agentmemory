@@ -22,6 +22,7 @@ export interface GraphExtractMark {
   extractedCount: number;
   updatedAt: string;
   graphGeneration?: string | null;
+  pendingImportIds?: string[];
 }
 
 export interface Session {

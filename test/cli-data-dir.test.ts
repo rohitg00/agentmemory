@@ -222,7 +222,7 @@ describe("managedRuntimeDirs", () => {
   });
 
   it("keeps a --data-dir override for the instance dirs", () => {
-    const home = "/home/alex";
+    const home = resolve("/home/alex");
     const dirs = managedRuntimeDirs({
       args: ["doctor", "--data-dir", "~/state", "--instance", "2"],
       env: {},

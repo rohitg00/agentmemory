@@ -1,7 +1,7 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
-import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { memoryRecordLockKey, withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import type { AuditEntry, Memory, MemoryRelation, RelationReactionMark, Session } from "../types.js";
 import { recordAudit } from "./audit.js";
 import { deleteFacetsCascade } from "./facets.js";
@@ -312,7 +312,7 @@ export function registerCascadeFunctions(sdk: IIIClient, kv: StateKV): void {
     const relationId = String(event.key ?? `${rel.sourceId}->${rel.targetId}:${rel.type}`);
     const markKey = `${rel.targetId}:${rel.type}`;
     const deleted = event.event_type === "state:deleted";
-    const result = await withKeyedLock(`mem:${rel.targetId}`, () => withReentrantKeyedLock("mem:remember", async () => {
+    const result = await withKeyedLock(memoryRecordLockKey(rel.targetId), () => withReentrantKeyedLock("mem:remember", async () => {
       const target = await kv.get<Memory>(KV.memories, rel.targetId);
       if (!target) {
         await recordAudit(kv, "relation_reaction", "event::graph::edge-reaction", [rel.targetId], {

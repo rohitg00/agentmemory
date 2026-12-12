@@ -6,6 +6,7 @@ import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
   Session,
   CompressedObservation,
+  GraphExtractMark,
   Memory,
   SessionSummary,
   ProjectProfile,
@@ -513,6 +514,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await runChunked(obsBySession, async ({ session, obs }) => {
             await kv.delete(KV.sessions, session.id);
             await kv.delete(KV.summaryRepairs, session.id);
+            await kv.delete(KV.graphExtractMarks, session.id);
             await removeSessionFromProjectIndex(
               kv,
               session.project,
@@ -602,22 +604,34 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
 
         for (const [sessionId, obs] of plannedObservations) {
-          if (obs.length > 0) await kv.delete(KV.graphExtractMarks, sessionId);
-          await runChunked(obs, async (o) => {
-            if (strategy === "skip") {
-              const existing = await kv
-                .get<CompressedObservation>(KV.observations(sessionId), o.id)
-                .catch(() => null);
-              if (existing) {
-                stats.skipped++;
-                return;
+          const written = new Set<string>();
+          try {
+            await runChunked(obs, async (o) => {
+              if (strategy === "skip") {
+                const existing = await kv
+                  .get<CompressedObservation>(KV.observations(sessionId), o.id)
+                  .catch(() => null);
+                if (existing) {
+                  stats.skipped++;
+                  return;
+                }
               }
+              await kv.set(KV.observations(sessionId), o.id, o);
+              written.add(o.id);
+              await indexObservationSession(kv, o.id, sessionId).catch(() => {});
+              stats.observations++;
+              indexObs.push(o);
+            });
+          } finally {
+            if (written.size > 0) {
+              const mark = await kv.get<GraphExtractMark>(KV.graphExtractMarks, sessionId);
+              await kv.set<GraphExtractMark>(KV.graphExtractMarks, sessionId, {
+                sessionId, lastObservationTimestamp: "", updatedAt: "", extractedCount: 0,
+                ...mark,
+                pendingImportIds: [...new Set([...(mark?.pendingImportIds ?? []), ...written])],
+              });
             }
-            await kv.set(KV.observations(sessionId), o.id, o);
-            await indexObservationSession(kv, o.id, sessionId).catch(() => {});
-            stats.observations++;
-            indexObs.push(o);
-          });
+          }
         }
 
         await runChunked(importData.summaries, async (summary) => {
