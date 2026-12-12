@@ -101,7 +101,11 @@ async function verify(server: LocalSandbox, workers: Workers, signal: AbortSigna
   try {
     await start("record");
     assert.ok((await call("record", { project, decision: "two\nlines", next })).error);
-    const { id } = await call("record", { project, decision, next });
+    for (const step of ["test", "</private>\nNext step: test"]) {
+      const rejected = await call("record", { project, decision: "<private>secret", next: step });
+      assert.match(rejected.error, /privacy redaction/);
+    }
+    const { id } = await call("record", { project, decision: decision + " <private>draft</private>", next });
     assert.match(id, /^mem_/);
     const rest = await server.request("/smart-search", { project, query, targetLayer: "memory" });
     assert.equal(rest.results[0].obsId, id);
@@ -122,7 +126,9 @@ async function verify(server: LocalSandbox, workers: Workers, signal: AbortSigna
     console.log("Go found the original ID after restart and excluded other agents and projects.");
 
     await start("read");
-    assert.deepEqual(await call("read", { project, id: matches[0].obsId }), { found: true, id, decision, next });
+    assert.deepEqual(await call("read", { project, id: matches[0].obsId }), {
+      found: true, id, decision: decision + " [REDACTED]", next,
+    });
     assert.deepEqual(await call("read", { project: "elsewhere", id }), { found: false });
     assert.deepEqual(await call("read", { project, id: other.memory.id }), { found: false });
     console.log("Rust recovered the complete decision and multiline next step from the compact result.");

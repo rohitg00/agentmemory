@@ -31,13 +31,23 @@ def main() -> None:
         if len(decision.splitlines()) != 1:
             return {"error": "decision must fit on one line"}
 
+        separator = "\nNext step: "
+        content = decision + separator + next_step
+        preview = await worker.trigger_async({
+            "function_id": "mem::privacy",
+            "payload": {"input": content},
+        })
+        # A later separator in a multiline next step can mask a redacted boundary.
+        if preview["output"].count(separator) != content.count(separator):
+            return {"error": "privacy redaction would remove a handoff separator"}
+
         result = await worker.trigger_async({
             "function_id": "mem::remember",
             "payload": {
                 "project": project,
                 "agentId": "handoff-demo",
                 "type": "workflow",
-                "content": f"{decision}\nNext step: {next_step}",
+                "content": content,
             },
         })
         if not result["success"]:

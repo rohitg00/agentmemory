@@ -245,6 +245,26 @@ describe("workspace hybrid retrieval", () => {
     expect(recent.body.results[0].content).toBe("Cycling routes");
   });
 
+  it("bounds the embedding after redaction and keeps the full query for lexical search", async () => {
+    await request(0, save);
+    trigger.mockImplementation(embed);
+    const url = "https://a:b@host ";
+    const scrubbed = "https://[REDACTED_SECRET]@host ";
+    for (const [query, expected] of [
+      [url.repeat(131) + "Quartz", scrubbed.repeat(131) + "Quartz"],
+      [url.repeat(132) + "Quartz", scrubbed.repeat(132) + "Quar"],
+      [url.repeat(132) + "abc\u{1F600}", scrubbed.repeat(132) + "abc"],
+    ]) {
+      trigger.mockClear();
+      expect((await request(0, { ...hybrid, query })).status_code).toBe(200);
+      expect(trigger.mock.calls[0][0].payload.texts).toEqual([expected]);
+    }
+    trigger.mockClear();
+    const lexical = await request(0, { ...search, query: url.repeat(132) + "Quartz" });
+    expect(lexical.body.results[0].content).toBe(save.messages[0].content);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
   it("scrubs input and checks the grant again after an embedding call", async () => {
     await request(0, { ...data, team: "atlas" });
     trigger.mockImplementation(async args => {

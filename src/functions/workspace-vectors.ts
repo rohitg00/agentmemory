@@ -3,6 +3,7 @@ import { z } from "zod";
 
 export const MAX_VECTOR_PASSAGES = 1024;
 const BATCH_SIZE = 32;
+const MAX_EMBEDDING_TEXT = 4096;
 
 const embeddingBatch = z.object({
   model: z.string().min(1).max(128),
@@ -48,7 +49,9 @@ export class WorkspaceVectors {
       return result.vectors.map(unit);
     };
 
-    const [question] = await embed([query]);
+    // Redaction can expand a valid query. Limit only the worker input, without splitting a surrogate pair.
+    const text = query.slice(0, MAX_EMBEDDING_TEXT).replace(/[\uD800-\uDBFF]$/u, "");
+    const [question] = await embed([text]);
     const model = this.model;
     const missing = passages.filter(p => !this.vectors.has(p.id));
     if (this.vectors.size + missing.length > MAX_VECTOR_PASSAGES) {
