@@ -14,7 +14,8 @@ from urllib.request import Request, urlopen
 
 ROOT, OUTPUT = (Path(arg) for arg in sys.argv[1:3])
 MODEL = sys.argv[3]
-SMOKE = sys.argv[4:]
+RETRIEVAL_ONLY = sys.argv[4:] == ["--retrieval-only"]
+SMOKE = [] if RETRIEVAL_ONLY else sys.argv[4:]
 sys.path.insert(0, str(ROOT))
 
 from examples.mcp_connection import connect_apps
@@ -175,9 +176,27 @@ def evaluate(runner, persona, spec, ingestion):
     return status
 
 
+def retrieve_evidence(persona, spec, facts, ingestion):
+    started = time.monotonic()
+    result = memory("retrieve", persona=persona, query=spec["test"], timestamp=spec["narrative_anchor_date"])
+    receipt = {
+        "questionId": f"{persona}-{str(spec['id']).zfill(3)}", "persona": persona, "ingestion": ingestion,
+        "durationMs": (time.monotonic() - started) * 1000, "score": None,
+    }
+    if "error" in result:
+        emit("receipt", receipt=dict(receipt, status="error", phase="retrieve", error=result["error"]))
+        return False
+    receipt["coverage"] = {
+        "returnedIds": [item["id"] for item in result["items"]],
+        "sourceGroups": [facts[fid]["source_session_ids"] for fid in dict.fromkeys(spec["load_bearing_facts"])],
+    }
+    emit("receipt", receipt=dict(receipt, status="ok"))
+    return True
+
+
 def main():
     release = read_release(ROOT)
-    runner = Runner(release, OUTPUT, None, identity={"model": MODEL, "smoke": bool(SMOKE)},
+    runner = None if RETRIEVAL_ONLY else Runner(release, OUTPUT, None, identity={"model": MODEL, "smoke": bool(SMOKE)},
                     release_root=ROOT, allow_paid=not SMOKE)
     for persona, data in release.items():
         sessions, tests = data["sessions"], data["tests"]
@@ -190,7 +209,10 @@ def main():
         history = [{"id": s["id"], "timestamp": s["narrative_date"], "content": s["messages"][0]} for s in sessions]
         ingestion = memory("ingest", persona=persona, history=history)
         for spec in tests:
-            if not evaluate(runner, persona, spec, ingestion):
+            if RETRIEVAL_ONLY:
+                if not retrieve_evidence(persona, spec, data["facts"], ingestion):
+                    return 1
+            elif not evaluate(runner, persona, spec, ingestion):
                 return 1
     return 0
 

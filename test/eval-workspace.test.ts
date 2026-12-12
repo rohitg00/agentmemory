@@ -3,7 +3,7 @@ import { WorkspaceAdapter, WorkspaceCorpus, workspaceMode, workspaceModes, works
 import { atmFixture } from "../eval/runner/qa/atmbench/data.js";
 import { retrieveAtmBench } from "../eval/runner/qa/atmbench/retrieval.js";
 import { retrieve, selectMode } from "../eval/runner/enterpriseragbench.js";
-import { parseDolphinArgs } from "../eval/runner/dolphinbench.js";
+import { dolphinCoverage, parseDolphinArgs } from "../eval/runner/dolphinbench.js";
 
 const example = { id: "private/source", content: "red apple" };
 
@@ -86,6 +86,20 @@ describe("workspace benchmark retrieval", () => {
     expect(await retrieve(corpus, { action: "search", question: "new" })).toEqual([doc.id]);
     found.push(hit());
     await expect(corpus.query("old", 1)).rejects.toThrow("out-of-scope");
+  });
+
+  it("counts each required DolphinBench fact once and keeps tasks separate", () => {
+    expect(parseDolphinArgs(["--retrieval-only"])).toMatchObject({ retrievalOnly: true, smoke: false });
+    expect(() => parseDolphinArgs(["--retrieval-only", "--smoke"])).toThrow("Choose either");
+    const task = { questionId: "a", status: "ok" as const, durationMs: 10, score: null,
+      coverage: { sourceGroups: [["1", "2"], ["3"]], returnedIds: ["1", "2"] } };
+    const second = { ...task, questionId: "b", coverage: { sourceGroups: [["4"]], returnedIds: ["4"] } };
+    expect(dolphinCoverage([task, second], 2)).toEqual({
+      k: 2, total: 3, covered: 2, factCoverage: 2 / 3, all: 1, allFactsRate: 0.5,
+    });
+    expect(() => dolphinCoverage([task, task], 2)).toThrow("distinct");
+    expect(() => dolphinCoverage([{ ...task, coverage: undefined }], 2)).toThrow("Missing");
+    expect(() => dolphinCoverage([task], 1)).toThrow("ranking");
   });
 
   it("fails closed on unknown modes and releases ATM-Bench state on query errors", async () => {

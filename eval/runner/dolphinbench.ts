@@ -25,13 +25,16 @@ export function parseDolphinArgs(args: string[]) {
   const { values } = parseArgs({ args, options: {
     adapter: { type: "string" },
     smoke: { type: "boolean", default: false },
+    "retrieval-only": { type: "boolean" },
     k: { type: "string", default: "10" },
     out: { type: "string" },
   } });
   const k = Number(values.k);
   if (!Number.isInteger(k) || k < 1 || k > 100) throw new Error("--k must be an integer from 1 to 100");
   const mode = workspaceMode(values.adapter);
-  return { smoke: values.smoke, k, out: values.out, ...(mode && { mode }) };
+  const retrievalOnly = values["retrieval-only"];
+  if (values.smoke && retrievalOnly) throw new Error("Choose either --smoke or --retrieval-only");
+  return { smoke: values.smoke, k, out: values.out, ...(mode && { mode }), ...(retrievalOnly && { retrievalOnly }) };
 }
 
 export function azureOrigin(value: string): string {
@@ -80,21 +83,47 @@ export function superviseDolphinWorker(child: ChildProcess, controller = new Abo
   };
 }
 
-type Receipt = { questionId: string; status: "ok" | "error"; score: number | null; durationMs: number };
+type Receipt = {
+  questionId: string; status: "ok" | "error"; score: number | null; durationMs: number;
+  coverage?: { sourceGroups: string[][]; returnedIds: string[] };
+};
+
+export function dolphinCoverage(receipts: Receipt[], k: number) {
+  if (!receipts.length || new Set(receipts.map(r => r.questionId)).size !== receipts.length) {
+    throw new Error("Expected distinct DolphinBench tasks");
+  }
+  let covered = 0;
+  let total = 0;
+  let all = 0;
+  for (const row of receipts) {
+    const coverage = row.coverage;
+    if (row.status !== "ok" || !coverage?.sourceGroups.length || coverage.sourceGroups.some(ids => !ids.length)) {
+      throw new Error("Missing DolphinBench evidence");
+    }
+    const ids = new Set(coverage.returnedIds);
+    if (ids.size !== coverage.returnedIds.length || ids.size > k) throw new Error("Invalid DolphinBench ranking");
+    const count = coverage.sourceGroups.filter(group => group.some(id => ids.has(id))).length;
+    covered += count;
+    total += coverage.sourceGroups.length;
+    if (count === coverage.sourceGroups.length) all++;
+  }
+  return { k, covered, total, factCoverage: covered / total, all, allFactsRate: all / receipts.length };
+}
 type WorkerMessage =
   | { action: "ingest"; persona: string; history: Session[] }
   | { action: "retrieve"; persona: string; query: string; timestamp: string }
   | { action: "receipt"; receipt: Receipt };
 
 async function run(args: string[]) {
-  const { smoke, k, out, mode } = parseDolphinArgs(args);
-  const apiKey = smoke ? "" : process.env.AZURE_OPENAI_API_KEY;
-  const endpoint = smoke ? "" : process.env.AZURE_OPENAI_ENDPOINT;
-  if (!smoke && (!apiKey || !endpoint)) {
+  const { smoke, k, out, mode, retrievalOnly } = parseDolphinArgs(args);
+  const keyless = smoke || retrievalOnly;
+  const apiKey = keyless ? "" : process.env.AZURE_OPENAI_API_KEY;
+  const endpoint = keyless ? "" : process.env.AZURE_OPENAI_ENDPOINT;
+  if (!keyless && (!apiKey || !endpoint)) {
     throw new Error("Set AZURE_OPENAI_API_KEY and AZURE_OPENAI_ENDPOINT; the answerer and canonical judge share this Azure resource");
   }
   const origin = endpoint ? azureOrigin(endpoint) : null;
-  const answer = smoke ? "dolphinbench-smoke-stub" : process.env.DOLPHINBENCH_ANSWER_MODEL ?? JUDGE;
+  const answer = retrievalOnly ? "retrieval-only" : smoke ? "dolphinbench-smoke-stub" : process.env.DOLPHINBENCH_ANSWER_MODEL ?? JUDGE;
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH, LANG: "C.UTF-8", PYTHONNOUSERSITE: "1",
     AZURE_OPENAI_ENDPOINT: origin ?? "", AZURE_OPENAI_API_KEY: apiKey ?? "",
@@ -118,7 +147,8 @@ async function run(args: string[]) {
   const start = () => startSandbox(controller.signal);
   const agentmemoryAdapter: Adapter = mode ? new WorkspaceAdapter(mode, start) : createAgentMemoryAdapter(start);
   const manifest = { benchmark: "DolphinBench", startedAt, command, source, dataset: release.dataset, smoke, selection,
-    model: { answer, judge: smoke ? null : JUDGE, judgeReasoning: smoke ? null : "medium", endpoint: origin },
+    ...(retrievalOnly && { scope: "retrieval-only" }),
+    model: retrievalOnly ? null : { answer, judge: smoke ? null : JUDGE, judgeReasoning: smoke ? null : "medium", endpoint: origin },
     runtime: { python: execFileSync(python, ["--version"], { encoding: "utf8" }).trim(),
       pythonPackages: execFileSync(python, ["-m", "pip", "freeze", "--all"], { encoding: "utf8" }).trim().split("\n") },
     runner: { adapter: agentmemoryAdapter.name, ...workspaceReceipt(agentmemoryAdapter), k, maxAgentTurns: 12 }, planned };
@@ -126,7 +156,7 @@ async function run(args: string[]) {
   const receiptsPath = join(directory, "receipts.ndjson");
   writeFileSync(receiptsPath, "");
   const child = spawn(python, [workerPath, release.path, directory, answer,
-    ...(smoke ? [PERSONA, String(SMOKE_MESSAGES), SMOKE_TEST] : [])],
+    ...(retrievalOnly ? ["--retrieval-only"] : smoke ? [PERSONA, String(SMOKE_MESSAGES), SMOKE_TEST] : [])],
     { cwd: release.path, env, stdio: ["pipe", "pipe", "inherit"] });
   const worker = superviseDolphinWorker(child, controller);
   const exited = once(child, "close");
@@ -184,17 +214,21 @@ async function run(args: string[]) {
       const failed = receipts.filter((r) => r.status === "error").length;
       const passed = receipts.filter((r) => r.score === 1).length;
       const sorted = receipts.map((r) => r.durationMs).sort((a, b) => a - b);
-      const comparable = completed && failed === 0 && !smoke && source.revision !== null && !source.dirty;
-      const summary = { planned, recorded: receipts.length, passed, failed, completed, comparable,
+      const comparable = completed && failed === 0 && !keyless && source.revision !== null && !source.dirty;
+      const valid = completed && failed === 0;
+      const summary = { planned, recorded: receipts.length, failed, completed, comparable,
+        ...(retrievalOnly
+          ? { scope: "retrieval-only", coverage: valid ? dolphinCoverage(receipts, k) : null }
+          : { passed }),
         ...(interruptedBy ? { interruptedBy } : {}),
-        accuracy: completed && failed === 0 ? passed / planned : null,
+        accuracy: valid && !retrievalOnly ? passed / planned : null,
         medianTaskLatencyMs: sorted.length ? (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2 : null,
         finishedAt: new Date().toISOString() };
       writeFileSync(join(directory, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
       console.log((smoke ? "Keyless smoke (not comparable): " : "") + JSON.stringify(summary));
       console.log("DolphinBench receipts: " + directory);
       if (interruptedBy) process.exitCode = interruptedBy === "SIGINT" ? 130 : 143;
-      else if (smoke && completed && passed !== planned) process.exitCode = 1;
+      else if ((smoke && completed && passed !== planned) || (retrievalOnly && !valid)) process.exitCode = 1;
     }
   }
 }

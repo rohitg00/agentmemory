@@ -140,6 +140,21 @@ After `npm install`, on Linux or macOS with Git, curl and Python 3.10+ with
 npm run eval:dolphinbench:smoke
 ```
 
+To check retrieval on all 600 tasks without an answer model, app calls or a judge, run
+
+```sh
+npm run eval:dolphinbench -- --retrieval-only --adapter workspace-session --k 10
+```
+
+Each task uses its persona's full released history. The retriever receives only
+the task and its timestamp. After retrieval, each distinct required fact counts
+as covered if at least one of its annotated source sessions appears in the first
+k results. `factCoverage` divides the number covered by the number of required
+facts across tasks. `allFactsRate` measures the fraction of tasks with all
+required facts covered. These are local evidence diagnostics. The summary sets
+`accuracy` to null and `comparable` to false. The official score requires the
+action and grading stages.
+
 Smoke uses one released Morgan task and the first 450 released history
 messages, real AgentMemory retrieval, a deterministic tool-calling answerer,
 and the official deterministic scorer. It makes no model calls and is not a
