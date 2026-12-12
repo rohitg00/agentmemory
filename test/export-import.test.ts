@@ -2048,6 +2048,30 @@ describe("Export/Import Functions", () => {
   const restoredState = { ...archiveState, state: "restored" as const, revision: 2, auditId: "aud_return" };
   const restoredBackup = { ...archiveBackup, archiveStates: [restoredState] };
 
+  it.each([true, false])("protects restored originals during contradiction cleanup (restored: %s)", async restored => {
+    const dest = passiveStore();
+    registerAutoForgetFunction(dest.sdk as never, dest.kv as never);
+    const newer = { ...archivedMemory, id: "mem_newer",
+      createdAt: new Date(Date.parse(archivedMemory.createdAt) + 86_400_000).toISOString() };
+    const input = { ...restoredBackup, memories: [archivedMemory, newer], archiveStates: restored ? [restoredState] : undefined,
+      version: restored ? CODEX_LIFECYCLE_V2 : VERSION };
+    expect(await dest.load(JSON.parse(JSON.stringify(input)))).toMatchObject({ success: true, memories: 2 });
+    for (const dryRun of [true, false]) {
+      const result = await dest.sdk.trigger("mem::auto-forget", { dryRun });
+      expect(result.contradictions).toHaveLength(restored ? 0 : 1);
+      const current = await dest.kv.get(KV.memories, archivedMemory.id);
+      if (restored) expect(current).toEqual(archivedMemory);
+      else if (dryRun) expect(current).toEqual({ ...archivedMemory, origin: { channel: "import", capturedAt: archivedMemory.createdAt } });
+      else expect(current).toMatchObject({ isLatest: false });
+    }
+    if (restored) {
+      expect(getSearchIndex().has(archivedMemory.id)).toBe(true);
+      const saved = await dest.save();
+      expect(saved.archiveStates).toEqual([restoredState]);
+      expect(await passiveStore().load(saved)).toMatchObject({ success: true, memories: 2 });
+    }
+  });
+
   it("round-trips a verified restored memory as active without exposing its archive receipt in the body", async () => {
     const dest = passiveStore();
     expect(await dest.load(restoredBackup)).toMatchObject({ success: true, memories: 1 });

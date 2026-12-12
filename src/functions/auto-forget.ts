@@ -130,6 +130,25 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
             if (sim > CONTRADICTION_THRESHOLD) {
               const memA = memById.get(memIds[i])!;
               const memB = memById.get(memIds[j])!;
+              const older =
+                new Date(memA.createdAt).getTime() <
+                  new Date(memB.createdAt).getTime()
+                  ? memA
+                  : memB;
+              // Re-read under the shared lock: the snapshot from collectAll may
+              // predate a relate or evolve that rewrote this record since.
+              const eligible = await withReentrantKeyedLock("mem:remember", async () => {
+                const current = await kv.get<Memory>(KV.memories, older.id);
+                if (!current || current.isLatest === false) return false;
+                // A restored original is bound to the digest in its archive receipt.
+                if (await kv.get(KV.restoredMemoryStates, older.id)) return false;
+                if (dryRun) return true;
+                current.isLatest = false;
+                current.updatedAt = supersededAt(current.updatedAt, new Date().toISOString());
+                await kv.set(KV.memories, older.id, current);
+                return true;
+              });
+              if (!eligible) continue;
               result.contradictions.push({
                 memoryA: memA.id,
                 memoryB: memB.id,
@@ -137,22 +156,6 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
               });
 
               if (!dryRun) {
-                const older =
-                  new Date(memA.createdAt).getTime() <
-                    new Date(memB.createdAt).getTime()
-                    ? memA
-                    : memB;
-                // Re-read under the shared lock: the snapshot from collectAll may
-                // predate a relate or evolve that rewrote this record since.
-                const superseded = await withReentrantKeyedLock("mem:remember", async () => {
-                  const current = await kv.get<Memory>(KV.memories, older.id);
-                  if (!current || current.isLatest === false) return false;
-                  current.isLatest = false;
-                  current.updatedAt = supersededAt(current.updatedAt, new Date().toISOString());
-                  await kv.set(KV.memories, older.id, current);
-                  return true;
-                });
-                if (!superseded) continue;
                 getSearchIndex().remove(older.id);
                 vectorIndexRemove(older.id);
                 await recordAudit(kv, "forget", "mem::auto-forget", [older.id], {
