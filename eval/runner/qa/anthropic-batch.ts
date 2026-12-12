@@ -8,6 +8,7 @@ export interface AnthropicBatchClientOptions {
   baseUrl?: string;
   flushMs?: number;
   pollMs?: number;
+  timeoutMs?: number;
   maxBatch?: number;
   maxAttempts?: number;
   fetchImpl?: typeof fetch;
@@ -48,12 +49,13 @@ export function parseMessage(body: unknown, reasoning: boolean): Omit<ChatResult
   const value = body as { id?: unknown; model?: unknown; stop_reason?: unknown; content?: Array<{ type?: unknown; text?: unknown }>;
     usage?: { input_tokens?: unknown; output_tokens?: unknown } };
   const blocks = Array.isArray(value?.content) ? value.content.filter((c) => c.type === "text" && typeof c.text === "string") : [];
-  if (!blocks.length) throw new Error("Batch message returned no text content");
+  const truncated = reasoning && value?.stop_reason === "max_tokens";
+  if (!blocks.length && !truncated) throw new Error("Batch message returned no text content");
   const usage = typeof value.usage?.input_tokens === "number" && typeof value.usage.output_tokens === "number"
     ? { promptTokens: value.usage.input_tokens, completionTokens: value.usage.output_tokens } : null;
   return { text: blocks.map((c) => c.text as string).join(""), responseModel: typeof value.model === "string" ? value.model : null,
     requestId: typeof value.id === "string" ? value.id : null, usage,
-    ...(reasoning && value.stop_reason === "max_tokens" ? { truncated: true } : {}) };
+    ...(truncated ? { truncated: true } : {}) };
 }
 
 export function createAnthropicBatchClient(options: AnthropicBatchClientOptions): ChatClient & { batchIds: string[] } {
@@ -73,26 +75,29 @@ export function createAnthropicBatchClient(options: AnthropicBatchClientOptions)
   let timer: ReturnType<typeof setTimeout> | null = null;
   let sequence = 0;
 
-  async function api(url: string, init: { method?: string; body?: string } = {}): Promise<Response> {
+  async function api(url: string, init: { method?: string; body?: string } = {}, timeoutMs = 120_000): Promise<string> {
     for (let attempt = 1; ; attempt++) {
-      let response: Response | null = null;
+      if (attempt > 1) await sleep(Math.min(60_000, 1000 * 2 ** (attempt - 1)));
+      let response: Response;
+      let body: string;
       try {
-        response = await fetchImpl(url, { ...init, headers });
+        response = await fetchImpl(url, { ...init, headers, signal: AbortSignal.timeout(options.timeoutMs ?? timeoutMs) });
+        body = await response.text();
       } catch (error) {
         const message = "Anthropic batch request failed: " + scrub(error instanceof Error ? error.message : String(error));
         if (init.method === "POST") throw new Error(message + " (not resubmitted, since the batch may have been created)");
         if (attempt >= 6) throw new Error(message);
+        continue;
       }
-      if (response && response.ok) return response;
-      if (response && init.method === "POST" && response.status >= 500) {
+      if (response.ok) return body;
+      if (init.method === "POST" && response.status >= 500) {
         throw new Error("Anthropic batch creation failed with HTTP " + response.status
-          + " (not resubmitted, since the batch may have been created): " + scrub(await response.text()));
+          + " (not resubmitted, since the batch may have been created): " + scrub(body));
       }
-      if (response && response.status !== 429 && response.status < 500) {
-        throw new Error("Anthropic batch request failed with HTTP " + response.status + ": " + scrub(await response.text()));
+      if (response.status !== 429 && response.status < 500) {
+        throw new Error("Anthropic batch request failed with HTTP " + response.status + ": " + scrub(body));
       }
-      if (attempt >= 6) throw new Error("Anthropic batch request failed with HTTP " + response?.status + " after " + attempt + " attempts");
-      await sleep(Math.min(60_000, 1000 * 2 ** attempt));
+      if (attempt >= 6) throw new Error("Anthropic batch request failed with HTTP " + response.status + " after " + attempt + " attempts");
     }
   }
 
@@ -119,18 +124,18 @@ export function createAnthropicBatchClient(options: AnthropicBatchClientOptions)
   }
 
   async function run(batch: Pending[]): Promise<void> {
+    const byId = new Map(batch.map((p) => [p.id, p]));
     try {
-      const created = await (await api(base + "/messages/batches", { method: "POST",
-        body: JSON.stringify({ requests: batch.map((p) => ({ custom_id: p.id, params: p.params })) }) })).json() as
+      const created = JSON.parse(await api(base + "/messages/batches", { method: "POST",
+        body: JSON.stringify({ requests: batch.map((p) => ({ custom_id: p.id, params: p.params })) }) })) as
         { id: string; processing_status?: string; results_url?: string | null };
       batchIds.push(created.id);
       let status = created;
       while (status.processing_status !== "ended" || !status.results_url) {
         await sleep(pollMs);
-        status = await (await api(base + "/messages/batches/" + created.id)).json() as typeof created;
+        status = JSON.parse(await api(base + "/messages/batches/" + created.id)) as typeof created;
       }
-      const results = await (await api(status.results_url)).text();
-      const byId = new Map(batch.map((p) => [p.id, p]));
+      const results = await api(status.results_url, {}, 600_000);
       for (const line of results.split("\n")) {
         if (!line.trim()) continue;
         const entry = JSON.parse(line) as BatchResult;
@@ -142,7 +147,7 @@ export function createAnthropicBatchClient(options: AnthropicBatchClientOptions)
       for (const pending of byId.values()) settle(pending, {});
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
-      for (const pending of batch) pending.reject(failure);
+      for (const pending of byId.values()) pending.reject(failure);
     }
   }
 
