@@ -1,12 +1,12 @@
 import runs from "@/public/comparison-runs.json";
 
-export const peers = ["mem0", "supermemory", "hindsight"] as const;
+export const peers = ["mem0", "supermemory", "hindsight", "langgraph"] as const;
 export type Peer = typeof peers[number];
 export const hasLocalRun = (slug: string): slug is Peer => peers.some((key) => key === slug);
 
 export const labels = {
   hybrid: "AgentMemory", lexical: "AgentMemory", mem0: "Mem0", supermemory: "Supermemory",
-  hindsight: "Hindsight", sqlite: "SQLite FTS5",
+  hindsight: "Hindsight", langgraph: "LangGraph", sqlite: "SQLite FTS5",
 };
 export const groups: Record<string, string> = {
   all: "All questions", "single-hop": "Single-hop", "multi-hop": "Multi-hop", temporal: "Temporal",

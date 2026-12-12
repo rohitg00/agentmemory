@@ -53,8 +53,8 @@ const COLUMNS = [
   {
     head: "Compare",
     links: [
-      ...COMPETITORS.map((c) => ({ label: `vs ${c.name}`, href: `/vs/${c.slug}` })),
-      { label: "All comparisons", href: "/vs" },
+      ...COMPETITORS.slice(0, 6).map((c) => ({ label: `vs ${c.name}`, href: `/vs/${c.slug}` })),
+      { label: `All ${COMPETITORS.length} comparisons`, href: "/vs#features" },
     ],
   },
   {

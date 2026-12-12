@@ -4,11 +4,11 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import runs from "@/public/comparison-runs.json";
 import { REPO_URL } from "@/lib/site";
-import { featured, groups, hashFor, labels, limits, peers, percent, readSettings, result, type Peer, type Settings } from "./scores";
+import { featured, groups, hasLocalRun, hashFor, labels, limits, peers, percent, readSettings, result, type Peer, type Settings } from "./scores";
 import s from "./Coverage.module.css";
 
 const setup = {
-  hybrid: "Hybrid, MiniLM", lexical: "Lexical", mem0: "Local Qdrant", supermemory: "Standalone", hindsight: "Chunks only",
+  hybrid: "Hybrid, MiniLM", lexical: "Lexical", mem0: "Local Qdrant", supermemory: "Standalone", hindsight: "Chunks only", langgraph: "InMemoryStore",
 };
 const number = (n: number) => n.toLocaleString("en-US");
 const cutoffs = Object.keys(limits) as Settings["limit"][];
@@ -97,7 +97,7 @@ function Method({ dataset, peer }: { dataset: Settings["dataset"]; peer?: Peer }
           <h3>Local configurations</h3>
           <ul>{systems.map((id) => <li key={id}>{runs.systems[id]}.</li>)}</ul>
           <p>Other memory tools use local BGE embeddings. We used the same Qwen3 tokenizer to count tokens for every tool.
-            The optional reranker combines each result’s original rank with its <a href={runs.ranker}>BGE similarity rank</a> using reciprocal rank fusion (k = 60). This experiment runs outside the products.</p>
+            The optional reranker combines each result’s original rank with its <a href={runs.ranker}>BGE similarity rank</a> using reciprocal rank fusion (k = 60). This experiment runs outside the products. LangGraph already orders these results by BGE similarity.</p>
         </div>
       </div>
     </details>
@@ -192,7 +192,10 @@ export function Coverage({ peer }: { peer?: Peer }) {
               const value = percent(hits, n);
               return (
                 <div key={key} className={s.row} data-primary={key === rank || undefined}>
-                  <span className={s.label}>{labels[key]}<small>{setup[key]}</small></span>
+                  <span className={s.label}>
+                    {!peer && hasLocalRun(key) ? <Link href={"/vs/" + key + "#" + hashFor({ ...settings, peer: key })}>{labels[key]}</Link> : labels[key]}
+                    <small>{setup[key]}</small>
+                  </span>
                   <div className={s.track} aria-hidden="true"><i style={{ transform: `scaleX(${hits / n})` }} /></div>
                   <strong>{value}</strong>
                   <span className={s.total}>{number(hits)} / {number(n)}</span>

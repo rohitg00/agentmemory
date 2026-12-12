@@ -6,7 +6,7 @@ import { join } from "node:path";
 const dir = process.argv[2];
 if (!dir) throw new Error("Pass the directory containing the scored local runs");
 const read = (name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
-const methods = { hybrid: "hybrid", lexical: "lexical", mem0: "mem", supermemory: "sm", hindsight: "h", sqlite: "fts" };
+const methods = { hybrid: "hybrid", lexical: "lexical", mem0: "mem", supermemory: "sm", hindsight: "h", langgraph: "langgraph", sqlite: "fts" };
 const budgets = { short: "400", long: "1200", five: "5" };
 
 function aggregate(rows, mode, limit) {
@@ -44,11 +44,12 @@ function dataset(file, name, source, sample, counts) {
 const run = read("provider-live.json");
 assert.equal(run.revision, "b1bf403b4a255fe4e617e3639e28fa17106edd61");
 assert.equal(run.workload, "4a53126b0193a98f198f6854f8b94ffdf15e8929de3da6bf41e4bba65adc391f");
+assert.equal(run.langgraphCheckpoint, "4.3.2");
 const results = {
   date: "2026-12-12",
   revision: run.revision,
   workloadSha256: run.workload,
-  provenance: "We reran AgentMemory locally and verified the checksums of archived results from the other tools. We scored all four on the same questions using the same rules.",
+  provenance: "We ran AgentMemory and LangGraph locally and verified the archived results from Mem0, Supermemory and Hindsight. All five used the same questions and scoring rules.",
   scope: "Local retrieval from original passages. No answer generation or hosted services.",
   metric: "A hit requires every annotated source text in full after whitespace normalization. Identical text can match more than one source.",
   counts: "hits counts successes. The hybrid and lexical fields on other systems count successes shared with that AgentMemory ranking on the same questions.",
@@ -63,6 +64,7 @@ const results = {
     mem0: "Mem0 2.2.1, local Qdrant with FastEmbed BM25, inference disabled, threshold zero",
     supermemory: "Supermemory standalone 0.0.9, instant ingestion and chunk search, no query rewriting or reranking, threshold zero",
     hindsight: "Hindsight API slim 1.3.2, PostgreSQL 17 and pgvector, high recall budget, chunks only, no fact extraction or cross-encoder",
+    langgraph: `LangGraph InMemoryStore (langgraph-checkpoint ${run.langgraphCheckpoint}), one item per turn or passage, BGE cosine search within one namespace at a time`,
     sqlite: "SQLite FTS5 full-text baseline, Porter stemming, OR query, rank then row ID",
   },
   datasets: {

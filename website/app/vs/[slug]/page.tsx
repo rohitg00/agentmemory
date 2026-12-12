@@ -29,15 +29,10 @@ export default async function Page({ params }: Props) {
     <ComparisonPage>
       <div className="wrap">
         <header className={s.intro}>
-          <Link href="/vs"><span aria-hidden="true">←</span> All comparisons</Link>
+          <Link href="/vs#features"><span aria-hidden="true">←</span> All comparisons</Link>
           <h1>agentmemory <span>vs</span> {c.name}</h1>
           <p>{c.scenario}</p>
         </header>
-        <nav className={s.topics} aria-label="Compare agentmemory with">
-          {COMPETITORS.map(({ slug, name }) => (
-            <Link key={slug} href={"/vs/" + slug} aria-current={slug === c.slug ? "page" : undefined}>{name}</Link>
-          ))}
-        </nav>
         {hasLocalRun(c.slug) ? (
           <Coverage peer={c.slug} />
         ) : (
@@ -70,6 +65,13 @@ export default async function Page({ params }: Props) {
             </tr>
           </tbody>
         </table>
+        <nav className={s.related} aria-label="Related comparisons">
+          <strong>More {c.category.toLowerCase()}</strong>
+          {COMPETITORS.filter((tool) => tool.category === c.category && tool.slug !== c.slug).slice(0, 3).map(({ slug, name }) => (
+            <Link key={slug} href={"/vs/" + slug}>{name} <span aria-hidden="true">→</span></Link>
+          ))}
+          <Link href="/vs#features">All {COMPETITORS.length} comparisons <span aria-hidden="true">→</span></Link>
+        </nav>
       </div>
     </ComparisonPage>
   );

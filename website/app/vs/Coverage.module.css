@@ -139,7 +139,10 @@
 }
 .breakdown h3 { font-size: 1.125rem; margin: 8px 0 12px; }
 .breakdown h3 span { color: var(--muted); font-size: var(--t-12); font-weight: 430; letter-spacing: 0; display: block; margin-top: 5px; }
+.peers { display: grid; grid-template-columns: repeat(2, 1fr); }
 .peers button { padding-inline: 4px; }
+.label a { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.label a:hover { color: var(--accent-ink); }
 .map { width: 100%; height: 94px; margin-block: 20px 12px; }
 .breakdown [data-key="0"] { color: var(--quiet); }
 .breakdown [data-key="1"] { color: var(--accent); }

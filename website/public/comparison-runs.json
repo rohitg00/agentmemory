@@ -2,7 +2,7 @@
   "date": "2026-12-12",
   "revision": "b1bf403b4a255fe4e617e3639e28fa17106edd61",
   "workloadSha256": "4a53126b0193a98f198f6854f8b94ffdf15e8929de3da6bf41e4bba65adc391f",
-  "provenance": "We reran AgentMemory locally and verified the checksums of archived results from the other tools. We scored all four on the same questions using the same rules.",
+  "provenance": "We ran AgentMemory and LangGraph locally and verified the archived results from Mem0, Supermemory and Hindsight. All five used the same questions and scoring rules.",
   "scope": "Local retrieval from original passages. No answer generation or hosted services.",
   "metric": "A hit requires every annotated source text in full after whitespace normalization. Identical text can match more than one source.",
   "counts": "hits counts successes. The hybrid and lexical fields on other systems count successes shared with that AgentMemory ranking on the same questions.",
@@ -21,6 +21,7 @@
     "mem0": "Mem0 2.2.1, local Qdrant with FastEmbed BM25, inference disabled, threshold zero",
     "supermemory": "Supermemory standalone 0.0.9, instant ingestion and chunk search, no query rewriting or reranking, threshold zero",
     "hindsight": "Hindsight API slim 1.3.2, PostgreSQL 17 and pgvector, high recall budget, chunks only, no fact extraction or cross-encoder",
+    "langgraph": "LangGraph InMemoryStore (langgraph-checkpoint 4.3.2), one item per turn or passage, BGE cosine search within one namespace at a time",
     "sqlite": "SQLite FTS5 full-text baseline, Porter stemming, OR query, rank then row ID"
   },
   "datasets": {
@@ -28,7 +29,7 @@
       "name": "LoCoMo",
       "source": "https://github.com/snap-research/locomo/blob/cbfbc1dba6bc53d00625212a0f22d55ffee7c1fc/data/locomo10.json",
       "sample": "10 conversations, 5,882 turns. Of 1,540 non-adversarial questions, four had no evidence and five had unresolved turn IDs.",
-      "scoresSha256": "1590c20eed4195196ac71fe1d2cf6708b6e9bf231d0b40d7566d0a278898027f",
+      "scoresSha256": "8e1548702055b3e18c4001ba381fb9bbc6a7c922c5eaede9a00f92218f719c0c",
       "views": [
         {
           "id": "all",
@@ -55,6 +56,11 @@
                 "hits": 555,
                 "hybrid": 475,
                 "lexical": 484
+              },
+              "langgraph": {
+                "hits": 833,
+                "hybrid": 752,
+                "lexical": 668
               },
               "sqlite": {
                 "hits": 768,
@@ -84,6 +90,11 @@
                 "hybrid": 870,
                 "lexical": 873
               },
+              "langgraph": {
+                "hits": 1055,
+                "hybrid": 965,
+                "lexical": 900
+              },
               "sqlite": {
                 "hits": 939,
                 "hybrid": 865,
@@ -111,6 +122,11 @@
                 "hits": 350,
                 "hybrid": 271,
                 "lexical": 286
+              },
+              "langgraph": {
+                "hits": 671,
+                "hybrid": 578,
+                "lexical": 526
               },
               "sqlite": {
                 "hits": 655,
@@ -142,6 +158,11 @@
                 "hybrid": 766,
                 "lexical": 791
               },
+              "langgraph": {
+                "hits": 833,
+                "hybrid": 804,
+                "lexical": 760
+              },
               "sqlite": {
                 "hits": 897,
                 "hybrid": 771,
@@ -170,6 +191,11 @@
                 "hybrid": 1011,
                 "lexical": 997
               },
+              "langgraph": {
+                "hits": 1055,
+                "hybrid": 1005,
+                "lexical": 962
+              },
               "sqlite": {
                 "hits": 1044,
                 "hybrid": 966,
@@ -197,6 +223,11 @@
                 "hits": 710,
                 "hybrid": 624,
                 "lexical": 660
+              },
+              "langgraph": {
+                "hits": 671,
+                "hybrid": 630,
+                "lexical": 612
               },
               "sqlite": {
                 "hits": 766,
@@ -232,6 +263,11 @@
                 "hybrid": 316,
                 "lexical": 324
               },
+              "langgraph": {
+                "hits": 544,
+                "hybrid": 504,
+                "lexical": 459
+              },
               "sqlite": {
                 "hits": 529,
                 "hybrid": 458,
@@ -260,6 +296,11 @@
                 "hybrid": 572,
                 "lexical": 571
               },
+              "langgraph": {
+                "hits": 667,
+                "hybrid": 631,
+                "lexical": 599
+              },
               "sqlite": {
                 "hits": 625,
                 "hybrid": 579,
@@ -287,6 +328,11 @@
                 "hits": 244,
                 "hybrid": 192,
                 "lexical": 200
+              },
+              "langgraph": {
+                "hits": 434,
+                "hybrid": 384,
+                "lexical": 348
               },
               "sqlite": {
                 "hits": 448,
@@ -318,6 +364,11 @@
                 "hybrid": 518,
                 "lexical": 532
               },
+              "langgraph": {
+                "hits": 544,
+                "hybrid": 535,
+                "lexical": 512
+              },
               "sqlite": {
                 "hits": 597,
                 "hybrid": 515,
@@ -346,6 +397,11 @@
                 "hybrid": 657,
                 "lexical": 652
               },
+              "langgraph": {
+                "hits": 667,
+                "hybrid": 651,
+                "lexical": 636
+              },
               "sqlite": {
                 "hits": 683,
                 "hybrid": 639,
@@ -373,6 +429,11 @@
                 "hits": 474,
                 "hybrid": 421,
                 "lexical": 439
+              },
+              "langgraph": {
+                "hits": 434,
+                "hybrid": 415,
+                "lexical": 400
               },
               "sqlite": {
                 "hits": 519,
@@ -408,6 +469,11 @@
                 "hybrid": 12,
                 "lexical": 9
               },
+              "langgraph": {
+                "hits": 51,
+                "hybrid": 35,
+                "lexical": 15
+              },
               "sqlite": {
                 "hits": 22,
                 "hybrid": 16,
@@ -436,6 +502,11 @@
                 "hybrid": 52,
                 "lexical": 55
               },
+              "langgraph": {
+                "hits": 93,
+                "hybrid": 71,
+                "lexical": 53
+              },
               "sqlite": {
                 "hits": 57,
                 "hybrid": 47,
@@ -463,6 +534,11 @@
                 "hits": 8,
                 "hybrid": 3,
                 "lexical": 2
+              },
+              "langgraph": {
+                "hits": 29,
+                "hybrid": 16,
+                "lexical": 9
               },
               "sqlite": {
                 "hits": 14,
@@ -494,6 +570,11 @@
                 "hybrid": 33,
                 "lexical": 34
               },
+              "langgraph": {
+                "hits": 51,
+                "hybrid": 43,
+                "lexical": 35
+              },
               "sqlite": {
                 "hits": 50,
                 "hybrid": 36,
@@ -522,6 +603,11 @@
                 "hybrid": 77,
                 "lexical": 67
               },
+              "langgraph": {
+                "hits": 93,
+                "hybrid": 79,
+                "lexical": 62
+              },
               "sqlite": {
                 "hits": 77,
                 "hybrid": 66,
@@ -549,6 +635,11 @@
                 "hits": 28,
                 "hybrid": 19,
                 "lexical": 23
+              },
+              "langgraph": {
+                "hits": 29,
+                "hybrid": 22,
+                "lexical": 20
               },
               "sqlite": {
                 "hits": 25,
@@ -584,6 +675,11 @@
                 "hybrid": 132,
                 "lexical": 138
               },
+              "langgraph": {
+                "hits": 211,
+                "hybrid": 190,
+                "lexical": 179
+              },
               "sqlite": {
                 "hits": 201,
                 "hybrid": 187,
@@ -610,6 +706,11 @@
               "hindsight": {
                 "hits": 246,
                 "hybrid": 223,
+                "lexical": 225
+              },
+              "langgraph": {
+                "hits": 253,
+                "hybrid": 234,
                 "lexical": 225
               },
               "sqlite": {
@@ -639,6 +740,11 @@
                 "hits": 86,
                 "hybrid": 68,
                 "lexical": 75
+              },
+              "langgraph": {
+                "hits": 189,
+                "hybrid": 167,
+                "lexical": 161
               },
               "sqlite": {
                 "hits": 182,
@@ -670,6 +776,11 @@
                 "hybrid": 195,
                 "lexical": 206
               },
+              "langgraph": {
+                "hits": 211,
+                "hybrid": 200,
+                "lexical": 194
+              },
               "sqlite": {
                 "hits": 227,
                 "hybrid": 201,
@@ -698,6 +809,11 @@
                 "hybrid": 244,
                 "lexical": 247
               },
+              "langgraph": {
+                "hits": 253,
+                "hybrid": 243,
+                "lexical": 236
+              },
               "sqlite": {
                 "hits": 250,
                 "hybrid": 237,
@@ -725,6 +841,11 @@
                 "hits": 191,
                 "hybrid": 174,
                 "lexical": 183
+              },
+              "langgraph": {
+                "hits": 189,
+                "hybrid": 178,
+                "lexical": 178
               },
               "sqlite": {
                 "hits": 204,
@@ -760,6 +881,11 @@
                 "hybrid": 15,
                 "lexical": 13
               },
+              "langgraph": {
+                "hits": 27,
+                "hybrid": 23,
+                "lexical": 15
+              },
               "sqlite": {
                 "hits": 16,
                 "hybrid": 14,
@@ -788,6 +914,11 @@
                 "hybrid": 23,
                 "lexical": 22
               },
+              "langgraph": {
+                "hits": 42,
+                "hybrid": 29,
+                "lexical": 23
+              },
               "sqlite": {
                 "hits": 25,
                 "hybrid": 21,
@@ -815,6 +946,11 @@
                 "hits": 12,
                 "hybrid": 8,
                 "lexical": 9
+              },
+              "langgraph": {
+                "hits": 19,
+                "hybrid": 11,
+                "lexical": 8
               },
               "sqlite": {
                 "hits": 11,
@@ -846,6 +982,11 @@
                 "hybrid": 20,
                 "lexical": 19
               },
+              "langgraph": {
+                "hits": 27,
+                "hybrid": 26,
+                "lexical": 19
+              },
               "sqlite": {
                 "hits": 23,
                 "hybrid": 19,
@@ -873,6 +1014,11 @@
                 "hits": 40,
                 "hybrid": 33,
                 "lexical": 31
+              },
+              "langgraph": {
+                "hits": 42,
+                "hybrid": 32,
+                "lexical": 28
               },
               "sqlite": {
                 "hits": 34,
@@ -902,6 +1048,11 @@
                 "hybrid": 10,
                 "lexical": 15
               },
+              "langgraph": {
+                "hits": 19,
+                "hybrid": 15,
+                "lexical": 14
+              },
               "sqlite": {
                 "hits": 18,
                 "hybrid": 10,
@@ -916,7 +1067,7 @@
       "name": "HotpotQA",
       "source": "https://huggingface.co/datasets/hotpotqa/hotpot_qa/viewer/distractor/validation",
       "sample": "First 200 distractor validation questions. Each search covers only the supplied articles for that question, split into passages of up to 900 UTF-16 units.",
-      "scoresSha256": "1732cf2c45fbd3d1bc2e59264240138710c939a6917db9e1e39edf9cee0616f9",
+      "scoresSha256": "24e45966e655b502599a00d0b6a44abeb22ba63278bd96d1725803182a41db3f",
       "views": [
         {
           "id": "all",
@@ -943,6 +1094,11 @@
                 "hits": 79,
                 "hybrid": 59,
                 "lexical": 56
+              },
+              "langgraph": {
+                "hits": 138,
+                "hybrid": 94,
+                "lexical": 87
               },
               "sqlite": {
                 "hits": 111,
@@ -972,6 +1128,11 @@
                 "hybrid": 176,
                 "lexical": 174
               },
+              "langgraph": {
+                "hits": 188,
+                "hybrid": 178,
+                "lexical": 179
+              },
               "sqlite": {
                 "hits": 183,
                 "hybrid": 169,
@@ -999,6 +1160,11 @@
                 "hits": 122,
                 "hybrid": 98,
                 "lexical": 101
+              },
+              "langgraph": {
+                "hits": 158,
+                "hybrid": 122,
+                "lexical": 123
               },
               "sqlite": {
                 "hits": 147,
@@ -1030,6 +1196,11 @@
                 "hybrid": 104,
                 "lexical": 108
               },
+              "langgraph": {
+                "hits": 138,
+                "hybrid": 116,
+                "lexical": 120
+              },
               "sqlite": {
                 "hits": 145,
                 "hybrid": 108,
@@ -1056,6 +1227,11 @@
               "hindsight": {
                 "hits": 188,
                 "hybrid": 185,
+                "lexical": 185
+              },
+              "langgraph": {
+                "hits": 188,
+                "hybrid": 183,
                 "lexical": 185
               },
               "sqlite": {
@@ -1085,6 +1261,11 @@
                 "hits": 151,
                 "hybrid": 138,
                 "lexical": 140
+              },
+              "langgraph": {
+                "hits": 158,
+                "hybrid": 145,
+                "lexical": 147
               },
               "sqlite": {
                 "hits": 169,
@@ -1120,6 +1301,11 @@
                 "hybrid": 37,
                 "lexical": 41
               },
+              "langgraph": {
+                "hits": 104,
+                "hybrid": 62,
+                "lexical": 70
+              },
               "sqlite": {
                 "hits": 97,
                 "hybrid": 50,
@@ -1148,6 +1334,11 @@
                 "hybrid": 142,
                 "lexical": 142
               },
+              "langgraph": {
+                "hits": 154,
+                "hybrid": 144,
+                "lexical": 147
+              },
               "sqlite": {
                 "hits": 151,
                 "hybrid": 137,
@@ -1175,6 +1366,11 @@
                 "hits": 93,
                 "hybrid": 70,
                 "lexical": 80
+              },
+              "langgraph": {
+                "hits": 124,
+                "hybrid": 89,
+                "lexical": 101
               },
               "sqlite": {
                 "hits": 129,
@@ -1206,6 +1402,11 @@
                 "hybrid": 71,
                 "lexical": 79
               },
+              "langgraph": {
+                "hits": 104,
+                "hybrid": 82,
+                "lexical": 90
+              },
               "sqlite": {
                 "hits": 115,
                 "hybrid": 78,
@@ -1232,6 +1433,11 @@
               "hindsight": {
                 "hits": 154,
                 "hybrid": 151,
+                "lexical": 151
+              },
+              "langgraph": {
+                "hits": 154,
+                "hybrid": 149,
                 "lexical": 151
               },
               "sqlite": {
@@ -1261,6 +1467,11 @@
                 "hits": 117,
                 "hybrid": 104,
                 "lexical": 107
+              },
+              "langgraph": {
+                "hits": 124,
+                "hybrid": 111,
+                "lexical": 114
               },
               "sqlite": {
                 "hits": 136,
@@ -1296,6 +1507,11 @@
                 "hybrid": 22,
                 "lexical": 15
               },
+              "langgraph": {
+                "hits": 34,
+                "hybrid": 32,
+                "lexical": 17
+              },
               "sqlite": {
                 "hits": 14,
                 "hybrid": 14,
@@ -1320,6 +1536,11 @@
                 "lexical": 31
               },
               "hindsight": {
+                "hits": 34,
+                "hybrid": 34,
+                "lexical": 32
+              },
+              "langgraph": {
                 "hits": 34,
                 "hybrid": 34,
                 "lexical": 32
@@ -1352,6 +1573,11 @@
                 "hybrid": 28,
                 "lexical": 21
               },
+              "langgraph": {
+                "hits": 34,
+                "hybrid": 33,
+                "lexical": 22
+              },
               "sqlite": {
                 "hits": 18,
                 "hybrid": 18,
@@ -1382,6 +1608,11 @@
                 "hybrid": 33,
                 "lexical": 29
               },
+              "langgraph": {
+                "hits": 34,
+                "hybrid": 34,
+                "lexical": 30
+              },
               "sqlite": {
                 "hits": 30,
                 "hybrid": 30,
@@ -1410,6 +1641,11 @@
                 "hybrid": 34,
                 "lexical": 34
               },
+              "langgraph": {
+                "hits": 34,
+                "hybrid": 34,
+                "lexical": 34
+              },
               "sqlite": {
                 "hits": 34,
                 "hybrid": 34,
@@ -1434,6 +1670,11 @@
                 "lexical": 32
               },
               "hindsight": {
+                "hits": 34,
+                "hybrid": 34,
+                "lexical": 33
+              },
+              "langgraph": {
                 "hits": 34,
                 "hybrid": 34,
                 "lexical": 33

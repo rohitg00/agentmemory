@@ -211,7 +211,8 @@ describe("markdown content negotiation", () => {
 describe("tool comparisons", () => {
   const comparison = JSON.parse(readFileSync(join(websiteDir, "public", "comparison-runs.json"), "utf8"));
   const { locomo, hotpot } = comparison.datasets;
-  const peers = ["mem0", "supermemory", "hindsight"];
+  const peers = ["mem0", "supermemory", "hindsight", "langgraph"];
+  const published = ["tenure", "yourmemory", "atomicmemory", "supermemory", "gbrain", "hindsight", "cognee", "mem0", "zep", "a-mem"];
 
   test("cross-tool coverage is available as aggregate JSON with consistent paired counts", async () => {
     const res = await accept("/comparison-runs.json", "application/json");
@@ -252,6 +253,8 @@ describe("tool comparisons", () => {
     const { short, long, five } = all.original;
     assert.equal(all.n, 1531);
     assert.equal(hotpot.views[0].n, 200);
+    assert.equal(long.langgraph.hits, 1055);
+    assert.equal(hotpot.views[0].original.long.langgraph.hits, 188);
     assert.equal(long.hybrid.hits - long.mem0.hits, 30);
     assert.equal(short.hybrid.hits - short.mem0.hits, 3);
     assert.equal(short.hybrid.hits - short.mem0.hybrid, 143);
@@ -284,12 +287,18 @@ describe("tool comparisons", () => {
 
   test("every listed tool has a side-by-side guide with sources in the initial HTML", async () => {
     const slugs = comparisonSlugs();
-    assert.ok(slugs.length > 0);
+    assert.equal(new Set(slugs).size, slugs.length);
+    for (const slug of [...peers, ...published]) assert.ok(slugs.includes(slug), slug);
     const directory = await accept("/vs", "text/html").then((r) => r.text());
     const main = directory.slice(directory.indexOf("<main"), directory.indexOf("</main>"));
     assert.ok(main.includes('href="#retrieval"'));
+    assert.match(main, /aria-label="Search comparisons"/);
+    assert.match(text(main), new RegExp("browse all " + slugs.length + " comparisons"));
+    assert.match(text(main), /With scores.*Memory services.*Developer tools.*Frameworks.*Platforms/);
+    const llms = await get("/llms.txt").then((r) => r.text());
     for (const slug of slugs) {
       assert.ok(main.includes(`href="/vs/${slug}"`));
+      assert.ok(llms.includes(`${SITE}/vs/${slug}`), slug);
       const res = await accept(`/vs/${slug}`, "text/html");
       assert.equal(res.status, 200);
       const html = await res.text();
@@ -300,7 +309,7 @@ describe("tool comparisons", () => {
       assert.ok(html.includes('href="/benchmarks"'));
       assert.equal(html.includes('aria-label="Local retrieval benchmarks"'), peers.includes(slug), slug);
       if (!peers.includes(slug)) assert.match(text(html), /on our local test sets/);
-      assert.equal(html.includes("PrecisionMemBench"), [...peers, "zep", "cognee"].includes(slug), slug);
+      assert.equal(html.includes("PrecisionMemBench"), published.includes(slug), slug);
       assert.doesNotMatch(text(html), /haven’t run the other products/);
     }
   });
