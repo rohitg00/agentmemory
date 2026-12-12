@@ -36,6 +36,7 @@ export const NAV = [
   { label: "Use cases", href: "/use-cases" },
   { label: "How it works", href: "/#how" },
   { label: "Benchmarks", href: "/benchmarks" },
+  { label: "Research", href: "/research" },
   { label: "Security", href: "/security" },
   { label: "Docs", href: DOCS_URL },
 ];

@@ -85,6 +85,20 @@ function comparisonSlugs() {
   return [...source.matchAll(/^ {4}"slug": "([^"]+)"/gm)].map((m) => m[1]);
 }
 
+function researchPosts() {
+  const dir = join(websiteDir, "lib", "posts");
+  return readdirSync(dir).map((name) => {
+    const source = readFileSync(join(dir, name), "utf8");
+    const field = (key) => source.match(new RegExp(`^  ${key}: "([^"]+)"`, "m"))?.[1];
+    const canonical = source.match(/^  canonicalUrl: ([A-Z_]+|"[^"]+"),/m)?.[1];
+    const constant = canonical && !canonical.startsWith('"') ? source.match(new RegExp(`const ${canonical} = "([^"]+)"`))?.[1] : canonical?.slice(1, -1);
+    const categories = [...(source.match(/^  categories: \[([^\]]*)\]/m)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    return { slug: field("slug"), title: field("title"), date: field("date"), categories, author: field("author"), canonical: constant };
+  });
+}
+
+const externalCanonical = (path) => researchPosts().find((p) => `/research/${p.slug}` === path)?.canonical;
+
 function operationPairs(spec) {
   return Object.entries(spec.paths).flatMap(([path, item]) => Object.keys(item).map((method) => `${method.toUpperCase()} ${path}`)).sort();
 }
@@ -99,6 +113,9 @@ function pageRoutes() {
       else if (name === "page.tsx") {
         const route = relative(app, dirname(path)).split(sep).join("/");
         if (route === "vs/[slug]") out.push(...comparisonSlugs().map((slug) => `/vs/${slug}`));
+        else if (route === "research/[slug]") out.push(...researchPosts().map((p) => `/research/${p.slug}`));
+        else if (route === "research/category/[cat]") out.push(...[...new Set(researchPosts().flatMap((p) => p.categories))].map((c) => `/research/category/${c}`));
+        else if (route === "research/author/[slug]") out.push(...[...new Set(researchPosts().map((p) => p.author))].map((a) => `/research/author/${a}`));
         else out.push(route ? `/${route}` : "/");
       }
     }
@@ -366,7 +383,7 @@ describe("structured data, canonical URLs and discovery", () => {
       const res = await accept(path, "text/html");
       assert.equal(res.status, 200, path);
       const html = await res.text();
-      const expected = path === "/" ? SITE : `${SITE}${path}`;
+      const expected = externalCanonical(path) ?? (path === "/" ? SITE : `${SITE}${path}`);
       assert.ok(html.includes(`<link rel="canonical" href="${expected}"/>`), `${path} canonical`);
       assert.ok(html.includes(`<meta property="og:url" content="${expected}"/>`), `${path} og:url`);
       const image = metaContent(html, "property", "og:image");
@@ -381,7 +398,11 @@ describe("structured data, canonical URLs and discovery", () => {
     );
     const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
     assert.ok(locs.length > 5 && locs.every((l) => l.startsWith(SITE)));
-    for (const path of pageRoutes()) assert.ok(locs.includes(path === "/" ? SITE : `${SITE}${path}`), `sitemap lists ${path}`);
+    for (const path of pageRoutes()) {
+      const url = path === "/" ? SITE : `${SITE}${path}`;
+      if (externalCanonical(path)) assert.ok(!locs.includes(url), `sitemap leaves out ${path}, whose canonical is elsewhere`);
+      else assert.ok(locs.includes(url), `sitemap lists ${path}`);
+    }
     assert.match(robots, /Sitemap: https:\/\/www\.agent-memory\.dev\/sitemap\.xml/);
     for (const doc of [sitemap, robots, llms, full]) assert.ok(!/https:\/\/agent-memory\.dev/.test(doc));
   });
@@ -464,5 +485,102 @@ describe("social preview cards", () => {
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("content-type"), "image/png");
     assert.equal((await get("/og", { method: "POST" })).status, 405);
+  });
+});
+
+describe("research", () => {
+  const posts = () => researchPosts().sort((a, b) => b.date.localeCompare(a.date));
+
+  test("/research lists every post newest first with categories, author and date", async () => {
+    const html = await accept("/research", "text/html").then((r) => r.text());
+    const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
+    const titles = [...main.matchAll(/<h2[^>]*><a href="\/research\/([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual([...titles].sort(), posts().map((p) => p.slug).sort());
+    const dates = titles.map((slug) => posts().find((p) => p.slug === slug).date);
+    assert.deepEqual(dates, [...dates].sort().reverse(), "newest first");
+    assert.ok(main.includes('href="/research/feed.xml"'), "RSS link");
+    assert.ok(main.includes('href="/research/author/rohit-ghumare"'));
+    assert.ok(main.includes("<hr"));
+    assert.ok(!main.includes('aria-label="Pagination"'), "pagination is hidden with one page");
+    const blog = jsonLd(html).find((d) => d["@type"] === "Blog");
+    assert.equal(blog.blogPost.length, posts().length);
+  });
+
+  test("an out-of-range page is a 404", async () => {
+    for (const q of ["?page=2", "?page=0", "?page=x"]) assert.equal((await accept(`/research${q}`, "text/html")).status, 404, q);
+    for (const q of ["?page=2", "?page=0", "?page=x"]) assert.equal((await accept(`/research${q}`, "text/markdown")).status, 404, `markdown ${q}`);
+    assert.equal((await accept("/research?page=1", "text/markdown")).status, 200);
+  });
+
+  test("every post has BlogPosting JSON-LD, a byline, a table of contents and a BibTeX citation", async () => {
+    for (const post of posts()) {
+      const html = await accept(`/research/${post.slug}`, "text/html").then((r) => r.text());
+      const ld = jsonLd(html).find((d) => d["@type"] === "BlogPosting");
+      assert.equal(ld.headline, post.title, post.slug);
+      assert.equal(ld.datePublished, post.date, post.slug);
+      assert.equal(ld.author.name, "Rohit Ghumare");
+      assert.equal(ld.author.url, "https://github.com/rohitg00");
+      assert.equal(ld.url, post.canonical ?? `${SITE}/research/${post.slug}`);
+      assert.ok(html.includes('aria-label="On this page"'), `${post.slug} toc`);
+      assert.ok(html.includes('aria-label="Breadcrumb"'), `${post.slug} breadcrumb`);
+      assert.ok(html.includes(`@article{${post.slug},`), `${post.slug} bibtex`);
+      assert.ok(html.includes('id="references"'), `${post.slug} references`);
+      for (const id of [...html.matchAll(/<a href="#(ref-\d+)"/g)].map((m) => m[1])) assert.ok(html.includes(`id="${id}"`), `${post.slug} ${id}`);
+      const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
+      const ids = [...main.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+      assert.equal(new Set(ids).size, ids.length, `${post.slug} has duplicate ids: ${ids.filter((id, i) => ids.indexOf(id) !== i)}`);
+      const tocStart = html.indexOf('data-toc=""');
+      const toc = html.slice(tocStart, html.indexOf("</nav>", tocStart));
+      for (const href of [...toc.matchAll(/href="#([^"]+)"/g)].map((m) => m[1])) assert.ok(ids.includes(href), `${post.slug} toc target ${href}`);
+    }
+  });
+
+  test("charts are captioned and carry their data as text", async () => {
+    const html = await accept("/research/beat-grep-first", "text/html").then((r) => r.text());
+    assert.ok((html.match(/<figcaption/g) ?? []).length >= 4);
+    for (const value of ["19,462 tokens", "1,571 tokens", "84.7% (398/470)", "72.1% (339/470)", "18/30"]) assert.ok(html.includes(value), value);
+    const wiki = await accept("/research/llm-wiki-v2", "text/html").then((r) => r.text());
+    for (const value of ["90%", "73%", "53%", "28%"]) assert.ok(wiki.includes(value), value);
+  });
+
+  test("the LLM Wiki v2 post points search engines at the original essay", async () => {
+    const html = await accept("/research/llm-wiki-v2", "text/html").then((r) => r.text());
+    assert.ok(html.includes('<link rel="canonical" href="https://rohitghumare.com/blog/llm-wiki-v2/"/>'));
+    assert.ok(html.includes('href="https://gist.github.com/rohitg00/2067ab416f7bbe447c1977edaaa681e2"'));
+    const ld = jsonLd(html).find((d) => d["@type"] === "BlogPosting");
+    assert.ok(ld.isBasedOn.includes("https://rohitghumare.com/blog/llm-wiki-v2/"));
+  });
+
+  test("research pages have Markdown versions", async () => {
+    for (const path of ["/research", ...posts().map((p) => `/research/${p.slug}`)]) {
+      const res = await accept(path, "text/markdown");
+      assert.equal(res.status, 200, path);
+      assert.match(res.headers.get("content-type"), /^text\/markdown/);
+      assert.match(await res.text(), /^# /, path);
+    }
+  });
+
+  test("the RSS feed lists every post", async () => {
+    const res = await get("/research/feed.xml");
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /^application\/rss\+xml/);
+    const xml = await res.text();
+    for (const post of posts()) assert.ok(xml.includes(`<link>${SITE}/research/${post.slug}</link>`), post.slug);
+  });
+
+  test("llms.txt and llms-full.txt name every post", async () => {
+    const [llms, full] = await Promise.all(["/llms.txt", "/llms-full.txt"].map((p) => get(p).then((r) => r.text())));
+    for (const post of posts()) {
+      assert.ok(llms.includes(`${SITE}/research/${post.slug}`), post.slug);
+      assert.ok(full.includes(`${SITE}/research/${post.slug}`), post.slug);
+    }
+  });
+
+  test("header and footer link to /research once each", async () => {
+    const html = await accept("/", "text/html").then((r) => r.text());
+    const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
+    const footer = html.slice(html.lastIndexOf("<footer"));
+    assert.equal(header.match(/href="\/research"/g)?.length, 1);
+    assert.equal(footer.match(/href="\/research"/g)?.length, 1);
   });
 });

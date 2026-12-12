@@ -154,6 +154,21 @@ npx caches per version. Force the latest with `npx -y @agentmemory/agentmemory@l
 
 </details>
 
+### Docker Sandboxes
+
+If you use [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), launch Claude Code or Codex from your project directory in a new, named sandbox with the experimental v3 kit [`sbx/agentmemory`](https://hub.docker.com/r/sbx/agentmemory):
+
+```bash
+sbx run claude --name agentmemory-claude --kit docker.io/sbx/agentmemory:latest .
+sbx run codex --name agentmemory-codex --kit docker.io/sbx/agentmemory:latest .
+```
+
+Use an unused name when adding the kit: [existing sandboxes keep the kits they were created with](https://docs.docker.com/ai/sandboxes/customize/use-kits/#reuse-a-sandbox). To reattach later, run `sbx run --name agentmemory-claude` or `sbx run --name agentmemory-codex` without `--kit`.
+
+The kit registers the `agentmemory-sbx` MCP server for keyword search and explicit memory storage without a model provider API key. Memory stays inside the sandbox, survives stop/start once written to disk, and is deleted when the sandbox is removed. The REST API and viewer listen only on loopback inside the sandbox; no ports are published.
+
+This kit is not a standalone `docker run` image. For that, use the [self-hosting image](deploy/README.md#prebuilt-image).
+
 ---
 
 <h2 id="works-with-every-agent"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-agents.svg"><img src="assets/tags/section-agents.svg" alt="Works with every agent" height="32" /></picture></h2>
@@ -1114,7 +1129,7 @@ Auto-starts on port `3113`. The viewer loads one snapshot when it connects (`GET
 open http://localhost:3113
 ```
 
-The viewer server binds to `127.0.0.1` by default and attaches the server secret when it forwards requests to the REST API. On a non-loopback bind, the HTML shell remains public but every proxy request requires the bearer; the viewer prompts for it and stores it in session storage. Configure explicit host/origin allowlists and TLS before exposing a viewer. The REST-served `/agentmemory/viewer` endpoint follows the normal bearer-token rules and redirects browsers without a token to the viewer port. CSP headers use a per-response script nonce and disable inline handler attributes (`script-src-attr 'none'`).
+The viewer server binds to `127.0.0.1` by default and attaches the server secret when it forwards requests to the REST API. On a non-loopback bind, the HTML shell remains public but every proxy request requires the bearer; the viewer prompts for it and keeps it for the browser tab, or in the browser's local storage when **Remember on this device** is ticked (**forget saved secret** in the viewer footer removes it, and a rejected secret is removed automatically). Configure explicit host/origin allowlists and TLS before exposing a viewer. The REST-served `/agentmemory/viewer` endpoint follows the normal bearer-token rules and redirects browsers without a token to the viewer port. CSP headers use a per-response script nonce and disable inline handler attributes (`script-src-attr 'none'`).
 
 ---
 

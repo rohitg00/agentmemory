@@ -226,7 +226,7 @@ export async function indexMemory(kv: StateKV, memory: Memory): Promise<void> {
       return null
     }
     try {
-      getSearchIndex().add(memoryToObservation(current), "memory")
+      getSearchIndex().add(memoryToObservation(current), "memory", current.project)
       scheduleIndexSave()
     } catch (err) {
       logger.warn("Failed to index memory into BM25", {
@@ -428,7 +428,7 @@ export async function indexRecords(
   let count = 0
   for (const memory of memories) {
     if (memory.isLatest === false || !memory.title || !memory.content) continue
-    idx.add(memoryToObservation(memory), "memory")
+    idx.add(memoryToObservation(memory), "memory", memory.project)
     if (vectorEnabled) revisions.set(memory, idx.watchRevision(memory.id))
     count++
   }
@@ -705,7 +705,7 @@ async function runKeywordRebuild(
     for (const memory of memories) {
       if (memory.isLatest === false || interruptedIds.has(memory.id)) continue
       if (!memory.title || !memory.content) continue
-      idx.add(memoryToObservation(memory), "memory")
+      idx.add(memoryToObservation(memory), "memory", memory.project)
       consider(memory.id, memory.sessionIds?.[0] ?? 'memory', observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }), memory.createdAt, "memory")
       documents++
     }
@@ -865,7 +865,7 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
         for (const memory of memories) {
           if (memory.isLatest === false || interruptedIds.has(memory.id)) continue
           if (!memory.title || !memory.content || idx.has(memory.id)) continue
-          idx.add(memoryToObservation(memory), "memory")
+          idx.add(memoryToObservation(memory), "memory", memory.project)
           added++
         }
         keywordRetry.memories = false
@@ -1107,13 +1107,8 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         await rebuildPromise
       }
 
-      // When filtering by project/cwd, over-fetch from the index so the
-      // post-filter still has a chance of returning `effectiveLimit` results.
-      // Over-fetch whenever ANY post-index filter is active. agentId
-      // is dropped after the observation/memory is loaded (BM25 index
-      // doesn't carry it), so without the over-fetch isolated-mode
-      // queries return underfilled pages when same-agent matches
-      // rank lower than cross-agent ones in the hybrid score.
+      // Legacy entries and session-derived scopes still need post-ranking checks.
+      const accepts = idx.scopeFilter(projectFilter, filterAgentId)
       const filtering = !!(projectFilter || cwdFilter || filterAgentId)
       let fetchLimit = filtering ? Math.max(effectiveLimit * 10, 100) : Math.max(effectiveLimit * 4, effectiveLimit + 20)
       let hybridLimit = filtering ? fetchLimit : effectiveLimit
@@ -1161,15 +1156,15 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         observation: CompressedObservation
         layer: SearchResultLayer
       } | null>>()
-      const hybridRequest: HybridSearchRequest = {}
+      const hybridRequest: HybridSearchRequest = { accepts }
       let enriched: SearchResult[] = []
       let useHybridRanker = hybridRanker !== null
-      let useLiteralFallback = false
+      const searchKeyword = () => hybridRequest.literalFallback
+        ? idx.searchLiteralFallback(query, fetchLimit, targetLayer, accepts)
+        : idx.search(query, fetchLimit, targetLayer, accepts)
       while (true) {
         hybridRequest.candidateCount = undefined
-        if (useLiteralFallback) {
-          results = idx.searchLiteralFallback(query, fetchLimit, targetLayer)
-        } else if (useHybridRanker && hybridRanker) {
+        if (useHybridRanker && hybridRanker) {
           try {
             const hybrid = await hybridRanker(query, hybridLimit, targetLayer, authorizeGraph, hybridRequest)
             results = hybrid.map((r) => ({
@@ -1186,10 +1181,10 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
             })
             if (enriched.length > 0) break
             useHybridRanker = false
-            results = idx.search(query, fetchLimit, targetLayer)
+            results = searchKeyword()
           }
         } else {
-          results = idx.search(query, fetchLimit, targetLayer)
+          results = searchKeyword()
         }
 
         enriched = []
@@ -1252,10 +1247,10 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
           }
           batchSize = Math.min(10, Math.max(effectiveLimit - enriched.length, batchSize * 2))
         }
-        const candidateLimit = useHybridRanker && !useLiteralFallback ? hybridLimit : fetchLimit
+        const candidateLimit = useHybridRanker ? hybridLimit : fetchLimit
         if (enriched.length >= effectiveLimit || (hybridRequest.candidateCount ?? results.length) < candidateLimit || fetchLimit >= MAX_CANDIDATES) {
-          if (!filtering || enriched.length > 0 || useLiteralFallback) break
-          useLiteralFallback = true
+          if (!filtering || enriched.length > 0 || hybridRequest.literalFallback || !idx.canSearchLiteralFallback(query)) break
+          hybridRequest.literalFallback = true
           continue
         }
         fetchLimit = Math.min(fetchLimit * 2, MAX_CANDIDATES)
@@ -1271,7 +1266,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       if (hybridRequest.graphSkipped) response.graph_skipped = true
 
       logger.info('Search completed', {
-        query,
+        queryLength: query.length,
         results: response.results.length,
         ...(hybridRequest.graphSkipped && { graphSkipped: true }),
         hasProjectFilter: !!projectFilter,

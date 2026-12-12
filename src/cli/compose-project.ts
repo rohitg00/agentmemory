@@ -148,12 +148,12 @@ function windowsWorkerScript(script: string): string {
   return script;
 }
 
-function windowsNodeRun(nodeBin: string): string {
+function windowsNodeRun(nodeBin: string, heapFlag?: string): string {
   const base = win32.basename(nodeBin);
   if (!WINDOWS_EXE_SAFE.test(base)) {
     throw new Error(`The Node executable name must not contain spaces or cmd metacharacters on Windows; got ${JSON.stringify(nodeBin)}.`);
   }
-  return `${base} dist/index.mjs`;
+  return [base, heapFlag, "dist/index.mjs"].filter(Boolean).join(" ");
 }
 
 function windowsWorkerPath(nodeBin: string, inherited: string | undefined): string {
@@ -404,6 +404,14 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     "        allowed_methods: [GET, POST, PUT, DELETE, OPTIONS]",
   );
 
+  const heapMiB = (options.workerEnvironment ?? process.env).AGENTMEMORY_WORKER_HEAP_MIB;
+  if (heapMiB !== undefined && (!/^[1-9]\d*$/.test(heapMiB) || !Number.isSafeInteger(Number(heapMiB)))) {
+    throw new Error("AGENTMEMORY_WORKER_HEAP_MIB must be a positive integer.");
+  }
+  const heapFlag = heapMiB ? "--max-old-space-size=" + heapMiB : undefined;
+  const workerCommand = windows
+    ? windowsNodeRun(options.nodeBin, heapFlag)
+    : shellCommand(options.nodeBin, [...(heapFlag ? [heapFlag] : []), "dist/index.mjs"]);
   lines.push(
     "  agentmemory:",
     `    worker: ${yamlString(`path://${options.projectRoot}`)}`,
@@ -412,7 +420,7 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     "    config_name: agentmemory",
     ...restartPolicyLines("    ", restartEnabled),
     "    scripts:",
-    `      run: ${yamlString(windows ? windowsNodeRun(options.nodeBin) : shellCommand(options.nodeBin, ["dist/index.mjs"]))}`,
+    `      run: ${yamlString(workerCommand)}`,
   );
   if (filteredEnvFile) lines.push(`    env_file: [${yamlString(filteredEnvFile)}]`);
   const explicitWorkerEnvironment = Object.entries(options.workerEnvironmentOverrides ?? options.workerEnvironment ?? {})

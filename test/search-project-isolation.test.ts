@@ -14,6 +14,7 @@ import {
 } from "../src/functions/search.js";
 import { HybridSearch } from "../src/state/hybrid-search.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
+import * as reranker from "../src/state/reranker.js";
 import { KV } from "../src/state/schema.js";
 import type { Memory, SearchResult, Session } from "../src/types.js";
 
@@ -181,6 +182,20 @@ describe.each(["keyword", "hybrid", "hybrid-fallback"] as const)(
       const session = addSession("project-a");
       addMemory({ project: "project-b", sessionIds: [session.id] });
       expect(await recall()).toEqual([]);
+    });
+
+    it.runIf(ranking === "hybrid")("reranks scoped literal fallback candidates when configured", async () => {
+      addMemory({ id: "mem_foreign", project: "project-b", title: "use", content: "use" });
+      addMemory({ id: "mem_decoy", project: "project-a", title: "How do I", content: "How do I" });
+      const local = addMemory({ id: "mem_local", project: "project-a", title: "at", content: "Schedule a job with at" });
+      const hybrid = new HybridSearch(getSearchIndex(), null, null, {
+        get: async (scope: string, key: string) => records.get(scope)?.get(key) ?? null,
+      } as never, 0.4, 0.6, 0, true);
+      setHybridRanker(hybrid.search.bind(hybrid));
+      vi.spyOn(reranker, "rerank").mockImplementation(async (_query, candidates) =>
+        [...candidates].sort((a, b) => Number(b.observation.id === local.id) - Number(a.observation.id === local.id)),
+      );
+      expect(await recall({ query: "How do I use at?", limit: 1 })).toEqual([local.id]);
     });
 
     it("preserves unscoped memories when no project filter is requested", async () => {
