@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { IIIClient } from "iii-sdk";
 import type { CaptureSessionForget, CompressedObservation, HookPayload, Session } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
@@ -14,6 +15,7 @@ import {
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
   captureEventScope as eventScope,
+  withCaptureEventRecordLock,
   type CompletedEvent,
 } from "../capture/event-record.js";
 import { restoreIndexEntries } from "./observe.js";
@@ -254,21 +256,23 @@ export function registerCaptureFunctions(
         const imported = rec.importedCaptureAt !== undefined;
         if (forgotten?.codexExclusion) return false;
         if (forgotten?.pending || forgotten?.epoch !== rec.sessionForgetEpoch) return !imported;
-        const existing = await kv.get<CompletedEvent>(eventScope(rec.key), rec.key);
-        if (imported) {
-          if (existing && (existing.state === "deleted" || existing.key !== rec.key ||
-              existing.sessionId !== rec.sessionId || existing.project !== rec.project ||
-              existing.observationId !== observationId || existing.sessionForgetEpoch !== rec.sessionForgetEpoch)) return false;
-          const owner = await kv.get<{ id: string; project: string }>(KV.sessions, rec.sessionId);
-          const row = await kv.get<CompressedObservation>(KV.observations(rec.sessionId), observationId);
-          if (owner?.id !== rec.sessionId || owner.project !== rec.project ||
-              row?.id !== observationId || row.sessionId !== rec.sessionId || row.captureKey !== rec.key ||
-              row.captureImportedAt !== rec.importedCaptureAt) return false;
-          await restoreIndexEntries(row);
-          if (existing) return true;
-        }
-        if (existing?.state !== "deleted") await kv.set(eventScope(rec.key), rec.key, done);
-        return true;
+        return withCaptureEventRecordLock(rec.key, async () => {
+          const existing = await kv.get<CompletedEvent>(eventScope(rec.key), rec.key);
+          if (imported) {
+            if (existing && (existing.state === "deleted" || existing.key !== rec.key ||
+                existing.sessionId !== rec.sessionId || existing.project !== rec.project ||
+                existing.observationId !== observationId || existing.sessionForgetEpoch !== rec.sessionForgetEpoch)) return false;
+            const owner = await kv.get<{ id: string; project: string }>(KV.sessions, rec.sessionId);
+            const row = await kv.get<CompressedObservation>(KV.observations(rec.sessionId), observationId);
+            if (owner?.id !== rec.sessionId || owner.project !== rec.project ||
+                row?.id !== observationId || row.sessionId !== rec.sessionId || row.captureKey !== rec.key ||
+                row.captureImportedAt !== rec.importedCaptureAt) return false;
+            await restoreIndexEntries(row);
+            if (existing) return true;
+          }
+          if (existing?.state !== "deleted") await kv.set(eventScope(rec.key), rec.key, done);
+          return true;
+        });
       });
       if (!confirmed) return false;
     }
@@ -531,8 +535,12 @@ export function registerCaptureFunctions(
       for (let j = 0; j < sorted.length; j++) {
         const ev = sorted[j]!;
         if (j >= perShard || Date.parse(ev.deletedAt ?? ev.completedAt) < cutoff) {
-          await kv.delete(scope, ev.key).catch(() => {});
-          removed++;
+          await withCaptureEventRecordLock(ev.key, async () => {
+            const current = await kv.get<CompletedEvent>(scope, ev.key).catch(() => null);
+            if (!isDeepStrictEqual(current, ev)) return;
+            await kv.delete(scope, ev.key).catch(() => {});
+            removed++;
+          });
         }
       }
     }

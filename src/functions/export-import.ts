@@ -2,7 +2,10 @@ import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
-import { captureEventScope, hasExplicitlyDeletedCapture, isCaptureKey, markCaptureEventDeleted, type CompletedEvent } from "../capture/event-record.js";
+import {
+  captureEventScope, hasExplicitlyDeletedCapture, isCaptureKey, markCaptureEventDeleted, withCaptureEventRecordLock,
+  type CompletedEvent,
+} from "../capture/event-record.js";
 import { stableStringify } from "../capture/event-id.js";
 import type {
   Session,
@@ -39,6 +42,7 @@ import {
   removeSessionFromProjectIndex,
 } from "../state/session-index.js";
 import {
+  hasStoredObservationKey,
   indexObservationSession,
   unindexObservationSession,
 } from "../state/obs-index.js";
@@ -674,13 +678,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               return { success: false, error: "Codex source exclusion conflicts with an existing owner" };
             }
             const excludedIds = new Set(suppliedExclusions.map(row => row.observationId));
-            const scopes = (await kv.listGroups()).filter(scope => scope.startsWith(KV.observations("")));
-            let conflict = false;
-            // The location index is best effort; a live row may have no index or no session header.
-            await runChunked(scopes, async (scope) => {
-              if (!conflict && (await kv.listKeys(scope)).some(id => excludedIds.has(id))) conflict = true;
-            });
-            if (conflict) return { success: false, error: "Codex source exclusion conflicts with a stored observation" };
+            if (await hasStoredObservationKey(kv, excludedIds)) {
+              return { success: false, error: "Codex source exclusion conflicts with a stored observation" };
+            }
           }
         }
         const forgottenSessions = new Map<string, CaptureSessionForget>();
@@ -1148,8 +1148,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             idsToIndex.push(o.id);
             if (receipt) {
               // Clearing the marker before storing the row would allow a delayed capture to recreate it.
-              const { state, deletedAt, removedByReplace, ...restored } = receipt;
-              await kv.set(captureEventScope(receipt.key), receipt.key, restored);
+              await withCaptureEventRecordLock(receipt.key, async () => {
+                const scope = captureEventScope(receipt.key);
+                const current = await kv.get<CompletedEvent>(scope, receipt.key);
+                if (!isDeepStrictEqual(current, receipt)) return;
+                const { state, deletedAt, removedByReplace, ...restored } = receipt;
+                await kv.set(scope, receipt.key, restored);
+              });
             }
           });
           if (idsToIndex.length) observationIdsToIndex.set(sessionId, idsToIndex);

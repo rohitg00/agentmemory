@@ -11,6 +11,23 @@ function shardFor(obsId: string): number {
   return Math.abs(hash) % OBS_INDEX_SHARDS;
 }
 
+export async function hasStoredObservationKey(
+  kv: StateKV,
+  ids: ReadonlySet<string>,
+  exceptSessionId?: string,
+): Promise<boolean> {
+  const prefix = KV.observations("");
+  const except = exceptSessionId === undefined ? undefined : KV.observations(exceptSessionId);
+  const scopes = (await kv.listGroups()).filter(scope =>
+    scope.startsWith(prefix) && scope !== except);
+  // The location index is best effort; rows may have no index or no session header.
+  for (let offset = 0; offset < scopes.length; offset += 20) {
+    const keys = await Promise.all(scopes.slice(offset, offset + 20).map(scope => kv.listKeys(scope)));
+    if (keys.some(rows => rows.some(id => ids.has(id)))) return true;
+  }
+  return false;
+}
+
 export async function indexObservationSession(
   kv: StateKV,
   obsId: string,

@@ -34,6 +34,19 @@ function exactIdentity(value: unknown): boolean {
     && value === value.trim() && value !== "*" && !value.includes("\0");
 }
 
+function codexExclusionId(sessionId: string, observationId?: string): string {
+  return digest(JSON.stringify(["codex-forget-v1", sessionId, observationId ?? null]));
+}
+
+export function makeCodexSourceExclusion(session: Session, observationId: string, sourceKey: string): CodexSourceExclusion {
+  const marker: CodexSourceExclusion = {
+    version: 1, id: codexExclusionId(session.id, observationId), sessionId: session.id,
+    project: session.project, forgottenAt: new Date().toISOString(), observationId, match: { kind: "source", sourceKey },
+  };
+  if (!supportedExclusion(marker)) throw new Error("Invalid Codex source exclusion");
+  return marker;
+}
+
 function supportedExclusion(row: unknown): CodexSessionExclusion | CodexSourceExclusion | undefined {
   const item = record(row);
   const match = record(item?.match);
@@ -49,7 +62,7 @@ function supportedExclusion(row: unknown): CodexSessionExclusion | CodexSourceEx
       item.observationId !== "obs_codex_" + match.sourceKey) {
     return undefined;
   }
-  const expectedId = digest(JSON.stringify(["codex-forget-v1", item.sessionId, item.observationId ?? null]));
+  const expectedId = codexExclusionId(item.sessionId, typeof item.observationId === "string" ? item.observationId : undefined);
   return item.id === expectedId ? row as CodexSessionExclusion | CodexSourceExclusion : undefined;
 }
 
@@ -90,7 +103,7 @@ function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-export function codexHistoryCaptureKey(row: CompressedObservation): string | undefined {
+export function codexHistoryCaptureKey(row: Pick<CompressedObservation, "sessionId" | "codexSource">): string | undefined {
   return row.codexSource && "cap_" + digest(JSON.stringify(["codex-history-import", row.sessionId, row.codexSource.key])).slice(0, 40);
 }
 
