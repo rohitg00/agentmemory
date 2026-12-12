@@ -487,6 +487,66 @@
   border-bottom: 0;
 }
 
+.views {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 clamp(12px, 4vw, 28px);
+}
+
+.views > label {
+  display: grid;
+  align-items: center;
+  min-height: 44px;
+  position: relative;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: var(--t-14);
+  font-weight: 520;
+}
+
+.views input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.views > label:has(:checked) {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.views > label:has(:focus-visible) {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 3px;
+}
+
+.views .figure {
+  display: none;
+  order: 1;
+  width: 100%;
+  min-width: 0;
+}
+
+.views > label:has(:checked) + .figure { display: grid; }
+
+.views .barRow {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "label value" "bar bar";
+}
+
+.views .barValue { justify-self: end; }
+
+@media (max-width: 420px) {
+  .views > label, .views .barValue { font-size: var(--t-12); }
+}
+
 .figure {
   margin: var(--s-3) 0;
   display: grid;
@@ -689,6 +749,18 @@
 }
 
 @media (max-width: 560px) {
+  .table[data-compact] {
+    min-width: 0;
+    font-size: var(--t-12);
+  }
+  .table[data-compact] th, .table[data-compact] td {
+    padding-inline: clamp(4px, 1.6vw, 9px);
+  }
+  .table[data-compact] thead th {
+    font-family: inherit;
+    text-transform: none;
+    letter-spacing: normal;
+  }
   .barRow {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "label" "value" "bar";

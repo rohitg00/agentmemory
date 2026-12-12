@@ -820,6 +820,38 @@ describe("research", () => {
     }
   });
 
+  test("the LoCoMo article reconstructs all three rankings from five-system overlap counts", async () => {
+    const path = "/research/locomo-retrieval";
+    const [html, md, report, comparison] = await Promise.all([
+      accept(path, "text/html").then((res) => res.text()),
+      accept(path, "text/markdown").then((res) => res.text()),
+      accept("/locomo-overlap-2026-12-12.json", "application/json").then((res) => res.json()),
+      get("/comparison-runs.json").then((res) => res.json()),
+    ]);
+    const { locomo } = comparison.datasets;
+    assert.equal(report.scoresSha256, locomo.scoresSha256);
+    const methods = { AgentMemory: "hybrid", Mem0: "mem0", LangGraph: "langgraph", Supermemory: "supermemory", Hindsight: "hindsight" };
+    assert.deepEqual(report.systems, Object.keys(methods));
+    assert.equal(report.questions, locomo.views[0].n);
+    assert.match(html, /<input(?=[^>]*type="radio")(?=[^>]*checked="")(?=[^>]*value="1,200 tokens")/);
+    for (const cutoff of ["long", "short", "five"]) {
+      const total = (rows) => rows.reduce((sum, row) => sum + row[cutoff], 0);
+      assert.equal(total(report.patterns), report.questions);
+      for (const [name, key] of Object.entries(methods)) {
+        const rows = report.patterns.filter((row) => row.covered.includes(name));
+        const score = locomo.views[0].original[cutoff][key];
+        assert.equal(total(rows), score.hits);
+        if (key !== "hybrid") assert.equal(total(rows.filter((row) => row.covered.includes("AgentMemory"))), score.hybrid);
+        const value = `${score.hits.toLocaleString("en-US")} · ${(100 * score.hits / report.questions).toFixed(2)}%`;
+        assert.ok(html.includes(value), name + " " + cutoff);
+        assert.ok(md.includes(`| ${name} | ${value} |`));
+      }
+    }
+    const solo = report.patterns.filter((row) => row.covered.length === 1);
+    assert.deepEqual(Object.fromEntries(solo.map((row) => [row.covered[0], row.long])),
+      { AgentMemory: 42, Mem0: 25, LangGraph: 1, Supermemory: 8, Hindsight: 8 });
+  });
+
   test("charts are captioned and carry their data as text", async () => {
     const html = await accept("/research/beat-grep-first", "text/html").then((r) => r.text());
     assert.ok((html.match(/<figcaption/g) ?? []).length >= 4);
