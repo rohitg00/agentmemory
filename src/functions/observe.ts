@@ -1,5 +1,5 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { CaptureSessionForget, RawObservation, CompressedObservation, HookPayload, Origin, Session, SessionSummary } from "../types.js";
+import type { CaptureSessionForget, RawObservation, CompressedObservation, HookPayload, Origin, SessionSummary } from "../types.js";
 
 const TOOL_HOOKS = new Set(["pre_tool_use", "post_tool_use", "post_tool_failure"]);
 import { KV, generateId } from "../state/schema.js";
@@ -26,7 +26,9 @@ import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
-import { CODEX_TEXT_HISTORY_CAPTURE_ERROR, matchesR306SummarySources } from "./codex-lifecycle-import.js";
+import {
+  CODEX_TEXT_HISTORY_CAPTURE_ERROR, CODEX_TOOL_IMPORT_PENDING, matchesR306SummarySources, type SessionWithCodexBinding,
+} from "./codex-lifecycle-import.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -279,7 +281,10 @@ export function registerObserveFunction(
         if (forgotten?.pending || forgotten?.epoch !== payload.sessionForgetEpoch) {
           return { success: false, error: "Capture belongs to a forgotten session" };
         }
-        const existingSession = await kv.get<Session>(KV.sessions, payload.sessionId);
+        const existingSession = await kv.get<SessionWithCodexBinding>(KV.sessions, payload.sessionId);
+        if (existingSession?.codexToolImportPending) {
+          return { success: false, toolImportPending: true, error: CODEX_TOOL_IMPORT_PENDING };
+        }
         if (existingSession?.semanticGraphCompletionVersion === 1) {
           return { success: false, captureBlocked: true, error: CODEX_TEXT_HISTORY_CAPTURE_ERROR };
         }

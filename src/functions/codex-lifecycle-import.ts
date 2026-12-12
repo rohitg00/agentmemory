@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import type { CodexGraphObservationResult, CodexSessionExclusion, CodexSourceExclusion, CompressedObservation, ExportData, Session, SessionSummary } from "../types.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2 } from "../version.js";
-import { stableStringify } from "../capture/event-id.js";
+import { captureKey, isValidEventId, observationIdFor, stableStringify } from "../capture/event-id.js";
+import { isCaptureKey, type CompletedEvent } from "../capture/event-record.js";
 import { summaryCovers, summaryObservations } from "./summary-state.js";
 import { validateCodexGraphTransfer } from "./codex-graph-transfer.js";
 
 export const CODEX_TEXT_HISTORY_CAPTURE_ERROR = "Cannot add observations to imported Codex text history";
+export const CODEX_TOOL_IMPORT_PENDING = "Codex tool import is incomplete; retry the original backup";
 export const CODEX_SOURCE_EXCLUSION_LOCK = "codex:source-exclusion-import";
 export const canonicalCodexObservationId = /^obs_codex_[a-f0-9]{64}$/;
 
@@ -19,6 +21,7 @@ export interface CodexHistoryPreviewPending {
 export type SessionWithCodexBinding = Session & {
   codexNativeCapture?: unknown;
   codexHistoryPreviewPending?: CodexHistoryPreviewPending;
+  codexToolImportPending?: string;
 };
 
 function record(value: unknown): Row | undefined {
@@ -74,6 +77,23 @@ function supportedExclusion(row: unknown): CodexSessionExclusion | CodexSourceEx
   }
   const expectedId = codexExclusionId(item.sessionId, typeof item.observationId === "string" ? item.observationId : undefined);
   return item.id === expectedId ? row as CodexSessionExclusion | CodexSourceExclusion : undefined;
+}
+
+export function ownsBoundCapture(
+  session: Session, row: Partial<CompressedObservation>, receipt: CompletedEvent,
+): boolean {
+  if (!isCaptureKey(row.captureKey) || receipt.key !== row.captureKey || receipt.sessionId !== session.id ||
+      row.sessionId !== session.id || !row.id || receipt.observationId !== row.id) return false;
+  // Only a locally captured tool can prove that its project label changed.
+  // Use the stored row, never the incoming backup, for both derivations.
+  if (session.semanticGraphCompletionVersion !== 1 && row.codexSource === undefined &&
+      !canonicalCodexObservationId.test(row.id) && row.origin?.channel === "tool" &&
+      row.captureImportedAt === undefined && receipt.eventId !== "") {
+    return isValidEventId(receipt.eventId) &&
+      captureKey(receipt.project, session.id, receipt.eventId) === row.captureKey &&
+      observationIdFor(row.captureKey, row.timestamp, Date.parse(receipt.acceptedAt)) === row.id;
+  }
+  return receipt.project === session.project;
 }
 
 export function overlapsCodexSourceExclusions(rows: readonly CompressedObservation[], exclusions: readonly CodexSourceExclusion[]): boolean {
@@ -188,6 +208,11 @@ export function r306SummaryObservation(row: CompressedObservation): CompressedOb
   return observation;
 }
 
+// Include untitled rows and ignore only destination replay timestamps and list order.
+export function codexToolImportDigest(rows: readonly CompressedObservation[]): string {
+  return digest(rows.map(row => digest(stableStringify(r306SummaryObservation(row)))).sort().join(""));
+}
+
 export function r306SummarySourceDigest(rows: readonly CompressedObservation[]): string {
   return digest(stableStringify(r306SummaryRows(rows).map(r306SummaryObservation)));
 }
@@ -267,7 +292,8 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   const boundSessions: Session[] = [];
   for (const session of data.sessions) {
     const row = session as Session & Row;
-    if (["captureExcluded", "captureExclusionReason", "codexCaptureTurnId", "codexAgentReconciliation", "codexHistoryPreviewPending"]
+    if (["captureExcluded", "captureExclusionReason", "codexCaptureTurnId", "codexAgentReconciliation",
+        "codexHistoryPreviewPending", "codexToolImportPending"]
         .some(key => Object.hasOwn(row, key))) {
       return deny("Import contains unsupported Codex session lifecycle state");
     }
@@ -326,9 +352,18 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
       }
       summarized.add(id);
     }
-    if (boundSessions.some(session => session.observationCount !== 0 || session.firstPrompt || session.summary ||
-        summarized.has(session.id) || (Object.hasOwn(data.observations, session.id) && data.observations[session.id].length > 0))) {
-      return deny("Codex lifecycle import requires metadata-only bound sessions");
+    for (const session of boundSessions) {
+      const rows = Object.hasOwn(data.observations, session.id) ? data.observations[session.id] : [];
+      // A passive binding can collect local tool events, but has no native history or derived preview.
+      if (session.firstPrompt || session.summary || summarized.has(session.id) || session.observationCount !== rows.length) {
+        return deny("Codex lifecycle import requires metadata-only bound sessions");
+      }
+      if (rows.some(row => row.sessionId !== session.id || canonicalCodexObservationId.test(row.id) ||
+          row.origin?.channel !== "tool" || (row.source && !["pre_tool_use", "post_tool_use", "post_tool_failure"].includes(row.source.hookType)) ||
+          ("project" in row && row.project !== session.project) ||
+          (row.captureKey !== undefined && !isCaptureKey(row.captureKey)))) {
+        return deny("Invalid ordinary tool observation on a passive Codex binding");
+      }
     }
   }
   return { success: true, exclusions, sourceExclusions, historySessions, graphProgress };

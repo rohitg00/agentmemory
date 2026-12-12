@@ -1,4 +1,5 @@
 import { InvocationError, TriggerAction, type IIIClient } from "iii-sdk";
+import type { SessionWithCodexBinding } from "../functions/codex-lifecycle-import.js";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
@@ -1217,8 +1218,15 @@ export function registerApiTriggers(
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
         const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
         if (forgotten?.codexExclusion) return "excluded" as const;
-        const existing = await kv.get<Session>(KV.sessions, sessionId);
+        const existing = await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId);
         if (existing?.semanticGraphCompletionVersion === 1) return "imported_history" as const;
+        if (existing?.codexNativeCapture) {
+          // Resuming a passive binding must not erase the identity used by whole-session forget.
+          if (existing.project !== project || existing.cwd !== cwd || existing.agentId !== agentId) {
+            return "binding_conflict" as const;
+          }
+          return existing;
+        }
         const merged: Session = {
           ...freshSession,
           observationCount: existing?.observationCount ?? freshSession.observationCount,
@@ -1230,6 +1238,9 @@ export function registerApiTriggers(
         return merged;
       });
       if (session === "excluded") return { status_code: 409, body: { error: "Codex session is excluded" } };
+      if (session === "binding_conflict") {
+        return { status_code: 409, body: { error: "Session start conflicts with the imported Codex binding" } };
+      }
       if (session === "imported_history") {
         return { status_code: 409, body: { error: "Cannot start a session with imported Codex text history" } };
       }

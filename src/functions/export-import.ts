@@ -45,6 +45,7 @@ import {
   hasStoredObservationKey,
   overlapsPendingCodexForget,
   indexObservationSession,
+  lookupObservationSession,
   unindexObservationSession,
 } from "../state/obs-index.js";
 import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
@@ -54,13 +55,16 @@ import {
   canonicalCodexObservationId,
   checkCodexLifecycleImport,
   CODEX_SOURCE_EXCLUSION_LOCK,
+  CODEX_TOOL_IMPORT_PENDING,
   codexHistoryCaptureKey,
   codexHistoryPreviewRevision,
+  codexToolImportDigest,
   firstCodexHistoryPrompt,
   hasCodexSummarySourceRevision,
   isSourceBackedHistorySummary,
   matchesR306SummarySources,
   overlapsCodexSourceExclusions,
+  ownsBoundCapture,
   r306SummaryObservation,
   r306SummarySourceDigest,
   type CodexHistoryPreviewPending,
@@ -299,6 +303,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const historyCounts = new Map<string, number>();
       const historyGraphResults = new Map<string, CodexGraphObservationResult[]>();
       for (const session of paginatedSessions) {
+        if (session.codexToolImportPending) return { success: false, error: CODEX_TOOL_IMPORT_PENDING };
         if (session.codexHistoryPreviewPending) {
           return { success: false, error: "Codex history preview import is incomplete; retry the original backup" };
         }
@@ -332,7 +337,23 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           historyCounts.set(session.id, snapshot.rows.length);
           obs = snapshot.rows.map(portableHistoryObservation);
         } else {
-          obs = ordinarySummaryObservations.get(session.id) ?? await readRows();
+          if (session.codexNativeCapture) {
+            const snapshot = await withKeyedLock(`obs:${session.id}`, async () => {
+              const rows = await readRows();
+              if (!isDeepStrictEqual(session, await kv.get(KV.sessions, session.id)) ||
+                  rows.length !== session.observationCount) {
+                return { error: "Codex tool observations changed or are incomplete; retry the operation" };
+              }
+              if (await hasExplicitlyDeletedCapture(kv, rows)) {
+                return { error: "Cannot export a deleted Codex tool capture; retry the forget" };
+              }
+              return { rows };
+            });
+            if (snapshot.error !== undefined) return { success: false, error: snapshot.error };
+            obs = snapshot.rows;
+          } else {
+            obs = ordinarySummaryObservations.get(session.id) ?? await readRows();
+          }
           if (obs.some(row => row?.codexSource !== undefined)) {
             return { success: false, error: "Cannot export imported Codex text history without its session binding" };
           }
@@ -783,8 +804,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           // A partial import can store a summary or observations without a session header.
           if (incomingBound) {
             const retainsHistory = storedBound && codexLifecycle.historySessions.has(sessionId);
+            const retainsTools = storedBound && !retainsHistory;
             if ((storedSummary && (!retainsHistory || (incomingSummary && !isDeepStrictEqual(storedSummary, incomingSummary)))) ||
-                ((!retainsHistory || !hasIncomingRows) && await kv.count(scope) > 0)) {
+                (retainsTools && stored.observationCount !== incomingRows.length) ||
+                ((!retainsTools || !incomingRows.length) && (!retainsHistory || !hasIncomingRows) && await kv.count(scope) > 0)) {
               return { success: false, error: "Codex source binding conflicts with stored observations or summary" };
             }
             const summary = storedSummary ?? incomingSummary;
@@ -810,6 +833,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         const storedPreviewOwners = new Map<string, string>();
         const previewsToPublish = new Map<string, { source: CompressedObservation; pending: CodexHistoryPreviewPending }>();
         const importedCaptures = new Map<string, CaptureAddress & { sessionForgetEpoch?: string }>();
+        const retainedTools = new Map<string, CompressedObservation>();
+        const toolImports = new Map<string, string>();
         const receiptsToRestore = new Map<string, CompletedEvent>();
         for (const [sessionId, rows] of Object.entries(importData.observations)) {
           const nativeHistory = codexLifecycle.historySessions.has(sessionId);
@@ -841,6 +866,30 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
           }
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
+          const passive = !nativeHistory && importedSessions.get(sessionId)?.codexNativeCapture;
+          if (passive && rows.length) {
+            const stored = storedSessions.get(sessionId);
+            if (!stored || stored.codexToolImportPending) {
+              // Reserve the actual input, not just its size. Only the original set can fill missing slots.
+              const revision = codexToolImportDigest(rows);
+              if (stored && stored.codexToolImportPending !== revision) {
+                return { success: false, error: CODEX_TOOL_IMPORT_PENDING };
+              }
+              toolImports.set(sessionId, revision);
+            } else if (existing.length !== rows.length) {
+              return { success: false, error: "Codex tool observations conflict with the stored session" };
+            }
+          }
+          if (passive && existing.length) {
+            // Skip must not combine different tool rows under a retained binding.
+            const inputById = new Map(rows.map(row => [row.id, r306SummaryObservation(row)]));
+            if (existing.some(row => stableStringify(r306SummaryObservation(row)) !== stableStringify(inputById.get(row.id)))) {
+              return { success: false, error: "Codex tool observations conflict with the stored session" };
+            }
+            for (const row of existing) {
+              if (isCaptureKey(row.captureKey)) retainedTools.set(row.captureKey, row);
+            }
+          }
           if (nativeHistory) {
             const inputById = new Map(rows.map(row => [row.id, row]));
             if (existing.some(row => row.captureKey !== codexHistoryCaptureKey(row) ||
@@ -872,6 +921,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             ...(isCaptureKey(row.captureKey) ? { captureImportedAt: importedAt } : {}),
           })), existing, strategy);
           if (!planned.success) return planned;
+          if (toolImports.has(sessionId) && codexToolImportDigest(planned.observations) !== toolImports.get(sessionId)) {
+            return { success: false, error: "Codex tool import would change an original observation" };
+          }
           if (nativeHistory && planned.observations.some((row, index) =>
               stableStringify(portableHistoryObservation(row)) !== stableStringify(rows[index]))) {
             return { success: false, error: "Codex text history import would change an original observation" };
@@ -952,12 +1004,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         await runChunked([...importedCaptures], async ([key, address]) => {
           if (captureError) return;
           const event = await kv.get<CompletedEvent>(captureEventScope(key), key);
+          const retained = retainedTools.get(key);
           if (event?.sessionForgetEpoch !== address.sessionForgetEpoch ||
-              (event?.state === "deleted" && event.removedByReplace !== true)) {
+              (event?.state === "deleted" && (retained || event.removedByReplace !== true))) {
             captureError = "Import targets a deleted capture event";
           } else if (!event) {
             return;
-          } else if (event.key !== key || !sameCaptureAddress(event, address)) {
+          } else if (retained
+              ? !ownsBoundCapture(storedSessions.get(address.sessionId)!, retained, event)
+              : event.key !== key || !sameCaptureAddress(event, address)) {
             captureError = "Import would reassign a capture event";
           } else if (event.state === "deleted") {
             receiptsToRestore.set(key, event);
@@ -1128,6 +1183,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           if (preview) {
             const { firstPrompt: _prompt, summary: _preview, ...header } = session;
             await kv.set(KV.sessions, session.id, { ...header, codexHistoryPreviewPending: preview.pending });
+          } else if (toolImports.has(session.id)) {
+            await kv.set(KV.sessions, session.id, { ...session, codexToolImportPending: toolImports.get(session.id) });
           } else {
             await kv.set(KV.sessions, session.id, session);
           }
@@ -1140,6 +1197,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
 
         for (const [sessionId, obs] of plannedObservations) {
+          const passive = importedSessions.get(sessionId)?.codexNativeCapture && !codexLifecycle.historySessions.has(sessionId);
           const idsToIndex: string[] = [];
           await runChunked(obs, async (o) => {
             const receipt = o.captureKey && receiptsToRestore.get(o.captureKey);
@@ -1148,8 +1206,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               : null;
             if (existing) {
               stats.skipped++;
-              if (!isCaptureKey(o.captureKey) || existing.captureKey !== o.captureKey || existing.sessionId !== sessionId) return;
-              if (!receipt && getSearchIndex().sessionOf(o.id) === sessionId) return;
+              if (existing.id !== o.id || existing.sessionId !== sessionId || existing.captureKey !== o.captureKey) return;
+              if (!isCaptureKey(o.captureKey)) {
+                // A later session can fail after this binding was published but before deferred indexing.
+                // Only repair a missing location for the identical tool rows validated above.
+                if (!passive || getSearchIndex().has(o.id)) return;
+                // A failed ownership read must never authorize a new location.
+                const owner = await lookupObservationSession(kv, o.id, { throwOnError: true });
+                if (owner !== null && owner !== sessionId) return;
+              } else if (!receipt && getSearchIndex().sessionOf(o.id) === sessionId) return;
             } else {
               await kv.set(KV.observations(sessionId), o.id, o);
               stats.observations++;
@@ -1167,6 +1232,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               });
             }
           });
+          if (toolImports.has(sessionId)) {
+            await kv.update(KV.sessions, sessionId, [{ type: "remove", path: "codexToolImportPending" }]);
+          }
           if (idsToIndex.length) observationIdsToIndex.set(sessionId, idsToIndex);
         }
 

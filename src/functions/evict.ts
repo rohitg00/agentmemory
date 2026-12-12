@@ -1,5 +1,6 @@
 import type { IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
+import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import type {
   Session,
   CompressedObservation,
@@ -157,9 +158,9 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
       };
 
       let recoveredStaleSessions = 0;
-      // Imported Codex text history is passive. Keep it outside live-session eviction.
-      const allSessions = await kv.list<Session>(KV.sessions).catch(() => []);
-      const sessions = allSessions.filter(session => session.semanticGraphCompletionVersion !== 1);
+      // An interrupted restore can look like an empty stale session until its first row is written.
+      const allSessions = await kv.list<SessionWithCodexBinding>(KV.sessions).catch(() => []);
+      const sessions = allSessions.filter(session => session.semanticGraphCompletionVersion !== 1 && !session.codexToolImportPending);
       const summaries = await kv
         .list<SessionSummary>(KV.summaries)
         .catch(() => []);

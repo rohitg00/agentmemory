@@ -1,16 +1,17 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { IIIClient } from "iii-sdk";
-import type { CaptureSessionForget, CompressedObservation, HookPayload, Session } from "../types.js";
+import type { CaptureSessionForget, CompressedObservation, HookPayload } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { getCaptureDedupRetentionHours, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
-import { isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
+import { captureKey, isValidEventId, legacyPromptEventId, observationIdFor } from "../capture/event-id.js";
+export { captureKey, observationIdFor } from "../capture/event-id.js";
 import {
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
@@ -19,7 +20,7 @@ import {
   type CompletedEvent,
 } from "../capture/event-record.js";
 import { restoreIndexEntries } from "./observe.js";
-import { CODEX_TEXT_HISTORY_CAPTURE_ERROR } from "./codex-lifecycle-import.js";
+import { CODEX_TEXT_HISTORY_CAPTURE_ERROR, CODEX_TOOL_IMPORT_PENDING, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
@@ -126,20 +127,6 @@ export function capturePolicy(): CapturePolicy {
     deadMax: positiveInt("AGENTMEMORY_CAPTURE_DEAD_MAX", 1000),
     eventsMax: positiveInt("AGENTMEMORY_CAPTURE_EVENTS_MAX", 100_000),
   };
-}
-
-export function captureKey(project: string, sessionId: string, eventId: string): string {
-  const hash = createHash("sha256").update(`${project}\u0000${sessionId}\u0000${eventId}`).digest("hex");
-  return `cap_${hash.slice(0, 40)}`;
-}
-
-const MIN_ID_TIME = Date.UTC(2020, 0, 1);
-const MAX_ID_TIME = Date.UTC(2100, 0, 1);
-
-export function observationIdFor(key: string, timestamp: string | undefined, acceptedAt: number): string {
-  const at = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
-  const stamp = Number.isFinite(at) && at >= MIN_ID_TIME && at < MAX_ID_TIME ? at : acceptedAt;
-  return `obs_${stamp.toString(36)}_${key.slice(4, 16)}`;
 }
 
 function backoffMs(attempts: number, policy: CapturePolicy): number {
@@ -316,6 +303,7 @@ export function registerCaptureFunctions(
     rec.attempts++;
     type ObserveResult = {
       observationId?: string; captureImportedAt?: number; captureDeleted?: boolean; captureBlocked?: boolean; deduplicated?: boolean; error?: string;
+      toolImportPending?: boolean;
     };
     let result: ObserveResult | null = null;
     let failure: string | null = null;
@@ -337,6 +325,11 @@ export function registerCaptureFunctions(
       } catch (err) {
         failure = errorText(err);
       }
+    }
+    if (result?.toolImportPending) {
+      // An import began after acceptance. Keep the event queued without using its retry budget.
+      rec.attempts--;
+      failure = CODEX_TOOL_IMPORT_PENDING;
     }
     if (result?.captureBlocked) {
       await removeInboxRecord(rec.key);
@@ -404,7 +397,10 @@ export function registerCaptureFunctions(
         if (forgotten?.pending) {
           return { result: { status: "rejected", eventId, error: "Session forget is incomplete", retryable: false } };
         }
-        const session = await kv.get<Session>(KV.sessions, payload.sessionId);
+        const session = await kv.get<SessionWithCodexBinding>(KV.sessions, payload.sessionId);
+        if (session?.codexToolImportPending) {
+          return { result: { status: "rejected", eventId, error: CODEX_TOOL_IMPORT_PENDING, retryable: true } };
+        }
         if (session?.semanticGraphCompletionVersion === 1) {
           return { result: { status: "rejected", eventId, error: CODEX_TEXT_HISTORY_CAPTURE_ERROR, retryable: false } };
         }

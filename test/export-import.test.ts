@@ -14,6 +14,7 @@ import { registerExportImportFunction } from "../src/functions/export-import.js"
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { applyUpdateOps } from "../src/state/kv.js";
+import { lookupObservationSession, unindexObservationSession } from "../src/state/obs-index.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
 import { registerEvictFunction } from "../src/functions/evict.js";
@@ -183,6 +184,378 @@ describe("Export/Import Functions", () => {
     sessions: [legacySession], observations: {}, summaries: [],
     memories: [{ ...testMemory, id: "mem_legacy_migration" }],
   };
+
+  function passiveStore() {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    registerObserveFunction(sdk as never, kv as never);
+    registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+    registerApiTriggers(sdk as never, kv as never);
+    sdk.registerFunction("mem::context", () => ({ context: "" }));
+    return {
+      kv, sdk,
+      load: (exportData: object) => sdk.trigger("mem::import", { strategy: "skip", exportData }),
+      save: () => sdk.trigger("mem::export", {}),
+      forget: () => sdk.trigger("mem::forget", { sessionId: legacySession.id }),
+      tool: (session: Session, project = session.project, eventId?: string) => sdk.trigger("api::observe", { body: {
+        sessionId: session.id, project, cwd: session.cwd, eventId, hookType: "post_tool_use",
+        timestamp: "2026-12-12T08:02:00Z", data: { tool_name: "SyntheticTool", tool_input: "input", tool_output: "result" },
+      } }),
+    };
+  }
+
+  it("retains a passive binding across session start and a portable forget", async () => {
+    const src = passiveStore();
+    expect(await src.load(legacyBackup)).toMatchObject({ success: true });
+    const body = { sessionId: legacySession.id, project: legacySession.project, cwd: legacySession.cwd };
+    expect(await src.sdk.trigger("api::session::start", { body })).toMatchObject({ status_code: 200 });
+    expect(await src.forget()).toMatchObject({ success: true, deleted: 1 });
+    const dest = passiveStore();
+    expect(await dest.load(await src.save())).toMatchObject({ success: true });
+    expect(await dest.load(legacyBackup)).toMatchObject({ success: false });
+    expect(await dest.kv.get(KV.sessions, legacySession.id)).toBeNull();
+  });
+
+  it("does not reassign a passive binding on session start", async () => {
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    const owner = { sessionId: legacySession.id, project: legacySession.project, cwd: legacySession.cwd };
+    for (const change of [{ project: "other" }, { cwd: "/other" }, { agentId: "other" }]) {
+      expect(await src.sdk.trigger("api::session::start", { body: { ...owner, ...change } })).toMatchObject({ status_code: 409 });
+      expect(await src.kv.get(KV.sessions, owner.sessionId)).toEqual(legacySession);
+    }
+  });
+
+  it.each([undefined, "tool-client-event"])("restores a passive binding's tool row beside a forgotten session (%s)", async eventId => {
+    const src = passiveStore();
+    const id = "sibling";
+    const sibling = { ...legacySession, id, codexNativeCapture: { ...legacyBinding,
+      source: { ...legacyBinding.source, sessionId: id, relativePath: "sessions/sibling.jsonl" } } };
+    expect(await src.load({ ...legacyBackup, sessions: [legacySession, sibling] })).toMatchObject({ success: true });
+    expect(await src.tool(sibling, sibling.project, eventId)).toMatchObject({ status_code: 201 });
+    const before = await src.save();
+    expect(await src.forget()).toMatchObject({ success: true, deleted: 1 });
+    const saved = await src.save();
+    expect(saved).toMatchObject({ sessions: [expect.objectContaining({ id, codexNativeCapture: sibling.codexNativeCapture })],
+      observations: before.observations, codexCaptureExclusions: [{ sessionId: legacySession.id }] });
+    const dest = passiveStore();
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 1 });
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+    expect(await dest.load(legacyBackup)).toMatchObject({ success: false });
+    const row = saved.observations[id][0];
+    for (const change of [{ title: "changed" }, { id: "obs_codex_" + "b".repeat(64) }, { sessionId: "other" }]) {
+      expect(await dest.load({ ...saved, observations: { [id]: [{ ...row, ...change }] }, memories: [testMemory] }))
+        .toMatchObject({ success: false });
+      expect(await dest.kv.get(KV.memories, testMemory.id)).toBeNull();
+    }
+    const copy = await dest.save();
+    expect(copy.sessions).toEqual(saved.sessions);
+    expect(copy.codexCaptureExclusions).toEqual(saved.codexCaptureExclusions);
+    expect(copy.observations[id]).toHaveLength(1);
+    const { captureImportedAt: _localTime, ...restored } = copy.observations[id][0];
+    expect(restored).toEqual(row);
+    if (eventId) {
+      await markCaptureEventDeleted(dest.kv as never, row);
+      expect(await dest.save()).toMatchObject({ success: false, error: expect.stringMatching(/deleted Codex tool capture/) });
+    }
+  });
+
+  it.each([
+    { excluded: true, eventId: undefined }, { excluded: true, eventId: "sibling-event-1234" },
+    { excluded: false, eventId: undefined },
+  ])("keeps an individually forgotten passive tool out of skip ($excluded, $eventId)", async ({ excluded, eventId }) => {
+    const src = passiveStore();
+    const sessionId = "sibling";
+    const sibling = { ...legacySession, id: sessionId, codexNativeCapture: { ...legacyBinding,
+      source: { ...legacyBinding.source, sessionId, relativePath: "sessions/sibling.jsonl" } } };
+    await src.load({ ...legacyBackup, sessions: [legacySession, sibling] });
+    const { body } = await src.tool(sibling, sibling.project, eventId);
+    if (excluded) await src.forget();
+    const old = JSON.parse(JSON.stringify(await src.save()));
+    const remove = { sessionId, observationIds: [body.observationId] };
+    expect(await src.sdk.trigger("mem::forget", remove)).toMatchObject({ success: true, deleted: 1 });
+    const after = await src.save();
+    expect(await src.load({ ...old, memories: [testMemory] })).toMatchObject({ success: false });
+    expect(await src.kv.get(KV.memories, testMemory.id)).toBeNull();
+    expect(await src.kv.count(KV.observations(sessionId))).toBe(0);
+    expect(await src.kv.get(KV.sessions, sessionId)).toMatchObject({ observationCount: 0 });
+    expect(after.observations).toEqual({});
+    expect(after.codexCaptureExclusions).toEqual(old.codexCaptureExclusions);
+    const dest = passiveStore();
+    expect(await dest.load(after)).toMatchObject({ success: true, observations: 0 });
+    expect(await dest.load(after)).toMatchObject({ success: true, observations: 0 });
+    expect(await dest.load(old)).toMatchObject({ success: false });
+    expect((await dest.save()).sessions).toEqual(after.sessions);
+  });
+
+  it.each([undefined, "restored-key-123"])("recovers an interrupted passive tool import, then finishes a failed delete (%s)", async eventId => {
+    const src = passiveStore();
+    const sessionId = legacySession.id;
+    await src.load(legacyBackup);
+    const { body } = await src.tool(legacySession, legacySession.project, eventId);
+    const old = await src.save();
+    const dest = passiveStore();
+    const scope = KV.observations(sessionId);
+    const set = dest.kv.set;
+    const write = vi.spyOn(dest.kv, "set").mockImplementation(async (group, id, data) => {
+      if (group === scope) throw new Error("interrupted tool import");
+      return set(group, id, data);
+    });
+    await expect(dest.load(old)).rejects.toThrow("interrupted tool import");
+    write.mockRestore();
+    expect(await dest.save()).toMatchObject({ success: false });
+    expect(await dest.load(old)).toMatchObject({ success: true, observations: 1 });
+    const del = dest.kv.delete;
+    const drop = vi.spyOn(dest.kv, "delete").mockImplementation(async (group, id) => {
+      if (group === scope) throw new Error("interrupted tool delete");
+      return del(group, id);
+    });
+    const request = { sessionId, observationIds: [body.observationId] };
+    expect(await dest.sdk.trigger("mem::forget", request)).toMatchObject({ success: false, failed: 1 });
+    drop.mockRestore();
+    expect(await dest.kv.count(scope)).toBe(1);
+    expect(await dest.save()).toMatchObject({ success: false });
+    if (eventId) {
+      const key = old.observations[sessionId][0].captureKey;
+      expect(await dest.kv.get(captureEventScope(key), key)).toMatchObject({
+        key, sessionId, project: legacySession.project, observationId: body.observationId, state: "deleted",
+      });
+      expect(await dest.forget()).toMatchObject({ success: true, deleted: 2 });
+    } else {
+      expect(await dest.sdk.trigger("mem::forget", request)).toMatchObject({ success: true, deleted: 1 });
+      expect((await dest.save()).sessions[0].observationCount).toBe(0);
+    }
+    expect(await dest.kv.count(scope)).toBe(0);
+    expect(await dest.load(old)).toMatchObject({ success: false });
+  });
+
+  it.each(["old backup", "new hook"])("reserves the original passive tool set across a failed import (%s)", async competitor => {
+    const src = passiveStore();
+    const { id, project } = legacySession;
+    const scope = KV.observations(id);
+    await src.load(legacyBackup);
+    const first = await src.tool(legacySession, project, "passive-evt-01");
+    const older = JSON.parse(JSON.stringify(await src.save()));
+    expect(await src.sdk.trigger("mem::forget", { sessionId: id, observationIds: [first.body.observationId] }))
+      .toMatchObject({ deleted: 1 });
+    const second = await src.tool(legacySession, project, "passive-evt-02");
+    const newer = JSON.parse(JSON.stringify(await src.save()));
+    expect(second.body.observationId).not.toBe(first.body.observationId);
+
+    const dest = passiveStore();
+    const set = dest.kv.set;
+    const write = vi.spyOn(dest.kv, "set").mockImplementation(async (group, key, data) => {
+      if (group === scope) throw new Error("interrupted tool import");
+      return set(group, key, data);
+    });
+    await expect(dest.load(newer)).rejects.toThrow("interrupted tool import");
+    write.mockRestore();
+    const header = await dest.kv.get(KV.sessions, id);
+    registerEvictFunction(dest.sdk as never, dest.kv as never);
+    await dest.kv.set(KV.config, "eviction", { staleSessionDays: 0 });
+    expect(await dest.sdk.trigger("mem::evict", {})).toMatchObject({ staleSessions: 0 });
+    if (competitor === "old backup") {
+      expect(await dest.load({ ...older, memories: [testMemory] })).toMatchObject({ success: false });
+      expect(await dest.kv.get(KV.memories, testMemory.id)).toBeNull();
+      const changed = { ...newer.observations[id][0], title: "different tool" };
+      expect(await dest.load({ ...newer, observations: { [id]: [changed] } })).toMatchObject({ success: false });
+    } else {
+      expect(await dest.tool(legacySession, project, "passive-evt-03"))
+        .toMatchObject({ status_code: 503, body: { retryable: true } });
+      expect(await dest.kv.count(KV.captureInbox)).toBe(0);
+    }
+    expect(await dest.kv.get(KV.sessions, id)).toEqual(header);
+    expect(await dest.kv.count(scope)).toBe(0);
+    expect(await dest.save()).toMatchObject({ success: false });
+    expect(await dest.load(newer)).toMatchObject({ success: true, observations: 1 });
+    expect(await dest.load(newer)).toMatchObject({ success: true, observations: 0 });
+    expect((await dest.save()).sessions).toEqual(newer.sessions);
+    const third = await dest.tool(legacySession, project, "passive-evt-03");
+    expect(third.status_code).toBe(201);
+    const final = await dest.save();
+    expect(final.observations[id].map((row: CompressedObservation) => row.id).sort())
+      .toEqual([second.body.observationId, third.body.observationId].sort());
+    expect(await passiveStore().load(final)).toMatchObject({ success: true, observations: 2 });
+  });
+
+  it.each([undefined, "multisession-event-b"])("repairs passive tool locations when a later session failed (%s)", async eventId => {
+    const src = passiveStore();
+    const id = "sibling";
+    const sibling = { ...legacySession, id, codexNativeCapture: { ...legacyBinding,
+      source: { ...legacyBinding.source, sessionId: id, relativePath: "sessions/sibling.jsonl" } } };
+    await src.load({ ...legacyBackup, sessions: [legacySession, sibling] });
+    const a = (await src.tool(legacySession)).body.observationId;
+    const b = (await src.tool(sibling, sibling.project, eventId)).body.observationId;
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    expect(Object.keys(saved.observations)).toEqual([legacySession.id, id]);
+    getSearchIndex().clear();
+
+    const dest = passiveStore();
+    const locate = async () => (await dest.sdk.trigger("api::observations-locate", {
+      query_params: { ids: [a, b].join(",") },
+    })).body.sessions;
+    const set = dest.kv.set;
+    const write = vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, data) => {
+      if (scope === KV.observations(id) && key === b) throw new Error("second session interrupted");
+      return set(scope, key, data);
+    });
+    await expect(dest.load(saved)).rejects.toThrow("second session interrupted");
+    write.mockRestore();
+    expect(await dest.kv.get(KV.sessions, legacySession.id)).not.toHaveProperty("codexToolImportPending");
+    expect(await dest.kv.get(KV.observations(legacySession.id), a)).toEqual(saved.observations[legacySession.id][0]);
+    expect(await dest.kv.get(KV.observations(id), b)).toBeNull();
+    expect(await locate()).toEqual({});
+
+    for (const observations of [1, 0]) {
+      expect(await dest.load(saved)).toMatchObject({ success: true, observations });
+      expect(await locate()).toEqual({ [a]: legacySession.id, [b]: id });
+    }
+    expect((await dest.save()).observations[legacySession.id]).toEqual(saved.observations[legacySession.id]);
+  });
+
+  it("repairs passive tool locations without taking another session's observation ID", async () => {
+    const dest = passiveStore();
+    await dest.load(legacyBackup);
+    const { body } = await dest.tool(legacySession);
+    const id = body.observationId;
+    const saved = JSON.parse(JSON.stringify(await dest.save()));
+    const other = { ...testObs, id };
+    expect(await dest.load({ version: VERSION, exportedAt: testSession.startedAt, sessions: [testSession],
+      observations: { [testSession.id]: [other] }, summaries: [], memories: [] })).toMatchObject({ success: true });
+    expect(getSearchIndex().sessionOf(id)).toBe(testSession.id);
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+    expect(getSearchIndex().sessionOf(id)).toBe(testSession.id);
+    getSearchIndex().clear();
+    const owner = () => lookupObservationSession(dest.kv as never, id);
+    const locate = async () => (await dest.sdk.trigger("api::observations-locate", { query_params: { ids: id } })).body.sessions;
+    expect(await owner()).toBe(testSession.id);
+    const get = dest.kv.get;
+    let failed = false;
+    const read = vi.spyOn(dest.kv, "get").mockImplementation(async (scope, key) => {
+      if (!failed && scope.startsWith("mem:idx:obs:") && key === id) {
+        failed = true;
+        throw new Error("single owner read failure");
+      }
+      return get(scope, key);
+    });
+    await expect(dest.load(saved)).rejects.toThrow("single owner read failure");
+    read.mockRestore();
+    expect(await owner()).toBe(testSession.id);
+    expect(await locate()).toEqual({});
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+    expect(await owner()).toBe(testSession.id);
+    expect(await locate()).toEqual({});
+    expect(await dest.kv.get(KV.observations(testSession.id), id)).toMatchObject(other);
+    expect(await dest.kv.get(KV.observations(legacySession.id), id)).toEqual(saved.observations[legacySession.id][0]);
+  });
+
+  it("repairs a missing passive tool location when the owner lookup returns null", async () => {
+    const dest = passiveStore();
+    await dest.load(legacyBackup);
+    const id = (await dest.tool(legacySession)).body.observationId;
+    const saved = await dest.save();
+    getSearchIndex().clear();
+    await unindexObservationSession(dest.kv as never, id);
+    expect(await lookupObservationSession(dest.kv as never, id)).toBeNull();
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+    expect(await lookupObservationSession(dest.kv as never, id)).toBe(legacySession.id);
+    expect(getSearchIndex().sessionOf(id)).toBe(legacySession.id);
+  });
+
+  it("publishes a passive tool set only on completion and indexes retained unkeyed rows on retry", async () => {
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    const { body } = await src.tool(legacySession);
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    getSearchIndex().clear();
+    const dest = passiveStore();
+    const update = vi.spyOn(dest.kv, "update").mockRejectedValueOnce(new Error("interrupted publish"));
+    await expect(dest.load(saved)).rejects.toThrow("interrupted publish");
+    update.mockRestore();
+    expect(await dest.kv.count(KV.observations(legacySession.id))).toBe(1);
+    expect(await dest.save()).toMatchObject({ success: false });
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+    expect(getSearchIndex().sessionOf(body.observationId)).toBe(legacySession.id);
+    const recovered = await dest.save();
+    expect(recovered.sessions).toEqual(saved.sessions);
+    expect(recovered.observations).toEqual(saved.observations);
+  });
+
+  it("keeps an already queued event retryable while a passive tool restore is incomplete", async () => {
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    const { id, project } = legacySession;
+    const scope = KV.observations(id);
+    const first = await src.tool(legacySession, project, "restored-first");
+    const second = await src.tool(legacySession, project, "restored-second");
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    const dest = passiveStore();
+    const set = dest.kv.set;
+    // Interrupt restore after inbox acceptance, before mem::observe takes the session lock.
+    const write = vi.spyOn(dest.kv, "set").mockImplementation(async (group, key, data) => {
+      if (group === scope && key === second.body.observationId) throw new Error("missing second tool");
+      const row = await set(group, key, data);
+      if (group === KV.captureInbox && await dest.kv.count(KV.sessions) === 0) {
+        await expect(dest.load(saved)).rejects.toThrow("missing second tool");
+      }
+      return row;
+    });
+    const queued = await dest.tool(legacySession, project, "already-queued");
+    write.mockRestore();
+    expect(queued).toMatchObject({ status_code: 202, body: { state: "retrying" } });
+    expect(await dest.kv.listKeys(scope)).toEqual([first.body.observationId]);
+    expect(await dest.sdk.trigger("mem::capture-retry", { all: true })).toMatchObject({ waiting: 1, dead: 0 });
+    expect(await dest.sdk.trigger("mem::forget", { sessionId: id, observationIds: [first.body.observationId] }))
+      .toMatchObject({ success: false, deleted: 0 });
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 1 });
+    expect(await dest.sdk.trigger("mem::capture-retry", { all: true })).toMatchObject({ recovered: 1, dead: 0 });
+    expect(await dest.kv.count(KV.captureInbox)).toBe(0);
+    expect((await dest.save()).observations[id]).toHaveLength(3);
+  });
+
+  it("forgets a passive binding after a project rename only for the captured tool event", async () => {
+    const src = passiveStore();
+    expect(await src.load(legacyBackup)).toMatchObject({ success: true });
+    const project = "new-project";
+    const result = await src.tool(legacySession, project, "tool-renamed-project");
+    expect(result.status_code).toBe(201);
+    const sessionId = legacySession.id;
+    const id = result.body.observationId;
+    const row = await src.kv.get<CompressedObservation>(KV.observations(sessionId), id);
+    const key = row!.captureKey!;
+    const scope = captureEventScope(key);
+    const receipt = await src.kv.get<object>(scope, key);
+    expect(receipt).toMatchObject({ key, project, sessionId, observationId: id });
+    const owner = await src.kv.get(KV.sessions, sessionId);
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    expect(await src.load(saved)).toMatchObject({ success: true, observations: 0 });
+    expect(await src.kv.get(scope, key)).toEqual(receipt);
+    const individual = { sessionId, observationIds: [id] };
+    for (const change of [{ project: "third" }, { project: legacySession.project },
+        { eventId: "other-event" }, { sessionId: "third" },
+        { observationId: "other" }, { key: "cap_" + "f".repeat(40) }]) {
+      const foreign = { ...receipt, ...change };
+      await src.kv.set(scope, key, foreign);
+      expect(await src.load({ ...saved, memories: [testMemory] })).toMatchObject({ success: false });
+      expect(await src.kv.get(KV.memories, testMemory.id)).toBeNull();
+      expect(await src.sdk.trigger("mem::forget", individual)).toMatchObject({ success: false, deleted: 0 });
+      expect(await src.forget()).toMatchObject({ success: false, deleted: 0 });
+      expect(await src.kv.get(scope, key)).toEqual(foreign);
+      expect(await src.kv.get(KV.observations(sessionId), id)).toEqual(row);
+      expect(await src.kv.get(KV.sessions, sessionId)).toEqual(owner);
+      expect(await src.kv.get(KV.captureSessionForgets, sessionId)).toBeNull();
+    }
+    await src.kv.set(scope, key, { ...receipt, state: "deleted" });
+    expect(await src.load(saved)).toMatchObject({ success: false });
+    await src.kv.set(scope, key, receipt);
+    expect(await src.forget()).toMatchObject({ success: true, deleted: 2 });
+    expect(await src.kv.get(scope, key)).toMatchObject({ ...receipt, state: "deleted" });
+    expect((await src.save()).codexCaptureExclusions).toEqual([
+      expect.objectContaining({ sessionId, project: legacySession.project, match: { kind: "session" } }),
+    ]);
+  });
 
   it("keeps the inactive Codex source binding through skip retries and a standard export", async () => {
     for (let attempt = 0; attempt < 2; attempt++) {

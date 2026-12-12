@@ -63,8 +63,8 @@ export async function unindexObservationSession(
 export async function lookupObservationSession(
   kv: StateKV,
   obsId: string,
+  options?: { throwOnError?: boolean },
 ): Promise<string | null> {
-  return kv
-    .get<string>(KV.obsSessionIndex(shardFor(obsId)), obsId)
-    .catch(() => null);
+  const read = kv.get<string>(KV.obsSessionIndex(shardFor(obsId)), obsId);
+  return options?.throwOnError ? read : read.catch(() => null);
 }
