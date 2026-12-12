@@ -25,8 +25,9 @@ npm run build
 npm start
 ```
 
-The `/docs` paths proxy to Mintlify through `vercel.json` in production. A plain
-Next.js local preview does not apply those Vercel rewrites.
+In production, `/docs` paths proxy to Mintlify through `vercel.json`. On
+`localhost` and `127.0.0.1`, the preview redirects those links to the same
+path on the public documentation site.
 
 ## Content
 
@@ -43,10 +44,24 @@ bundled engine console. Keep website descriptions aligned with the runtime and
 [upgrade guide](../docs/upgrades/iii-0.25.md). Historical changelog entries retain
 the behavior of their release.
 
+## Benchmark explorer
+
+Open `/benchmarks` to compare local runs. The URL records the selected suite
+and question group, for example `/benchmarks#atmbench/list`. The homepage,
+explorer and JSON download use `public/benchmark-runs.json`.
+
+When updating a run, keep its runner revision, metric, sample size and method
+together. Record mean recall as a fraction and aggregate counts as integers.
+Use `mode: "check"` for runs with simulated answers. The three examples in
+`app/benchmarks/SearchExample.tsx` show the ranks of matching results for
+specific ATM-Bench questions. Recheck those ranks against the run before
+changing them. Keep individual result logs outside the public directory.
+
 ## Agent-facing responses
 
-- `proxy.ts` negotiates on `Accept`: `text/markdown` gets Markdown for `/`, `/about`
-  and `/contact`, and a Markdown 404 for unknown paths. `/api/*`, and unknown paths
+- `proxy.ts` uses the `Accept` header to select a format. A `text/markdown`
+  request gets Markdown for `/`, `/about`, `/benchmarks` and `/contact`, and
+  a Markdown 404 for unknown paths. `/api/*`, and unknown paths
   requested with `Accept: application/json`, get a JSON 404. Every answer from the
   proxy sends `Vary: Accept`. Known paths live in `lib/routes.ts`, which also feeds
   the sitemap.

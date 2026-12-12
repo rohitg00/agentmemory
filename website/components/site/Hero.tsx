@@ -1,8 +1,9 @@
+import Link from "next/link";
 import { AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, src } from "@/lib/site";
-import { compact, getLiveProjectMeta } from "@/lib/meta";
+import { getLiveProjectMeta } from "@/lib/meta";
 import { CopyButton } from "./client";
 import { HeroTour } from "./HeroTour";
-import { HeroTitle } from "./HeroTitle";
+import { Horizon } from "./Horizon";
 import s from "./Hero.module.css";
 
 const AGENT_GLYPHS = [
@@ -17,17 +18,14 @@ export async function Hero() {
     <section className={s.hero}>
       <div className={`wrap ${s.grid}`}>
         <div className={s.copy}>
-          <a className={s.chip} href={src.releases} target="_blank" rel="noreferrer">
+          <a className={s.release} href={src.releases} target="_blank" rel="noreferrer">
             <span className="mono">v{meta.version}</span>
-            <span className={s.sep} />
-            <span>Open source, Apache-2.0</span>
+            <span>Open source · Apache 2.0</span>
           </a>
-          <HeroTitle />
+          <h1>One memory for <br />all your agents<span>.</span></h1>
           <p className={s.lede}>
-            Keep project decisions across sessions and agents. agentmemory captures supported activity, stores it on your machine,
-            and hands the right context back next time. No account, no API key, no cloud.
+            Pick up in Codex where Claude Code left off. AgentMemory keeps project decisions and fixes on your machine so your next agent can find them.
           </p>
-
           <div className={s.install}>
             <CopyButton text={INSTALL_CMD} label="Copy install command" className={s.cmd}>
               <span className={s.prompt} aria-hidden="true">
@@ -40,7 +38,7 @@ export async function Hero() {
                 text={AGENT_INSTALL_PROMPT}
                 label="Copy a setup prompt for your coding agent"
                 className={s.promptBtn}
-                labels={{ idle: "Copy setup prompt", done: "Copied, paste it into your agent" }}
+                labels={{ idle: "Copy setup prompt", done: "Prompt copied" }}
               >
                 <span className={s.glyphs} aria-hidden="true">
                   {AGENT_GLYPHS.map((g) => (
@@ -50,47 +48,23 @@ export async function Hero() {
                   ))}
                 </span>
               </CopyButton>
-              <a className={`btn btn-ghost ${s.star}`} href={REPO_URL} target="_blank" rel="noreferrer">
-                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"
-                  />
+              <Link href="/benchmarks" className={s.bench}>
+                <svg width="17" height="17" viewBox="0 0 18 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                  <path d="M3 15V9m6 6V3m6 12V6"/>
                 </svg>
-                <span>Star on GitHub</span>
-                <span className={`mono ${s.starCount}`}>{compact(meta.stars)}</span>
-              </a>
+                Benchmarks
+              </Link>
             </div>
-            <a className={s.docs} href="/docs">
-              <span className={s.docsText}>Read the docs</span>
-              <span className={s.docsArrow} aria-hidden="true">
-                →
-              </span>
-            </a>
+          </div>
+          <div className={s.more}>
+            <a href="/docs">Read the docs <span aria-hidden="true">→</span></a>
+            <a href={REPO_URL + "#mcp-server"}>{meta.mcpTools} MCP tools</a>
+            <Link href="/security">Local by default</Link>
           </div>
         </div>
         <div className={s.visual}>
+          <Horizon className={s.art} />
           <HeroTour />
-          <dl className={s.facts}>
-            <div>
-              <dt className="mono">MCP tools</dt>
-              <dd>
-                {meta.mcpTools}{" "}
-                <a className="src" href={`${REPO_URL}#mcp-server`} target="_blank" rel="noreferrer">
-                  source
-                </a>
-              </dd>
-            </div>
-            <div>
-              <dt className="mono">Memory storage</dt>
-              <dd>
-                Local by default{" "}
-                <a className="src" href="/security">
-                  how
-                </a>
-              </dd>
-            </div>
-          </dl>
         </div>
       </div>
     </section>

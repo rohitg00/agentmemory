@@ -1,21 +1,21 @@
 :root {
-  --bg: #fafafa;
+  --bg: #faf9f6;
   --surface: #ffffff;
-  --sunk: #f2f2f2;
-  --ink: #0a0a0a;
-  --ink-2: #3a3a3a;
-  --muted: #6b6b6b;
+  --sunk: #f3f2ee;
+  --ink: #20201e;
+  --ink-2: #474743;
+  --muted: #676762;
   --faint: #a3a3a3;
-  --line: #e6e6e6;
-  --line-2: #d0d0d0;
-  --invert-bg: #0a0a0a;
-  --invert-ink: #fafafa;
+  --line: #e7e5df;
+  --line-2: #d9d7d1;
+  --invert-bg: #20201e;
+  --invert-ink: #faf9f6;
   --dot: rgba(10, 10, 10, 0.16);
-  --dot-on: #0a0a0a;
+  --dot-on: #20201e;
   --shadow: 0 1px 0 rgba(0, 0, 0, 0.04), 0 8px 24px -12px rgba(0, 0, 0, 0.12);
   --accent: #ff7a17;
   --accent-strong: #e26a0f;
-  --accent-ink: #b8520a;
+  --accent-ink: #ac4708;
   --accent-soft: rgba(255, 122, 23, 0.12);
 
   --t-12: 0.75rem;
@@ -63,19 +63,19 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0a0a0a;
-    --surface: #111111;
-    --sunk: #161616;
-    --ink: #f2f2f2;
-    --ink-2: #c8c8c8;
-    --muted: #8f8f8f;
+    --bg: #181917;
+    --surface: #1f201f;
+    --sunk: #272825;
+    --ink: #eeede8;
+    --ink-2: #cdccc6;
+    --muted: #acaca6;
     --faint: #5c5c5c;
-    --line: #222222;
-    --line-2: #333333;
-    --invert-bg: #f2f2f2;
-    --invert-ink: #0a0a0a;
+    --line: #353632;
+    --line-2: #464742;
+    --invert-bg: #eeede8;
+    --invert-ink: #181917;
     --dot: rgba(242, 242, 242, 0.16);
-    --dot-on: #f2f2f2;
+    --dot-on: #eeede8;
     --shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px -12px rgba(0, 0, 0, 0.6);
     --accent-ink: #ff8f5e;
     --accent-soft: rgba(255, 122, 23, 0.16);
@@ -84,19 +84,19 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: #0a0a0a;
-  --surface: #111111;
-  --sunk: #161616;
-  --ink: #f2f2f2;
-  --ink-2: #c8c8c8;
-  --muted: #8f8f8f;
+  --bg: #181917;
+  --surface: #1f201f;
+  --sunk: #272825;
+  --ink: #eeede8;
+  --ink-2: #cdccc6;
+  --muted: #acaca6;
   --faint: #5c5c5c;
-  --line: #222222;
-  --line-2: #333333;
-  --invert-bg: #f2f2f2;
-  --invert-ink: #0a0a0a;
+  --line: #353632;
+  --line-2: #464742;
+  --invert-bg: #eeede8;
+  --invert-ink: #181917;
   --dot: rgba(242, 242, 242, 0.16);
-  --dot-on: #f2f2f2;
+  --dot-on: #eeede8;
   --shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px -12px rgba(0, 0, 0, 0.6);
   --accent-ink: #ff8f5e;
   --accent-soft: rgba(255, 122, 23, 0.16);

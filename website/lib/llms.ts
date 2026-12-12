@@ -1,4 +1,5 @@
 import "server-only";
+import runs from "@/public/benchmark-runs.json";
 import { COMPETITORS } from "./compare";
 import {
   AGENTS,
@@ -22,6 +23,35 @@ import { FEED_PATH, POSTS, longDate, postUrl } from "./research";
 
 const SUMMARY =
   "agentmemory is open-source persistent memory for AI coding agents. Hooks capture what an agent does during a session, the server stores and indexes it on the user's machine by default, and the next session starts with the relevant memories already in context. It runs locally with no account and no API key, and is licensed Apache-2.0.";
+
+export function benchmarkMarkdown(): string {
+  return [
+    "# AgentMemory benchmarks",
+    "",
+    "Local development builds measured on " + runs.date + ". " + runs.scope,
+    "Compare methods only within the same question set. Execution checks use simulated answers.",
+    "",
+    ...runs.suites.flatMap((suite) => [
+      "## " + suite.name + " · " + suite.kind,
+      "",
+      suite.method,
+      "",
+      ...suite.views.map((view) => {
+        const results = suite.rows.map(({ label }, i) => {
+          const value = view.values[i];
+          if (suite.mode === "check") return label + " " + value + " processed";
+          const ratio = suite.mode === "mean" ? value : value / view.n;
+          return label + " " + (100 * ratio).toFixed(2) + "%";
+        });
+        return "- [" + view.label + "](" + SITE_URL + "/benchmarks#" + suite.id + "/" + view.id + ") · " +
+          view.metric + " · " + view.n + " " + view.unit + " · " + results.join(", ");
+      }),
+      "",
+    ]),
+    "[Download the results and source revisions](" + SITE_URL + "/benchmark-runs.json)",
+    "",
+  ].join("\n");
+}
 
 export function llmsTxt(): string {
   const m = getProjectMeta();
@@ -51,7 +81,7 @@ export function llmsTxt(): string {
     "## Pages",
     "",
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
-    `- [Benchmarks](${SITE_URL}/benchmarks): retrieval recall and token cost, with methodology`,
+    `- [Benchmarks](${SITE_URL}/benchmarks) with local results and [source revisions](${SITE_URL}/benchmark-runs.json)`,
     `- [Research](${SITE_URL}/research): engineering notes, methods and measurements, each number linked to its source`,
     ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}): ${p.dek}`),
     `- [Security](${SITE_URL}/security): what runs where, auth, and how to report a vulnerability`,
@@ -155,6 +185,10 @@ export function llmsFullTxt(): string {
     "- Summaries are incremental, and graph enrichment has a 500 ms budget before keyword and vector results return without it (0.9.31).",
     "",
     "## Benchmarks",
+    "",
+    `See the [local development runs](${SITE_URL}/benchmarks) and [aggregate results](${SITE_URL}/benchmark-runs.json).`,
+    "",
+    "### Earlier retrieval evaluation, 28 October 2026",
     "",
     summary.longmemeval,
     `BM25 component strict recall-all@5 ${percent(EVALUATION.longmemeval.byAdapter["agentmemory-bm25-component"].recallAll)}; grep ${percent(EVALUATION.longmemeval.byAdapter.grep.recallAll)}. Unanswerable questions are excluded from retrieval metrics.`,

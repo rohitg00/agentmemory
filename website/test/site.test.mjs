@@ -124,6 +124,16 @@ function pageRoutes() {
   return out.sort();
 }
 
+if (!remote) {
+  test("local previews open the hosted docs at the same path", async () => {
+    for (const path of ["/docs", "/docs/deployment"]) {
+      const response = await get(path);
+      assert.equal(response.status, 307);
+      assert.equal(response.headers.get("location"), SITE + path);
+    }
+  });
+}
+
 describe("markdown content negotiation", () => {
   test("/ returns Markdown to Accept: text/markdown", async () => {
     const res = await accept("/", "text/markdown");
@@ -190,6 +200,75 @@ describe("markdown content negotiation", () => {
     for (const [value, type] of cases) {
       const res = await accept("/", value);
       assert.match(res.headers.get("content-type"), type, value);
+    }
+  });
+});
+
+describe("benchmark explorer", () => {
+  const runs = JSON.parse(readFileSync(join(websiteDir, "public", "benchmark-runs.json"), "utf8"));
+
+  test("download retains raw fractions, counts and pinned runner revisions", async () => {
+    const res = await accept("/benchmark-runs.json", "application/json");
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /^application\/json/);
+    assert.deepEqual(await res.json(), runs);
+    const modes = {
+      atmbench: "mean", longmemeval: "count", locomo: "count", dolphinbench: "count", personamem: "count",
+      beam: "check", memoryagentbench: "check", enterpriseragbench: "check",
+    };
+    assert.deepEqual(runs.suites.map((s) => s.id).sort(), Object.keys(modes).sort());
+    for (const { id, mode, rows, views } of runs.suites) {
+      assert.equal(mode, modes[id], id);
+      assert.ok(rows.length && views.length, id);
+      for (const row of rows) assert.match(row.revision, /^[a-f0-9]{40}$/, id);
+      for (const { n, unit, values, metric } of views) {
+        assert.ok(Number.isInteger(n) && n > 0 && unit, id);
+        assert.equal(values.length, rows.length, id);
+        for (const value of values) {
+          assert.ok(Number.isFinite(value) && value >= 0, id);
+          assert.ok(mode === "mean" ? value <= 1 : Number.isInteger(value) && value <= n, id);
+        }
+        if (mode === "check") {
+          assert.match(metric, /^(Completed|Processed)$/, id);
+          assert.equal(values.reduce((a, b) => a + b, 0), n, id);
+        }
+      }
+    }
+  });
+
+  test("HTML, Markdown and homepage agree on the headline and the open-ended regression", async () => {
+    const [page, agent, home] = await Promise.all([
+      accept("/benchmarks", "text/html"), accept("/benchmarks", "text/markdown"), accept("/", "text/html"),
+    ]);
+    assert.equal(page.status, 200);
+    assert.equal(agent.status, 200);
+    assert.match(page.headers.get("content-type"), /^text\/html/);
+    assert.match(agent.headers.get("content-type"), /^text\/markdown/);
+    assert.ok(varyIncludesAccept(agent));
+    const [html, md, homepage] = await Promise.all([page.text(), agent.text(), home.text()]);
+    assert.ok(html.includes('href="/benchmark-runs.json"'));
+    assert.ok(md.includes(`${SITE}/benchmark-runs.json`));
+    assert.ok(homepage.includes('href="/benchmarks"'));
+    for (const suite of runs.suites) {
+      assert.ok(text(html).includes(suite.name), suite.name);
+      for (const view of suite.views) {
+        const line = md.split("\n").find((l) => l.includes(`/benchmarks#${suite.id}/${view.id})`));
+        assert.ok(line?.includes(`${view.n} ${view.unit}`), suite.name);
+        if (suite.mode === "check") assert.doesNotMatch(line, /%|accuracy/i);
+      }
+    }
+
+    const atm = runs.suites.find((s) => s.id === "atmbench");
+    const { all, open } = Object.fromEntries(atm.views.map((v) => [v.id, v.values]));
+    const pct = (fraction) => (fraction * 100).toFixed(2) + "%";
+    const hybrid = atm.rows.findIndex((r) => r.label === "Local hybrid");
+    const bm25 = atm.rows.findIndex((r) => r.label === "Scoped BM25");
+    assert.ok(all[hybrid] > all[bm25] && open[hybrid] < open[bm25]);
+    assert.ok(text(html).includes(pct(all[hybrid])));
+    assert.ok(homepage.includes('href="/benchmarks#atmbench/open"'));
+    for (const score of [all[hybrid], open[hybrid], open[bm25]]) {
+      assert.ok(text(homepage).includes(pct(score)), pct(score));
+      assert.ok(md.includes(pct(score)), pct(score));
     }
   });
 });
@@ -365,6 +444,17 @@ describe("structured data, canonical URLs and discovery", () => {
       assert.equal(org.contactPoint[invented], undefined);
     }
     assert.ok(byType.FAQPage);
+  });
+
+  test("the homepage provides all five stages of the memory example without scroll scripting", async () => {
+    const home = await (await get("/")).text();
+    const demo = home.match(/<section id="how"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.equal((demo.match(/aria-pressed=/g) ?? []).length, 5);
+    assert.equal((demo.match(/aria-pressed="true"/g) ?? []).length, 1);
+    assert.match(demo, /id="memory-example"/);
+    assert.match(text(demo), /Session tokens expire after 15 minutes/);
+    assert.match(text(demo), /A different agent picks up the fix/);
+    assert.doesNotMatch(demo, /data-pin=/);
   });
 
   test("homepage headings do not skip levels and start with one h1", async () => {
