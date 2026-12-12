@@ -1,4 +1,9 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { III_PINNED_VERSION } from "../src/version.js";
 import { WorkspaceAdapter, WorkspaceCorpus, workspaceMode, workspaceModes, workspaceReceipt } from "../eval/runner/adapters/workspace.js";
 import { atmFixture } from "../eval/runner/qa/atmbench/data.js";
 import { retrieveAtmBench } from "../eval/runner/qa/atmbench/retrieval.js";
@@ -22,6 +27,25 @@ function fake(mode: typeof workspaceModes[number] = "workspace") {
 }
 
 describe("workspace benchmark retrieval", () => {
+  it.skipIf(process.platform === "win32")("passes the pinned engine to every smoke runner before the first live fingerprint", () => {
+    const home = mkdtempSync(join(tmpdir(), "workspace-engine-"));
+    try {
+      const cached = join(home, ".agentmemory/bin/eval-iii-" + III_PINNED_VERSION);
+      mkdirSync(cached, { recursive: true });
+      writeFileSync(join(cached, "iii"), "#!/bin/sh\necho " + III_PINNED_VERSION + "\n", { mode: 0o755 });
+      writeFileSync(join(home, "npm"), '#!/bin/sh\necho "$2 $AGENTMEMORY_EVAL_III" >> "$HOME/commands"\n', { mode: 0o755 });
+      const result = spawnSync(process.execPath, ["--import", "tsx", "eval/runner/workspace-smoke.ts", "--out", join(home, "out")],
+        { env: { HOME: home, PATH: home + ":" + process.env.PATH }, encoding: "utf8" });
+      expect(result.status, result.stderr).toBe(0);
+      const commands = readFileSync(join(home, "commands"), "utf8").trim().split("\n");
+      expect(commands[0]).toBe("eval:qa:smoke " + join(cached, "iii"));
+      expect(commands).toHaveLength(7);
+      expect(commands.every(cmd => cmd.endsWith(" " + join(cached, "iii")))).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it.each(workspaceModes)("routes %s through its recorded ranking and grouping", async mode => {
     const { corpus, request, found, hit, saved } = fake(mode);
     await corpus.add([example]);

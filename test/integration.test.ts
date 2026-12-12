@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { resolveClientSecret } from "../src/secret-store.js";
 
 const BASE_URL = process.env["AGENTMEMORY_URL"] || "http://localhost:3111";
-const SECRET = process.env["AGENTMEMORY_SECRET"] || "";
+const SECRET = resolveClientSecret(BASE_URL, {
+  AGENTMEMORY_SECRET: process.env.AGENTMEMORY_SECRET,
+  AGENTMEMORY_CREDENTIAL_MODE: "explicit",
+});
 
 const SESSION_ID = `test_${Date.now()}`;
 const PROJECT = "/tmp/test-project";

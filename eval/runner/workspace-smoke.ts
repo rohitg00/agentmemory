@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { workspaceMode } from "./adapters/workspace.js";
 import { repositoryRoot } from "./fingerprint.js";
+import { prepareMabEngine } from "./qa/memoryagentbench/engine.js";
 
 const { values } = parseArgs({ options: {
   adapter: { type: "string", default: "workspace-session" },
@@ -11,11 +12,12 @@ const { values } = parseArgs({ options: {
 } });
 const adapter = workspaceMode(values.adapter);
 if (!adapter) throw new Error("Choose a workspace adapter");
+const engine = prepareMabEngine();
 const out = resolve(values.out ?? "eval/reports/workspace-" + new Date().toISOString().replace(/[:.]/g, "-"));
 mkdirSync(dirname(out), { recursive: true });
 mkdirSync(out);
-const keep = ["PATH", "HOME", "USER", "TMPDIR", "LANG", "AGENTMEMORY_EVAL_III", "LONGMEMEVAL_PATH", "LOCOMO_PATH"];
-const env = Object.fromEntries(keep.map(key => [key, process.env[key]]));
+const keep = ["PATH", "HOME", "USER", "TMPDIR", "LANG", "LONGMEMEVAL_PATH", "LOCOMO_PATH"];
+const env = { ...Object.fromEntries(keep.map(key => [key, process.env[key]])), AGENTMEMORY_EVAL_III: engine };
 const commands = [
   ["qa:smoke", "qa"],
   ["beam", "beam", "--smoke"],
