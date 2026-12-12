@@ -28,7 +28,7 @@ import { expireObservation } from "./observation-retention.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
 import {
-  CODEX_TEXT_HISTORY_CAPTURE_ERROR, CODEX_TOOL_IMPORT_PENDING, matchesR306SummarySources, type SessionWithCodexBinding,
+  CODEX_TEXT_HISTORY_CAPTURE_ERROR, CODEX_TOOL_IMPORT_PENDING, matchesR306SummarySources, passivePromptPreview, type SessionWithCodexBinding,
 } from "./codex-lifecycle-import.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
@@ -511,8 +511,10 @@ export function registerObserveFunction(
             updates.push({ type: "remove", path: "endedAt" });
           }
           if (!session.firstPrompt && typeof raw.userPrompt === "string") {
-            const trimmed = raw.userPrompt.replace(/\s+/g, " ").trim();
-            if (trimmed.length > 0) {
+            const trimmed = session.codexNativeCapture
+              ? passivePromptPreview(synthetic)
+              : raw.userPrompt.replace(/\s+/g, " ").trim();
+            if (trimmed) {
               updates.push({
                 type: "set",
                 path: "firstPrompt",

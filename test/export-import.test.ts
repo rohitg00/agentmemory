@@ -407,6 +407,66 @@ describe("Export/Import Functions", () => {
     expect(await passiveStore().load(backup)).toMatchObject({ success: false });
   });
 
+  it("previews only the retained part of a long passive question", async () => {
+    const s = passiveStore();
+    await s.load(legacyBackup);
+    const { id: sessionId, project, cwd } = legacySession;
+    const { body } = await s.sdk.trigger("api::observe", { body: { sessionId, project, cwd,
+      hookType: "prompt_submit", eventId: "long-question-01", timestamp: "2026-12-12T09:00:00Z",
+      data: { prompt: "alpha" + " ".repeat(17000) + "omega" } } });
+    const backup = await s.save();
+    expect(backup.sessions?.[0].firstPrompt).toBe("alpha");
+    expect(backup.observations[sessionId][0].source.truncated).toBe(true);
+    expect(await passiveStore().load(backup)).toMatchObject({ success: true, observations: 1 });
+    expect(await s.sdk.trigger("mem::forget", { sessionId, observationIds: [body.observationId] })).toMatchObject({ deleted: 1 });
+    const empty = await s.save();
+    expect(empty.sessions[0]).not.toHaveProperty("firstPrompt");
+    expect(await passiveStore().load(empty)).toMatchObject({ success: true, observations: 0 });
+  });
+
+  it("round trips local questions at the source limit without inventing preview evidence", async () => {
+    const { normalizeObservationSource } = await import("../src/functions/observation-source.js");
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    await src.tool(legacySession);
+    const { id: sessionId, project, cwd } = legacySession;
+    const data = JSON.parse(JSON.stringify(await src.save()));
+    const base = data.observations[sessionId][0];
+    const source = normalizeObservationSource({ ...base.source, toolOutput: "w ".repeat(8400), originalBytes: 16920 }, 16374);
+    expect((Buffer.byteLength(JSON.stringify(source)) + 10) * 512).toBe(8388608);
+    data.observations[sessionId] = Array.from({ length: 512 }, (_, i) => ({ ...base, id: "filled-" + i, source }));
+    data.sessions[0].observationCount = 512;
+    const s = passiveStore();
+    registerObserveFunction(s.sdk as never, s.kv as never, undefined, 1000);
+    expect(await s.load(data)).toMatchObject({ success: true, observations: 512 });
+    const result = await s.sdk.trigger("api::observe", { body: { sessionId, project: "renamed-project", cwd,
+      hookType: "prompt_submit", eventId: "at-budget-question", timestamp: "2026-12-12T09:00:00Z",
+      data: { prompt: "A retained narrative only" } } });
+    expect(result.status_code).toBe(201);
+    const id = result.body.observationId;
+    const backup = await s.save();
+    expect(backup.sessions?.[0]).toMatchObject({ observationCount: 513, project });
+    expect(backup.sessions[0]).not.toHaveProperty("firstPrompt");
+    const row = backup.observations[sessionId].find((o: CompressedObservation) => o.id === id);
+    expect(row.narrative).toBe("A retained narrative only");
+    expect(row.source).toBeUndefined();
+    const dest = passiveStore();
+    backup.sessions[0].firstPrompt = row.narrative;
+    expect(await dest.load(backup)).toMatchObject({ success: false });
+    delete backup.sessions[0].firstPrompt;
+    expect(await dest.load(backup)).toMatchObject({ success: true, observations: 513 });
+    const reply = await s.sdk.trigger("api::observe", { body: { sessionId, project, cwd,
+      hookType: "stop", timestamp: "2026-12-12T09:00:05Z", data: { last_assistant_message: "Done" } } });
+    const complete = await s.save();
+    const stop = complete.observations[sessionId].find((o: CompressedObservation) => o.id === reply.body.observationId);
+    expect(stop).toMatchObject({ title: "stop", narrative: "Done" });
+    expect(stop.source).toBeUndefined();
+    expect(await passiveStore().load(complete)).toMatchObject({ success: true, observations: 514 });
+    stop.title = "prompt_submit";
+    expect(await passiveStore().load(complete)).toMatchObject({ success: false });
+    expect(await s.sdk.trigger("mem::forget", { sessionId, observationIds: [id] })).toMatchObject({ deleted: 1 });
+  });
+
   it.each(["forget", "capture", "retention", "compress"])("checks passive summary coverage on restore and invalidates it on %s", async change => {
     const src = passiveStore();
     const { id, project } = legacySession;

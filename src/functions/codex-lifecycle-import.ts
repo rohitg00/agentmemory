@@ -216,10 +216,20 @@ export function passivePromptPreview(row: Partial<CompressedObservation>): strin
 }
 
 function isPassiveObservation(row: Partial<CompressedObservation>): boolean {
-  if (row.origin?.channel === "agent") {
-    return row.source?.hookType === "stop" && typeof row.source.assistantResponse === "string";
+  if (row.origin?.channel === "user" || row.origin?.channel === "agent") {
+    const question = row.origin.channel === "user";
+    const hook = question ? "prompt_submit" : "stop";
+    if (row.source !== undefined) {
+      if (row.source?.hookType !== hook) return false;
+      const text = question ? row.source.userPrompt : row.source.assistantResponse;
+      if (text !== undefined) return typeof text === "string";
+      if (!row.source.truncated) return false;
+    }
+    // At the source budget, the local synthetic row can survive without its
+    // raw text. Its narrative is not evidence for a firstPrompt preview.
+    return row.title === hook && row.type === (question ? "conversation" : "other") &&
+      typeof row.narrative === "string" && typeof row.timestamp === "string" && row.origin.capturedAt === row.timestamp;
   }
-  if (row.origin?.channel === "user") return passivePromptPreview(row) !== undefined;
   return row.origin?.channel === "tool" &&
     (!row.source || ["pre_tool_use", "post_tool_use", "post_tool_failure"].includes(row.source.hookType));
 }
