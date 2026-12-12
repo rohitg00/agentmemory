@@ -512,7 +512,8 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           const retainSourceExclusion = canonicalCodexObservationId.test(obsId);
           const remove = () => withKeyedLock(`obs:${sessionId}`, async () => {
             const known = await kv.get<ObservationRef>(KV.observations(sessionId), obsId) ?? undefined;
-            const local = known?.origin?.channel === "tool" || known?.origin?.channel === "user";
+            const local = known?.origin?.channel === "tool" || known?.origin?.channel === "user" ||
+              known?.origin?.channel === "agent";
             const header = !retainSourceExclusion && (local || isCaptureKey(known?.captureKey))
               ? await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId) : null;
             const bound = header?.codexNativeCapture && header.semanticGraphCompletionVersion !== 1 ? header : undefined;

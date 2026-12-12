@@ -341,6 +341,52 @@ describe("Export/Import Functions", () => {
     expect(await passiveStore().load(empty)).toMatchObject({ success: true, observations: 0 });
   });
 
+  it.each([undefined, "reply-client-01"])("round trips a locally captured stop reply on a binding (%s)", async eventId => {
+    const s = passiveStore();
+    await s.load(legacyBackup);
+    const sessionId = legacySession.id;
+    const base = { sessionId, project: "renamed-project", cwd: legacySession.cwd };
+    const send = (body: object) => s.sdk.trigger("api::observe", { body: { ...base, ...body } });
+    const question = await send({ hookType: "prompt_submit", timestamp: "2026-12-12T08:02:00Z",
+      data: { prompt: "Check the build" } });
+    const stop = { hookType: "stop", eventId, timestamp: "2026-12-12T08:02:15Z",
+      data: { last_assistant_message: "The synthetic build succeeded." } };
+    const reply = await send(stop);
+    expect([question.status_code, reply.status_code]).toEqual([201, 201]);
+    const id = reply.body.observationId;
+    if (eventId) expect((await send(stop)).body.observationId).toBe(id);
+    const saved = JSON.parse(JSON.stringify(await s.save()));
+    expect(saved.observations?.[sessionId]).toHaveLength(2);
+    const row = saved.observations[sessionId].find((o: CompressedObservation) => o.id === id);
+    expect(row).toMatchObject({ origin: { channel: "agent" }, source: { hookType: "stop",
+      assistantResponse: stop.data.last_assistant_message } });
+    for (const edit of [{ id: "obs_codex_" + "a".repeat(64) }, { codexSource: {} },
+        { source: { ...row.source, hookType: "post_tool_use" } }]) {
+      const bad = structuredClone(saved);
+      Object.assign(bad.observations[sessionId].find((o: CompressedObservation) => o.id === id), edit);
+      expect(await passiveStore().load(bad)).toMatchObject({ success: false });
+    }
+    const dest = passiveStore();
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 2 });
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+    expect((await dest.save()).observations[sessionId]).toContainEqual(expect.objectContaining(row));
+    const remove = () => s.sdk.trigger("mem::forget", { sessionId, observationIds: [id] });
+    if (row.captureKey) {
+      const scope = captureEventScope(row.captureKey);
+      const receipt = await s.kv.get(scope, row.captureKey);
+      await s.kv.set(scope, row.captureKey, { ...receipt, project: "someone-else" });
+      expect(await remove()).toMatchObject({ deleted: 0, failed: 1 });
+      expect(await s.kv.count(KV.observations(sessionId))).toBe(2);
+      await s.kv.set(scope, row.captureKey, receipt);
+    }
+    expect(await remove()).toMatchObject({ deleted: 1, failed: 0 });
+    const retained = await s.save();
+    expect(retained.sessions?.[0]).toMatchObject({ firstPrompt: "Check the build", observationCount: 1 });
+    expect(await passiveStore().load(retained)).toMatchObject({ success: true, observations: 1 });
+    expect(await s.load(saved)).toMatchObject({ success: false });
+    expect(await dest.forget()).toMatchObject({ deleted: 3, failed: 0 });
+  });
+
   it.each(["forget", "capture", "retention", "compress"])("checks passive summary coverage on restore and invalidates it on %s", async change => {
     const src = passiveStore();
     const { id, project } = legacySession;

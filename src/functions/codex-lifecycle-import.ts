@@ -88,7 +88,7 @@ export function ownsBoundCapture(
   // Only a local capture can prove that its project label changed.
   // Use the stored row, never the incoming backup, for both derivations.
   if (session.semanticGraphCompletionVersion !== 1 && row.codexSource === undefined &&
-      !canonicalCodexObservationId.test(row.id) && (row.origin?.channel === "tool" || passivePromptPreview(row) !== undefined) &&
+      !canonicalCodexObservationId.test(row.id) && isPassiveObservation(row) &&
       row.captureImportedAt === undefined && receipt.eventId !== "") {
     return isValidEventId(receipt.eventId) &&
       captureKey(receipt.project, session.id, receipt.eventId) === row.captureKey &&
@@ -213,6 +213,15 @@ export function passivePromptPreview(row: Partial<CompressedObservation>): strin
   if (row.origin?.channel !== "user" || row.source?.hookType !== "prompt_submit" ||
       typeof row.source.userPrompt !== "string") return undefined;
   return row.source.userPrompt.replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+function isPassiveObservation(row: Partial<CompressedObservation>): boolean {
+  if (row.origin?.channel === "agent") {
+    return row.source?.hookType === "stop" && typeof row.source.assistantResponse === "string";
+  }
+  if (row.origin?.channel === "user") return passivePromptPreview(row) !== undefined;
+  return row.origin?.channel === "tool" &&
+    (!row.source || ["pre_tool_use", "post_tool_use", "post_tool_failure"].includes(row.source.hookType));
 }
 
 export function passiveHeaderAfterRemoval(session: Session, row: Partial<CompressedObservation>, count: number): Session {
@@ -400,8 +409,7 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
         return deny("Codex session summary requires its complete local observations");
       }
       if (rows.some(row => row.sessionId !== session.id || canonicalCodexObservationId.test(row.id) ||
-          (passivePromptPreview(row) === undefined && (row.origin?.channel !== "tool" ||
-            (row.source && !["pre_tool_use", "post_tool_use", "post_tool_failure"].includes(row.source.hookType)))) ||
+          !isPassiveObservation(row) ||
           ("project" in row && row.project !== session.project) ||
           (row.captureKey !== undefined && !isCaptureKey(row.captureKey)))) {
         return deny("Invalid ordinary tool observation on a passive Codex binding");
