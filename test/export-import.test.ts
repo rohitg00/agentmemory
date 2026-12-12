@@ -248,6 +248,41 @@ describe("Export/Import Functions", () => {
   });
 
   it.each([
+    ["1910-01-01T00:00:00Z", "1910-01-01T09:00:00+09:00", false, 201],
+    ["1910-01-01T00:00:00.123456Z", "1910-01-01T09:00:00.123456+09:00", false, 201],
+    ["1910-01-01T00:00:00.123456Z", "1910-01-01T09:00:00.1234560+09:00", false, 201],
+    ["1910-02-30T00:00:00Z", "1910-02-30T00:00:00Z", false, 201],
+    ["bad-\ud800", "bad-\ud800", false, 201],
+    ["1910-01-01T00:00:00Z", "1910-01-01T00:00:00Z", true, 422],
+    ["2026-12-12T08:00:00Z", "2026-12-12T09:00:00+01:00", true, 201],
+  ] as const)("checks the original time for %s → %s (legacy receipt: %s)", async (first, later, legacy, status) => {
+    const s = passiveStore();
+    await s.load(legacyBackup);
+    const send = (at: string) => s.tool(legacySession, "renamed-project", "missing-tool-event", at);
+    const id = (await send(first)).body.observationId;
+    const scope = KV.observations(legacySession.id);
+    const key = (await s.kv.get(scope, id)).captureKey;
+    const receipt = captureEventScope(key);
+    if (legacy) await s.kv.update(receipt, key, [{ type: "remove", path: "observationTimeDigest" }]);
+    const prior = structuredClone(await s.kv.get(receipt, key));
+    await s.kv.delete(scope, id);
+    expect(await send(later)).toMatchObject({ status_code: status });
+    if (status === 422) {
+      expect(await s.kv.get(receipt, key)).toEqual(prior);
+      expect(await s.kv.count(KV.captureInbox)).toBe(0);
+      expect(await s.kv.count(scope)).toBe(0);
+    } else {
+      expect(await s.kv.get(scope, id)).toMatchObject({ timestamp: later });
+      expect(await s.forget()).toMatchObject({ success: true, deleted: 2 });
+    }
+  });
+
+  it.each([
+    ["1910-01-01T00:00:00Z", "1911-01-01T00:00:00Z"],
+    ["invalid-a", "invalid-b"],
+    ["1910-01-01T00:00:00.123456Z", "1910-01-01T00:00:00.123457Z"],
+    ["1910-02-30T00:00:00Z", "1910-03-02T00:00:00Z"],
+    ["bad-\ud800", "bad-\ud801"],
     ["1910-01-01T00:00:00Z", "2026-12-12T08:00:01Z"],
     ["2026-12-12T08:00:00Z", "2026-12-12T08:00:01Z"],
     ["2026-12-12T08:00:00Z", "1910-01-01T00:00:00Z"],

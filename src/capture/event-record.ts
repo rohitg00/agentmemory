@@ -12,6 +12,7 @@ export interface CompletedEvent {
   project: string;
   observationId: string;
   acceptedAt: string;
+  observationTimeDigest?: string;
   completedAt: string;
   attempts: number;
   state?: "deleted";
@@ -76,6 +77,7 @@ export async function markCaptureEventDeleted(
       project: existing?.project || observation.project || "",
       observationId: existing?.observationId || observation.id,
       acceptedAt: existing?.acceptedAt ?? now,
+      ...(existing?.observationTimeDigest ? { observationTimeDigest: existing.observationTimeDigest } : {}),
       completedAt: existing?.completedAt ?? now,
       attempts: existing?.attempts ?? 0,
       state: "deleted",

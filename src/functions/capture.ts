@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -41,6 +41,27 @@ import {
   type SpoolRecord,
   type SpoolSummary,
 } from "../capture/spool.js";
+
+// An ID based on acceptance time alone cannot identify the original hook time.
+// Compare equivalent instants and avoid retaining arbitrary invalid timestamp text.
+function observationTimeDigest(timestamp: string): string {
+  // Parse only whole seconds with an explicit offset. Date.parse alone rounds
+  // away sub-millisecond digits and accepts dates such as February 30.
+  const match = /^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(timestamp);
+  // JSON escaping keeps distinct unpaired UTF-16 code units distinct in UTF-8.
+  let canonical = JSON.stringify(["raw", timestamp]);
+  if (match) {
+    const [, day, clock, fraction = "", offset] = match;
+    const local = day + "T" + clock;
+    const utc = Date.parse(local + "Z");
+    if (Number.isFinite(utc) && new Date(utc).toISOString() === local + ".000Z" && offset !== "-00:00") {
+      let end = fraction.length;
+      while (end && fraction[end - 1] === "0") end--;
+      canonical = JSON.stringify(["instant", Date.parse(local + offset.toUpperCase()), fraction.slice(0, end)]);
+    }
+  }
+  return createHash("sha256").update(canonical).digest("hex");
+}
 
 export type InboxState = "pending" | "retrying" | "dead";
 
@@ -259,6 +280,9 @@ export function registerCaptureFunctions(
             await restoreIndexEntries(row);
             if (existing) return true;
           }
+          if (!imported && observationId === observationIdFor(rec.key, undefined, Date.parse(done.acceptedAt))) {
+            done.observationTimeDigest = observationTimeDigest(rec.payload.timestamp);
+          }
           if (existing?.state !== "deleted") await kv.set(eventScope(rec.key), rec.key, done);
           return true;
         });
@@ -420,8 +444,11 @@ export function registerCaptureFunctions(
           if (stored === null) {
             // A repaired bound capture must still prove ownership from the supplied
             // timestamp and the receipt. Never rewrite the hook time to fit an old ID.
+            const acceptedAt = Date.parse(done.acceptedAt);
             if (session?.codexNativeCapture && (done.eventId !== eventId ||
-                observationIdFor(key, payload.timestamp, Date.parse(done.acceptedAt)) !== done.observationId)) {
+                observationIdFor(key, payload.timestamp, acceptedAt) !== done.observationId ||
+                (observationIdFor(key, undefined, acceptedAt) === done.observationId &&
+                  done.observationTimeDigest !== observationTimeDigest(payload.timestamp)))) {
               return { result: { status: "rejected", eventId, error: "Capture does not match the missing observation", retryable: false } };
             }
             logger.warn("capture event was marked stored but its observation is missing, storing it again", {
