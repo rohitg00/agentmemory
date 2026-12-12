@@ -13426,7 +13426,7 @@
                             "default": 0,
                             "type": "integer",
                             "minimum": 0,
-                            "maximum": 128000
+                            "maximum": 9007199254740991
                           },
                           "before": {
                             "default": 2,

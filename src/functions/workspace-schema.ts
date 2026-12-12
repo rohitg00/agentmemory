@@ -45,7 +45,7 @@ export const input = z.discriminatedUnion("op", [
     ranking: z.enum(["lexical", "hybrid"]).default("lexical"), groupBy: z.literal("session").optional(),
     limit: z.number().int().min(1).max(100).default(10), expand: z.boolean().default(true) }),
   z.strictObject({ ...target, op: z.literal("get"), id: name,
-    window: z.strictObject({ message: z.number().int().min(0).max(511), start: z.number().int().min(0).max(128_000).default(0),
+    window: z.strictObject({ message: z.number().int().min(0).max(511), start: z.number().int().nonnegative().default(0),
       before: z.number().int().min(0).max(10).default(2), after: z.number().int().min(0).max(10).default(2) }).optional() }),
   z.strictObject({ ...target, op: z.literal("forget"), id: name }),
   z.strictObject({ ...target, op: z.literal("export") }),

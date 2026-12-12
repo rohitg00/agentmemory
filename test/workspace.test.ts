@@ -283,6 +283,19 @@ describe("workspace history", () => {
     expect((await request(0, read)).status_code).toBe(404);
   });
 
+  it("accepts offsets from passages that grow during redaction", async () => {
+    const content = "https://a:b@host ".repeat(7000) + "Quartz";
+    expect(content.length).toBeLessThan(128_000);
+    const { id } = (await request(0, { ...save, messages: [message(content)] })).body;
+    const [hit] = (await request(0, { ...search, expand: false })).body.results;
+    expect(hit.start).toBeGreaterThan(128_000);
+    const value = workspaceRequest("Bearer " + tokens[0], {
+      op: "get", id, project: "demo", window: { message: hit.message, start: hit.start },
+    });
+    expect(value).toBeTruthy();
+    expect((await invoke(value)).body.window.anchor).toBe(hit.id);
+  });
+
   it("filters before ranking, expansion and embedding, including time zero and missing dates", async () => {
     await request(0, { op: "save", session: "a", messages: [
       message("Quartz undated"), message("Quartz release Zephyr", 0), message("Quartz private", 100),
