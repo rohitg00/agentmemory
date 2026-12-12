@@ -94,6 +94,8 @@ function nameContext(text: string, match: RegExpExecArray) {
   if (OPENERS.has(word.toLowerCase())) return "plain";
   if (!startsSentence(text, match.index)) return /\p{Lu}/u.test(word) ? "identifier" : "plain";
   const suffix = text.slice(match.index + word.length);
+  // "can" before an apparent plural noun can be part of an object, as in "can openers".
+  if (/^\s+can\s+[a-z]+(?<![su])s\b/u.test(suffix)) return "possibleSubject";
   if (/^(?:['’]s\b|\s+(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must|shall|should|went)\b)/u.test(suffix)) {
     return "subject";
   }
@@ -111,17 +113,23 @@ function isSubject(context: ReturnType<typeof nameContext>) {
 // to a second source that shares no terms with the original query.
 function references(text: string, query: string) {
   const known = new Set(query.toLowerCase().match(/[\p{L}\p{N}_-]+/gu));
-  const names = new Map<string, { word: string; context: ReturnType<typeof nameContext> }>();
+  const names = new Map<string, {
+    word: string;
+    context: ReturnType<typeof nameContext>;
+    quoted: Set<string>;
+  }>();
   for (const match of text.matchAll(/[\p{L}\p{N}_-]{3,}/gu)) {
     const word = match[0];
     const key = word.toLowerCase();
     if (known.has(key) || text[match.index + word.length] === ":") continue;
-    const previous = names.get(key)?.context;
+    const previous = names.get(key);
     if (!previous && names.size === 6) continue;
     const context = nameContext(text, match);
     if (context !== "identifier" && context !== "quoted" && (OPENERS.has(key) || !/\p{Lu}/u.test(word))) continue;
-    if (!previous || referenceStrength[context] > referenceStrength[previous]) {
-      names.set(key, { word, context });
+    const quoted = previous?.quoted ?? new Set<string>();
+    if (context === "quoted") quoted.add(word);
+    if (!previous || referenceStrength[context] > referenceStrength[previous.context]) {
+      names.set(key, { word, context, quoted });
     }
   }
   return names;
@@ -136,8 +144,7 @@ function sharesReference(text: string, names: ReturnType<typeof references>): bo
     const context = nameContext(text, match);
     if (context === "identifier" || context === "quoted") return true;
     if (isSubject(context) && isSubject(seed.context)) return true;
-    if (seed.context === "quoted" && context === "subject" &&
-        seed.word === match[0] && /\p{Lu}/u.test(seed.word)) return true;
+    if (context === "subject" && seed.quoted.has(match[0]) && /\p{Lu}/u.test(match[0])) return true;
   }
   return false;
 }
