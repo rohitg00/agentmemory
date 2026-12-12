@@ -662,6 +662,22 @@ export interface ProceduralMemory {
   lastDecayedAt?: string;
 }
 
+export interface WorkspaceMessage {
+  content: string;
+  role: string;
+  timestamp?: number;
+}
+
+export interface WorkspaceRecord {
+  id: string;
+  author: string;
+  session: string;
+  createdAt: string;
+  fingerprint: string;
+  messages: WorkspaceMessage[];
+  forgottenAt?: string;
+}
+
 export interface TeamConfig {
   teamId: string;
   userId: string;
