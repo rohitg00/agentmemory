@@ -1,6 +1,7 @@
 import type { IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
-import type { Memory, CompressedObservation, Session } from "../types.js";
+import type { Memory, CompressedObservation } from "../types.js";
+import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { deleteMemoryUnderLock, sharesMemoryScope, supersededAt } from "../state/memory-utils.js";
@@ -166,7 +167,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
         }
       }
 
-      const sessions = await kv.list<Session>(KV.sessions);
+      const sessions = (await kv.list<SessionWithCodexBinding>(KV.sessions)).filter(s => !s.codexToolImportPending);
       const obsPerSession: CompressedObservation[][] = [];
       for (let batch = 0; batch < sessions.length; batch += 10) {
         const chunk = sessions.slice(batch, batch + 10);
@@ -189,6 +190,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
               let removed: CompressedObservation | null = null;
               try {
                 removed = await withKeyedLock(`obs:${sessions[i].id}`, async () => {
+                  if ((await kv.get<SessionWithCodexBinding>(KV.sessions, sessions[i].id))?.codexToolImportPending) return null;
                   const current = await kv.get<CompressedObservation>(KV.observations(sessions[i].id), obs.id);
                   if (!current?.timestamp) return null;
                   const currentAge = now - new Date(current.timestamp).getTime();

@@ -1,7 +1,8 @@
 import type { IIIClient } from "iii-sdk";
 import { readFileSync } from "node:fs";
 import { isManagedImagePath } from "../utils/image-store.js";
-import type { RawObservation, CompressedObservation, MemoryProvider, ObservationCompression, Session } from "../types.js";
+import type { RawObservation, CompressedObservation, MemoryProvider, ObservationCompression } from "../types.js";
+import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { COMPRESSION_SYSTEM, buildCompressionPrompt } from "../prompts/compression.js";
@@ -67,8 +68,9 @@ export function registerCompressFunction(
   activeByStore.set(kv, active);
 
   async function matchesScope(data: CompressRequest, row: StoredObservation): Promise<boolean> {
+    const session = await kv.get<SessionWithCodexBinding>(KV.sessions, data.sessionId);
+    if (session?.codexToolImportPending) return false;
     if (!data.scope) return true;
-    const session = await kv.get<Session>(KV.sessions, data.sessionId);
     return Boolean(session && (!data.scope.project || session.project === data.scope.project) &&
       (!data.scope.agentId || (row.agentId ?? session.agentId) === data.scope.agentId));
   }
@@ -115,7 +117,7 @@ export function registerCompressFunction(
     async function fail(error: NonNullable<ObservationCompression["error"]>): Promise<CompressResult> {
       const changed = await withKeyedLock(`obs:${sessionId}`, async () => {
         const current = await kv.get<StoredObservation>(KV.observations(sessionId), observationId);
-        if (!current || observationRevision(current) !== revision) return true;
+        if (!current || observationRevision(current) !== revision || !await matchesScope(data, current)) return true;
         const failed = { ...claimed, compression: { ...claimed.compression!, status: "failed" as const, error } };
         await kv.set(KV.observations(sessionId), observationId, failed);
         attempt.resultRevision = observationRevision(failed);

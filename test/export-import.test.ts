@@ -17,6 +17,9 @@ import { applyUpdateOps } from "../src/state/kv.js";
 import { lookupObservationSession, unindexObservationSession } from "../src/state/obs-index.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
+import { registerCompressFunction } from "../src/functions/compress.js";
+import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
+import { pendingCompression } from "../src/functions/compression-state.js";
 import { registerEvictFunction } from "../src/functions/evict.js";
 import { registerSummarizeFunction } from "../src/functions/summarize.js";
 import { registerEventTriggers } from "../src/triggers/events.js";
@@ -462,6 +465,44 @@ describe("Export/Import Functions", () => {
       expect(await locate()).toEqual({ [a]: legacySession.id, [b]: id });
     }
     expect((await dest.save()).observations[legacySession.id]).toEqual(saved.observations[legacySession.id]);
+  });
+
+  it.each(["auto-forget", "compression-retry", "compress"])("defers %s until the passive rows are published", async kind => {
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    const { id: sessionId, project } = legacySession;
+    const observationId = (await src.tool(legacySession, project, "retained-001", "2024-03-11T00:00:00Z")).body.observationId;
+    const missing = (await src.tool(legacySession, project, "retained-002")).body.observationId;
+    const saved = await src.save();
+    const row = saved.observations[sessionId].find((r: CompressedObservation) => r.id === observationId);
+    row.importance = 2;
+    row.compression = pendingCompression();
+
+    const dest = passiveStore();
+    const { kv, sdk } = dest;
+    const compress = vi.fn(async () => { throw new Error("provider unavailable"); });
+    registerCompressFunction(sdk as never, kv as never, { name: "test", compress } as never);
+    registerAutoForgetFunction(sdk as never, kv as never);
+    const run = () => sdk.trigger("mem::" + kind, kind === "auto-forget" ? {} :
+      kind === "compress" ? { sessionId, observationId } : { sessionId });
+    const scope = KV.observations(sessionId);
+    const set = kv.set;
+    const write = vi.spyOn(kv, "set").mockImplementation(async (group, key, data) => {
+      if (group === scope && key === missing) throw new Error("interrupted");
+      return set(group, key, data);
+    });
+    await expect(dest.load(saved)).rejects.toThrow("interrupted");
+    write.mockRestore();
+    const first = structuredClone(await kv.get(scope, observationId));
+    expect(first).toMatchObject({ id: observationId, compression: row.compression });
+    await run();
+    expect(compress).not.toHaveBeenCalled();
+    expect(await kv.get(scope, observationId)).toEqual(first);
+    expect(await kv.get(captureEventScope(row.captureKey), row.captureKey)).toBeNull();
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 1 });
+    await run();
+    if (kind === "auto-forget") expect(await kv.get(scope, observationId)).toBeNull();
+    else expect(compress).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("resumes an interrupted batch after its first binding grows (deleted original: %s)", async deleted => {
