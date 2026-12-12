@@ -580,7 +580,12 @@ describe("structured data, canonical URLs and discovery", () => {
   test("setup commands work without assuming a global CLI install", async () => {
     const home = await (await get("/")).text();
     const hero = home.match(/<main[^>]*>\s*<section[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? "";
+    assert.match(text(hero), /persistent memory across your agents/);
     assert.match(hero, /Copy install command.*?Copy skills command/s);
+    assert.match(text(hero), /No API key required/);
+    assert.match(text(hero), /Claude Code saves the fix.*Codex picks up the work.*Cursor checks the change/);
+    assert.match(text(hero), /src\/auth\/refresh\.ts.*npm test -- auth/);
+    assert.match(text(hero), /Agent handoff.*Viewer tour/);
     assert.ok(hero.replaceAll("<wbr/>", "").includes("npx skills add rohitg00/agentmemory"));
     const install = home.match(/<section id="install"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(install, /<button[^>]+id="connect-agent"[^>]+aria-expanded="false"/);

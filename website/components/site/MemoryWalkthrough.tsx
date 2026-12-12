@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import { loginFix } from "./handoff-example";
 import { TokenField } from "./TokenField";
 import s from "./MemoryWalkthrough.module.css";
 
-const memory = "Session tokens expire after 15 minutes. Refresh runs in src/auth/refresh.ts. Verify with npm test -- auth.";
+const memory = `${loginFix.decision} Refresh runs in ${loginFix.file}. Verify with ${loginFix.test}.`;
 
 const stages = [
   {
@@ -18,7 +19,7 @@ const stages = [
       ["Prompt", "Login fails after about 15 minutes."],
       ["Read", "src/auth/session.ts"],
       ["Test", "npm test -- auth · 2 failed"],
-      ["Edit", "src/auth/refresh.ts"],
+      ["Edit", loginFix.file],
       ["Test", "npm test -- auth · 41 passed"],
     ],
   },
@@ -60,7 +61,7 @@ const stages = [
     source: "Saved memory",
     progress: 0.78,
     rows: [
-      ["Project", "atlas-web"],
+      ["Project", loginFix.project],
       ["Memory", memory],
       ["Sources", "obs_02 · obs_03 · obs_04 · obs_05"],
     ],
@@ -75,8 +76,8 @@ const stages = [
     rows: [
       ["Prompt", "Add a “remember me” option to login."],
       ["Context", memory],
-      ["Read", "src/auth/refresh.ts"],
-      ["Test", "npm test -- auth"],
+      ["Read", loginFix.file],
+      ["Test", loginFix.test],
     ],
   },
 ];

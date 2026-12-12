@@ -36,7 +36,7 @@
 }
 
 .copy h1 {
-  font-size: min(13cqi, 5.25rem);
+  font-size: min(11.15cqi, 4.875rem);
 }
 
 .copy h1 span { color: var(--accent-strong); }
@@ -136,7 +136,7 @@
 .visual {
   position: relative;
   isolation: isolate;
-  padding-top: 56px;
+  padding-top: 52px;
 }
 
 .art {
@@ -146,7 +146,7 @@
   width: calc(100% + min(10vw, 150px));
   max-width: none;
   right: max(-75px, min(-3vw, (var(--max) - 100vw) / 2 - var(--gutter)));
-  top: 56px;
+  top: 52px;
   transform: translateY(-43%);
 }
 
@@ -168,7 +168,7 @@
 
 @media (max-width: 905px) {
   .grid { grid-template-columns: minmax(0, 1fr); max-width: 730px; }
-  .copy h1 { font-size: min(13cqi, 4rem); }
+  .copy h1 { font-size: min(11.15cqi, 4rem); }
   .visual { padding-top: 82px; }
   .art { top: 82px; width: 100%; right: 0; transform: translateY(-46%); }
   .hero { padding: 38px 0; }
