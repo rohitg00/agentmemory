@@ -9,15 +9,6 @@ import { getAllTools } from "../src/mcp/tools-registry.js";
 import { createPluginBridge } from "../src/mcp/plugin-bridge.js";
 
 const root = resolve(__dirname, "..");
-const windowsTar = join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
-
-function zipOutput(archive: string, entry?: string): string {
-  if (process.platform === "win32") {
-    return execFileSync(windowsTar, entry ? ["-xOf", archive, entry] : ["-tf", archive], { encoding: "utf8" });
-  }
-  return execFileSync("unzip", entry ? ["-p", archive, entry] : ["-Z1", archive], { encoding: "utf8" });
-}
-
 const secret = "synthetic-review-secret";
 const requests: Array<{ path: string; method: string; body: any }> = [];
 let server: Server;
@@ -32,6 +23,23 @@ const validResources = { resources: [
   { uri: "agentmemory://project/{name}/profile", name: "Profile", mimeType: "application/json" },
 ] };
 let resourcesResponse: unknown = validResources;
+
+const zipTar = process.platform === "win32"
+  ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe")
+  : process.platform === "darwin" ? "/usr/bin/tar" : undefined;
+
+function extractZip(archive: string, directory: string) {
+  if (zipTar) execFileSync(zipTar, ["-xf", archive, "-C", directory]);
+  else execFileSync("unzip", ["-q", archive, "-d", directory]);
+}
+
+function readZip(archive: string, entry?: string) {
+  if (zipTar) {
+    if (entry) return execFileSync(zipTar, ["-xOf", archive, entry], { encoding: "utf8" });
+    return execFileSync(zipTar, ["-tf", archive], { encoding: "utf8" }).replaceAll("\\", "/");
+  }
+  return execFileSync("unzip", entry ? ["-p", archive, entry] : ["-Z1", archive], { encoding: "utf8" });
+}
 
 function startBridge() {
   const config = JSON.parse(readFileSync(join(extracted, ".mcp.json"), "utf8")).mcpServers.agentmemory;
@@ -81,12 +89,7 @@ beforeAll(async () => {
   execFileSync(process.execPath, ["scripts/plugins/package-codex.mjs"], { cwd: root, env: { ...process.env, AGENTMEMORY_PLUGIN_OUT_DIR: pluginOut } });
   const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
   extracted = mkdtempSync(join(tmpdir(), "agentmemory plugin with spaces "));
-  const archive = join(pluginOut, `agentmemory-codex-local-${version}.zip`);
-  if (process.platform === "win32") {
-    execFileSync(windowsTar, ["-xf", archive, "-C", extracted]);
-  } else {
-    execFileSync("unzip", ["-q", archive, "-d", extracted]);
-  }
+  extractZip(join(pluginOut, `agentmemory-codex-local-${version}.zip`), extracted);
   server = createServer(async (req, res) => {
     let text = "";
     for await (const chunk of req) text += chunk;
@@ -270,13 +273,13 @@ describe("Codex release packaging", () => {
   it("excludes lifecycle hooks from the review ZIP but retains MCP and skills", () => {
     const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
     const archive = join(pluginOut, `agentmemory-codex-review-${version}.zip`);
-    const listing = zipOutput(archive);
+    const listing = readZip(archive);
     expect(listing).not.toMatch(/^hooks\//m);
     expect(listing).not.toContain("scripts/session-start.mjs");
     expect(listing).not.toContain("scripts/_capture.mjs");
     expect(listing).toContain(".mcp.json");
     expect(listing).toContain("skills/agentmemory-config/SKILL.md");
-    const manifest = JSON.parse(zipOutput(archive, ".codex-plugin/plugin.json"));
+    const manifest = JSON.parse(readZip(archive, ".codex-plugin/plugin.json"));
     expect(manifest.hooks).toBeUndefined();
     expect(manifest.mcpServers).toBe("./.mcp.json");
   });
@@ -284,17 +287,17 @@ describe("Codex release packaging", () => {
   it("builds a skills-only ZIP with no MCP server, hooks, or scripts for the directory's skills path", () => {
     const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
     const archive = join(pluginOut, `agentmemory-codex-skills-${version}.zip`);
-    const listing = zipOutput(archive);
+    const listing = readZip(archive);
     expect(listing).not.toContain(".mcp.json");
     expect(listing).not.toMatch(/^(hooks|scripts)\//m);
     expect(listing).toContain("skills/agentmemory-config/SKILL.md");
     expect(listing).toContain("README.md");
-    const manifest = JSON.parse(zipOutput(archive, ".codex-plugin/plugin.json"));
+    const manifest = JSON.parse(readZip(archive, ".codex-plugin/plugin.json"));
     expect(manifest.mcpServers).toBeUndefined();
     expect(manifest.hooks).toBeUndefined();
     expect(manifest.author.name).toBe(manifest.interface.developerName);
     expect(manifest.interface.longDescription).toContain("agentmemory connect codex");
-    const agents = zipOutput(archive, "skills/agentmemory-agents/SKILL.md");
+    const agents = readZip(archive, "skills/agentmemory-agents/SKILL.md");
     expect(agents).toContain("default to `codex`");
     expect(agents).not.toContain("default to `claude-code`");
     const shared = readFileSync(join(root, "plugin/skills/agentmemory-agents/SKILL.md"), "utf8");
