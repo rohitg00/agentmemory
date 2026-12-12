@@ -6,9 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EvidenceIndex } from "../src/functions/evidence.js";
 import { registerWorkspaceFunction, workspaceRequest } from "../src/functions/workspace.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
+import { SearchIndex } from "../src/state/search-index.js";
 import type { WorkspaceRecord } from "../src/types.js";
-
-vi.mock("../src/functions/audit.js", () => ({ recordAudit: vi.fn() }));
 
 const tokens = [0, 1, 2].map(() => randomBytes(32).toString("hex"));
 const permissions = ["read", "write", "forget", "export"];
@@ -19,6 +18,7 @@ const trigger = vi.fn();
 let directory: string;
 let invoke: (input: any) => Promise<any>;
 let store: Map<string, Map<string, any>>;
+let auditUnavailable: boolean;
 
 async function configure(allowed = ["read"]) {
   const principals = credentials.map((p, i) => ({
@@ -40,9 +40,11 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "am-access-"));
   vi.stubEnv("AGENTMEMORY_DATA_DIR", directory);
   store = new Map();
+  auditUnavailable = false;
   const kv = {
     async get(scope: string, id: string) { return store.get(scope)?.get(id) ?? null; },
     async set(scope: string, id: string, record: unknown) {
+      if (auditUnavailable && scope.startsWith("mem:audit:")) throw new Error("Audit storage unavailable");
       if (!store.has(scope)) store.set(scope, new Map());
       store.get(scope)!.set(id, record);
     },
@@ -103,6 +105,45 @@ describe("workspace authorization", () => {
     expect((await request(0, { ...search, team })).body.results).toEqual([]);
     expect((await request(0, { ...save, team })).status_code).toBe(410);
     expect((await request(0, { op: "export", team })).body.records).toEqual([]);
+  });
+
+  it("acknowledges committed saves and tombstones during an audit outage but withholds exports", async () => {
+    auditUnavailable = true;
+    const saved = await request(0, save);
+    expect(saved.status_code).toBe(201);
+    const id = saved.body.id;
+    expect((await request(0, save)).body).toEqual({ id, replay: true });
+    expect((await request(0, search)).body.results).toHaveLength(1);
+    await expect(request(0, { op: "export" })).rejects.toThrow("Audit storage unavailable");
+    expect((await request(0, { op: "forget", id })).status_code).toBe(200);
+    expect((await request(0, search)).body.results).toEqual([]);
+    expect((await request(0, save)).status_code).toBe(410);
+  });
+
+  it("redacts JSON credentials before another team member reads or searches the batch", async () => {
+    const secret = randomBytes(20).toString("hex");
+    const content = JSON.stringify({ label: "billing", api_key: secret, nested: { password: 'x"y', access_token: secret } });
+    const team = "atlas";
+    const { id } = (await request(0, { ...save, team, messages: [{ role: "user", content }] })).body;
+    const row = (await request(1, { op: "get", id, team })).body.record;
+    expect(JSON.parse(row.messages[0].content)).toEqual({
+      label: "billing", api_key: "[REDACTED_SECRET]",
+      nested: { password: "[REDACTED_SECRET]", access_token: "[REDACTED_SECRET]" },
+    });
+    expect((await request(1, { ...search, query: secret, team })).body.results).toEqual([]);
+    expect(JSON.stringify((await request(0, { op: "export", team })).body)).not.toContain(secret);
+  });
+
+  it("keeps adjacent team passages within the same writer's session", async () => {
+    await configure(["read", "write"]);
+    const shared = { op: "save", team: "atlas", session: "review" };
+    await request(0, { ...shared, messages: [{ role: "user", content: "billing" }, { role: "assistant", content: "notes" }] });
+    await request(1, { ...shared, messages: [{ role: "user", content: "deployment" }] });
+    const { results } = (await request(0, { ...search, query: "notes", team: "atlas" })).body;
+    expect(results).toMatchObject([
+      { session: "review", author: "p0", content: "notes" },
+      { session: "review", author: "p0", content: "billing", relation: "neighbor" },
+    ]);
   });
 
   it("rechecks a grant after waiting behind a mutation", async () => {
@@ -332,6 +373,21 @@ describe("workspace history", () => {
     expect((await request(0, grouped)).body.results.map((p: any) => p.session)).toEqual(["busy"]);
   });
 
+  it("keeps writers with the same team session label separate in groups and windows", async () => {
+    await configure(["read", "write"]);
+    const shared = { ...save, team, session: "review" };
+    const first = (await request(0, shared)).body.id;
+    await request(1, shared);
+    const grouped = { ...search, team, session: "review", groupBy: "session" };
+    trigger.mockImplementation(({ payload }) => ({ model: "fixture", vectors: payload.texts.map(() => [1]) }));
+    for (const ranking of ["lexical", "hybrid"]) {
+      const hits = (await request(0, { ...grouped, ranking })).body.results;
+      expect(hits.map((hit: any) => hit.author).sort()).toEqual(["p0", "p1"]);
+    }
+    const read = { op: "get", team, id: first, window: { message: 0, before: 2, after: 2 } };
+    expect((await request(0, read)).body.window.passages).toMatchObject([{ author: "p0", session: "review" }]);
+  });
+
   it("keeps time and exclusion filters out of the reusable whole-session index", async () => {
     await request(0, { op: "save", session: "red", messages: [message("Quartz", 0), message("Sapphire", 1)] });
     await request(0, { op: "save", session: "blue", messages: [message("Quartz", 0)] });
@@ -397,6 +453,94 @@ describe("scheduled workspace jobs", () => {
     expect((await request(0, { op: "cancel", id })).status_code).toBe(409);
   });
 
+  it("returns committed receipts and checkpoints when the audit sink fails", async () => {
+    const get = store.get.bind(store);
+    let failures = 0;
+    vi.spyOn(store, "get").mockImplementation(scope => {
+      if (scope.startsWith("mem:audit:")) {
+        failures++;
+        throw new Error("audit unavailable");
+      }
+      return get(scope);
+    });
+    await request(0, schedule);
+    now(2_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    expect(receipt).toBeTruthy();
+    expect((await request(0, claim)).body.job).toBeNull();
+    const checkpoint = { op: "checkpoint", id, receipt, revision: 1, step: 0, progress: "Done", next: "Verify", checks: [] };
+    expect((await request(0, checkpoint)).body.step).toBe(1);
+    expect((await request(0, { op: "check", id, receipt })).body.job.checkpoint.step).toBe(1);
+    expect(failures).toBe(3);
+  });
+
+  it("checks and renews a lease while recall is reading the same project", async () => {
+    await request(0, schedule);
+    now(2_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    let resume!: () => void;
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    const list = vi.spyOn(await import("../src/state/kv.js"), "collectAll").mockImplementationOnce(async () => {
+      await paused;
+      return [];
+    });
+    const reading = request(0, search);
+    try {
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      const operations = Promise.all([request(0, { op: "check", id, receipt }),
+        request(0, { op: "renew", id, receipt, revision: 1, leaseSeconds: 2 })]);
+      let timer: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("lease blocked by recall")), 1500);
+      });
+      const [checked, renewed] = await Promise.race([operations, timeout]).finally(() => clearTimeout(timer));
+      expect(checked.status_code).toBe(200);
+      expect(renewed.body.leaseUntil).toBe(4_000);
+    } finally {
+      resume();
+      await reading;
+    }
+  });
+
+  it("rechecks team permissions after waiting for the queue lock", async () => {
+    const team = "atlas";
+    await configure(["schedule", "run"]);
+    await request(1, { ...schedule, team });
+    now(2_000);
+    const scope = [...store.keys()].find(key => key.endsWith(":jobs"))!;
+    let queued!: Promise<any>;
+    await withKeyedLock(scope, async () => {
+      const lock = vi.spyOn(await import("../src/state/keyed-mutex.js"), "withKeyedLock");
+      queued = request(1, { ...claim, team });
+      await vi.waitFor(() => expect(lock).toHaveBeenCalledWith(scope, expect.any(Function)));
+      await configure([]);
+    });
+    expect((await queued).status_code).toBe(403);
+    await configure(["run"]);
+    expect((await request(1, { ...claim, team })).body.job.attempt).toBe(1);
+  });
+
+  it.each(["ack", "cancel"])("retains the last step without checkpoint content after %s", async op => {
+    await request(0, schedule);
+    now(2_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    await request(0, { op: "steer", id, revision: 1, content: "Review again" });
+    const checkpoint = { op: "checkpoint", id, receipt, revision: 2, step: 0, progress: "Done", next: "Verify", checks: [] };
+    expect((await request(0, checkpoint)).body.step).toBe(1);
+    const ack = { op: "ack", id, receipt, revision: 2, step: 1 };
+    expect((await request(0, op === "ack" ? ack : { op, id })).status_code).toBe(200);
+    expect((await request(0, { op: "status", id })).body.step).toBe(1);
+    const stored = [...store.values()].find(rows => rows.has(id))!.get(id);
+    expect(stored).not.toHaveProperty("checkpoint");
+    expect(stored).not.toHaveProperty("content");
+    if (op === "ack") {
+      now(12_000);
+      expect((await request(0, ack)).body.replay).toBe(true);
+      expect((await request(0, { ...ack, revision: 1 })).status_code).toBe(409);
+      expect((await request(0, { ...ack, step: 0 })).status_code).toBe(409);
+    }
+  });
+
   it("bounds renewals by the original deadline and invalidates cancelled receipts", async () => {
     await request(0, schedule);
     now(3_000);
@@ -452,6 +596,45 @@ describe("source-linked passages", () => {
     return { id, session: id, author: "builder", fingerprint: id, createdAt: "2026-04-10T00:00:00Z",
       messages: texts.map(content => ({ content, role: "user", timestamp: 0 })) };
   }
+
+  it("matches conversation only in workspace content while keeping observation types searchable", () => {
+    const index = new EvidenceIndex([record("a", "billing"), record("b", "the conversation was useful")]);
+    expect(index.search("conversation", 10, false).map(hit => hit.sourceId)).toEqual(["b"]);
+    const observations = new SearchIndex();
+    observations.add({ id: "obs", sessionId: "s", title: "", narrative: "billing", type: "conversation",
+      timestamp: "", facts: [], files: [], concepts: [], importance: 5 });
+    expect(observations.search("conversation")).toMatchObject([{ obsId: "obs" }]);
+  });
+
+  it("keeps a searchable identifier intact at the hard passage boundary", () => {
+    const term = "verifyInvoiceSignature";
+    const text = "x".repeat(890) + ":" + term + ";end";
+    const hits = new EvidenceIndex([record("log", text)]).search(term, 2, false);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].content).toContain(term);
+    expect(text.slice(hits[0].start, hits[0].end)).toBe(hits[0].content);
+  });
+
+  it("still advances past an unpaired surrogate before an oversized identifier", () => {
+    const text = "\ud800" + "z".repeat(905) + " finalprobe";
+    const hits = new EvidenceIndex([record("log", text)]).search("finalprobe", 1, false);
+    expect(hits[0].content).toContain("finalprobe");
+  });
+
+  it("links a leading name and considers exact references before prefix matches fill the limit", () => {
+    const seed = record("a", "Zephyr handles billing");
+    const loose = Array.from({ length: 8 }, (_, i) => record("b" + i, "Zephyrous"));
+    const exact = record("z", "zephyr expires Friday");
+    const hits = new EvidenceIndex([seed, ...loose, exact]).search("billing", 10);
+    expect(hits.map(hit => hit.sourceId)).toEqual(["a", "z"]);
+    expect(hits[1].relation).toBe("reference");
+  });
+
+  it("does not label an identifier prefix or a shared sentence opener as a reference", () => {
+    const seed = record("a", "Use React for billing");
+    const index = new EvidenceIndex([seed, record("b", "Reactive design"), record("c", "Use another tool")]);
+    expect(index.search("billing", 10)).toHaveLength(1);
+  });
 
   it("connects distinct sessions using a name and preserves the supporting date", () => {
     const index = new EvidenceIndex([record("a", "Use Zephyr for billing."), record("b", "Zephyr paused on Friday.")]);

@@ -10,7 +10,7 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 import { collectAll, type StateKV } from "../state/kv.js";
 import { generateId, KV } from "../state/schema.js";
 import type { WorkspaceRecord } from "../types.js";
-import { recordAudit } from "./audit.js";
+import { recordAudit, safeAudit } from "./audit.js";
 import { runJob } from "./workspace-jobs.js";
 import { EvidenceIndex } from "./evidence.js";
 import { stripPrivateData } from "./privacy.js";
@@ -100,7 +100,10 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
     const actor = await principal(tokenHash).catch(() => null);
     if (actor === null) return error(503, "Workspace policy unavailable");
     if (!actor) return error(401, "Unauthorized");
-    const scope = KV.workspace(digest(JSON.stringify([
+    const memoryOp = request.op === "save" || request.op === "get" || request.op === "forget" ||
+      request.op === "search" || request.op === "export";
+    const scopeFor = memoryOp ? KV.workspace : (hash: string) => KV.workspaceJobs(KV.workspace(hash));
+    const scope = scopeFor(digest(JSON.stringify([
       request.team ? "team" : "private", request.team ?? actor.id, request.project,
     ])));
     const checkGrant = async () => {
@@ -146,7 +149,7 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
           ...(summary && { summary }), ...(supersedes && { supersedes }), createdAt: new Date().toISOString() };
         cache.delete(scope);
         await kv.set(scope, id, record);
-        await recordAudit(kv, "remember", "mem::workspace", [id], {}, undefined, actor.id);
+        await safeAudit(kv, "remember", "mem::workspace", [id], {}, undefined, actor.id);
         return { status_code: 201, body: { id, replay: false } };
       }
 
@@ -165,12 +168,12 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
         cache.delete(scope);
         await kv.set(scope, row.id, { id: row.id, forgottenAt: new Date().toISOString(),
           ...(row.supersedes && { supersedes: row.supersedes }) });
-        await recordAudit(kv, "forget", "mem::workspace", [row.id], {}, undefined, actor.id);
+        await safeAudit(kv, "forget", "mem::workspace", [row.id], {}, undefined, actor.id);
         return { status_code: 200, body: { id: row.id } };
       }
 
-      if (request.op !== "search" && request.op !== "export") {
-        return runJob(kv, KV.workspaceJobs(scope), actor.id, request);
+      if (!memoryOp) {
+        return runJob(kv, scope, actor.id, request);
       }
       const snapshot = await history(scope);
       if (request.op === "export") {

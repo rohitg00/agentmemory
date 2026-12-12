@@ -45,21 +45,34 @@ function reciprocalRank(rank: number) {
 function distinctSessions<T extends Passage>(hits: T[]): T[] {
   const seen = new Set<string>();
   return hits.filter(hit => {
-    if (seen.has(hit.session)) return false;
-    seen.add(hit.session);
+    const key = conversationKey(hit);
+    if (seen.has(key)) return false;
+    seen.add(key);
     return true;
   });
 }
 
 const MAX_WIDTH = 900;
+const OPENERS = new Set("and are but can for from how our that the then they this use was what when where which who why you".split(" "));
+
+function conversationKey(record: Pick<WorkspaceRecord, "author" | "session">) {
+  return JSON.stringify([record.author, record.session]);
+}
 
 function* slices(text: string) {
   for (let start = 0; start < text.length;) {
     let end = Math.min(text.length, start + MAX_WIDTH);
     if (end < text.length) {
-      const boundary = Math.max(text.lastIndexOf("\n", end), text.lastIndexOf(" ", end));
-      if (boundary > start + MAX_WIDTH / 2) end = boundary;
       if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+      const chunk = text.slice(start, end);
+      const boundary = Math.max(chunk.lastIndexOf("\n"), chunk.lastIndexOf(" "));
+      if (boundary > MAX_WIDTH / 2) {
+        end = start + boundary;
+      } else if (/[\p{L}\p{N}./\\_-]/u.test(text[end])) {
+        // Keep identifiers intact in compact logs without spaces.
+        const tail = /[\p{L}\p{N}./\\_-]+$/u.exec(chunk);
+        if (tail?.index) end = start + tail.index;
+      }
     }
     yield { start, end, content: text.slice(start, end) };
     start = end;
@@ -74,7 +87,7 @@ function references(text: string, query: string): string[] {
   for (const match of text.matchAll(/[\p{L}\p{N}_-]{3,}/gu)) {
     const word = match[0];
     if (!known.has(word.toLowerCase()) && /[\p{Lu}\p{N}_-]/u.test(word) &&
-        text[match.index + word.length] !== ":" && (match.index > 0 || /[\p{N}_-]/u.test(word))) {
+        text[match.index + word.length] !== ":" && (match.index > 0 || !OPENERS.has(word.toLowerCase()))) {
       names.add(word);
     }
     if (names.size === 6) break;
@@ -84,7 +97,7 @@ function references(text: string, query: string): string[] {
 
 export class EvidenceIndex {
   private readonly vectors = new WorkspaceVectors();
-  private readonly index = new SearchIndex();
+  private readonly index = new SearchIndex({ indexType: false });
   private sessionIndex?: SearchIndex;
   private readonly passages = new Map<string, Passage>();
   private readonly sessions = new Map<string, Passage[]>();
@@ -94,6 +107,7 @@ export class EvidenceIndex {
     const ordered = [...records].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     for (const record of ordered) {
       if (record.forgottenAt) continue;
+      const key = conversationKey(record);
       for (const [message, row] of record.messages.entries()) {
         const date = row.timestamp === undefined ? undefined : new Date(row.timestamp).toISOString();
         for (const slice of slices(row.content)) {
@@ -105,10 +119,10 @@ export class EvidenceIndex {
           this.passages.set(id, passage);
           this.index.add({ id, sessionId: session, title: summary ?? "", narrative: slice.content, type: "conversation",
             timestamp: date ?? record.createdAt, facts: [], files: [], concepts: [], importance: 5 });
-          const timeline = this.sessions.get(session) ?? [];
+          const timeline = this.sessions.get(key) ?? [];
           this.positions.set(id, timeline.length);
           timeline.push(passage);
-          this.sessions.set(session, timeline);
+          this.sessions.set(key, timeline);
         }
       }
     }
@@ -118,7 +132,7 @@ export class EvidenceIndex {
     const id = [sourceId, anchor.message, anchor.start].join(".");
     const passage = this.passages.get(id);
     if (!passage) return;
-    const timeline = this.sessions.get(passage.session)!;
+    const timeline = this.sessions.get(conversationKey(passage))!;
     const at = this.positions.get(id)!;
     const start = Math.max(0, at - anchor.before);
     const end = at + anchor.after + 1;
@@ -126,7 +140,7 @@ export class EvidenceIndex {
   }
 
   private neighbors(p: Passage) {
-    const timeline = this.sessions.get(p.session)!;
+    const timeline = this.sessions.get(conversationKey(p))!;
     const at = this.positions.get(p.id)!;
     return [timeline[at - 1], timeline[at + 1]].filter(Boolean);
   }
@@ -136,7 +150,7 @@ export class EvidenceIndex {
       filters.until === undefined && !filters.exclude?.length;
     let index = reusable ? this.sessionIndex : undefined;
     if (!index) {
-      index = new SearchIndex();
+      index = new SearchIndex({ indexType: false });
       const accepts = scopeFilter(filters);
       for (const [sessionId, timeline] of this.sessions) {
         const eligible = timeline.filter(accepts);
@@ -213,7 +227,12 @@ export class EvidenceIndex {
         if (rank > 1) continue;
         const names = references(seed.content, query);
         if (!names.length) continue;
-        const links = this.index.search(names.join(" "), 6, "all", accepts).filter(row => row.obsId !== seed.id);
+        const exact = new Set(names.map(word => word.toLowerCase()));
+        const links = this.index.search(names.join(" "), 6, "all", id => {
+          if (id === seed.id || !accepts(id)) return false;
+          const words = this.passages.get(id)!.content.toLowerCase().match(/[\p{L}\p{N}_-]+/gu);
+          return words?.some(word => exact.has(word)) ?? false;
+        });
         for (const [i, link] of links.entries()) {
           promote(link.obsId, weight * 0.7 * (link.score / links[0].score) / (1 + i * 0.3), seed.id, "reference");
         }
@@ -228,7 +247,7 @@ export class EvidenceIndex {
     const best = distinctSessions(hits);
     if (best.length > 1) {
       const sessions = this.sessionScores(query, filters);
-      for (const [rank, hit] of best.entries()) hit.score = reciprocalRank(rank) + (sessions.get(hit.session) ?? 0);
+      for (const [rank, hit] of best.entries()) hit.score = reciprocalRank(rank) + (sessions.get(conversationKey(hit)) ?? 0);
       best.sort((a, b) => b.score - a.score);
     }
     return best.slice(0, limit);

@@ -16,7 +16,13 @@ type Operation = {
   responses: Record<string, unknown>;
   security?: unknown[];
 };
-type Spec = { openapi: string; servers: Array<{ url: string }>; security: unknown[]; paths: Record<string, Record<string, Operation>> };
+type Spec = {
+  openapi: string;
+  servers: Array<{ url: string }>;
+  security: unknown[];
+  components: { securitySchemes: Record<string, unknown> };
+  paths: Record<string, Record<string, Operation>>;
+};
 
 function operations(spec: Spec): Array<[string, string, Operation]> {
   return Object.entries(spec.paths).flatMap(([path, item]) => Object.entries(item).map(([method, op]): [string, string, Operation] => [method, path, op]));
@@ -65,23 +71,39 @@ describe("website OpenAPI description", () => {
     ]);
     expect(spec.paths["/agentmemory/slot/replace"].post.requestBody?.content["application/json"].schema.required).toEqual(["content", "label"]);
     const workspace = spec.paths["/agentmemory/workspace"].post;
-    expect(workspace.security).toBeUndefined();
+    expect(spec.components.securitySchemes.workspaceBearerAuth).toMatchObject({
+      type: "http", scheme: "bearer", description: expect.stringContaining("workspaces.json"),
+    });
+    expect(workspace.security).toEqual([{ workspaceBearerAuth: [] }]);
     expect(workspace.description).toContain("workspace bearer token");
     expect(workspace.requestBody).toMatchObject({ required: true });
     expect(JSON.stringify(workspace.requestBody)).toContain('"const":"checkpoint"');
     expect(Object.keys(workspace.responses)).toEqual(expect.arrayContaining(["201", "401", "403", "409", "410"]));
     const restricted = spec.paths["/agentmemory/workspace/mcp"];
-    expect(restricted.post.security).toBeUndefined();
+    for (const op of Object.values(restricted)) expect(op.security).toEqual([{ workspaceBearerAuth: [] }]);
+    expect(restricted.post.responses).toHaveProperty("413");
     expect(restricted.post.description).toContain("workspace bearer token");
     expect(restricted.get.responses).toHaveProperty("405");
     expect(restricted.delete.responses).toHaveProperty("405");
     const mcp = spec.paths["/agentmemory/mcp"];
+    expect(mcp.post.security).toBeUndefined();
     expect(restricted.post.requestBody).toEqual(mcp.post.requestBody);
+    expect(restricted.post.parameters).toEqual(mcp.post.parameters);
+    expect(mcp.post.parameters).toMatchObject([
+      {
+        name: "MCP-Protocol-Version", in: "header", required: false,
+        schema: { enum: expect.arrayContaining(["2026-07-28", "2025-03-26"]) },
+        description: expect.stringContaining('params._meta["io.modelcontextprotocol/protocolVersion"]'),
+      },
+      { name: "Mcp-Method", in: "header", required: false, description: expect.stringContaining("JSON-RPC method") },
+      { name: "Mcp-Name", in: "header", required: false, description: expect.stringMatching(/params.name.*params.uri/) },
+    ]);
     expect(Object.keys(mcp.post.responses)).toEqual(expect.arrayContaining(["200", "202"]));
     expect(Object.keys(mcp.get.responses)).toContain("405");
     const mcpBody = JSON.stringify(mcp.post.requestBody);
     expect(mcpBody).toContain('"enum":["initialize","server/discover"]');
     expect(mcpBody).toContain("io.modelcontextprotocol/protocolVersion");
+    expect(mcpBody).toContain("io.modelcontextprotocol/clientCapabilities");
     expect(mcp.post.responses["400"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
     expect(mcp.get.responses["405"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
     expect(mcp.post.responses["401"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } }));

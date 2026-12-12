@@ -14,7 +14,7 @@ Generate a different random token per principal in a secret manager. Pass it thr
 node -e 'const token = process.env.AM_WORKSPACE_TOKEN; if (!token || token.length < 32) process.exit(1); console.log(require("node:crypto").createHash("sha256").update(token).digest("hex"))'
 ```
 
-Replace both placeholders below with distinct lowercase hex digests. Use a temporary file with mode 0600 and rename it into place. The worker reads the policy on each request and rechecks it after waiting for the project lock. To revoke a principal, remove it. To rotate a token, keep the ID and replace the digest. Never reassign an ID to a different person. Optional `expiresAt` is Unix time in milliseconds.
+Replace both placeholders below with distinct lowercase hex digests. Use a temporary file with mode 0600 and rename it into place. The worker reads the policy on each request and rechecks it after acquiring the project's memory or job queue lock. A slow memory lookup leaves the queue free for lease checks and renewals. To revoke a principal, remove it. To rotate a token, keep the ID and replace the digest. Never reassign an ID to a different person. Optional `expiresAt` is Unix time in milliseconds.
 
 ```json
 {
@@ -156,13 +156,15 @@ Send each operation to the workspace endpoint with the same project and team. Re
 | `renew` | `run` | Send `id`, `receipt`, `revision` and `leaseSeconds`. Renewal cannot move the original deadline. |
 | `checkpoint` | `run` | Send `id`, `receipt`, `revision`, current `step`, `progress`, `next` and `checks`. Each check has a unique `name`, boolean `passed` and nonempty `evidence`. The server increments the step. Save observed outcomes and artifact references. Exclude secrets, transcripts and private reasoning. |
 | `steer` | `steer` | Send `id`, current `revision`, replacement `content` and optionally replacement `requirements`. Existing progress stays tagged with its old revision. The job keeps its original deadline. |
-| `ack` | `run` | Send `id`, `receipt`, `revision` and `step`. Completion requires an active lease, the latest step, no failed checks and passing evidence for all required names under the current revision. Retrying a completed receipt is safe. |
+| `ack` | `run` | Send `id`, `receipt`, `revision` and `step`. Completion requires an active lease, the latest step, no failed checks and passing evidence for all required names under the current revision. Replay requires the original worker, receipt, revision and step, even after lease expiry. |
 | `cancel` | `cancel` | Send `id`. The server invalidates the current receipt and stops redelivery. |
 | `status` | `read` | Send `id` for state, attempt count, revision, step and dates. Responses omit job contents and receipts. |
 
 A lost worker's lease eventually expires. The next worker receives a fresh receipt and the previous checkpoint. A stale revision or step returns 409. Re-read with `check` before retrying. Never acknowledge a check that has not run. A worker supplies its own evidence, so use independent validation for consequential actions.
 
-Delivery is at least once within the execution window when workers keep polling. Use the job ID as the downstream idempotency key. A check and an external action cannot form one transaction. Cancellation cannot undo an effect already sent. Completion and cancellation discard the instruction and checkpoint. Expiration prevents delivery and does not erase stored data. This queue scans the project's job records on claim and fits modest local deployments.
+Workers may receive a job more than once during its execution window. Use the job ID as the downstream idempotency key. A check and an external action cannot form one transaction. Cancellation cannot undo an effect already sent. Completion and cancellation discard the instruction and checkpoint contents and retain the final step number. Expiration prevents delivery and does not erase stored data. This queue scans the project's job records on claim and fits modest local deployments.
+
+A successful response means the state worker accepted the transition. The [default file store](reliability/state-storage.md) normally flushes every two seconds. A crash before the next flush can lose a new job, roll back a checkpoint or make a cancelled or completed job eligible for delivery again. Keep an independent record of consequential actions and reconcile it after a crash before resuming workers. Audit logging is best effort.
 
 Run `node --import tsx eval/runner/workspace-jobs.ts` after building for a full handoff with simultaneous claims, a failed check, revised acceptance criteria, restart, redelivery and cancellation.
 

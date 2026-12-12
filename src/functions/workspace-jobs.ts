@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { timingSafeCompare } from "../auth.js";
 import { collectAll, type StateKV } from "../state/kv.js";
 import type { WorkspaceJob } from "../types.js";
-import { recordAudit } from "./audit.js";
+import { safeAudit } from "./audit.js";
 import { stripPrivateData } from "./privacy.js";
 import type { JobRequest } from "./workspace-schema.js";
 
@@ -29,13 +29,13 @@ function snapshot(job: WorkspaceJob) {
     attempt: job.attempts, leaseUntil: job.lease?.until, expiresAt: job.expiresAt };
 }
 
-// The workspace holds its project lock across authorization, selection and
+// The workspace holds its queue lock across authorization, selection and
 // persistence. A transition replaces one record, including its current lease.
 export async function runJob(kv: StateKV, scope: string, actor: string, request: JobRequest) {
   const persist = async (job: WorkspaceJob) => {
     await kv.set(scope, job.id, job);
     const operation = request.op === "schedule" ? "action_create" : "action_update";
-    await recordAudit(kv, operation, "mem::workspace", [job.id], { transition: request.op }, undefined, actor);
+    await safeAudit(kv, operation, "mem::workspace", [job.id], { transition: request.op }, undefined, actor);
   };
   if (request.op === "schedule") {
     const id = "job_" + fingerprint([scope, actor, request.eventId]);
@@ -73,16 +73,17 @@ export async function runJob(kv: StateKV, scope: string, actor: string, request:
   if (!job) return reject(404, "Job not found");
   const now = Date.now();
   const current = state(job, now);
+  const step = job.checkpoint?.step ?? job.finalStep ?? 0;
   if (request.op === "status") {
     return { status_code: 200, body: { id: job.id, state: current, runAt: job.runAt, expiresAt: job.expiresAt,
-      revision: job.revision, step: job.checkpoint?.step ?? 0, attempts: job.attempts,
+      revision: job.revision, step, attempts: job.attempts,
       completedAt: job.completedAt, cancelledAt: job.cancelledAt } };
   }
   if (request.op === "cancel") {
     if (current === "cancelled") return { status_code: 200, body: { id: job.id, replay: true } };
     if (current === "expired" || current === "completed") return reject(409, "Job already closed");
     const { content: _content, checkpoint: _checkpoint, lease: _lease, ...rest } = job;
-    await persist({ ...rest, cancelledAt: now });
+    await persist({ ...rest, cancelledAt: now, finalStep: step });
     return { status_code: 200, body: { id: job.id, state: "cancelled" } };
   }
   if (request.op === "steer") {
@@ -98,6 +99,9 @@ export async function runJob(kv: StateKV, scope: string, actor: string, request:
     return reject(409, "No matching lease");
   }
   if (request.op === "ack" && current === "completed") {
+    if (job.revision !== request.revision || job.finalStep !== request.step) {
+      return reject(409, "Acknowledgement does not match completed job");
+    }
     return { status_code: 200, body: { id: job.id, replay: true } };
   }
   if (current !== "leased") return reject(409, "Lease no longer active");
@@ -108,7 +112,7 @@ export async function runJob(kv: StateKV, scope: string, actor: string, request:
     await persist({ ...job, lease: { ...job.lease, until } });
     return { status_code: 200, body: { id: job.id, leaseUntil: until } };
   }
-  if ((job.checkpoint?.step ?? 0) !== request.step) return reject(409, "Stale checkpoint");
+  if (step !== request.step) return reject(409, "Stale checkpoint");
   if (request.op === "checkpoint") {
     const checkpoint = { step: request.step + 1, revision: job.revision, worker: actor, savedAt: now,
       progress: stripPrivateData(request.progress), next: stripPrivateData(request.next),
@@ -123,6 +127,6 @@ export async function runJob(kv: StateKV, scope: string, actor: string, request:
     return reject(409, "Current checks incomplete");
   }
   const { content: _content, checkpoint: _checkpoint, ...rest } = job;
-  await persist({ ...rest, completedAt: now });
+  await persist({ ...rest, completedAt: now, finalStep: step });
   return { status_code: 200, body: { id: job.id, state: "completed" } };
 }
