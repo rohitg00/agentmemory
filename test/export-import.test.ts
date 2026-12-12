@@ -5,6 +5,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { registerMeshFunction } from "../src/functions/mesh.js";
 import { VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
@@ -217,6 +218,29 @@ describe("Export/Import Functions", () => {
 
     const memHit = idx.search("postgres pooling");
     expect(memHit.some((r) => r.obsId === "mem_imported")).toBe(true);
+  });
+
+  it("keeps a newer mesh revision that arrives while later collections are restored", async () => {
+    registerMeshFunction(sdk as never, kv as never);
+    const backup = { ...testMemory, title: "Redis", content: "Redis configuration", project: "old" };
+    const newer = { ...backup, title: "Valkey", content: "Valkey configuration", project: "new",
+      updatedAt: "2026-04-10T00:00:00Z" };
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.lessons) {
+        const result = await sdk.trigger("mem::mesh-receive", { memories: [newer] });
+        expect(result).toMatchObject({ success: true, accepted: 1 });
+      }
+      return write(scope, key, value);
+    });
+    await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+      memories: [backup], summaries: [], lessons: [testLesson],
+    } });
+    expect(await kv.get(KV.memories, backup.id)).toMatchObject(newer);
+    const index = getSearchIndex();
+    expect(index.search("Valkey", 5, "memory", index.scopeFilter("new"))).toMatchObject([{ obsId: backup.id }]);
+    expect(index.search("Redis", 5, "memory")).toEqual([]);
   });
 
   it("restores the remaining collections before starting potentially slow embeddings", async () => {

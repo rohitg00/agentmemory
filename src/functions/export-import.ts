@@ -38,6 +38,7 @@ import {
   unindexObservationSession,
 } from "../state/obs-index.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
+import type { SearchIndexRevision } from "../state/search-index.js";
 import { VERSION } from "../version.js";
 import { recordAudit } from "./audit.js";
 import {
@@ -460,7 +461,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         ...importData.summaries.map((summary) => summary.sessionId), ...replaceSessions.map((session) => session.id)]
         .map((id) => `obs:${id}`);
       const indexObs: CompressedObservation[] = [];
-      const indexMems: Memory[] = [];
+      const indexMems = new Map<Memory, SearchIndexRevision>();
       const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
@@ -634,26 +635,28 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         const preflightError = await writeSessions();
         if (preflightError) return preflightError;
 
-        await runChunked(importData.memories, async (memory) => {
-          if (strategy === "skip") {
-            const existing = await kv
-              .get<Memory>(KV.memories, memory.id)
-              .catch(() => null);
-            if (existing) {
-              stats.skipped++;
-              return;
+        await runChunked(importData.memories, memory =>
+          withKeyedLock(`mem:memory:${memory.id}`, async () => {
+            if (strategy === "skip") {
+              const existing = await kv
+                .get<Memory>(KV.memories, memory.id)
+                .catch(() => null);
+              if (existing) {
+                stats.skipped++;
+                return;
+              }
             }
-          }
-          // Older exports + hand-edited dumps can omit this field.
-          if (!Array.isArray(memory.sessionIds)) {
-            memory.sessionIds = [];
-          }
-          memory.origin = importOrigin(memory.origin, memory.createdAt);
-          await kv.set(KV.memories, memory.id, memory);
-          stats.memories++;
-          if (memory.isLatest === false) unindexMemory(memory.id);
-          else indexMems.push(memory);
-        });
+            // Older exports + hand-edited dumps can omit this field.
+            if (!Array.isArray(memory.sessionIds)) {
+              memory.sessionIds = [];
+            }
+            memory.origin = importOrigin(memory.origin, memory.createdAt);
+            await kv.set(KV.memories, memory.id, memory);
+            stats.memories++;
+            if (memory.isLatest === false) unindexMemory(memory.id);
+            else indexMems.set(memory, getSearchIndex().watchRevision(memory.id));
+          }),
+        );
 
         if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
           const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
@@ -819,13 +822,20 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       } finally {
         // Keep slow embeddings behind all restore writes. runChunked settles
         // siblings before throwing, so these lists contain only committed rows.
-        if (indexObs.length || indexMems.length) {
+        if (indexObs.length || indexMems.size) {
           try {
-            await indexRecords(indexObs, indexMems);
+            // A sync or deletion during the restore owns the newer search entry.
+            const current: Memory[] = [];
+            for (const [memory, revision] of indexMems) {
+              if (revision.isCurrent()) current.push(memory);
+            }
+            await indexRecords(indexObs, current);
           } catch (err) {
             logger.warn("Import indexing failed; restart rebuild will recover", {
               error: err instanceof Error ? err.message : String(err),
             });
+          } finally {
+            for (const revision of indexMems.values()) revision.release();
           }
         }
       }
