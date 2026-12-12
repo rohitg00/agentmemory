@@ -1,3 +1,5 @@
+import { workspaceTools } from "./workspace-tools.js";
+
 export type McpToolAnnotations = {
   readOnlyHint: boolean;
   destructiveHint: boolean;
@@ -12,6 +14,7 @@ export type McpToolDef = {
     type: "object";
     properties: Record<string, { type: string; description: string; enum?: string[]; items?: { type: string } }>;
     required?: string[];
+    additionalProperties?: boolean;
   };
   annotations?: McpToolAnnotations;
 };
@@ -1088,7 +1091,8 @@ export const ESSENTIAL_TOOLS = new Set([
   "memory_reflect",
 ]);
 
-export function getAllTools(): McpToolDef[] {
+export function getAllTools(mode?: "workspace"): McpToolDef[] {
+  if (mode === "workspace") return workspaceTools();
   return [
     ...CORE_TOOLS,
     ...V040_TOOLS,

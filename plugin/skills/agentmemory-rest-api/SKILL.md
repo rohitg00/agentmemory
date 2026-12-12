@@ -31,14 +31,18 @@ curl -fsS -X POST http://localhost:3111/agentmemory/smart-search \
 
 ## Auth
 
-Every endpoint except liveness requires `Authorization: Bearer <secret>`, including on localhost. The server always has a secret: `AGENTMEMORY_SECRET` when you set one, otherwise one it generates at first start. Requests without the header get `401`. Liveness is public. The example uses an explicit environment secret or the generated local secret file; if the daemon uses a secret from its `.env`, load that value locally without displaying it. For a remote daemon, require an explicit credential for that endpoint and HTTPS. Never forward a local-file secret or follow an authenticated redirect to another host. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+Liveness is public. For personal operations, send `Authorization: Bearer <secret>`. The server uses `AGENTMEMORY_SECRET` when configured or generates a secret at first start. If the daemon uses a secret from its `.env`, load that value locally without displaying it.
+
+For private and team workspaces, use `POST /agentmemory/workspace` with a separate bearer token provisioned for that principal. A required `project` and optional `team` scope each operation. Omit `team` for private memory. A team grant is specific to the requested action.
+
+For a remote daemon, require an explicit credential for that endpoint and HTTPS. Never forward a local-file secret or follow an authenticated redirect to another host. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ## Conventions
 
 - Save returns `201`, reads return `200`, validation errors return `400`.
 - Use documented fields only. A successful response does not prove an unsupported field was applied.
 - `GET /agentmemory/sessions` filters by `startedAfter`, `startedBefore`, `endedAfter` and `endedBefore`. `GET /agentmemory/status` reports `index.vectorBackfillReason` when the vector backfill is paused.
-- MCP clients that connect by URL use `POST /agentmemory/mcp` (MCP Streamable HTTP) with the same bearer secret.
+- Streamable HTTP clients use `POST /agentmemory/mcp` with the server secret or `POST /agentmemory/workspace/mcp` with a workspace token.
 - The REST port defaults to `3111` and is configurable with `--port` or `--instance`. The viewer defaults to `3113`; the internal engine WebSocket defaults to `49134`.
 
 ## See also

@@ -64,7 +64,19 @@ describe("website OpenAPI description", () => {
       { required: ["all"], properties: { all: { const: true } } },
     ]);
     expect(spec.paths["/agentmemory/slot/replace"].post.requestBody?.content["application/json"].schema.required).toEqual(["content", "label"]);
+    const workspace = spec.paths["/agentmemory/workspace"].post;
+    expect(workspace.security).toBeUndefined();
+    expect(workspace.description).toContain("workspace bearer token");
+    expect(workspace.requestBody).toMatchObject({ required: true });
+    expect(JSON.stringify(workspace.requestBody)).toContain('"const":"checkpoint"');
+    expect(Object.keys(workspace.responses)).toEqual(expect.arrayContaining(["201", "401", "403", "409", "410"]));
+    const restricted = spec.paths["/agentmemory/workspace/mcp"];
+    expect(restricted.post.security).toBeUndefined();
+    expect(restricted.post.description).toContain("workspace bearer token");
+    expect(restricted.get.responses).toHaveProperty("405");
+    expect(restricted.delete.responses).toHaveProperty("405");
     const mcp = spec.paths["/agentmemory/mcp"];
+    expect(restricted.post.requestBody).toEqual(mcp.post.requestBody);
     expect(Object.keys(mcp.post.responses)).toEqual(expect.arrayContaining(["200", "202"]));
     expect(Object.keys(mcp.get.responses)).toContain("405");
     const mcpBody = JSON.stringify(mcp.post.requestBody);

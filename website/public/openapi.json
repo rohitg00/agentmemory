@@ -12859,18 +12859,576 @@
       "post": {
         "operationId": "postWorkspace",
         "summary": "POST /agentmemory/workspace",
-        "description": "POST /agentmemory/workspace. Handled by the iii function `api::workspace`, which calls `mem::workspace`. Requires the bearer secret.",
+        "description": "POST /agentmemory/workspace. Handled by the iii function `api::workspace`, which calls `mem::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
         "tags": [
           "workspace"
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": true
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "schedule"
+                      },
+                      "eventId": {
+                        "type": "string",
+                        "maxLength": 512
+                      },
+                      "runAt": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 8640000000000000
+                      },
+                      "expiresAt": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 8640000000000000
+                      },
+                      "content": {
+                        "type": "string",
+                        "maxLength": 32000
+                      },
+                      "requirements": {
+                        "default": [],
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                        }
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "op",
+                      "eventId",
+                      "runAt",
+                      "expiresAt",
+                      "content"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "claim"
+                      },
+                      "leaseSeconds": {
+                        "default": 60,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3600
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "op"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^job_[0-9a-f]{64}$"
+                      },
+                      "receipt": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "check"
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "id",
+                      "receipt",
+                      "op"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^job_[0-9a-f]{64}$"
+                      },
+                      "receipt": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "renew"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "leaseSeconds": {
+                        "default": 60,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3600
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "id",
+                      "receipt",
+                      "op",
+                      "revision"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^job_[0-9a-f]{64}$"
+                      },
+                      "receipt": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "checkpoint"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "step": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "progress": {
+                        "type": "string",
+                        "maxLength": 4096
+                      },
+                      "next": {
+                        "type": "string",
+                        "maxLength": 4096
+                      },
+                      "checks": {
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                            },
+                            "passed": {
+                              "type": "boolean"
+                            },
+                            "evidence": {
+                              "type": "string",
+                              "maxLength": 2048
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "passed",
+                            "evidence"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "id",
+                      "receipt",
+                      "op",
+                      "revision",
+                      "step",
+                      "progress",
+                      "next",
+                      "checks"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^job_[0-9a-f]{64}$"
+                      },
+                      "receipt": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "ack"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "step": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "id",
+                      "receipt",
+                      "op",
+                      "revision",
+                      "step"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^job_[0-9a-f]{64}$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "steer"
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "content": {
+                        "type": "string",
+                        "maxLength": 32000
+                      },
+                      "requirements": {
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                        }
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "id",
+                      "op",
+                      "revision",
+                      "content"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^job_[0-9a-f]{64}$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "cancel"
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "id",
+                      "op"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^job_[0-9a-f]{64}$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "status"
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "id",
+                      "op"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "save"
+                      },
+                      "messages": {
+                        "minItems": 1,
+                        "maxItems": 512,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "role": {
+                              "type": "string",
+                              "maxLength": 64
+                            },
+                            "content": {
+                              "type": "string",
+                              "maxLength": 128000
+                            },
+                            "timestamp": {
+                              "type": "integer",
+                              "minimum": -8640000000000000,
+                              "maximum": 8640000000000000
+                            }
+                          },
+                          "required": [
+                            "role",
+                            "content"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "session": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "eventId": {
+                        "type": "string",
+                        "maxLength": 512
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "op",
+                      "messages"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "search"
+                      },
+                      "query": {
+                        "type": "string",
+                        "maxLength": 4096
+                      },
+                      "limit": {
+                        "default": 10,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100
+                      },
+                      "expand": {
+                        "default": true,
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "op",
+                      "query"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "get"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "op",
+                      "id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "forget"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "op",
+                      "id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "team": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "op": {
+                        "type": "string",
+                        "const": "export"
+                      }
+                    },
+                    "required": [
+                      "project",
+                      "op"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
               }
             }
           }
@@ -12878,6 +13436,16 @@
         "responses": {
           "200": {
             "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -12916,6 +13484,36 @@
               }
             }
           },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "HTTP 410",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Payload too large",
             "content": {
@@ -12938,6 +13536,274 @@
           },
           "503": {
             "description": "Unavailable or feature disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agentmemory/workspace/mcp": {
+      "delete": {
+        "operationId": "deleteWorkspaceMcp",
+        "summary": "DELETE /agentmemory/workspace/mcp",
+        "description": "DELETE /agentmemory/workspace/mcp. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
+        "tags": [
+          "workspace"
+        ],
+        "responses": {
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Method not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonRpcError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "getWorkspaceMcp",
+        "summary": "GET /agentmemory/workspace/mcp",
+        "description": "GET /agentmemory/workspace/mcp. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
+        "tags": [
+          "workspace"
+        ],
+        "responses": {
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Method not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonRpcError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postWorkspaceMcp",
+        "summary": "POST /agentmemory/workspace/mcp",
+        "description": "POST /agentmemory/workspace/mcp. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
+        "tags": [
+          "workspace"
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "One JSON-RPC message. A JSON array batch is accepted only when the MCP-Protocol-Version header is absent or 2025-03-26. A notification such as notifications/initialized gets 202 with an empty body.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "description": "JSON-RPC 2.0 message: a request with an id, a notification without one, or a client response.",
+                    "properties": {
+                      "jsonrpc": {
+                        "const": "2.0"
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "integer"
+                        ]
+                      },
+                      "method": {
+                        "type": "string"
+                      },
+                      "params": {
+                        "type": "object"
+                      },
+                      "result": {},
+                      "error": {
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "jsonrpc"
+                    ]
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "allOf": [
+                        {
+                          "type": "object",
+                          "description": "JSON-RPC 2.0 message: a request with an id, a notification without one, or a client response.",
+                          "properties": {
+                            "jsonrpc": {
+                              "const": "2.0"
+                            },
+                            "id": {
+                              "type": [
+                                "string",
+                                "integer"
+                              ]
+                            },
+                            "method": {
+                              "type": "string"
+                            },
+                            "params": {
+                              "type": "object"
+                            },
+                            "result": {},
+                            "error": {
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "jsonrpc"
+                          ]
+                        },
+                        {
+                          "not": {
+                            "required": [
+                              "method"
+                            ],
+                            "properties": {
+                              "method": {
+                                "enum": [
+                                  "initialize",
+                                  "server/discover"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "not": {
+                            "required": [
+                              "params"
+                            ],
+                            "properties": {
+                              "params": {
+                                "required": [
+                                  "_meta"
+                                ],
+                                "properties": {
+                                  "_meta": {
+                                    "required": [
+                                      "io.modelcontextprotocol/protocolVersion"
+                                    ],
+                                    "properties": {
+                                      "io.modelcontextprotocol/protocolVersion": {}
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      ],
+                      "description": "Legacy batch entry. initialize and modern-protocol calls are rejected inside a batch."
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonRpcError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be application/json",
             "content": {
               "application/json": {
                 "schema": {

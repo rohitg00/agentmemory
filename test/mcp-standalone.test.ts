@@ -50,6 +50,22 @@ const fetchTrap = vi.fn(async (url: unknown) => {
 });
 
 describe("Tools Registry", () => {
+  it("keeps the restricted workspace schema separate from the personal tool list", () => {
+    const restricted = getAllTools("workspace");
+    expect(restricted).toHaveLength(14);
+    expect(restricted.every(t => t.name.startsWith("workspace_"))).toBe(true);
+    expect(getAllTools().some(t => t.name.startsWith("workspace_"))).toBe(false);
+    for (const tool of restricted) {
+      expect(tool.inputSchema.required).toContain("project");
+      expect(tool.inputSchema.properties).not.toHaveProperty("op");
+      expect(tool.inputSchema.properties).not.toHaveProperty("author");
+    }
+    const save = restricted.find(t => t.name === "workspace_save")!;
+    expect(save.inputSchema.required).toContain("messages");
+    expect(save.inputSchema.properties.messages.items?.type).toBe("object");
+    expect(restricted.find(t => t.name === "workspace_forget")!.annotations?.destructiveHint).toBe(true);
+  });
+
   it("getAllTools returns all tools with unique names", () => {
     const tools = getAllTools();
     expect(tools.length).toBeGreaterThanOrEqual(41);
