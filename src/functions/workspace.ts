@@ -102,7 +102,10 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
     const actor = await principal(tokenHash).catch(() => null);
     if (actor === null) return error(503, "Workspace policy unavailable");
     if (!actor) return error(401, "Unauthorized");
-    const scope = KV.workspace(digest(JSON.stringify([
+    const memoryOp = request.op === "save" || request.op === "get" || request.op === "forget" ||
+      request.op === "search" || request.op === "export";
+    const scopeFor = memoryOp ? KV.workspace : (hash: string) => KV.workspaceJobs(KV.workspace(hash));
+    const scope = scopeFor(digest(JSON.stringify([
       request.team ? "team" : "private", request.team ?? actor.id, request.project,
     ])));
     return withKeyedLock(scope, async () => {
@@ -149,8 +152,8 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
         return { status_code: 200, body: { id: row.id } };
       }
 
-      if (request.op !== "search" && request.op !== "export") {
-        return runJob(kv, KV.workspaceJobs(scope), actor.id, request);
+      if (!memoryOp) {
+        return runJob(kv, scope, actor.id, request);
       }
       const records = async () => (await collectAll<WorkspaceRecord>(kv, scope)).filter(r => !r.forgottenAt);
       if (request.op === "export") {

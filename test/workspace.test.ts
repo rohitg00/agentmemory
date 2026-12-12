@@ -8,8 +8,6 @@ import { registerWorkspaceFunction, workspaceRequest } from "../src/functions/wo
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import type { WorkspaceRecord } from "../src/types.js";
 
-vi.mock("../src/functions/audit.js", () => ({ recordAudit: vi.fn() }));
-
 const tokens = [0, 1, 2].map(() => randomBytes(32).toString("hex"));
 const permissions = ["read", "write", "forget", "export"];
 const credentials = tokens.map((token, i) => ({
@@ -166,6 +164,94 @@ describe("scheduled workspace jobs", () => {
     expect((await request(0, { ...ack, receipt: next.receipt })).body.replay).toBe(true);
     expect((await request(0, claim)).body.job).toBeNull();
     expect((await request(0, { op: "cancel", id })).status_code).toBe(409);
+  });
+
+  it("returns committed receipts and checkpoints when the audit sink fails", async () => {
+    const get = store.get.bind(store);
+    let failures = 0;
+    vi.spyOn(store, "get").mockImplementation(scope => {
+      if (scope.startsWith("mem:audit:")) {
+        failures++;
+        throw new Error("audit unavailable");
+      }
+      return get(scope);
+    });
+    await request(0, schedule);
+    now(2_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    expect(receipt).toBeTruthy();
+    expect((await request(0, claim)).body.job).toBeNull();
+    const checkpoint = { op: "checkpoint", id, receipt, revision: 1, step: 0, progress: "Done", next: "Verify", checks: [] };
+    expect((await request(0, checkpoint)).body.step).toBe(1);
+    expect((await request(0, { op: "check", id, receipt })).body.job.checkpoint.step).toBe(1);
+    expect(failures).toBe(3);
+  });
+
+  it("checks and renews a lease while recall is reading the same project", async () => {
+    await request(0, schedule);
+    now(2_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    let resume!: () => void;
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    const list = vi.spyOn(await import("../src/state/kv.js"), "collectAll").mockImplementationOnce(async () => {
+      await paused;
+      return [];
+    });
+    const reading = request(0, search);
+    try {
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      const operations = Promise.all([request(0, { op: "check", id, receipt }),
+        request(0, { op: "renew", id, receipt, revision: 1, leaseSeconds: 2 })]);
+      let timer: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("lease blocked by recall")), 1500);
+      });
+      const [checked, renewed] = await Promise.race([operations, timeout]).finally(() => clearTimeout(timer));
+      expect(checked.status_code).toBe(200);
+      expect(renewed.body.leaseUntil).toBe(4_000);
+    } finally {
+      resume();
+      await reading;
+    }
+  });
+
+  it("rechecks team permissions after waiting for the queue lock", async () => {
+    const team = "atlas";
+    await configure(["schedule", "run"]);
+    await request(1, { ...schedule, team });
+    now(2_000);
+    const scope = [...store.keys()].find(key => key.endsWith(":jobs"))!;
+    let queued!: Promise<any>;
+    await withKeyedLock(scope, async () => {
+      const lock = vi.spyOn(await import("../src/state/keyed-mutex.js"), "withKeyedLock");
+      queued = request(1, { ...claim, team });
+      await vi.waitFor(() => expect(lock).toHaveBeenCalledWith(scope, expect.any(Function)));
+      await configure([]);
+    });
+    expect((await queued).status_code).toBe(403);
+    await configure(["run"]);
+    expect((await request(1, { ...claim, team })).body.job.attempt).toBe(1);
+  });
+
+  it.each(["ack", "cancel"])("retains the last step without checkpoint content after %s", async op => {
+    await request(0, schedule);
+    now(2_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    await request(0, { op: "steer", id, revision: 1, content: "Review again" });
+    const checkpoint = { op: "checkpoint", id, receipt, revision: 2, step: 0, progress: "Done", next: "Verify", checks: [] };
+    expect((await request(0, checkpoint)).body.step).toBe(1);
+    const ack = { op: "ack", id, receipt, revision: 2, step: 1 };
+    expect((await request(0, op === "ack" ? ack : { op, id })).status_code).toBe(200);
+    expect((await request(0, { op: "status", id })).body.step).toBe(1);
+    const stored = [...store.values()].find(rows => rows.has(id))!.get(id);
+    expect(stored).not.toHaveProperty("checkpoint");
+    expect(stored).not.toHaveProperty("content");
+    if (op === "ack") {
+      now(12_000);
+      expect((await request(0, ack)).body.replay).toBe(true);
+      expect((await request(0, { ...ack, revision: 1 })).status_code).toBe(409);
+      expect((await request(0, { ...ack, step: 0 })).status_code).toBe(409);
+    }
   });
 
   it("bounds renewals by the original deadline and invalidates cancelled receipts", async () => {
