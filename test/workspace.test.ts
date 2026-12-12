@@ -233,6 +233,24 @@ describe("source-linked passages", () => {
     expect(index.search("billing", 3)[1]).toMatchObject({ sourceId: "b", relation: "reference" });
   });
 
+  it.each([
+    ["CAN handles billing telemetry.", "You can wait.", "CAN runs at 500 kbit/s."],
+    ["`use` handles billing.", "We use the shared office.", "`use` documentation."],
+  ])("keeps prose out of reference slots for %s", (source, prose, supporting) => {
+    const unrelated = Array.from({ length: 8 }, (_, i) => record("b" + i, prose));
+    const index = new EvidenceIndex([record("a", source), ...unrelated, record("z", supporting)]);
+    expect(index.search("billing", 2).map(hit => hit.sourceId)).toEqual(["a", "z"]);
+    expect(index.search("billing", 10)).toHaveLength(2);
+  });
+
+  it.each([
+    ["She had fixed billing.", "She had spare laptops."],
+    ["There could be billing errors.", "There could be spare laptops."],
+  ])("does not infer a shared entity from %s", (source, unrelated) => {
+    const index = new EvidenceIndex([record("a", source), record("b", unrelated)]);
+    expect(index.search("billing", 10).map(hit => hit.sourceId)).toEqual(["a"]);
+  });
+
   it("does not treat sentence-opening commands as names", () => {
     for (const action of ["Deploy", "Review", "Archive"]) {
       const seed = record("a", action + " billing to production.");

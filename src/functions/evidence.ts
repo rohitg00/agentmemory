@@ -15,7 +15,11 @@ interface Passage {
 }
 
 const MAX_WIDTH = 900;
-const OPENERS = new Set("and are but can for from how our that the then they this use was what when where which who why you".split(" "));
+const OPENERS = new Set((
+  "and but for from how that the then this these those there use what when where which who why " +
+  "she her hers herself him his himself itself our ours ourselves they their theirs them themselves you your yours yourself yourselves " +
+  "are was were can could did does had has have may might must shall should will would"
+).split(" "));
 
 function conversationKey(record: Pick<WorkspaceRecord, "author" | "session">) {
   return JSON.stringify([record.author, record.session]);
@@ -49,6 +53,7 @@ function nameContext(text: string, match: RegExpExecArray) {
   const word = match[0];
   if (text[match.index - 1] === "`" && text[match.index + word.length] === "`") return "identifier";
   if (/[\p{N}_-]|\p{L}\p{Lu}/u.test(word)) return "identifier";
+  if (OPENERS.has(word.toLowerCase())) return "plain";
   if (!startsSentence(text, match.index)) return /\p{Lu}/u.test(word) ? "identifier" : "plain";
   const suffix = text.slice(match.index + word.length);
   return /^(?:['’]s\b|\s+(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must|shall|should|went|[a-z]{2,}(?:s|ed))\b)/u.test(suffix)
@@ -77,9 +82,10 @@ function references(text: string, query: string) {
 
 function sharesReference(text: string, names: ReturnType<typeof references>): boolean {
   for (const match of text.matchAll(/[\p{L}\p{N}_-]+/gu)) {
-    const seed = names.get(match[0].toLowerCase());
+    const key = match[0].toLowerCase();
+    const seed = names.get(key);
     if (!seed) continue;
-    if (seed.context === "identifier") return true;
+    if (seed.context === "identifier" && !OPENERS.has(key)) return true;
     // Initial capitalization alone cannot distinguish a name from a command.
     const context = nameContext(text, match);
     if (context === "identifier" || (context === "subject" && seed.context === "subject")) return true;
