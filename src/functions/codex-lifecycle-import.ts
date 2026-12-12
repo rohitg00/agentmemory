@@ -22,6 +22,7 @@ export type SessionWithCodexBinding = Session & {
   codexNativeCapture?: unknown;
   codexHistoryPreviewPending?: CodexHistoryPreviewPending;
   codexToolImportPending?: string;
+  codexToolImportResume?: string;
 };
 
 function record(value: unknown): Row | undefined {
@@ -226,6 +227,15 @@ export function codexToolImportDigest(rows: readonly CompressedObservation[], pr
   return digest(preview !== undefined ? hashes + ":" + preview : hashes);
 }
 
+export function codexImportRevision(data: ExportData): string {
+  // Source order is immaterial to the pending row set. Keep the companion
+  // records and every original field in the proof.
+  const observations = Object.fromEntries(Object.entries(data.observations).map(([id, rows]) =>
+    [id, rows.map(row => digest(stableStringify(row))).sort()]));
+  const sessions = data.sessions.map(session => digest(stableStringify(session))).sort();
+  return digest(stableStringify({ ...data, sessions, observations }));
+}
+
 export function r306SummarySourceDigest(rows: readonly CompressedObservation[]): string {
   return digest(stableStringify(r306SummaryRows(rows).map(r306SummaryObservation)));
 }
@@ -317,7 +327,7 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   for (const session of data.sessions) {
     const row = session as Session & Row;
     if (["captureExcluded", "captureExclusionReason", "codexCaptureTurnId", "codexAgentReconciliation",
-        "codexHistoryPreviewPending", "codexToolImportPending"]
+        "codexHistoryPreviewPending", "codexToolImportPending", "codexToolImportResume"]
         .some(key => Object.hasOwn(row, key))) {
       return deny("Import contains unsupported Codex session lifecycle state");
     }

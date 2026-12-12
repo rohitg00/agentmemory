@@ -884,6 +884,223 @@ describe("Export/Import Functions", () => {
     else expect(compress).toHaveBeenCalledOnce();
   });
 
+  it.each([undefined, "event-a-original"])("resumes companion memory writes after publishing both bindings (%s)", async eventId => {
+    const src = passiveStore();
+    const a = legacySession.id, b = "sibling";
+    const sibling = { ...legacySession, id: b, codexNativeCapture: { ...legacyBinding,
+      source: { ...legacyBinding.source, sessionId: b, relativePath: "sessions/sibling.jsonl" } } };
+    await src.load({ ...legacyBackup, sessions: [legacySession, sibling] });
+    await src.tool(legacySession, legacySession.project, eventId);
+    await src.tool(sibling, sibling.project, "original-event-b");
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    expect(saved.memories).toHaveLength(1);
+    const dest = passiveStore();
+    const set = dest.kv.set;
+    let fail = KV.observations(b);
+    const write = vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, data) => {
+      if (scope === fail) throw new Error("write failed: " + scope);
+      return set(scope, key, data);
+    });
+    await expect(dest.load(saved)).rejects.toThrow("write failed: " + fail);
+    await dest.tool(legacySession, legacySession.project, "new-event-a", "2026-12-12T10:00:00Z");
+    const current = await summarizePassive(dest);
+    fail = KV.memories;
+    await expect(dest.load(saved)).rejects.toThrow("write failed: " + fail);
+    write.mockRestore();
+    expect(await dest.kv.get(KV.sessions, b)).not.toHaveProperty("codexToolImportPending");
+    expect(await dest.tool(sibling, sibling.project, "new-event-b", "2026-12-12T10:02:00Z")).toMatchObject({ status_code: 201 });
+    const before = await dest.save();
+    expect(before.sessions).toHaveLength(2);
+    expect(JSON.stringify(before)).not.toContain("codexToolImportResume");
+    const changed = structuredClone(saved);
+    changed.memories[0].content = "different backup";
+    expect(await dest.load(changed)).toMatchObject({ success: false });
+    expect(await dest.kv.count(KV.memories)).toBe(0);
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0, summaries: 0, memories: 1 });
+    const final = await dest.save();
+    expect(final.observations[a]).toHaveLength(2);
+    expect(final.observations[b]).toHaveLength(2);
+    expect(final.summaries).toEqual([current]);
+    expect(final.memories).toEqual(saved.memories);
+    expect(await dest.load(saved)).toMatchObject({ success: false });
+    expect(await passiveStore().load(final)).toMatchObject({ success: true, observations: 4, summaries: 1, memories: 1 });
+  });
+
+  it("keeps a sessions-only retry from authorizing additional companion writes", async () => {
+    const { id, project } = legacySession;
+    const sibling = { ...legacySession, id: "sibling", codexNativeCapture: { ...legacyBinding,
+      source: { ...legacyBinding.source, sessionId: "sibling", relativePath: "sessions/sibling.jsonl" } } };
+    const src = passiveStore();
+    await src.load({ ...legacyBackup, sessions: [legacySession, sibling] });
+    await src.tool(legacySession, project, "original-event-a");
+    await src.tool(sibling, project, "original-event-b");
+    const page = JSON.parse(JSON.stringify(await src.sdk.trigger("mem::export", { collections: ["sessions"] })));
+    const full = JSON.parse(JSON.stringify(await src.save()));
+    expect(page.memories).toHaveLength(0);
+    expect(full.memories).toHaveLength(1);
+    expect(page.observations).toEqual(full.observations);
+
+    const dest = passiveStore();
+    const set = dest.kv.set;
+    const fault = vi.spyOn(dest.kv, "set").mockImplementation(async (group, key, value) => {
+      if (group === KV.observations(sibling.id)) throw new Error("interrupted page");
+      return set(group, key, value);
+    });
+    await expect(dest.load(page)).rejects.toThrow("interrupted page");
+    fault.mockRestore();
+    await dest.tool(legacySession, project, "later-event-a", "2026-12-12T09:00:00Z");
+    const headers = structuredClone(await dest.kv.list(KV.sessions));
+    const rows = structuredClone(await dest.kv.list(KV.observations(id)));
+    expect(rows).toHaveLength(2);
+    const writes = vi.spyOn(dest.kv, "set");
+    const updates = vi.spyOn(dest.kv, "update");
+    expect(await dest.load(full)).toMatchObject({ success: false });
+    expect(writes).not.toHaveBeenCalled();
+    expect(updates).not.toHaveBeenCalled();
+    writes.mockRestore();
+    updates.mockRestore();
+    expect(await dest.kv.list(KV.sessions)).toEqual(headers);
+    expect(await dest.kv.count(KV.observations(sibling.id))).toBe(0);
+    expect(await dest.kv.count(KV.memories)).toBe(0);
+
+    const retry = structuredClone(page);
+    retry.sessions.reverse();
+    retry.observations = Object.fromEntries(Object.entries(retry.observations).reverse());
+    expect(await dest.load(retry)).toMatchObject({ success: true, observations: 1, memories: 0 });
+    const final = await dest.save();
+    expect(final.observations[id]).toEqual(rows);
+    expect(await passiveStore().load(final)).toMatchObject({ success: true, observations: 3, memories: 0 });
+
+    const completed = passiveStore();
+    expect(await completed.load(page)).toMatchObject({ success: true, observations: 2 });
+    expect(await completed.load(full)).toMatchObject({ success: true, observations: 0, memories: 1 });
+    expect(await completed.load(full)).toMatchObject({ success: true, observations: 0, memories: 0 });
+  });
+
+  it.each(["summary", "memory", "changed", "omitted"])(
+    "keeps companion records bound to the unfinished input (%s)", async phase => {
+      const { id, project } = legacySession;
+      const sibling = { ...legacySession, id: "sibling", codexNativeCapture: { ...legacyBinding,
+        source: { ...legacyBinding.source, sessionId: "sibling", relativePath: "sessions/sibling.jsonl" } } };
+      const src = passiveStore();
+      await src.load(legacyBackup);
+      await src.tool(legacySession, project, "original-event-a", "2024-01-01T00:00:00Z");
+      const page = await src.sdk.trigger("mem::export", { collections: ["sessions"] });
+      const installed = phase === "summary" || phase === "memory";
+      if (installed) await summarizePassive(src);
+      const one = JSON.parse(JSON.stringify(await src.save()));
+      await src.load({ ...legacyBackup, sessions: [sibling], memories: [] });
+      await src.tool(sibling, project, "original-event-b");
+      const both = JSON.parse(JSON.stringify(await src.save()));
+      const original = installed ? one : both;
+      const other = structuredClone(both);
+      if (phase === "omitted") other.memories = [];
+      else other.memories[0].content = "different memory";
+      expect(await passiveStore().load(other)).toMatchObject({ success: true, observations: 2 });
+      const dest = passiveStore();
+      if (installed) expect(await dest.load(page)).toMatchObject({ success: true, observations: 1 });
+      const scope = phase === "summary" ? KV.summaries : phase === "memory" ? KV.memories : KV.observations(sibling.id);
+      const set = dest.kv.set;
+      const fault = vi.spyOn(dest.kv, "set").mockImplementation(async (group, key, value) => {
+        if (group === scope) throw new Error("interrupted backup");
+        return set(group, key, value);
+      });
+      await expect(dest.load(original)).rejects.toThrow("interrupted backup");
+      fault.mockRestore();
+      if (!installed) await dest.tool(legacySession, project, "later-event-a", "2026-12-12T09:00:00Z");
+      const headers = structuredClone(await dest.kv.list(KV.sessions));
+      const rows = structuredClone(await dest.kv.list(KV.observations(id)));
+      const writes = vi.spyOn(dest.kv, "set");
+      const updates = vi.spyOn(dest.kv, "update");
+      expect(await dest.load(other)).toMatchObject({ success: false });
+      expect(writes).not.toHaveBeenCalled();
+      expect(updates).not.toHaveBeenCalled();
+      writes.mockRestore();
+      updates.mockRestore();
+      expect(await dest.kv.list(KV.sessions)).toEqual(headers);
+      expect(await dest.kv.count(KV.observations(sibling.id))).toBe(0);
+      expect(await dest.kv.count(KV.memories)).toBe(0);
+      expect(await dest.load(original)).toMatchObject({ success: true, memories: 1, observations: installed ? 0 : 1 });
+      const final = await dest.save();
+      expect(final.memories).toEqual(original.memories);
+      expect(final.summaries).toEqual(original.summaries);
+      expect(final.observations[id]).toEqual(rows);
+      for (const header of await dest.kv.list(KV.sessions)) expect(header).not.toHaveProperty("codexToolImportResume");
+      expect(await passiveStore().load(final)).toMatchObject({ success: true, observations: installed ? 1 : 3, memories: 1 });
+    },
+  );
+
+  it.each(["summary", "memory"])("reserves the exact %s retry when the original rows are already present", async phase => {
+    const src = passiveStore();
+    const { id, project } = legacySession;
+    await src.load(legacyBackup);
+    await src.tool(legacySession, project, "summary-event-01", "2024-01-01T00:00:00Z");
+    const page = await src.sdk.trigger("mem::export", { collections: ["sessions"] });
+    await summarizePassive(src);
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    const dest = passiveStore();
+    expect(await dest.load(page)).toMatchObject({ success: true, observations: 1, summaries: 0, memories: 0 });
+    const set = dest.kv.set;
+    const fail = vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, data) => {
+      if (scope === (phase === "summary" ? KV.summaries : KV.memories)) throw new Error("companion failure");
+      return set(scope, key, data);
+    });
+    await expect(dest.load(saved)).rejects.toThrow("companion failure");
+    fail.mockRestore();
+    const header = await dest.kv.get(KV.sessions, id);
+    expect(header.codexToolImportResume).toBeTruthy();
+    const different = structuredClone(saved);
+    different.memories[0].content = "Other backup";
+    expect(await dest.load(different)).toMatchObject({ success: false });
+    expect(await dest.kv.get(KV.sessions, id)).toEqual(header);
+    expect(await dest.kv.count(KV.memories)).toBe(0);
+    if (phase === "memory") await dest.tool(legacySession, project, "event-after-failure");
+    registerSummarizeFunction(dest.sdk as never, dest.kv as never, {
+      name: "synthetic", compress: async () => "",
+      summarize: async () => "<summary><title>Rewritten</title><narrative>Local replacement summary.</narrative></summary>",
+    });
+    const { summary } = await dest.sdk.trigger("mem::summarize", { sessionId: id, force: true });
+    expect(summary.title).toBe("Rewritten");
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0, summaries: 0, memories: 1 });
+    const final = await dest.save();
+    expect(final.summaries).toEqual([summary]);
+    expect(final.memories).toEqual(saved.memories);
+    expect(await dest.kv.get(KV.sessions, id)).not.toHaveProperty("codexToolImportResume");
+    expect(await dest.load(saved)).toMatchObject({ success: false });
+    expect(await passiveStore().load(final)).toMatchObject({ success: true, observations: phase === "summary" ? 1 : 2 });
+  });
+
+  it("preserves a new local summary while resuming an interrupted summary and memory import", async () => {
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    await src.tool(legacySession);
+    await summarizePassive(src);
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    const dest = passiveStore();
+    const set = dest.kv.set;
+    const fail = vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, data) => {
+      if (scope === KV.summaries) throw new Error("summary write failed");
+      return set(scope, key, data);
+    });
+    await expect(dest.load(saved)).rejects.toThrow("summary write failed");
+    fail.mockRestore();
+    registerSummarizeFunction(dest.sdk as never, dest.kv as never, {
+      name: "synthetic", compress: async () => "",
+      summarize: async () => "<summary><title>Local</title><narrative>Local description of the same tool activity.</narrative></summary>",
+    });
+    const { summary } = await dest.sdk.trigger("mem::summarize", { sessionId: legacySession.id });
+    expect(summary.title).toBe("Local");
+    const changed = structuredClone(saved);
+    changed.summaries[0].title = "Other";
+    expect(await dest.load(changed)).toMatchObject({ success: false });
+    expect(await dest.kv.count(KV.memories)).toBe(0);
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0, summaries: 0, memories: 1 });
+    const final = await dest.save();
+    expect(final.summaries).toEqual([summary]);
+    expect(await dest.load(saved)).toMatchObject({ success: false });
+    expect(await passiveStore().load(final)).toMatchObject({ success: true, observations: 1, summaries: 1, memories: 1 });
+  });
+
   it.each([false, true])("resumes an interrupted batch after its first binding grows (deleted original: %s)", async deleted => {
     const src = passiveStore();
     const id = "sibling";
