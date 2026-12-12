@@ -3560,6 +3560,37 @@ describe("Codex native text history", () => {
     };
   }
 
+  it.each([false, true])("requires every reserved native source on retry (existing session: %s)", async established => {
+    const s = sessionForgetStore();
+    if (established) expect(await s.load(backup)).toMatchObject({ success: true });
+    const pair = { ...backup, sessions: [{ ...session, observationCount: 2 }],
+      observations: { [sessionId]: [original, kept] } };
+    const set = s.kv.set;
+    const fail = vi.spyOn(s.kv, "set").mockImplementation(async (scope, id, data) => {
+      if (scope === KV.observations(sessionId) && id === kept.id) throw new Error("second source interrupted");
+      return set(scope, id, data);
+    });
+    try { await expect(s.load(pair)).rejects.toThrow("second source interrupted"); }
+    finally { fail.mockRestore(); }
+
+    const retry = sessionForgetStore(s.kv);
+    expect(await s.kv.count(KV.observations(sessionId))).toBe(1);
+    expect(await retry.save()).toMatchObject({ success: false });
+    expect(await retry.save({ collections: ["sessions"] })).toMatchObject({ success: false });
+    for (const input of [backup, { ...pair, observations: { [sessionId]: [original, { ...kept, title: "changed" }] } }]) {
+      expect(await retry.load({ ...input, memories: [decoy] })).toMatchObject({ success: false });
+      expect(await s.kv.get(KV.memories, decoy.id)).toBeNull();
+      expect(await s.kv.get(KV.observations(sessionId), kept.id)).toBeNull();
+    }
+    expect(await retry.load({ ...pair, observations: { [sessionId]: [kept, original] } }))
+      .toMatchObject({ success: true, observations: 1 });
+    expect(await retry.load(pair)).toMatchObject({ success: true, observations: 0 });
+    const result = await retry.save();
+    expect(result.sessions[0]).not.toHaveProperty("codexHistoryImportPending");
+    expect(result.observations[sessionId]).toEqual([original, kept]);
+    expect(await sessionForgetStore().load(result)).toMatchObject({ success: true, observations: 2 });
+  });
+
   it("retains whole Codex session and source exclusions together after restoring to an empty store", async () => {
     const source = sessionForgetStore();
     expect(await source.load(afterForget)).toMatchObject({ success: true, observations: 1 });
@@ -4224,10 +4255,10 @@ describe("Codex native text history", () => {
     write.mockRestore();
     const storedHeader = await kv.get(KV.sessions, sessionId);
     const storedResults = await kv.get(KV.codexGraphResults, sessionId);
-    expect(storedHeader).toEqual(graphBackup.sessions[0]);
+    expect(storedHeader).toEqual({ ...graphBackup.sessions[0], codexHistoryImportPending: { [original.id]: expect.any(String) } });
     expect(storedResults).toEqual([{ ...graphResult, importedGraphVerified: false }]);
     expect(await kv.count(KV.observations(sessionId))).toBe(0);
-    expect(await sdk.trigger("mem::export", {})).toMatchObject({ success: false, error: expect.stringMatching(/graph completion/) });
+    expect(await sdk.trigger("mem::export", {})).toMatchObject({ success: false, error: expect.stringMatching(/history import is incomplete/) });
 
     const fresh = mockSdk();
     registerExportImportFunction(fresh as never, mockKV() as never);

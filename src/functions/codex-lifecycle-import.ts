@@ -23,6 +23,7 @@ export interface CodexHistoryPreviewPending {
 export type SessionWithCodexBinding = Session & {
   codexNativeCapture?: unknown;
   codexHistoryPreviewPending?: CodexHistoryPreviewPending;
+  codexHistoryImportPending?: Record<string, string>;
   codexToolImportPending?: string;
   codexToolImportResume?: string;
 };
@@ -361,7 +362,7 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
   for (const session of data.sessions) {
     const row = session as Session & Row;
     if (["captureExcluded", "captureExclusionReason", "codexCaptureTurnId", "codexAgentReconciliation",
-        "codexHistoryPreviewPending", "codexToolImportPending", "codexToolImportResume"]
+        "codexHistoryPreviewPending", "codexHistoryImportPending", "codexToolImportPending", "codexToolImportResume"]
         .some(key => Object.hasOwn(row, key))) {
       return deny("Import contains unsupported Codex session lifecycle state");
     }

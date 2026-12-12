@@ -338,6 +338,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         if (session.codexHistoryPreviewPending) {
           return { success: false, error: "Codex history preview import is incomplete; retry the original backup" };
         }
+        if (session.codexHistoryImportPending) {
+          return { success: false, error: "Codex history import is incomplete; retry the original backup" };
+        }
         const history = session.semanticGraphCompletionVersion === 1 && session.semanticGraphStatus === "pending";
         const readRows = () => collectAll<CompressedObservation>(kv, KV.observations(session.id));
         let obs: CompressedObservation[];
@@ -799,6 +802,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           storedSessions.get(id)?.codexToolImportPending?.endsWith(":" + batch)));
         const grownBindings = new Map<string, SessionSummary | null>();
         const graphResultsToStore = new Map<string, CodexGraphObservationResult[]>();
+        const historyImports = new Map<string, Record<string, string>>();
         const retainedGraphResults = new Map<string, CodexGraphObservationResult[]>();
         const sourceExclusionsToStore = new Map<string, CodexSourceExclusion[]>();
         // Replace can remove a binding even if the backup has no row for that session.
@@ -951,6 +955,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
           }
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
+          if (nativeHistory && rows.length > existing.length) {
+            historyImports.set(sessionId, Object.fromEntries(rows.map(row => [row.id, codexToolImportDigest([row])])));
+          }
           const passive = !nativeHistory && importedSessions.get(sessionId)?.codexNativeCapture;
           if (passive && rows.length) {
             const stored = storedSessions.get(sessionId);
@@ -1114,6 +1121,19 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         for (const id of codexLifecycle.historySessions) {
           const stored = storedSessions.get(id);
           const incoming = importedSessions.get(id)!;
+          if (stored?.codexHistoryImportPending) {
+            const rows = Object.hasOwn(importData.observations, id) ? importData.observations[id] : [];
+            const reserved = { ...stored.codexHistoryImportPending };
+            // Only an earlier, locally committed forget can release a reserved source.
+            for (const marker of await kv.get<CodexSourceExclusion[]>(KV.codexSourceExclusions, id) ?? []) {
+              delete reserved[marker.observationId];
+            }
+            if (Object.keys(reserved).length !== rows.length ||
+                rows.some(row => reserved[row.id] !== codexToolImportDigest([row]))) {
+              return { success: false, error: "Retry the incomplete Codex history with its original sources" };
+            }
+            historyImports.set(id, reserved);
+          }
           const source = incoming.firstPrompt || incoming.summary
             ? firstCodexHistoryPrompt(importData.observations[id] ?? []) : undefined;
           const captureKey = source && codexHistoryCaptureKey(source);
@@ -1289,13 +1309,19 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         await runChunked([...graphResultsToStore], ([id, rows]) => kv.set(KV.codexGraphResults, id, rows));
 
         await runChunked(importData.sessions, async (session) => {
+          const pending = historyImports.get(session.id);
           if (strategy === "skip" && storedSessions.has(session.id)) {
+            if (pending && !storedSessions.get(session.id)?.codexHistoryImportPending) {
+              await kv.update(KV.sessions, session.id, [{ type: "set", path: "codexHistoryImportPending", value: pending }]);
+            }
             stats.skipped++;
             return;
           }
+          // Reserve every original before any row is written, including histories without a preview.
+          const reserved = pending ? { ...session, codexHistoryImportPending: pending } : session;
           const preview = previewsToPublish.get(session.id);
           if (preview) {
-            const { firstPrompt: _prompt, summary: _preview, ...header } = session;
+            const { firstPrompt: _prompt, summary: _preview, ...header } = reserved;
             await kv.set(KV.sessions, session.id, { ...header, codexHistoryPreviewPending: preview.pending });
           } else if (toolImports.has(session.id)) {
             const revision = toolImports.get(session.id)!;
@@ -1305,7 +1331,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               ...(resume ? { codexToolImportResume: resume.revision } : {}),
             });
           } else {
-            await kv.set(KV.sessions, session.id, session);
+            await kv.set(KV.sessions, session.id, reserved);
           }
           stats.sessions++;
           await addSessionToProjectIndex(kv, session.project, {
@@ -1372,6 +1398,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }
           if (idsToIndex.length) observationIdsToIndex.set(sessionId, idsToIndex);
         }
+
+        await runChunked([...historyImports.keys()], async id => {
+          await kv.update(KV.sessions, id, [{ type: "remove", path: "codexHistoryImportPending" }]);
+        });
 
         // Publish derived header text only after the exact source was stored.
         // On failure the source revision remains reserved for an exact retry.
