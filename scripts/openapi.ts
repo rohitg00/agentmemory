@@ -682,9 +682,31 @@ function choiceSchema(choices: Array<Record<string, unknown>>): Record<string, u
   return choices.length === 1 ? choices[0] : { allOf: choices };
 }
 
+function mcpHeaders(index: SourceIndex) {
+  const modern = index.stringList(index.constants.get("MODERN_PROTOCOL_VERSIONS"));
+  const legacy = index.stringList(index.constants.get("LEGACY_PROTOCOL_VERSIONS"));
+  const versionKey = literal(index.constants.get("META_PROTOCOL_VERSION"));
+  return [
+    {
+      name: "MCP-Protocol-Version", in: "header", required: false,
+      schema: { type: "string", enum: [...modern, ...legacy] },
+      description: `Required for modern requests (${modern.join(", ")}), including server/discover. Must match params._meta["${versionKey}"]. Legacy clients may omit all three MCP headers.`,
+    },
+    {
+      name: "Mcp-Method", in: "header", required: false, schema: { type: "string" },
+      description: "Required for modern requests. Must match the JSON-RPC method.",
+    },
+    {
+      name: "Mcp-Name", in: "header", required: false, schema: { type: "string" },
+      description: "Modern requests require this header to match params.name for tools/call and prompts/get or params.uri for resources/read. UTF-8 values can use =?base64?...?= encoding.",
+    },
+  ];
+}
+
 function mcpRequestBody(index: SourceIndex): Record<string, unknown> {
   const batchVersion = literal(index.constants.get("BATCH_PROTOCOL_VERSION"));
   const metaVersionKey = literal(index.constants.get("META_PROTOCOL_VERSION"));
+  const capabilitiesKey = literal(index.constants.get("META_CLIENT_CAPABILITIES"));
   const message = {
     type: "object",
     description: "JSON-RPC 2.0 message: a request with an id, a notification without one, or a client response.",
@@ -710,7 +732,7 @@ function mcpRequestBody(index: SourceIndex): Record<string, unknown> {
   };
   return {
     required: true,
-    description: `One JSON-RPC message. A JSON array batch is accepted only when the MCP-Protocol-Version header is absent or ${batchVersion}. A notification such as notifications/initialized gets 202 with an empty body.`,
+    description: `One JSON-RPC message. Modern requests with an id must include the matching MCP headers, params._meta["${metaVersionKey}"] and a params._meta["${capabilitiesKey}"] object. A JSON array batch is accepted only when the MCP-Protocol-Version header is absent or ${batchVersion}. A notification such as notifications/initialized gets 202 with an empty body.`,
     content: {
       "application/json": { schema: { oneOf: [message, { type: "array", minItems: 1, items: batchItem }] } },
     },
@@ -775,6 +797,7 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
     };
     const mcpOnlyPost = isMcp && route.method !== "POST";
     if (isMcp && route.method === "POST") {
+      parameters.push(...mcpHeaders(index));
       statuses.add(200);
       statuses.add(202);
       statuses.add(400);
@@ -834,7 +857,8 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
       };
     }
     operation.responses = responses;
-    if (!secured) operation.security = [];
+    if (workspace) operation.security = [{ workspaceBearerAuth: [] }];
+    else if (!secured) operation.security = [];
     paths[openPath] ??= {};
     paths[openPath][route.method.toLowerCase()] = operation;
   }
@@ -856,6 +880,11 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
     paths: sortedObject(Object.entries(paths)),
     components: {
       securitySchemes: {
+        workspaceBearerAuth: {
+          type: "http",
+          scheme: "bearer",
+          description: "Use the workspace token whose SHA-256 hash identifies the calling principal in workspaces.json. The server secret alone does not grant workspace access.",
+        },
         bearerAuth: {
           type: "http",
           scheme: "bearer",

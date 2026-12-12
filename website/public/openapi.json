@@ -6369,9 +6369,44 @@
         "tags": [
           "mcp"
         ],
+        "parameters": [
+          {
+            "name": "MCP-Protocol-Version",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "2026-07-28",
+                "2025-11-25",
+                "2025-06-18",
+                "2025-03-26"
+              ]
+            },
+            "description": "Required for modern requests (2026-07-28), including server/discover. Must match params._meta[\"io.modelcontextprotocol/protocolVersion\"]. Legacy clients may omit all three MCP headers."
+          },
+          {
+            "name": "Mcp-Method",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Required for modern requests. Must match the JSON-RPC method."
+          },
+          {
+            "name": "Mcp-Name",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Modern requests require this header to match params.name for tools/call and prompts/get or params.uri for resources/read. UTF-8 values can use =?base64?...?= encoding."
+          }
+        ],
         "requestBody": {
           "required": true,
-          "description": "One JSON-RPC message. A JSON array batch is accepted only when the MCP-Protocol-Version header is absent or 2025-03-26. A notification such as notifications/initialized gets 202 with an empty body.",
+          "description": "One JSON-RPC message. Modern requests with an id must include the matching MCP headers, params._meta[\"io.modelcontextprotocol/protocolVersion\"] and a params._meta[\"io.modelcontextprotocol/clientCapabilities\"] object. A JSON array batch is accepted only when the MCP-Protocol-Version header is absent or 2025-03-26. A notification such as notifications/initialized gets 202 with an empty body.",
           "content": {
             "application/json": {
               "schema": {
@@ -13544,7 +13579,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "workspaceBearerAuth": []
+          }
+        ]
       }
     },
     "/agentmemory/workspace/mcp": {
@@ -13586,7 +13626,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "workspaceBearerAuth": []
+          }
+        ]
       },
       "get": {
         "operationId": "getWorkspaceMcp",
@@ -13626,7 +13671,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "workspaceBearerAuth": []
+          }
+        ]
       },
       "post": {
         "operationId": "postWorkspaceMcp",
@@ -13635,9 +13685,44 @@
         "tags": [
           "workspace"
         ],
+        "parameters": [
+          {
+            "name": "MCP-Protocol-Version",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "2026-07-28",
+                "2025-11-25",
+                "2025-06-18",
+                "2025-03-26"
+              ]
+            },
+            "description": "Required for modern requests (2026-07-28), including server/discover. Must match params._meta[\"io.modelcontextprotocol/protocolVersion\"]. Legacy clients may omit all three MCP headers."
+          },
+          {
+            "name": "Mcp-Method",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Required for modern requests. Must match the JSON-RPC method."
+          },
+          {
+            "name": "Mcp-Name",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Modern requests require this header to match params.name for tools/call and prompts/get or params.uri for resources/read. UTF-8 values can use =?base64?...?= encoding."
+          }
+        ],
         "requestBody": {
           "required": true,
-          "description": "One JSON-RPC message. A JSON array batch is accepted only when the MCP-Protocol-Version header is absent or 2025-03-26. A notification such as notifications/initialized gets 202 with an empty body.",
+          "description": "One JSON-RPC message. Modern requests with an id must include the matching MCP headers, params._meta[\"io.modelcontextprotocol/protocolVersion\"] and a params._meta[\"io.modelcontextprotocol/clientCapabilities\"] object. A JSON array batch is accepted only when the MCP-Protocol-Version header is absent or 2025-03-26. A notification such as notifications/initialized gets 202 with an empty body.",
           "content": {
             "application/json": {
               "schema": {
@@ -13802,6 +13887,16 @@
               }
             }
           },
+          "413": {
+            "description": "Payload too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "415": {
             "description": "Content-Type must be application/json",
             "content": {
@@ -13812,12 +13907,22 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "workspaceBearerAuth": []
+          }
+        ]
       }
     }
   },
   "components": {
     "securitySchemes": {
+      "workspaceBearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Use the workspace token whose SHA-256 hash identifies the calling principal in workspaces.json. The server secret alone does not grant workspace access."
+      },
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",

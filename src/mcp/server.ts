@@ -3,6 +3,7 @@ import type { HttpRequest } from "@iii-dev/helpers/http";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { KV } from "../state/schema.js";
+import { oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
 import type { SessionSummary, Memory, Session } from "../types.js";
 import { getAllTools, getVisibleTools } from "./tools-registry.js";
 import { parseSearchExpansionIds } from "./search-arguments.js";
@@ -68,7 +69,16 @@ export function registerWorkspaceMcp(sdk: IIIClient, secret?: string): void {
       return { status_code: 401, body: { error: "Workspace token required" },
         headers: { "WWW-Authenticate": 'Bearer realm="workspace"' } };
     }
-    return handler(req);
+    const response = await handler(req);
+    // Tool JSON is escaped again in the MCP envelope. Count batch replies separately
+    // so an oversized batch never needs to be serialized into a single JS string.
+    const bytes = Array.isArray(response.body)
+      ? response.body.reduce((sum, reply, i) => sum + payloadByteLength(reply) + (i ? 1 : 0), payloadByteLength({ ...response, body: [] }))
+      : payloadByteLength(response);
+    if (bytes > SAFE_PAYLOAD_BYTES) {
+      return { status_code: 413, body: oversizedPayloadError(bytes, "split the batch or export via /agentmemory/workspace") };
+    }
+    return response;
   });
   for (const http_method of ["POST", "GET", "DELETE"]) {
     sdk.registerTrigger({
