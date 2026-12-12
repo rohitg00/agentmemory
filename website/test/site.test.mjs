@@ -249,17 +249,31 @@ describe("tool comparisons", () => {
 
   test("the first comparison is measured, including cases where fewer results reverse the order", async () => {
     const [all] = locomo.views;
-    const { short, five } = all.original;
+    const { short, long, five } = all.original;
     assert.equal(all.n, 1531);
     assert.equal(hotpot.views[0].n, 200);
+    assert.equal(long.hybrid.hits - long.mem0.hits, 30);
     assert.equal(short.hybrid.hits - short.mem0.hits, 3);
+    assert.equal(short.hybrid.hits - short.mem0.hybrid, 143);
+    assert.equal(short.mem0.hits - short.mem0.hybrid, 140);
     assert.equal(five.hybrid.hits - five.mem0.hits, -52);
     const html = await accept("/vs", "text/html").then((r) => r.text());
     const chart = text(html.slice(html.indexOf("Local retrieval benchmarks"), html.indexOf("PrecisionMemBench")));
     for (const key of ["hybrid", ...peers, "sqlite"]) {
-      assert.ok(chart.includes((short[key].hits / all.n * 100).toFixed(2) + "%"), key);
+      assert.ok(chart.includes((long[key].hits / all.n * 100).toFixed(2) + "%"), key);
     }
-    assert.match(chart, /143.*140/);
+    assert.match(chart, /Featured run/);
+    assert.match(chart, /140.*110/);
+    assert.ok(html.includes('href="/vs/mem0#locomo/all/long/hybrid/original/mem0"'));
+    const home = await accept("/", "text/html").then((r) => r.text());
+    const teaser = home.match(/<section id="benchmarks"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.ok(teaser.includes('href="/vs#locomo/all/long/hybrid/original/mem0"'));
+    assert.ok(teaser.includes('href="/vs#hotpot/all/long/lexical/reranked/mem0"'));
+    assert.match(text(teaser), /questions\. That’s 30 more than Mem0/);
+    assert.match(text(teaser), /experimental BGE/i);
+    assert.ok(text(teaser).includes((long.hybrid.hits / all.n * 100).toFixed(2) + "%"));
+    const hp = hotpot.views[0];
+    assert.ok(text(teaser).includes((hp.reranked.long.lexical.hits / hp.n * 100).toFixed(2) + "%"));
     assert.match(html, /href="\/comparison-runs.json"/);
     assert.ok(html.indexOf("Evidence coverage") < html.indexOf("Compare features"));
     for (const type of ["text/html", "text/markdown"]) {
@@ -545,6 +559,9 @@ describe("structured data, canonical URLs and discovery", () => {
 
   test("setup commands work without assuming a global CLI install", async () => {
     const home = await (await get("/")).text();
+    const hero = home.match(/<main[^>]*>\s*<section[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? "";
+    assert.match(hero, /Copy install command.*?Copy skills command/s);
+    assert.ok(hero.replaceAll("<wbr/>", "").includes("npx skills add rohitg00/agentmemory"));
     const install = home.match(/<section id="install"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(install, /<button[^>]+id="connect-agent"[^>]+aria-expanded="false"/);
     assert.match(install, /role="combobox"[^>]+aria-controls="connect-agent-list"/);

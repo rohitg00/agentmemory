@@ -23,13 +23,21 @@ export type Settings = {
   peer: Peer;
 };
 
-export const initial: Settings = {
-  dataset: "locomo", group: "all", limit: "short", rank: "hybrid", order: "original", peer: "mem0",
-};
+export const featured = {
+  locomo: { dataset: "locomo", group: "all", limit: "long", rank: "hybrid", order: "original", peer: "mem0" },
+  hotpot: { dataset: "hotpot", group: "all", limit: "long", rank: "lexical", order: "reranked", peer: "mem0" },
+} satisfies Record<Settings["dataset"], Settings>;
+
+export function hashFor({ dataset, group, limit, rank, order, peer }: Settings) {
+  return [dataset, group, limit, rank, order, peer].join("/");
+}
+
+export const percent = (n: number, total: number) => (n / total * 100).toFixed(2) + "%";
 
 export function readSettings(hash: string): Settings | undefined {
   const [dataset, id, limit, rank, order, peer] = hash.slice(1).split("/");
   if (dataset !== "locomo" && dataset !== "hotpot") return;
+  if (!id && !limit && !rank && !order && !peer) return featured[dataset];
   return {
     dataset,
     group: runs.datasets[dataset].views.find((group) => group.id === id)?.id ?? "all",
@@ -51,7 +59,7 @@ export function result(settings: Settings, pair?: Peer) {
   const theirs = scores[other].hits;
   const tools: (Settings["rank"] | Peer)[] = pair ? [rank, pair] : [rank, ...peers];
   return {
-    data, n: view.n, scores, other,
+    data, n: view.n, rank, scores, other,
     ranked: tools.sort((a, b) => scores[b].hits - scores[a].hits),
     exclusive: ours + theirs - 2 * both,
     net: ours - theirs,

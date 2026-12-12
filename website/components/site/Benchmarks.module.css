@@ -219,6 +219,20 @@
   margin-bottom: var(--s-5);
 }
 
+.links { display: flex; gap: 8px 20px; align-items: center; flex-wrap: wrap; font-size: var(--t-14); }
+.links span { color: var(--accent-ink); }
+.preview .note { font-size: .8125rem; line-height: 1.55; margin: 14px 0 0; text-wrap: pretty; }
+.preview .featured { font-size: var(--t-16); }
+.featured thead a { color: var(--ink); }
+.featured thead a span { color: var(--accent-ink); }
+.more { border-bottom: 1px solid var(--line); margin-top: var(--s-5); }
+.more summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--t-14); min-height: 48px; cursor: pointer; list-style: none; }
+.more summary::-webkit-details-marker { display: none; }
+.more summary::after { content: "+"; color: var(--muted); font-size: 18px; }
+.more[open] summary::after { content: "−"; }
+.more[open] summary { margin-bottom: 10px; }
+.more[open] tr:last-child { border-bottom: 0; }
+
 .comparison {
   width: 100%;
   border-collapse: collapse;
@@ -260,6 +274,7 @@
   .groups { grid-template-columns: minmax(0, 1fr); }
   .verdict { font-size: var(--t-20); }
   .comparison { font-size: .8125rem; }
+  .preview .featured { font-size: .875rem; }
   .toggle { max-width: 100%; }
   .toggle button { height: auto; min-height: 40px; padding: 4px 8px; }
 }

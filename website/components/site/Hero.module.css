@@ -67,7 +67,34 @@
   transition: border-color 160ms ease, background-color 160ms ease, transform 160ms var(--ease-out);
 }
 
-.install .cmd { box-shadow: 0 2px 3px #301e0c05; }
+.commands {
+  min-width: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 2px 3px #301e0c05;
+}
+
+.commands .cmd {
+  position: relative;
+  border: none;
+  background: transparent;
+  font-size: clamp(.8125rem, 3.1cqi, .875rem);
+  transition: background-color var(--dur-1) ease;
+}
+
+.commands .cmd:first-child { border-radius: 9px 9px 0 0; }
+.commands .cmd:last-child { border-radius: 0 0 9px 9px; }
+.commands .cmd + .cmd::before {
+  content: "";
+  position: absolute;
+  inset: 0 14px auto;
+  height: 1px;
+  background: var(--line);
+}
+
+.commands .cmd:focus-visible { z-index: 1; }
+.commands .cmd:active { background: var(--accent-soft); }
 
 .row {
   display: flex;
@@ -124,6 +151,8 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .commands .cmd:hover { background: var(--sunk); }
+  .commands .cmd:hover :global(.copy-label) { color: var(--accent-ink); }
   .bench:hover { border-color: var(--muted); }
   .promptBtn:hover { background: var(--ink-2); }
   .more a:hover, .release:hover { color: var(--accent-ink); }
@@ -154,6 +183,12 @@
   .glyph { width: 13px; height: 13px; }
   .visual { padding-top: 48px; }
   .art { top: 48px; width: 110%; right: -6%; }
+}
+
+@container (max-width: 407px) {
+  .commands .cmd { font-size: clamp(.75rem, 3.45cqi, .8125rem); padding-inline: 10px; gap: 4px; }
+  .commands .cmd code { padding-left: 0; }
+  .commands .cmd code::before { display: none; }
 }
 
 @media (max-width: 369px) {

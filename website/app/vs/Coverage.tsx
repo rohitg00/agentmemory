@@ -4,14 +4,13 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import runs from "@/public/comparison-runs.json";
 import { REPO_URL } from "@/lib/site";
-import { groups, initial, labels, limits, peers, readSettings, result, type Peer, type Settings } from "./scores";
+import { featured, groups, hashFor, labels, limits, peers, percent, readSettings, result, type Peer, type Settings } from "./scores";
 import s from "./Coverage.module.css";
 
 const setup = {
   hybrid: "Hybrid, MiniLM", lexical: "Lexical", mem0: "Local Qdrant", supermemory: "Standalone", hindsight: "Chunks only",
 };
 const number = (n: number) => n.toLocaleString("en-US");
-const percent = (n: number, total: number) => (n / total * 100).toFixed(2) + "%";
 const cutoffs = Object.keys(limits) as Settings["limit"][];
 const datasets = Object.keys(runs.datasets) as Settings["dataset"][];
 
@@ -85,6 +84,7 @@ function Method({ dataset, peer }: { dataset: Settings["dataset"]; peer?: Peer }
           <h3>What counts as a hit</h3>
           <p>{data.sample}</p>
           <p>{runs.provenance}</p>
+          <p>We selected a featured run for each dataset after reviewing the results. Both use all eligible questions and the same 1,200-token limit. LoCoMo uses hybrid search and each tool’s original order. HotpotQA uses lexical search for AgentMemory and reranks all tools with BGE.</p>
           <p>We joined up to 100 results with line breaks, then kept the selected number of tokens or results.
             A hit requires the full text of every cited {dataset === "locomo" ? "turn" : "sentence"} after we normalize whitespace.
             Repeated text can match more than one source. Empty results count as misses.</p>
@@ -105,29 +105,37 @@ function Method({ dataset, peer }: { dataset: Settings["dataset"]; peer?: Peer }
 }
 
 export function Coverage({ peer }: { peer?: Peer }) {
-  const [settings, setSettings] = useState(initial);
+  const [dataset, setDataset] = useState<Settings["dataset"]>("locomo");
+  const [views, setViews] = useState<Record<Settings["dataset"], Settings>>(featured);
+  const settings = views[dataset];
+  function select(next: Settings) {
+    setDataset(next.dataset);
+    setViews((prev) => ({ ...prev, [next.dataset]: next }));
+  }
   useEffect(() => {
     function sync() {
       const next = readSettings(location.hash);
       if (next) {
-        setSettings(next);
+        select(next);
         const chart = document.getElementById("coverage");
         if (chart && chart.getBoundingClientRect().bottom < 72) chart.scrollIntoView();
+      } else if (!location.hash) {
+        setViews(featured);
+        setDataset("locomo");
       }
-      else if (!location.hash) setSettings(initial);
     }
     sync();
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
   }, []);
-  const hashFor = ({ dataset, group, limit, rank, order, peer: other }: Settings) =>
-    [dataset, group, limit, rank, order, peer ?? other].join("/");
   const change = (update: Partial<Settings>) => {
-    const next = { ...settings, ...update };
-    setSettings(next);
+    const next = { ...settings, ...update, peer: peer ?? update.peer ?? settings.peer };
+    select(next);
     history.replaceState(history.state, "", "#" + hashFor(next));
   };
-  const { dataset, group, rank, limit, order } = settings;
+  const { group, rank, limit, order } = settings;
+  const preset = featured[dataset];
+  const isFeatured = group === preset.group && limit === preset.limit && rank === preset.rank && order === preset.order;
   const values = result(settings, peer);
   const { data, n, ranked, scores } = values;
   const reranked = order === "reranked";
@@ -136,7 +144,7 @@ export function Coverage({ peer }: { peer?: Peer }) {
       <div className={s.toolbar}>
         <div className={s.datasets} role="group" aria-label="Dataset">
           {datasets.map((id) => (
-            <button key={id} type="button" aria-pressed={dataset === id} onClick={() => change({ dataset: id, group: "all" })}>
+            <button key={id} type="button" aria-pressed={dataset === id} onClick={() => change({ ...views[id], peer: settings.peer })}>
               <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
                 {id === "locomo" ? <path d="M3 3h14v11H9l-5 3v-3H3ZM6 7h8M6 10h5" /> :
                   <path d="M6 2h11v13H6ZM3 6v12h11M9 6h5M9 9h5M9 12h3" />}
@@ -162,6 +170,12 @@ export function Coverage({ peer }: { peer?: Peer }) {
                 <button key={id} type="button" aria-pressed={limit === id} onClick={() => change({ limit: id })}>{limits[id]}</button>
               ))}
             </div>
+          </div>
+          <div className={s.run}>
+            {isFeatured
+              ? <strong>Featured run</strong>
+              : <button type="button" onClick={() => change({ ...preset, peer: settings.peer })}>Restore featured run</button>}
+            <span>{rank === "hybrid" ? "Hybrid" : "Lexical"} · {reranked ? "Experimental BGE reranking for all tools" : "Original rankings"}</span>
           </div>
           <p className={s.caption}>Questions with every required {dataset === "locomo" ? "conversation turn" : "supporting sentence"} in the first {limits[limit].replace("First ", "")}.</p>
           <div className={s.groups} role="group" aria-label="Question type">
@@ -199,10 +213,7 @@ export function Coverage({ peer }: { peer?: Peer }) {
             </div>
             <label><input type="checkbox" checked={reranked} onChange={() => change({ order: reranked ? "original" : "reranked" })} /> Rerank all with BGE</label>
           </div>
-          <p className={s.disclaimer}>
-            {reranked ? "Experimental reranking of every tool’s results." : "Local search with each tool’s own ranking."}
-            {" "}No answers were generated.
-          </p>
+          <p className={s.disclaimer}>Local retrieval only. No answers were generated.</p>
         </div>
         <Breakdown values={values} pair={peer} change={change} viewHash={hashFor(settings)} />
       </div>

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, src } from "@/lib/site";
+import { AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, SKILLS_CMD, src } from "@/lib/site";
 import { getLiveProjectMeta } from "@/lib/meta";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
@@ -28,7 +28,10 @@ export async function Hero() {
             Pick up in Codex where Claude Code left off. AgentMemory keeps project decisions and fixes on your machine so your next agent can find them.
           </p>
           <div className={s.install}>
-            <ShellCommand command={INSTALL_CMD} label="Copy install command" className={s.cmd} />
+            <div className={s.commands} role="group" aria-label="Install AgentMemory and add optional skills">
+              <ShellCommand command={INSTALL_CMD} label="Copy install command" className={s.cmd} />
+              <ShellCommand command={SKILLS_CMD} label="Copy skills command" className={s.cmd} />
+            </div>
             <div className={s.row}>
               <CopyButton
                 text={AGENT_INSTALL_PROMPT}
@@ -44,11 +47,11 @@ export async function Hero() {
                   ))}
                 </span>
               </CopyButton>
-              <Link href="/benchmarks" className={s.bench}>
+              <Link href="/vs" className={s.bench}>
                 <svg width="17" height="17" viewBox="0 0 18 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
                   <path d="M3 15V9m6 6V3m6 12V6"/>
                 </svg>
-                Benchmarks
+                Compare tools
               </Link>
             </div>
           </div>

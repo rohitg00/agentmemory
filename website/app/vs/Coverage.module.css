@@ -43,7 +43,25 @@
   background: var(--surface);
   box-shadow: 0 1px 2px #0001, 0 0 0 1px var(--line);
 }
-.caption { margin: 8px 0 12px; }
+.run {
+  display: flex;
+  align-items: baseline;
+  gap: 0 .75rem;
+  flex-wrap: wrap;
+  margin: 8px 0 0;
+  line-height: 1.55;
+  font-size: .8125rem;
+}
+
+.run strong, .run button {
+  display: inline-flex;
+  align-items: center;
+  font-weight: 540;
+  min-height: 32px;
+  color: var(--accent-ink);
+}
+.run button { text-decoration: underline; text-underline-offset: 3px; }
+.caption { margin: 0 0 10px; }
 .groups, .options { gap: 0 clamp(16px, 1.6vw, 32px); flex-wrap: wrap; }
 .groups button, .mode button {
   position: relative;
