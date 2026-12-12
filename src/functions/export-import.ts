@@ -1258,7 +1258,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
                 const owner = await lookupObservationSession(kv, o.id, { throwOnError: true });
                 if (owner !== null && owner !== sessionId) return;
                 if (index.sessionOf(o.id) === sessionId) {
-                  if (owner === null) await indexObservationSession(kv, o.id, sessionId);
+                  // As for a new row, a failed location write can be retried without blocking other sessions.
+                  if (owner === null) await indexObservationSession(kv, o.id, sessionId).catch(() => {});
                   return;
                 }
               } else if (!isCaptureKey(o.captureKey) || (!receipt && getSearchIndex().sessionOf(o.id) === sessionId)) return;

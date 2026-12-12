@@ -792,20 +792,37 @@ describe("Export/Import Functions", () => {
 
   it.each([undefined, "repaired-event-001"])("repairs a failed durable location write with a warm search index (%s)", async (eventId) => {
     const src = passiveStore();
-    await src.load(legacyBackup);
+    const sibling = { ...legacySession, id: "sibling", codexNativeCapture: { ...legacyBinding,
+      source: { ...legacyBinding.source, sessionId: "sibling", relativePath: "sessions/sibling.jsonl" } } };
+    await src.load({ ...legacyBackup, sessions: [legacySession, sibling] });
     const id = (await src.tool(legacySession, legacySession.project, eventId)).body.observationId;
+    const next = (await src.tool(sibling)).body.observationId;
     const saved = JSON.parse(JSON.stringify(await src.save()));
+    expect(Object.keys(saved.observations)).toEqual([legacySession.id, sibling.id]);
+    const first = { ...saved, sessions: saved.sessions.filter((s: Session) => s.id === legacySession.id),
+      observations: { [legacySession.id]: saved.observations[legacySession.id] } };
     getSearchIndex().clear();
     const dest = passiveStore();
     const set = dest.kv.set;
+    let attempts = 0;
     const write = vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, data) => {
-      if (scope.startsWith("mem:idx:obs:") && key === id) throw new Error("location write failed");
+      if (scope.startsWith("mem:idx:obs:") && key === id) {
+        attempts++;
+        throw new Error("location write failed");
+      }
       return set(scope, key, data);
     });
+    expect(await dest.load(first)).toMatchObject({ success: true, observations: 1 });
+    expect(getSearchIndex().sessionOf(id)).toBe(legacySession.id);
     expect(await dest.load(saved)).toMatchObject({ success: true, observations: 1 });
     write.mockRestore();
+    expect(attempts).toBe(2);
     expect(await lookupObservationSession(dest.kv as never, id)).toBeNull();
     expect(getSearchIndex().sessionOf(id)).toBe(legacySession.id);
+    expect(await dest.kv.get(KV.sessions, sibling.id)).not.toHaveProperty("codexToolImportPending");
+    expect(await dest.kv.get(KV.observations(sibling.id), next)).toMatchObject({ id: next });
+    expect(await lookupObservationSession(dest.kv as never, next)).toBe(sibling.id);
+    expect(getSearchIndex().sessionOf(next)).toBe(sibling.id);
     expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
     expect(await lookupObservationSession(dest.kv as never, id)).toBe(legacySession.id);
     expect(getSearchIndex().sessionOf(id)).toBe(legacySession.id);
