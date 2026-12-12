@@ -5,6 +5,8 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { registerPostSessionFunctions } from "../src/functions/post-session.js";
+import { registerEventTriggers } from "../src/triggers/events.js";
 import { VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
@@ -163,6 +165,29 @@ describe("Export/Import Functions", () => {
 
     const allSessions = await kv.list("mem:sessions");
     expect(allSessions.length).toBe(2);
+  });
+
+  it("extracts an older merged observation on a later session stop", async () => {
+    registerPostSessionFunctions(sdk as never, kv as never);
+    registerEventTriggers(sdk as never, kv as never);
+    const extract = vi.fn(async () => ({ success: true }));
+    sdk.registerFunction("mem::graph-extract", extract);
+    sdk.registerFunction("mem::summarize", async () => ({ unchanged: false }));
+    const stop = () => sdk.trigger("event::session::stopped", { sessionId: testSession.id, skipConsolidation: true });
+    await stop();
+    await vi.waitFor(async () => expect(await kv.get(KV.graphExtractMarks, testSession.id)).not.toBeNull());
+    extract.mockClear();
+    const older = { ...testObs, id: "obs_imported", timestamp: "2026-01-01T00:00:00Z", compressedAt: "2026-01-02T00:00:00Z" };
+    expect(await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: VERSION, exportedAt: new Date().toISOString(), sessions: [],
+      observations: { [testSession.id]: [older] }, memories: [], summaries: [],
+    } })).toMatchObject({ success: true, observations: 1 });
+    await stop();
+    await vi.waitFor(() => expect(extract).toHaveBeenCalledWith({
+      observations: expect.arrayContaining([expect.objectContaining({
+        id: older.id, timestamp: older.timestamp, compressedAt: older.compressedAt,
+      })]),
+    }));
   });
 
   it("import adds imported records to the search index", async () => {

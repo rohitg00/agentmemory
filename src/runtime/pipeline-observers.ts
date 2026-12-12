@@ -46,7 +46,7 @@ export function registerPipelineObservers(sdk: IIIClient): void {
   );
   if (isGraphExtractionEnabled()) {
     bindings.observePipeline(
-      { function_id: "mem::remember", capture: ["input", "output"] },
+      { function_id: "mem::remember", capture: ["output"] },
       "mem::post-remember-graph",
       { id: "agentmemory:pipeline:post-remember-graph", max_in_flight: 1 },
     );

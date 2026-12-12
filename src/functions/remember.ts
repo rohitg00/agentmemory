@@ -11,9 +11,10 @@ import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { recordAudit } from "./audit.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
-import { getAgentId, isAgentScopeIsolated } from "../config.js";
+import { getAgentId, isAgentScopeIsolated, isGraphExtractionEnabled } from "../config.js";
 import { logger } from "../logger.js";
 import { TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
+import { getBindings } from "../runtime/bindings.js";
 
 // Slicing by UTF-16 code unit can cut an astral character (emoji, some CJK
 // extensions) mid surrogate pair, leaving a lone high surrogate that renders
@@ -247,6 +248,16 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         type: memory.type,
         project: memory.project,
       });
+      if (isGraphExtractionEnabled() && !getBindings(sdk).observing("mem::post-remember-graph")) {
+        void sdk.trigger({
+          function_id: "mem::post-remember-graph",
+          payload: { success: true, memory },
+          action: TriggerAction.Void(),
+        }).catch((err) => logger.warn("Saved memory graph dispatch failed", {
+          memId: memory.id,
+          error: err instanceof Error ? err.message : String(err),
+        }));
+      }
       // similarTo is advisory only: a close-but-not-superseding match
       // the caller may want to consolidate via memory_update/forget.
       return {

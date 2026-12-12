@@ -9,6 +9,7 @@ import { isReflectEnabled } from "./slots.js";
 import { logger } from "../logger.js";
 import { consolidationDue } from "../triggers/events.js";
 import { getGraphGeneration } from "../state/graph-generation.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
 import { registerObserverTarget } from "../runtime/observed.js";
 
 const graphStamp = (o: CompressedObservation): string => o.compressedAt ?? o.timestamp;
@@ -24,7 +25,7 @@ const fireVoid = (sdk: IIIClient, function_id: string, payload: unknown, session
     );
 
 export function registerPostSessionFunctions(sdk: IIIClient, kv: StateKV): void {
-  registerObserverTarget(sdk, "mem::post-session-graph", "input", async (data: { sessionId: string }) => {
+  registerObserverTarget(sdk, "mem::post-session-graph", "input", (data: { sessionId: string }) => withKeyedLock(`obs:${data.sessionId}`, async () => {
     const stored = await kv.get<GraphExtractMark>(KV.graphExtractMarks, data.sessionId);
     const graphGeneration = await getGraphGeneration(kv);
     const marker = stored && (stored.graphGeneration ?? null) === graphGeneration ? stored : null;
@@ -50,7 +51,7 @@ export function registerPostSessionFunctions(sdk: IIIClient, kv: StateKV): void 
       graphGeneration,
     } satisfies GraphExtractMark);
     return { extracted: fresh.length };
-  });
+  }));
 
   registerObserverTarget(sdk, "mem::post-session-reflect", "input", async (data: { sessionId: string }) => {
     if (!isReflectEnabled()) return { skipped: "reflect_disabled" };
@@ -68,10 +69,10 @@ export function registerPostSessionFunctions(sdk: IIIClient, kv: StateKV): void 
     return { fired: true };
   });
 
-  sdk.registerFunction("mem::post-remember-graph", async (data: { input?: { content?: string; type?: string; concepts?: string[] }; output?: { success?: boolean; memory?: Memory } }) => {
-    const memory = data.output?.memory;
-    if (!data.output?.success || !memory) return { skipped: "no_memory" };
-    const content = typeof data.input?.content === "string" ? data.input.content : "";
+  registerObserverTarget(sdk, "mem::post-remember-graph", "output", async (data: { success?: boolean; memory?: Memory }) => {
+    const memory = data?.memory;
+    if (!data?.success || !memory) return { skipped: "no_memory" };
+    const content = memory.content ?? "";
     const observation = {
       id: memory.id,
       title: memory.title || content.slice(0, 120) || memory.type,
@@ -80,7 +81,7 @@ export function registerPostSessionFunctions(sdk: IIIClient, kv: StateKV): void 
       timestamp: memory.createdAt,
       sessionId: `memory:${memory.id}`,
       hookType: "remember",
-      concepts: data.input?.concepts ?? memory.concepts ?? [],
+      concepts: memory.concepts ?? [],
       files: memory.files ?? [],
     } as unknown as CompressedObservation;
     return sdk.trigger({ function_id: "mem::graph-extract", payload: { observations: [observation] } });

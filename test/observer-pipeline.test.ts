@@ -3,7 +3,7 @@ import { Bindings, getBindings } from "../src/runtime/bindings.js";
 import { registerPipelineObservers } from "../src/runtime/pipeline-observers.js";
 import { KV } from "../src/state/schema.js";
 import type { GraphExtractMark } from "../src/types.js";
-import { fakeHandle as handle } from "./helpers/mocks.js";
+import { fakeHandle as handle, mockKV } from "./helpers/mocks.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -141,7 +141,7 @@ describe("observer pipeline", () => {
     expect(sdk.observed.find((o) => o.options?.id === "agentmemory:pipeline:post-session-reflect")).toBeUndefined();
     const remember = sdk.observed.find((o) => o.options?.id === "agentmemory:pipeline:post-remember-graph")!;
     expect(remember).toBeTruthy();
-    expect(remember.source).toMatchObject({ function_id: "mem::remember", capture: ["input", "output"] });
+    expect(remember.source).toMatchObject({ function_id: "mem::remember", capture: ["output"] });
     expect(remember.options?.max_in_flight).toBe(1);
   });
 });
@@ -277,8 +277,8 @@ describe("post-session-graph marker validity", () => {
   it("passes a saved memory's files to graph extraction", async () => {
     const t = await setup({ obs: [] });
     await t.functions.get("mem::post-remember-graph")!({
-      input: { content: "uses the parser" },
-      output: { success: true, memory: { id: "m1", title: "t", type: "fact", createdAt: "2026-01-01T00:00:00Z", concepts: [], files: ["src/parser.ts"] } },
+      success: true,
+      memory: { id: "m1", title: "t", content: "uses the parser", type: "fact", createdAt: "2026-01-01T00:00:00Z", concepts: [], files: ["src/parser.ts"] },
     });
     expect(t.extracted()[0].files).toEqual(["src/parser.ts"]);
   });
@@ -332,27 +332,68 @@ describe("compression sweep", () => {
 });
 
 describe("post-remember-graph", () => {
-  it("builds an observation-shaped extract payload from the saved memory", async () => {
+  it("builds an observation-shaped extract payload only from the saved memory", async () => {
     const { registerPostSessionFunctions } = await import("../src/functions/post-session.js");
     const sdk = { functions: new Map<string, (d: unknown) => Promise<unknown>>(), trigger: vi.fn(async () => ({ ok: true })), registerFunction: function (id: string, h: (d: unknown) => Promise<unknown>) { this.functions.set(id, h); } };
     registerPostSessionFunctions(sdk as never, { get: vi.fn(), set: vi.fn(), iterate: async function* () {}, backend: "file" } as never);
     await sdk.functions.get("mem::post-remember-graph")!({
-      input: { content: "prefer pnpm over npm", type: "preference", concepts: ["tooling"] },
+      observer_id: "agentmemory:pipeline:post-remember-graph",
+      activation_id: "a1",
+      input: { content: "prefer pnpm over npm <private>hidden note</private>", concepts: ["<private>hidden concept</private>"] },
       output: { success: true, memory: { id: "m1", title: "use pnpm", content: "prefer pnpm over npm", type: "preference", createdAt: "2026-01-01T00:00:00Z", concepts: ["tooling"] } },
     });
     const call = sdk.trigger.mock.calls.find((c) => c[0].function_id === "mem::graph-extract")!;
     const obs = (call[0].payload as { observations: Array<Record<string, unknown>> }).observations;
     expect(obs).toHaveLength(1);
-    expect(obs[0]).toMatchObject({ id: "m1", title: "use pnpm", narrative: "prefer pnpm over npm", hookType: "remember" });
+    expect(obs[0]).toMatchObject({ id: "m1", title: "use pnpm", narrative: "prefer pnpm over npm", concepts: ["tooling"], hookType: "remember" });
+    expect(JSON.stringify(obs)).not.toContain("hidden");
   });
 
   it("skips when remember output has no memory", async () => {
     const { registerPostSessionFunctions } = await import("../src/functions/post-session.js");
     const sdk = { functions: new Map<string, (d: unknown) => Promise<unknown>>(), trigger: vi.fn(async () => ({})), registerFunction: function (id: string, h: (d: unknown) => Promise<unknown>) { this.functions.set(id, h); } };
     registerPostSessionFunctions(sdk as never, { get: vi.fn(), set: vi.fn(), backend: "file" } as never);
-    const result = await sdk.functions.get("mem::post-remember-graph")!({ output: { success: false } });
+    const result = await sdk.functions.get("mem::post-remember-graph")!({ success: false });
     expect(result).toEqual({ skipped: "no_memory" });
     expect(sdk.trigger).not.toHaveBeenCalled();
+  });
+
+  it.each(["inline", "pending", "rejected", "active"] as const)("uses the saved memory without double-dispatch in %s mode", async (mode) => {
+    const { registerRememberFunction } = await import("../src/functions/remember.js");
+    const { registerPostSessionFunctions } = await import("../src/functions/post-session.js");
+    const { withWriteScrubbing } = await import("../src/functions/privacy.js");
+    const rawSdk = fakeSdk();
+    vi.stubEnv("AGENTMEMORY_BINDINGS", mode === "inline" ? "inline" : undefined);
+    envFlags.graphLlm = true;
+    try {
+      rawSdk.observe.mockImplementation((_source, target) => {
+        if (target !== "mem::post-remember-graph" || mode === "active") return handle();
+        const pending = handle("remember-graph", "pending");
+        return mode === "rejected" ? { ...pending, ready: () => Promise.reject(new Error("observer rejected")) } : pending;
+      });
+      const sdk = withWriteScrubbing(rawSdk);
+      const kv = mockKV();
+      registerRememberFunction(sdk as never, kv as never);
+      registerPostSessionFunctions(sdk as never, kv as never);
+      registerPipelineObservers(sdk as never);
+      const handler = (id: string) => (rawSdk as unknown as Record<string, (data: unknown) => Promise<unknown>>)[`fn:${id}`];
+      rawSdk.trigger.mockImplementation(async ({ function_id, payload }) => {
+        if (function_id === "mem::post-remember-graph") await handler(function_id)(payload);
+        return {};
+      });
+      const result = await handler("mem::remember")({ content: "public <private>hidden note</private>", concepts: ["<private>hidden concept</private>"] });
+      expect(result).toMatchObject({ success: true, memory: { content: "public [REDACTED]", concepts: ["[REDACTED]"] } });
+      const dispatches = (id: string) => rawSdk.trigger.mock.calls.filter(([call]) => call.function_id === id);
+      expect(dispatches("mem::post-remember-graph")).toHaveLength(mode === "active" ? 0 : 1);
+      if (mode !== "active") {
+        const [[call]] = dispatches("mem::graph-extract");
+        expect(call.payload).toMatchObject({ observations: [{ narrative: "public [REDACTED]", concepts: ["[REDACTED]"] }] });
+        expect(JSON.stringify(call.payload)).not.toContain("hidden");
+      }
+    } finally {
+      envFlags.graphLlm = false;
+      vi.unstubAllEnvs();
+    }
   });
 });
 

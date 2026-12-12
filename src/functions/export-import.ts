@@ -602,6 +602,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
 
         for (const [sessionId, obs] of plannedObservations) {
+          if (obs.length > 0) await kv.delete(KV.graphExtractMarks, sessionId);
           await runChunked(obs, async (o) => {
             if (strategy === "skip") {
               const existing = await kv
