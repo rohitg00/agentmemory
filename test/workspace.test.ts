@@ -181,6 +181,187 @@ describe("workspace authorization", () => {
   });
 });
 
+describe("scheduled workspace jobs", () => {
+  const schedule = { op: "schedule", eventId: "weekly", content: "Review <private>raw</private>",
+    runAt: 2_000, expiresAt: 10_000 };
+  const claim = { op: "claim", leaseSeconds: 1 };
+  const now = (value: number) => vi.spyOn(Date, "now").mockReturnValue(value);
+  beforeEach(() => { now(1_000); });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("rejects impossible windows and will never deliver a future or expired job", async () => {
+    expect((await request(0, { ...schedule, expiresAt: 2_000 })).status_code).toBe(400);
+    const { id } = (await request(0, schedule)).body;
+    expect((await request(0, claim)).body.job).toBeNull();
+    expect((await request(0, { op: "status", id })).body.state).toBe("scheduled");
+    now(10_000);
+    expect((await request(0, claim)).body.job).toBeNull();
+    expect((await request(0, { op: "status", id })).body.state).toBe("expired");
+    expect((await request(0, schedule)).body.state).toBe("expired");
+    expect((await request(0, { ...schedule, expiresAt: 99_000 })).status_code).toBe(409);
+  });
+
+  it("allows one claimant, then reissues a lost lease with a new receipt", async () => {
+    const created = await Promise.all(Array.from({ length: 5 }, () => request(0, schedule)));
+    expect(created.filter(r => r.status_code === 201)).toHaveLength(1);
+    now(2_000);
+    const claims = await Promise.all(Array.from({ length: 10 }, () => request(0, claim)));
+    const leased = claims.map(r => r.body.job).filter(Boolean);
+    expect(leased).toHaveLength(1);
+    const { id, receipt } = leased[0];
+    expect(leased[0].content).toBe("Review [REDACTED]");
+    expect((await request(1, claim)).body.job).toBeNull();
+    const ack = { op: "ack", id, receipt, revision: 1, step: 0 };
+    now(3_000);
+    expect((await request(0, ack)).status_code).toBe(409);
+    const next = (await request(0, claim)).body.job;
+    expect(next.attempt).toBe(2);
+    expect(next.receipt).not.toEqual(receipt);
+    expect((await request(0, ack)).status_code).toBe(409);
+    expect((await request(0, { ...ack, receipt: next.receipt })).body.state).toBe("completed");
+    expect((await request(0, { ...ack, receipt: next.receipt })).body.replay).toBe(true);
+    expect((await request(0, claim)).body.job).toBeNull();
+    expect((await request(0, { op: "cancel", id })).status_code).toBe(409);
+  });
+
+  it("returns committed receipts and checkpoints when the audit sink fails", async () => {
+    const get = store.get.bind(store);
+    let failures = 0;
+    vi.spyOn(store, "get").mockImplementation(scope => {
+      if (scope.startsWith("mem:audit:")) {
+        failures++;
+        throw new Error("audit unavailable");
+      }
+      return get(scope);
+    });
+    await request(0, schedule);
+    now(2_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    expect(receipt).toBeTruthy();
+    expect((await request(0, claim)).body.job).toBeNull();
+    const checkpoint = { op: "checkpoint", id, receipt, revision: 1, step: 0, progress: "Done", next: "Verify", checks: [] };
+    expect((await request(0, checkpoint)).body.step).toBe(1);
+    expect((await request(0, { op: "check", id, receipt })).body.job.checkpoint.step).toBe(1);
+    expect(failures).toBe(3);
+  });
+
+  it("checks and renews a lease while recall is reading the same project", async () => {
+    await request(0, schedule);
+    now(2_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    let resume!: () => void;
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    const list = vi.spyOn(await import("../src/state/kv.js"), "collectAll").mockImplementationOnce(async () => {
+      await paused;
+      return [];
+    });
+    const reading = request(0, search);
+    try {
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      const operations = Promise.all([request(0, { op: "check", id, receipt }),
+        request(0, { op: "renew", id, receipt, revision: 1, leaseSeconds: 2 })]);
+      let timer: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("lease blocked by recall")), 1500);
+      });
+      const [checked, renewed] = await Promise.race([operations, timeout]).finally(() => clearTimeout(timer));
+      expect(checked.status_code).toBe(200);
+      expect(renewed.body.leaseUntil).toBe(4_000);
+    } finally {
+      resume();
+      await reading;
+    }
+  });
+
+  it("rechecks team permissions after waiting for the queue lock", async () => {
+    const team = "atlas";
+    await configure(["schedule", "run"]);
+    await request(1, { ...schedule, team });
+    now(2_000);
+    const scope = [...store.keys()].find(key => key.endsWith(":jobs"))!;
+    let queued!: Promise<any>;
+    await withKeyedLock(scope, async () => {
+      const lock = vi.spyOn(await import("../src/state/keyed-mutex.js"), "withKeyedLock");
+      queued = request(1, { ...claim, team });
+      await vi.waitFor(() => expect(lock).toHaveBeenCalledWith(scope, expect.any(Function)));
+      await configure([]);
+    });
+    expect((await queued).status_code).toBe(403);
+    await configure(["run"]);
+    expect((await request(1, { ...claim, team })).body.job.attempt).toBe(1);
+  });
+
+  it.each(["ack", "cancel"])("retains the last step without checkpoint content after %s", async op => {
+    await request(0, schedule);
+    now(2_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    await request(0, { op: "steer", id, revision: 1, content: "Review again" });
+    const checkpoint = { op: "checkpoint", id, receipt, revision: 2, step: 0, progress: "Done", next: "Verify", checks: [] };
+    expect((await request(0, checkpoint)).body.step).toBe(1);
+    const ack = { op: "ack", id, receipt, revision: 2, step: 1 };
+    expect((await request(0, op === "ack" ? ack : { op, id })).status_code).toBe(200);
+    expect((await request(0, { op: "status", id })).body.step).toBe(1);
+    const stored = [...store.values()].find(rows => rows.has(id))!.get(id);
+    expect(stored).not.toHaveProperty("checkpoint");
+    expect(stored).not.toHaveProperty("content");
+    if (op === "ack") {
+      now(12_000);
+      expect((await request(0, ack)).body.replay).toBe(true);
+      expect((await request(0, { ...ack, revision: 1 })).status_code).toBe(409);
+      expect((await request(0, { ...ack, step: 0 })).status_code).toBe(409);
+    }
+  });
+
+  it("bounds renewals by the original deadline and invalidates cancelled receipts", async () => {
+    await request(0, schedule);
+    now(3_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    const renew = { op: "renew", id, receipt, revision: 1, leaseSeconds: 20 };
+    expect((await request(0, renew)).body.leaseUntil).toBe(10_000);
+    expect((await request(0, { op: "cancel", id })).body.state).toBe("cancelled");
+    expect((await request(0, renew)).status_code).toBe(409);
+    expect((await request(0, { op: "check", id, receipt })).status_code).toBe(409);
+    expect((await request(0, schedule)).body.state).toBe("cancelled");
+    expect((await request(0, claim)).body.job).toBeNull();
+    expect((await request(0, { op: "export" })).body.records).toEqual([]);
+  });
+
+  it("preserves the last verified step and blocks stale writes after steering", async () => {
+    await request(0, { ...schedule, requirements: ["tests"] });
+    now(2_001);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    const checkpoint = { op: "checkpoint", id, receipt, revision: 1, step: 0,
+      progress: "Updated parser", next: "Check smoke", checks: [{ name: "tests", passed: true, evidence: "ok" }] };
+    const ack = { op: "ack", id, receipt, revision: 1, step: 0 };
+    expect((await request(0, ack)).status_code).toBe(409);
+    expect((await request(0, checkpoint)).body.step).toBe(1);
+    expect((await request(0, checkpoint)).status_code).toBe(409);
+    const steer = { op: "steer", id, revision: 1, content: "Verify smoke", requirements: ["smoke"] };
+    expect((await request(0, steer)).body).toMatchObject({ revision: 2, expiresAt: 10_000 });
+    expect((await request(0, steer)).status_code).toBe(409);
+    expect((await request(0, { ...ack, step: 1 })).status_code).toBe(409);
+    expect((await request(0, { ...ack, step: 1, revision: 2 })).status_code).toBe(409);
+    const current = (await request(0, { op: "check", id, receipt })).body.job;
+    expect(current).toMatchObject({ content: "Verify smoke", revision: 2, checkpoint: { step: 1, revision: 1 } });
+    expect((await request(0, { ...checkpoint, revision: 2, step: 1 })).body.step).toBe(2);
+    expect((await request(0, { ...ack, revision: 2, step: 2 })).status_code).toBe(409);
+    const retry = { ...checkpoint, revision: 2, step: 2, checks: [{ name: "smoke", passed: false, evidence: "exit 1" }] };
+    expect((await request(0, retry)).body.step).toBe(3);
+    expect((await request(0, { ...ack, revision: 2, step: 3 })).status_code).toBe(409);
+    now(10_000);
+    expect((await request(0, { op: "check", id, receipt })).status_code).toBe(409);
+  });
+
+  it("denies malformed receipts, arbitrary schedules and duplicated checks", () => {
+    const auth = "Bearer " + tokens[0];
+    const id = "job_" + "a".repeat(64);
+    expect(workspaceRequest(auth, { project: "p", op: "claim", leaseSeconds: 0 })).toBeNull();
+    expect(workspaceRequest(auth, { project: "p", op: "check", id, receipt: "not-a-receipt" })).toBeNull();
+    expect(workspaceRequest(auth, { project: "p", ...schedule, requirements: ["smoke", "smoke"] })).toBeNull();
+    expect(workspaceRequest(auth, { project: "p", ...schedule, execute: true })).toBeNull();
+  });
+});
+
 describe("source-linked passages", () => {
   function record(id: string, ...texts: string[]): WorkspaceRecord {
     return { id, session: id, author: "builder", fingerprint: id, createdAt: "2026-04-10T00:00:00Z",
