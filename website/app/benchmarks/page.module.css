@@ -342,9 +342,11 @@
   .hero h1 { margin: 16px 0 10px; }
   .hero p { max-width: none; }
   .horizon { top: 6px; bottom: auto; right: 0; width: 43%; max-width: 178px; }
-  .toolbar { font-size: .75rem; }
-  .toolbar > span > span { display: none; }
-  .toolbar time { display: block; }
+  .toolbar { font-size: .75rem; flex-wrap: wrap; gap: 0 16px; }
+  .toolbar a { white-space: nowrap; }
+  .toolbar > span { flex-basis: 100%; }
+  .toolbar > span > span { display: inline; }
+  .toolbar time { white-space: nowrap; }
   .toolbar a { min-height: 40px; }
   .report { padding: 18px 16px 0; }
   .top h2 { font-size: 1.375rem; }

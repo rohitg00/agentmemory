@@ -4,6 +4,9 @@ import Link from "next/link";
 import { AGENTMEMORY, COMPETITORS, ROWS, getCompetitor } from "@/lib/compare";
 import { pageMetadata } from "@/lib/seo";
 import { ComparisonPage } from "../ComparisonPage";
+import { Coverage } from "../Coverage";
+import { hasLocalRun } from "../scores";
+import { PublishedRun } from "../PublishedRun";
 import { FactLink } from "../FactLink";
 import s from "../vs.module.css";
 
@@ -35,7 +38,13 @@ export default async function Page({ params }: Props) {
             <Link key={slug} href={"/vs/" + slug} aria-current={slug === c.slug ? "page" : undefined}>{name}</Link>
           ))}
         </nav>
-        <table className={s.table}>
+        {hasLocalRun(c.slug) ? (
+          <Coverage peer={c.slug} />
+        ) : (
+          <p className={s.unmeasured}>We haven’t run {c.name} on our local test sets. <Link href="/vs">See measured comparisons</Link></p>
+        )}
+        <PublishedRun slug={c.slug} />
+        <table className={s.table} id="feature-comparison">
           <caption className="sr-only">agentmemory and {c.name} compared</caption>
           <thead><tr><th scope="col">Topic</th><th scope="col">agentmemory</th><th scope="col">{c.name}</th></tr></thead>
           <tbody>

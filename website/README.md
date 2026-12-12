@@ -57,6 +57,23 @@ Use `mode: "check"` for runs with simulated answers. The three examples in
 specific ATM-Bench questions. Recheck those ranks against the run before
 changing them. Keep individual result logs outside the public directory.
 
+## Cross-tool comparisons
+
+`/vs` uses `public/comparison-runs.json`. It reports source text coverage by question
+type and how many hits overlap on the same questions. Its LoCoMo cohort requires
+valid turn IDs. Three additional questions have valid sessions only, so the
+session results in the benchmark explorer use a different denominator.
+
+To rebuild the download, run `node scripts/compare-runs.mjs <run-directory>`.
+Keep the original scoring files outside the website. The directory contains
+`provider-live.json` with the AgentMemory revision and workload digest, plus
+`locomo.json` and `hotpot.json` keyed by question ID. Each record has a `group`
+and the six method keys in the script. Each method supplies binary scores
+at keys `400`, `1200` and `5` under `raw` and `shared`. The latter uses a common
+BGE reranking step after retrieval. Update the pinned inputs and the regression
+checks together when replacing a run. Dated external results have their own
+sources in `app/vs/PublishedRun.tsx`.
+
 ## Agent-facing responses
 
 - `proxy.ts` uses the `Accept` header to select a format. A `text/markdown`

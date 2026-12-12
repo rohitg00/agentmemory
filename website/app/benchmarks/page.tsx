@@ -36,6 +36,7 @@ export default function BenchmarksPage() {
           <span>Local development builds <span>·</span> <time dateTime={runs.date}>
             {new Date(runs.date).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}
           </time></span>
+          <a href="/vs">Compare tools <span aria-hidden="true">→</span></a>
           <a href="/benchmark-runs.json" download>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"
               strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -86,7 +87,7 @@ export default function BenchmarksPage() {
                 <li><a href={REPO_URL + "/blob/main/benchmark/capture-costs-budgets.json"}>Capture budgets</a> set machine-dependent regression limits.</li>
                 <li>See the <a href={src.evaluation}>live evaluation suites</a>, <a href={src.gate}>release gate</a> and <a href={src.releases}>release notes</a> for runtime behavior.</li>
               </ul>
-              <p>For product comparisons, see <a href="/vs">deployment and use cases</a>.</p>
+              <p>For local retrieval across products, see <a href="/vs">LoCoMo and HotpotQA comparisons</a>.</p>
             </Prose>
           </details>
         </section>

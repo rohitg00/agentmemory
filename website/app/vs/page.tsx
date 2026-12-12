@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { GuideHeader } from "@/components/site/GuideHeader";
 import { pageMetadata } from "@/lib/seo";
+import { Coverage } from "./Coverage";
+import { PublishedRun } from "./PublishedRun";
 import { Directory } from "./Directory";
 import { ComparisonPage } from "./ComparisonPage";
 import s from "./vs.module.css";
@@ -8,7 +10,7 @@ import s from "./vs.module.css";
 export const metadata: Metadata = pageMetadata({
   path: "/vs",
   title: "Compare memory tools",
-  description: "Compare agent memory systems by deployment, capture, retrieval, storage, integrations and license. Follow each claim to its source.",
+  description: "Compare AgentMemory, Mem0, Supermemory and Hindsight on LoCoMo and HotpotQA. Inspect evidence coverage, local settings and feature differences.",
 });
 
 const thresholds = [
@@ -43,12 +45,16 @@ export default function Page() {
   return (
     <ComparisonPage>
       <GuideHeader
-        eyebrow="Field guide"
+        eyebrow="Retrieval benchmarks"
         title="Compare memory tools"
-        lede="Pick a topic to compare all tools at once. Select a name for a side-by-side guide."
+        lede="We gave four memory tools the same questions and source material. How often did each find all the evidence an agent needs?"
       >
         <Overlap />
       </GuideHeader>
+      <div className="wrap">
+        <Coverage />
+        <PublishedRun />
+      </div>
       <Directory />
     </ComparisonPage>
   );

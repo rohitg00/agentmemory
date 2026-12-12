@@ -35,6 +35,7 @@ const NON_PAGE_ROUTES = [
   "/.well-known/api-catalog",
   "/openapi.json",
   "/benchmark-runs.json",
+  "/comparison-runs.json",
   "/llms.txt",
   "/llms-full.txt",
   "/robots.txt",

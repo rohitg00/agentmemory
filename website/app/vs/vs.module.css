@@ -1,4 +1,8 @@
-.overlap { width: clamp(180px, 19vw, 284px); }
+.overlap { width: clamp(146px, 15vw, 212px); }
+.features { padding-top: var(--s-7); }
+.features h2 { font-size: var(--t-31); margin-bottom: .75rem; letter-spacing: var(--track-display); }
+.unmeasured { font-size: var(--t-14); padding: 1.25rem 0; }
+.unmeasured a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .intro { padding: var(--s-7) 0 var(--s-6); }
 .intro > a, .evidence a {
   display: inline-flex;
@@ -77,8 +81,8 @@
   border-radius: var(--radius);
   border: 1px solid var(--accent-soft);
 }
-.entry h2 { font-size: var(--t-16); }
-.entry h2 a::after { content: ""; position: absolute; inset: 0; }
+.entry h3 { font-size: var(--t-16); }
+.entry h3 a::after { content: ""; position: absolute; inset: 0; }
 .arrow {
   position: absolute;
   right: 1rem;
@@ -136,10 +140,10 @@
 .evidence p { font-size: var(--t-14); color: var(--muted); }
 @media (hover: hover) and (pointer: fine) {
   .topics a:hover, .intro a:hover, .evidence a:hover, .source:hover,
-  .source:hover span[aria-hidden], .entry h2 a:hover { color: var(--accent-ink); }
+  .source:hover span[aria-hidden], .entry h3 a:hover { color: var(--accent-ink); }
   .source:hover { text-decoration: underline; text-underline-offset: 3px; }
   .entry:hover { background-color: var(--surface); }
-  .entry h2 a:hover .arrow { color: var(--accent-ink); transform: translate(3px, -50%); }
+  .entry h3 a:hover .arrow { color: var(--accent-ink); transform: translate(3px, -50%); }
   .table tbody tr:hover { background-color: var(--sunk); }
 }
 @media (max-width: 940px) {

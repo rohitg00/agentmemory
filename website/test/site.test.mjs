@@ -209,6 +209,65 @@ describe("markdown content negotiation", () => {
 });
 
 describe("tool comparisons", () => {
+  const comparison = JSON.parse(readFileSync(join(websiteDir, "public", "comparison-runs.json"), "utf8"));
+  const { locomo, hotpot } = comparison.datasets;
+  const peers = ["mem0", "supermemory", "hindsight"];
+
+  test("cross-tool coverage is available as aggregate JSON with consistent paired counts", async () => {
+    const res = await accept("/comparison-runs.json", "application/json");
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), comparison);
+    assert.match(comparison.revision, /^[a-f0-9]{40}$/);
+    for (const dataset of [locomo, hotpot]) {
+      const [all, ...groups] = dataset.views;
+      assert.match(dataset.scoresSha256, /^[a-f0-9]{64}$/);
+      assert.equal(groups.reduce((sum, view) => sum + view.n, 0), all.n);
+      for (const order of ["original", "reranked"]) {
+        for (const limit of ["short", "long", "five"]) {
+          for (const view of dataset.views) {
+            const scores = view[order][limit];
+            assert.deepEqual(Object.keys(scores).sort(), Object.keys(comparison.systems).sort());
+            for (const [key, { hits }] of Object.entries(scores)) {
+              assert.ok(Number.isInteger(hits) && hits >= 0 && hits <= view.n);
+              if (view === all) {
+                assert.equal(hits, groups.reduce((n, group) => n + group[order][limit][key].hits, 0));
+              }
+              if (limit === "short") assert.ok(hits <= view[order].long[key].hits);
+              if (key === "hybrid" || key === "lexical") continue;
+              for (const rank of ["hybrid", "lexical"]) {
+                const both = scores[key][rank];
+                assert.ok(Number.isInteger(both) && both >= 0 && both <= Math.min(hits, scores[rank].hits));
+                assert.ok(hits + scores[rank].hits - both <= view.n);
+                if (view === all) assert.equal(both, groups.reduce((n, group) => n + group[order][limit][key][rank], 0));
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test("the first comparison is measured, including cases where fewer results reverse the order", async () => {
+    const [all] = locomo.views;
+    const { short, five } = all.original;
+    assert.equal(all.n, 1531);
+    assert.equal(hotpot.views[0].n, 200);
+    assert.equal(short.hybrid.hits - short.mem0.hits, 3);
+    assert.equal(five.hybrid.hits - five.mem0.hits, -52);
+    const html = await accept("/vs", "text/html").then((r) => r.text());
+    const chart = text(html.slice(html.indexOf("Local retrieval benchmarks"), html.indexOf("PrecisionMemBench")));
+    for (const key of ["hybrid", ...peers, "sqlite"]) {
+      assert.ok(chart.includes((short[key].hits / all.n * 100).toFixed(2) + "%"), key);
+    }
+    assert.match(chart, /143.*140/);
+    assert.match(html, /href="\/comparison-runs.json"/);
+    assert.ok(html.indexOf("Evidence coverage") < html.indexOf("Compare features"));
+    for (const type of ["text/html", "text/markdown"]) {
+      const page = await accept("/benchmarks", type).then((r) => r.text());
+      assert.ok(page.includes("/vs"));
+    }
+  });
+
   test("every listed tool has a side-by-side guide with sources in the initial HTML", async () => {
     const slugs = comparisonSlugs();
     assert.ok(slugs.length > 0);
@@ -225,7 +284,10 @@ describe("tool comparisons", () => {
       assert.equal((table.match(/<th scope="row"/g) || []).length, 8);
       assert.equal((table.match(/Source for /g) || []).length, 12);
       assert.ok(html.includes('href="/benchmarks"'));
-      assert.ok(text(html).includes("the same setup"));
+      assert.equal(html.includes('aria-label="Local retrieval benchmarks"'), peers.includes(slug), slug);
+      if (!peers.includes(slug)) assert.match(text(html), /on our local test sets/);
+      assert.equal(html.includes("PrecisionMemBench"), [...peers, "zep", "cognee"].includes(slug), slug);
+      assert.doesNotMatch(text(html), /haven’t run the other products/);
     }
   });
 });

@@ -11,7 +11,13 @@ export function Directory() {
   useEffect(() => {
     const sync = () => {
       const selected = ROWS.find(({ key }) => key === location.hash.slice(1));
-      setTopic(selected?.key ?? ROWS[0].key);
+      if (selected) {
+        setTopic(selected.key);
+        const table = document.getElementById("features");
+        if (table && (table.getBoundingClientRect().top < 0 || table.getBoundingClientRect().top > window.innerHeight / 2)) {
+          table.scrollIntoView();
+        }
+      }
     };
     sync();
     window.addEventListener("hashchange", sync);
@@ -19,7 +25,8 @@ export function Directory() {
   }, []);
   const label = ROWS.find((row) => row.key === topic)!.label;
   return (
-    <div className="wrap">
+    <section className={`wrap ${s.features}`} id="features" aria-labelledby="feature-title">
+      <h2 id="feature-title">Compare features</h2>
       <div className={`${s.topics} ${s.switcher}`} role="group" aria-label="Compare by">
         {ROWS.map(({ key, label }) => (
           <a key={key} href={"#" + key} aria-current={topic === key ? "true" : undefined}>{label}</a>
@@ -33,17 +40,17 @@ export function Directory() {
           const href = other ? "/vs/" + tool.slug : "/how-it-works";
           return (
             <div className={s.entry} data-primary={!other || undefined} key={tool.name}>
-              <h2><Link href={href}>
+              <h3><Link href={href}>
                 {tool.name}
                 <span className="sr-only">{other ? " compared with agentmemory" : " explained"}</span>
                 <span className={s.arrow} aria-hidden="true">→</span>
-              </Link></h2>
+              </Link></h3>
               <p>{tool.focus}</p>
               <div><FactLink fact={tool.rows[topic]} label={tool.name + " " + label} /></div>
             </div>
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }

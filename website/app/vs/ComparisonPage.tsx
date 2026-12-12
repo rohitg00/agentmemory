@@ -14,12 +14,11 @@ export function ComparisonPage({ children }: { children: ReactNode }) {
         <div className="wrap">
           <aside className={s.evidence} aria-label="About this comparison">
             <div>
-              <h2>How we compared these tools</h2>
+              <h2>Feature sources</h2>
               <p>Each feature links to the project or its documentation. We checked these sources on{" "}
-                <time dateTime={CHECKED_ON}>{new Date(CHECKED_ON).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" })}</time>.
-                Our local benchmarks compare retrieval methods within agentmemory. We haven’t run the other products on the same setup.</p>
+                <time dateTime={CHECKED_ON}>{new Date(CHECKED_ON).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" })}</time>.</p>
             </div>
-            <Link href="/benchmarks">Explore benchmarks <span aria-hidden="true">→</span></Link>
+            <Link href="/benchmarks">Explore all eight AgentMemory benchmarks <span aria-hidden="true">→</span></Link>
           </aside>
         </div>
       </main>
