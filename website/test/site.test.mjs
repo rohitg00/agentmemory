@@ -304,7 +304,12 @@ describe("tool comparisons", () => {
       const html = await res.text();
       const table = html.slice(html.indexOf("<table"), html.indexOf("</table>"));
       assert.match(text(table), /When to choose/);
-      assert.equal((table.match(/<th scope="row"/g) || []).length, 8);
+      assert.match(table, /<table[^>]*role="table"/);
+      assert.equal((table.match(/role="row"/g) || []).length, 9);
+      assert.equal((table.match(/role="columnheader"/g) || []).length, 3);
+      assert.equal((table.match(/<th scope="row" role="rowheader"/g) || []).length, 8);
+      assert.equal((table.match(/role="cell"/g) || []).length, 16);
+      if (slug === "zep") assert.ok(table.includes('href="https://help.getzep.com/install-sdks"'));
       assert.equal((table.match(/Source for /g) || []).length, 12);
       assert.ok(html.includes('href="/benchmarks"'));
       assert.equal(html.includes('aria-label="Local retrieval benchmarks"'), peers.includes(slug), slug);
@@ -617,6 +622,7 @@ describe("structured data, canonical URLs and discovery", () => {
     const agents = home.match(/<section[^>]*aria-label="Supported agents and clients"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(agents, /href="\/agents"/);
     assert.doesNotMatch(agents, /<button\b/);
+    assert.match(agents, /<ul[^>]+tabindex="0"/i);
     assert.ok(hero.replaceAll("<wbr/>", "").includes("npx skills add rohitg00/agentmemory"));
     const install = home.match(/<section id="install"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(install, /<button[^>]+id="connect-agent"[^>]+aria-expanded="false"/);
@@ -654,6 +660,9 @@ describe("structured data, canonical URLs and discovery", () => {
       new Set(adapters.filter((id) => id !== "openhuman" && id !== "gemini-cli")));
     const guide = await (await get("/llms-full.txt")).text();
     for (const id of entries) assert.ok(guide.includes("/agents#agent/" + id + ")"), id);
+    for (const content of [text(install), text(directory), guide]) {
+      assert.match(content, /Merge this JSON at the root.*If mcpServers already exists, add only its agentmemory entry\./);
+    }
     assert.match(guide, /Grok Build\].*connect cursor`/);
     assert.match(guide, /Grok Build TUI\].*grok mcp add agentmemory -- npx -y @agentmemory\/mcp/);
     assert.match(guide, /Antigravity CLI\].*connect antigravity-cli --with-hooks/);

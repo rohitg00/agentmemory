@@ -39,29 +39,35 @@ export default async function Page({ params }: Props) {
           <p className={s.unmeasured}>We haven’t run {c.name} on our local test sets. <Link href="/vs">See measured comparisons</Link></p>
         )}
         <PublishedRun slug={c.slug} />
-        <table className={s.table} id="feature-comparison">
+        <table role="table" className={s.table} id="feature-comparison">
           <caption className="sr-only">agentmemory and {c.name} compared</caption>
-          <thead><tr><th scope="col">Topic</th><th scope="col">agentmemory</th><th scope="col">{c.name}</th></tr></thead>
-          <tbody>
-            <tr>
-              <th scope="row">When to choose</th>
-              <td data-tool="agentmemory">{c.chooseUs}</td>
-              <td data-tool={c.name}>{c.chooseThem}</td>
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">Topic</th>
+              <th scope="col" role="columnheader">agentmemory</th>
+              <th scope="col" role="columnheader">{c.name}</th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            <tr role="row">
+              <th scope="row" role="rowheader">When to choose</th>
+              <td role="cell" data-tool="agentmemory">{c.chooseUs}</td>
+              <td role="cell" data-tool={c.name}>{c.chooseThem}</td>
             </tr>
             {ROWS.map(({ key, label }) => (
-              <tr key={key}>
-                <th scope="row">{label}</th>
+              <tr role="row" key={key}>
+                <th scope="row" role="rowheader">{label}</th>
                 {[AGENTMEMORY, c].map((tool) => (
-                  <td data-tool={tool.name} key={tool.name}>
+                  <td role="cell" data-tool={tool.name} key={tool.name}>
                     <FactLink fact={tool.rows[key]} label={tool.name + " " + label} />
                   </td>
                 ))}
               </tr>
             ))}
-            <tr>
-              <th scope="row">Get started</th>
-              <td data-tool="agentmemory"><Link href="/#install">Install agentmemory →</Link></td>
-              <td data-tool={c.name}><a href={c.docs} target="_blank" rel="noreferrer">{c.name} docs ↗</a></td>
+            <tr role="row">
+              <th scope="row" role="rowheader">Get started</th>
+              <td role="cell" data-tool="agentmemory"><Link href="/#install">Install agentmemory →</Link></td>
+              <td role="cell" data-tool={c.name}><a href={c.docs} target="_blank" rel="noreferrer">{c.name} docs ↗</a></td>
             </tr>
           </tbody>
         </table>

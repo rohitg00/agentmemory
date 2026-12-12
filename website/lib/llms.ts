@@ -19,7 +19,7 @@ import {
   SKILLS_CMD,
   src,
 } from "./site";
-import { MCP_JSON } from "./rest";
+import { MCP_JSON, MCP_SETUP } from "./rest";
 import { EVALUATION, evaluationProse, percent } from "./bench";
 import { getProjectMeta } from "./meta";
 import { FEED_PATH, POSTS, longDate, postUrl } from "./research";
@@ -155,7 +155,7 @@ export function llmsFullTxt(): string {
     `3. ${SKILLS}`,
     `Or give your coding agent this setup prompt instead: "${AGENT_INSTALL_PROMPT}"`,
     "",
-    "Any other MCP client: merge this entry into its mcpServers object. With no variables set it talks to http://localhost:3111.",
+    MCP_SETUP + " The MCP server connects to http://localhost:3111 by default.",
     "",
     "```json",
     MCP_JSON,

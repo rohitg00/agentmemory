@@ -1,3 +1,5 @@
+export const MCP_SETUP = "Merge this JSON at the root of your client’s configuration file. If mcpServers already exists, add only its agentmemory entry.";
+
 export const MCP_JSON = `{
   "mcpServers": {
     "agentmemory": {

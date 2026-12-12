@@ -61,7 +61,7 @@ describe("viewer evidence navigation", () => {
     expect(body).toContain('href="#lessons/lesson_x"');
     expect(body).toContain('href="#actions/act_x"');
     expect(body).toContain('href="#replay/a%2Fb%20c"');
-    expect(body).toContain("crystals?sessionId=a%2Fb%20c");
+    expect(body).toContain("crystals?crystalId=crys_1");
     expect(body).toContain("Restored keyboard focus");
   });
 

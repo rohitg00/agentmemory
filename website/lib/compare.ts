@@ -127,7 +127,7 @@ export const COMPETITORS: Competitor[] = [
       capture: { value: "Ingest application data into managed context graphs", src: graphiti },
       retrieval: { value: "Query context graphs that track changes over time", src: graphiti },
       storage: { value: "Zep’s managed graph database. Graphiti uses your own graph store.", src: graphiti },
-      integrations: { value: "CLI and SDKs for Python, TypeScript and Go", src: graphiti },
+      integrations: { value: "SDKs for Python, TypeScript and Go", src: "https://help.getzep.com/install-sdks" },
       license: { value: "Commercial service. The separate Graphiti framework is Apache 2.0.", src: graphiti },
     },
   },

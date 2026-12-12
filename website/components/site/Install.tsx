@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { AGENTS, AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, SKILLS_CMD, agentCommand, agentId, type Agent } from "@/lib/site";
-import { MCP_JSON } from "@/lib/rest";
+import { MCP_JSON, MCP_SETUP } from "@/lib/rest";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
 import { AgentPicker } from "./AgentPicker";
@@ -28,7 +28,7 @@ const OTHER = [
   {
     id: "stdio",
     tab: "MCP over stdio",
-    note: "Add the agentmemory entry to your client’s mcpServers object. On Windows, use cmd as the command and start the arguments with /c and npx.",
+    note: MCP_SETUP + " On Windows, use cmd as the command and start the arguments with /c and npx.",
     code: MCP_JSON,
   },
   {

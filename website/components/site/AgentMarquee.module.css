@@ -1,4 +1,5 @@
 .strip {
+  overflow: clip;
   padding: var(--s-6) 0 var(--s-5);
   border-top: 1px solid var(--line);
   background: var(--bg);
@@ -27,32 +28,22 @@
   transition: text-decoration-color var(--dur-1) ease;
 }
 
-.viewport {
-  overflow: hidden;
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
-  mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
-}
-
-.track {
-  display: flex;
-  width: max-content;
-  animation: slide calc(var(--count) * 3.4s) linear infinite;
-  will-change: transform;
-}
-
 .row {
-  list-style: none;
-  margin: 0;
-  padding: 0;
   display: flex;
-  flex: none;
+  gap: var(--s-6);
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+  list-style: none;
+  padding: 4px 0 10px;
+  margin: 0;
 }
 
 .item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 var(--s-5);
   white-space: nowrap;
 }
 
@@ -83,51 +74,19 @@
   color: var(--muted);
 }
 
-@keyframes slide {
-  to {
-    transform: translate3d(-50%, 0, 0);
+@media (prefers-reduced-motion: no-preference) {
+  .row { animation: slide 4s ease-out; }
+  @keyframes slide {
+    from { transform: translateX(6rem); }
   }
-}
-
-.strip:focus-within .track,
-.track[data-held] {
-  animation-play-state: paused;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .viewport:hover .track {
-    animation-play-state: paused;
-  }
-  .all:hover {
-    text-decoration-color: var(--ink);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .viewport {
-    -webkit-mask-image: none;
-    mask-image: none;
-    max-width: var(--max);
-    margin: 0 auto;
-    padding-inline: var(--gutter);
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
-  .track {
-    animation: none;
-    will-change: auto;
-    padding-block: 4px 10px;
-  }
-  .item:first-child { padding-left: 0; }
-  .row[aria-hidden] {
-    display: none;
-  }
+  .all:hover { text-decoration-color: var(--ink); }
 }
 
 @media (max-width: 520px) {
   .head { flex-wrap: wrap; gap: 6px 12px; }
   .all { padding-block: 5px; }
-  .item {
-    padding: 0 var(--s-4);
-  }
+  .row { gap: var(--s-5); }
 }

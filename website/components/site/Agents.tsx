@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AGENTS, INSTALL_CMD, agentCommand, agentId, type Agent } from "@/lib/site";
-import { MCP_JSON } from "@/lib/rest";
+import { MCP_JSON, MCP_SETUP } from "@/lib/rest";
 import { AgentMark, matchesAgent } from "./AgentPicker";
 import { ClientExamples, MemorySkills, REST_CURL } from "./Install";
 import { CopyButton } from "./client";
@@ -63,7 +63,7 @@ function Setup({ agent }: { agent: Agent }) {
               <h3>{rest ? "Try a local search" : "Add the MCP server"}</h3>
               <p>{rest ? "Replace <secret> with your local server secret. Use the same HTTP request from your client."
                 : agent.config ? "Use agentmemory as the server name. Keep your existing servers."
-                : "Merge this entry into the mcpServers object in your client’s configuration."}</p>
+                : MCP_SETUP}</p>
               <div className={s.config}>
                 <CopyButton text={config} label={`Copy ${type} configuration for ${agent.name}`}
                   labels={{ idle: "Copy", done: "Copied" }} className={s.copy} />

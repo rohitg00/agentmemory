@@ -1956,7 +1956,7 @@
       activity: { loaded: false, observations: [], sessionCount: 0, typeFilter: '', fileFilter: '', day: '' },
       lessons: { search: '', selectedId: null, projectFilter: '', notice: null, busy: '' },
       actions: { frontier: [], statusFilter: '', search: '', selectedId: null, notice: null, busy: '', detailLoading: '', detailAttemptedId: '', detailRequestFailedId: '', loadError: false },
-      crystals: { search: '', selectedId: null, loadError: false, limit: 100 },
+      crystals: { search: '', selectedId: null, lookup: null, loadError: false, limit: 100 },
       profile: { loaded: false, selectedProject: '', data: null, dataProject: '', userPicked: false, notice: null },
       health: { error: null, checking: false, consolidating: false, reveal: '', engineDetailsOpen: false },
       replay: { loaded: false, selectedId: '', timeline: null, cursor: 0, playing: false, speed: 1, timer: null, startAt: 0, offsetAt: 0, loadingTimeline: false, loadError: '', importPath: '', importing: false, importOpen: false, importStatus: null },
@@ -2196,7 +2196,8 @@
       return p && p !== 3111;
     }
     function connectCmd(agent) {
-      return 'npx @agentmemory/agentmemory connect ' + (agent || 'claude-code --with-hooks');
+      var cmd = 'npx @agentmemory/agentmemory connect ' + (agent || 'claude-code --with-hooks');
+      return customPort() ? 'export AGENTMEMORY_URL=' + shellArg(agentUrl()) + '\n' + cmd : cmd;
     }
     function cmdBlock(cmd) {
       return '<div class="cmd-block"><pre>' + esc(cmd) + '</pre>' + copyBtn(cmd, 'command') + '</div>';
@@ -2256,8 +2257,9 @@
     function shellArg(value) {
       return "'" + value.replace(/'/g, "'\\''") + "'";
     }
-    function curlPost(path, body) {
-      return 'curl -X POST ' + shellArg(apiBase() + '/' + path) + " \\\n  -H 'Content-Type: application/json' \\\n  -d " + shellArg(JSON.stringify(body));
+    function curlPost(path, body, authenticated) {
+      var auth = authenticated ? ' -H "Authorization: Bearer $AGENTMEMORY_SECRET"' : '';
+      return 'curl -X POST ' + shellArg(apiBase() + '/' + path) + auth + " \\\n  -H 'Content-Type: application/json' \\\n  -d " + shellArg(JSON.stringify(body));
     }
     function curlGet(path) {
       return 'curl ' + shellArg(apiBase() + '/' + path);
@@ -2456,6 +2458,7 @@
       if (tab === 'crystals') {
         if (id && state.activeTab !== tab) state.crystals.search = '';
         state.crystals.selectedId = id || null;
+        state.crystals.lookup = null;
         return;
       }
       if (!id) return;
@@ -2672,6 +2675,7 @@
             return;
           }
           replaceBucket(kind, listOr([], result, spec.key, spec.fallbackKey));
+          if (kind === 'crystal') state.crystals.lookup = null;
           if (kind === 'memory') {
             state.memories.nextCursor = result.nextCursor || null;
             state.memories.pageFailed = false;
@@ -2879,7 +2883,9 @@
       } else if (option.label === 'Demo') {
         cmd = 'npx @agentmemory/agentmemory demo' + (customPort() ? ' --port ' + restPort() : '');
       } else {
-        cmd = curlPost('remember', { content: 'Use pnpm for this repository.', type: 'preference' });
+        var authenticated = !!getViewerToken();
+        if (authenticated) note = '<p class="next-step">Set <code>AGENTMEMORY_SECRET</code> in your terminal to the secret you use to unlock this viewer.</p>';
+        cmd = curlPost('remember', { content: 'Use pnpm for this repository.', type: 'preference' }, authenticated);
       }
       return cmdBlock(cmd) + note + '<p class="next-step">' + esc(option.next) + '</p>';
     }
@@ -4971,7 +4977,8 @@
       }
       var row = res.memory;
       var parent = store.entities.memory[memoryParentId(row)];
-      var changes = [row];
+      // A save creates a fresh ID. A cached row already reflects that write or a later live update.
+      var changes = store.entities.memory[row.id] ? [] : [row];
       if (parent && parent.isLatest !== false) changes.push({ id: parent.id, isLatest: false });
       changes.forEach(function(change) {
         var prev = store.entities.memory[change.id];
@@ -7316,10 +7323,24 @@
           return '<li>' + entityLink('action', id, actions[id] && actions[id].title) + '</li>';
         }).join('') + '</ul></section>';
       }
-      var query = c.sessionId ? '?sessionId=' + encodeURIComponent(c.sessionId) : '';
+      var query = '?crystalId=' + encodeURIComponent(c.id);
       html += '<div class="mem-actions">' + copyBtn(c.narrative, 'crystal text').replace('>copy<', '>Copy text<') +
         copyBtn(curlGet('crystals' + query), 'curl command').replace('>copy<', '>Copy curl<') + idChip('crystal', c.id) + '</div>';
       return html + '</article>';
+    }
+
+    async function loadLinkedCrystal(id) {
+      var lookup = { id: id, loading: true };
+      state.crystals.lookup = lookup;
+      var result = await apiGet('crystals?crystalId=' + encodeURIComponent(id));
+      if (state.crystals.lookup !== lookup || state.crystals.selectedId !== id) return;
+      lookup.loading = false;
+      lookup.failed = !result;
+      var row = result && (result.crystals || []).find(function(c) { return c.id === id; });
+      if (row && !Object.hasOwn(store.entities.crystal, id)) store.entities.crystal[id] = row;
+      if (state.activeTab !== 'crystals') return;
+      renderCrystals();
+      revealRouteEntity('crystals', id);
     }
 
     function renderCrystals() {
@@ -7327,6 +7348,14 @@
       if (state.crystals.loadError) { renderListError(el, 'crystal', 'crystals'); return; }
       if (!store.loaded.crystal) {
         setViewHtml(el, skeleton(8));
+        return;
+      }
+      var linkedId = state.crystals.selectedId;
+      if (linkedId && !Object.hasOwn(store.entities.crystal, linkedId)) {
+        if (!state.crystals.lookup || state.crystals.lookup.id !== linkedId) loadLinkedCrystal(linkedId);
+        var lookup = state.crystals.lookup;
+        var message = lookup.loading ? 'Loading crystal…' : lookup.failed ? 'Could not load this crystal.' : 'Crystal not found.';
+        setViewHtml(el, '<div class="mem-note" role="status">' + message + ' <a href="#crystals">All crystals</a></div>');
         return;
       }
       var all = sortByTimeDesc(entityList('crystal'), ['createdAt', 'updatedAt']);
@@ -7360,9 +7389,6 @@
       if (!selected && state.crystals.selectedId && search && store.entities.crystal[state.crystals.selectedId]) {
         state.crystals.search = '';
         return renderCrystals();
-      }
-      if (!selected && state.crystals.selectedId) {
-        html += '<div class="mem-note" role="status">This crystal is outside the loaded results or is no longer available.</div>';
       }
       var current = selected || items[0];
       html += '<div class="crystal-layout' + (selected ? ' has-crystal' : '') + '">';

@@ -94,6 +94,12 @@
 
 .panel[data-side="above"] .search { border-bottom: none; border-top: 1px solid var(--line); }
 
+.search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+  border-radius: 8px;
+}
+
 .search svg { flex: none; }
 .search input {
   min-width: 0;

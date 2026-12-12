@@ -68,11 +68,11 @@ To rebuild the download, run `node scripts/compare-runs.mjs <run-directory>`.
 Keep the original scoring files outside the website. The directory contains
 `provider-live.json` with the AgentMemory revision and workload digest, plus
 `locomo.json` and `hotpot.json` keyed by question ID. Each record has a `group`
-and the six method keys in the script. Each method supplies binary scores
-at keys `400`, `1200` and `5` under `raw` and `shared`. The latter uses a common
-BGE reranking step after retrieval. Update the pinned inputs and the regression
-checks together when replacing a run. Dated external results have their own
-sources in `app/vs/PublishedRun.tsx`.
+and requires all seven keys `hybrid`, `lexical`, `mem`, `sm`, `h`, `langgraph` and
+`fts`. Each method supplies binary scores at keys `400`, `1200` and `5` under
+`raw` and `shared`. The latter uses a common BGE reranking step after retrieval.
+Update the pinned inputs and the regression checks together when replacing a
+run. Dated external results have their own sources in `app/vs/PublishedRun.tsx`.
 
 ## Agent-facing responses
 

@@ -249,6 +249,64 @@ describe("viewer session rendering", () => {
     }
   });
 
+  it("uses a shell variable instead of exposing the viewer token in HTTP setup", () => {
+    const { sandbox } = loadViewerSandbox();
+    const option = sandbox.setupOptions.find((item: { label: string }) => item.label === "HTTP API");
+    expect(sandbox.setupInstructions(option)).not.toContain("Authorization");
+    sandbox.setViewerToken("viewer-test-credential", false);
+    const example = sandbox.setupInstructions(option);
+    expect(example).toContain("Authorization: Bearer $AGENTMEMORY_SECRET");
+    expect(example).not.toContain("viewer-test-credential");
+  });
+
+  it("opens a linked crystal outside the newest 100 without fetching the whole collection", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const latest = Array.from({ length: 100 }, (_, i) => ({ id: "recent_" + i }));
+    sandbox.store.loaded.crystal = sandbox.store.loaded.lesson = true;
+    sandbox.replaceBucket("crystal", latest);
+    const paths: string[] = [];
+    sandbox.apiGet = async (path: string) => {
+      paths.push(path);
+      return { crystals: [{ id: "old / 1", narrative: "Earlier work" }] };
+    };
+    await sandbox.switchTab("crystals", { id: "old / 1" });
+    const view = getElement("view-crystals");
+    expect(paths).toEqual(["crystals?crystalId=old%20%2F%201"]);
+    expect(view.innerHTML).toContain('data-crystal-id="old / 1"');
+    expect(view.innerHTML).toContain("Earlier work");
+    await sandbox.switchTab("crystals", { id: "missing" });
+    expect(view.innerHTML).toContain("Crystal not found");
+    expect(view.innerHTML).not.toContain("data-crystal-id");
+  });
+
+  it("ignores a late crystal lookup after following a different link", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    sandbox.store.loaded.crystal = sandbox.store.loaded.lesson = true;
+    const pending = pendingResponse();
+    sandbox.apiGet = () => pending.promise;
+    await sandbox.switchTab("crystals", { id: "first" });
+    sandbox.apiGet = async () => ({ crystals: [{ id: "second" }] });
+    await sandbox.switchTab("crystals", { id: "second" });
+    pending.resolve({ crystals: [{ id: "first" }] });
+    await pending.promise;
+    expect(getElement("view-crystals").innerHTML).toContain('data-crystal-id="second"');
+    expect(sandbox.store.entities.crystal.first).toBeUndefined();
+  });
+
+  it("copies the current API endpoint with hook setup on an empty Sessions page", () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const command = "npx @agentmemory/agentmemory connect claude-code --with-hooks";
+    sandbox.store.loaded.session = true;
+    sandbox.store.snapshot = { restPort: 7531 };
+    sandbox.renderSessions();
+    expect(getElement("session-list").innerHTML).toContain(
+      `data-copy="${sandbox.esc("export AGENTMEMORY_URL='http://localhost:7531'")}\n${command}"`,
+    );
+    sandbox.store.snapshot.restPort = 3111;
+    sandbox.renderSessions();
+    expect(getElement("session-list").innerHTML).toContain(`data-copy="${command}"`);
+  });
+
   it("opens recent memories from the overview, omitting past versions and escaping project data", () => {
     const { sandbox, getElement } = loadViewerSandbox();
     sandbox.store.snapshot = { version: "1" };
@@ -401,6 +459,26 @@ describe("viewer memory creation", () => {
     sandbox.handleMemoryAction("mem-cancel-new", getElement("mem-create-cancel"));
     expect(getElement("memory-create").innerHTML).toBe("");
     expect(sandbox.document.activeElement).toBe(getElement("mem-new"));
+  });
+
+  it("preserves a newer live revision when the original save response arrives late", async () => {
+    const { sandbox, m, text, submit } = openCreator();
+    const response = pendingResponse();
+    sandbox.api = () => response.promise;
+    m.facets = { types: [] };
+    const original = { id: "mem_a", type: "preference", content: "Use pnpm", isLatest: true, updatedAt: "2026-12-12T08:00:00Z" };
+    text.value = original.content;
+    const saving = submit();
+    const successor = { ...original, id: "mem_b", parentId: original.id, content: "Use pnpm here" };
+    const older = { ...original, isLatest: false, updatedAt: "2026-12-12T08:00:01Z" };
+    sandbox.handleLiveEvent("memory.created", { memory: original });
+    sandbox.handleLiveEvent("memory.created", { memory: successor });
+    sandbox.handleLiveEvent("memory.updated", { memory: older });
+    response.resolve({ success: true, memory: original });
+    await saving;
+    expect(sandbox.memoryRows()).toEqual([successor]);
+    expect(sandbox.memoryChain(successor).older).toEqual([older]);
+    expect(m.facets.types).toEqual([{ value: "preference", count: 1 }]);
   });
 
   it("keeps the old version in history without counting a live update twice", async () => {
