@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { WorkspaceAdapter, withWorkspaceRun, workspaceReceipt } from "../adapters/workspace.js";
 import { fingerprint } from "../fingerprint.js";
 import type { Adapter, RankedDoc, Session, Turn } from "../types.js";
 import { judgeBeam, summarizeBeam, type BeamJudgeReceipt } from "./beam.js";
@@ -290,6 +291,10 @@ export function isSnapshotOf(requested: string, answered: string): boolean {
 }
 
 export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
+  return withWorkspaceRun([options.adapter], ([adapter]) => evaluateGroups({ ...options, adapter }));
+}
+
+async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
   const { benchmark, adapter, k, items } = options;
   if (!items.length) throw new Error("A run needs questions");
   if (!Number.isInteger(k) || k <= 0 || k > 100) throw new Error("k must be between 1 and 100");
@@ -300,7 +305,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
   const outDir = resolve(options.outDir);
   if (existsSync(outDir) && readdirSync(outDir).length) throw new Error("Output directory is not empty: " + outDir);
   mkdirSync(outDir, { recursive: true });
-  const source = fingerprint(adapter.name === "agentmemory-http-bm25");
+  const source = fingerprint(adapter instanceof WorkspaceAdapter || adapter.name === "agentmemory-http-bm25");
   const localScoring = benchmark.name === "personamem";
   const mainClientUsed = !(localScoring && options.readerClient);
   const scored = "assess" in benchmark ? benchmark : null;
@@ -320,7 +325,8 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
     source,
     dataset: options.dataset,
     selection: { ...options.selection, questions: items.length, selectedQuestionIds: items.map((q) => q.id) },
-    adapter: { key: options.adapterKey, name: adapter.name, k, retrievalUnit: scored?.retrievalUnit ?? "top k distinct source sessions",
+    adapter: { key: options.adapterKey, name: adapter.name, k, ...workspaceReceipt(adapter),
+      retrievalUnit: scored?.retrievalUnit ?? "top k distinct source sessions",
       contextSource: scored?.contextSource ?? benchmark.contextSource ?? (benchmark.name === "beam" ? "retrieved role/content chunks in conversation order" :
         localScoring ? "retrieved conversation chunks in source order" :
         "full transcripts of the retrieved sessions, ordered by session date") },

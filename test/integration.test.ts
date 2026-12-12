@@ -31,7 +31,10 @@ async function json(res: Response): Promise<unknown> {
 
 describe("agentmemory integration", () => {
   beforeAll(async () => {
-    const res = await fetch(url("/agentmemory/health")).catch(() => null);
+    const res = await fetch(url("/agentmemory/health"), { headers: authHeaders() }).catch(() => null);
+    if (res?.status === 401) {
+      throw new Error("Set AGENTMEMORY_SECRET to the target test server's secret before running the integration suite.");
+    }
     if (!res || !res.ok) {
       throw new Error(
         `agentmemory is not running at ${BASE_URL}. Start it with: docker compose up -d && npm start`,
@@ -40,8 +43,8 @@ describe("agentmemory integration", () => {
   });
 
   describe("health", () => {
-    it("returns ok", async () => {
-      const res = await fetch(url("/agentmemory/health"));
+    it("reports health to the authenticated client", async () => {
+      const res = await fetch(url("/agentmemory/health"), { headers: authHeaders() });
       expect(res.status).toBe(200);
       const body = (await json(res)) as { status: string; service: string };
       expect(["ok", "healthy"]).toContain(body.status);
@@ -71,7 +74,7 @@ describe("agentmemory integration", () => {
     });
 
     it("lists sessions including the new one", async () => {
-      const res = await fetch(url("/agentmemory/sessions"));
+      const res = await fetch(url("/agentmemory/sessions"), { headers: authHeaders() });
       expect(res.status).toBe(200);
       const body = (await json(res)) as {
         sessions: Array<{ id: string }>;
@@ -93,7 +96,7 @@ describe("agentmemory integration", () => {
     });
 
     it("session is marked completed", async () => {
-      const res = await fetch(url("/agentmemory/sessions"));
+      const res = await fetch(url("/agentmemory/sessions"), { headers: authHeaders() });
       const body = (await json(res)) as {
         sessions: Array<{ id: string; status: string; endedAt?: string }>;
       };
@@ -169,7 +172,7 @@ describe("agentmemory integration", () => {
 
     it("lists observations for the session", async () => {
       const res = await fetch(
-        url(`/agentmemory/observations?sessionId=${OBS_SESSION}`),
+        url(`/agentmemory/observations?sessionId=${OBS_SESSION}`), { headers: authHeaders() },
       );
       expect(res.status).toBe(200);
       const body = (await json(res)) as {
@@ -179,7 +182,7 @@ describe("agentmemory integration", () => {
     });
 
     it("returns 400 without sessionId", async () => {
-      const res = await fetch(url("/agentmemory/observations"));
+      const res = await fetch(url("/agentmemory/observations"), { headers: authHeaders() });
       expect(res.status).toBe(400);
       const body = (await json(res)) as { error: string };
       expect(body.error).toBe("sessionId required");
@@ -265,12 +268,16 @@ describe("agentmemory integration", () => {
   });
 
   describe("auth", () => {
-    it("health endpoint is always public", async () => {
-      const res = await fetch(url("/agentmemory/health"));
+    it("liveness is always public", async () => {
+      const res = await fetch(url("/agentmemory/livez"));
       expect(res.status).toBe(200);
     });
 
     if (SECRET) {
+      it("protects detailed health information", async () => {
+        expect((await fetch(url("/agentmemory/health"))).status).toBe(401);
+      });
+
       it("rejects unauthenticated requests", async () => {
         const res = await fetch(url("/agentmemory/search"), {
           method: "POST",
@@ -292,9 +299,16 @@ describe("agentmemory integration", () => {
         expect(res.status).toBe(401);
       });
 
-      it("rejects unauthenticated viewer requests on the API port", async () => {
-        const res = await fetch(url("/agentmemory/viewer"));
-        expect(res.status).toBe(401);
+      it("never serves the viewer document without credentials on the API port", async () => {
+        const res = await fetch(url("/agentmemory/viewer"), { redirect: "manual" });
+        if (res.status === 302) {
+          const destination = new URL(res.headers.get("location")!);
+          expect(destination.hostname).toBe(new URL(BASE_URL).hostname);
+          expect(destination.port).not.toBe(new URL(BASE_URL).port);
+          expect(await json(res)).toBe("");
+        } else {
+          expect(res.status).toBe(401);
+        }
       });
     }
   });

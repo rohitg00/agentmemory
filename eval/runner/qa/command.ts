@@ -1,5 +1,6 @@
 import { relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { WorkspaceAdapter } from "../adapters/workspace.js";
 import { adapters } from "../cli.js";
 import { repositoryRoot } from "../fingerprint.js";
 import { loadLongMemEval } from "../load.js";
@@ -111,7 +112,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     const allDefaultCategories = !categories || [1, 2, 3, 4].every((id) => categories.includes(id));
     const label = name === "beam" ? "beam-" + (values.smoke ? "smoke" : tier.toLowerCase()) : name + "-qa";
     const out = values.out ?? "eval/reports/" + label + "-" + new Date().toISOString().replace(/[:.]/g, "-");
-    if (name === "beam" && values.adapter === "agentmemory") prepareBeamEngine(values.offline);
+    if (name === "beam" && (values.adapter === "agentmemory" || adapter instanceof WorkspaceAdapter)) prepareBeamEngine(values.offline);
     if (name === "beam") console.log("BEAM receipts: " + resolve(out));
     return await runQa({
       benchmark, items, adapter, adapterKey: values.adapter, k: integer("k")!, outDir: resolve(out),

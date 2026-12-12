@@ -81,6 +81,12 @@ class WorkspaceHistory {
     this.records = rows.filter(row => !row.forgottenAt);
   }
 
+  append(record: WorkspaceRecord) {
+    if (!this.current?.append(record)) return false;
+    this.records.push(record);
+    return true;
+  }
+
   get index() {
     return this.current ??= new EvidenceIndex(this.records.filter(row => !this.supersededBy.has(row.id)));
   }
@@ -144,8 +150,13 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
         }
         const record: WorkspaceRecord = { id, author: actor.id, session, fingerprint, messages,
           ...(summary && { summary }), ...(supersedes && { supersedes }), createdAt: new Date().toISOString() };
-        cache.delete(scope);
-        await kv.set(scope, id, record);
+        try {
+          await kv.set(scope, id, record);
+          if (!cache.get(scope)?.append(record)) cache.delete(scope);
+        } catch (cause) {
+          cache.delete(scope);
+          throw cause;
+        }
         await recordAudit(kv, "remember", "mem::workspace", [id], {}, undefined, actor.id);
         return { status_code: 201, body: { id, replay: false } };
       }
@@ -185,12 +196,13 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
       if (request.ranking === "hybrid") {
         try {
           const results = await index.hybrid(sdk, stripPrivateData(request.query), request.limit, request.expand, request);
-          return (await checkGrant()) ?? { status_code: 200, body: { results } };
+          return (await checkGrant()) ?? { status_code: 200, body: { indexedSessions: index.indexedSessions, results } };
         } catch {
           return error(503, "Workspace embedding worker unavailable");
         }
       }
-      return { status_code: 200, body: { results: index.search(request.query, request.limit, request.expand, request) } };
+      return { status_code: 200, body: { indexedSessions: index.indexedSessions,
+        results: index.search(request.query, request.limit, request.expand, request) } };
     });
   });
 }

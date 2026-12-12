@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { WorkspaceAdapter, workspaceModes } from "./adapters/workspace.js";
 import { adapters } from "./cli.js";
 import { repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
@@ -38,13 +39,13 @@ const limit = integer("limit");
 const stratify = integer("stratify");
 if (values.smoke && (limit || stratify)) throw new Error("--smoke always runs the full synthetic fixture");
 const mock = Boolean(values.smoke || values.mock);
-if (mock && !["agentmemory", "bm25", "grep"].includes(values.adapter)) {
-  throw new Error("The keyless run requires --adapter agentmemory, bm25 or grep");
+if (mock && !["agentmemory", "bm25", "grep", ...workspaceModes].includes(values.adapter)) {
+  throw new Error("The keyless run requires --adapter agentmemory, bm25, grep or a workspace adapter");
 }
 const adapter = adapters[values.adapter];
 if (!adapter) throw new Error("Unknown adapter: " + values.adapter);
 const remoteClient = mock ? null : chatClientFromEnv();
-if (values.adapter === "agentmemory") prepareLive();
+if (values.adapter === "agentmemory" || adapter instanceof WorkspaceAdapter) prepareLive();
 const { python, metadata } = runtimePython();
 const { items, dataset, env } = await loadMab(python, { fixture: !!values.smoke, offline: !!values.offline, stratify, limit });
 const worker = evaluatorWorker(python, env);
