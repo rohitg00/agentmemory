@@ -47,10 +47,11 @@ function startsSentence(text: string, index: number): boolean {
 
 function nameContext(text: string, match: RegExpExecArray) {
   const word = match[0];
+  if (text[match.index - 1] === "`" && text[match.index + word.length] === "`") return "identifier";
   if (/[\p{N}_-]|\p{L}\p{Lu}/u.test(word)) return "identifier";
   if (!startsSentence(text, match.index)) return /\p{Lu}/u.test(word) ? "identifier" : "plain";
   const suffix = text.slice(match.index + word.length);
-  return /^(?:['’]s\b|\s+(?:is|was|will|can|may|must|should|would|[a-z]{2,}(?:s|ed))\b)/u.test(suffix)
+  return /^(?:['’]s\b|\s+(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must|shall|should|went|[a-z]{2,}(?:s|ed))\b)/u.test(suffix)
     ? "subject" : "plain";
 }
 
@@ -62,11 +63,14 @@ function references(text: string, query: string) {
   for (const match of text.matchAll(/[\p{L}\p{N}_-]{3,}/gu)) {
     const word = match[0];
     const key = word.toLowerCase();
-    if (known.has(key) || !/[\p{Lu}\p{N}_-]/u.test(word) || text[match.index + word.length] === ":") continue;
-    if (OPENERS.has(key) && startsSentence(text, match.index)) continue;
+    if (known.has(key) || text[match.index + word.length] === ":") continue;
+    const previous = names.get(key)?.context;
+    if (!previous && names.size === 6) continue;
     const context = nameContext(text, match);
-    if (context === "identifier" || !names.has(key)) names.set(key, { word, context });
-    if (names.size === 6) break;
+    if (context !== "identifier" && (OPENERS.has(key) || !/\p{Lu}/u.test(word))) continue;
+    if (!previous || context === "identifier" || (previous === "plain" && context === "subject")) {
+      names.set(key, { word, context });
+    }
   }
   return names;
 }

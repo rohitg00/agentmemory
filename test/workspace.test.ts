@@ -220,6 +220,19 @@ describe("source-linked passages", () => {
     expect(hits[1].relation).toBe("reference");
   });
 
+  it.each([
+    ["Zephyr billing rollout. Zephyr handles invoices.", "Zephyr expires Friday."],
+    ["We use Zephyr for billing. Zephyr handles invoices.", "Zephyr rollout notes."],
+    ["Hardware notes. CAN handles billing telemetry.", "CAN runs at 500 kbit/s."],
+    ["Zephyr handles billing.", "Zephyr had an outage Friday."],
+    ["Zephyr handles billing.", "Zephyr went offline Friday."],
+    ["Release plan:\n`Zephyr` billing rollout", "`Zephyr` migration guide"],
+    ["`resolver` handles billing", "`resolver` configuration"],
+  ])("keeps corroborated references from %s to %s", (source, supporting) => {
+    const index = new EvidenceIndex([record("a", source), record("b", supporting)]);
+    expect(index.search("billing", 3)[1]).toMatchObject({ sourceId: "b", relation: "reference" });
+  });
+
   it("does not treat sentence-opening commands as names", () => {
     for (const action of ["Deploy", "Review", "Archive"]) {
       const seed = record("a", action + " billing to production.");
