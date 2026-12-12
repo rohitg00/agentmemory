@@ -21,6 +21,14 @@ Each HTTP case launches the actual built CLI in a new temporary home, state dire
 
 The old sourced `eval/scripts/sandbox.sh` now prints these instructions and exits without creating or deleting state. Do not run evaluations against a personal memory store.
 
+## EnterpriseRAG-Bench: enterprise document QA
+
+Run `npm run build` then `npm run eval:enterpriseragbench:smoke` for a keyless
+test of AgentMemory retrieval, the reader pipeline, and the published Onyx
+evaluator. See the [harness README](runner/qa/enterpriseragbench/README.md) for
+the pinned dataset and scorer, a measured cost estimate, and the full run
+command (requires budget approval).
+
 ## ATM-Bench: evidence retrieval
 
 [ATM-Bench](https://github.com/JingbiaoMei/ATM-Bench) tests retrieval of evidence
@@ -169,7 +177,11 @@ Each command downloads its dataset on first use to `eval/data/` and refuses a fi
 
 Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` judge. The LoCoMo reader is adapted from mem0 `d85fcda`. LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--types a,b` (only these question types), `--out`.
 
-LongMemEval-S follows `run_generation.py` exactly: `nl` history renders each turn as `role: content`, `json` renders the session's turns with Python's `json.dumps`, and the answer budget is 500 tokens (800 with `--cot`). `--con` first asks the reader model for a reading note on each retrieved session with the official chain-of-note prompt (500 tokens each), then answers from those notes; the notes are kept per question under `notes` in `receipts.ndjson` and counted under `usage.notes` in `summary.json`.
+LongMemEval-S follows `run_generation.py` exactly: `nl` history renders each turn as `role: content`, `json` renders the session's turns with Python's `json.dumps`, and the answer budget is 500 tokens (800 with `--cot`). `--con` first asks the reader model for a reading note on each retrieved session with the official chain-of-note prompt (500 tokens each), then answers from those notes; the notes are kept per question under `notes` in `receipts.ndjson` and counted under `usage.notes` in `summary.json`. A session recorded on several dates gets one note per date. The official modes (`--cot`, `--history-format json`, `--con`) count as standard runs: they do not block comparability, and the mode is recorded as `reader.mode` in `manifest.json` and `readerMode` in `summary.json`, with the models that answered the note calls in `noteResponseModels`.
+
+LoCoMo's `--categories 1,3` selects multi-hop and open-domain questions from the pinned dataset before stratification or limiting. The manifest records the selected categories and question IDs and marks it as a subset.
+
+LoCoMo defaults to `--locomo-reader v2`, which asks for complete answers across sessions and permits grounded inference. It changes the historical reader protocol, so the summary marks it as non-leaderboard-comparable. Use `--locomo-reader v1` to reproduce the historical reader prompt. Both versions use the same Mem0 judge prompt.
 
 Every run directory holds:
 
