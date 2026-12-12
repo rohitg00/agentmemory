@@ -134,6 +134,21 @@ describe("workspace authorization", () => {
     expect(JSON.stringify((await request(0, { op: "export", team })).body)).not.toContain(secret);
   });
 
+  it("protects short auth and token values and compares retries after redaction", async () => {
+    const team = "atlas";
+    const batch = (auth: string, authMode: string) => ({
+      ...save, team, messages: [{ role: "user", content: JSON.stringify({ auth, token: "Identifier", authMode, tokenKind: "Keyword" }) }],
+    });
+    const { id } = (await request(0, batch("oauth2", "oidc"))).body;
+    const row = (await request(1, { op: "get", id, team })).body.record;
+    expect(JSON.parse(row.messages[0].content)).toEqual({
+      auth: "[REDACTED_SECRET]", token: "[REDACTED_SECRET]", authMode: "oidc", tokenKind: "Keyword",
+    });
+    expect((await request(1, { ...search, query: "oidc", team })).body.results).toHaveLength(1);
+    expect((await request(0, batch("saml", "oidc"))).body).toEqual({ id, replay: true });
+    expect((await request(0, batch("saml", "saml"))).status_code).toBe(409);
+  });
+
   it("keeps adjacent team passages within the same writer's session", async () => {
     await configure(["read", "write"]);
     const shared = { op: "save", team: "atlas", session: "review" };
@@ -628,6 +643,22 @@ describe("source-linked passages", () => {
     const hits = new EvidenceIndex([seed, ...loose, exact]).search("billing", 10);
     expect(hits.map(hit => hit.sourceId)).toEqual(["a", "z"]);
     expect(hits[1].relation).toBe("reference");
+  });
+
+  it("does not treat sentence-opening commands as names", () => {
+    for (const action of ["Deploy", "Review", "Archive"]) {
+      const seed = record("a", action + " billing to production.");
+      const index = new EvidenceIndex([seed, record("b", "We " + action.toLowerCase() + " the marketing site."), record("c", action + " marketing today.")]);
+      expect(index.search("billing", 10).map(hit => hit.sourceId)).toEqual(["a"]);
+    }
+  });
+
+  it("keeps leading code identifiers and corroborated names as references", () => {
+    for (const name of ["runChecks", "JOB_17", "API", "Zephyr"]) {
+      const seed = record("a", name + " billing rollout");
+      const hits = new EvidenceIndex([seed, record("b", "We use " + name + " daily.")]).search("billing", 10);
+      expect(hits[1]).toMatchObject({ sourceId: "b", relation: "reference" });
+    }
   });
 
   it("does not label an identifier prefix or a shared sentence opener as a reference", () => {
