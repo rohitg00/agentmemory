@@ -93,12 +93,15 @@ export async function recordAccessBatch(
 export async function deleteAccessLog(
   kv: StateKV,
   memoryId: string,
+  options?: { required?: boolean },
 ): Promise<void> {
   if (!memoryId) return;
-  try {
-    await withKeyedLock(`mem:access:${memoryId}`, async () => {
+  await withKeyedLock(`mem:access:${memoryId}`, async () => {
+    try {
       await kv.delete(KV.accessLog, memoryId);
-    });
-  } catch {}
+    } catch (err) {
+      if (options?.required && await kv.get(KV.accessLog, memoryId) !== null) throw err;
+    }
+  });
 }
 

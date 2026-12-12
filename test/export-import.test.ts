@@ -11,6 +11,7 @@ vi.mock("../src/logger.js", () => ({
 import { captureEventScope, markCaptureEventDeleted } from "../src/capture/event-record.js";
 import { stableStringify } from "../src/capture/event-id.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { recordAccess } from "../src/functions/access-tracker.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { applyUpdateOps } from "../src/state/kv.js";
@@ -2043,6 +2044,354 @@ describe("Export/Import Functions", () => {
     version: CODEX_LIFECYCLE_V2, exportedAt: testSession.startedAt,
     sessions: [], observations: {}, summaries: [], memories: [archivedMemory], archiveStates: [archiveState],
   };
+
+  const restoredState = { ...archiveState, state: "restored" as const, revision: 2, auditId: "aud_return" };
+  const restoredBackup = { ...archiveBackup, archiveStates: [restoredState] };
+
+  it("round-trips a verified restored memory as active without exposing its archive receipt in the body", async () => {
+    const dest = passiveStore();
+    expect(await dest.load(restoredBackup)).toMatchObject({ success: true, memories: 1 });
+    expect(await dest.load(restoredBackup)).toMatchObject({ success: true, memories: 0 });
+    expect(await dest.kv.get(KV.memories, archivedMemory.id)).toEqual(archivedMemory);
+    expect(await dest.kv.get(KV.archivedMemories, archivedMemory.id)).toBeNull();
+    expect(getSearchIndex().has(archivedMemory.id)).toBe(true);
+    const saved = await dest.save();
+    expect(saved).toMatchObject({ version: CODEX_LIFECYCLE_V2, archiveStates: [restoredState] });
+    expect(saved.memories).toEqual([archivedMemory]);
+    expect(await passiveStore().load(saved)).toMatchObject({ success: true, memories: 1 });
+    expect(await dest.sdk.trigger("mem::forget", { memoryId: archivedMemory.id })).toMatchObject({ deleted: 1 });
+    expect(await dest.save()).toMatchObject({ version: VERSION, memories: [] });
+    expect(await dest.kv.get(KV.restoredMemoryStates, archivedMemory.id)).toBeNull();
+  });
+
+  it("pairs each restoration with only its own active memory on paged exports", async () => {
+    const dest = passiveStore();
+    await dest.load({ ...restoredBackup, memories: [testMemory, archivedMemory] });
+    const page = (collectionOffset: number) => dest.sdk.trigger("mem::export", {
+      collections: ["memories"], collectionOffset, collectionLimit: 1,
+    });
+    expect(await page(0)).not.toHaveProperty("archiveStates");
+    expect(await page(1)).toMatchObject({ memories: [archivedMemory], archiveStates: [restoredState] });
+    expect(await page(2)).not.toHaveProperty("archiveStates");
+    await dest.kv.set(KV.memories, archivedMemory.id, { ...archivedMemory, content: "changed" });
+    expect(await dest.save()).toMatchObject({ success: false });
+    expect(await dest.load(restoredBackup)).toMatchObject({ success: false });
+  });
+
+  it("does not use a restore receipt to reactivate or reassign existing memory", async () => {
+    const request = { ...restoredBackup, sessions: [otherSession] };
+    for (const original of [archiveBackup, restoredBackup, { ...restoredBackup, version: VERSION, archiveStates: undefined }]) {
+      const dest = passiveStore();
+      expect(await dest.load(JSON.parse(JSON.stringify(original)))).toMatchObject({ success: true });
+      const current = await dest.save();
+      const other = original === restoredBackup ? { ...request, archiveStates: [{ ...restoredState, revision: 4 }] } : request;
+      expect(await dest.load(other)).toMatchObject({ success: false });
+      expect(await dest.kv.get(KV.sessions, otherSession.id)).toBeNull();
+      expect((await dest.save()).memories).toEqual(current.memories);
+      expect((await dest.save()).archiveStates).toEqual(current.archiveStates);
+    }
+    for (const change of [{ revision: 3 }, { targetDigest: "0".repeat(64) }, { project: "other" }]) {
+      const dest = passiveStore();
+      expect(await dest.load({ ...request, archiveStates: [{ ...restoredState, ...change }] })).toMatchObject({ success: false });
+      expect(await dest.kv.count(KV.sessions)).toBe(0);
+      expect(await dest.kv.count(KV.memories)).toBe(0);
+    }
+  });
+
+  it.each(["receipt", "body", "ack"])("resumes only the matching restored memory after a failed %s write", async phase => {
+    const dest = passiveStore();
+    const set = dest.kv.set;
+    const fault = vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === (phase === "receipt" ? KV.restoredMemoryStates : KV.memories)) {
+        if (phase === "ack") await set(scope, key, value);
+        throw new Error("interrupted restoration");
+      }
+      return set(scope, key, value);
+    });
+    await expect(dest.load(restoredBackup)).rejects.toThrow("interrupted restoration");
+    fault.mockRestore();
+    if (phase === "receipt") expect((await dest.save()).memories).toEqual([]);
+    else {
+      const conflicting = { ...restoredBackup, sessions: [otherSession], archiveStates: [{ ...restoredState, reason: "different" }] };
+      expect(await dest.load(conflicting)).toMatchObject({ success: false });
+      expect(await dest.kv.get(KV.sessions, otherSession.id)).toBeNull();
+      if (phase === "body") expect(await dest.save()).toMatchObject({ success: false });
+    }
+    expect(await dest.load(restoredBackup)).toMatchObject({ success: true, memories: phase === "ack" ? 0 : 1 });
+    expect((await dest.save()).archiveStates).toEqual([restoredState]);
+    expect(getSearchIndex().has(archivedMemory.id)).toBe(true);
+  });
+
+  it.each(["intent", "intent-ack", "body", "body-ack", "receipt", "receipt-ack"])(
+    "distinguishes an interrupted restored memory deletion from an import after %s failure",
+    async phase => {
+      const dest = passiveStore();
+      const id = archivedMemory.id;
+      await dest.load(restoredBackup);
+      await dest.kv.set(KV.accessLog, id, { count: 1, lastAt: archivedMemory.createdAt, recent: [] });
+      const { set, delete: remove } = dest.kv;
+      const scope = phase.startsWith("body") ? KV.memories : KV.restoredMemoryStates;
+      let hit = false;
+      const fail = async (write: () => Promise<unknown>) => {
+        hit = true;
+        if (phase.endsWith("-ack")) await write();
+        throw new Error("single interruption");
+      };
+      const setFault = vi.spyOn(dest.kv, "set").mockImplementation(async (s, k, value) => {
+        if (!hit && phase.startsWith("intent") && s === scope && k === id) await fail(() => set(s, k, value));
+        return set(s, k, value);
+      });
+      const deleteFault = vi.spyOn(dest.kv, "delete").mockImplementation(async (s, k) => {
+        if (!hit && !phase.startsWith("intent") && s === scope && k === id) await fail(() => remove(s, k));
+        return remove(s, k);
+      });
+      const first = await dest.sdk.trigger("mem::forget", { memoryId: id });
+      setFault.mockRestore();
+      deleteFault.mockRestore();
+      expect(hit).toBe(true);
+      const restarted = mockSdk();
+      registerRememberFunction(restarted as never, dest.kv as never);
+      registerExportImportFunction(restarted as never, dest.kv as never);
+      const load = (exportData: object) => restarted.trigger("mem::import", { strategy: "skip", exportData });
+      if (phase.endsWith("-ack")) {
+        expect(first).toMatchObject({ success: true, deleted: 1 });
+      } else {
+        expect(first).toMatchObject({ success: false, deleted: 0, failed: 1 });
+        if (phase === "intent") {
+          expect((await dest.save()).archiveStates).toEqual([restoredState]);
+          expect(await load(restoredBackup)).toMatchObject({ success: true, memories: 0 });
+        } else {
+          expect(await dest.save()).toMatchObject({ success: false });
+          expect(await load({ ...restoredBackup, sessions: [otherSession] })).toMatchObject({ success: false });
+          expect(await dest.kv.get(KV.sessions, otherSession.id)).toBeNull();
+          expect(await load(restoredBackup)).toMatchObject({ success: false });
+          expect(Boolean(await dest.kv.get(KV.memories, id))).toBe(phase === "body");
+        }
+        expect(await restarted.trigger("mem::forget", { memoryId: id })).toMatchObject({
+          success: true, deleted: 1, notFound: [], cleanupFailed: 0,
+        });
+      }
+      expect(await dest.kv.get(KV.memories, id)).toBeNull();
+      expect(await dest.kv.get(KV.restoredMemoryStates, id)).toBeNull();
+      expect(await dest.kv.get(KV.accessLog, id)).toBeNull();
+      expect(getSearchIndex().has(id)).toBe(false);
+      expect(await dest.save()).toMatchObject({ version: VERSION, memories: [] });
+      expect(await restarted.trigger("mem::forget", { memoryId: id })).toMatchObject({ deleted: 0, notFound: [id] });
+      expect(await load(restoredBackup)).toMatchObject({ success: true, memories: 1 });
+    },
+  );
+
+  it.each([KV.accessLog, KV.facets])("keeps ordinary forget cleanup best-effort for %s", async scope => {
+    const dest = passiveStore();
+    const { id } = testMemory;
+    await dest.kv.set(KV.memories, id, testMemory);
+    await dest.kv.set(KV.accessLog, id, { memoryId: id, count: 1 });
+    await dest.kv.set(KV.facets, "tag", { id: "tag", targetId: id, targetType: "memory" });
+    const remove = dest.kv.delete;
+    const fault = vi.spyOn(dest.kv, "delete").mockImplementation(async (s, k) => {
+      if (s === scope) throw new Error("ordinary cleanup interruption");
+      return remove(s, k);
+    });
+    expect(await dest.sdk.trigger("mem::forget", { memoryId: id })).toMatchObject({
+      success: true, deleted: 1, failed: 0, cleanupFailed: 0,
+    });
+    expect(fault).toHaveBeenCalledWith(scope, scope === KV.accessLog ? id : "tag");
+    fault.mockRestore();
+    expect(await dest.kv.get(KV.restoredMemoryStates, id)).toBeNull();
+  });
+
+  it.each(["access", "facet", "access-ack", "facet-ack"])(
+    "keeps the restored memory reserved until required cleanup finishes after %s failure",
+    async phase => {
+      const dest = passiveStore();
+      const id = archivedMemory.id;
+      await dest.load(restoredBackup);
+      const facet = { id: "fct_owned", targetId: id, targetType: "memory", dimension: "probe", value: "original" };
+      const other = { ...facet, id: "fct_other", targetId: testMemory.id };
+      await dest.kv.set(KV.accessLog, id, { count: 1, lastAt: archivedMemory.createdAt, recent: [] });
+      await dest.kv.set(KV.facets, facet.id, facet);
+      await dest.kv.set(KV.facets, other.id, other);
+      const [scope, key] = phase.startsWith("access") ? [KV.accessLog, id] : [KV.facets, facet.id];
+      const remove = dest.kv.delete;
+      let hit = false;
+      const fault = vi.spyOn(dest.kv, "delete").mockImplementation(async (s, k) => {
+        if (!hit && s === scope && k === key) {
+          hit = true;
+          if (phase.endsWith("-ack")) await remove(s, k);
+          throw new Error("cleanup interruption");
+        }
+        return remove(s, k);
+      });
+      const first = await dest.sdk.trigger("mem::forget", { memoryId: id });
+      fault.mockRestore();
+      expect(hit).toBe(true);
+      expect(await dest.kv.get(KV.memories, id)).toBeNull();
+      expect(getSearchIndex().has(id)).toBe(false);
+      const restarted = mockSdk();
+      registerRememberFunction(restarted as never, dest.kv as never);
+      registerExportImportFunction(restarted as never, dest.kv as never);
+      const forget = () => restarted.trigger("mem::forget", { memoryId: id });
+      const load = () => restarted.trigger("mem::import", { strategy: "skip", exportData: restoredBackup });
+      if (!phase.endsWith("-ack")) {
+        expect(first).toMatchObject({ success: false, deleted: 0, failed: 1, cleanupFailed: 1,
+          cleanupFailures: [{ id, error: "cleanup_failed" }] });
+        expect(await dest.kv.get(scope, key)).not.toBeNull();
+        expect(await dest.kv.get(KV.restoredMemoryStates, id)).toMatchObject({ state: "deleting" });
+        expect(await dest.save()).toMatchObject({ success: false });
+        expect(await load()).toMatchObject({ success: false });
+        expect(await dest.kv.get(KV.memories, id)).toBeNull();
+        expect(await forget()).toMatchObject({ success: true, deleted: 1, failed: 0, cleanupFailed: 0 });
+      } else {
+        expect(first).toMatchObject({ success: true, deleted: 1, failed: 0, cleanupFailed: 0 });
+      }
+      expect(await dest.kv.get(KV.restoredMemoryStates, id)).toBeNull();
+      expect(await dest.kv.get(KV.accessLog, id)).toBeNull();
+      expect(await dest.kv.get(KV.facets, facet.id)).toBeNull();
+      expect(await dest.kv.get(KV.facets, other.id)).toEqual(other);
+      expect(await forget()).toMatchObject({ success: true, deleted: 0, notFound: [id] });
+      expect(await load()).toMatchObject({ success: true, memories: 1 });
+      expect(await dest.kv.get(KV.accessLog, id)).toBeNull();
+      expect(await dest.kv.get(KV.facets, facet.id)).toBeNull();
+    },
+  );
+
+  it("does not overwrite a restored access log after a failed skip read", async () => {
+    const dest = passiveStore();
+    const id = archivedMemory.id;
+    const input = { ...restoredBackup, accessLogs: [{ ...testAccessLog, memoryId: id }] };
+    await dest.load(input);
+    const newer = { memoryId: id, count: 12, lastAt: "2026-12-09T06:00:00.000Z", recent: [1770000000000] };
+    await dest.kv.set(KV.accessLog, id, newer);
+    const get = dest.kv.get;
+    let failed = false;
+    const read = vi.spyOn(dest.kv, "get").mockImplementation(async (scope, key) => {
+      if (!failed && scope === KV.accessLog && key === id) {
+        failed = true;
+        throw new Error("single restored log read failure");
+      }
+      return get(scope, key);
+    });
+    const writes = vi.spyOn(dest.kv, "set");
+    await expect(dest.load(input)).rejects.toThrow("single restored log read failure");
+    read.mockRestore();
+    expect(await dest.kv.get(KV.accessLog, id)).toEqual(newer);
+    expect(await dest.load(input)).toMatchObject({ success: true, memories: 0 });
+    expect(writes.mock.calls.some(([scope, key]) => scope === KV.accessLog && key === id)).toBe(false);
+    expect(await dest.kv.get(KV.accessLog, id)).toEqual(newer);
+  });
+
+  it.each(["import", "access"])("serializes restored log writes with recordAccess when %s starts first", async first => {
+    const dest = passiveStore();
+    const id = archivedMemory.id;
+    const ts = Date.parse("2026-12-10T02:00:00Z");
+    await dest.load(restoredBackup);
+    const load = () => dest.load({ ...restoredBackup, accessLogs: [{ ...testAccessLog, memoryId: id }] });
+    const access = () => recordAccess(dest.kv as never, id, ts);
+    let entered!: () => void, release!: () => void;
+    const paused = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const set = dest.kv.set;
+    let writes = 0;
+    vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.accessLog && key === id && ++writes === 1) {
+        entered();
+        await gate;
+      }
+      return set(scope, key, value);
+    });
+    const leading = first === "import" ? load() : access();
+    await Promise.race([paused, leading.then(() => { throw new Error("No access log write"); })]);
+    const trailing = first === "import" ? access() : load();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    release();
+    const results = await Promise.all([leading, trailing]);
+    expect(results[first === "import" ? 0 : 1]).toMatchObject({ success: true, memories: 0 });
+    expect(await dest.kv.get(KV.accessLog, id)).toEqual({
+      memoryId: id, count: first === "import" ? 4 : 1, lastAt: new Date(ts).toISOString(), recent: [ts],
+    });
+    expect(writes).toBe(first === "import" ? 2 : 1);
+  });
+
+  it("finishes a restored access log write before a concurrent forget can release the memory", async () => {
+    const dest = passiveStore();
+    const id = archivedMemory.id;
+    const log = { ...testAccessLog, memoryId: id, lastAt: archivedMemory.createdAt };
+    let entered!: () => void, release!: () => void;
+    const paused = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const set = dest.kv.set;
+    const order: string[] = [];
+    vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope !== KV.accessLog || key !== id) return set(scope, key, value);
+      entered();
+      await gate;
+      const result = await set(scope, key, value);
+      order.push("log");
+      return result;
+    });
+    const importing = dest.load({ ...restoredBackup, accessLogs: [log] });
+    await Promise.race([paused, importing.then(() => { throw new Error("Access log was not written"); })]);
+    const utils = await import("../src/state/memory-utils.js");
+    const deletion = vi.spyOn(utils, "deleteMemoryUnderLock");
+    const forgetting = dest.sdk.trigger("mem::forget", { memoryId: id }).then(result => {
+      order.push("forget");
+      return result;
+    });
+    try {
+      // Wait for the delete attempt, not completion: it may be queued behind the write.
+      await vi.waitFor(() => expect(deletion).toHaveBeenCalled());
+      await new Promise<void>(resolve => setImmediate(resolve));
+    } finally {
+      release();
+      deletion.mockRestore();
+    }
+    const [loaded, forgotten] = await Promise.all([importing, forgetting]);
+    expect(loaded).toMatchObject({ success: true, memories: 1, skipped: 0 });
+    expect(forgotten).toMatchObject({ success: true, deleted: 1, cleanupFailed: 0 });
+    expect(await dest.kv.get(KV.memories, id)).toBeNull();
+    expect(await dest.kv.get(KV.restoredMemoryStates, id)).toBeNull();
+    expect(getSearchIndex().has(id)).toBe(false);
+    expect(await dest.kv.get(KV.accessLog, id)).toBeNull();
+    expect(order).toEqual(["log", "forget"]);
+    expect(await dest.load(restoredBackup)).toMatchObject({ success: true, memories: 1 });
+    expect(await dest.kv.get(KV.accessLog, id)).toBeNull();
+  });
+
+  it("imports restored and ordinary access logs once each and skips existing logs", async () => {
+    const dest = passiveStore();
+    const log = { ...testAccessLog, memoryId: archivedMemory.id };
+    const input = {
+      ...restoredBackup, memories: [archivedMemory, testMemory],
+      accessLogs: [testAccessLog, log, { ...log, memoryId: "mem_missing" }],
+    };
+    expect(await dest.load(input)).toMatchObject({ success: true, memories: 2, skipped: 0 });
+    const retry = { ...input, accessLogs: input.accessLogs.map(row => ({ ...row, count: 20 })) };
+    expect(await dest.load(retry)).toMatchObject({ success: true, memories: 0, skipped: 4 });
+    expect(await dest.kv.get(KV.accessLog, archivedMemory.id)).toEqual(log);
+    expect(await dest.kv.get(KV.accessLog, testMemory.id)).toEqual(testAccessLog);
+    expect(await dest.kv.count(KV.accessLog)).toBe(2);
+  });
+
+  it("finishes restored memory expiry when the final receipt delete fails once", async () => {
+    const dest = passiveStore();
+    const memory = { ...archivedMemory, forgetAfter: "2020-01-01T00:00:00Z" };
+    const targetDigest = createHash("sha256").update(stableStringify(memory)).digest("hex");
+    await dest.load({ ...restoredBackup, memories: [memory], archiveStates: [{ ...restoredState, targetDigest }] });
+    registerAutoForgetFunction(dest.sdk as never, dest.kv as never);
+    const remove = dest.kv.delete;
+    let hit = false;
+    vi.spyOn(dest.kv, "delete").mockImplementation(async (s, k) => {
+      if (!hit && s === KV.restoredMemoryStates && k === memory.id) {
+        hit = true;
+        throw new Error("single expiry interruption");
+      }
+      return remove(s, k);
+    });
+    expect(await dest.sdk.trigger("mem::auto-forget", {})).toMatchObject({ ttlExpired: [memory.id] });
+    expect(hit).toBe(true);
+    expect(getSearchIndex().has(memory.id)).toBe(false);
+    expect(await dest.save()).toMatchObject({ version: VERSION, memories: [] });
+  });
 
   it("preserves the archived memory and its state in a v2 round trip without publishing it as a live memory", async () => {
     registerApiTriggers(sdk as never, kv as never);

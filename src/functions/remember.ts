@@ -23,7 +23,7 @@ import { StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { removeSessionFromProjectIndex } from "../state/session-index.js";
 import { hasStoredObservationKey, unindexObservationSession } from "../state/obs-index.js";
-import { memoryToObservation, observationEmbedText, sharesMemoryScope, writeSuccessor } from "../state/memory-utils.js";
+import { deleteMemoryUnderLock, memoryToObservation, observationEmbedText, sharesMemoryScope, writeSuccessor } from "../state/memory-utils.js";
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { recordAudit } from "./audit.js";
@@ -309,7 +309,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       };
 
       const cleanupFailures: Array<{ id: string; error: string }> = [];
-      const cleanup = async (id: string, steps: () => Promise<void>) => {
+      const cleanup = async (id: string, steps: () => Promise<void>, required = false) => {
         try {
           await steps();
         } catch (err) {
@@ -318,6 +318,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             error: err instanceof Error ? err.message : String(err),
           });
           cleanupFailures.push({ id, error: "cleanup_failed" });
+          if (required) throw err;
         }
       };
 
@@ -481,24 +482,28 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       if (data.memoryId) {
         const memoryId = data.memoryId;
         await attempt(memoryId, async () => {
-          const mem = await withKeyedLock("mem:remember", async () => {
-            const current = await kv.get<Memory>(KV.memories, memoryId);
-            if (current) await kv.delete(KV.memories, memoryId);
-            return current;
+          const cleanMemory = async (required: boolean, imageRef?: string) => {
+            getSearchIndex().remove(memoryId);
+            vectorIndexRemove(memoryId);
+            indexCleaned = true;
+            await cleanup(memoryId, async () => {
+              await deleteAccessLog(kv, memoryId, { required });
+              await deleteFacetsForTargets(kv, [memoryId], { required });
+              if (imageRef) await decrementImageRef(kv, sdk, imageRef);
+            }, required);
+          };
+          // Restored records have no images. Finish their cleanup before releasing the deletion marker.
+          let cleaned = false;
+          const mem = await deleteMemoryUnderLock(kv, KV.memories, memoryId, async () => {
+            await cleanMemory(true);
+            cleaned = true;
           });
           if (!mem) {
             await deleteFacetsForTargets(kv, [memoryId]);
             return false;
           }
           deletedMemoryIds.push(memoryId);
-          getSearchIndex().remove(memoryId);
-          vectorIndexRemove(memoryId);
-          indexCleaned = true;
-          await cleanup(memoryId, async () => {
-            await deleteAccessLog(kv, memoryId);
-            await deleteFacetsForTargets(kv, [memoryId]);
-            if (mem.imageRef) await decrementImageRef(kv, sdk, mem.imageRef);
-          });
+          if (!cleaned) await cleanMemory(false, mem.imageRef);
           return true;
         });
       }

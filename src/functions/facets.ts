@@ -14,10 +14,12 @@ function checksObservation(id: string, targetType?: string): boolean {
   return targetType === "observation" || id.startsWith("obs_");
 }
 
-async function targetLiveness(kv: StateKV, id: string, observationTarget = checksObservation(id)): Promise<TargetLiveness> {
+async function targetLiveness(
+  kv: StateKV, id: string, observationTarget = checksObservation(id), required = false,
+): Promise<TargetLiveness> {
   let observation = false;
   if (observationTarget) {
-    const sessionId = await lookupObservationSession(kv, id);
+    const sessionId = await lookupObservationSession(kv, id, { throwOnError: required });
     observation = !!sessionId && !!(await kv.get(KV.observations(sessionId), id));
   }
   if (id.startsWith("lsn_") || id.startsWith("lesson_")) {
@@ -40,7 +42,7 @@ function facetTargetLive(facet: Facet, liveness: TargetLiveness | undefined): bo
 export async function deleteFacetsForTargets(
   kv: StateKV,
   targetIds: Iterable<string>,
-  options?: { targetTypes?: readonly string[]; facets?: readonly Facet[] },
+  options?: { targetTypes?: readonly string[]; facets?: readonly Facet[]; required?: boolean },
 ): Promise<void> {
   const ids = new Set(targetIds);
   ids.delete("");
@@ -52,10 +54,11 @@ export async function deleteFacetsForTargets(
       [...ids].map(async (id) => {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            live.set(id, await targetLiveness(kv, id, targetTypes.has("observation") || checksObservation(id)));
+            live.set(id, await targetLiveness(kv, id, targetTypes.has("observation") || checksObservation(id), options?.required));
             return;
-          } catch {
+          } catch (err) {
             if (attempt === 1) {
+              if (options?.required) throw err;
               live.set(id, { observation: true, record: true });
               logger.warn("Facet cleanup skipped unverifiable target", {
                 targetId: id,
@@ -72,8 +75,19 @@ export async function deleteFacetsForTargets(
         targetTypes.has(f.targetType) &&
         !facetTargetLive(f, live.get(f.targetId)),
     );
-    await Promise.all(matches.map((f) => kv.delete(KV.facets, f.id)));
+    if (options?.required) {
+      for (const facet of matches) {
+        try {
+          await kv.delete(KV.facets, facet.id);
+        } catch (err) {
+          if (await kv.get(KV.facets, facet.id) !== null) throw err;
+        }
+      }
+    } else {
+      await Promise.all(matches.map((f) => kv.delete(KV.facets, f.id)));
+    }
   } catch (err) {
+    if (options?.required) throw err;
     logger.warn("Facet cleanup failed", {
       targetIds: ids.size,
       error: err instanceof Error ? err.message : String(err),

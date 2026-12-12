@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { stableStringify } from "../capture/event-id.js";
-import type { CodexArchivedMemory, CodexArchivedMemoryState, ExportData } from "../types.js";
+import type { CodexArchivedMemory, CodexArchivedMemoryState, CodexRestoredMemoryState, ExportData } from "../types.js";
 import { CODEX_LIFECYCLE_V2 } from "../version.js";
 
 function exact(value: unknown): value is string {
@@ -12,14 +12,15 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-function isArchivedMemoryState(value: unknown): value is CodexArchivedMemoryState {
+function isMemoryArchiveState(value: unknown): value is CodexArchivedMemoryState | CodexRestoredMemoryState {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const state = value as CodexArchivedMemoryState;
+  const state = value as CodexArchivedMemoryState | CodexRestoredMemoryState;
   const target = state.target;
   return Boolean(target && target.kind === "memory" && exact(target.id) &&
-    Object.keys(target).length === 2 && state.version === 1 && state.state === "archived" &&
+    Object.keys(target).length === 2 && state.version === 1 &&
     state.id === sha256(JSON.stringify(["memory", target.id, null])) &&
     exact(state.project) && exact(state.auditId) && Number.isSafeInteger(state.revision) && state.revision > 0 &&
+    (state.state === "archived" || (state.state === "restored" && state.revision % 2 === 0)) &&
     typeof state.changedAt === "string" && Number.isFinite(Date.parse(state.changedAt)) &&
     typeof state.reason === "string" && state.reason.trim() && state.reason.length <= 1000 &&
     typeof state.targetDigest === "string" && /^[a-f0-9]{64}$/.test(state.targetDigest) &&
@@ -29,21 +30,22 @@ function isArchivedMemoryState(value: unknown): value is CodexArchivedMemoryStat
 }
 
 export function checkCodexArchiveImport(data: ExportData):
-  | { success: true; archived: Map<string, CodexArchivedMemory> }
+  | { success: true; archived: Map<string, CodexArchivedMemory>; restored: Map<string, CodexRestoredMemoryState> }
   | { success: false; error: string } {
   const archived = new Map<string, CodexArchivedMemory>();
+  const restored = new Map<string, CodexRestoredMemoryState>();
   const { archiveStates } = data;
   if (data.version !== CODEX_LIFECYCLE_V2) {
     return Object.hasOwn(data, "archiveStates")
       ? { success: false, error: "Archive state requires a Codex lifecycle v2 backup" }
-      : { success: true, archived };
+      : { success: true, archived, restored };
   }
   if (!Array.isArray(archiveStates) || archiveStates.length === 0 || archiveStates.length > data.memories.length) {
     return { success: false, error: "Codex lifecycle v2 requires archive state and the original memory records" };
   }
   const memories = new Map(data.memories.map(memory => [memory.id, memory]));
   for (const archive of archiveStates) {
-    if (!isArchivedMemoryState(archive) || archived.has(archive.target.id)) {
+    if (!isMemoryArchiveState(archive) || archived.has(archive.target.id) || restored.has(archive.target.id)) {
       return { success: false, error: "Invalid, duplicate, or unsupported Codex archive state" };
     }
     const memory = memories.get(archive.target.id);
@@ -52,7 +54,14 @@ export function checkCodexArchiveImport(data: ExportData):
         Object.hasOwn(memory, "deleted") || sha256(stableStringify(memory)) !== archive.targetDigest) {
       return { success: false, error: "Codex archive original is missing, unsupported, or does not match its digest and project" };
     }
-    archived.set(memory.id, { memory, archive });
+    if (archive.state === "restored") {
+      if (!Array.isArray(memory.sessionIds) || typeof memory.isLatest !== "boolean") {
+        return { success: false, error: "Restored memory requires its original active record" };
+      }
+      restored.set(memory.id, archive);
+    } else {
+      archived.set(memory.id, { memory, archive });
+    }
   }
-  return { success: true, archived };
+  return { success: true, archived, restored };
 }

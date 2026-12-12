@@ -8,6 +8,7 @@ export const KV = {
   codexSourceExclusions: "mem:codex:source-exclusions",
   memories: "mem:memories",
   archivedMemories: "mem:archived-memories",
+  restoredMemoryStates: "mem:restored-memory-states",
   summaries: "mem:summaries",
   summaryRepairs: "mem:summary:repairs",
   config: "mem:config",

@@ -245,6 +245,19 @@ describe("Snapshot Functions", () => {
     expect(await kv.get(KV.archivedMemories, archived.memory.id)).toEqual(archived);
   });
 
+  it("does not fill a pending Codex memory restoration from an unrelated snapshot", async () => {
+    const id = "mem_restoring";
+    await kv.set(KV.restoredMemoryStates, id, { state: "restored", target: { kind: "memory", id } });
+    snapshotContent.mockReturnValueOnce(JSON.stringify({
+      sessions: [{ id: "unrelated" }], memories: [{ id: "other" }, { id, content: "replacement" }],
+    }));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" }))
+      .toEqual({ success: false, error: "Snapshot targets a restored Codex memory" });
+    expect(await kv.get(KV.sessions, "unrelated")).toBeNull();
+    expect(await kv.get(KV.memories, "other")).toBeNull();
+    expect(await kv.get(KV.memories, id)).toBeNull();
+  });
+
   it("snapshot-restore self-heals the project session index for restored sessions", async () => {
     const restoredSession: Session = {
       id: "ses_restored",

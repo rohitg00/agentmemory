@@ -48,6 +48,7 @@ import {
   lookupObservationSession,
   unindexObservationSession,
 } from "../state/obs-index.js";
+import type { StoredRestoration } from "../state/memory-utils.js";
 import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
 import { isDeepStrictEqual } from "node:util";
@@ -238,14 +239,34 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const paginatedSessions = isSelected("sessions") ? sessionWindow : [];
       if (!budget.fits(paginatedSessions)) return refuse("sessions");
 
-      const live = await collectAll<Memory>(kv, KV.memories);
-      const selectedLive = sliceCollection("memories", live);
-      if (!budget.fits(selectedLive)) return refuse("memories");
+      const memorySnapshot = await withReentrantKeyedLock("mem:remember", async () => {
+        const live = await collectAll<Memory>(kv, KV.memories);
+        const selectedLive = sliceCollection("memories", live);
+        if (!budget.fits(selectedLive)) return null;
+        const restored = isSelected("memories") ? await collectAll<StoredRestoration>(kv, KV.restoredMemoryStates) : [];
+        return { live, selectedLive, restored };
+      });
+      if (!memorySnapshot) return refuse("memories");
+      const { live, selectedLive, restored } = memorySnapshot;
 
       const archived = isSelected("memories") ? await collectAll<CodexArchivedMemory>(kv, KV.archivedMemories) : [];
-      const pairedStates = new Map(archived.map(row => [row.memory.id, row.archive]));
+      const pairedStates = new Map<string, NonNullable<ExportData["archiveStates"]>[number]>(
+        archived.map(row => [row.memory.id, row.archive]),
+      );
       if (live.some(memory => pairedStates.has(memory.id))) {
         return { success: false, error: "Export overlaps active and archived memory state; retry the export" };
+      }
+      if (restored.length) {
+        const active = new Set(live.map(row => row.id));
+        for (const receipt of restored) {
+          if (receipt.state === "deleting") {
+            return { success: false, error: "Codex memory deletion is incomplete; retry the forget" };
+          }
+          if (receipt.state !== "restored" || !active.has(receipt.target.id) || pairedStates.has(receipt.target.id)) {
+            return { success: false, error: "Incomplete Codex memory restoration; retry the original import" };
+          }
+          pairedStates.set(receipt.target.id, receipt);
+        }
       }
       const memories = sliceCollection("memories", [...live, ...archived.map(row => row.memory)]);
       const archiveStates = memories.flatMap(row => {
@@ -486,6 +507,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         };
       }
 
+      if (archiveStates.some(state => state.state === "restored")) {
+        const check = checkCodexArchiveImport(exportData);
+        if (!check.success) return check;
+      }
       if (historyCounts.size > 0 || exclusions.length > 0 || paginatedSessions.some(s => s.codexNativeCapture)) {
         const lifecycle = checkCodexLifecycleImport(exportData, "skip");
         if (!lifecycle.success) {
@@ -1389,8 +1414,33 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         return null;
       });
+      const restoredLogs: AccessLogExport[] = [];
+      const otherLogs: AccessLogExport[] = [];
+      for (const log of importData.accessLogs ?? []) {
+        if (!log.memoryId || !memoryIds.has(log.memoryId)) continue;
+        if (codexArchive.restored.has(log.memoryId)) restoredLogs.push(log);
+        else otherLogs.push(log);
+      }
+      const importAccessLog = async (raw: AccessLogExport) => {
+        const log = normalizeAccessLog(raw);
+        const restored = codexArchive.restored.has(log.memoryId);
+        const write = async () => {
+          if (strategy === "skip") {
+            const read = kv.get(KV.accessLog, log.memoryId);
+            const existing = restored ? await read : await read.catch(() => null);
+            if (existing) {
+              stats.skipped++;
+              return;
+            }
+          }
+          await kv.set(KV.accessLog, log.memoryId, log);
+        };
+        // Match recordAccess and forget: a restored log's lookup and write must not interleave.
+        return restored ? withKeyedLock(`mem:access:${log.memoryId}`, write) : write();
+      };
       const importMemoryData = () => withReentrantKeyedLock("mem:remember", async () => {
-        if (strategy === "replace" && (await kv.list(KV.archivedMemories)).length) {
+        if (strategy === "replace" && ((await kv.list(KV.archivedMemories)).length ||
+            (await kv.list(KV.restoredMemoryStates)).length)) {
           return { success: false, error: "Replace cannot preserve archived memory originals" };
         }
         const retained = new Set<string>();
@@ -1405,6 +1455,23 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           if (incoming && await kv.get<Memory>(KV.memories, memory.id)) {
             conflict = "Archive import conflicts with an active memory";
             return;
+          }
+          const restoration = codexArchive.restored.get(memory.id);
+          const receipt = await kv.get<StoredRestoration>(KV.restoredMemoryStates, memory.id);
+          if (receipt?.state === "deleting") {
+            conflict = "Codex memory deletion is incomplete; retry the forget";
+            return;
+          }
+          if (receipt && !isDeepStrictEqual(receipt, restoration)) {
+            conflict = "Import conflicts with a retained memory restoration";
+            return;
+          }
+          if (restoration) {
+            const live = await kv.get<Memory>(KV.memories, memory.id);
+            if (live && (!receipt || !isDeepStrictEqual(live, memory))) {
+              conflict = "Restoration conflicts with an active memory";
+              return;
+            }
           }
           if (prior) retained.add(memory.id);
         });
@@ -1423,6 +1490,19 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
 
         await runChunked(importData.memories.filter(memory => !codexArchive.archived.has(memory.id)), async (memory) => {
+          const restoration = codexArchive.restored.get(memory.id);
+          if (restoration) {
+            // Publish the receipt first so a failed write cannot leave an unmarked active original.
+            if (!await kv.get(KV.memories, memory.id)) {
+              await kv.set(KV.restoredMemoryStates, memory.id, restoration);
+              await kv.set(KV.memories, memory.id, memory);
+              stats.memories++;
+            } else {
+              stats.skipped++;
+            }
+            if (memory.isLatest && !getSearchIndex().has(memory.id)) memoryIdsToIndex.push(memory.id);
+            return;
+          }
           if (strategy === "skip") {
             const existing = await kv.get<Memory>(KV.memories, memory.id);
             if (existing) {
@@ -1439,6 +1519,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           if (memory.isLatest === false) unindexMemory(memory.id);
           else memoryIdsToIndex.push(memory.id);
         });
+        // A forget must not finish before the restored memory's last access-log write.
+        await runChunked(restoredLogs, importAccessLog);
         if (resume) await withKeyedLocks(resume.ids.map(id => `obs:${id}`), finishResume);
         return null;
       });
@@ -1589,25 +1671,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await kv.set(KV.insights, insight.id, insight);
         });
       }
-      if (importData.accessLogs) {
-        const memoryIds = new Set<string>(
-          importData.memories.map((m) => m.id),
-        );
-        await runChunked(importData.accessLogs, async (raw) => {
-          const log = normalizeAccessLog(raw);
-          if (!log.memoryId || !memoryIds.has(log.memoryId)) return;
-          if (strategy === "skip") {
-            const existing = await kv
-              .get(KV.accessLog, log.memoryId)
-              .catch(() => null);
-            if (existing) {
-              stats.skipped++;
-              return;
-            }
-          }
-          await kv.set(KV.accessLog, log.memoryId, log);
-        });
-      }
+      await runChunked(otherLogs, importAccessLog);
 
       // Imported rows are now in KV but invisible to search: the boot
       // rebuild gate only fires when BM25 is empty, so on any existing

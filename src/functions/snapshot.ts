@@ -217,6 +217,9 @@ export function registerSnapshotFunction(
         try {
           const restoreSessionsAndMemories = async () => {
             for (const memory of archive.memories ?? []) {
+              if (await kv.get(KV.restoredMemoryStates, memory.id)) {
+                throw new Error("Snapshot targets a restored Codex memory");
+              }
               if (await kv.get(KV.archivedMemories, memory.id)) {
                 throw new Error("Snapshot targets an archived memory");
               }

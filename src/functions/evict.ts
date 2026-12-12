@@ -357,9 +357,9 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
                 stats.expiredMemories++;
                 evictedMemIds.add(mem.id);
               } else {
-                let deleted: Memory | null;
+                let deleted: Pick<Memory, "id" | "imageRef"> | null;
                 try {
-                  deleted = await deleteMemoryUnderLock<Memory>(kv, KV.memories, mem.id);
+                  deleted = await deleteMemoryUnderLock(kv, KV.memories, mem.id);
                   if (!deleted) continue;
                   deletedMemIds.add(mem.id);
                   stats.expiredMemories++;
@@ -397,9 +397,9 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
               if (dryRun) {
                 stats.nonLatestMemories++;
               } else {
-                let deleted: Memory | null;
+                let deleted: Pick<Memory, "id" | "imageRef"> | null;
                 try {
-                  deleted = await deleteMemoryUnderLock<Memory>(kv, KV.memories, mem.id);
+                  deleted = await deleteMemoryUnderLock(kv, KV.memories, mem.id);
                   if (!deleted) continue;
                   deletedMemIds.add(mem.id);
                   stats.nonLatestMemories++;

@@ -1,20 +1,56 @@
-import type { CompressedObservation, Lesson, Memory } from "../types.js";
+import type { CodexRestoredMemoryState, CompressedObservation, Lesson, Memory } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { withReentrantKeyedLock } from "./keyed-mutex.js";
 
 const MAX_DATE_MS = 8.64e15;
 
-export function deleteMemoryUnderLock<T = Memory>(
+// A missing body alone cannot distinguish a resumable import from an interrupted forget.
+// Replace the receipt before deleting. Never retain the body in the deletion marker.
+export type StoredRestoration = CodexRestoredMemoryState | { state: "deleting"; id: string };
+
+export function deleteMemoryUnderLock(
   kv: StateKV,
   scope: string,
   id: string,
-): Promise<T | null> {
+  cleanupRestored?: () => Promise<void>,
+): Promise<Pick<Memory, "id" | "imageRef"> | null> {
   return withReentrantKeyedLock("mem:remember", async () => {
-    const current = await kv.get<T>(scope, id);
-    if (!current) return null;
-    await kv.delete(scope, id);
-    return current;
+    const current = await kv.get<Memory>(scope, id);
+    const receipt = scope === KV.memories ? await kv.get<StoredRestoration>(KV.restoredMemoryStates, id) : null;
+    if (!receipt) {
+      if (current) await kv.delete(scope, id);
+      return current;
+    }
+    // A maintenance pass must not release a pending forget without its cleanup.
+    if (!current && !cleanupRestored) return null;
+    if (current && receipt.state === "restored") {
+      try {
+        await kv.set(KV.restoredMemoryStates, id, { state: "deleting", id });
+      } catch (err) {
+        const stored = await kv.get<StoredRestoration>(KV.restoredMemoryStates, id);
+        if (stored?.state !== "deleting" || stored.id !== id) throw err;
+      }
+    }
+    if (current) {
+      try {
+        await kv.delete(scope, id);
+      } catch (err) {
+        if (await kv.get(scope, id)) throw err;
+      }
+    }
+    if (current || receipt.state === "deleting") await cleanupRestored?.();
+    try {
+      await kv.delete(KV.restoredMemoryStates, id);
+    } catch (err) {
+      if (await kv.get(KV.restoredMemoryStates, id)) {
+        // A sweep cannot rediscover an absent body. Retry its final write under the same lock.
+        if (cleanupRestored) throw err;
+        await kv.delete(KV.restoredMemoryStates, id);
+      }
+    }
+    // Only a recorded deletion authorizes cleanup and accounting without a body.
+    return current ?? (receipt.state === "deleting" ? { id } : null);
   });
 }
 

@@ -478,6 +478,10 @@ export interface CodexArchivedMemoryState {
   targetDigest: string;
 }
 
+export interface CodexRestoredMemoryState extends Omit<CodexArchivedMemoryState, "state"> {
+  state: "restored";
+}
+
 export interface CodexArchivedMemory {
   memory: Memory;
   archive: CodexArchivedMemoryState;
@@ -508,7 +512,7 @@ export interface ExportData {
   insights?: Insight[];
   accessLogs?: AccessLogExport[];
   codexCaptureExclusions?: Array<CodexSessionExclusion | CodexSourceExclusion>;
-  archiveStates?: CodexArchivedMemoryState[];
+  archiveStates?: (CodexArchivedMemoryState | CodexRestoredMemoryState)[];
   graphObservationResults?: Record<string, CodexGraphObservationResult[]>;
   pagination?: ExportPagination;
   collectionPagination?: ExportCollectionPagination;
