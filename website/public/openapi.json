@@ -13341,6 +13341,14 @@
                       "eventId": {
                         "type": "string",
                         "maxLength": 512
+                      },
+                      "summary": {
+                        "type": "string",
+                        "maxLength": 2048
+                      },
+                      "supersedes": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
                       }
                     },
                     "required": [
@@ -13368,6 +13376,41 @@
                       "query": {
                         "type": "string",
                         "maxLength": 4096
+                      },
+                      "session": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "from": {
+                        "type": "integer",
+                        "minimum": -8640000000000000,
+                        "maximum": 8640000000000000
+                      },
+                      "until": {
+                        "type": "integer",
+                        "minimum": -8640000000000000,
+                        "maximum": 8640000000000000
+                      },
+                      "exclude": {
+                        "maxItems": 100,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 192
+                        }
+                      },
+                      "ranking": {
+                        "default": "lexical",
+                        "type": "string",
+                        "enum": [
+                          "lexical",
+                          "hybrid"
+                        ]
+                      },
+                      "groupBy": {
+                        "type": "string",
+                        "const": "session"
                       },
                       "limit": {
                         "default": 10,
@@ -13405,6 +13448,38 @@
                       "id": {
                         "type": "string",
                         "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "window": {
+                        "type": "object",
+                        "properties": {
+                          "message": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 511
+                          },
+                          "start": {
+                            "default": 0,
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "before": {
+                            "default": 2,
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10
+                          },
+                          "after": {
+                            "default": 2,
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10
+                          }
+                        },
+                        "required": [
+                          "message"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [

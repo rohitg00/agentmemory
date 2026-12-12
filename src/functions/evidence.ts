@@ -1,3 +1,5 @@
+import type { IIIClient } from "iii-sdk";
+import { MAX_VECTOR_PASSAGES, WorkspaceVectors } from "./workspace-vectors.js";
 import { SearchIndex } from "../state/search-index.js";
 import type { WorkspaceRecord } from "../types.js";
 
@@ -12,6 +14,42 @@ interface Passage {
   end: number;
   content: string;
   date?: string;
+  summary?: string;
+}
+
+interface Filters {
+  groupBy?: "session";
+  session?: string;
+  from?: number;
+  until?: number;
+  exclude?: string[];
+}
+
+function scopeFilter(filters: Filters) {
+  const excluded = new Set(filters.exclude);
+  return (p: Passage) => {
+    if (filters.session !== undefined && p.session !== filters.session) return false;
+    if (excluded.has(p.id)) return false;
+    if (filters.from === undefined && filters.until === undefined) return true;
+    if (p.date === undefined) return false;
+    const time = Date.parse(p.date);
+    return (filters.from === undefined || time >= filters.from) &&
+      (filters.until === undefined || time < filters.until);
+  };
+}
+
+function reciprocalRank(rank: number) {
+  return 1 / (60 + rank + 1);
+}
+
+function distinctSessions<T extends Passage>(hits: T[]): T[] {
+  const seen = new Set<string>();
+  return hits.filter(hit => {
+    const key = conversationKey(hit);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 const MAX_WIDTH = 900;
@@ -51,30 +89,48 @@ function startsSentence(text: string, index: number): boolean {
 
 function nameContext(text: string, match: RegExpExecArray) {
   const word = match[0];
-  if (text[match.index - 1] === "`" && text[match.index + word.length] === "`") return "identifier";
   if (/[\p{N}_-]|\p{L}\p{Lu}/u.test(word)) return "identifier";
+  if (text[match.index - 1] === "`" && text[match.index + word.length] === "`") return "quoted";
   if (OPENERS.has(word.toLowerCase())) return "plain";
   if (!startsSentence(text, match.index)) return /\p{Lu}/u.test(word) ? "identifier" : "plain";
   const suffix = text.slice(match.index + word.length);
-  return /^(?:['’]s\b|\s+(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must|shall|should|went|[a-z]{2,}(?:s|ed))\b)/u.test(suffix)
-    ? "subject" : "plain";
+  // In "Order can lids for the kitchen", "can" modifies a noun. Verbs like "process" and "focus" also end in s.
+  const object = /^\s+can\s+([a-z]+s)\s+(?:for|from|with|in|on|at|of|to)\b/u.exec(suffix);
+  if (object && !/(?:ss|us)$/u.test(object[1])) return "possibleSubject";
+  if (/^(?:['’]s\b|\s+(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must|shall|should|went)\b)/u.test(suffix)) {
+    return "subject";
+  }
+  // A verb ending can also be a plural noun in a command such as "Build assets".
+  return /^\s+[a-z]{2,}(?:s|ed)\b/u.test(suffix) ? "possibleSubject" : "plain";
+}
+
+const referenceStrength = { plain: 0, possibleSubject: 1, subject: 2, quoted: 3, identifier: 4 };
+
+function isSubject(context: ReturnType<typeof nameContext>) {
+  return context === "subject" || context === "possibleSubject";
 }
 
 // A name or code identifier in the strongest match can connect a question
 // to a second source that shares no terms with the original query.
 function references(text: string, query: string) {
   const known = new Set(query.toLowerCase().match(/[\p{L}\p{N}_-]+/gu));
-  const names = new Map<string, { word: string; context: ReturnType<typeof nameContext> }>();
+  const names = new Map<string, {
+    word: string;
+    context: ReturnType<typeof nameContext>;
+    quoted: Set<string>;
+  }>();
   for (const match of text.matchAll(/[\p{L}\p{N}_-]{3,}/gu)) {
     const word = match[0];
     const key = word.toLowerCase();
     if (known.has(key) || text[match.index + word.length] === ":") continue;
-    const previous = names.get(key)?.context;
+    const previous = names.get(key);
     if (!previous && names.size === 6) continue;
     const context = nameContext(text, match);
-    if (context !== "identifier" && (OPENERS.has(key) || !/\p{Lu}/u.test(word))) continue;
-    if (!previous || context === "identifier" || (previous === "plain" && context === "subject")) {
-      names.set(key, { word, context });
+    if (context !== "identifier" && context !== "quoted" && (OPENERS.has(key) || !/\p{Lu}/u.test(word))) continue;
+    const quoted = previous?.quoted ?? new Set<string>();
+    if (context === "quoted") quoted.add(word);
+    if (!previous || referenceStrength[context] > referenceStrength[previous.context]) {
+      names.set(key, { word, context, quoted });
     }
   }
   return names;
@@ -86,20 +142,23 @@ function sharesReference(text: string, names: ReturnType<typeof references>): bo
     const seed = names.get(key);
     if (!seed) continue;
     if (seed.context === "identifier" && !OPENERS.has(key)) return true;
-    // Initial capitalization alone cannot distinguish a name from a command.
     const context = nameContext(text, match);
-    if (context === "identifier" || (context === "subject" && seed.context === "subject")) return true;
+    if (context === "identifier" || context === "quoted") return true;
+    if (isSubject(context) && isSubject(seed.context)) return true;
+    if (context === "subject" && seed.quoted.has(match[0]) && /\p{Lu}/u.test(match[0])) return true;
   }
   return false;
 }
 
 export class EvidenceIndex {
+  private readonly vectors = new WorkspaceVectors();
   private readonly index = new SearchIndex({ indexType: false });
+  private sessionIndex?: SearchIndex;
   private readonly passages = new Map<string, Passage>();
-  private readonly adjacent = new Map<string, string[]>();
+  private readonly sessions = new Map<string, Passage[]>();
+  private readonly positions = new Map<string, number>();
 
   constructor(records: WorkspaceRecord[]) {
-    const previous = new Map<string, string>();
     const ordered = [...records].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     for (const record of ordered) {
       if (record.forgottenAt) continue;
@@ -109,21 +168,102 @@ export class EvidenceIndex {
         for (const slice of slices(row.content)) {
           const id = [record.id, message, slice.start].join(".");
           const session = record.session;
-          this.passages.set(id, { id, sourceId: record.id, session, author: record.author,
-            role: row.role, message, ...slice, ...(date && { date }) });
-          this.index.add({ id, sessionId: session, title: "", narrative: slice.content, type: "conversation",
+          const summary = message === 0 && slice.start === 0 ? record.summary : undefined;
+          const passage = { id, sourceId: record.id, session, author: record.author,
+            role: row.role, message, ...slice, ...(date && { date }), ...(summary && { summary }) };
+          this.passages.set(id, passage);
+          this.index.add({ id, sessionId: session, title: summary ?? "", narrative: slice.content, type: "conversation",
             timestamp: date ?? record.createdAt, facts: [], files: [], concepts: [], importance: 5 });
-          const last = previous.get(key);
-          this.adjacent.set(id, last ? [last] : []);
-          if (last) this.adjacent.get(last)!.push(id);
-          previous.set(key, id);
+          const timeline = this.sessions.get(key) ?? [];
+          this.positions.set(id, timeline.length);
+          timeline.push(passage);
+          this.sessions.set(key, timeline);
         }
       }
     }
   }
 
-  search(query: string, limit: number, expand = true) {
-    const direct = this.index.search(query, Math.max(20, limit * 2));
+  window(sourceId: string, anchor: { message: number; start: number; before: number; after: number }) {
+    const id = [sourceId, anchor.message, anchor.start].join(".");
+    const passage = this.passages.get(id);
+    if (!passage) return;
+    const timeline = this.sessions.get(conversationKey(passage))!;
+    const at = this.positions.get(id)!;
+    const start = Math.max(0, at - anchor.before);
+    const end = at + anchor.after + 1;
+    return { anchor: id, passages: timeline.slice(start, end), hasBefore: start > 0, hasAfter: end < timeline.length };
+  }
+
+  private neighbors(p: Passage) {
+    const timeline = this.sessions.get(conversationKey(p))!;
+    const at = this.positions.get(p.id)!;
+    return [timeline[at - 1], timeline[at + 1]].filter(Boolean);
+  }
+
+  private sessionScores(query: string, filters: Filters) {
+    const reusable = filters.session === undefined && filters.from === undefined &&
+      filters.until === undefined && !filters.exclude?.length;
+    let index = reusable ? this.sessionIndex : undefined;
+    if (!index) {
+      index = new SearchIndex({ indexType: false });
+      const accepts = scopeFilter(filters);
+      for (const [sessionId, timeline] of this.sessions) {
+        const eligible = timeline.filter(accepts);
+        if (!eligible.length) continue;
+        index.add({
+          id: sessionId, sessionId, type: "conversation", title: "",
+          narrative: eligible.map(p => p.summary ? p.summary + "\n" + p.content : p.content).join("\n"),
+          timestamp: eligible[0].date ?? "", facts: [], files: [], concepts: [], importance: 5,
+        });
+      }
+      if (reusable) this.sessionIndex = index;
+    }
+    return new Map(index.search(query, index.size).map((hit, rank) => [hit.sessionId, reciprocalRank(rank)]));
+  }
+
+  private candidatePool(filters: Filters, lexical: Passage[]) {
+    const accepts = scopeFilter(filters);
+    const eligible: Passage[] = [];
+    // Long transcripts can exhaust the cold embedding deadline at low passage counts.
+    let remaining = 128 * 1024;
+    for (const passage of this.passages.values()) {
+      if (!accepts(passage)) continue;
+      remaining -= passage.content.length;
+      if (remaining < 0 || eligible.length === MAX_VECTOR_PASSAGES) return lexical;
+      eligible.push(passage);
+    }
+    return eligible;
+  }
+
+  async hybrid(sdk: IIIClient, query: string, limit: number, expand = true, filters: Filters = {}) {
+    const lexical = this.search(query, 100, expand, filters);
+    const candidates = this.candidatePool(filters, lexical);
+    const ranked = await this.vectors.rank(sdk, query, candidates, lexical);
+    if (expand && ranked.length > 2) {
+      // A short reply may omit its subject. Use only strong adjacent turns from
+      // another role, and freeze their scores so a boost cannot propagate.
+      const scores = new Map(ranked.map(p => [p.id, p.score]));
+      const mean = ranked.reduce((sum, p) => sum + p.score, 0) / ranked.length;
+      const variance = ranked.reduce((sum, p) => sum + (p.score - mean) ** 2, 0) / ranked.length;
+      const threshold = mean + Math.sqrt(variance);
+      for (const hit of ranked) {
+        let best = threshold;
+        for (const other of this.neighbors(hit)) {
+          const score = scores.get(other.id);
+          if (other.role !== hit.role && score !== undefined && score > best) best = score;
+        }
+        hit.score += (best - threshold) * 0.35;
+      }
+    }
+    ranked.sort((a, b) => b.score - a.score);
+    return (filters.groupBy ? distinctSessions(ranked) : ranked).slice(0, limit);
+  }
+
+  search(query: string, limit: number, expand = true, filters: Filters = {}) {
+    const matches = scopeFilter(filters);
+    const accepts = (id: string) => matches(this.passages.get(id)!);
+    const count = filters.groupBy ? this.index.size : Math.max(20, limit * 2);
+    const direct = this.index.search(query, count, "all", accepts);
     if (!direct.length) return [];
     const scores = new Map(direct.map(hit => [hit.obsId, hit.score]));
     const reasons = new Map<string, { via: string; relation: "reference" | "neighbor" }>();
@@ -136,20 +276,32 @@ export class EvidenceIndex {
       for (const [rank, hit] of direct.slice(0, 5).entries()) {
         const seed = this.passages.get(hit.obsId)!;
         const weight = hit.score / (1 + rank * 0.15);
-        for (const id of this.adjacent.get(seed.id) ?? []) promote(id, weight * 0.57, seed.id, "neighbor");
+        for (const neighbor of this.neighbors(seed)) {
+          if (matches(neighbor)) promote(neighbor.id, weight * 0.57, seed.id, "neighbor");
+        }
         if (rank > 1) continue;
         const names = references(seed.content, query);
         if (!names.size) continue;
         const terms = Array.from(names.values(), name => name.word).join(" ");
         const links = this.index.search(terms, 6, "all", id =>
-          id !== seed.id && sharesReference(this.passages.get(id)!.content, names));
+          id !== seed.id && accepts(id) && sharesReference(this.passages.get(id)!.content, names));
         for (const [i, link] of links.entries()) {
           promote(link.obsId, weight * 0.7 * (link.score / links[0].score) / (1 + i * 0.3), seed.id, "reference");
         }
       }
     }
-    return [...scores].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id, score]) => ({
+    const ordered = [...scores].sort((a, b) => b[1] - a[1]);
+    const hits = (filters.groupBy ? ordered : ordered.slice(0, limit)).map(([id, score]) => ({
       ...this.passages.get(id)!, score, ...reasons.get(id),
     }));
+    if (!filters.groupBy) return hits;
+    // A query can span several messages even when only one of them is shown.
+    const best = distinctSessions(hits);
+    if (best.length > 1) {
+      const sessions = this.sessionScores(query, filters);
+      for (const [rank, hit] of best.entries()) hit.score = reciprocalRank(rank) + (sessions.get(conversationKey(hit)) ?? 0);
+      best.sort((a, b) => b.score - a.score);
+    }
+    return best.slice(0, limit);
   }
 }

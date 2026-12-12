@@ -67,6 +67,7 @@
     "eval:coding-life": "node --import tsx eval/runner/coding-life.ts",
     "eval:lifecycle": "node --import tsx eval/runner/lifecycle.ts",
     "eval:handoff": "node --import tsx eval/runner/handoff.ts",
+    "eval:workers": "node --import tsx eval/runner/workers.ts",
     "eval:recall": "node --import tsx eval/runner/recall-quality.ts",
     "eval:check": "tsc --noEmit --project tsconfig.eval.json && vitest run test/eval-adapters.test.ts test/eval-integrity.test.ts test/eval-qa.test.ts test/eval-personamem.test.ts test/eval-memoryagentbench.test.ts test/eval-dolphinbench.test.ts test/eval-atmbench.test.ts test/eval-enterpriseragbench.test.ts",
     "prepack": "node scripts/plugins/prepare-native.mjs",

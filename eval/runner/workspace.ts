@@ -62,6 +62,25 @@ try {
   assert.deepEqual((await call(worker, { ...search, team })).body.results, []);
   assert.equal((await call(creator, search)).body.results.length, 1);
   console.log("pass live revocation, expiry, restart, replay, invalidation and private retention");
+
+  const original = await call(creator, { ...save, team, session: "build", eventId: "old-rule", summary: "Stone",
+    messages: [{ role: "user", content: "Quartz", timestamp: 0 }] });
+  const correction = { ...save, session: "build", team, eventId: "new-rule", supersedes: original.body.id,
+    messages: [{ role: "user", content: "Topaz", timestamp: 1 }] };
+  const next = await call(creator, correction);
+  assert.equal(next.status, 201);
+  await server.restart();
+  const get = { op: "get", team, id: original.body.id };
+  assert.equal((await call(worker, get)).body.supersededBy, next.body.id);
+  assert.equal((await call(worker, { ...get, window: { message: 0 } })).status, 409);
+  const during = { ...search, team, session: "build", from: 1, until: 2, query: "Topaz" };
+  const [hit] = (await call(worker, during)).body.results;
+  assert.equal(hit.sourceId, next.body.id);
+  assert.equal((await call(creator, { ...get, op: "forget", id: hit.sourceId })).status, 200);
+  await server.restart();
+  assert.equal((await call(creator, correction)).status, 410);
+  assert.deepEqual((await call(worker, { ...search, team, query: "Quartz" })).body.results, []);
+  console.log("pass correction, restart and no revival on forgetting the replacement");
 } finally {
   await server.close();
 }

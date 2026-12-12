@@ -3,9 +3,9 @@ import { input } from "../functions/workspace-schema.js";
 import type { McpToolDef } from "./tools-registry.js";
 
 const descriptions = {
-  save: "Save attributed messages. Reuse eventId only when retrying the same write. Timestamps are Unix milliseconds.",
-  search: "Find source passages and related evidence. Verify the original source before acting. Set expand to false for direct matches only.",
-  get: "Recover the original batch for a passage. Pass its sourceId as id.",
+  save: "Save attributed messages. Reuse eventId only when retrying the same write. Timestamps are Unix milliseconds. Optionally attach a summary or correct an earlier batch using supersedes.",
+  search: "Find source passages and related evidence. Verify the original source before acting. Set ranking to hybrid for a configured local embedding worker. Set groupBy to session to find one passage per conversation. Set expand to false to skip link expansion. Narrow a follow-up by session, from (inclusive ms), until (exclusive ms) or exclude passage IDs.",
+  get: "Recover the original batch for a passage. Pass its sourceId as id. For nearby session passages set window with the passage message and start offsets.",
   forget: "Remove a saved batch by id. A retry cannot recreate the forgotten event.",
   export: "Export this project's live memory records.",
   schedule: "Queue an instruction within runAt and expiresAt, both Unix milliseconds. requirements lists checks needed to finish.",
