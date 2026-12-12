@@ -24,7 +24,7 @@ const QUERY_STOP_WORDS = new Set(
     "have has had this that these those it its they them their we us our my me you your").split(" "),
 );
 
-function queryKeywords(query: string): string[] {
+export function queryKeywords(query: string): string[] {
   const tokens = query.replace(TOKEN_SEPARATORS, " ").split(/\s+/)
     .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
   if (tokens.length <= 3) return [];

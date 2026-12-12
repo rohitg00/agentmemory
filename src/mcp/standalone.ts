@@ -430,7 +430,7 @@ async function handleLocal(
           const observation = memoryToObservation(memory);
           return { sessionId: observation.sessionId, observation, score: 1, layer: "memory" };
         });
-        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget), true);
+        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query), true);
       }
       return textResponse({ mode: "compact", results: results.map((memory) => ({
         ...memory, type: "decision", memoryType: memory.type, obsId: memory.id, sessionId: memory.sessionIds?.[0] ?? "memory", layer: "memory",

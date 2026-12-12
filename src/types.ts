@@ -352,6 +352,7 @@ export interface HybridSearchResult {
 
 export interface CompactSearchResult {
   obsId: string;
+  agentId?: string;
   sessionId: string;
   title: string;
   type: ObservationType;
