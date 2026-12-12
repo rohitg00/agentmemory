@@ -9,7 +9,7 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 import { collectAll, type StateKV } from "../state/kv.js";
 import { generateId, KV } from "../state/schema.js";
 import type { WorkspaceRecord } from "../types.js";
-import { recordAudit } from "./audit.js";
+import { recordAudit, safeAudit } from "./audit.js";
 import { EvidenceIndex } from "./evidence.js";
 import { stripPrivateData } from "./privacy.js";
 
@@ -102,7 +102,7 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
           createdAt: new Date().toISOString() };
         cache.delete(scope);
         await kv.set(scope, id, record);
-        await recordAudit(kv, "remember", "mem::workspace", [id], {}, undefined, actor.id);
+        await safeAudit(kv, "remember", "mem::workspace", [id], {}, undefined, actor.id);
         return { status_code: 201, body: { id, replay: false } };
       }
 
@@ -113,7 +113,7 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
         // Retain only a tombstone so a delayed retry cannot resurrect forgotten text.
         cache.delete(scope);
         await kv.set(scope, row.id, { id: row.id, forgottenAt: new Date().toISOString() });
-        await recordAudit(kv, "forget", "mem::workspace", [row.id], {}, undefined, actor.id);
+        await safeAudit(kv, "forget", "mem::workspace", [row.id], {}, undefined, actor.id);
         return { status_code: 200, body: { id: row.id } };
       }
 
