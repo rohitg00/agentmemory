@@ -211,7 +211,7 @@ export function registerSmartSearchFunction(
         if ("content" in record && record.project !== undefined) return record.project === project;
         return (await read<{ project?: string }>(KV.sessions, sessionId))?.project === project;
       };
-      const hybridRequest: HybridSearchRequest = {};
+      const hybridRequest: HybridSearchRequest = { accepts: getSearchIndex().scopeFilter(project, filterAgentId) };
       const [hybridResults, lessons] = await Promise.all([
         searchFn(data.query, overFetchLimit, targetLayer, authorizeGraph, hybridRequest),
         includeLessons
@@ -252,6 +252,17 @@ export function registerSmartSearchFunction(
           logger.warn("Smart search deeper scoped ranking failed; keeping first-pass results", {
             error: err instanceof Error ? err.message : String(err),
           });
+        }
+      }
+
+      if ((filterAgentId || project) && !filteredHybrid.length && getSearchIndex().canSearchLiteralFallback(data.query)) {
+        const retryLimit = getSearchIndex().size > overFetchLimit ? SCOPED_RETRY_CANDIDATES : overFetchLimit;
+        hybridRequest.literalFallback = true;
+        hybridRequest.candidateCount = undefined;
+        filteredHybrid = await scopeResults(await searchFn(data.query, retryLimit, targetLayer, authorizeGraph, hybridRequest));
+        if (!filteredHybrid.length && (hybridRequest.candidateCount ?? 0) >= retryLimit) {
+          hybridRequest.literalFallback = "bm25";
+          filteredHybrid = await scopeResults(await searchFn(data.query, retryLimit, targetLayer, authorizeGraph, hybridRequest));
         }
       }
 
@@ -320,7 +331,7 @@ export function registerSmartSearchFunction(
       }
 
       logger.info("Smart search compact", {
-        query: data.query,
+        queryLength: data.query.length,
         results: compact.length,
         lessons: lessons.length,
       });
@@ -402,8 +413,8 @@ async function detectFollowup(
   logger.info("Smart search followup detected", {
     sessionId,
     windowSeconds: Math.round(windowMs / 1000),
-    priorQuery: prior.query,
-    nextQuery: query,
+    priorQueryLength: typeof prior.query === "string" ? prior.query.length : 0,
+    nextQueryLength: query.length,
     priorResultCount: priorIds.length,
     nextResultCount: currentIds.length,
   });

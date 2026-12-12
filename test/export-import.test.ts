@@ -4,11 +4,14 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { registerMeshFunction } from "../src/functions/mesh.js";
 import { VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { getSearchIndex } from "../src/functions/search.js";
+import * as search from "../src/functions/search.js";
 import type {
   Session,
   CompressedObservation,
@@ -216,6 +219,108 @@ describe("Export/Import Functions", () => {
 
     const memHit = idx.search("postgres pooling");
     expect(memHit.some((r) => r.obsId === "mem_imported")).toBe(true);
+  });
+
+  it("keeps a newer mesh revision that arrives while later collections are restored", async () => {
+    registerMeshFunction(sdk as never, kv as never);
+    const backup = { ...testMemory, title: "Redis", content: "Redis configuration", project: "old" };
+    const newer = { ...backup, title: "Valkey", content: "Valkey configuration", project: "new",
+      updatedAt: "2026-04-10T00:00:00Z" };
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.lessons) {
+        const result = await sdk.trigger("mem::mesh-receive", { memories: [newer] });
+        expect(result).toMatchObject({ success: true, accepted: 1 });
+      }
+      return write(scope, key, value);
+    });
+    await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+      memories: [backup], summaries: [], lessons: [testLesson],
+    } });
+    expect(await kv.get(KV.memories, backup.id)).toMatchObject(newer);
+    const index = getSearchIndex();
+    expect(index.search("Valkey", 5, "memory", index.scopeFilter("new"))).toMatchObject([{ obsId: backup.id }]);
+    expect(index.search("Redis", 5, "memory")).toEqual([]);
+  });
+
+  it("indexes a restored memory when TTL cleanup finishes during the import", async () => {
+    registerAutoForgetFunction(sdk as never, kv as never);
+    const expired = { ...testMemory, forgetAfter: "2020-01-01T00:00:00Z" };
+    await kv.set(KV.memories, expired.id, expired);
+    await search.indexRecords([], [expired]);
+
+    let notifyAudit!: () => void;
+    let resumeAudit!: () => void;
+    const auditStarted = new Promise<void>((resolve) => { notifyAudit = resolve; });
+    const auditCanFinish = new Promise<void>((resolve) => { resumeAudit = resolve; });
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope.startsWith(`${KV.audit}:`)) {
+        notifyAudit();
+        await auditCanFinish;
+      }
+      if (scope === KV.lessons) {
+        resumeAudit();
+        await sweep;
+      }
+      return write(scope, key, value);
+    });
+    const sweep = sdk.trigger("mem::auto-forget", {});
+    await Promise.race([auditStarted, sweep]);
+    expect(await kv.get(KV.memories, expired.id)).toBeNull();
+
+    const restored = { ...testMemory, title: "Redis", content: "Redis configuration" };
+    const result = await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+      memories: [restored], summaries: [], lessons: [testLesson],
+    } });
+    expect(result).toMatchObject({ success: true, memories: 1 });
+    expect(await kv.get(KV.memories, restored.id)).toMatchObject(restored);
+    expect(getSearchIndex().search("Redis", 5, "memory")).toMatchObject([{ obsId: restored.id }]);
+  });
+
+  it("restores the remaining collections before starting potentially slow embeddings", async () => {
+    const lesson = { ...testLesson, content: "Restored lesson" };
+    let atIndex: unknown;
+    const checkAtIndex = vi.spyOn(search, "indexRecords").mockImplementationOnce(async () => {
+      atIndex = await kv.get(KV.lessons, lesson.id);
+      return 1;
+    });
+    try {
+      await sdk.trigger("mem::import", { strategy: "replace", exportData: {
+        version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+        memories: [testMemory], summaries: [], lessons: [lesson],
+      } });
+      expect(atIndex).toEqual(lesson);
+    } finally {
+      checkAtIndex.mockRestore();
+    }
+  });
+
+  it.each([KV.memories, KV.semantic])("indexes committed changes when a later %s write fails", async scope => {
+    const original = { ...testMemory, project: "old", agentId: "first" };
+    const payload = { version: VERSION, exportedAt: testMemory.createdAt,
+      sessions: [], observations: {}, memories: [original], summaries: [] };
+    const merge = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "merge" });
+    await merge(payload);
+    const index = getSearchIndex();
+    const hits = (project: string, agent: string) =>
+      index.search("tokens", 5, "memory", index.scopeFilter(project, agent)).map(h => h.obsId);
+    expect(hits("old", "first")).toEqual([original.id]);
+    const moved = { ...original, project: "new", agentId: "second" };
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (bucket, key, value) => {
+      if (bucket === scope && key === "failed") throw new Error("write failed");
+      return write(bucket, key, value);
+    });
+    const sibling = { ...original, id: "failed" };
+    await expect(merge({ ...payload, memories: scope === KV.memories ? [moved, sibling] : [moved],
+      semanticMemories: [{ id: "failed" }] })).rejects.toThrow("write failed");
+    expect(await kv.get(KV.memories, moved.id)).toMatchObject({ project: "new", agentId: "second" });
+    expect(hits("new", "second")).toEqual([original.id]);
+    expect(hits("old", "first")).toEqual([]);
+    expect(index.has("failed")).toBe(false);
   });
 
   it("rejects an import that repeats a memory id before any write", async () => {

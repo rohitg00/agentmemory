@@ -129,6 +129,18 @@ describe("Smart Search Function", () => {
     expect(complete.graphSkipped).toBeUndefined();
   });
 
+  it("reports a graph timeout that first occurs on the scoped literal retry", async () => {
+    registerSmartSearchFunction(sdk as never, kv as never, async (_query, _limit, _layer, _authorize, request) => {
+      if (!request?.literalFallback) return [];
+      request.graphSkipped = true;
+      return searchResults.map(hit => ({ ...hit, observation: { ...hit.observation, agentId: "owner" } }));
+    });
+    const result = await sdk.trigger("mem::smart-search", {
+      query: "How do I use at?", agentId: "owner", includeLessons: false,
+    });
+    expect(result).toMatchObject({ graphSkipped: true, results: [expect.anything(), expect.anything()] });
+  });
+
   it("compact mode returns CompactSearchResult array", async () => {
     const result = (await sdk.trigger("mem::smart-search", {
       query: "auth",

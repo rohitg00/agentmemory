@@ -35,6 +35,8 @@ const MIN_FUSION_POOL = 40;
 
 export interface HybridSearchRequest {
   embedding?: { query: string; value: Promise<Float32Array> };
+  literalFallback?: boolean | "bm25";
+  accepts?: (obsId: string) => boolean;
   candidateCount?: number;
   graphSkipped?: boolean;
   graphSpentMs?: number;
@@ -115,7 +117,16 @@ export class HybridSearch {
   ): Promise<HybridSearchResult[]> {
     const retrievalLimit = this.rerankEnabled ? Math.max(limit, 20) : limit;
     const poolLimit = Math.max(retrievalLimit * 2, MIN_FUSION_POOL);
-    const bm25Results = this.bm25.search(query, poolLimit, targetLayer);
+    if (request?.literalFallback === "bm25") {
+      const hits = this.bm25.searchLiteralFallback(query, limit, targetLayer, request.accepts);
+      request.candidateCount = hits.length;
+      return this.enrichResults(hits.map(({ obsId, sessionId, score }) => ({
+        obsId, sessionId, bm25Score: score, vectorScore: 0, graphScore: 0, combinedScore: score,
+      })), limit);
+    }
+    const bm25Results = request?.literalFallback
+      ? this.bm25.searchLiteralFallback(query, poolLimit, targetLayer, request.accepts)
+      : this.bm25.search(query, poolLimit, targetLayer, request?.accepts);
 
     let vectorResults: Array<{
       obsId: string;
@@ -140,7 +151,9 @@ export class HybridSearch {
         } else {
           queryEmbedding = await this.embeddingProvider.embed(query);
         }
-        vectorResults = this.vector.search(queryEmbedding, poolLimit, targetLayer, (id) => this.bm25.layerOf(id));
+        vectorResults = this.vector.search(
+          queryEmbedding, poolLimit, targetLayer, (id) => this.bm25.layerOf(id), request?.accepts,
+        );
       } catch {
         // fall through to BM25-only
       }
