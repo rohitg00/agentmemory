@@ -1,6 +1,7 @@
 import type { IIIClient } from "iii-sdk";
-import { markCaptureEventDeleted } from "../capture/event-record.js";
-import type { Memory, CompressedObservation, Session } from "../types.js";
+import { expireObservation } from "./observation-retention.js";
+import type { Memory, CompressedObservation } from "../types.js";
+import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { deleteMemoryUnderLock, sharesMemoryScope, supersededAt } from "../state/memory-utils.js";
@@ -166,7 +167,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
         }
       }
 
-      const sessions = await kv.list<Session>(KV.sessions);
+      const sessions = (await kv.list<SessionWithCodexBinding>(KV.sessions)).filter(s => !s.codexToolImportPending);
       const obsPerSession: CompressedObservation[][] = [];
       for (let batch = 0; batch < sessions.length; batch += 10) {
         const chunk = sessions.slice(batch, batch + 10);
@@ -184,38 +185,39 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
           if (!obs.timestamp) continue;
           const age = now - new Date(obs.timestamp).getTime();
           if (age > 180 * MS_PER_DAY && (obs.importance ?? 5) <= 2) {
-            result.lowValueObs.push(obs.id);
-            if (!dryRun) {
-              let removed: CompressedObservation | null = null;
-              try {
-                removed = await withKeyedLock(`obs:${sessions[i].id}`, async () => {
-                  const current = await kv.get<CompressedObservation>(KV.observations(sessions[i].id), obs.id);
-                  if (!current?.timestamp) return null;
-                  const currentAge = now - new Date(current.timestamp).getTime();
-                  if (!(currentAge > 180 * MS_PER_DAY && (current.importance ?? 5) <= 2)) return null;
-                  await markCaptureEventDeleted(kv, current);
-                  await kv.delete(KV.observations(sessions[i].id), obs.id);
+            const sessionId = sessions[i].id;
+            let removed: CompressedObservation | null;
+            try {
+              removed = await withKeyedLock(`obs:${sessionId}`, async () => {
+                const current = await kv.get<CompressedObservation>(KV.observations(sessionId), obs.id);
+                if (!current?.timestamp) return null;
+                const currentAge = now - new Date(current.timestamp).getTime();
+                if (!(currentAge > 180 * MS_PER_DAY && (current.importance ?? 5) <= 2)) return null;
+                if (!await expireObservation(kv, sessionId, current, dryRun)) return null;
+                if (!dryRun) {
                   getSearchIndex().remove(obs.id);
                   vectorIndexRemove(obs.id);
-                  return current;
-                });
-              } catch {
-                logger.warn("Auto-forget observation cleanup failed");
-              }
-              if (removed) {
-                await unindexObservationSession(kv, obs.id).catch(() => {});
-                if (removed.imageData) await releaseImageRef(kv, sdk, obs.id, removed.imageData);
-                if (removed.imageRef && removed.imageRef !== removed.imageData) {
-                  await releaseImageRef(kv, sdk, obs.id, removed.imageRef);
                 }
-                await recordAudit(kv, "delete", "mem::auto-forget", [obs.id], {
-                  resource: "observation",
-                  reason: "auto-forget low-value observation",
-                  sessionId: sessions[i].id,
-                  timestamp: obs.timestamp,
-                });
-              }
+                return current;
+              });
+            } catch {
+              logger.warn("Auto-forget observation cleanup failed");
+              continue;
             }
+            if (!removed) continue;
+            result.lowValueObs.push(obs.id);
+            if (dryRun) continue;
+            await unindexObservationSession(kv, obs.id).catch(() => {});
+            if (removed.imageData) await releaseImageRef(kv, sdk, obs.id, removed.imageData);
+            if (removed.imageRef && removed.imageRef !== removed.imageData) {
+              await releaseImageRef(kv, sdk, obs.id, removed.imageRef);
+            }
+            await recordAudit(kv, "delete", "mem::auto-forget", [obs.id], {
+              resource: "observation",
+              reason: "auto-forget low-value observation",
+              sessionId,
+              timestamp: removed.timestamp,
+            });
           }
         }
       }

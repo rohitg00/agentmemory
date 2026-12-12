@@ -1,5 +1,5 @@
 import type { IIIClient } from "iii-sdk";
-import type { Session } from "../types.js";
+import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import type { StateKV } from "../state/kv.js";
 import { fingerprintId, KV } from "../state/schema.js";
 import { compressionInFlight, type CompressResult } from "./compress.js";
@@ -75,9 +75,10 @@ export function registerCompressionRecovery(sdk: IIIClient, kv: StateKV): void {
     const scope = parseCompressionScope(request);
     const after = readCursor(scope);
     const sessions = scope.sessionId
-      ? [await kv.get<Session>(KV.sessions, scope.sessionId)].filter((s): s is Session => Boolean(s))
-      : await kv.list<Session>(KV.sessions);
-    const eligible = sessions.filter((s) => typeof s.id === "string" && (!scope.project || s.project === scope.project))
+      ? [await kv.get<SessionWithCodexBinding>(KV.sessions, scope.sessionId)].filter((s): s is SessionWithCodexBinding => Boolean(s))
+      : await kv.list<SessionWithCodexBinding>(KV.sessions);
+    const eligible = sessions.filter((s) => !s.codexToolImportPending &&
+      typeof s.id === "string" && (!scope.project || s.project === scope.project))
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     let anchorRows: { sessionId: string; rows: StoredObservation[] } | undefined;
     if (after?.hashed) {

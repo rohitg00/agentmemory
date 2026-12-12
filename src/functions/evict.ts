@@ -1,5 +1,6 @@
 import type { IIIClient } from "iii-sdk";
-import { markCaptureEventDeleted } from "../capture/event-record.js";
+import { expireObservation } from "./observation-retention.js";
+import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import type {
   Session,
   CompressedObservation,
@@ -19,6 +20,7 @@ import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { logger } from "../logger.js";
+import { matchesStaleRecoverySession, staleRecoveryRevision } from "./summary-state.js";
 
 interface EvictionConfig {
   staleSessionDays: number;
@@ -63,14 +65,21 @@ function isCompressedObservation(
 
 async function recoverStaleSession(
   sdk: IIIClient,
+  kv: StateKV,
   sessionId: string,
+  recoverySessionRevision: string,
 ): Promise<boolean> {
   try {
+    const eligible = await withKeyedLock(`obs:${sessionId}`, async () =>
+      matchesStaleRecoverySession(await kv.get<Session>(KV.sessions, sessionId), recoverySessionRevision));
+    if (!eligible) return false;
+
+    // The downstream summary handler takes its own observation lock.
     const result = await sdk.trigger({
       function_id: "event::session::stopped",
       // Suppress the per-session consolidation fan-out: eviction runs a
       // single corpus-wide consolidation pass after all recoveries instead.
-      payload: { sessionId, skipConsolidation: true },
+      payload: { sessionId, skipConsolidation: true, recoverySessionRevision },
     });
     if (!isValidRecoveryResult(result)) {
       logger.warn("Stale session recovery failed", {
@@ -124,9 +133,8 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
         eligible: (current: CompressedObservation) => boolean,
       ) => withKeyedLock(`obs:${sessionId}`, async () => {
         const current = await kv.get<CompressedObservation>(KV.observations(sessionId), selected.id);
-        if (!current || !eligible(current)) return null;
-        await markCaptureEventDeleted(kv, current);
-        await kv.delete(KV.observations(sessionId), selected.id);
+        if (!current || current.codexSource || !eligible(current)) return null;
+        if (!await expireObservation(kv, sessionId, current)) return null;
         getSearchIndex().remove(selected.id);
         vectorIndexRemove(selected.id);
         indexCleaned = true;
@@ -149,14 +157,18 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
       };
 
       let recoveredStaleSessions = 0;
-      const sessions = await kv.list<Session>(KV.sessions).catch(() => []);
+      // An interrupted restore can look like an empty stale session until its first row is written.
+      const allSessions = await kv.list<SessionWithCodexBinding>(KV.sessions).catch(() => []);
+      const sessions = allSessions.filter(session => session.semanticGraphCompletionVersion !== 1 && !session.codexToolImportPending);
       const summaries = await kv
         .list<SessionSummary>(KV.summaries)
         .catch(() => []);
       const summaryIds = new Set(summaries.map((s) => s.sessionId));
 
       for (const session of sessions) {
-        if (!session.startedAt) continue;
+        // The binding owns the only restorable address for its rows, even
+        // while a changed observation is waiting for a fresh summary.
+        if (!session.startedAt || session.codexNativeCapture) continue;
         const age = now - new Date(session.startedAt).getTime();
         const staleDays = cfg.staleSessionDays * MS_PER_DAY;
         if (age > staleDays && !summaryIds.has(session.id)) {
@@ -176,14 +188,14 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
               });
             if (!observations) continue;
 
-            const sessionRevision = JSON.stringify(session);
+            const sessionRevision = staleRecoveryRevision(session);
             const observationsRevision = JSON.stringify(observations);
             let recovered = false;
             const hasCompressedObservations = observations.some(
               isCompressedObservation,
             );
             if (hasCompressedObservations) {
-              recovered = await recoverStaleSession(sdk, session.id);
+              recovered = await recoverStaleSession(sdk, kv, session.id, sessionRevision);
               if (!recovered) continue;
               recoveredStaleSessions++;
             } else if (observations.length > 0) {
@@ -196,7 +208,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
             try {
               const removed = await withKeyedLock(`obs:${session.id}`, async () => {
                 const current = await kv.get<Session>(KV.sessions, session.id);
-                if (!current || JSON.stringify(current) !== sessionRevision) return false;
+                if (!matchesStaleRecoverySession(current, sessionRevision)) return false;
                 const currentObservations = await kv.list(KV.observations(session.id));
                 if (JSON.stringify(currentObservations) !== observationsRevision) return false;
                 await kv.delete(KV.sessions, session.id);
@@ -241,7 +253,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
         const obs = await kv
           .list<CompressedObservation>(KV.observations(session.id))
           .catch(() => []);
-        const compressed = obs.filter((o) => o.title);
+        const compressed = obs.filter((o) => o.title && !o.codexSource);
 
         for (const o of compressed) {
           if (!o.timestamp) continue;

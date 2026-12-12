@@ -138,6 +138,11 @@ describe("inspectStateStore (#913)", () => {
     expect(fix).toContain("agentmemory stop --instance 2");
     expect(fix).toContain("start again with: agentmemory --instance 2,");
     expect(fix).toContain("POST http://localhost:3711/agentmemory/import");
+    expect(fix).toContain('"merge" for ordinary backups');
+    expect(fix).toContain('"skip" for Codex lifecycle backups');
+    expect(fix).toContain("codexNativeCapture");
+    expect(fix).toContain("Page sessions and summaries together without collection limits");
+    expect(fix).toContain("Export other collections separately");
     expect(fix).toContain("docs/reliability/state-storage.md");
   });
 

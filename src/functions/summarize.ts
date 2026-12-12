@@ -4,8 +4,8 @@ import type {
   CompressedObservation,
   SessionSummary,
   MemoryProvider,
-  Session,
 } from "../types.js";
+import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import {
@@ -26,7 +26,7 @@ import { logger } from "../logger.js";
 import { scrubRecord } from "./privacy.js";
 import { registerSummaryRecoveryFunction } from "./summary-recovery.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import { getSummaryTimeoutMs, summaryFingerprint, summaryObservations } from "./summary-state.js";
+import { getSummaryTimeoutMs, matchesStaleRecoverySession, summaryFingerprint, summaryObservations } from "./summary-state.js";
 
 // Per-chunk observation budget when a session is too large to fit in one
 // LLM call. Default ≈ 50k input tokens per chunk at ~110 tok/obs — fits
@@ -254,6 +254,8 @@ async function reduceWithExisting(
   );
 }
 
+type SummarizeInput = { sessionId: string; force?: boolean; recoverySessionRevision?: string };
+
 export function registerSummarizeFunction(
   sdk: IIIClient,
   kv: StateKV,
@@ -262,24 +264,35 @@ export function registerSummarizeFunction(
 ): void {
   registerSummaryRecoveryFunction(sdk, kv, () => !isNoopProvider(provider));
   const lockPrefix = `summary:${randomUUID()}`;
-  const summarize = async (data: { sessionId: string; force?: boolean } | undefined) => {
+  const summarize = async (data: SummarizeInput | undefined) => {
       const startMs = Date.now();
       if (!data || typeof data.sessionId !== "string" || !data.sessionId.trim()) {
         return { success: false, error: "sessionId is required" };
       }
       const sessionId = data.sessionId.trim();
 
-      const session = await kv.get<Session>(KV.sessions, sessionId);
-      if (!session) {
-        logger.warn("Session not found for summarize", {
-          sessionId,
-        });
-        return { success: false, error: "session_not_found" };
-      }
-
-      const observations = await kv.list<CompressedObservation>(
-        KV.observations(sessionId),
-      );
+      const recoveryRevision = data.recoverySessionRevision;
+      const readSource = async () => {
+        const session = await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId);
+        if (session?.codexToolImportPending) return { success: false as const, error: "source_changed" };
+        if (recoveryRevision !== undefined && !matchesStaleRecoverySession(session, recoveryRevision)) {
+          return { success: false as const, error: "source_changed" };
+        }
+        if (!session) {
+          logger.warn("Session not found for summarize", { sessionId });
+          return { success: false as const, error: "session_not_found" };
+        }
+        if (session.semanticGraphCompletionVersion === 1) {
+          return { success: false as const, error: "imported_history" };
+        }
+        const observations = await kv.list<CompressedObservation>(KV.observations(sessionId));
+        return { success: true as const, session, observations };
+      };
+      const source = recoveryRevision === undefined
+        ? await readSource()
+        : await withKeyedLock(`obs:${sessionId}`, readSource);
+      if (!source.success) return source;
+      const { session, observations } = source;
       const compressed = summaryObservations(observations);
 
       if (compressed.length === 0) {
@@ -420,8 +433,10 @@ export function registerSummarizeFunction(
         const qualityScore = scoreSummary(summaryForValidation);
 
         const published = await withKeyedLock(`obs:${sessionId}`, async () => {
-          const currentSession = await kv.get<Session>(KV.sessions, sessionId);
-          if (!currentSession || currentSession.id !== sessionId) return false;
+          const currentSession = await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId);
+          if (currentSession?.codexToolImportPending || (currentSession?.codexNativeCapture && incomplete)) return false;
+          if (!currentSession || currentSession.id !== sessionId || currentSession.semanticGraphCompletionVersion === 1 ||
+              (recoveryRevision !== undefined && !matchesStaleRecoverySession(currentSession, recoveryRevision))) return false;
           const currentObservations = summaryObservations(await kv.list<CompressedObservation>(KV.observations(sessionId)));
           if (summaryFingerprint(currentSession, currentObservations) !== fingerprint ||
               JSON.stringify(await kv.get(KV.summaries, sessionId)) !== summaryRevision) return false;
@@ -467,7 +482,7 @@ export function registerSummarizeFunction(
         return { success: false, error: msg };
       }
     };
-  sdk.registerFunction("mem::summarize", (data: { sessionId: string; force?: boolean } | undefined) =>
+  sdk.registerFunction("mem::summarize", (data: SummarizeInput | undefined) =>
     typeof data?.sessionId === "string" && data.sessionId.trim()
       ? withKeyedLock(`${lockPrefix}:${data.sessionId.trim()}`, () => summarize(data))
       : summarize(data),

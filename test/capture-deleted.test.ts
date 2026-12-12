@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
+import type { CompressedObservation, Session } from "../src/types.js";
+import type { InboxRecord } from "../src/functions/capture.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -61,6 +63,210 @@ describe("deleted captured observations", () => {
     vi.useRealTimers();
   });
 
+  it.each(["tool", "backfill"])("discards the %s inbox payload if a bound session is forgotten before completion", async kind => {
+    const kv = mockKV();
+    const { sdk, capture, forget } = await boot(kv);
+    const tool = payload("private tool text");
+    const { sessionId, project, cwd, timestamp } = tool;
+    await kv.set(KV.sessions, sessionId, {
+      id: sessionId, project, cwd, startedAt: timestamp, observationCount: 0, status: "active",
+      codexNativeCapture: {
+        version: 1, initializedAt: timestamp, status: "reconcile_required", indexPending: true,
+        source: { sessionId, source: "cli", cwd, createdAt: timestamp, relativePath: "sessions/test.jsonl" },
+      },
+    });
+    const live = { ...tool, hookType: "prompt_submit", data: { prompt: "private prompt text" } };
+    if (kind === "backfill") expect(await capture(live, "evt_live_prompt")).toMatchObject({ status: "accepted" });
+    const observe = sdk.fns.get("mem::observe")!;
+    let observed: unknown;
+    let deletion: unknown;
+    sdk.fns.set("mem::observe", async input => {
+      observed = await observe(input);
+      deletion = await forget(sessionId, []);
+      return observed;
+    });
+    const body = kind === "tool" ? tool : { ...live, data: { ...live.data, backfill: true } };
+    const result = await capture(body, "evt_forget_during_completion");
+    if (kind === "tool") expect(observed).toHaveProperty("observationId");
+    else {
+      expect(observed).toMatchObject({ deduplicated: true });
+      expect(observed).not.toHaveProperty("observationId");
+    }
+    expect(deletion).toMatchObject({ success: true, deleted: 2 });
+    expect(await kv.get(KV.captureSessionForgets, sessionId)).toHaveProperty("codexExclusion");
+    expect(observations(kv)).toEqual([]);
+    expect(eventRecords(kv).filter(row => row.state !== "deleted")).toEqual([]);
+    expect(await kv.list(KV.captureInbox)).toEqual([]);
+    expect(result).toMatchObject({ status: "duplicate", state: "completed" });
+    expect(result).not.toHaveProperty("observationId");
+  });
+
+  it("uses the imported key when the computed observation ID belongs to a different row", async () => {
+    const kv = mockKV();
+    const { capture, searchIndex } = await boot(kv);
+    const { captureKey, observationIdFor } = await import("../src/functions/capture.js");
+    const firstBody = payload("original import");
+    const eventId = "evc_imported_address_collision";
+    const accepted = await capture(firstBody, eventId);
+    const originalId = accepted.observationId as string;
+    const scope = KV.observations(firstBody.sessionId);
+    const original = (await kv.get<CompressedObservation>(scope, originalId))!;
+    await kv.set(scope, originalId, { ...original, captureImportedAt: Date.now() });
+    clearEventRecords(kv);
+    const replay = { ...firstBody, timestamp: new Date(Date.parse(firstBody.timestamp) + 1000).toISOString() };
+    const collisionId = observationIdFor(captureKey(firstBody.project, firstBody.sessionId, eventId), replay.timestamp, Date.now());
+    const collision = { ...original, id: collisionId, captureKey: undefined, narrative: "unrelated record" };
+    await kv.set(scope, collisionId, collision);
+    searchIndex().remove(originalId);
+    searchIndex().remove(collisionId);
+
+    expect(await capture(replay, eventId)).toMatchObject({ status: "duplicate", observationId: originalId });
+    expect(eventRecords(kv)).toHaveLength(1);
+    expect(eventRecords(kv)[0]).toMatchObject({ observationId: originalId, key: original.captureKey });
+    expect(await kv.get(scope, collisionId)).toEqual(collision);
+    expect(observations(kv)).toHaveLength(2);
+    expect(searchIndex().has(originalId)).toBe(true);
+    expect(searchIndex().has(collisionId)).toBe(false);
+  });
+
+  it.each(["unchanged", "forgotten", "replaced", "moved"] as const)(
+    "pins an imported replay across receipt failure and expiration when the source is %s",
+    async (state) => {
+      vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
+      const start = Date.parse("2026-11-12T00:00:00.000Z");
+      vi.useFakeTimers({ now: start, toFake: ["Date"] });
+      const kv = mockKV();
+      const { capture, forget, searchIndex } = await boot(kv);
+      const eventId = "evc_imported_expiration_retry";
+      const originalBody = payload("pinned original");
+      const accepted = await capture(originalBody, eventId);
+      const originalId = accepted.observationId as string;
+      const scope = KV.observations(originalBody.sessionId);
+      const original = (await kv.get<CompressedObservation>(scope, originalId))!;
+      await kv.set(scope, originalId, { ...original, captureImportedAt: start });
+      clearEventRecords(kv);
+
+      vi.setSystemTime(start + 3599_000);
+      const write = kv.set;
+      let failReceipt = true;
+      kv.set = async <T>(scope: string, key: string, value: T) => {
+        if (failReceipt && scope.startsWith("mem:capture:events:")) {
+          failReceipt = false;
+          throw Error("completion receipt write failed");
+        }
+        return write(scope, key, value);
+      };
+      const replay = { ...originalBody, timestamp: new Date(start + 1000).toISOString() };
+      await expect(capture(replay, eventId)).rejects.toThrow("completion receipt write failed");
+      expect(observations(kv).map(row => row.id)).toEqual([originalId]);
+
+      vi.setSystemTime(start + 3601_000);
+      if (state === "forgotten") {
+        expect(await forget(originalBody.sessionId, [originalId])).toMatchObject({ deleted: 1 });
+      } else if (state === "replaced") {
+        await kv.set(scope, originalId, { ...original, captureImportedAt: Date.now(), narrative: "replacement" });
+        searchIndex().remove(originalId);
+      } else if (state === "moved") {
+        const session = (await kv.get<Session>(KV.sessions, originalBody.sessionId))!;
+        await kv.set(KV.sessions, originalBody.sessionId, { ...session, project: "another-project" });
+        searchIndex().remove(originalId);
+      }
+      const restarted = await boot(kv);
+      const retried = await restarted.sdk.trigger("mem::capture-retry", { eventId });
+      if (state === "unchanged") {
+        expect(retried).toMatchObject({ matched: 1, recovered: 1 });
+        expect(eventRecords(kv)[0]).toMatchObject({ observationId: originalId, key: original.captureKey });
+        expect(await kv.get(scope, originalId)).toEqual({ ...original, captureImportedAt: start });
+        expect(searchIndex().has(originalId)).toBe(true);
+      } else {
+        expect(retried).toMatchObject({ matched: 1, recovered: 0 });
+        if (state === "replaced" || state === "moved") {
+          expect(await kv.get(KV.captureInbox, original.captureKey!)).toMatchObject({
+            status: "dead", lastError: "Imported capture no longer owns its original observation",
+          });
+        }
+        expect(eventRecords(kv).filter(row => row.state !== "deleted")).toHaveLength(0);
+        expect(searchIndex().has(originalId)).toBe(false);
+      }
+      expect(observations(kv).map(row => row.id)).toEqual(state === "forgotten" ? [] : [originalId]);
+    },
+  );
+
+  it("discards an unpinned retry when a forget wins after the early deletion check", async () => {
+    const kv = mockKV();
+    const { capture, sdk, forget, searchIndex } = await boot(kv);
+    const eventId = "evc_unpinned_import_forget";
+    const body = payload("original before address pin failure");
+    const accepted = await capture(body, eventId);
+    const originalId = accepted.observationId as string;
+    const scope = KV.observations(body.sessionId);
+    const original = (await kv.get<CompressedObservation>(scope, originalId))!;
+    const key = original.captureKey!;
+    const eventScope = KV.captureEvents(key.slice(4, 6));
+    await kv.set(scope, originalId, { ...original, captureImportedAt: Date.now() });
+    clearEventRecords(kv);
+
+    const set = kv.set;
+    let failPin = true;
+    kv.set = async <T>(scope: string, id: string, value: T) => {
+      if (failPin && scope === KV.captureInbox && id === key &&
+          (value as { importedCaptureAt?: number }).importedCaptureAt !== undefined) {
+        failPin = false;
+        throw Error("inbox address write failed");
+      }
+      return set(scope, id, value);
+    };
+    const replay = { ...body, timestamp: new Date(Date.parse(body.timestamp) + 1000).toISOString() };
+    await expect(capture(replay, eventId)).rejects.toThrow("inbox address write failed");
+    const unpinned = await kv.get<InboxRecord>(KV.captureInbox, key);
+    expect(unpinned?.observationId).not.toBe(originalId);
+    expect(unpinned?.importedCaptureAt).toBeUndefined();
+
+    const get = kv.get;
+    let forgetAfterRead = true;
+    let tombstone: unknown;
+    kv.get = async <T>(scope: string, id: string) => {
+      const value = await get<T>(scope, id);
+      if (forgetAfterRead && scope === eventScope && id === key) {
+        forgetAfterRead = false;
+        expect(value).toBeNull();
+        expect(await forget(body.sessionId, [originalId])).toMatchObject({ deleted: 1 });
+        tombstone = await get(eventScope, key);
+      }
+      return value;
+    };
+    const retried = await sdk.trigger("mem::capture-retry", { eventId });
+    expect(retried).toEqual({ matched: 1, recovered: 0, dead: 0, waiting: 0 });
+    expect(observations(kv)).toEqual([]);
+    expect(searchIndex().has(originalId)).toBe(false);
+    expect(searchIndex().has(unpinned!.observationId)).toBe(false);
+    expect(tombstone).toMatchObject({ state: "deleted", key, observationId: originalId });
+    expect(await kv.get(eventScope, key)).toEqual(tombstone);
+    expect(await kv.get(KV.captureInbox, key)).toBeNull();
+  });
+
+  it("uses the normal capture path for a delivery first accepted after the import window", async () => {
+    vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
+    const start = Date.parse("2026-11-12T00:00:00.000Z");
+    vi.useFakeTimers({ now: start, toFake: ["Date"] });
+    const kv = mockKV();
+    const { capture } = await boot(kv);
+    const eventId = "evc_imported_expiration_fresh";
+    const body = payload("expired import");
+    const first = await capture(body, eventId);
+    const originalId = first.observationId as string;
+    const scope = KV.observations(body.sessionId);
+    const original = (await kv.get<CompressedObservation>(scope, originalId))!;
+    await kv.set(scope, originalId, { ...original, captureImportedAt: start });
+    clearEventRecords(kv);
+
+    vi.setSystemTime(start + 3601_000);
+    const later = await capture({ ...body, timestamp: new Date().toISOString() }, eventId);
+    expect(later).toMatchObject({ status: "accepted", state: "completed" });
+    expect(later.observationId).not.toBe(originalId);
+    expect(observations(kv)).toHaveLength(2);
+  });
+
   it("records the capture key on the stored observation and ignores one sent by a client", async () => {
     const kv = mockKV();
     const { capture } = await boot(kv);
@@ -88,6 +294,84 @@ describe("deleted captured observations", () => {
     expect(observeCalls).not.toHaveBeenCalled();
     expect(observations(kv)).toHaveLength(0);
     expect(searchIndex().has(first.observationId as string)).toBe(false);
+  });
+
+  it("records proof for a new capture and can restore it after the same session ID resumes", async () => {
+    const kv = mockKV();
+    const { capture, forget, sdk } = await boot(kv);
+    const { registerExportImportFunction } = await import("../src/functions/export-import.js");
+    registerExportImportFunction(sdk as never, kv as never);
+    await capture(payload("before session forget"), "evc_before_session_forget");
+    expect(await forget("ses_deleted", [])).toMatchObject({ success: true });
+    const latest = await capture(payload("new session generation"), "evc_after_session_forget");
+    expect(latest).toMatchObject({ status: "accepted", state: "completed" });
+    const marker = await kv.get<{ epoch: string }>(KV.captureSessionForgets, "ses_deleted");
+    expect(marker?.epoch).toBeTruthy();
+    const current = eventRecords(kv).find(row => row.observationId === latest.observationId);
+    expect(current).toMatchObject({ sessionForgetEpoch: marker?.epoch });
+    const data = await sdk.trigger("mem::export", {}) as import("../src/types.js").ExportData;
+    expect(await sdk.trigger("mem::import", { exportData: data, strategy: "merge" })).toMatchObject({ success: true });
+    expect(await sdk.trigger("mem::import", {
+      exportData: { ...data, observations: {} }, strategy: "replace",
+    })).toMatchObject({ success: true });
+    expect(await sdk.trigger("mem::import", { exportData: data, strategy: "skip" })).toMatchObject({ success: true });
+    expect(observations(kv).map(row => row.id)).toEqual([latest.observationId]);
+    expect(eventRecords(kv).find(row => row.observationId === latest.observationId)).toMatchObject({
+      sessionForgetEpoch: marker?.epoch,
+    });
+  });
+
+  it("does not restore a search entry after the observation is forgotten during duplicate repair", async () => {
+    const kv = mockKV();
+    const { capture, forget, searchIndex } = await boot(kv);
+    await forget("ses_warm_import", ["obs_absent"]);
+    const body = payload("forget during repair");
+    const eventId = "evc_repair_races_forget";
+    const accepted = await capture(body, eventId);
+    const observationId = accepted.observationId as string;
+    searchIndex().remove(observationId);
+
+    const get = kv.get;
+    let signalRead!: () => void;
+    let releaseRead!: () => void;
+    const readReached = new Promise<void>((resolve) => { signalRead = resolve; });
+    const readAllowed = new Promise<void>((resolve) => { releaseRead = resolve; });
+    let hold = true;
+    kv.get = async <T>(scope: string, key: string) => {
+      const stored = await get<T>(scope, key);
+      if (hold && scope === KV.observations("ses_deleted") && key === observationId) {
+        hold = false;
+        signalRead();
+        await readAllowed;
+      }
+      return stored;
+    };
+    const replay = capture(body, eventId);
+    await readReached;
+    const forgetting = forget("ses_deleted", [observationId]);
+    await Promise.race([
+      forgetting,
+      new Promise<void>((resolve) => setTimeout(resolve, 100)),
+    ]);
+    releaseRead();
+
+    expect(await replay).toMatchObject({ status: "duplicate", observationId });
+    expect(await forgetting).toMatchObject({ success: true, deleted: 1 });
+    expect(observations(kv)).toHaveLength(0);
+    expect(searchIndex().has(observationId)).toBe(false);
+  });
+
+  it("repairs a missing index entry for an observation that survives duplicate processing", async () => {
+    const kv = mockKV();
+    const { capture, searchIndex } = await boot(kv);
+    const body = payload("normal index repair");
+    const eventId = "evc_repair_live_observation";
+    const accepted = await capture(body, eventId);
+    const observationId = accepted.observationId as string;
+    searchIndex().remove(observationId);
+    expect(await capture(body, eventId)).toMatchObject({ status: "duplicate", observationId });
+    expect(observations(kv)).toHaveLength(1);
+    expect(searchIndex().has(observationId)).toBe(true);
   });
 
   it("keeps it deleted when the event record was lost in a crash before the delete", async () => {

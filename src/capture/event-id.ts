@@ -1,5 +1,19 @@
 import { createHash } from "node:crypto";
 
+export function captureKey(project: string, sessionId: string, eventId: string): string {
+  const hash = createHash("sha256").update(`${project}\u0000${sessionId}\u0000${eventId}`).digest("hex");
+  return `cap_${hash.slice(0, 40)}`;
+}
+
+const MIN_ID_TIME = Date.UTC(2020, 0, 1);
+const MAX_ID_TIME = Date.UTC(2100, 0, 1);
+
+export function observationIdFor(key: string, timestamp: string | undefined, acceptedAt: number): string {
+  const at = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
+  const stamp = Number.isFinite(at) && at >= MIN_ID_TIME && at < MAX_ID_TIME ? at : acceptedAt;
+  return `obs_${stamp.toString(36)}_${key.slice(4, 16)}`;
+}
+
 export const EVENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$/;
 
 const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];

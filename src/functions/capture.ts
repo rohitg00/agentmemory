@@ -2,21 +2,25 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { IIIClient } from "iii-sdk";
-import type { CompressedObservation, HookPayload } from "../types.js";
+import type { CaptureSessionForget, CompressedObservation, HookPayload } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import { getEnvVar, getStateBackend } from "../config.js";
+import { getCaptureDedupRetentionHours, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
-import { isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
+import { captureKey, isValidEventId, legacyPromptEventId, observationIdFor } from "../capture/event-id.js";
+export { captureKey, observationIdFor } from "../capture/event-id.js";
 import {
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
   captureEventScope as eventScope,
+  withCaptureEventRecordLock,
   type CompletedEvent,
 } from "../capture/event-record.js";
 import { restoreIndexEntries } from "./observe.js";
+import { CODEX_TEXT_HISTORY_CAPTURE_ERROR, CODEX_TOOL_IMPORT_PENDING, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
@@ -38,6 +42,27 @@ import {
   type SpoolSummary,
 } from "../capture/spool.js";
 
+// An ID based on acceptance time alone cannot identify the original hook time.
+// Compare equivalent instants and avoid retaining arbitrary invalid timestamp text.
+function observationTimeDigest(timestamp: string): string {
+  // Parse only whole seconds with an explicit offset. Date.parse alone rounds
+  // away sub-millisecond digits and accepts dates such as February 30.
+  const match = /^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(timestamp);
+  // JSON escaping keeps distinct unpaired UTF-16 code units distinct in UTF-8.
+  let canonical = JSON.stringify(["raw", timestamp]);
+  if (match) {
+    const [, day, clock, fraction = "", offset] = match;
+    const local = day + "T" + clock;
+    const utc = Date.parse(local + "Z");
+    if (Number.isFinite(utc) && new Date(utc).toISOString() === local + ".000Z" && offset !== "-00:00") {
+      let end = fraction.length;
+      while (end && fraction[end - 1] === "0") end--;
+      canonical = JSON.stringify(["instant", Date.parse(local + offset.toUpperCase()), fraction.slice(0, end)]);
+    }
+  }
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
 export type InboxState = "pending" | "retrying" | "dead";
 
 export interface InboxRecord {
@@ -48,10 +73,14 @@ export interface InboxRecord {
   project: string;
   hookType: string;
   observationId: string;
+  // A repaired ID may encode its first acceptance time instead of the hook timestamp.
+  observationAcceptedAt?: string;
+  importedCaptureAt?: number;
   status: InboxState;
   attempts: number;
   acceptedAt: string;
   updatedAt: string;
+  sessionForgetEpoch?: string;
   nextAttemptAt?: string;
   deadAt?: string;
   lastError?: string;
@@ -116,25 +145,11 @@ export function capturePolicy(): CapturePolicy {
   return {
     maxAttempts: positiveInt("AGENTMEMORY_CAPTURE_MAX_ATTEMPTS", 5),
     retryIntervalMs: positiveInt("AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS", 10_000),
-    dedupRetentionHours: positiveInt("AGENTMEMORY_CAPTURE_DEDUP_HOURS", 168),
+    dedupRetentionHours: getCaptureDedupRetentionHours(),
     inboxMax: positiveInt("AGENTMEMORY_CAPTURE_INBOX_MAX", 10_000),
     deadMax: positiveInt("AGENTMEMORY_CAPTURE_DEAD_MAX", 1000),
     eventsMax: positiveInt("AGENTMEMORY_CAPTURE_EVENTS_MAX", 100_000),
   };
-}
-
-export function captureKey(project: string, sessionId: string, eventId: string): string {
-  const hash = createHash("sha256").update(`${project}\u0000${sessionId}\u0000${eventId}`).digest("hex");
-  return `cap_${hash.slice(0, 40)}`;
-}
-
-const MIN_ID_TIME = Date.UTC(2020, 0, 1);
-const MAX_ID_TIME = Date.UTC(2100, 0, 1);
-
-export function observationIdFor(key: string, timestamp: string | undefined, acceptedAt: number): string {
-  const at = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
-  const stamp = Number.isFinite(at) && at >= MIN_ID_TIME && at < MAX_ID_TIME ? at : acceptedAt;
-  return `obs_${stamp.toString(36)}_${key.slice(4, 16)}`;
 }
 
 function backoffMs(attempts: number, policy: CapturePolicy): number {
@@ -228,21 +243,56 @@ export function registerCaptureFunctions(
     return inboxSize;
   }
 
-  async function complete(rec: InboxRecord, observationId: string): Promise<void> {
+  async function removeInboxRecord(key: string): Promise<void> {
+    await kv.delete(KV.captureInbox, key);
+    if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
+  }
+
+  async function complete(rec: InboxRecord, observationId: string): Promise<"completed" | "deleted" | "conflict"> {
     const done: CompletedEvent = {
       key: rec.key,
       eventId: rec.eventId,
       sessionId: rec.sessionId,
       project: rec.project,
       observationId,
-      acceptedAt: rec.acceptedAt,
+      acceptedAt: rec.observationAcceptedAt ?? rec.acceptedAt,
       completedAt: new Date().toISOString(),
       attempts: rec.attempts,
+      ...(rec.sessionForgetEpoch ? { sessionForgetEpoch: rec.sessionForgetEpoch } : {}),
     };
-    if (rec.eventSource === "client") await kv.set(eventScope(rec.key), rec.key, done);
-    await kv.delete(KV.captureInbox, rec.key);
-    if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
+    if (rec.eventSource === "client") {
+      const confirmed = await withKeyedLock(`obs:${rec.sessionId}`, async () => {
+        const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, rec.sessionId);
+        const imported = rec.importedCaptureAt !== undefined;
+        if (forgotten?.codexExclusion) return "deleted" as const;
+        if (forgotten?.pending || forgotten?.epoch !== rec.sessionForgetEpoch) return !imported;
+        return withCaptureEventRecordLock(rec.key, async () => {
+          const existing = await kv.get<CompletedEvent>(eventScope(rec.key), rec.key);
+          if (imported) {
+            if (existing && (existing.state === "deleted" || existing.key !== rec.key ||
+                existing.sessionId !== rec.sessionId || existing.project !== rec.project ||
+                existing.observationId !== observationId || existing.sessionForgetEpoch !== rec.sessionForgetEpoch)) return false;
+            const owner = await kv.get<{ id: string; project: string }>(KV.sessions, rec.sessionId);
+            const row = await kv.get<CompressedObservation>(KV.observations(rec.sessionId), observationId);
+            if (owner?.id !== rec.sessionId || owner.project !== rec.project ||
+                row?.id !== observationId || row.sessionId !== rec.sessionId || row.captureKey !== rec.key ||
+                row.captureImportedAt !== rec.importedCaptureAt) return false;
+            await restoreIndexEntries(row);
+            if (existing) return true;
+          }
+          if (!imported && observationId === observationIdFor(rec.key, undefined, Date.parse(done.acceptedAt))) {
+            done.observationTimeDigest = observationTimeDigest(rec.payload.timestamp);
+          }
+          if (existing?.state !== "deleted") await kv.set(eventScope(rec.key), rec.key, done);
+          return true;
+        });
+      });
+      if (confirmed === "deleted") return "deleted";
+      if (!confirmed) return "conflict";
+    }
+    await removeInboxRecord(rec.key);
     counters.completed++;
+    return "completed";
   }
 
   async function storedObservation(done: CompletedEvent): Promise<CompressedObservation | null | undefined> {
@@ -275,33 +325,73 @@ export function registerCaptureFunctions(
     return observationId;
   }
 
-  async function attempt(rec: InboxRecord): Promise<CaptureResult> {
+  async function discardDeleted(rec: InboxRecord): Promise<null> {
+    await removeInboxRecord(rec.key);
+    counters.duplicates++;
+    return null;
+  }
+
+  // Null means a deletion won before capture completed.
+  async function attempt(rec: InboxRecord): Promise<CaptureResult | null> {
     rec.attempts++;
-    type ObserveResult = { observationId?: string; deduplicated?: boolean; success?: boolean; error?: string };
-    let result = null as ObserveResult | null;
+    type ObserveResult = {
+      observationId?: string; captureImportedAt?: number; captureDeleted?: boolean; captureBlocked?: boolean; deduplicated?: boolean; error?: string;
+      toolImportPending?: boolean;
+    };
+    let result: ObserveResult | null = null;
     let failure: string | null = null;
-    try {
-      result = (await sdk.trigger({
-        function_id: "mem::observe",
-        payload: {
-          ...rec.payload,
-          ...(rec.eventSource === "client" ? { eventId: rec.eventId, captureKey: rec.key } : {}),
-          observationId: rec.observationId,
-        },
-      })) as ObserveResult | null;
-    } catch (err) {
-      failure = errorText(err);
+    if (rec.importedCaptureAt !== undefined) {
+      // A pinned replay can only complete an existing observation, even after the import window.
+      result = { observationId: rec.observationId, deduplicated: true };
+    } else {
+      try {
+        result = (await sdk.trigger({
+          function_id: "mem::observe",
+          payload: {
+            ...rec.payload,
+            ...(rec.eventSource === "client" ? { eventId: rec.eventId, captureKey: rec.key } : {}),
+            observationId: rec.observationId,
+            sessionForgetEpoch: rec.sessionForgetEpoch,
+            captureAcceptedAt: Date.parse(rec.acceptedAt),
+          },
+        })) as ObserveResult | null;
+      } catch (err) {
+        failure = errorText(err);
+      }
     }
+    if (result?.toolImportPending) {
+      // An import began after acceptance. Keep the event queued without using its retry budget.
+      rec.attempts--;
+      failure = CODEX_TOOL_IMPORT_PENDING;
+    }
+    if (result?.captureBlocked) {
+      await removeInboxRecord(rec.key);
+      counters.rejected++;
+      return { status: "rejected", eventId: rec.eventId, error: CODEX_TEXT_HISTORY_CAPTURE_ERROR, retryable: false };
+    }
+    if (result?.captureDeleted) return discardDeleted(rec);
     const now = new Date();
-    if (!failure && result && typeof result.observationId === "string") {
-      if (rec.attempts > 1) counters.recovered++;
-      await complete(rec, result.observationId);
-      return { status: "accepted", state: "completed", eventId: rec.eventId, observationId: result.observationId, attempts: rec.attempts };
-    }
-    if (!failure && result?.deduplicated) {
-      await complete(rec, "");
-      counters.duplicates++;
-      return { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true };
+    if (!failure && result && (typeof result.observationId === "string" || result.deduplicated)) {
+      const observationId = result.observationId ?? "";
+      if (rec.importedCaptureAt === undefined && result.captureImportedAt !== undefined && rec.eventSource === "client") {
+        rec = { ...rec, observationId, importedCaptureAt: result.captureImportedAt };
+        await kv.set(KV.captureInbox, rec.key, rec);
+      }
+      const completion = await complete(rec, observationId);
+      if (completion === "deleted") return discardDeleted(rec);
+      if (completion === "completed") {
+        if (!observationId) {
+          counters.duplicates++;
+          return { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true };
+        }
+        if (rec.attempts > 1) counters.recovered++;
+        if (rec.importedCaptureAt !== undefined) {
+          counters.duplicates++;
+          return { status: "duplicate", state: "completed", eventId: rec.eventId, observationId, deduplicated: true };
+        }
+        return { status: "accepted", state: "completed", eventId: rec.eventId, observationId, attempts: rec.attempts };
+      }
+      result = { error: "Imported capture no longer owns its original observation" };
     }
     const permanent = !failure;
     const message = failure ?? (result && typeof result.error === "string" ? result.error : "mem::observe returned no observation");
@@ -327,27 +417,56 @@ export function registerCaptureFunctions(
     const eventId = clientEventId ?? generateId("evs");
     const key = captureKey(payload.project, payload.sessionId, eventId);
     return withKeyedLock(`capture:${key}`, async () => {
-      let storedObservationId: string | undefined;
-      if (clientEventId) {
-        const done = await kv.get<CompletedEvent>(eventScope(key), key);
-        if (done?.state === "deleted") {
-          counters.duplicates++;
-          return { status: "duplicate", state: "completed", eventId, observationId: done.observationId, deduplicated: true };
+      const completed = await withKeyedLock<{
+        epoch?: string; observationId?: string; observationAcceptedAt?: string; result?: CaptureResult;
+      }>(`obs:${payload.sessionId}`, async () => {
+        const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, payload.sessionId);
+        if (forgotten?.codexExclusion) {
+          return { result: { status: "rejected", eventId, error: "Codex session is excluded", retryable: false } };
         }
-        if (done) {
+        if (forgotten?.pending) {
+          return { result: { status: "rejected", eventId, error: "Session forget is incomplete", retryable: false } };
+        }
+        const session = await kv.get<SessionWithCodexBinding>(KV.sessions, payload.sessionId);
+        if (session?.codexToolImportPending) {
+          return { result: { status: "rejected", eventId, error: CODEX_TOOL_IMPORT_PENDING, retryable: true } };
+        }
+        if (session?.semanticGraphCompletionVersion === 1) {
+          return { result: { status: "rejected", eventId, error: CODEX_TEXT_HISTORY_CAPTURE_ERROR, retryable: false } };
+        }
+        const epoch = forgotten?.epoch;
+        const done = clientEventId ? await kv.get<CompletedEvent>(eventScope(key), key) : null;
+        if (!done) return { epoch };
+
+        const ownsObservation = done.key === key && done.sessionId === payload.sessionId && done.project === payload.project;
+        if (ownsObservation && done.state !== "deleted" && done.sessionForgetEpoch === epoch) {
           const stored = await storedObservation(done);
-          if (stored !== null) {
-            if (stored) await restoreIndexEntries(stored).catch(() => {});
-            counters.duplicates++;
-            return { status: "duplicate", state: "completed", eventId, observationId: done.observationId, deduplicated: true };
+          if (stored === null) {
+            // A repaired bound capture must still prove ownership from the supplied
+            // timestamp and the receipt. Never rewrite the hook time to fit an old ID.
+            const acceptedAt = Date.parse(done.acceptedAt);
+            if (session?.codexNativeCapture && (done.eventId !== eventId ||
+                observationIdFor(key, payload.timestamp, acceptedAt) !== done.observationId ||
+                (observationIdFor(key, undefined, acceptedAt) === done.observationId &&
+                  done.observationTimeDigest !== observationTimeDigest(payload.timestamp)))) {
+              return { result: { status: "rejected", eventId, error: "Capture does not match the missing observation", retryable: false } };
+            }
+            logger.warn("capture event was marked stored but its observation is missing, storing it again", {
+              eventId,
+              observationId: done.observationId,
+            });
+            return { epoch, observationId: done.observationId, observationAcceptedAt: done.acceptedAt };
           }
-          storedObservationId = done.observationId;
-          logger.warn("capture event was marked stored but its observation is missing, storing it again", {
-            eventId,
-            observationId: done.observationId,
-          });
+          if (stored?.id === done.observationId && stored.sessionId === payload.sessionId &&
+              (stored.captureKey === undefined || stored.captureKey === key)) {
+            await restoreIndexEntries(stored).catch(() => {});
+          }
         }
-      }
+        counters.duplicates++;
+        return { result: { status: "duplicate", state: "completed", eventId, observationId: done.observationId, deduplicated: true } };
+      });
+      if (completed.result) return completed.result;
+      const storedObservationId = completed.observationId;
       const queued = await kv.get<InboxRecord>(KV.captureInbox, key);
       if (queued) {
         counters.duplicates++;
@@ -374,16 +493,18 @@ export function registerCaptureFunctions(
         project: payload.project,
         hookType: payload.hookType,
         observationId: storedObservationId ?? observationIdFor(key, payload.timestamp, acceptedAt),
+        ...(completed.observationAcceptedAt ? { observationAcceptedAt: completed.observationAcceptedAt } : {}),
         status: "pending",
         attempts: 0,
         acceptedAt: new Date(acceptedAt).toISOString(),
         updatedAt: new Date(acceptedAt).toISOString(),
+        ...(completed.epoch ? { sessionForgetEpoch: completed.epoch } : {}),
         payload: { ...cleanPayload, data: scrubRecord(cleanPayload.data) },
       };
       await kv.set(KV.captureInbox, key, rec);
       if (inboxSize !== null) inboxSize++;
       counters.accepted++;
-      return attempt(rec);
+      return await attempt(rec) ?? { status: "duplicate", state: "completed", eventId, deduplicated: true };
     });
   }
 
@@ -394,15 +515,15 @@ export function registerCaptureFunctions(
       if (rec.status === "dead" && !force) return "waiting";
       if (!force && rec.status === "retrying" && rec.nextAttemptAt && Date.parse(rec.nextAttemptAt) > Date.now()) return "waiting";
       if (rec.eventSource === "client" && (await kv.get<CompletedEvent>(eventScope(key), key))?.state === "deleted") {
-        await kv.delete(KV.captureInbox, key);
-        if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
+        await removeInboxRecord(key);
         counters.duplicates++;
         return "gone";
       }
       if (force) rec.attempts = 0;
       const outcome = await attempt({ ...rec });
-      if (outcome.status === "accepted" && outcome.state === "completed") return "recovered";
-      if (outcome.status === "rejected") return "dead";
+      if (!outcome) return "gone";
+      if ((outcome.status === "accepted" || outcome.status === "duplicate") && outcome.state === "completed") return "recovered";
+      if (outcome.status === "rejected") return outcome.observationId ? "dead" : "gone";
       return "waiting";
     });
   }
@@ -450,8 +571,12 @@ export function registerCaptureFunctions(
       for (let j = 0; j < sorted.length; j++) {
         const ev = sorted[j]!;
         if (j >= perShard || Date.parse(ev.deletedAt ?? ev.completedAt) < cutoff) {
-          await kv.delete(scope, ev.key).catch(() => {});
-          removed++;
+          await withCaptureEventRecordLock(ev.key, async () => {
+            const current = await kv.get<CompletedEvent>(scope, ev.key).catch(() => null);
+            if (!isDeepStrictEqual(current, ev)) return;
+            await kv.delete(scope, ev.key).catch(() => {});
+            removed++;
+          });
         }
       }
     }
