@@ -52,6 +52,8 @@ export interface InboxRecord {
   project: string;
   hookType: string;
   observationId: string;
+  // A repaired ID may encode its first acceptance time instead of the hook timestamp.
+  observationAcceptedAt?: string;
   importedCaptureAt?: number;
   status: InboxState;
   attempts: number;
@@ -232,7 +234,7 @@ export function registerCaptureFunctions(
       sessionId: rec.sessionId,
       project: rec.project,
       observationId,
-      acceptedAt: rec.acceptedAt,
+      acceptedAt: rec.observationAcceptedAt ?? rec.acceptedAt,
       completedAt: new Date().toISOString(),
       attempts: rec.attempts,
       ...(rec.sessionForgetEpoch ? { sessionForgetEpoch: rec.sessionForgetEpoch } : {}),
@@ -392,7 +394,7 @@ export function registerCaptureFunctions(
     const key = captureKey(payload.project, payload.sessionId, eventId);
     return withKeyedLock(`capture:${key}`, async () => {
       const completed = await withKeyedLock<{
-        epoch?: string; observationId?: string; result?: CaptureResult;
+        epoch?: string; observationId?: string; observationAcceptedAt?: string; result?: CaptureResult;
       }>(`obs:${payload.sessionId}`, async () => {
         const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, payload.sessionId);
         if (forgotten?.codexExclusion) {
@@ -420,7 +422,7 @@ export function registerCaptureFunctions(
               eventId,
               observationId: done.observationId,
             });
-            return { epoch, observationId: done.observationId };
+            return { epoch, observationId: done.observationId, observationAcceptedAt: done.acceptedAt };
           }
           if (stored?.id === done.observationId && stored.sessionId === payload.sessionId &&
               (stored.captureKey === undefined || stored.captureKey === key)) {
@@ -458,6 +460,7 @@ export function registerCaptureFunctions(
         project: payload.project,
         hookType: payload.hookType,
         observationId: storedObservationId ?? observationIdFor(key, payload.timestamp, acceptedAt),
+        ...(completed.observationAcceptedAt ? { observationAcceptedAt: completed.observationAcceptedAt } : {}),
         status: "pending",
         attempts: 0,
         acceptedAt: new Date(acceptedAt).toISOString(),

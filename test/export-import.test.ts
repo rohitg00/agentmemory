@@ -218,6 +218,32 @@ describe("Export/Import Functions", () => {
     expect(await dest.kv.get(KV.sessions, legacySession.id)).toBeNull();
   });
 
+  it.each(["individual", "session"])("retains the fallback ID time on missing row recovery before %s forget", async kind => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T08:02:00Z") });
+    try {
+      const s = passiveStore();
+      await s.load(legacyBackup);
+      const send = () => s.tool(legacySession, "renamed-project", "missing-tool-event", "1910-01-01T00:00:00Z");
+      const id = (await send()).body.observationId;
+      const sessionId = legacySession.id;
+      const scope = KV.observations(sessionId);
+      const key = (await s.kv.get(scope, id)).captureKey;
+      const event = () => s.kv.get(captureEventScope(key), key);
+      const original = await event();
+      await s.kv.delete(scope, id);
+      vi.setSystemTime(Date.now() + 1000);
+      expect((await send()).body.observationId).toBe(id);
+      expect(await event()).toMatchObject({ acceptedAt: original.acceptedAt, observationId: id });
+      expect(await s.save()).toMatchObject({ sessions: [expect.objectContaining({ observationCount: 1 })] });
+      const result = kind === "session" ? await s.forget()
+        : await s.sdk.trigger("mem::forget", { sessionId, observationIds: [id] });
+      expect(result).toMatchObject({ deleted: kind === "session" ? 2 : 1, failed: 0 });
+      expect(await s.kv.get(scope, id)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not reassign a passive binding on session start", async () => {
     const src = passiveStore();
     await src.load(legacyBackup);

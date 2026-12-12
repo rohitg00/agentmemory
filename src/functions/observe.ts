@@ -495,7 +495,8 @@ export function registerObserveFunction(
             {
               type: "set",
               path: "observationCount",
-              value: Math.max(1, (session.observationCount || 0) + 1 - evictedCount),
+              // A missing row repaired from a receipt may already be counted in the header.
+              value: Math.max(1, (session.codexNativeCapture ? existing.length : session.observationCount || 0) + 1 - evictedCount),
             },
           ];
           if (session.status !== "active" && finalizeIdleMs > 0) {
