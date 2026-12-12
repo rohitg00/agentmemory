@@ -7,11 +7,14 @@ import {
 import { ownsBoundCapture, passiveHeaderAfterRemoval, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 
 // Caller holds obs:<sessionId> and has rechecked the retention rule on this row.
-export async function expireObservation(kv: StateKV, sessionId: string, row: CompressedObservation): Promise<boolean> {
+export async function expireObservation(
+  kv: StateKV, sessionId: string, row: CompressedObservation, dryRun = false,
+): Promise<boolean> {
   const session = await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId);
   if (session?.codexToolImportPending || session?.semanticGraphCompletionVersion === 1 || row.codexSource) return false;
   const scope = KV.observations(sessionId);
   if (!session?.codexNativeCapture) {
+    if (dryRun) return true;
     await markCaptureEventDeleted(kv, row);
     await kv.delete(scope, row.id);
     return true;
@@ -28,6 +31,7 @@ export async function expireObservation(kv: StateKV, sessionId: string, row: Com
     }
     const count = await kv.count(scope);
     if (count < 1) return false;
+    if (dryRun) return true;
     if (await kv.get(KV.summaries, sessionId)) await kv.delete(KV.summaries, sessionId);
     await markCaptureEventDeleted(kv, { ...row, project: session.project });
     // Count from storage so retrying a failed row deletion cannot subtract twice.

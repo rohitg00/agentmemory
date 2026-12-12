@@ -958,10 +958,16 @@ describe("Export/Import Functions", () => {
       await s.kv.set(KV.config, "eviction", { staleSessionDays: 99999, lowImportanceThreshold: 3,
         lowImportanceMaxDays: kind === "low importance" ? 180 : 99999, maxObservationsPerProject: kind === "project cap" ? 1 : 100 });
       const task = kind === "auto-forget" ? "mem::auto-forget" : "mem::evict";
+      const lookup = vi.spyOn(s.kv, "get");
       const dryRun = await s.sdk.trigger(task, { dryRun: true });
-      if (kind === "auto-forget") expect(dryRun.lowValueObs).toEqual([owner]);
+      if (kind === "auto-forget") {
+        expect(lookup).toHaveBeenCalledWith(captureEventScope(key), key);
+        expect(dryRun.lowValueObs).toEqual([]);
+      }
       else expect(dryRun[kind === "project cap" ? "capEvictions" : "lowImportanceObs"]).toBe(1);
-      await s.sdk.trigger(task, {});
+      lookup.mockRestore();
+      const result = await s.sdk.trigger(task, {});
+      if (kind === "auto-forget") expect(result.lowValueObs).toEqual([]);
       expect(await s.kv.list(scope)).toEqual(rows);
       expect(await receipt()).toEqual(original);
       expect(await s.forget()).toMatchObject({ success: true, deleted: 3 });

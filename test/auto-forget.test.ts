@@ -269,6 +269,30 @@ describe("Auto-Forget Function", () => {
       expect(getSearchIndex().has("obs_old")).toBe(false);
     });
 
+    it("does not count protected history or flush the index when nothing expired", async () => {
+      const persistence = { scheduleSave: vi.fn(), save: vi.fn(async () => {}) };
+      setIndexPersistence(persistence);
+      const row: CompressedObservation = {
+        id: "protected", sessionId: "history", timestamp: "2024-01-01T00:00:00Z", type: "other",
+        title: "Old question", narrative: "", importance: 2, facts: [], concepts: [], files: [],
+      };
+      await kv.set("mem:sessions", row.sessionId, { id: row.sessionId, semanticGraphCompletionVersion: 1 });
+      await kv.set("mem:obs:history", row.id, row);
+      getSearchIndex().add(row);
+      for (const dryRun of [true, false]) {
+        expect(await sdk.trigger("mem::auto-forget", { dryRun })).toMatchObject({ lowValueObs: [] });
+        expect(await kv.get("mem:obs:history", row.id)).toEqual(row);
+        expect(getSearchIndex().has(row.id)).toBe(true);
+        expect(persistence.save).not.toHaveBeenCalled();
+      }
+      await kv.set("mem:sessions", row.sessionId, { id: row.sessionId });
+      expect(await sdk.trigger("mem::auto-forget", { dryRun: true })).toMatchObject({ lowValueObs: [row.id] });
+      expect(await kv.get("mem:obs:history", row.id)).toEqual(row);
+      expect(await sdk.trigger("mem::auto-forget", {})).toMatchObject({ lowValueObs: [row.id] });
+      expect(await kv.get("mem:obs:history", row.id)).toBeNull();
+      expect(persistence.save).toHaveBeenCalledOnce();
+    });
+
     it("does not flush persistence on dryRun", async () => {
       const persistence = { scheduleSave: vi.fn(), save: vi.fn(async () => {}) };
       setIndexPersistence(persistence);
