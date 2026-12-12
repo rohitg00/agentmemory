@@ -94,11 +94,18 @@ function nameContext(text: string, match: RegExpExecArray) {
   if (OPENERS.has(word.toLowerCase())) return "plain";
   if (!startsSentence(text, match.index)) return /\p{Lu}/u.test(word) ? "identifier" : "plain";
   const suffix = text.slice(match.index + word.length);
-  return /^(?:['’]s\b|\s+(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must|shall|should|went|[a-z]{2,}(?:s|ed))\b)/u.test(suffix)
-    ? "subject" : "plain";
+  if (/^(?:['’]s\b|\s+(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must|shall|should|went)\b)/u.test(suffix)) {
+    return "subject";
+  }
+  // A verb ending can also be a plural noun in a command such as "Build assets".
+  return /^\s+[a-z]{2,}(?:s|ed)\b/u.test(suffix) ? "possibleSubject" : "plain";
 }
 
-const referenceStrength = { plain: 0, subject: 1, quoted: 2, identifier: 3 };
+const referenceStrength = { plain: 0, possibleSubject: 1, subject: 2, quoted: 3, identifier: 4 };
+
+function isSubject(context: ReturnType<typeof nameContext>) {
+  return context === "subject" || context === "possibleSubject";
+}
 
 // A name or code identifier in the strongest match can connect a question
 // to a second source that shares no terms with the original query.
@@ -126,9 +133,11 @@ function sharesReference(text: string, names: ReturnType<typeof references>): bo
     const seed = names.get(key);
     if (!seed) continue;
     if (seed.context === "identifier" && !OPENERS.has(key)) return true;
-    // A quoted word like `build` needs a second code reference to exclude ordinary prose.
     const context = nameContext(text, match);
-    if (context === "identifier" || context === "quoted" || (context === "subject" && seed.context === "subject")) return true;
+    if (context === "identifier" || context === "quoted") return true;
+    if (isSubject(context) && isSubject(seed.context)) return true;
+    if (seed.context === "quoted" && context === "subject" &&
+        seed.word === match[0] && /\p{Lu}/u.test(seed.word)) return true;
   }
   return false;
 }

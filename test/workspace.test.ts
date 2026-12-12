@@ -658,6 +658,7 @@ describe("source-linked passages", () => {
     ["Release plan:\n`Zephyr` billing rollout", "`Zephyr` migration guide"],
     ["`resolver` handles billing", "`resolver` configuration"],
     ["`buildTask` handles billing", "Run buildTask from the CLI."],
+    ["`Stripe` handles billing.", "Stripe went offline Friday."],
   ])("keeps corroborated references from %s to %s", (source, supporting) => {
     const index = new EvidenceIndex([record("a", source), record("b", supporting)]);
     expect(index.search("billing", 3)[1]).toMatchObject({ sourceId: "b", relation: "reference" });
@@ -668,6 +669,8 @@ describe("source-linked passages", () => {
     ["`use` handles billing.", "We use the shared office.", "`use` documentation."],
     ["`build` handles billing.", "We build garden furniture.", "`build` documentation."],
     ["`Build` handles billing.", "Build garden furniture.", "`Build` configuration."],
+    ["`Build` handles billing.", "Build assets before shipping.", "`Build` configuration."],
+    ["`Stripe` handles billing.", "stripe went offline.", "Stripe went offline Friday."],
   ])("keeps prose out of reference slots for %s", (source, prose, supporting) => {
     const unrelated = Array.from({ length: 8 }, (_, i) => record("b" + i, prose));
     const index = new EvidenceIndex([record("a", source), ...unrelated, record("z", supporting)]);
