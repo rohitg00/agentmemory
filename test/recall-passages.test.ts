@@ -103,6 +103,7 @@ describe("budgeted narrative passages", () => {
   it("finds a literal inside an unsegmented passage and preserves the prefix when no term matches", () => {
     const row = note("a", "Start here. " + padding + "明天交接时间是上午十点");
     expect(pack([row], 170, "交接时间").text).toContain("上午十点");
+    expect(pack([row], 170, 'What is "交接时间"?').text).toContain("上午十点");
     expect(pack([row], 170, "unmatched").results[0].narrative.startsWith("Start here.")).toBe(true);
   });
 
@@ -119,6 +120,27 @@ describe("budgeted narrative passages", () => {
   it("finds a URL path after a hostname without accepting a longer endpoint", () => {
     const row = note("a", "API users call /api/usersExtra. " + padding + "GET https://example.com/api/users returns accounts.");
     expect(pack([row], 170, "/api/users").text).toContain("returns accounts");
+  });
+
+  it("prefers the exact endpoint to a nested or longer route", () => {
+    const earlier = "See /internal/api/users, https://example.com/internal/api/users or /api/users/42. ";
+    for (const route of ["/api/users", "https://example.com:8443/api/users"]) {
+      const row = note("a", earlier + padding + "GET " + route + " lists everyone.");
+      expect(pack([row], 170, "/api/users").text).toContain("lists everyone");
+    }
+  });
+
+  it("prefers a comparison over a separate mention of either quoted term", () => {
+    const row = note("a", "Staging is online. " + padding + "Production is online. " + padding +
+      "Staging mirrors production without real customer data.");
+    for (const query of ['What is the difference between "staging" and "production"?', 'Compare "production" and "staging"']) {
+      expect(pack([row], 170, query).text).toContain("without real customer data");
+    }
+  });
+
+  it("preserves contiguous code phrases when comparing quoted terms", () => {
+    const row = note("a", "Compare const and satisfies. " + padding + "Use as const for literals and satisfies to validate.");
+    expect(pack([row], 170, "Compare `as const` and `satisfies`").text).toContain("for literals");
   });
 
   it("prefers exact query terms when two passages cover the same stems", () => {

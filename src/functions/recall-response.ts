@@ -100,28 +100,55 @@ function passageFrequencies(text: string, words: Set<string>): Map<string, numbe
   }
 }
 
-function literalCenter(text: string, phrase: string, width: number): number | undefined {
-  if (!phrase || phrase.length > Math.min(width, 1024)) return;
+function literalPattern(phrase: string): string {
   const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (phrase.startsWith("/")) {
+    // Match a whole path after a delimiter or URL authority. Capture only the path for centering.
+    return "(?<![\\p{L}\\p{N}_./~-])(?:https?://[^\\s/?#]+)?(" + literal + ")(?![\\p{L}\\p{N}_/~-]|\\.[\\p{L}\\p{N}])";
+  }
   const segmented = !hasCjk(phrase);
   const left = segmented && /^[\p{L}\p{N}_]/u.test(phrase) ? "(?<![\\p{L}\\p{N}_])" : "";
   const right = segmented && /[\p{L}\p{N}_]$/u.test(phrase) ? "(?![\\p{L}\\p{N}_])" : "";
-  const match = new RegExp(left + literal + right, "iu").exec(text);
-  if (match) return match.index + Math.floor(match[0].length / 2);
+  return left + "(" + literal + ")" + right;
+}
+
+function literalCenter(text: string, phrases: string[], width: number): number | undefined {
+  const candidates = phrases.filter(value => value && value.length <= Math.min(width, 1024))
+    .sort((a, b) => b.length - a.length);
+  if (!candidates.length) return;
+  const pattern = new RegExp(candidates.map(literalPattern).join("|"), "giu");
+  const latest = new Map<string, number>();
+  let best = 0;
+  let center: number | undefined;
+  for (const match of text.matchAll(pattern)) {
+    const literal = match.slice(1).find(Boolean)!;
+    const end = match.index + match[0].length;
+    const start = end - literal.length;
+    if (candidates.length === 1) return Math.floor((start + end) / 2);
+
+    // Prefer a passage containing both sides of a comparison to an isolated mention.
+    latest.set(literal.toLowerCase(), start);
+    for (const [term, last] of latest) {
+      if (end - last > width) latest.delete(term);
+    }
+    if (latest.size <= best) continue;
+    best = latest.size;
+    center = Math.floor((Math.min(...latest.values()) + end) / 2);
+    if (best === candidates.length) break;
+  }
+  return center;
 }
 
 function excerptCenter(text: string, query: string, width: number): number {
   const phrase = query.trim();
   if (!phrase) return 0;
-  const literal = literalCenter(text, phrase, width);
+  const literal = literalCenter(text, [phrase], width);
   if (literal !== undefined) return literal;
 
   const bounded = phrase.slice(0, 1024);
   const quoted = bounded.matchAll(/(?<![\p{L}\p{N}_])(["'`])(.+?)\1(?![\p{L}\p{N}_])/gu);
-  for (const match of Array.from(quoted).slice(0, 4)) {
-    const center = literalCenter(text, match[2].trim(), width);
-    if (center !== undefined) return center;
-  }
+  const comparison = literalCenter(text, Array.from(quoted, match => match[2].trim()).slice(0, 4), width);
+  if (comparison !== undefined) return comparison;
 
   const keywords = queryKeywords(bounded);
   const terms = (keywords.length ? keywords.join(" ") : bounded).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
