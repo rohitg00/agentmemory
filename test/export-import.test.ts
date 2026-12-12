@@ -387,6 +387,26 @@ describe("Export/Import Functions", () => {
     expect(await dest.forget()).toMatchObject({ deleted: 3, failed: 0 });
   });
 
+  it("validates passive summaries against the titled rows used by the summarizer", async () => {
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    const { id, project } = legacySession;
+    await src.tool(legacySession, project, undefined, "2026-12-12T08:01:00Z");
+    const other = await src.tool(legacySession, project, undefined, "2026-12-12T08:03:00Z");
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    saved.observations[id].find((row: CompressedObservation) => row.id === other.body.observationId).title = "";
+    const dest = passiveStore();
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 2 });
+    const summary = await summarizePassive(dest);
+    expect(summary.observationCount).toBe(1);
+    const backup = JSON.parse(JSON.stringify(await dest.save()));
+    expect(backup.summaries).toEqual([summary]);
+    expect(backup.observations[id]).toEqual(saved.observations[id]);
+    expect(await passiveStore().load(backup)).toMatchObject({ success: true, observations: 2, summaries: 1 });
+    backup.observations[id].find((row: CompressedObservation) => !row.title).title = "Now covered";
+    expect(await passiveStore().load(backup)).toMatchObject({ success: false });
+  });
+
   it.each(["forget", "capture", "retention", "compress"])("checks passive summary coverage on restore and invalidates it on %s", async change => {
     const src = passiveStore();
     const { id, project } = legacySession;

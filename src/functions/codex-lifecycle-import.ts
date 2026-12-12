@@ -258,7 +258,7 @@ export function matchesR306SummarySources(source: SessionSummary, session: Sessi
 }
 
 export function isSourceBackedHistorySummary(source: SessionSummary, session: Session, rows: CompressedObservation[]): boolean {
-  return matchesR306SummarySources(source, session, rows) && coversAllSources(source, session, rows);
+  return matchesR306SummarySources(source, session, rows) && coversSummarySources(source, session, rows, true);
 }
 
 export function isPassiveSessionSummary(source: SessionSummary, session: Session, rows: CompressedObservation[]): boolean {
@@ -266,13 +266,16 @@ export function isPassiveSessionSummary(source: SessionSummary, session: Session
   return source.sessionId === session.id && source.project === session.project &&
     Object.keys(source).every(key => ["sessionId", "project", "createdAt", "title", "narrative", "keyDecisions",
       "filesModified", "concepts", "observationCount", "coveredThrough", "coveredFingerprint"].includes(key)) &&
-    coversAllSources(source, session, rows);
+    // The local producer fingerprints only titled observations. Native history still requires every source.
+    coversSummarySources(source, session, rows, false);
 }
 
-function coversAllSources(source: SessionSummary, session: Session, rows: CompressedObservation[]): boolean {
+function coversSummarySources(
+  source: SessionSummary, session: Session, rows: CompressedObservation[], requireAllRows: boolean,
+): boolean {
   const covered = summaryObservations(rows);
   const last = covered.at(-1);
-  return Boolean(last && covered.length === rows.length && date(source.createdAt) &&
+  return Boolean(last && (!requireAllRows || covered.length === rows.length) && date(source.createdAt) &&
     typeof source.title === "string" && source.title.trim() &&
     typeof source.narrative === "string" && source.narrative.trim() &&
     [source.keyDecisions, source.filesModified, source.concepts].every(
