@@ -4,6 +4,7 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { VERSION } from "../src/version.js";
@@ -241,6 +242,42 @@ describe("Export/Import Functions", () => {
     const index = getSearchIndex();
     expect(index.search("Valkey", 5, "memory", index.scopeFilter("new"))).toMatchObject([{ obsId: backup.id }]);
     expect(index.search("Redis", 5, "memory")).toEqual([]);
+  });
+
+  it("indexes a restored memory when TTL cleanup finishes during the import", async () => {
+    registerAutoForgetFunction(sdk as never, kv as never);
+    const expired = { ...testMemory, forgetAfter: "2020-01-01T00:00:00Z" };
+    await kv.set(KV.memories, expired.id, expired);
+    await search.indexRecords([], [expired]);
+
+    let notifyAudit!: () => void;
+    let resumeAudit!: () => void;
+    const auditStarted = new Promise<void>((resolve) => { notifyAudit = resolve; });
+    const auditCanFinish = new Promise<void>((resolve) => { resumeAudit = resolve; });
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope.startsWith(`${KV.audit}:`)) {
+        notifyAudit();
+        await auditCanFinish;
+      }
+      if (scope === KV.lessons) {
+        resumeAudit();
+        await sweep;
+      }
+      return write(scope, key, value);
+    });
+    const sweep = sdk.trigger("mem::auto-forget", {});
+    await Promise.race([auditStarted, sweep]);
+    expect(await kv.get(KV.memories, expired.id)).toBeNull();
+
+    const restored = { ...testMemory, title: "Redis", content: "Redis configuration" };
+    const result = await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+      memories: [restored], summaries: [], lessons: [testLesson],
+    } });
+    expect(result).toMatchObject({ success: true, memories: 1 });
+    expect(await kv.get(KV.memories, restored.id)).toMatchObject(restored);
+    expect(getSearchIndex().search("Redis", 5, "memory")).toMatchObject([{ obsId: restored.id }]);
   });
 
   it("restores the remaining collections before starting potentially slow embeddings", async () => {
