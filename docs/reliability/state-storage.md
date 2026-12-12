@@ -59,7 +59,9 @@ While the old backend is still running, export and validate the backup:
 )
 ```
 
-Continue only after that block exits successfully. Stop AgentMemory, update the backend settings, and start it again. Import into the new backend:
+Continue only after that block exits successfully. Stop AgentMemory, update the backend settings, and start it again.
+
+Use `merge` for ordinary backups. Set `strategy=skip` in the command below for a Codex lifecycle backup (`0.9.29-codex-lifecycle-1` or `0.9.29-codex-lifecycle-2`) or any backup with a `codexNativeCapture` session binding, even if it uses a standard version number. These backups require `skip`.
 
 ```sh
 (
@@ -67,8 +69,9 @@ Continue only after that block exits successfully. Stop AgentMemory, update the 
   umask 077
   agentmemory_secret=${AGENTMEMORY_SECRET:-$(cat "$HOME/.agentmemory/secret")}
   test -n "$agentmemory_secret"
-  jq -n --slurpfile data backup.json \
-    '{exportData: $data[0], strategy: "merge"}' > import.json
+  strategy=merge  # Use skip for Codex lifecycle backups or bound sessions.
+  jq -n --arg strategy "$strategy" --slurpfile data backup.json \
+    '{exportData: $data[0], strategy: $strategy}' > import.json
   curl -fsS -H "Authorization: Bearer $agentmemory_secret" \
     -H 'Content-Type: application/json' \
     --data-binary @import.json \
@@ -79,4 +82,4 @@ Continue only after that block exits successfully. Stop AgentMemory, update the 
 
 Check `import-result.json`, confirm representative old memories are recalled, and allow the configured persistence window before testing a restart. Keep the export private: it contains memory contents. Once verified, resume capture and writes.
 
-For larger stores, `/agentmemory/export` accepts `maxSessions` and `offset` for sessions; `collectionLimit` and `collectionOffset` for other collections; and `collections` for a named subset. Collect every page before switching backends and import each with `merge`. The single-export validation above deliberately rejects paginated or selected exports. Import also supports `skip` and `replace`; `replace` requires a complete export and deletes destination records.
+For larger stores, `/agentmemory/export` accepts `maxSessions` and `offset` for sessions; `collectionLimit` and `collectionOffset` for other collections; and `collections` for a named subset. Collect every page before switching backends. Use `skip` for every page if the backup includes Codex lifecycle data or bound sessions. Otherwise use `merge` for each page. The single-export validation above deliberately rejects paginated or selected exports. The `replace` strategy requires a complete export and deletes destination records.
