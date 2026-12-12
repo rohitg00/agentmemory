@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { bm25Adapter } from "./adapters/bm25.js";
+import { localHybridAdapter, localHybridProvenance } from "./adapters/local-hybrid.js";
 import { fingerprint } from "./fingerprint.js";
 import { atmFixture, prepareAtmBench } from "./qa/atmbench/data.js";
 import { atmScorer, retrieveAtmBench, scoreAtmRetrieval, TOP_K } from "./qa/atmbench/retrieval.js";
@@ -12,16 +13,19 @@ async function main() {
   const { values } = parseArgs({ args: argv, options: {
     split: { type: "string" },
     offline: { type: "boolean" },
+    "local-hybrid": { type: "boolean" },
     smoke: { type: "boolean", default: process.env.npm_lifecycle_event === "eval:atmbench:smoke" },
     out: { type: "string" },
   } });
   const split = values.split ?? "full";
   if (split !== "full" && split !== "hard") throw new Error("--split must be full or hard");
   if (values.smoke && values.split !== undefined) throw new Error("--smoke uses its own fixture; omit --split");
+  if (values.smoke && values["local-hybrid"]) throw new Error("--smoke uses keyless BM25; omit --local-hybrid");
+  const adapter = values["local-hybrid"] ? localHybridAdapter(!!values.offline) : bm25Adapter;
   const loaded = values.smoke
     ? { ...atmFixture(), dataset: null }
     : await prepareAtmBench(split, !!values.offline);
-  const details = await retrieveAtmBench(loaded.sessions, loaded.questions);
+  const details = await retrieveAtmBench(loaded.sessions, loaded.questions, adapter);
   const metrics = scoreAtmRetrieval(details);
   const recall = metrics.overall.official.metrics["recall@10"];
   const hitRate = metrics.overall["any-evidence-hit@10"];
@@ -41,7 +45,8 @@ async function main() {
     smoke: !!values.smoke,
     dataset: loaded.dataset,
     scorer: { repository: "https://github.com/JingbiaoMei/ATM-Bench", ...atmScorer },
-    adapter: bm25Adapter.name,
+    adapter: adapter.name,
+    ...(values["local-hybrid"] ? localHybridProvenance : {}),
     corpusSize: loaded.sessions.length,
     questionCount: details.length,
     k: TOP_K,
