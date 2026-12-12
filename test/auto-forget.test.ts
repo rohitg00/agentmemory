@@ -10,6 +10,7 @@ import {
   setIndexPersistence,
 } from "../src/functions/search.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
+import { KV } from "../src/state/schema.js";
 import type { Memory, CompressedObservation, Session, Facet } from "../src/types.js";
 
 function mockKV() {
@@ -93,6 +94,21 @@ describe("Auto-Forget Function", () => {
     expect(result.ttlExpired).toContain("mem_expired");
     const deleted = await kv.get("mem:memories", "mem_expired");
     expect(deleted).toBeNull();
+  });
+
+  it("does not delete a memory whose TTL changed after the sweep listed it", async () => {
+    const expired = makeMemory({ forgetAfter: "2020-01-01T00:00:00Z" });
+    const renewed = { ...expired, forgetAfter: "9999-01-01T00:00:00Z" };
+    await kv.set(KV.memories, expired.id, expired);
+    const list = kv.list;
+    vi.spyOn(kv, "list").mockImplementation(async <T>(scope: string) => {
+      const snapshot = await list<T>(scope);
+      if (scope === KV.memories) await kv.set(KV.memories, renewed.id, renewed);
+      return snapshot;
+    });
+
+    expect(await sdk.trigger("mem::auto-forget", {})).toMatchObject({ ttlExpired: [] });
+    expect(await kv.get(KV.memories, renewed.id)).toEqual(renewed);
   });
 
   it("removes facets pointing at a TTL-expired memory", async () => {

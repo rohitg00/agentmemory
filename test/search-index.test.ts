@@ -84,6 +84,30 @@ describe("SearchIndex", () => {
     expect(exact!.score).toBeGreaterThanOrEqual(prefix!.score);
   });
 
+  it("keeps a rare completion below equally long literal hits in a skewed corpus", () => {
+    for (let i = 0; i < 20; i++) {
+      index.add(makeObs({ id: "exact" + i, narrative: "port" }));
+    }
+    index.add(makeObs({ id: "other", narrative: "portico" }));
+    const hits = index.search("port", 21);
+    expect(hits.at(-1)?.obsId).toBe("other");
+    expect(hits[0].score).toBeGreaterThan(hits[20].score);
+    expect(SearchIndex.deserialize(index.serialize()).search("port", 21)).toEqual(hits);
+  });
+
+  it("scores partial terms by distinct matching documents across layers", () => {
+    index.add(makeObs({ id: "a", narrative: "portico portrait" }), "memory");
+    index.add(makeObs({ id: "b", narrative: "portrait garden" }), "memory");
+    index.add(makeObs({ id: "c", narrative: "portrait window" }));
+    const hits = index.search("port");
+    expect(hits).toHaveLength(3);
+    expect(hits[0].score).toBeGreaterThan(0);
+    expect(hits[0].score).toBeCloseTo(hits[1].score);
+    expect(index.search("port", 2, "memory")).toEqual(hits.filter((h) => h.obsId !== "c"));
+    index.remove("a");
+    expect(index.search("port").map((hit) => hit.obsId)).toEqual(["b", "c"]);
+  });
+
   it("respects limit", () => {
     for (let i = 0; i < 30; i++) {
       index.add(makeObs({ id: `obs_${i}`, title: `auth feature ${i}` }));
@@ -203,6 +227,62 @@ describe("SearchIndex", () => {
       makeObs({ id: "obs_file", title: "something", files: ["auth.ts"] }),
     );
     expect(index.search("auth").length).toBe(1);
+  });
+
+  it("does not let question words match otherwise unrelated documents", () => {
+    index.add(makeObs({ id: "obs_decoy", narrative: "Where can I find the instructions you gave me" }));
+    index.add(makeObs({ id: "obs_key", narrative: "Terraform credentials for deployment" }));
+
+    expect(index.search("Where can I see the Terraform credentials").map((r) => r.obsId)).toEqual(["obs_key"]);
+    expect(index.search("where").map((r) => r.obsId)).toEqual(["obs_decoy"]);
+  });
+
+  it("retains acronyms and falls back to literal terms for all-stopword queries", () => {
+    index.add(makeObs({ id: "obs_policy", narrative: "IT policy" }));
+    index.add(makeObs({ id: "obs_phrase", narrative: "who are we and where are we from" }));
+
+    expect(index.search("how do I find IT", 1)[0]?.obsId).toBe("obs_policy");
+    expect(index.search("who are we and where are we from", 1)[0]?.obsId).toBe("obs_phrase");
+  });
+
+  it("normalizes Unicode casing consistently between queries and documents", () => {
+    index.add(makeObs({ id: "obs_city", narrative: "İstanbul" }));
+
+    expect(index.search("İstanbul").map((r) => r.obsId)).toEqual(["obs_city"]);
+  });
+
+  it("falls back to literal terms when an all-stopword query ends with a period", () => {
+    index.add(makeObs({ id: "obs_phrase", narrative: "who are we and where are we from?" }));
+
+    expect(index.search("who are we and where are we from.").map((r) => r.obsId)).toEqual(["obs_phrase"]);
+  });
+
+  it("retains acronyms followed by sentence punctuation", () => {
+    index.add(makeObs({ id: "obs_policy", narrative: "IT policy" }));
+
+    expect(index.search("Where can I find support for IT.").map((r) => r.obsId)).toEqual(["obs_policy"]);
+  });
+
+  it("ignores punctuation-only keywords in an all-stopword query", () => {
+    index.add(makeObs({ id: "obs_phrase", narrative: "who are we and where are we from" }));
+
+    expect(index.search("who are we .. where are we from ..")).toEqual(
+      index.search("who are we where are we from"),
+    );
+    expect(index.search("who are we .. where are we from ..").map((r) => r.obsId)).toEqual(["obs_phrase"]);
+  });
+
+  it("keeps literal terms when only one keyword would remain", () => {
+    index.add(makeObs({ id: "obs_command", narrative: "Schedule a job with at" }));
+
+    expect(index.search("How do I use at?").map((r) => r.obsId)).toEqual(["obs_command"]);
+  });
+
+  it("does not let question words outrank a single matching keyword", () => {
+    index.add(makeObs({ id: "obs_decoy", narrative: "where is the" }));
+    index.add(makeObs({ id: "obs_dashboard", narrative: "dashboard" }));
+
+    expect(index.search("Where is the dashboard?").map((r) => r.obsId)).toEqual(["obs_dashboard"]);
   });
 
   it("handles multiple query terms", () => {
