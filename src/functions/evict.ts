@@ -1,5 +1,5 @@
 import type { IIIClient } from "iii-sdk";
-import { markCaptureEventDeleted } from "../capture/event-record.js";
+import { expireObservation } from "./observation-retention.js";
 import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import type {
   Session,
@@ -134,8 +134,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
       ) => withKeyedLock(`obs:${sessionId}`, async () => {
         const current = await kv.get<CompressedObservation>(KV.observations(sessionId), selected.id);
         if (!current || current.codexSource || !eligible(current)) return null;
-        await markCaptureEventDeleted(kv, current);
-        await kv.delete(KV.observations(sessionId), selected.id);
+        if (!await expireObservation(kv, sessionId, current)) return null;
         getSearchIndex().remove(selected.id);
         vectorIndexRemove(selected.id);
         indexCleaned = true;

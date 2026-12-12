@@ -467,6 +467,34 @@ describe("Export/Import Functions", () => {
     expect((await dest.save()).observations[legacySession.id]).toEqual(saved.observations[legacySession.id]);
   });
 
+  it.each(["auto-forget", "evict"])("keeps completed passive backups restorable after %s", async kind => {
+    const src = passiveStore();
+    const { id, project } = legacySession;
+    await src.load(legacyBackup);
+    const old = (await src.tool(legacySession, project, "retained-001", "2024-03-11T00:00:00Z")).body.observationId;
+    const recent = (await src.tool(legacySession, project, "retained-002")).body.observationId;
+    const saved = await src.save();
+    const row = saved.observations[id].find((r: CompressedObservation) => r.id === old);
+    row.importance = 2;
+    const dest = passiveStore();
+    const { sdk, kv } = dest;
+    registerAutoForgetFunction(sdk as never, kv as never);
+    registerEvictFunction(sdk as never, kv as never);
+    await kv.set(KV.config, "eviction", { maxObservationsPerProject: 1, staleSessionDays: 99999, lowImportanceMaxDays: 99999 });
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 2 });
+    const survivor = await kv.get(KV.observations(id), recent);
+    await sdk.trigger("mem::" + kind, {});
+    expect(await kv.get(KV.observations(id), old)).toBeNull();
+    expect(await kv.get(captureEventScope(row.captureKey), row.captureKey)).toMatchObject({
+      state: "deleted", sessionId: id, project, observationId: old,
+    });
+    const retained = await dest.save();
+    expect(retained.sessions[0].observationCount).toBe(1);
+    expect(retained.observations[id]).toEqual([survivor]);
+    expect(await passiveStore().load(retained)).toMatchObject({ success: true, observations: 1 });
+    expect(await dest.load(saved)).toMatchObject({ success: false });
+  });
+
   it.each(["auto-forget", "compression-retry", "compress"])("defers %s until the passive rows are published", async kind => {
     const src = passiveStore();
     await src.load(legacyBackup);

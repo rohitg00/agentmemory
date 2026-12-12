@@ -1,5 +1,5 @@
 import type { IIIClient } from "iii-sdk";
-import { markCaptureEventDeleted } from "../capture/event-record.js";
+import { expireObservation } from "./observation-retention.js";
 import type { Memory, CompressedObservation } from "../types.js";
 import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV } from "../state/schema.js";
@@ -190,13 +190,11 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
               let removed: CompressedObservation | null = null;
               try {
                 removed = await withKeyedLock(`obs:${sessions[i].id}`, async () => {
-                  if ((await kv.get<SessionWithCodexBinding>(KV.sessions, sessions[i].id))?.codexToolImportPending) return null;
                   const current = await kv.get<CompressedObservation>(KV.observations(sessions[i].id), obs.id);
                   if (!current?.timestamp) return null;
                   const currentAge = now - new Date(current.timestamp).getTime();
                   if (!(currentAge > 180 * MS_PER_DAY && (current.importance ?? 5) <= 2)) return null;
-                  await markCaptureEventDeleted(kv, current);
-                  await kv.delete(KV.observations(sessions[i].id), obs.id);
+                  if (!await expireObservation(kv, sessions[i].id, current)) return null;
                   getSearchIndex().remove(obs.id);
                   vectorIndexRemove(obs.id);
                   return current;
