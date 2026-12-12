@@ -1,4 +1,5 @@
 export const SITE_URL = "https://www.agent-memory.dev";
+export const SITE_ICON = "/icon.svg";
 export const REPO = "rohitg00/agentmemory";
 export const REPO_URL = `https://github.com/${REPO}`;
 export const NPM_URL = "https://www.npmjs.com/package/@agentmemory/agentmemory";

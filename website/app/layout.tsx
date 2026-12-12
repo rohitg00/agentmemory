@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import { SITE_URL } from "@/lib/site";
+import { SITE_ICON, SITE_URL } from "@/lib/site";
 import { SITE_DESCRIPTION as description, homeOpenGraph } from "@/lib/seo";
 
 const sans = Geist({
@@ -25,8 +25,8 @@ export const metadata: Metadata = {
   description,
   alternates: { canonical: "/" },
   icons: {
-    icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
-    apple: "/icon.svg",
+    icon: [{ url: SITE_ICON, type: "image/svg+xml" }],
+    apple: SITE_ICON,
   },
   openGraph: homeOpenGraph(),
   twitter: {

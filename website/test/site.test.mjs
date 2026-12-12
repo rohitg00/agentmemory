@@ -524,6 +524,25 @@ describe("OpenAPI and API catalog", () => {
 });
 
 describe("structured data, canonical URLs and discovery", () => {
+  test("the site uses one fixed dark logo for navigation, footer and icons", async () => {
+    const html = await accept("/", "text/html").then((res) => res.text());
+    for (const tag of ["header", "footer"]) {
+      const section = html.match(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`))?.[1];
+      assert.match(section, /<img [^>]*src="\/icon\.svg"/, tag);
+    }
+    for (const rel of ["icon", "apple-touch-icon"]) {
+      assert.ok(html.includes(`rel="${rel}" href="/icon.svg"`), rel);
+    }
+    const icon = await get("/icon.svg");
+    assert.equal(icon.status, 200);
+    const svg = await icon.text();
+    assert.match(svg, /<rect [^>]*fill="#1a1a1a"/i);
+    assert.doesNotMatch(svg, /currentColor|prefers-color-scheme|var\(/i);
+    const legacy = await get("/logo.svg");
+    assert.equal(legacy.status, 308);
+    assert.equal(new URL(legacy.headers.get("location"), base).pathname, "/icon.svg");
+  });
+
   test("homepage JSON-LD describes the software and the organisation", async () => {
     const html = await accept("/", "text/html").then((r) => r.text());
     const graph = jsonLd(html).flatMap((d) => d["@graph"] ?? [d]);
@@ -540,6 +559,7 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.equal(byType.SoftwareSourceCode.codeRepository, "https://github.com/rohitg00/agentmemory");
     const org = byType.Organization;
     assert.equal(org.url, SITE);
+    assert.equal(org.logo, `${SITE}/icon.svg`);
     assert.equal(org.contactPoint.url, "https://github.com/rohitg00/agentmemory/issues/new");
     for (const invented of ["address", "telephone", "email"]) {
       assert.equal(org[invented], undefined);

@@ -1,4 +1,4 @@
-import { CLI_BIN, CONTACT_URL, MAINTAINER, NPM_PACKAGE, NPM_URL, REPO_URL, SITE_URL } from "./site";
+import { CLI_BIN, CONTACT_URL, MAINTAINER, NPM_PACKAGE, NPM_URL, REPO_URL, SITE_ICON, SITE_URL } from "./site";
 import { POSTS, RESEARCH_DESCRIPTION, postAuthor, postUrl, type Post } from "./research";
 
 export const KEYWORDS = [
@@ -27,7 +27,7 @@ export function homeJsonLd(version: string, description: string) {
         "@id": ORG_ID,
         name: "agentmemory",
         url: SITE_URL,
-        logo: `${SITE_URL}/logo.svg`,
+        logo: `${SITE_URL}${SITE_ICON}`,
         sameAs,
         contactPoint: {
           "@type": "ContactPoint",
