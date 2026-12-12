@@ -111,7 +111,7 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 ## Current Stats (v0.9.35)
 
 - 54 MCP tools visible by default; `AGENTMEMORY_TOOLS=core` selects 9 essentials
-- 148 REST endpoints
+- 149 REST endpoints
 - 6 MCP resources, 3 MCP prompts
 - 12 hooks, 17 skills
 - 322+ iii functions

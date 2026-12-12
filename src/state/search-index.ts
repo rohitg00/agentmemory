@@ -52,6 +52,8 @@ export class SearchIndex {
   private readonly k1 = 1.2;
   private readonly b = 0.75;
 
+  constructor(private readonly options: { indexType?: boolean } = {}) {}
+
   add(obs: CompressedObservation, layer: SearchResultLayer = "observation", project?: string): void {
     this.invalidateAbsentRevision(obs.id);
     if (this.entries.has(obs.id)) this.remove(obs.id);
@@ -404,8 +406,8 @@ export class SearchIndex {
       ...obs.facts,
       ...obs.concepts,
       ...obs.files,
-      obs.type,
     ];
+    if (this.options.indexType !== false) parts.push(obs.type);
     if (obs.source?.userPrompt) {
       parts.push(obs.source.userPrompt.slice(0, USER_PROMPT_TERM_CAP));
     }
