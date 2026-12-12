@@ -32,7 +32,11 @@ session. Queries over 4,096 characters use reciprocal rank fusion across windows
 with a constant of 60. The runner checks the indexed session count and verifies
 the source and session of every hit before hydrating the original benchmark
 context. A fresh project isolates each history, including PersonaMem prefixes.
-The QA and retrieval loops restart their disposable host after 32 histories.
+The QA and retrieval loops restart their disposable host after 32 histories or
+8,388,608 imported text characters, whichever comes first. At that size a
+single history starts with an empty-project check. This builds the index as
+independent sessions arrive. The import includes this work in its timing.
+The query timeout, questions and evidence budget stay the same.
 
 Use `--adapter` on any individual QA runner or `--adapters` on the LongMemEval
 retrieval runner. The original defaults are unchanged. For example, after

@@ -82,6 +82,18 @@ function references(text: string, query: string): string[] {
   return [...names];
 }
 
+function compareRecords(a: WorkspaceRecord, b: WorkspaceRecord) {
+  return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+}
+
+function addSession(index: SearchIndex, sessionId: string, eligible: Passage[]) {
+  index.add({
+    id: sessionId, sessionId, type: "conversation", title: "",
+    narrative: eligible.map(p => p.summary ? p.summary + "\n" + p.content : p.content).join("\n"),
+    timestamp: eligible[0].date ?? "", facts: [], files: [], concepts: [], importance: 5,
+  });
+}
+
 export class EvidenceIndex {
   private readonly vectors = new WorkspaceVectors();
   private readonly index = new SearchIndex();
@@ -90,26 +102,42 @@ export class EvidenceIndex {
   private readonly sessions = new Map<string, Passage[]>();
   private readonly positions = new Map<string, number>();
 
+  private last?: WorkspaceRecord;
+
   constructor(records: WorkspaceRecord[]) {
-    const ordered = [...records].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-    for (const record of ordered) {
-      if (record.forgottenAt) continue;
-      for (const [message, row] of record.messages.entries()) {
-        const date = row.timestamp === undefined ? undefined : new Date(row.timestamp).toISOString();
-        for (const slice of slices(row.content)) {
-          const id = [record.id, message, slice.start].join(".");
-          const session = record.session;
-          const summary = message === 0 && slice.start === 0 ? record.summary : undefined;
-          const passage = { id, sourceId: record.id, session, author: record.author,
-            role: row.role, message, ...slice, ...(date && { date }), ...(summary && { summary }) };
-          this.passages.set(id, passage);
-          this.index.add({ id, sessionId: session, title: summary ?? "", narrative: slice.content, type: "conversation",
-            timestamp: date ?? record.createdAt, facts: [], files: [], concepts: [], importance: 5 });
-          const timeline = this.sessions.get(session) ?? [];
-          this.positions.set(id, timeline.length);
-          timeline.push(passage);
-          this.sessions.set(session, timeline);
-        }
+    for (const record of [...records].sort(compareRecords)) {
+      if (!record.forgottenAt) this.add(record);
+    }
+  }
+
+  // Only independent, ordered sessions preserve the same posting order and
+  // passage windows as a cold rebuild. Fall back to a rebuild for other writes.
+  append(record: WorkspaceRecord) {
+    if (record.forgottenAt || record.supersedes || this.sessions.has(record.session) ||
+        (this.last && compareRecords(this.last, record) >= 0)) return false;
+    this.add(record);
+    const timeline = this.sessions.get(record.session);
+    if (this.sessionIndex && timeline) addSession(this.sessionIndex, record.session, timeline);
+    return true;
+  }
+
+  private add(record: WorkspaceRecord) {
+    this.last = record;
+    for (const [message, row] of record.messages.entries()) {
+      const date = row.timestamp === undefined ? undefined : new Date(row.timestamp).toISOString();
+      for (const slice of slices(row.content)) {
+        const id = [record.id, message, slice.start].join(".");
+        const session = record.session;
+        const summary = message === 0 && slice.start === 0 ? record.summary : undefined;
+        const passage = { id, sourceId: record.id, session, author: record.author,
+          role: row.role, message, ...slice, ...(date && { date }), ...(summary && { summary }) };
+        this.passages.set(id, passage);
+        this.index.add({ id, sessionId: session, title: summary ?? "", narrative: slice.content, type: "conversation",
+          timestamp: date ?? record.createdAt, facts: [], files: [], concepts: [], importance: 5 });
+        const timeline = this.sessions.get(session) ?? [];
+        this.positions.set(id, timeline.length);
+        timeline.push(passage);
+        this.sessions.set(session, timeline);
       }
     }
   }
@@ -145,11 +173,7 @@ export class EvidenceIndex {
       for (const [sessionId, timeline] of this.sessions) {
         const eligible = timeline.filter(accepts);
         if (!eligible.length) continue;
-        index.add({
-          id: sessionId, sessionId, type: "conversation", title: "",
-          narrative: eligible.map(p => p.summary ? p.summary + "\n" + p.content : p.content).join("\n"),
-          timestamp: eligible[0].date ?? "", facts: [], files: [], concepts: [], importance: 5,
-        });
+        addSession(index, sessionId, eligible);
       }
       if (reusable) this.sessionIndex = index;
     }
@@ -195,6 +219,7 @@ export class EvidenceIndex {
   }
 
   search(query: string, limit: number, expand = true, filters: Filters = {}) {
+    if (filters.groupBy && !this.sessions.size) this.sessionIndex ??= new SearchIndex();
     const matches = scopeFilter(filters);
     const accepts = (id: string) => matches(this.passages.get(id)!);
     const count = filters.groupBy ? this.index.size : Math.max(20, limit * 2);

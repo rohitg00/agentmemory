@@ -143,12 +143,15 @@ export class WorkspaceCorpus {
   }
 }
 
+const MAX_HOST_CHARS = 8 * 1024 * 1024;
+
 export class WorkspaceAdapter implements Adapter<WorkspaceCorpus> {
   readonly name: string;
   private server?: LocalSandbox;
   private worker?: Awaited<ReturnType<typeof attachEmbedding>>;
   private readonly actor = identity("evaluation");
   private sequence = 0;
+  private retainedChars = 0;
 
   constructor(readonly mode: WorkspaceMode, private readonly start = () => startSandbox(), private readonly reuse = false) {
     this.name = "agentmemory-http-" + mode;
@@ -168,6 +171,11 @@ export class WorkspaceAdapter implements Adapter<WorkspaceCorpus> {
       const server = this.server;
       const project = "corpus-" + ++this.sequence;
       const state = new WorkspaceCorpus(this.mode, body => workspace(server, this.actor, { ...body, project }));
+      const chars = sessions.reduce((sum, session) => sum + session.content.length, 0);
+      this.retainedChars += chars;
+      // Check for an empty project and prime incremental indexing before a
+      // large import. Never use a benchmark question or answer as a warmup.
+      if (chars >= MAX_HOST_CHARS) await state.verify(0);
       await state.add(sessions);
       return state;
     } catch (error) {
@@ -181,7 +189,7 @@ export class WorkspaceAdapter implements Adapter<WorkspaceCorpus> {
   }
 
   async teardown() {
-    if (!this.reuse || this.sequence >= 32) await this.close();
+    if (!this.reuse || this.sequence >= 32 || this.retainedChars >= MAX_HOST_CHARS) await this.close();
   }
 
   async close() {
@@ -189,6 +197,7 @@ export class WorkspaceAdapter implements Adapter<WorkspaceCorpus> {
     this.worker = undefined;
     this.server = undefined;
     this.sequence = 0;
+    this.retainedChars = 0;
     try { await worker?.shutdown(); } finally { await server?.close(); }
   }
 }
