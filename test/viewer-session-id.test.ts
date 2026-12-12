@@ -277,6 +277,37 @@ describe("viewer session rendering", () => {
     await sandbox.switchTab("crystals", { id: "missing" });
     expect(view.innerHTML).toContain("Crystal not found");
     expect(view.innerHTML).not.toContain("data-crystal-id");
+    expect(view.innerHTML).not.toContain("crystal-retry");
+  });
+
+  it("retries a failed linked crystal without leaving its route or reloading the collection", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    sandbox.store.loaded.crystal = sandbox.store.loaded.lesson = true;
+    const paths: string[] = [];
+    const retry = pendingResponse();
+    sandbox.fetch = async (url: string) => {
+      paths.push(url);
+      return paths.length === 1 ? { ok: false, status: 503 } : retry.promise;
+    };
+    const id = "old / 1";
+    await sandbox.switchTab("crystals", { id });
+    await new Promise(resolve => setImmediate(resolve));
+    const view = getElement("view-crystals");
+    expect(view.innerHTML).toContain("Could not load this crystal");
+    expect(view.innerHTML).toContain('data-action="crystal-retry"');
+    expect(view.innerHTML).toContain('href="#crystals"');
+    sandbox.renderCrystals();
+    expect(paths).toHaveLength(1);
+    sandbox.handlePageAction("crystal-retry", getElement("retry"));
+    expect(view.innerHTML).toContain("Loading crystal");
+    expect(view.innerHTML).not.toContain("crystal-retry");
+    sandbox.renderCrystals();
+    retry.resolve({ ok: true, json: async () => ({ crystals: [{ id, narrative: "Recovered" }] }) });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(paths).toEqual([expect.stringContaining("crystals?crystalId=old%20%2F%201"), paths[0]]);
+    expect(sandbox.state.crystals.selectedId).toBe(id);
+    expect(view.innerHTML).toContain("Recovered");
+    expect(view.innerHTML).not.toContain("crystal-retry");
   });
 
   it("ignores a late crystal lookup after following a different link", async () => {

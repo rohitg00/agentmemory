@@ -7355,7 +7355,8 @@
         if (!state.crystals.lookup || state.crystals.lookup.id !== linkedId) loadLinkedCrystal(linkedId);
         var lookup = state.crystals.lookup;
         var message = lookup.loading ? 'Loading crystal…' : lookup.failed ? 'Could not load this crystal.' : 'Crystal not found.';
-        setViewHtml(el, '<div class="mem-note" role="status">' + message + ' <a href="#crystals">All crystals</a></div>');
+        if (lookup.failed) message += ' <button type="button" class="btn" data-action="crystal-retry">Retry</button>';
+        setViewHtml(el, '<div class="mem-note' + (lookup.failed ? ' err' : '') + '" role="status">' + message + ' <a href="#crystals">All crystals</a></div>');
         return;
       }
       var all = sortByTimeDesc(entityList('crystal'), ['createdAt', 'updatedAt']);
@@ -7436,6 +7437,11 @@
     }
 
     function handlePageAction(action, target) {
+      if (action === 'crystal-retry' && state.crystals.lookup && state.crystals.lookup.failed) {
+        state.crystals.lookup = null;
+        renderCrystals();
+        return true;
+      }
       if (action === 'crystal-more') {
         target.disabled = true;
         state.crystals.limit += 100;
