@@ -418,6 +418,12 @@ export function registerCaptureFunctions(
         if (ownsObservation && done.state !== "deleted" && done.sessionForgetEpoch === epoch) {
           const stored = await storedObservation(done);
           if (stored === null) {
+            // A repaired bound capture must still prove ownership from the supplied
+            // timestamp and the receipt. Never rewrite the hook time to fit an old ID.
+            if (session?.codexNativeCapture && (done.eventId !== eventId ||
+                observationIdFor(key, payload.timestamp, Date.parse(done.acceptedAt)) !== done.observationId)) {
+              return { result: { status: "rejected", eventId, error: "Capture does not match the missing observation", retryable: false } };
+            }
             logger.warn("capture event was marked stored but its observation is missing, storing it again", {
               eventId,
               observationId: done.observationId,

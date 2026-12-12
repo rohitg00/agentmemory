@@ -244,6 +244,29 @@ describe("Export/Import Functions", () => {
     }
   });
 
+  it.each([
+    ["1910-01-01T00:00:00Z", "2026-12-12T08:00:01Z"],
+    ["2026-12-12T08:00:00Z", "2026-12-12T08:00:01Z"],
+    ["2026-12-12T08:00:00Z", "1910-01-01T00:00:00Z"],
+  ])("rejects missing row recovery when %s becomes an incompatible %s", async (first, later) => {
+    const s = passiveStore();
+    await s.load(legacyBackup);
+    const send = (at: string) => s.tool(legacySession, "renamed-project", "missing-tool-event", at);
+    const id = (await send(first)).body.observationId;
+    const sessionId = legacySession.id;
+    const scope = KV.observations(sessionId);
+    const key = (await s.kv.get(scope, id)).captureKey;
+    const event = () => s.kv.get(captureEventScope(key), key);
+    const original = await event();
+    await s.kv.delete(scope, id);
+    expect(await send(later)).toMatchObject({ status_code: 422, body: { retryable: false } });
+    expect(await event()).toEqual(original);
+    expect(await s.kv.count(KV.captureInbox)).toBe(0);
+    expect(await s.kv.count(scope)).toBe(0);
+    expect((await send(first)).body.observationId).toBe(id);
+    expect(await s.sdk.trigger("mem::forget", { sessionId, observationIds: [id] })).toMatchObject({ deleted: 1, failed: 0 });
+  });
+
   it("does not reassign a passive binding on session start", async () => {
     const src = passiveStore();
     await src.load(legacyBackup);
