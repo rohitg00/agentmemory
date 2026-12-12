@@ -95,6 +95,19 @@ describe("smart search scoped ranking", () => {
     expect(f.searchFn).toHaveBeenCalledTimes(6);
   });
 
+  it("retries literal terms only when project checks remove the keyword hits", async () => {
+    const f = fixture();
+    await f.add("obs_a", "ses_a", "alpha", "agent-a", "Schedule a job with at");
+    await f.add("obs_b", "ses_b", "beta", "agent-a", "use");
+    const question = { query: "How do I use at?", project: "alpha", targetLayer: "observation" };
+    expect(await f.query(question)).toEqual(["obs_a"]);
+    expect(f.searchFn).toHaveBeenCalledTimes(2);
+    expect(f.searchFn.mock.calls[1][4]).toMatchObject({ literalFallback: true });
+    await f.add("obs_c", "ses_a", "alpha", "agent-a", "use");
+    expect(await f.query(question)).toEqual(["obs_c"]);
+    expect(f.searchFn).toHaveBeenCalledTimes(3);
+  });
+
   it("completes a page that the first window left one row short", async () => {
     const f = fixture();
     for (let i = 0; i < 181; i++) await f.add(`obs_b_${i}`, `ses_b_${i}`, "beta", "agent-b", "deploy rollback");

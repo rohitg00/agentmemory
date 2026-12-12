@@ -218,6 +218,31 @@ describe("Export/Import Functions", () => {
     expect(memHit.some((r) => r.obsId === "mem_imported")).toBe(true);
   });
 
+  it.each([KV.memories, KV.semantic])("indexes committed changes when a later %s write fails", async scope => {
+    const original = { ...testMemory, project: "old", agentId: "first" };
+    const payload = { version: VERSION, exportedAt: testMemory.createdAt,
+      sessions: [], observations: {}, memories: [original], summaries: [] };
+    const merge = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "merge" });
+    await merge(payload);
+    const index = getSearchIndex();
+    const hits = (project: string, agent: string) =>
+      index.search("tokens", 5, "memory", index.scopeFilter(project, agent)).map(h => h.obsId);
+    expect(hits("old", "first")).toEqual([original.id]);
+    const moved = { ...original, project: "new", agentId: "second" };
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (bucket, key, value) => {
+      if (bucket === scope && key === "failed") throw new Error("write failed");
+      return write(bucket, key, value);
+    });
+    const sibling = { ...original, id: "failed" };
+    await expect(merge({ ...payload, memories: scope === KV.memories ? [moved, sibling] : [moved],
+      semanticMemories: [{ id: "failed" }] })).rejects.toThrow("write failed");
+    expect(await kv.get(KV.memories, moved.id)).toMatchObject({ project: "new", agentId: "second" });
+    expect(hits("new", "second")).toEqual([original.id]);
+    expect(hits("old", "first")).toEqual([]);
+    expect(index.has("failed")).toBe(false);
+  });
+
   it("rejects an import that repeats a memory id before any write", async () => {
     const exportData: ExportData = {
       version: "0.3.0",

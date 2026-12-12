@@ -461,7 +461,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         .map((id) => `obs:${id}`);
       const indexObs: CompressedObservation[] = [];
       const indexMems: Memory[] = [];
-      const preflightError = await withKeyedLocks(sessionKeys, async () => {
+      const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
@@ -630,28 +630,43 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         return null;
       });
-      if (preflightError) return preflightError;
+      try {
+        const preflightError = await writeSessions();
+        if (preflightError) return preflightError;
 
-      await runChunked(importData.memories, async (memory) => {
-        if (strategy === "skip") {
-          const existing = await kv
-            .get<Memory>(KV.memories, memory.id)
-            .catch(() => null);
-          if (existing) {
-            stats.skipped++;
-            return;
+        await runChunked(importData.memories, async (memory) => {
+          if (strategy === "skip") {
+            const existing = await kv
+              .get<Memory>(KV.memories, memory.id)
+              .catch(() => null);
+            if (existing) {
+              stats.skipped++;
+              return;
+            }
+          }
+          // Older exports + hand-edited dumps can omit this field.
+          if (!Array.isArray(memory.sessionIds)) {
+            memory.sessionIds = [];
+          }
+          memory.origin = importOrigin(memory.origin, memory.createdAt);
+          await kv.set(KV.memories, memory.id, memory);
+          stats.memories++;
+          if (memory.isLatest === false) unindexMemory(memory.id);
+          else indexMems.push(memory);
+        });
+      } finally {
+        // runChunked settles sibling writes before throwing. Refresh only
+        // committed rows, even if the rest of the import will not finish.
+        if (indexObs.length || indexMems.length) {
+          try {
+            await indexRecords(indexObs, indexMems);
+          } catch (err) {
+            logger.warn("Import indexing failed; restart rebuild will recover", {
+              error: err instanceof Error ? err.message : String(err),
+            });
           }
         }
-        // Older exports + hand-edited dumps can omit this field.
-        if (!Array.isArray(memory.sessionIds)) {
-          memory.sessionIds = [];
-        }
-        memory.origin = importOrigin(memory.origin, memory.createdAt);
-        await kv.set(KV.memories, memory.id, memory);
-        stats.memories++;
-        if (memory.isLatest === false) unindexMemory(memory.id);
-        else indexMems.push(memory);
-      });
+      }
 
       if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
         const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
@@ -812,23 +827,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
           }
           await kv.set(KV.accessLog, log.memoryId, log);
-        });
-      }
-
-      // Imported rows are now in KV but invisible to search: the boot
-      // rebuild gate only fires when BM25 is empty, so on any existing
-      // install (non-empty persisted index) imported observations and
-      // memories never surface via mem::search / smart-search until a
-      // manual rebuild. Add them to BM25 (synchronous) and enqueue the
-      // vector embeddings in batches (one embedBatch call per chunk)
-      // rather than one giant Promise.all over 500k docs. Indexing
-      // failures are logged, not fatal — the KV writes already committed
-      // and the restart rebuild is the backstop.
-      try {
-        await indexRecords(indexObs, indexMems);
-      } catch (err) {
-        logger.warn("Import indexing failed; restart rebuild will recover", {
-          error: err instanceof Error ? err.message : String(err),
         });
       }
 
