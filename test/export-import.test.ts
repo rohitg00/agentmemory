@@ -191,17 +191,17 @@ describe("Export/Import Functions", () => {
     registerExportImportFunction(sdk as never, kv as never);
     registerRememberFunction(sdk as never, kv as never);
     registerObserveFunction(sdk as never, kv as never);
-    registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+    const controller = registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
     registerApiTriggers(sdk as never, kv as never);
     sdk.registerFunction("mem::context", () => ({ context: "" }));
     return {
-      kv, sdk,
+      kv, sdk, controller,
       load: (exportData: object) => sdk.trigger("mem::import", { strategy: "skip", exportData }),
       save: () => sdk.trigger("mem::export", {}),
       forget: () => sdk.trigger("mem::forget", { sessionId: legacySession.id }),
-      tool: (session: Session, project = session.project, eventId?: string) => sdk.trigger("api::observe", { body: {
+      tool: (session: Session, project = session.project, eventId?: string, timestamp = "2026-12-12T08:02:00Z") => sdk.trigger("api::observe", { body: {
         sessionId: session.id, project, cwd: session.cwd, eventId, hookType: "post_tool_use",
-        timestamp: "2026-12-12T08:02:00Z", data: { tool_name: "SyntheticTool", tool_input: "input", tool_output: "result" },
+        timestamp, data: { tool_name: "SyntheticTool", tool_input: "input", tool_output: "result" },
       } }),
     };
   }
@@ -513,6 +513,103 @@ describe("Export/Import Functions", () => {
     expect(await dest.sdk.trigger("mem::capture-retry", { all: true })).toMatchObject({ recovered: 1, dead: 0 });
     expect(await dest.kv.count(KV.captureInbox)).toBe(0);
     expect((await dest.save()).observations[id]).toHaveLength(3);
+  });
+
+  it.each([
+    "live", "interrupted", "expired again", "owner first", "owner during retry", "owner after expiry", "owner is a prompt",
+  ])("forgets both rows after receipt expiry (%s)", async state => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T08:02:00Z") });
+    vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
+    try {
+      const s = passiveStore();
+      const { id: sessionId, project } = legacySession;
+      const event = "reused-tool-event";
+      const scope = KV.observations(sessionId);
+      expect(await s.load(legacyBackup)).toMatchObject({ success: true });
+      const first = (await s.tool(legacySession, project, event)).body.observationId;
+      vi.setSystemTime(Date.now() + 3601_000);
+      expect(await s.controller.prune()).toBe(1);
+      const timestamp = new Date().toISOString();
+      const next = state === "owner is a prompt"
+        ? await s.sdk.trigger("api::observe", { body: {
+          sessionId, project, cwd: legacySession.cwd, eventId: event, timestamp,
+          hookType: "prompt_submit", data: { prompt: "same key on a new prompt" },
+        } })
+        : await s.tool(legacySession, project, event, timestamp);
+      const last = next.body.observationId;
+      const rows = await s.kv.list<CompressedObservation>(scope);
+      expect(rows.map(row => row.id)).toEqual([first, last]);
+      const key = rows[0]!.captureKey!;
+      expect(rows[1]!.captureKey).toBe(key);
+      const receipts = captureEventScope(key);
+      const receipt = await s.kv.get<object>(receipts, key);
+      expect(receipt).toMatchObject({ sessionId, project, observationId: last });
+      expect(await s.sdk.trigger("mem::forget", { sessionId, observationIds: [first] }))
+        .toMatchObject({ success: false, deleted: 0 });
+      for (const change of [{ project: "other" }, { sessionId: "other" }, { observationId: "other" }]) {
+        const foreign = { ...receipt, ...change };
+        await s.kv.set(receipts, key, foreign);
+        expect(await s.forget()).toMatchObject({ success: false, deleted: 0 });
+        expect(await s.kv.get(receipts, key)).toEqual(foreign);
+        expect(await s.kv.list(scope)).toEqual(rows);
+        expect(await s.kv.get(KV.captureSessionForgets, sessionId)).toBeNull();
+      }
+      await s.kv.set(receipts, key, receipt);
+      const expired = state === "expired again" || state === "owner after expiry";
+      if (expired) {
+        vi.setSystemTime(Date.now() + 3601_000);
+        expect(await s.controller.prune()).toBe(1);
+      }
+      if (state === "interrupted" || state === "owner during retry") {
+        const remove = s.kv.delete;
+        s.kv.delete = async (group, id) => {
+          if (group === scope && id === first) throw Error("older row unavailable");
+          await remove(group, id);
+        };
+        expect(await s.forget()).toMatchObject({ success: false, failed: 1 });
+        expect(await s.kv.get(KV.captureSessionForgets, sessionId)).toMatchObject({ pending: true });
+        s.kv.delete = remove;
+      }
+      if (state.startsWith("owner")) {
+        const snapshot = async () => ({
+          header: await s.kv.get(KV.sessions, sessionId), rows: await s.kv.list(scope),
+          receipt: await s.kv.get(receipts, key), marker: await s.kv.get(KV.captureSessionForgets, sessionId),
+        });
+        const before = structuredClone(await snapshot());
+        expect(before.rows).toEqual(rows);
+        const individual = await s.sdk.trigger("mem::forget", { sessionId, observationIds: [last] });
+        expect(individual).toMatchObject({ success: false, deleted: 0, failed: 1 });
+        expect(await snapshot()).toEqual(before);
+      }
+      expect(await s.forget()).toMatchObject({ success: true, deleted: 3 });
+      expect(await s.kv.count(scope)).toBe(0);
+      const owner = expired ? { key, sessionId, project, observationId: first } : receipt;
+      expect(await s.kv.get(receipts, key)).toMatchObject({ ...owner, state: "deleted" });
+      expect((await s.save()).codexCaptureExclusions).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("reports a failed initial binding read without starting a session forget", async () => {
+    const s = passiveStore();
+    const id = legacySession.id;
+    await s.load(legacyBackup);
+    const get = s.kv.get;
+    s.kv.get = async (scope, key) => {
+      if (scope === KV.sessions && key === id) {
+        s.kv.get = get;
+        throw Error("binding read failed");
+      }
+      return get(scope, key);
+    };
+    expect(await s.forget()).toMatchObject({
+      success: false, deleted: 0, failed: 1, failures: [{ id, error: "delete_failed" }],
+    });
+    expect(await get(KV.sessions, id)).toMatchObject({ id, codexNativeCapture: legacyBinding });
+    expect(await get(KV.captureSessionForgets, id)).toBeNull();
+    expect(await s.forget()).toMatchObject({ success: true, deleted: 1 });
   });
 
   it("forgets a passive binding after a project rename only for the captured tool event", async () => {
