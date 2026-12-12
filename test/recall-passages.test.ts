@@ -116,6 +116,24 @@ describe("budgeted narrative passages", () => {
     expect(pack([row], 170, "canary deploy").text).toContain("starts Friday");
   });
 
+  it("finds a URL path after a hostname without accepting a longer endpoint", () => {
+    const row = note("a", "API users call /api/usersExtra. " + padding + "GET https://example.com/api/users returns accounts.");
+    expect(pack([row], 170, "/api/users").text).toContain("returns accounts");
+  });
+
+  it("prefers exact query terms when two passages cover the same stems", () => {
+    const row = note("a", "The users handler returns a list. " + padding + "The user handler returns one profile.");
+    expect(pack([row], 170, "What does the user handler return?").text).toContain("one profile");
+  });
+
+  it("preserves stop words inside code phrases and falls back when the phrase is missing", () => {
+    const row = note("a", "Use const for variables. " + padding + "Use `as const` to preserve literal types.");
+    for (const query of ["What does `as const` do?", 'What does "as const" do?']) {
+      expect(pack([row], 170, query).text).toContain("literal types");
+    }
+    expect(pack([row], 170, "What does `unknown` mean for literal types?").text).toContain("literal types");
+  });
+
   it.each(["C++", "C#"])("keeps a literal %s query visible even without long words", (query) => {
     const row = note("a", padding + "Use " + query + " for the runtime.");
     expect(pack([row], 170, query.toLowerCase()).text).toContain("for the runtime");

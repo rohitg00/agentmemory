@@ -100,49 +100,75 @@ function passageFrequencies(text: string, words: Set<string>): Map<string, numbe
   }
 }
 
+function literalCenter(text: string, phrase: string, width: number): number | undefined {
+  if (!phrase || phrase.length > Math.min(width, 1024)) return;
+  const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const segmented = !hasCjk(phrase);
+  const left = segmented && /^[\p{L}\p{N}_]/u.test(phrase) ? "(?<![\\p{L}\\p{N}_])" : "";
+  const right = segmented && /[\p{L}\p{N}_]$/u.test(phrase) ? "(?![\\p{L}\\p{N}_])" : "";
+  const match = new RegExp(left + literal + right, "iu").exec(text);
+  if (match) return match.index + Math.floor(match[0].length / 2);
+}
+
 function excerptCenter(text: string, query: string, width: number): number {
   const phrase = query.trim();
   if (!phrase) return 0;
-  if (phrase.length <= Math.min(width, 1024)) {
-    const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const pattern = hasCjk(phrase) ? literal : "(?<![\\p{L}\\p{N}_])" + literal + "(?![\\p{L}\\p{N}_])";
-    const match = new RegExp(pattern, "iu").exec(text);
-    if (match) return match.index + Math.floor(match[0].length / 2);
-  }
+  const literal = literalCenter(text, phrase, width);
+  if (literal !== undefined) return literal;
 
   const bounded = phrase.slice(0, 1024);
+  const quoted = bounded.matchAll(/(?<![\p{L}\p{N}_])(["'`])(.+?)\1(?![\p{L}\p{N}_])/gu);
+  for (const match of Array.from(quoted).slice(0, 4)) {
+    const center = literalCenter(text, match[2].trim(), width);
+    if (center !== undefined) return center;
+  }
+
   const keywords = queryKeywords(bounded);
   const terms = (keywords.length ? keywords.join(" ") : bounded).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const words = new Set(terms.filter(word => word.length > 1).slice(0, 32).map(stem));
+  const forms = new Set(terms.filter(word => word.length > 1).slice(0, 32));
+  const words = new Set(Array.from(forms, stem));
   if (!words.size) return 0;
 
   // Score distinct terms in a sliding window. Repetition of one word should
   // not bury a short passage that matches the rest of the query.
   const frequencies = passageFrequencies(text, words);
   const latest = new Map<string, number>();
+  const latestExact = new Map<string, number>();
   let best = 0;
+  let bestExact = 0;
   let center = 0;
   for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-    const word = stem(match[0].toLowerCase());
+    const form = match[0].toLowerCase();
+    const word = stem(form);
     if (!words.has(word)) continue;
     const end = match.index + match[0].length;
     latest.set(word, match.index);
+    if (forms.has(form)) latestExact.set(word, match.index);
     let start = match.index;
     let score = 0;
+    let exact = 0;
     let weightedPosition = 0;
-    for (const [term, at] of latest) {
-      if (end - at > width) latest.delete(term);
-      else {
-        start = Math.min(start, at);
-        const weight = frequencies ? term.length / Math.sqrt(frequencies.get(term)!) : term.length;
-        score += weight;
-        if (frequencies) weightedPosition += weight * (at + term.length / 2);
+    for (const [term, last] of latest) {
+      if (end - last > width) {
+        latest.delete(term);
+        continue;
       }
+      let at = last;
+      const position = latestExact.get(term);
+      if (position !== undefined && end - position <= width) {
+        at = position;
+        exact++;
+      }
+      start = Math.min(start, at);
+      const weight = frequencies ? term.length / Math.sqrt(frequencies.get(term)!) : term.length;
+      score += weight;
+      if (frequencies) weightedPosition += weight * (at + term.length / 2);
     }
-    if (score > best) {
+    if (score > best || (score === best && exact > bestExact)) {
       best = score;
+      bestExact = exact;
       center = Math.floor(frequencies ? weightedPosition / score : (start + end) / 2);
-      if (latest.size === (frequencies?.size ?? words.size)) break;
+      if (exact === (frequencies?.size ?? words.size)) break;
     }
   }
   return center;
