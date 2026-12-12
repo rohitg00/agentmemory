@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,000+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,800+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -316,7 +316,7 @@ Anılar varsayılan olarak deponun dışında tutulur:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Örnek 0, mevcut `./data/state_store.db` deposunu yeniden kullanır. `--data-dir <path>` veya `AGENTMEMORY_DATA_DIR` ile başka dizin seçin. Yeniden başlatma ve yükseltmelerde aynı dizini koruyun.
+Örnek 0, mevcut `./data/state_store.db` deposunu yalnızca platform dizininde oturum veya anı olmadığı sürece yeniden kullanır; bunlar oluştuğunda platform dizini kullanılır ve CLI başlangıçta uyarır. `--data-dir <path>` veya `AGENTMEMORY_DATA_DIR` ile başka dizin seçin. Yeniden başlatma ve yükseltmelerde aynı dizini koruyun.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main
@@ -665,7 +665,7 @@ npm install && npm run build && npm start
 
 ### Windows
 
-agentmemory Windows 10/11’de çalışır. WSL2 Linux yolunu izleyerek engine’i otomatik kurabilir. Yerel Windows da sabitlenmiş iii-engine v0.26.0’ı otomatik kurar: CLI Windows ZIP’ini indirir, SHA-256 değerini doğrular ve `iii.exe` dosyasını `%USERPROFILE%\.agentmemory\bin` dizinine açar. Bu başarısız olursa arşivi [iii v0.26.0 sürüm sayfasından](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0) indirin, checksum’u doğrulayın ve `iii.exe` dosyasını aynı dizine açın.
+agentmemory Windows 10/11’de çalışır. WSL2 Linux yolunu izleyerek engine’i otomatik kurabilir. Yerel Windows’ta iii-engine v0.26.0 elle kurulmalıdır: arşivi [iii v0.26.0 sürüm sayfasından](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0) indirin, checksum’u doğrulayın ve `iii.exe` dosyasını `PATH` üzerine koyun. CLI Windows ZIP’ini otomatik açmaz
 
 Yerel Windows’ta otomatik MCP yapılandırması yalnızca `agentmemory connect copilot-cli` için vardır; diğerleri için [Other agents](#other-agents) bölümünü kullanın. WSL’de `connect` yalnızca hedef agent aynı WSL ortamındaysa çalıştırılmalıdır
 
@@ -1161,7 +1161,7 @@ Tam [`.env.example`](../.env.example) sağlayıcıları, kayıt filtrelerini, sa
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-api.svg"><img src="../assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-`3111` portunda 147 endpoint. REST API, varsayılan olarak `127.0.0.1`'e bağlanır. Korumalı endpoint'ler `Authorization: Bearer <secret>` gerektirir ve mesh sync endpoint'leri her iki peer'da da açıkça ayarlanmış bir `AGENTMEMORY_SECRET` gerektirir.
+`3111` portunda 148 endpoint. REST API, varsayılan olarak `127.0.0.1`'e bağlanır. Korumalı endpoint'ler `Authorization: Bearer <secret>` gerektirir ve mesh sync endpoint'leri her iki peer'da da açıkça ayarlanmış bir `AGENTMEMORY_SECRET` gerektirir.
 
 **Kimlik doğrulama varsayılan olarak açıktır.** `AGENTMEMORY_SECRET` ayarlanmamışsa CLI ilk başlatmada `~/.agentmemory/secret` dosyasında `0600` izinleriyle rastgele bir sır oluşturur ve seçilen veri dizinine de kopyalar. Paketli istemciler yerel sunucuya bağlanırken buradan okur; secret yalnız loopback URL’lerine (`localhost`, `127.0.0.0/8`, `::1`) gönderilir. Uzak istemciler secret’ı kendi ortamında sağlamalıdır. Docker self-host ve `deploy/` kendi secret’larını üretir. API’yi elle çağırmak için:
 
@@ -1243,7 +1243,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,000+ tests
+npm test                  # 5,800+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

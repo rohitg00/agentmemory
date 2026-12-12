@@ -6,6 +6,10 @@ user-invocable: false
 
 This skill indexes agentmemory's MCP tools. Use the connected server's tool inventory and schemas; a native memory provider may expose a smaller set under different names. Hermes and OpenClaw skills that need the full surface require a separate MCP connection to the running daemon. For Pi and OMP, connect with `--with-mcp` to enable the broader workflows. Pi exposes MCP names with an `mcp__agentmemory__` prefix; OMP exposes MCP operations as `xd://mcp__agentmemory_<tool>` devices through its `write` tool.
 
+## Transports
+
+The same tools are reachable two ways. The stdio bridge (`npx -y @agentmemory/mcp`, written by `agentmemory connect`) suits hosts that start a local process. Hosts that connect by URL use MCP Streamable HTTP at `http://localhost:3111/agentmemory/mcp` with `Authorization: Bearer <secret>`; it accepts the `initialize` handshake and stateless per-request metadata, and answers each request with one JSON response. If the stdio bridge exits, the reason is in `mcp-crash.log` in the data directory.
+
 ## Quick start
 
 Save then recall:

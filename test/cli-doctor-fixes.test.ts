@@ -264,7 +264,26 @@ describe("doctor v2 diagnostic catalog", () => {
     it("keeps the agent-sdk label when the only key is reserved for embeddings", async () => {
       expect(
         await statusFor(
-          { OPENAI_API_KEY: "sk-real-openai-key", OPENAI_API_KEY_FOR_LLM: "false" },
+          { OPENAI_API_KEY: "sk-real-openai-key", EMBEDDING_PROVIDER: "openai" },
+          { AGENTMEMORY_ALLOW_AGENT_SDK: "true" },
+        ),
+      ).toEqual({ ok: true, detail: "agent-sdk fallback, no API key" });
+    });
+
+    it("refuses to pick agent-sdk over an unclaimed LLM key and names both choices", async () => {
+      const result = await statusFor(
+        { OPENAI_API_KEY: "sk-real-openai-key", OPENAI_BASE_URL: "https://api.deepseek.com" },
+        { AGENTMEMORY_ALLOW_AGENT_SDK: "true" },
+      );
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain("AGENTMEMORY_LLM_PROVIDER=openai");
+      expect(result.detail).toContain("AGENTMEMORY_LLM_PROVIDER=agent-sdk");
+    });
+
+    it("uses agent-sdk when it is selected explicitly next to another key", async () => {
+      expect(
+        await statusFor(
+          { OPENAI_API_KEY: "sk-real-openai-key", AGENTMEMORY_LLM_PROVIDER: "agent-sdk" },
           { AGENTMEMORY_ALLOW_AGENT_SDK: "true" },
         ),
       ).toEqual({ ok: true, detail: "agent-sdk fallback, no API key" });
@@ -437,6 +456,17 @@ describe("doctor v2 diagnostic catalog", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it("does not start the engine when the version fix could not stop the old one", async () => {
+    const start = vi.fn(async () => ({ ok: true, message: "started" }));
+    const diagnostics = buildDiagnostics(stubEffects({
+      runStop: async () => ({ ok: false, message: "Refusing to signal pid 4242 com.docker.backend" }),
+      runStart: start,
+    }));
+    const check = diagnostics.find((d) => d.id === "engine-version-mismatch")!;
+    const result = await check.fix(stubCtx());
+    expect(result).toEqual({ ok: false, message: "Refusing to signal pid 4242 com.docker.backend" });
+    expect(start).not.toHaveBeenCalled();
+  });
   it("does not infer an external engine version from a pinned private install", async () => {
     const install = vi.fn(async () => ({ ok: true }));
     const stop = vi.fn(async () => ({ ok: true }));

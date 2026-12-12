@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,000+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,800+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -306,7 +306,7 @@ agentmemory는 hook, MCP, REST API를 지원하는 모든 에이전트와 호환
 
 ### 데이터 저장
 
-메모리는 기본적으로 저장소 밖에 보관됩니다. 인스턴스 0은 기존 `./data/state_store.db`를 재사용합니다. `--data-dir <path>` 또는 `AGENTMEMORY_DATA_DIR`로 위치를 지정하고, 재시작과 업그레이드 때도 같은 디렉터리를 사용하세요.
+메모리는 기본적으로 저장소 밖에 보관됩니다. 인스턴스 0은 플랫폼 디렉터리에 세션이나 메모리가 없는 동안에만 기존 `./data/state_store.db`를 재사용합니다. 세션이나 메모리가 생기면 플랫폼 디렉터리를 사용하고 CLI가 시작할 때 경고합니다. `--data-dir <path>` 또는 `AGENTMEMORY_DATA_DIR`로 위치를 지정하고, 재시작과 업그레이드 때도 같은 디렉터리를 사용하세요.
 
 | 플랫폼 | 데이터 디렉터리 |
 |---|---|
@@ -656,7 +656,7 @@ npm install && npm run build && npm start
 
 ### Windows
 
-agentmemory는 Windows 10/11에서 실행됩니다. WSL2는 Linux 경로를 따르며 고정 엔진을 자동 설치할 수 있습니다. 네이티브 Windows에서도 고정된 iii-engine v0.26.0이 자동 설치됩니다: CLI가 Windows ZIP을 다운로드하고 SHA-256을 확인한 뒤 `iii.exe`를 `%USERPROFILE%\.agentmemory\bin`에 압축 해제합니다. 실패하면 [iii v0.26.0 릴리스 페이지](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0)에서 맞는 아카이브를 다운로드하고 checksum을 확인한 뒤 `iii.exe`를 같은 디렉터리에 압축 해제하십시오.
+agentmemory는 Windows 10/11에서 실행됩니다. WSL2는 Linux 경로를 따르며 고정 엔진을 자동 설치할 수 있습니다. 네이티브 Windows에서는 고정된 iii-engine v0.26.0 바이너리를 수동 설치하십시오: [iii v0.26.0 릴리스 페이지](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0)에서 맞는 아카이브를 다운로드하고 checksum을 확인한 뒤 `iii.exe`를 `PATH`에 두십시오(예: `%USERPROFILE%\.local\bin\iii.exe`). CLI는 Windows ZIP을 자동으로 압축 해제하지 않습니다.
 
 네이티브 Windows 자동 MCP 연결은 `agentmemory connect copilot-cli`만 지원합니다. 다른 네이티브 Windows 에이전트는 [다른 에이전트](#other-agents)의 수동 MCP 블록을 사용하십시오. 대상 에이전트도 같은 WSL 환경에 설치된 경우에만 WSL에서 `connect`를 실행하십시오.
 
@@ -1175,7 +1175,7 @@ EMBEDDING_PROVIDER=local
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-api.svg"><img src="../assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-포트 `3111`의 엔드포인트 147개. REST API는 기본적으로 `127.0.0.1`에 바인딩됩니다. 보호된 엔드포인트는 `Authorization: Bearer <secret>`을 요구하며, mesh sync 엔드포인트는 양쪽 피어 모두에 `AGENTMEMORY_SECRET`이 명시적으로 설정되어 있어야 합니다.
+포트 `3111`의 엔드포인트 148개. REST API는 기본적으로 `127.0.0.1`에 바인딩됩니다. 보호된 엔드포인트는 `Authorization: Bearer <secret>`을 요구하며, mesh sync 엔드포인트는 양쪽 피어 모두에 `AGENTMEMORY_SECRET`이 명시적으로 설정되어 있어야 합니다.
 
 인증은 기본적으로 활성화됩니다. `AGENTMEMORY_SECRET`이 없으면 CLI가 처음 시작할 때 임의의 비밀값을 `~/.agentmemory/secret`에 저장하고 선택한 데이터 디렉터리의 `secret`에도 복사합니다. 권한은 `0600`입니다. 번들 클라이언트는 로컬 연결 시 이 공통 파일을 우선하며 저장된 비밀값은 루프백 URL에만 보냅니다. 명시적인 `AGENTMEMORY_SECRET`이 우선하고 원격 클라이언트는 환경 변수로 설정해야 합니다. Docker 배포는 자체 비밀값을 생성합니다.
 
@@ -1256,7 +1256,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,000+ tests
+npm test                  # 5,800+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

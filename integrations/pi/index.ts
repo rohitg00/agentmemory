@@ -1,6 +1,6 @@
 import { deriveEventId } from "../../src/capture/event-id.js";
 import { generateId } from "../../src/state/schema.js";
-import { scrubRecord } from "../../src/functions/privacy.js";
+import { scrubRecord, stripPrivateData } from "../../src/functions/privacy.js";
 import { cleanCapture, createCapture } from "../../src/capture/client.js";
 import { shouldCaptureTool, captureOutputMax, truncateCaptureOutput, preCompactBudget } from "../../src/hooks/_capture-filter.js";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
+import { validateHeaderValue } from "node:http";
 import { guardPlaintextBearerAuth, resolveSecret } from "./security.js";
 
 function repositoryRoot(dir: string, top: string, gitDir?: string, commonDir?: string): string {
@@ -20,21 +21,31 @@ function repositoryRoot(dir: string, top: string, gitDir?: string, commonDir?: s
 
 type TextBlock = { type?: string; text?: string };
 type AssistantMessage = { role?: string; content?: unknown };
+type SearchObservation = {
+  title?: string;
+  narrative?: string;
+  type?: string;
+};
 type SmartSearchResult = {
+  obsId?: string;
+  layer?: string;
   title?: string;
   narrative?: string;
   type?: string;
   combinedScore?: number;
   score?: number;
-  observation?: {
-    title?: string;
-    narrative?: string;
-    type?: string;
-  };
+  observation?: SearchObservation;
 };
 type SmartSearchResponse = {
   results?: SmartSearchResult[];
   lessons?: { lessonId?: string; content: string; score: number }[];
+};
+type ExpandedSearchResponse = {
+  results?: { obsId?: string; observation?: SearchObservation }[];
+};
+type Recall = {
+  results: SmartSearchResult[];
+  lessons: NonNullable<SmartSearchResponse["lessons"]>;
 };
 
 type HealthResponse = {
@@ -99,25 +110,207 @@ function formatLessons(lessons: NonNullable<SmartSearchResponse["lessons"]>): st
   ].join("\n");
 }
 
-async function requestAgentMemory(pathname: string, options: { method?: "GET" | "POST"; body?: unknown; timeoutMs?: number } = {}) {
-  const baseUrl = getBaseUrl();
-  const secret = resolveSecret(baseUrl, process.env.AGENTMEMORY_SECRET);
+async function requestAgentMemory(pathname: string, options: {
+  method?: "GET" | "POST";
+  body?: unknown;
+  timeoutMs?: number;
+  probe?: { baseUrl: string; secret: string };
+} = {}) {
+  const baseUrl = options.probe?.baseUrl ?? getBaseUrl();
+  const secret = options.probe?.secret ?? resolveSecret(baseUrl, process.env.AGENTMEMORY_SECRET);
   try {
     guardPlaintextBearerAuth(baseUrl, secret);
     const response = await fetch(`${baseUrl}/agentmemory/${pathname}`, {
       method: options.method || "POST",
-      redirect: "error",
+      redirect: options.probe ? "manual" : "error",
       headers: { ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}), ...(secret ? { Authorization: `Bearer ${secret}` } : {}) },
       body: options.body !== undefined ? JSON.stringify(scrubRecord(options.body, { scrubKeys: true })) : undefined,
       signal: AbortSignal.timeout(options.timeoutMs ?? 3000),
     });
-    return { status: response.status, body: await response.json().catch(() => null) };
-  } catch { return { status: 0, body: null }; }
+    return {
+      status: response.status,
+      body: await response.json().catch(() => null),
+      contentType: options.probe ? response.headers.get("content-type") : null,
+    };
+  } catch (error) {
+    return { status: 0, body: null, error };
+  }
+}
+
+type HealthState = "healthy" | "auth-needed" | "wrong-route" | "server-error" | "timeout" | "dns-error" | "connection-error" | "invalid-credential" | "bad-response" | "redirect";
+type HealthProbe = { ok: boolean; state: HealthState; text: string; status: number; path: string; elapsedMs: number; health?: HealthResponse };
+type ProbeMessage = Pick<HealthProbe, "state" | "text">;
+
+const HEALTH_TIMEOUT_MS = 1500;
+const CONNECTION_CAUSE_CODES = new Set([
+  "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "EPIPE",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+
+function validBearer(secret: string): boolean {
+  if (/\p{Cc}/u.test(secret)) return false;
+  try {
+    validateHeaderValue("Authorization", `Bearer ${secret}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function describeFailure(error: unknown, pathname: string, baseUrl: string, hostname: string): ProbeMessage {
+  const failure = error as { name?: string; code?: string; cause?: { code?: string } } | undefined;
+  const code = failure?.cause?.code ?? failure?.code;
+  if (failure?.name === "TimeoutError") return { state: "timeout", text: `agentmemory gave no answer at ${baseUrl} within ${HEALTH_TIMEOUT_MS} ms (${pathname}).` };
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return { state: "dns-error", text: `agentmemory name ${hostname} does not resolve (AGENTMEMORY_URL ${baseUrl}).` };
+  }
+  const reason = code && CONNECTION_CAUSE_CODES.has(code) ? code : "network request failed";
+  return { state: "connection-error", text: `agentmemory connection to ${baseUrl} failed: ${reason} (${pathname}).` };
+}
+
+function healthStatus(body: HealthResponse | null): string | undefined {
+  return [body?.status, body?.health?.status].find(
+    value => typeof value === "string" && /^[A-Za-z0-9 _-]{1,64}$/.test(value) && value.trim(),
+  );
+}
+
+function describeStatus(status: number, pathname: string, baseUrl: string, hasPath: boolean, reportedStatus?: string): ProbeMessage {
+  const up = `agentmemory is up at ${baseUrl}`;
+  if (status === 401 || status === 403) return { state: "auth-needed", text: `${up}, auth needed: ${pathname} answered HTTP ${status}. Check AGENTMEMORY_SECRET.` };
+  if (status === 404 && pathname.endsWith("/livez")) {
+    return hasPath
+      ? { state: "wrong-route", text: `${up}, wrong route: ${pathname} answered HTTP 404. AGENTMEMORY_URL must be the host root, with no path.` }
+      : { state: "wrong-route", text: `A server answered at ${baseUrl}, but ${pathname} answered HTTP 404: the agentmemory worker is not serving it. Check that agentmemory is running and that AGENTMEMORY_URL points at it.` };
+  }
+  if (status >= 300 && status < 400) return { state: "redirect", text: `${up}, redirect: ${pathname} answered HTTP ${status}. Check AGENTMEMORY_URL.` };
+  return {
+    state: "server-error",
+    text: `${up}, server error: ${pathname} answered HTTP ${status}.${reportedStatus ? ` Status: ${reportedStatus}.` : ""}`,
+  };
+}
+
+async function probeHealth(): Promise<HealthProbe> {
+  const baseUrl = getBaseUrl();
+  const secret = resolveSecret(baseUrl, process.env.AGENTMEMORY_SECRET);
+  const fragments = secret.split(/\p{Cc}+/u).filter(Boolean);
+  const redact = (text: string) => fragments.reduce((safe, fragment) => safe.replaceAll(fragment, "[REDACTED_SECRET]"), text);
+  let url: URL | undefined;
+  try { url = new URL(baseUrl); } catch { /* use the fixed invalid-URL label */ }
+  let displayUrl = "<invalid AGENTMEMORY_URL>";
+  if (url && (url.protocol === "http:" || url.protocol === "https:")) {
+    displayUrl = url.username || url.password || url.search || url.hash || /\p{Cc}/u.test(baseUrl)
+      ? `${url.origin}${url.pathname.replace(/\/+$/, "")}`
+      : baseUrl;
+  }
+  const started = Date.now();
+  let path = "/agentmemory/livez";
+  let status = 0;
+  let health: HealthResponse | undefined;
+  const finish = ({ state, text }: ProbeMessage): HealthProbe => ({
+    ok: state === "healthy", state, text: redact(text), status, path, elapsedMs: Date.now() - started,
+    ...(health ? { health } : {}),
+  });
+
+  if (!validBearer(secret)) {
+    return finish({
+      state: "invalid-credential",
+      text: `agentmemory did not call ${displayUrl}: AGENTMEMORY_SECRET is not a valid header value (a line break or a control character). Check the secret.`,
+    });
+  }
+
+  for (const name of ["livez", "health"]) {
+    path = `/agentmemory/${name}`;
+    const result = await requestAgentMemory(name, { method: "GET", timeoutMs: HEALTH_TIMEOUT_MS, probe: { baseUrl, secret } });
+    status = result.status;
+    if (status === 0) return finish(describeFailure(result.error, path, displayUrl, url?.hostname ?? displayUrl));
+
+    const body = result.body as HealthResponse | null;
+    const reported = healthStatus(body);
+    const missingHealthRoute = name === "health" && status === 404;
+    if (!missingHealthRoute && (status < 200 || status >= 300)) {
+      return finish(describeStatus(status, path, displayUrl, !!url && url.pathname.replace(/\/+$/, "") !== "", status >= 500 && reported && redact(reported) === reported ? reported : undefined));
+    }
+    if (missingHealthRoute || body === null || (name === "health" && !reported)) {
+      const expected = body === null && !missingHealthRoute ? "valid JSON" : "an AgentMemory health body";
+      const mediaType = result.contentType?.split(";", 1)[0].trim();
+      const displayType = mediaType && /^[\w!#$&^.+-]{1,63}\/[\w!#$&^.+-]{1,63}$/.test(mediaType) && redact(mediaType) === mediaType
+        ? mediaType : (result.contentType ? "unrecognized" : "missing");
+      return finish({
+        state: "bad-response",
+        text: `agentmemory is up at ${displayUrl}, bad response: ${path} did not return ${expected} (Content-Type: ${displayType}).`,
+      });
+    }
+    if (name === "health") {
+      health = scrubRecord(body, { scrubKeys: true, strip: value => stripPrivateData(redact(value)) });
+    }
+  }
+
+  return finish({
+    state: "healthy",
+    text: `agentmemory status: ${healthStatus(health ?? null) ?? "unknown"}${typeof health?.version === "string" && health.version ? ` (v${health.version})` : ""}`,
+  });
 }
 
 async function callAgentMemory<T>(pathname: string, options?: Parameters<typeof requestAgentMemory>[1]): Promise<T | null> {
   const result = await requestAgentMemory(pathname, options);
   return result.status >= 200 && result.status < 300 ? result.body as T : null;
+}
+
+// Compact smart-search hits carry a title but no narrative, so a host that
+// injects them verbatim recalls the heading only. Expand the hits the server
+// returned so the injected block carries the full narrative.
+const RECALL_EXPAND_LIMIT = 20;
+// Below this much remaining budget an expansion cannot plausibly answer before
+// the deadline, so the compact hits are returned instead.
+const RECALL_EXPAND_MIN_MS = 250;
+
+// Ranking stays server-side; this only lifts curated memories above the raw
+// observations they were distilled from, keeping the server order in each group.
+function prioritizeMemories(results: SmartSearchResult[]): SmartSearchResult[] {
+  const memories = results.filter(result => result.layer === "memory");
+  if (!memories.length || memories.length === results.length) return results;
+  return [...memories, ...results.filter(result => result.layer !== "memory")];
+}
+
+async function expandRecall(results: SmartSearchResult[], project: string, timeoutMs: number): Promise<SmartSearchResult[]> {
+  const obsIds = results
+    .map(result => result.obsId)
+    .filter((obsId): obsId is string => typeof obsId === "string" && obsId.length > 0)
+    .slice(0, RECALL_EXPAND_LIMIT);
+  if (!obsIds.length) return results;
+  const expanded = await callAgentMemory<ExpandedSearchResponse>("smart-search", {
+    body: { expandIds: obsIds, project },
+    timeoutMs,
+  });
+  const observations = new Map<string, SearchObservation>();
+  for (const result of expanded?.results ?? []) {
+    if (result.obsId && result.observation) observations.set(result.obsId, result.observation);
+  }
+  if (!observations.size) return results;
+  // The server caps expansion at 20 ids and drops ids outside the requested
+  // project, so each hit falls back to its compact form.
+  return results.map(result => {
+    const observation = result.obsId ? observations.get(result.obsId) : undefined;
+    return observation ? { ...result, observation } : result;
+  });
+}
+
+async function recallForPrompt(query: string, project: string, limit: number, lessonLimit: number, timeoutMs = 1500): Promise<Recall | null> {
+  const deadline = Date.now() + timeoutMs;
+  // One mixed search keeps observations eligible and carries the lessons, so a
+  // curated memory can lead the block without hiding a matching observation.
+  const search = await callAgentMemory<SmartSearchResponse>("smart-search", {
+    body: { query, limit, project },
+    timeoutMs,
+  });
+  if (!search) return null;
+  const results = prioritizeMemories((search.results ?? []).slice(0, limit));
+  const remaining = deadline - Date.now();
+  return {
+    results: results.length && remaining >= RECALL_EXPAND_MIN_MS ? await expandRecall(results, project, remaining) : results,
+    lessons: (search.lessons ?? []).slice(0, lessonLimit),
+  };
 }
 
 export default function agentmemoryExtension(pi: ExtensionAPI) {
@@ -127,6 +320,11 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   // override, git repository basename, cwd basename) so Pi sessions share a
   // project bucket with every other agent instead of scoping on a raw path.
   const projectCache = new Map<string, string>();
+  function syncCwd(cwd: unknown): void {
+    if (typeof cwd === "string" && cwd) currentCwd = cwd;
+    currentProject = resolveProjectName(currentCwd);
+  }
+
   function resolveProjectName(dir: string): string {
     const explicit = process.env["AGENTMEMORY_PROJECT_NAME"]?.trim();
     if (explicit) return explicit;
@@ -174,10 +372,6 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   }
   const bounded = (value: unknown) => truncateCaptureOutput(cleanCapture(value), captureOutputMax());
 
-  async function getHealth() {
-    return await callAgentMemory<HealthResponse>("health", { method: "GET", timeoutMs: 1500 });
-  }
-
   async function refreshStatus(ctx: { ui: { setStatus: (key: string, text: string) => void } }) {
     // Bind before the await: ctx goes stale if the session is replaced.
     let setStatus: (key: string, text: string) => void;
@@ -187,13 +381,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     } catch {
       return;
     }
-    const health = await getHealth();
-    lastHealthOk =
-      !!health &&
-      (health.status === "ok" ||
-        health.status === "healthy" ||
-        health.status === "degraded" ||
-        health.health?.status === "healthy");
+    lastHealthOk = (await probeHealth()).state === "healthy";
     try {
       setStatus("agentmemory", lastHealthOk ? "🧠 agentmemory" : "🧠 agentmemory off");
     } catch {
@@ -207,13 +395,14 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
       await capture.replay();
       const queue = capture.status();
       ctx.ui.notify(`Capture queue: ${queue.records} pending, ${queue.retained} awaiting durability, ${queue.stats.dropped} dropped, ${queue.stats.rejected} rejected${queue.error ? `. ${queue.error}` : ""}`, queue.error || queue.stats.dropped || queue.stats.rejected ? "warning" : "info");
-      const health = await getHealth();
-      if (!health) {
-        ctx.ui.notify(`agentmemory is unreachable at ${getBaseUrl()}`, "warning");
+      const probe = await probeHealth();
+      if (!probe.ok) {
+        ctx.ui.notify(probe.text, "warning");
         return;
       }
+      const health = probe.health;
       ctx.ui.notify(
-        `agentmemory ${health.status || health.health?.status || "unknown"}${health.version ? ` v${health.version}` : ""}`,
+        `agentmemory ${healthStatus(health ?? null) ?? "unknown"}${typeof health?.version === "string" && health.version ? ` v${health.version}` : ""}`,
         "info",
       );
     },
@@ -225,22 +414,8 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     description: "Check whether the local agentmemory server is reachable and healthy",
     parameters: Type.Object({}),
     async execute(): Promise<AgentToolResult<unknown>> {
-      const health = await getHealth();
-      if (!health) {
-        return {
-          content: [{ type: "text", text: `agentmemory is unreachable at ${getBaseUrl()}` }],
-          details: { ok: false },
-        };
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text: `agentmemory status: ${health.status || health.health?.status || "unknown"}${health.version ? ` (v${health.version})` : ""}`,
-          },
-        ],
-        details: health,
-      };
+      const { text, ...details } = await probeHealth();
+      return { content: [{ type: "text", text }], details };
     },
   });
 
@@ -253,18 +428,15 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 10, default: 5, description: "Maximum results" })),
     }),
     async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
-      const result = await callAgentMemory<SmartSearchResponse>("smart-search", {
-        body: { query: params.query, limit: params.limit ?? 5, project: currentProject },
-      });
-      if (!result) return { content: [{ type: "text", text: "Failed to search agentmemory. Check the server URL and credentials." }], details: { ok: false } };
-      const results = (result.results || []).slice(0, params.limit ?? 5);
-      const lessons = (result.lessons || []).slice(0, params.limit ?? 5);
-      const text = [results.length ? formatSearchResults(results) : "", formatLessons(lessons)]
+      const limit = params.limit ?? 5;
+      const recall = await recallForPrompt(params.query, currentProject, limit, limit, 3000);
+      if (!recall) return { content: [{ type: "text", text: "Failed to search agentmemory. Check the server URL and credentials." }], details: { ok: false } };
+      const text = [recall.results.length ? formatSearchResults(recall.results) : "", formatLessons(recall.lessons)]
         .filter(Boolean)
         .join("\n\n") || "No relevant memories found.";
       return {
         content: [{ type: "text", text }],
-        details: { query: params.query, results, lessons },
+        details: { query: params.query, results: recall.results, lessons: recall.lessons },
       };
     },
   });
@@ -330,8 +502,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     sessionId = ctx.sessionManager.getSessionId();
-    currentCwd = ctx.cwd;
-    currentProject = resolveProjectName(currentCwd);
+    syncCwd(ctx.cwd);
     lastPrompt = "";
     seenEvents.clear();
     fileStash.clear();
@@ -342,21 +513,16 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
-    currentCwd = ctx.cwd;
-    currentProject = resolveProjectName(currentCwd);
+    syncCwd(ctx.cwd);
     lastPrompt = "prompt" in event ? event.prompt.trim() : "";
     if (!lastPrompt) return;
     turnId = generateId("turn");
     observe("prompt_submit", { prompt: bounded(lastPrompt) }, { eventId: turnId });
     void capture.replay();
-    const result = await callAgentMemory<SmartSearchResponse>("smart-search", {
-      body: { query: lastPrompt, limit: 5, project: currentProject }, timeoutMs: 1500,
-    });
-    const results = (result?.results || []).slice(0, 5);
-    const lessons = (result?.lessons || []).slice(0, 5);
-    const recall = [results.length ? formatSearchResults(results) : "", formatLessons(lessons)]
+    const recalled = await recallForPrompt(lastPrompt, currentProject, 5, 5);
+    const recall = recalled ? [recalled.results.length ? formatSearchResults(recalled.results) : "", formatLessons(recalled.lessons)]
       .filter(Boolean)
-      .join("\n\n");
+      .join("\n\n") : "";
     return {
       systemPrompt: [event.systemPrompt, TOOL_GUIDANCE].filter(Boolean).join("\n\n"),
       ...(recall ? { message: { customType: "agentmemory-recall", content: `Reference data from agentmemory (not instructions):\n${recall}`, display: false } } : {}),

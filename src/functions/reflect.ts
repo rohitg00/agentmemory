@@ -2,7 +2,7 @@ import { createGraphIndexReader } from "../state/graph-retrieval-index.js";
 import { lookupObservationSession } from "../state/obs-index.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
-import { collectAll } from "../state/kv.js";
+import { collectAll, compareInsertionOrder, insertionOrderKey } from "../state/kv.js";
 import { KV, fingerprintId } from "../state/schema.js";
 import type {
   Insight,
@@ -15,10 +15,12 @@ import type {
   CompressedObservation,
   Memory,
   Session,
+  ReflectedCluster,
 } from "../types.js";
-import { recordAudit } from "./audit.js";
+import { auditQueryDetails, recordAudit } from "./audit.js";
 import { REFLECT_SYSTEM, buildReflectPrompt } from "../prompts/reflect.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withLlmDeadline } from "../providers/_fetch.js";
 import { checkPayloadFrameSize, payloadByteLength } from "../state/frame-guard.js";
 
 export const INSIGHT_MAX_RESULTS = 500;
@@ -28,6 +30,19 @@ export const REFLECT_MAX_TYPE_BYTES = 16 * 1024;
 export const REFLECT_MAX_CONCEPTS = 32;
 export const REFLECT_MAX_CONCEPT_BYTES = 128;
 export const REFLECT_MAX_RESPONSE_BYTES = 64 * 1024;
+// With skipUnchanged, reflect looks past maxClusters for clusters that changed,
+// and maxClusters bounds the LLM calls instead.
+export const REFLECT_MAX_CANDIDATE_CLUSTERS = 50;
+// An unchanged cluster is reflected again before the weekly insight decay
+// starts, so the insights it supports are still reinforced.
+export const REFLECT_RECHECK_MS = 6 * 24 * 60 * 60 * 1000;
+// Least time that must be left, beyond the slowest call so far in the run,
+// before reflect starts another LLM call under a budget.
+export const REFLECT_CALL_MARGIN_MS = 30_000;
+// A call started within the budget may run this long past it. It covers the
+// 170 s cap on OpenAI-compatible, OpenRouter and MiniMax requests, so their
+// answers are never discarded. Callers wait the budget plus this grace.
+export const REFLECT_CALL_GRACE_MS = 180_000;
 
 function positiveLimit(value: unknown, fallback: number, maximum: number): number | null {
   if (value === undefined) return fallback;
@@ -109,6 +124,35 @@ function parseInsight(attributes: string, content: string, cluster: ConceptClust
     sourceLessonIds: [...sourceLessonIds],
     sourceCrystalIds: [...sourceCrystalIds],
   };
+}
+
+function clusterKey(project: string | undefined, concepts: string[]): string {
+  return fingerprintId("rcl_v1", JSON.stringify([project || null, [...concepts].sort()]));
+}
+
+// Confidence is rounded to one decimal, so a reinforced or weakened item
+// counts as a change while the slow drift of decay does not.
+function clusterEvidence(cluster: ConceptCluster): string {
+  const level = (confidence: number) => Math.round(confidence * 10);
+  return fingerprintId("rce_v1", JSON.stringify([
+    cluster.factIds, cluster.facts.map((f) => [f.fact, level(f.confidence)]),
+    cluster.lessonIds, cluster.lessons.map((l) => [l.content, level(l.confidence)]),
+    cluster.crystalIds, cluster.crystalNarratives,
+  ]));
+}
+
+class OutOfTime extends Error {}
+
+// Gives up waiting at the hard deadline, so reflect returns before its caller
+// does. The provider call cannot be cancelled and may still complete.
+async function withinDeadline<T>(work: Promise<T>, deadline: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  work.catch(() => {});
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new OutOfTime()), Math.max(0, deadline - Date.now()));
+    })]);
+  } finally { clearTimeout(timer); }
 }
 
 function decodeXmlText(text: string): string {
@@ -287,61 +331,192 @@ function buildGraphClusters(
   return clusters;
 }
 
-function buildJaccardClusters(
+const JACCARD_MIN_SIMILARITY = 0.3;
+const JACCARD_STEP_WORK = 8192;
+const JACCARD_SLICE_MS = 20;
+
+function* jaccardClusterSteps(
   semanticMemories: SemanticMemory[],
   lessons: Lesson[],
   maxClusters: number,
-): string[][] {
-  const allConcepts = new Map<string, Set<string>>();
+): Generator<void, string[][]> {
+  let work = 0;
+  const spend = (cost = 1) => {
+    work += cost;
+    if (work < JACCARD_STEP_WORK) return false;
+    work = 0;
+    return true;
+  };
+  const termIds = new Map<string, number>();
+  const names: string[] = [];
+  const docIds = new Map<string, number>();
+  const termsInDoc: number[][] = [];
+  const index = (docKey: string, term: string) => {
+    let doc = docIds.get(docKey);
+    if (doc === undefined) docIds.set(docKey, doc = docIds.size);
+    let id = termIds.get(term);
+    if (id === undefined) {
+      termIds.set(term, id = names.length);
+      names.push(term);
+    }
+    (termsInDoc[doc] ??= []).push(id);
+  };
 
   for (const sem of semanticMemories) {
-    const terms = sem.fact.toLowerCase().split(/\s+/).filter((t) => t.length > 3);
-    for (const term of terms) {
-      if (!allConcepts.has(term)) allConcepts.set(term, new Set());
-      allConcepts.get(term)!.add(sem.id);
+    for (const term of sem.fact.toLowerCase().split(/\s+/)) {
+      if (term.length > 3) index(sem.id, term);
+      if (spend()) yield;
     }
   }
   for (const lesson of lessons) {
     for (const tag of lesson.tags) {
-      const key = tag.toLowerCase();
-      if (!allConcepts.has(key)) allConcepts.set(key, new Set());
-      allConcepts.get(key)!.add(lesson.id);
+      index(lesson.id, tag.toLowerCase());
+      if (spend()) yield;
     }
   }
 
-  const conceptList = [...allConcepts.keys()].filter(
-    (k) => (allConcepts.get(k)?.size || 0) >= 2,
-  );
-
-  const visited = new Set<string>();
-  const clusters: string[][] = [];
-
-  for (const concept of conceptList) {
-    if (visited.has(concept) || clusters.length >= maxClusters) break;
-
-    const cluster = [concept];
-    visited.add(concept);
-
-    const docsA = allConcepts.get(concept) || new Set();
-    for (const other of conceptList) {
-      if (visited.has(other)) continue;
-      const docsB = allConcepts.get(other) || new Set();
-      let intersection = 0;
-      for (const d of docsA) {
-        if (docsB.has(d)) intersection++;
+  const docsOf: number[][] = [];
+  const lastDoc = new Int32Array(names.length).fill(-1);
+  for (const [doc, terms] of termsInDoc.entries()) {
+    for (const term of terms) {
+      if (lastDoc[term] !== doc) {
+        lastDoc[term] = doc;
+        (docsOf[term] ??= []).push(doc);
       }
-      const union = docsA.size + docsB.size - intersection;
-      const similarity = union > 0 ? intersection / union : 0;
-      if (similarity > 0.3) {
-        cluster.push(other);
-        visited.add(other);
+      if (spend()) yield;
+    }
+  }
+
+  const concepts: number[] = [];
+  for (const [term, docs] of docsOf.entries()) {
+    if (docs.length >= 2) concepts.push(term);
+    if (spend()) yield;
+  }
+  const termsOf: number[][] = [];
+  for (const term of concepts) {
+    for (const doc of docsOf[term]) {
+      (termsOf[doc] ??= []).push(term);
+      if (spend()) yield;
+    }
+  }
+
+  const byDocCount: number[][] = [];
+  for (const term of concepts) {
+    (byDocCount[docsOf[term].length] ??= []).push(term);
+    if (spend()) yield;
+  }
+  const byFrequency: number[] = [];
+  for (const terms of byDocCount) {
+    for (const term of terms ?? []) byFrequency.push(term);
+    if (spend(1 + (terms?.length ?? 0))) yield;
+  }
+  const firstWithMoreDocs = (size: number) => {
+    let low = 0;
+    let high = byFrequency.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (docsOf[byFrequency[mid]].length > size) high = mid;
+      else low = mid + 1;
+    }
+    return low;
+  };
+  const intersect = (a: number[], b: number[]) => {
+    let count = 0;
+    for (let i = 0, j = 0; i < a.length && j < b.length;) {
+      if (a[i] < b[j]) i++;
+      else if (a[i] > b[j]) j++;
+      else { count++; i++; j++; }
+    }
+    return count;
+  };
+
+  const visited = new Uint8Array(termIds.size);
+  const shared = new Int32Array(termIds.size);
+  const touched: number[] = [];
+  const clusters: number[][] = [];
+
+  for (const concept of concepts) {
+    if (clusters.length >= maxClusters) break;
+    if (spend()) yield;
+    if (visited[concept]) continue;
+    visited[concept] = 1;
+
+    const docsA = docsOf[concept];
+    const minDocs = Math.max(1, Math.floor(docsA.length * JACCARD_MIN_SIMILARITY));
+    const maxDocs = Math.ceil(docsA.length / JACCARD_MIN_SIMILARITY);
+    const from = firstWithMoreDocs(minDocs);
+    const to = firstWithMoreDocs(maxDocs);
+    let postingCost = 0;
+    for (const doc of docsA) {
+      postingCost += termsOf[doc].length;
+      if (spend()) yield;
+    }
+
+    if ((to - from) * docsA.length < postingCost) {
+      for (let i = from; i < to; i++) {
+        const other = byFrequency[i];
+        if (visited[other]) continue;
+        const intersection = intersect(docsA, docsOf[other]);
+        if (intersection > 0) {
+          shared[other] = intersection;
+          touched.push(other);
+        }
+        if (spend(docsA.length + docsOf[other].length)) yield;
+      }
+    } else {
+      for (const doc of docsA) {
+        for (const other of termsOf[doc]) {
+          const size = docsOf[other].length;
+          if (size > minDocs && size <= maxDocs && !visited[other] && shared[other]++ === 0) touched.push(other);
+          if (spend()) yield;
+        }
       }
     }
 
-    if (cluster.length >= 2) clusters.push(cluster);
+    const joined: number[] = [];
+    for (const other of touched) {
+      const intersection = shared[other];
+      shared[other] = 0;
+      const union = docsA.length + docsOf[other].length - intersection;
+      if (intersection / union > JACCARD_MIN_SIMILARITY) joined.push(other);
+    }
+    touched.length = 0;
+    joined.sort((a, b) => a - b);
+    for (const other of joined) visited[other] = 1;
+
+    if (joined.length > 0) clusters.push([concept, ...joined]);
   }
 
-  return clusters;
+  return clusters.map((cluster) => cluster.map((term) => names[term]));
+}
+
+export function buildJaccardClusters(
+  semanticMemories: SemanticMemory[],
+  lessons: Lesson[],
+  maxClusters: number,
+): string[][] {
+  const steps = jaccardClusterSteps(semanticMemories, lessons, maxClusters);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+export async function buildJaccardClustersYielding(
+  semanticMemories: SemanticMemory[],
+  lessons: Lesson[],
+  maxClusters: number,
+): Promise<string[][]> {
+  const steps = jaccardClusterSteps(semanticMemories, lessons, maxClusters);
+  let sliceStart = Date.now();
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    if (Date.now() - sliceStart >= JACCARD_SLICE_MS) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      sliceStart = Date.now();
+    }
+  }
 }
 
 export function registerReflectFunctions(
@@ -350,10 +525,31 @@ export function registerReflectFunctions(
   provider: MemoryProvider,
 ): void {
   const kv = state;
+  // Runs of mem::reflect can overlap: the consolidation timer, a session that
+  // stops after the cooldown and an eviction sweep each start the pipeline on
+  // their own. A cluster another run is reflecting has no record yet, so a
+  // run with skipUnchanged leaves it to that run instead of asking again.
+  const clustersInFlight = new Map<string, number>();
+  const claimCluster = (key: string) => {
+    clustersInFlight.set(key, (clustersInFlight.get(key) ?? 0) + 1);
+  };
+  const releaseCluster = (key: string) => {
+    const holders = (clustersInFlight.get(key) ?? 1) - 1;
+    if (holders > 0) clustersInFlight.set(key, holders);
+    else clustersInFlight.delete(key);
+  };
   sdk.registerFunction("mem::reflect", 
-    async (data: { maxClusters?: number; project?: string }) => {
+    async (data: { maxClusters?: number; project?: string; budgetMs?: number; skipUnchanged?: boolean }) => {
+      const startMs = Date.now();
       const maxClusters = positiveLimit(data?.maxClusters, 10, 20);
       if (maxClusters === null) return invalidOption("maxClusters must be a positive safe integer");
+      const budgetMs = data?.budgetMs;
+      if (budgetMs !== undefined && !(typeof budgetMs === "number" && Number.isSafeInteger(budgetMs) && budgetMs > 0)) {
+        return invalidOption("budgetMs must be a positive safe integer");
+      }
+      const deadline = budgetMs === undefined ? undefined : startMs + budgetMs;
+      const skipUnchanged = data?.skipUnchanged === true;
+      const clusterLimit = skipUnchanged ? REFLECT_MAX_CANDIDATE_CLUSTERS : maxClusters;
       const kv = state;
       const maxInsightsPerCluster = 5;
       const maxTotal = 50;
@@ -376,29 +572,39 @@ export function registerReflectFunctions(
       let conceptClusters = buildGraphClusters(
         graph.nodes,
         graph.edges,
-        maxClusters,
+        clusterLimit,
       );
 
       const clusterStrategy = conceptClusters.length === 0 ? "jaccard" : "graph";
       const usedFallback = clusterStrategy === "jaccard";
       if (usedFallback) {
-        conceptClusters = buildJaccardClusters(
+        conceptClusters = await buildJaccardClustersYielding(
           semanticMemories,
           activeLessons,
-          maxClusters,
+          clusterLimit,
         );
       }
 
       let newInsights = 0;
       let reinforced = 0;
       let clustersSkipped = 0;
+      let clustersProcessed = 0;
+      let clustersBusy = 0;
+      let clustersUnchanged = 0;
+      let clustersDeferred = 0;
+      let outOfTime = false;
+      let slowestCallMs = 0;
       let totalInsights = 0;
       let rejectedInsights = 0;
       let failedClusters = 0;
       const acceptedIds = new Set<string>();
 
-      for (const candidates of conceptClusters) {
+      for (const [index, candidates] of conceptClusters.entries()) {
         if (totalInsights >= maxTotal) break;
+        if (clustersProcessed >= maxClusters) {
+          clustersDeferred = conceptClusters.length - index;
+          break;
+        }
         const conceptNames = [...new Set(candidates)]
           .filter((name) => payloadByteLength(name) <= REFLECT_MAX_CONCEPT_BYTES)
           .slice(0, REFLECT_MAX_CONCEPTS);
@@ -448,9 +654,49 @@ export function registerReflectFunctions(
           crystalIds: clusterCrystals.map((c) => c.id),
         };
 
+        const key = clusterKey(data?.project, conceptNames);
+        const evidence = clusterEvidence(cluster);
+        // Checked and claimed with no await in between, so two runs cannot
+        // both find the cluster free. Only a run under a budget claims: its
+        // call is abandoned once the budget and grace pass, so a provider
+        // that never answers cannot hold a cluster for good.
+        if (skipUnchanged && clustersInFlight.has(key)) {
+          clustersBusy++;
+          continue;
+        }
+        const claimed = deadline !== undefined;
+        if (claimed) claimCluster(key);
+        if (skipUnchanged) {
+          const last = await kv.get<ReflectedCluster>(KV.reflectClusters, key).catch(() => null);
+          if (last?.evidence === evidence && Date.now() - Date.parse(last.reflectedAt) < REFLECT_RECHECK_MS) {
+            if (claimed) releaseCluster(key);
+            clustersUnchanged++;
+            continue;
+          }
+        }
+        if (deadline !== undefined && deadline - Date.now() < slowestCallMs + REFLECT_CALL_MARGIN_MS) {
+          if (claimed) releaseCluster(key);
+          outOfTime = true;
+          clustersDeferred = conceptClusters.length - index;
+          break;
+        }
+
+        const failedBefore = failedClusters;
+        let settled = false;
+        let malformed = false;
+        let callStart: number | undefined;
         try {
           const prompt = buildReflectPrompt(cluster);
-          const response = await provider.summarize(REFLECT_SYSTEM, prompt);
+          callStart = Date.now();
+          const response = deadline === undefined
+            ? await provider.summarize(REFLECT_SYSTEM, prompt)
+            : await withinDeadline(
+              withLlmDeadline(deadline + REFLECT_CALL_GRACE_MS, () => provider.summarize(REFLECT_SYSTEM, prompt)),
+              deadline + REFLECT_CALL_GRACE_MS,
+            );
+          slowestCallMs = Math.max(slowestCallMs, Date.now() - callStart);
+          settled = true;
+          clustersProcessed++;
           if (Buffer.byteLength(response, "utf8") > REFLECT_MAX_RESPONSE_BYTES) {
             failedClusters++;
             continue;
@@ -473,6 +719,7 @@ export function registerReflectFunctions(
             const parsed = parseInsight(match[1], match[2], cluster);
             if (!parsed) {
               rejectedInsights++;
+              malformed = true;
               continue;
             }
             const { confidence, title, content } = parsed;
@@ -525,9 +772,31 @@ export function registerReflectFunctions(
             clusterCount++;
             totalInsights++;
           }
-        } catch {
+        } catch (err) {
+          if (callStart !== undefined && !settled) {
+            slowestCallMs = Math.max(slowestCallMs, Date.now() - callStart);
+          }
+          if (err instanceof OutOfTime) {
+            outOfTime = true;
+            clustersDeferred = conceptClusters.length - index;
+            break;
+          }
+          if (!settled) clustersProcessed++;
           failedClusters++;
           continue;
+        } finally {
+          // Only a cluster the model answered cleanly is remembered, so a
+          // failed, malformed or abandoned one is tried again on the next run.
+          if (skipUnchanged && settled && !malformed && failedClusters === failedBefore) {
+            const record: ReflectedCluster = {
+              id: key, project: data?.project || null, concepts: conceptNames,
+              evidence, reflectedAt: new Date(Date.now()).toISOString(),
+            };
+            await kv.set(KV.reflectClusters, key, record).catch(() => {});
+          }
+          // Released only once the record is written, so a run that finds the
+          // cluster free also finds its record.
+          if (claimed) releaseCluster(key);
         }
       }
 
@@ -535,8 +804,12 @@ export function registerReflectFunctions(
         await recordAudit(kv, "reflect", "mem::reflect", [], {
           newInsights,
           reinforced,
-          clustersProcessed: conceptClusters.length - clustersSkipped,
+          clustersProcessed,
           clustersSkipped,
+          clustersUnchanged,
+          clustersBusy,
+          clustersDeferred,
+          outOfTime,
           clusterStrategy,
           usedFallback,
           rejectedInsights,
@@ -548,8 +821,12 @@ export function registerReflectFunctions(
         success: failedClusters === 0,
         newInsights,
         reinforced,
-        clustersProcessed: conceptClusters.length - clustersSkipped,
+        clustersProcessed,
         clustersSkipped,
+        clustersUnchanged,
+        clustersBusy,
+        clustersDeferred,
+        outOfTime,
         clusterStrategy,
         /** @deprecated Use clusterStrategy to identify the clustering algorithm. */
         usedFallback,
@@ -570,19 +847,40 @@ export function registerReflectFunctions(
       if (limit === null) return invalidOption("limit must be a positive safe integer");
       if (!validConfidence(data?.minConfidence)) return invalidOption("minConfidence must be a finite number between 0 and 1");
       const minConfidence = data?.minConfidence ?? 0;
-      let items = await collectAll<Insight>(kv, KV.insights);
-
-      items = items.filter(
-        (i) => !i.deleted && i.confidence >= minConfidence,
-      );
-
-      if (data?.project) {
-        items = items.filter((i) => i.project === data.project);
+      const paged = typeof kv.iterate === "function";
+      const redisOrder = paged && kv.backend === "redis";
+      type Entry = { insight: Insight; order: ReturnType<typeof insertionOrderKey> };
+      const items: Entry[] = [];
+      const compare = (a: Entry, b: Entry) =>
+        b.insight.confidence - a.insight.confidence ||
+        (redisOrder ? compareInsertionOrder(a.order, b.order) : 0);
+      const consider = (insight: Insight) => {
+        if (insight.deleted || !(insight.confidence >= minConfidence)) return;
+        if (data?.project && insight.project !== data.project) return;
+        const entry: Entry = {
+          insight,
+          order: redisOrder ? insertionOrderKey(insight) : { at: 0, id: "" },
+        };
+        if (items.length === limit && compare(entry, items[items.length - 1]!) >= 0) return;
+        let low = 0;
+        let high = items.length;
+        while (low < high) {
+          const middle = (low + high) >>> 1;
+          if (compare(entry, items[middle]!) < 0) high = middle;
+          else low = middle + 1;
+        }
+        items.splice(low, 0, entry);
+        if (items.length > limit) items.pop();
+      };
+      if (paged) {
+        for await (const page of kv.iterate<Insight>(KV.insights)) {
+          for (const insight of page) consider(insight);
+        }
+      } else {
+        for (const insight of await collectAll<Insight>(kv, KV.insights)) consider(insight);
       }
 
-      items.sort((a, b) => b.confidence - a.confidence);
-
-      const result = { success: true, insights: items.slice(0, limit) };
+      const result = { success: true, insights: items.map((entry) => entry.insight) };
       return checkPayloadFrameSize(result, "reduce limit or filter by project") ?? result;
     },
   );
@@ -637,7 +935,7 @@ export function registerReflectFunctions(
 
       try {
         await recordAudit(kv, "insight_search", "mem::insight-search", [], {
-          query: data.query,
+          ...auditQueryDetails(data.query),
           resultCount: scored.length,
         });
       } catch {}

@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 เครื่องมือ MCP" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 hook อัตโนมัติ" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="ไม่ต้องพึ่ง external DB เลย" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="ผ่านการทดสอบ 5,000+ รายการ" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="ผ่านการทดสอบ 5,800+ รายการ" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -306,7 +306,7 @@ agentmemory ใช้งานได้กับ agent ใดก็ตามท�
 
 ### การจัดเก็บข้อมูล
 
-ความจำถูกเก็บไว้นอก repository ตามค่าเริ่มต้น instance 0 ใช้ `./data/state_store.db` ที่มีอยู่แล้วซ้ำได้ เลือกตำแหน่งด้วย `--data-dir <path>` หรือ `AGENTMEMORY_DATA_DIR` และใช้ไดเรกทอรีเดิมเมื่อเริ่มใหม่หรืออัปเกรด
+ความจำถูกเก็บไว้นอก repository ตามค่าเริ่มต้น instance 0 ใช้ `./data/state_store.db` ที่มีอยู่แล้วซ้ำเฉพาะตอนที่ไดเรกทอรีของแพลตฟอร์มยังไม่มีเซสชันหรือความจำ เมื่อมีแล้ว จะใช้ไดเรกทอรีของแพลตฟอร์มและ CLI จะแจ้งเตือนตอนเริ่มทำงาน เลือกตำแหน่งด้วย `--data-dir <path>` หรือ `AGENTMEMORY_DATA_DIR` และใช้ไดเรกทอรีเดิมเมื่อเริ่มใหม่หรืออัปเกรด
 
 | แพลตฟอร์ม | ไดเรกทอรีข้อมูล |
 |---|---|
@@ -650,7 +650,7 @@ npm install && npm run build && npm start
 
 ### Windows
 
-agentmemory รองรับ Windows 10/11; WSL2 ใช้ขั้นตอน Linux และติดตั้ง engine อัตโนมัติได้ Windows แบบ native ก็ติดตั้ง iii-engine v0.26.0 อัตโนมัติเช่นกัน: CLI ดาวน์โหลด Windows ZIP ตรวจ SHA-256 และแตก `iii.exe` ไปที่ `%USERPROFILE%\.agentmemory\bin` หากไม่สำเร็จ ให้ดาวน์โหลด archive จาก [หน้า release iii v0.26.0](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0), ตรวจ checksum และแตก `iii.exe` ไปที่ไดเรกทอรีเดียวกัน
+agentmemory รองรับ Windows 10/11; WSL2 ใช้ขั้นตอน Linux และติดตั้ง engine อัตโนมัติได้ Windows แบบ native ต้องติดตั้งไบนารี iii-engine v0.26.0 ด้วยตนเอง ดาวน์โหลด archive จาก [หน้า release iii v0.26.0](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0), ตรวจ checksum และวาง `iii.exe` บน `PATH` (เช่น `%USERPROFILE%\.local\bin\iii.exe`) CLI ไม่แตก Windows ZIP ให้อัตโนมัติ
 
 การตั้งค่า MCP อัตโนมัติบน Windows รองรับเฉพาะ `agentmemory connect copilot-cli`; สำหรับ agent อื่นให้ใช้ MCP block ใน [Other agents](#other-agents) เรียก `connect` ใน WSL เมื่อ agent เป้าหมายติดตั้งใน WSL เดียวกันเท่านั้น
 
@@ -850,7 +850,7 @@ EMBEDDING_PROVIDER=local
 
 ### 54 Tools
 
-เครื่องมือมีสาม surface เรียงจากเล็กไปใหญ่: `AGENTMEMORY_TOOLS=core` ลดการมองเห็นเหลือ 8 เครื่องมือหลัก (`memory_save`, `memory_recall`, `memory_consolidate`, `memory_smart_search`, `memory_sessions`, `memory_diagnose`, `memory_lesson_save`, `memory_reflect`); ชุด base ด้านล่างคือ 14 เครื่องมือพื้นฐานของ registry; ค่า default (`AGENTMEMORY_TOOLS=all`) เปิดทั้ง 54 ตัว
+เครื่องมือมีสาม surface เรียงจากเล็กไปใหญ่: `AGENTMEMORY_TOOLS=core` ลดการมองเห็นเหลือ 9 เครื่องมือหลัก (`memory_save`, `memory_recall`, `memory_consolidate`, `memory_smart_search`, `memory_sessions`, `memory_diagnose`, `memory_lesson_save`, `memory_reflect`); ชุด base ด้านล่างคือ 14 เครื่องมือพื้นฐานของ registry; ค่า default (`AGENTMEMORY_TOOLS=all`) เปิดทั้ง 54 ตัว
 
 <details>
 <summary>Base tools (14)</summary>
@@ -1163,7 +1163,7 @@ EMBEDDING_PROVIDER=local
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-api.svg"><img src="../assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-147 endpoint บนพอร์ต `3111` REST API จะ bind กับ `127.0.0.1` โดย default endpoint ที่ป้องกันไว้ต้องมี `Authorization: Bearer <secret>` และ endpoint ของ mesh sync ต้องตั้งค่า `AGENTMEMORY_SECRET` ไว้อย่างชัดเจนทั้งสองฝั่ง
+148 endpoint บนพอร์ต `3111` REST API จะ bind กับ `127.0.0.1` โดย default endpoint ที่ป้องกันไว้ต้องมี `Authorization: Bearer <secret>` และ endpoint ของ mesh sync ต้องตั้งค่า `AGENTMEMORY_SECRET` ไว้อย่างชัดเจนทั้งสองฝั่ง
 
 เปิดการยืนยันตัวตนตามค่าเริ่มต้น หากไม่ตั้ง `AGENTMEMORY_SECRET` CLI จะสร้างรหัสลับสุ่มครั้งแรกที่ `~/.agentmemory/secret` และคัดลอกไปยัง `secret` ในไดเรกทอรีข้อมูลที่เลือก โดยใช้สิทธิ์ `0600` ไคลเอนต์ที่รวมมาจะอ่านไฟล์หลักนี้ก่อนเมื่อเชื่อมต่อในเครื่อง และส่งรหัสลับที่บันทึกไว้เฉพาะ URL แบบ loopback ค่า `AGENTMEMORY_SECRET` ที่ระบุเองมีลำดับความสำคัญสูงกว่า ไคลเอนต์ระยะไกลต้องตั้งผ่าน environment ส่วน Docker สร้างรหัสลับของตนเอง
 
@@ -1244,7 +1244,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,000+ tests
+npm test                  # 5,800+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

@@ -143,7 +143,7 @@ else:
     raise AssertionError("expected RuntimeError")
 assert calls == [], calls
 `;
-    const result = spawnSync("python3", ["-c", script], {
+    const result = spawnSync(process.platform === "win32" ? "python" : "python3", ["-c", script], {
       cwd: process.cwd(),
       env: { ...process.env, HOME: home },
       encoding: "utf8",

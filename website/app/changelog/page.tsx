@@ -4,12 +4,13 @@ import { DocPage, Prose } from "@/components/site/Doc";
 import { Markdown } from "@/lib/markdown";
 import { src } from "@/lib/site";
 import s from "./changelog.module.css";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
+  path: "/changelog",
   title: "Changelog",
   description: "Every agentmemory release: what changed, what was fixed, and what to do when you upgrade.",
-  alternates: { canonical: "/changelog" },
-};
+});
 
 interface Release {
   version: string;

@@ -82,9 +82,29 @@ function isLoopbackUrl(url) {
 	const bare = hostname.replace(/^\[|\]$/g, "");
 	return bare === "localhost" || bare === "::1" || /^127(?:\.\d{1,3}){3}$/.test(bare);
 }
+function secretTransportAllowed(url) {
+	try {
+		return new URL(url).protocol === "https:" || isLoopbackUrl(url);
+	} catch {
+		return false;
+	}
+}
+var InsecureSecretTransportError = class extends Error {
+	constructor(url) {
+		let target = "AGENTMEMORY_URL";
+		try {
+			target = new URL(url).origin;
+		} catch {}
+		super(`Refusing to send AGENTMEMORY_SECRET over plain HTTP to ${target}. Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address (for example an SSH tunnel to http://localhost:3111).`);
+		this.name = "InsecureSecretTransportError";
+	}
+};
 function resolveClientSecret(baseUrl, env = process.env) {
 	const fromEnv = usable(env[SECRET_KEY]);
-	if (fromEnv) return fromEnv;
+	if (fromEnv) {
+		if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
+		return fromEnv;
+	}
 	if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
 	if (!isLoopbackUrl(baseUrl)) return "";
 	return readEnvFileSecret() || readStoredSecret(env);
@@ -115,20 +135,12 @@ function resolveSettingSecret(url, env = process.env) {
 	else secretEnv["AGENTMEMORY_SECRET"] = explicit;
 	return resolveClientSecret(url, secretEnv);
 }
-function secretTransportAllowed(url) {
-	try {
-		return new URL(url).protocol === "https:" || isLoopbackUrl(url);
-	} catch {
-		return false;
-	}
-}
 function resolveHookEndpoint(env = process.env) {
-	const url = hookSetting("AGENTMEMORY_URL", env) || DEFAULT_URL;
-	const secret = resolveSettingSecret(url, env);
+	const url = hookSetting("AGENTMEMORY_URL", env) || filled(readEnvFileValue("AGENTMEMORY_URL"))?.trim() || DEFAULT_URL;
 	const blocked = !secretTransportAllowed(url);
 	return {
 		url,
-		secret: blocked ? "" : secret,
+		secret: blocked ? "" : resolveSettingSecret(url, env),
 		blocked
 	};
 }
@@ -230,7 +242,7 @@ async function main() {
 	const toolName = typeof data.tool_name === "string" ? data.tool_name : typeof data.toolName === "string" ? data.toolName : void 0;
 	if (!toolName) return;
 	const normalizedToolName = toolName.toLowerCase();
-	if (![
+	const fileTools = [
 		"edit",
 		"write",
 		"create",
@@ -238,7 +250,9 @@ async function main() {
 		"view",
 		"glob",
 		"grep"
-	].includes(normalizedToolName)) return;
+	];
+	const isPatch = normalizedToolName === "apply_patch";
+	if (!isPatch && !fileTools.includes(normalizedToolName)) return;
 	const rawToolInput = data.tool_input ?? data.toolArgs;
 	const toolInput = typeof rawToolInput === "object" && rawToolInput !== null && !Array.isArray(rawToolInput) ? rawToolInput : {};
 	const files = [];
@@ -248,7 +262,18 @@ async function main() {
 		"file",
 		"pattern"
 	];
-	for (const key of fileKeys) {
+	if (isPatch) {
+		const patch = [
+			rawToolInput,
+			toolInput["patch"],
+			toolInput["input"],
+			toolInput["command"]
+		].find((value) => typeof value === "string");
+		for (const match of (patch ?? "").matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)) {
+			const file = match[1].trim();
+			if (file && !files.includes(file)) files.push(file);
+		}
+	} else for (const key of fileKeys) {
 		const val = toolInput[key];
 		if (typeof val === "string" && val.length > 0) files.push(val);
 	}

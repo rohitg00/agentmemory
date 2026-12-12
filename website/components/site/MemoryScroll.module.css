@@ -4,16 +4,17 @@
 
 .track {
   position: relative;
-  height: 520vh;
+  height: calc(420vh + var(--pin-h, 100vh));
 }
 
 .sticky {
   position: sticky;
-  top: 60px;
-  height: calc(100vh - 60px);
-  height: calc(100svh - 60px);
+  top: var(--pin-top, 60px);
+  max-height: calc(100vh - 60px);
+  max-height: calc(100svh - 60px);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
+  padding: var(--s-2) 0 var(--s-5);
   overflow: hidden;
 }
 
@@ -21,7 +22,7 @@
   display: grid;
   grid-template-columns: minmax(0, 0.78fr) minmax(0, 2fr);
   gap: clamp(24px, 4vw, 56px);
-  align-items: center;
+  align-items: start;
 }
 
 .k {
@@ -34,8 +35,43 @@
 
 .side {
   display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
   gap: var(--s-5);
-  align-content: center;
+  align-self: stretch;
+}
+
+.field {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: var(--s-2);
+  min-height: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  background: #0b0b0b;
+  border: 1px solid #242424;
+  font-size: var(--t-12);
+}
+
+.fieldHead {
+  color: #f2f2f2;
+}
+
+.fieldLegend {
+  color: #8a8a8a;
+}
+
+.fieldBody {
+  position: relative;
+  min-height: 72px;
+}
+
+.fieldCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--accent);
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 40%, transparent));
 }
 
 .steps {
@@ -125,10 +161,19 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
   gap: var(--s-4);
-  align-items: start;
+  align-items: stretch;
 }
 
 .pane {
+  --surface: #0b0b0b;
+  --bg: #0b0b0b;
+  --sunk: #171717;
+  --line: #262626;
+  --ink: #f2f2f2;
+  --ink-2: #c9c9c9;
+  --muted: #8a8a8a;
+  --faint: #5e5e5e;
+  color: var(--ink);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -147,6 +192,22 @@
   font-size: var(--t-12);
   color: var(--muted);
   white-space: nowrap;
+}
+
+.title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.title::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-right: 22px;
+  border-radius: 50%;
+  background: #3a3a3a;
+  box-shadow: 11px 0 0 #3a3a3a, 22px 0 0 #3a3a3a;
 }
 
 .day {
@@ -193,12 +254,12 @@
 }
 
 .user {
-  color: var(--ink);
+  color: var(--accent);
   font-weight: 600;
 }
 
 .tool {
-  color: var(--ink);
+  color: var(--accent);
   font-weight: 500;
 }
 
@@ -210,6 +271,14 @@
 .out {
   grid-column: 2;
   color: var(--muted);
+}
+
+.bad {
+  color: #ff7b6b;
+}
+
+.good {
+  color: #6fd68f;
 }
 
 .inject {
@@ -238,8 +307,17 @@
 }
 
 .group {
+  position: relative;
   display: grid;
   gap: 8px;
+}
+
+.waiting {
+  position: absolute;
+  left: 0;
+  top: 30px;
+  font-size: var(--t-12);
+  color: var(--faint);
 }
 
 .groupHead {
@@ -301,9 +379,9 @@
 }
 
 .terms .vec {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--bg);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0a0a0a;
 }
 
 .indexLine {
@@ -324,8 +402,9 @@
   gap: 8px;
   padding: 12px 14px;
   border-radius: var(--radius);
-  background: var(--invert-bg);
-  color: var(--invert-ink);
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, #0b0b0b);
+  color: var(--ink);
 }
 
 .memory .groupHead {
@@ -339,7 +418,7 @@
 
 .prov {
   font-size: var(--t-12);
-  color: color-mix(in srgb, var(--invert-ink) 62%, transparent);
+  color: var(--muted);
 }
 
 .recallLine {
@@ -382,6 +461,9 @@
 }
 
 @media (max-width: 1060px) {
+  .field {
+    display: none;
+  }
   .stage {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s-4);
@@ -433,10 +515,6 @@
     transition: opacity var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out),
       visibility 0s linear var(--dur-2);
   }
-  .sticky {
-    align-items: flex-start;
-    padding-top: var(--s-3);
-  }
   .sessionBody,
   .store {
     padding: 10px;
@@ -464,13 +542,19 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .side {
+    grid-template-rows: none;
+  }
+  .field {
+    display: none;
+  }
   .track {
     height: auto;
   }
   .sticky {
     position: relative;
     top: 0;
-    height: auto;
+    max-height: none;
     padding: var(--s-6) 0 var(--s-9);
   }
   .steps {
@@ -509,11 +593,12 @@
 :global(html:not(.js)) .sticky {
   position: relative;
   top: 0;
-  height: auto;
+  max-height: none;
   padding: var(--s-6) 0 var(--s-9);
 }
 
-:global(html:not(.js)) .steps {
+:global(html:not(.js)) .steps,
+:global(html:not(.js)) .field {
   display: none;
 }
 

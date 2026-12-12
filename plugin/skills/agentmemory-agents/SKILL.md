@@ -37,7 +37,9 @@ Cursor's connector configures MCP. Install and enable the Cursor plugin through 
 ## Notes
 
 - Hermes, OpenClaw, Pi and OMP connectors bundle skills. For a separate skills installation, use `npx skills@1.7.1 add rohitg00/agentmemory --agent hermes-agent --skill '*'` or `--agent openclaw`. Choose the intended host; add `--global` only for a user-wide installation. Avoid duplicate skill installations when a native package already bundles them. Verify skill discovery and read a skill's local support file in that host.
-- Native Windows supports `agentmemory connect copilot-cli`. Other automated connectors require macOS, Linux or a host running in the same WSL2 environment; use the host's manual setup instructions otherwise.
+- `agentmemory connect` works on native Windows as well as macOS, Linux and WSL2. On Windows the MCP entry it writes starts the bridge through `cmd /c`.
+- A host that connects to an MCP server by URL can skip the stdio bridge: point it at `http://localhost:3111/agentmemory/mcp` with the header `Authorization: Bearer <secret>`. `connect` still writes the stdio bridge.
+- Orca has its own plugin in `integrations/orca`: a memory panel with status, search and optional capture of agent tool calls.
 
 ## See also
 

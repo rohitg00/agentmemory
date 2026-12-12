@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP ツール" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 自動 hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="外部 DB 0 個" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,000+ 件のテストが成功" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,800+ 件のテストが成功" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -308,7 +308,7 @@ agentmemory は hooks、MCP、REST API をサポートするあらゆるエー�
 
 ### データの保存
 
-メモリはデフォルトでリポジトリの外に保存されます。インスタンス 0 は既存の `./data/state_store.db` を再利用します。保存先を変えるには `--data-dir <path>` または `AGENTMEMORY_DATA_DIR` を指定し、再起動やアップグレードでも同じ場所を使ってください。
+メモリはデフォルトでリポジトリの外に保存されます。インスタンス 0 は、プラットフォームのディレクトリにセッションやメモリがない間だけ既存の `./data/state_store.db` を再利用します。それらが入るとプラットフォームのディレクトリが使われ、CLI が起動時に警告します。保存先を変えるには `--data-dir <path>` または `AGENTMEMORY_DATA_DIR` を指定し、再起動やアップグレードでも同じ場所を使ってください。
 
 | プラットフォーム | 保存先 |
 |---|---|
@@ -658,7 +658,7 @@ npm install && npm run build && npm start
 
 ### Windows
 
-agentmemory は Windows 10/11 で動作します。WSL2 は Linux の経路に従い、ピン留めされたエンジンを自動インストールできます。ネイティブ Windows でも、ピン留めされた iii-engine v0.26.0 が自動インストールされます。CLI が Windows ZIP をダウンロードして SHA-256 を検証し、`iii.exe` を `%USERPROFILE%\.agentmemory\bin` に展開します。失敗した場合は、[iii v0.26.0 リリースページ](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0)から該当アーカイブをダウンロードして checksum を確認し、`iii.exe` を同じディレクトリに展開してください。
+agentmemory は Windows 10/11 で動作します。WSL2 は Linux の経路に従い、ピン留めされたエンジンを自動インストールできます。ネイティブ Windows では、ピン留めされた iii-engine v0.26.0 バイナリを手動でインストールしてください。[iii v0.26.0 リリースページ](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0)から該当アーカイブをダウンロードして checksum を確認し、`iii.exe` を `PATH` に配置します(例: `%USERPROFILE%\.local\bin\iii.exe`)。CLI は Windows ZIP を自動展開しません。
 
 ネイティブ Windows の自動 MCP 接続は `agentmemory connect copilot-cli` のみをサポートします。それ以外のネイティブ Windows エージェントには[その他のエージェント](#other-agents)の手動 MCP ブロックを使用してください。`connect` を WSL 内で実行するのは、対象エージェントも同じ WSL 環境にインストールされている場合に限ります。
 
@@ -1176,7 +1176,7 @@ EMBEDDING_PROVIDER=local
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-api.svg"><img src="../assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-ポート `3111` 上の 147 エンドポイント。REST API はデフォルトで `127.0.0.1` にバインドします。保護されたエンドポイントは `Authorization: Bearer <secret>` を要求し、mesh sync エンドポイントは両ピアで明示的に設定された `AGENTMEMORY_SECRET` を要求します。
+ポート `3111` 上の 148 エンドポイント。REST API はデフォルトで `127.0.0.1` にバインドします。保護されたエンドポイントは `Authorization: Bearer <secret>` を要求し、mesh sync エンドポイントは両ピアで明示的に設定された `AGENTMEMORY_SECRET` を要求します。
 
 認証はデフォルトで有効です。`AGENTMEMORY_SECRET` が未設定なら、CLI は初回起動時にランダムなシークレットを `~/.agentmemory/secret` に保存し、選択したデータディレクトリの `secret` にも複製します。権限は `0600` です。同梱クライアントはローカル接続時にこの共通ファイルを優先し、保存されたシークレットを送るのはループバック URL だけです。明示的な `AGENTMEMORY_SECRET` が優先され、リモート接続には環境変数で指定します。Docker デプロイは独自のシークレットを生成します。
 
@@ -1257,7 +1257,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,000+ tests
+npm test                  # 5,800+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

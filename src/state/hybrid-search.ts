@@ -22,12 +22,22 @@ import { rerank } from "./reranker.js";
 import { logger } from "../logger.js";
 
 const RRF_K = 60;
-const GRAPH_BUDGET_MS = 500;
+export const GRAPH_BUDGET_MS = 500;
+const MIN_GRAPH_BUDGET_MS = 100;
+const MAX_GRAPH_BUDGET_MS = 10_000;
+
+export function graphBudgetMs(): number {
+  const raw = process.env.AGENTMEMORY_GRAPH_BUDGET_MS?.trim() ?? "";
+  const n = /^\d+$/.test(raw) ? Number(raw) : 0;
+  return n >= MIN_GRAPH_BUDGET_MS && n <= MAX_GRAPH_BUDGET_MS ? n : GRAPH_BUDGET_MS;
+}
 const MIN_FUSION_POOL = 40;
 
 export interface HybridSearchRequest {
   embedding?: { query: string; value: Promise<Float32Array> };
   candidateCount?: number;
+  graphSkipped?: boolean;
+  graphSpentMs?: number;
 }
 
 export class HybridSearch {
@@ -142,7 +152,7 @@ export class HybridSearch {
         : extractEntitiesFromQuery(query);
     const topVectorObs = vectorResults.slice(0, 5).map((r) => r.obsId);
     const graphResults = this.graphWeight > 0
-      ? await this.graphResults(graphQuery, entities, topVectorObs, retrievalLimit, targetLayer)
+      ? await this.graphResults(graphQuery, entities, topVectorObs, retrievalLimit, targetLayer, request)
       : [];
 
     const scores = new Map<
@@ -269,8 +279,16 @@ export class HybridSearch {
     observations: string[],
     limit: number,
     layer: SearchLayer,
+    request?: HybridSearchRequest,
   ): Promise<GraphRetrievalResult[]> {
     if (!entities.length && !observations.length) return [];
+    if (request?.graphSkipped) return [];
+    const budgetMs = graphBudgetMs() - (request?.graphSpentMs ?? 0);
+    if (budgetMs <= 0) {
+      if (request) request.graphSkipped = true;
+      return [];
+    }
+    const started = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const work = Promise.all([
@@ -282,12 +300,13 @@ export class HybridSearch {
         new Promise<GraphRetrievalResult[]>((resolve) => {
           timer = setTimeout(() => {
             query.cancel();
+            if (request) request.graphSkipped = true;
             if (Date.now() - this.lastGraphTimeoutWarningAt >= 60_000) {
               this.lastGraphTimeoutWarningAt = Date.now();
-              logger.warn("Graph enrichment exceeded its budget; returning keyword and vector results", { budgetMs: GRAPH_BUDGET_MS });
+              logger.warn("Graph enrichment exceeded its budget; returning keyword and vector results. Raise AGENTMEMORY_GRAPH_BUDGET_MS on a slow machine or a large graph", { budgetMs });
             }
             resolve([]);
-          }, GRAPH_BUDGET_MS);
+          }, budgetMs);
         }),
       ]);
       const diagnostic = query.diagnostics();
@@ -297,6 +316,7 @@ export class HybridSearch {
       }
       return results;
     } finally {
+      if (request) request.graphSpentMs = (request.graphSpentMs ?? 0) + Math.max(0, performance.now() - started);
       clearTimeout(timer);
     }
   }

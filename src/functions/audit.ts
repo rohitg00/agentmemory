@@ -33,8 +33,12 @@ function encodeStateIndexSegment(index: string): string {
   return out;
 }
 
+export function stateScopeFilePath(dataDir: string, scope: string): string {
+  return join(dataDir, STATE_STORE_DIR_NAME, `${encodeStateIndexSegment(scope)}.bin`);
+}
+
 function legacyAuditStateFilePath(dataDir: string): string {
-  return join(dataDir, STATE_STORE_DIR_NAME, `${encodeStateIndexSegment(KV.audit)}.bin`);
+  return stateScopeFilePath(dataDir, KV.audit);
 }
 
 export type LegacyAuditProbe =
@@ -116,6 +120,21 @@ export function auditMonthOf(timestamp: string): string {
   return iso.slice(0, 7);
 }
 
+const AUDIT_QUERY_MAX_CHARS = 500;
+
+// Recall callers can pass a whole prompt, injected context included, as the
+// query. Every audit row lands in the current month's scope, which the file
+// backend rewrites on each write and which has to fit in one engine frame, so
+// keep a prefix plus the original length instead of the full text.
+export function auditQueryDetails(query: string): { query: string; queryLength?: number } {
+  if (query.length <= AUDIT_QUERY_MAX_CHARS) return { query };
+  const head = query.slice(0, AUDIT_QUERY_MAX_CHARS);
+  return {
+    query: /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head,
+    queryLength: query.length,
+  };
+}
+
 function monthStartMs(month: string): number {
   const [year, mon] = month.split("-").map(Number);
   return Date.UTC(year, mon - 1, 1);
@@ -153,10 +172,24 @@ export async function listAuditMonthsDesc(kv: StateKV): Promise<string[]> {
   return [...months].sort().reverse();
 }
 
-let auditRecordedListener: ((entry: AuditEntry) => void) | null = null;
+export type AuditListener = (entry: AuditEntry) => void;
 
-export function setAuditRecordedListener(listener: ((entry: AuditEntry) => void) | null): void {
+let auditRecordedListener: AuditListener | null = null;
+const auditListeners = new Set<AuditListener>();
+
+export function setAuditRecordedListener(listener: AuditListener | null): void {
   auditRecordedListener = listener;
+}
+
+export function addAuditListener(listener: AuditListener): () => void {
+  auditListeners.add(listener);
+  return () => {
+    auditListeners.delete(listener);
+  };
+}
+
+function reportListenerFailure(err: unknown): void {
+  logger.warn("Audit listener failed", { error: err instanceof Error ? err.message : String(err) });
 }
 
 export async function recordAudit(
@@ -174,16 +207,22 @@ export async function recordAudit(
     operation,
     userId,
     functionId,
-    targetIds,
-    details,
+    targetIds: Object.freeze([...targetIds]) as string[],
+    details: Object.freeze({ ...details }),
     qualityScore,
   };
+  Object.freeze(entry);
   const month = auditMonthOf(entry.timestamp);
   await kv.set(KV.auditMonth(month), entry.id, entry);
   await markAuditMonth(kv, month);
-  try {
-    auditRecordedListener?.(entry);
-  } catch {}
+  const listeners = auditRecordedListener ? [auditRecordedListener, ...auditListeners] : [...auditListeners];
+  for (const listener of listeners) {
+    try {
+      void Promise.resolve(listener(entry)).catch(reportListenerFailure);
+    } catch (err) {
+      reportListenerFailure(err);
+    }
+  }
   return entry;
 }
 

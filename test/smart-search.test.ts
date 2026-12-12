@@ -115,6 +115,20 @@ describe("Smart Search Function", () => {
     registerSmartSearchFunction(sdk as never, kv as never, searchFn);
   });
 
+  it("reports when the graph part of the search was skipped", async () => {
+    registerSmartSearchFunction(sdk as never, kv as never, async (_query, _limit, _layer, _authorize, request) => {
+      if (request) request.graphSkipped = true;
+      return searchResults;
+    });
+    const skipped = (await sdk.trigger("mem::smart-search", { query: "auth" })) as { graphSkipped?: boolean; results: unknown[] };
+    expect(skipped.graphSkipped).toBe(true);
+    expect(skipped.results.length).toBe(2);
+
+    registerSmartSearchFunction(sdk as never, kv as never, async () => searchResults);
+    const complete = (await sdk.trigger("mem::smart-search", { query: "auth" })) as { graphSkipped?: boolean };
+    expect(complete.graphSkipped).toBeUndefined();
+  });
+
   it("compact mode returns CompactSearchResult array", async () => {
     const result = (await sdk.trigger("mem::smart-search", {
       query: "auth",

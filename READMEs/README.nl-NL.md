@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,000+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,800+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -314,7 +314,7 @@ Herinneringen worden standaard buiten je repository opgeslagen:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instantie 0 hergebruikt een bestaande `./data/state_store.db`. Kies een andere locatie met `--data-dir <path>` of `AGENTMEMORY_DATA_DIR` en behoud die bij herstarts en upgrades. `--instance 1` gebruikt de submap `instance-1`, API-poort `3211` en viewerpoort `3213`. Zie de [handleiding voor opslag en back-ups](../docs/reliability/state-storage.md) voor Redis en migraties.
+Instantie 0 hergebruikt een bestaande `./data/state_store.db` alleen zolang de platformmap geen sessies of herinneringen bevat; zodra dat wel zo is, wordt de platformmap gebruikt en waarschuwt de CLI bij het opstarten. Kies een andere locatie met `--data-dir <path>` of `AGENTMEMORY_DATA_DIR` en behoud die bij herstarts en upgrades. `--instance 1` gebruikt de submap `instance-1`, API-poort `3211` en viewerpoort `3213`. Zie de [handleiding voor opslag en back-ups](../docs/reliability/state-storage.md) voor Redis en migraties.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main
@@ -653,7 +653,7 @@ npm install && npm run build && npm start
 
 ### Windows
 
-agentmemory draait op Windows 10/11. WSL2 volgt het Linux-pad en kan de vastgezette engine automatisch installeren. Native Windows installeert de vastgezette iii-engine v0.26.0 ook automatisch: de CLI downloadt de Windows ZIP, controleert de SHA-256 en pakt `iii.exe` uit naar `%USERPROFILE%\.agentmemory\bin`. Als dat mislukt, download dan het passende archief van de [iii v0.26.0-releasepagina](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0), controleer de checksum en pak `iii.exe` uit in dezelfde map.
+agentmemory draait op Windows 10/11. WSL2 volgt het Linux-pad en kan de vastgezette engine automatisch installeren. Native Windows vereist handmatige installatie van de vastgezette iii-engine v0.26.0-binary; download het passende archief van de [iii v0.26.0-releasepagina](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0), controleer de checksum en plaats `iii.exe` op `PATH` (bijvoorbeeld `%USERPROFILE%\.local\bin\iii.exe`). De CLI pakt de Windows ZIP niet automatisch uit.
 
 Geautomatiseerde MCP-koppeling op native Windows ondersteunt alleen `agentmemory connect copilot-cli`. Gebruik voor andere native Windows-agents het handmatige MCP-blok uit [Other agents](#other-agents). Voer `connect` binnen WSL alleen uit wanneer de doelagent in dezelfde WSL-omgeving is geïnstalleerd.
 
@@ -1164,7 +1164,7 @@ De volledige referentie staat in [`.env.example`](../.env.example), met provider
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-api.svg"><img src="../assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-147 endpoints op poort `3111`. De REST API bindt standaard aan `127.0.0.1`. Beschermde endpoints vereisen `Authorization: Bearer <secret>`, en mesh-sync-endpoints vereisen een expliciet ingestelde `AGENTMEMORY_SECRET` op beide peers.
+148 endpoints op poort `3111`. De REST API bindt standaard aan `127.0.0.1`. Beschermde endpoints vereisen `Authorization: Bearer <secret>`, en mesh-sync-endpoints vereisen een expliciet ingestelde `AGENTMEMORY_SECRET` op beide peers.
 
 **Authenticatie staat standaard aan.** Als `AGENTMEMORY_SECRET` niet in de shell of in `~/.agentmemory/.env` staat, maakt de CLI bij de eerste start een willekeurig secret in `~/.agentmemory/secret` en een kopie met de naam `secret` in de geselecteerde gegevensmap, met bestandsmodus `0600`. Elke gebundelde client leest het daar wanneer die met een lokale server communiceert: de CLI, viewer, hooks onder `plugin/scripts`, MCP-server en `@agentmemory/mcp`-shim, configs geschreven door `agentmemory connect`, en de gebundelde OpenCode-, Pi-, OpenClaw-, Hermes- en filesystem-watcher-integraties. Het opgeslagen secret wordt alleen verstuurd naar loopback-URL's (`localhost`, `127.0.0.0/8`, `::1`). Een expliciete `AGENTMEMORY_SECRET` wint altijd, en externe clients hebben het secret in hun omgeving nodig. Docker self-host deployments vanuit de repository en de `deploy/`-entrypoints genereren en exporteren hun eigen secret. Zo roep je de API handmatig aan:
 
@@ -1245,7 +1245,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,000+ tests
+npm test                  # 5,800+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

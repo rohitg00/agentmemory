@@ -135,7 +135,7 @@ describe("request graph views", () => {
     expect(expanded.map((hit) => hit.obsId)).toEqual(["obs_b"]);
     expect(temporal.entity?.id).toBe("a");
     expect(graphReads(r.lists)).toEqual([]);
-    const recordReads = () => r.reads.filter((read) => read.key.includes(":record:node:"));
+    const recordReads = () => r.reads.filter((read) => read.key.includes(":rn:"));
     expect(recordReads()).toHaveLength(2);
     await retrieval.searchByEntities(["React"]);
     expect(recordReads()).toHaveLength(4);
@@ -161,7 +161,7 @@ describe("request graph views", () => {
     await r.seed([node("a", "React"), node("b", "Hooks")], [edge("ab", "a", "b")]);
     const entered = deferred(); const release = deferred();
     r.intercept(async (scope) => {
-      if (scope === KV.graphRetrievalData) { r.intercept(); entered.resolve(); await release.promise; }
+      if (scope.startsWith(KV.graphRetrievalData)) { r.intercept(); entered.resolve(); await release.promise; }
     });
     const retrieval = new GraphRetrieval(r.kv);
     const pending = retrieval.searchByEntities(["React"]);

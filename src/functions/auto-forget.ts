@@ -3,8 +3,8 @@ import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type { Memory, CompressedObservation, Session } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
-import { deleteMemoryUnderLock, supersededAt } from "../state/memory-utils.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { deleteMemoryUnderLock, sharesMemoryScope, supersededAt } from "../state/memory-utils.js";
+import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { recordAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
@@ -31,7 +31,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
     async (data: { dryRun?: boolean }): Promise<AutoForgetResult> => {
       const dryRun = data?.dryRun ?? false;
       const now = Date.now();
-      const { decrementImageRef, releaseImageRef } = await import("./image-refs.js");
+      const { releaseImageRef } = await import("./image-refs.js");
 
       const result: AutoForgetResult = {
         ttlExpired: [],
@@ -113,6 +113,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
                 : `${memIds[j]}|${memIds[i]}`;
             if (compared.has(key)) continue;
             compared.add(key);
+            if (!sharesMemoryScope(memById.get(memIds[i])!, memById.get(memIds[j])!)) continue;
 
             const setA = tokenCache.get(memIds[i])!;
             const setB = tokenCache.get(memIds[j])!;
@@ -140,9 +141,17 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
                     new Date(memB.createdAt).getTime()
                     ? memA
                     : memB;
-                older.isLatest = false;
-                older.updatedAt = supersededAt(older.updatedAt, new Date().toISOString());
-                await kv.set(KV.memories, older.id, older);
+                // Re-read under the shared lock: the snapshot from collectAll may
+                // predate a relate or evolve that rewrote this record since.
+                const superseded = await withReentrantKeyedLock("mem:remember", async () => {
+                  const current = await kv.get<Memory>(KV.memories, older.id);
+                  if (!current || current.isLatest === false) return false;
+                  current.isLatest = false;
+                  current.updatedAt = supersededAt(current.updatedAt, new Date().toISOString());
+                  await kv.set(KV.memories, older.id, current);
+                  return true;
+                });
+                if (!superseded) continue;
                 getSearchIndex().remove(older.id);
                 vectorIndexRemove(older.id);
                 await recordAudit(kv, "forget", "mem::auto-forget", [older.id], {
@@ -195,9 +204,9 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
               }
               if (removed) {
                 await unindexObservationSession(kv, obs.id).catch(() => {});
-                if (removed.imageData) await decrementImageRef(kv, sdk, removed.imageData);
+                if (removed.imageData) await releaseImageRef(kv, sdk, obs.id, removed.imageData);
                 if (removed.imageRef && removed.imageRef !== removed.imageData) {
-                  await decrementImageRef(kv, sdk, removed.imageRef);
+                  await releaseImageRef(kv, sdk, obs.id, removed.imageRef);
                 }
                 await recordAudit(kv, "delete", "mem::auto-forget", [obs.id], {
                   resource: "observation",

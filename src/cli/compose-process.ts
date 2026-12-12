@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readlinkSync, realpathSync } from "node:fs";
+import { readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
 /**
@@ -8,9 +8,13 @@ import { isAbsolute } from "node:path";
  * names to text descriptors (the process executable).
  */
 export function readMacProcessExecutable(pid: number): string {
+  return readMacProcessDescriptorPath(pid, "txt");
+}
+
+function readMacProcessDescriptorPath(pid: number, descriptor: "txt" | "cwd"): string {
   if (!Number.isSafeInteger(pid) || pid <= 0) return "";
   try {
-    const output = execFileSync("lsof", ["-a", "-p", String(pid), "-d", "txt", "-Fpn"], {
+    const output = execFileSync("lsof", ["-a", "-p", String(pid), "-d", descriptor, "-Fpn"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -46,6 +50,13 @@ export function sameResolvedExecutable(actual: string, expected: string, windows
 
 export type ComposeProcessIdentity = "match" | "foreign" | "unknown";
 
+export const BOOT_TOLERANCE_MS = 120_000;
+
+export function writtenBeforeBoot(stateMtimeMs: number, nowMs: number, uptimeSeconds: number): boolean {
+  if (!Number.isFinite(stateMtimeMs) || !Number.isFinite(uptimeSeconds) || uptimeSeconds <= 0) return false;
+  return stateMtimeMs < nowMs - uptimeSeconds * 1000 - BOOT_TOLERANCE_MS;
+}
+
 export function classifyComposeProcess(
   inspected: { command: string; executable: string } | null,
   expected: { namespace: string; file: string; binPath: string },
@@ -70,3 +81,23 @@ export function readUnixProcessExecutable(pid: number, os: "darwin" | "linux"): 
   }
 }
 
+export function readUnixProcessCwd(pid: number, os: "darwin" | "linux"): string {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return "";
+  if (os === "darwin") return readMacProcessDescriptorPath(pid, "cwd");
+  try {
+    return readlinkSync(`/proc/${pid}/cwd`);
+  } catch {
+    return "";
+  }
+}
+
+export function readLinuxProcessArgv(pid: number): string[] | undefined {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  try {
+    const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    if (args.at(-1) === "") args.pop();
+    return args.length > 0 ? args : undefined;
+  } catch {
+    return undefined;
+  }
+}

@@ -33,6 +33,7 @@ describe("omp extension", () => {
   beforeEach(() => {
     fixtureHome = mkdtempSync(join(tmpdir(), "omp-extension-"));
     vi.stubEnv("HOME", fixtureHome);
+    vi.stubEnv("USERPROFILE", fixtureHome);
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", join(fixtureHome, "spool"));
     vi.stubEnv("AGENTMEMORY_URL", "http://127.0.0.1:43392");
     vi.stubEnv("AGENTMEMORY_SECRET", "");
@@ -117,6 +118,7 @@ describe("omp extension", () => {
     const home = mkdtempSync(join(tmpdir(), "omp-auth-"));
     try {
       vi.stubEnv("HOME", home);
+      vi.stubEnv("USERPROFILE", home);
       vi.stubEnv("AGENTMEMORY_SECRET", "");
       mkdirSync(join(home, ".agentmemory"));
       writeFileSync(join(home, ".agentmemory", "secret"), "local-fixture-secret\n");

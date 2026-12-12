@@ -55,7 +55,7 @@ describe("deployment entrypoint", () => {
     if (!explicit) {
       expect(readFileSync(join(root, "secret"), "utf8").trim()).toBe("legacy-fixture");
       expect(readFileSync(join(root, "home/.agentmemory/secret"), "utf8").trim()).toBe("legacy-fixture");
-      expect(statSync(join(root, "secret")).mode & 0o777).toBe(0o600);
+      if (process.platform !== "win32") expect(statSync(join(root, "secret")).mode & 0o777).toBe(0o600);
     }
   });
 });

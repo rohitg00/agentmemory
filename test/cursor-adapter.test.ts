@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { HOOK_MAP, delegateHook, isCursorHookKey } from "../src/hooks/cursor/delegate.js";
 
 // What the Cursor adapter is responsible for is narrow and testable without a
@@ -326,7 +326,7 @@ describe("built shims against a local server", () => {
         hookType: "subagent_stop",
         sessionId,
         project: basename(workspace),
-        cwd: workspace,
+        cwd: resolve(workspace),
         data: expected,
       });
     } finally {

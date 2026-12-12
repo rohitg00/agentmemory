@@ -7,6 +7,7 @@ import type { SessionSummary, Memory, Session } from "../types.js";
 import { getAllTools, getVisibleTools } from "./tools-registry.js";
 import { parseSearchExpansionIds } from "./search-arguments.js";
 import { parseSessionArguments } from "./session-arguments.js";
+import { normalizeRememberFields, normalizeStringList as parseCsvList, rememberFieldsError } from "./remember-arguments.js";
 import { isSearchLayer } from "../state/search-layer.js";
 import { insightHttpResponse } from "../state/insight-response.js";
 import { checkAuth, slotsDisabledResponse } from "../triggers/api.js";
@@ -14,6 +15,7 @@ import { isSlotsEnabled } from "../functions/slots.js";
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { getBindings } from "../runtime/bindings.js";
+import { MCP_HTTP_PATH, createMcpHttpHandler } from "./streamable-http.js";
 type McpResponse = {
   status_code: number;
   headers?: Record<string, string>;
@@ -30,18 +32,6 @@ function asNumber(value: unknown, fallback?: number): number | undefined {
   return fallback;
 }
 
-function parseCsvList(value: unknown): string[] {
-  if (typeof value === "string") {
-    return value.split(",").map((v) => v.trim()).filter(Boolean);
-  }
-  if (Array.isArray(value)) {
-    return value
-      .map((v) => (typeof v === "string" ? v.trim() : ""))
-      .filter(Boolean);
-  }
-  return [];
-}
-
 const SLOT_TOOL_NAMES = new Set(
   getAllTools().filter((t) => t.name.startsWith("memory_slot_")).map((t) => t.name),
 );
@@ -56,22 +46,27 @@ export function registerMcpEndpoints(
   secret?: string,
 ): void {
   const slotsEnabled = isSlotsEnabled();
-  sdk.registerFunction("mcp::tools::list",
+  const listTools =
     async (req: HttpRequest): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       const tools = getVisibleTools().filter((t) => slotsEnabled || !isSlotTool(t.name));
       return { status_code: 200, body: { tools } };
-    },
-  );
+    };
+  sdk.registerFunction("mcp::tools::list", listTools);
   getBindings(sdk).http({
     function_id: "mcp::tools::list",
     config: { api_path: "/agentmemory/mcp/tools", http_method: "GET" },
   });
 
-  sdk.registerFunction("mcp::tools::call", 
+  const callTool =
     async (
-      req: HttpRequest<{ name: string; arguments: Record<string, unknown> }>,
+      req: HttpRequest<{
+        name: string;
+        arguments: Record<string, unknown>;
+        agentId?: string;
+        agentScope?: string;
+      }>,
     ): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
@@ -81,6 +76,13 @@ export function registerMcpEndpoints(
       }
 
       const { name, arguments: args = {} } = req.body;
+
+      const proxyAgentId =
+        typeof req.body.agentId === "string" && req.body.agentId.trim()
+          ? req.body.agentId.trim().slice(0, 128)
+          : undefined;
+      const proxyIsolated =
+        req.body.agentScope === "isolated" && proxyAgentId !== undefined;
 
       if (isSlotTool(name) && !slotsEnabled) return slotsDisabledResponse();
 
@@ -131,6 +133,7 @@ export function registerMcpEndpoints(
               format,
               token_budget: tokenBudget,
               agentId: recallAgentId,
+              callerAgentId: proxyIsolated ? proxyAgentId : undefined,
               project: asNonEmptyString(args.project),
               cwd: asNonEmptyString(args.cwd),
               targetLayer: args.targetLayer ?? "all",
@@ -172,15 +175,9 @@ export function registerMcpEndpoints(
                 body: { error: "content is required for memory_save" },
               };
             }
+            const fieldError = rememberFieldsError(args);
+            if (fieldError) return { status_code: 400, body: { error: fieldError } };
             const type = (args.type as string) || "fact";
-            const concepts =
-              typeof args.concepts === "string"
-                ? args.concepts.split(",").map((c: string) => c.trim()).filter(Boolean)
-                : [];
-            const files =
-              typeof args.files === "string"
-                ? args.files.split(",").map((f: string) => f.trim()).filter(Boolean)
-                : [];
 
             const project =
               typeof args.project === "string" && args.project.trim().length > 0
@@ -194,10 +191,10 @@ export function registerMcpEndpoints(
             const result = await sdk.trigger({ function_id: "mem::remember", payload: {
               content: args.content,
               type,
-              concepts,
-              files,
+              ...normalizeRememberFields(args),
               ...(project !== undefined && { project }),
               ...(saveAgentId !== undefined && { agentId: saveAgentId }),
+              ...(proxyAgentId !== undefined && { callerAgentId: proxyAgentId }),
             } });
             return {
               status_code: 200,
@@ -266,7 +263,10 @@ export function registerMcpEndpoints(
             }
             const result = await sdk.trigger({
               function_id: "api::sessions",
-              payload: { headers: req.headers, query_params: query },
+              payload: {
+                headers: req.headers,
+                query_params: proxyIsolated ? { ...query, callerAgentId: proxyAgentId } : query,
+              },
             }) as McpResponse;
             if (result.status_code !== 200) return result;
             return {
@@ -304,6 +304,7 @@ export function registerMcpEndpoints(
                 limit,
                 project: asNonEmptyString(args.project),
                 agentId: asNonEmptyString(args.agentId),
+                callerAgentId: proxyIsolated ? proxyAgentId : undefined,
                 sessionId: asNonEmptyString(args.sessionId),
                 source: asNonEmptyString(args.source),
                 includeLessons: typeof args.includeLessons === "boolean" ? args.includeLessons : undefined,
@@ -475,6 +476,7 @@ export function registerMcpEndpoints(
                       text: "Claude bridge not enabled. Set CLAUDE_MEMORY_BRIDGE=true",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -518,6 +520,7 @@ export function registerMcpEndpoints(
                       text: "Knowledge graph not enabled. Set GRAPH_EXTRACTION_ENABLED=true",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -546,6 +549,7 @@ export function registerMcpEndpoints(
                       text: "Consolidation not enabled. Set CONSOLIDATION_ENABLED=true",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -584,6 +588,7 @@ export function registerMcpEndpoints(
                       text: "Team memory not enabled. Set TEAM_ID and USER_ID",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -612,6 +617,7 @@ export function registerMcpEndpoints(
                       text: "Team memory not enabled. Set TEAM_ID and USER_ID",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -700,6 +706,7 @@ export function registerMcpEndpoints(
                       text: "Snapshots not enabled. Set SNAPSHOT_ENABLED=true",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -736,7 +743,7 @@ export function registerMcpEndpoints(
               tags,
               parentId: args.parentId,
               edges: edges.length > 0 ? edges : undefined,
-              createdBy: creatorId || getAgentId(),
+              createdBy: creatorId || proxyAgentId || getAgentId(),
             } });
             return {
               status_code: 200,
@@ -1341,8 +1348,8 @@ export function registerMcpEndpoints(
           },
         };
       }
-    },
-  );
+    };
+  sdk.registerFunction("mcp::tools::call", callTool);
   getBindings(sdk).http({
     function_id: "mcp::tools::call",
     config: { api_path: "/agentmemory/mcp/call", http_method: "POST" },
@@ -1388,19 +1395,19 @@ export function registerMcpEndpoints(
     },
   ];
 
-  sdk.registerFunction("mcp::resources::list", 
+  const listResources =
     async (req: HttpRequest): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       return { status_code: 200, body: { resources: MCP_RESOURCES } };
-    },
-  );
+    };
+  sdk.registerFunction("mcp::resources::list", listResources);
   getBindings(sdk).http({
     function_id: "mcp::resources::list",
     config: { api_path: "/agentmemory/mcp/resources", http_method: "GET" },
   });
 
-  sdk.registerFunction("mcp::resources::read", 
+  const readResource =
     async (req: HttpRequest<{ uri: string }>): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
@@ -1412,9 +1419,13 @@ export function registerMcpEndpoints(
 
       try {
         if (uri === "agentmemory://status") {
-          const sessions = await kv.list<Session>(KV.sessions);
-          const memories = await collectAll<Memory>(kv, KV.memories);
-          const healthData = await kv.list(KV.health).catch(() => []);
+          const countScope = async (scope: string): Promise<number> =>
+            typeof kv.count === "function"
+              ? kv.count(scope)
+              : (await kv.list(scope)).length;
+          const sessionCount = await countScope(KV.sessions);
+          const memoryCount = await countScope(KV.memories);
+          const healthCount = await countScope(KV.health).catch(() => 0);
           return {
             status_code: 200,
             body: {
@@ -1423,10 +1434,10 @@ export function registerMcpEndpoints(
                   uri,
                   mimeType: "application/json",
                   text: JSON.stringify({
-                    sessionCount: sessions.length,
-                    memoryCount: memories.length,
+                    sessionCount,
+                    memoryCount,
                     healthStatus:
-                      healthData.length > 0 ? "available" : "no-data",
+                      healthCount > 0 ? "available" : "no-data",
                   }),
                 },
               ],
@@ -1622,8 +1633,8 @@ export function registerMcpEndpoints(
       } catch {
         return { status_code: 500, body: { error: "Internal error" } };
       }
-    },
-  );
+    };
+  sdk.registerFunction("mcp::resources::read", readResource);
   getBindings(sdk).http({
     function_id: "mcp::resources::read",
     config: {
@@ -1670,19 +1681,19 @@ export function registerMcpEndpoints(
     },
   ];
 
-  sdk.registerFunction("mcp::prompts::list", 
+  const listPrompts =
     async (req: HttpRequest): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       return { status_code: 200, body: { prompts: MCP_PROMPTS } };
-    },
-  );
+    };
+  sdk.registerFunction("mcp::prompts::list", listPrompts);
   getBindings(sdk).http({
     function_id: "mcp::prompts::list",
     config: { api_path: "/agentmemory/mcp/prompts", http_method: "GET" },
   });
 
-  sdk.registerFunction("mcp::prompts::get", 
+  const getPrompt =
     async (
       req: HttpRequest<{ name: string; arguments?: Record<string, string> }>,
     ): Promise<McpResponse> => {
@@ -1812,10 +1823,26 @@ export function registerMcpEndpoints(
       } catch {
         return { status_code: 500, body: { error: "Internal error" } };
       }
-    },
-  );
+    };
+  sdk.registerFunction("mcp::prompts::get", getPrompt);
   getBindings(sdk).http({
     function_id: "mcp::prompts::get",
     config: { api_path: "/agentmemory/mcp/prompts/get", http_method: "POST" },
   });
+
+  const knownTools = new Set(getAllTools().map((t) => t.name));
+  sdk.registerFunction(
+    "mcp::http",
+    createMcpHttpHandler({
+      secret,
+      isKnownTool: (name) => knownTools.has(name),
+      rest: { listTools, callTool, listResources, readResource, listPrompts, getPrompt },
+    }),
+  );
+  for (const http_method of ["POST", "GET", "DELETE"]) {
+    getBindings(sdk).http({
+      function_id: "mcp::http",
+      config: { api_path: MCP_HTTP_PATH, http_method },
+    });
+  }
 }

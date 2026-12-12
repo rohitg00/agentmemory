@@ -1,6 +1,6 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { Memory, MemoryRelation } from "../types.js";
-import { memoryToObservation, observationEmbedText, supersededAt } from "../state/memory-utils.js";
+import { memoryToObservation, observationEmbedText, writeSuccessor } from "../state/memory-utils.js";
 import { memoryTitleFromContent } from "./remember.js";
 import {
   getSearchIndex,
@@ -10,7 +10,7 @@ import {
 } from "./search.js";
 import { KV, generateId } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
-import { isKeyedLockHeld, withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { safeAudit } from "./audit.js";
 import { recordAccessBatch } from "./access-tracker.js";
 import { logger } from "../logger.js";
@@ -61,15 +61,8 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
       type: MemoryRelation["type"];
       confidence?: number;
     }) => {
-      const [firstId, secondId] = [data.sourceId, data.targetId].sort();
-      const lockKey =
-        firstId === secondId ? `mem:${firstId}` : `mem:${firstId}:${secondId}`;
-
-      const memoryLock = <T>(id: string, fn: () => Promise<T>): Promise<T> => {
-        const write = () => withReentrantKeyedLock("mem:remember", fn);
-        return isKeyedLockHeld(`mem:${id}`) ? write() : withKeyedLock(`mem:${id}`, write);
-      };
-      return withKeyedLock(lockKey, async () => {
+      const memoryKeys = [data.sourceId, data.targetId].map((id) => `mem:${id}`);
+      return withKeyedLocks(memoryKeys, () => withKeyedLock("mem:remember", async () => {
         const source = await kv.get<Memory>(KV.memories, data.sourceId);
         const target = await kv.get<Memory>(KV.memories, data.targetId);
         if (!source || !target) {
@@ -95,25 +88,18 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         const relationId = generateId("rel");
         await kv.set(KV.relations, relationId, relation);
 
-        let sourceUpdated = false;
-        await memoryLock(data.sourceId, async () => {
-          const fresh = await kv.get<Memory>(KV.memories, data.sourceId);
-          if (fresh && !(fresh.relatedIds ?? []).includes(data.targetId)) {
-            fresh.relatedIds = [...(fresh.relatedIds ?? []), data.targetId];
-            await kv.set(KV.memories, data.sourceId, fresh);
-            sourceUpdated = true;
-          }
-        });
-
-        let targetUpdated = false;
-        await memoryLock(data.targetId, async () => {
-          const fresh = await kv.get<Memory>(KV.memories, data.targetId);
-          if (fresh && !(fresh.relatedIds ?? []).includes(data.sourceId)) {
-            fresh.relatedIds = [...(fresh.relatedIds ?? []), data.sourceId];
-            await kv.set(KV.memories, data.targetId, fresh);
-            targetUpdated = true;
-          }
-        });
+        const currentSource = await kv.get<Memory>(KV.memories, data.sourceId);
+        const sourceUpdated = currentSource && !(currentSource.relatedIds ?? []).includes(data.targetId);
+        if (sourceUpdated) {
+          currentSource.relatedIds = [...(currentSource.relatedIds ?? []), data.targetId];
+          await kv.set(KV.memories, data.sourceId, currentSource);
+        }
+        const currentTarget = await kv.get<Memory>(KV.memories, data.targetId);
+        const targetUpdated = currentTarget && !(currentTarget.relatedIds ?? []).includes(data.sourceId);
+        if (targetUpdated) {
+          currentTarget.relatedIds = [...(currentTarget.relatedIds ?? []), data.sourceId];
+          await kv.set(KV.memories, data.targetId, currentTarget);
+        }
 
         await safeAudit(kv, "relation_create", "mem::relate", [relationId], {
           type: data.type,
@@ -147,7 +133,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           target: data.targetId,
         });
         return { success: true, relationId, relation };
-      });
+      }));
     },
   );
 
@@ -208,9 +194,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           isLatest: true,
         };
 
-        existing.isLatest = false;
-        existing.updatedAt = supersededAt(existing.updatedAt, now);
-        await kv.set(KV.memories, existing.id, existing);
+        await writeSuccessor(kv, evolved, existing, now);
         try {
           getSearchIndex().remove(existing.id);
         } catch {}
@@ -221,7 +205,6 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           newId: evolved.id,
         });
 
-        await kv.set(KV.memories, evolved.id, evolved);
         try {
           getSearchIndex().add(memoryToObservation(evolved), "memory");
           scheduleIndexSave();

@@ -40,9 +40,12 @@ describe("writeGuideline", () => {
   });
 
   it("writes a marked block into the agent's global AGENTS.md (Zed)", () => {
+    const appData = join(home, "AppData", "Roaming");
+    vi.stubEnv("APPDATA", appData);
     const r = writeGuideline("zed", { cwd, home });
     expect(r.kind).toBe("written");
-    const path = join(home, ".config", "zed", "AGENTS.md");
+    const zedDir = process.platform === "win32" ? join(appData, "Zed") : join(home, ".config", "zed");
+    const path = join(zedDir, "AGENTS.md");
     const body = readFileSync(path, "utf8");
     expect(body).toContain("<!-- agentmemory:start -->");
     expect(body).toContain("<!-- agentmemory:end -->");

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { StateKV, applyUpdateOps, type StateBackend } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import { pinGraphState, resetGraphGeneration, setGraphGenerationListener } from "../src/state/graph-generation.js";
-import { createGraphIndexReader, finishGraphIndexBuild, getGraphIndexStatus, initializeGraphIndex, reconcileGraphIndexRecord, recoverGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { GRAPH_INDEX_DATA_SHARDS, createGraphIndexReader, finishGraphIndexBuild, getGraphIndexStatus, initializeGraphIndex, reconcileGraphIndexRecord, recoverGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import type { GraphNode } from "../src/types.js";
 
@@ -27,6 +27,15 @@ function fixture(backend: StateBackend = "file") {
   } };
   return { data, calls, sdk, kv: new StateKV(sdk as never, { backend }), fail: (fn?: typeof fail) => { fail = fn; } };
 }
+
+const SHORT_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const shortDigest = (value: string) => createHash("sha256").update(JSON.stringify(value)).digest("base64url").slice(0, 22);
+const hexDigest = (value: string) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const shardOf = (key: string) => KV.graphRetrievalDataShard(SHORT_ALPHABET.indexOf(key.slice(-1)) % GRAPH_INDEX_DATA_SHARDS);
+const INLINE = 32;
+const keyPrefix = (buildId: string) => shortDigest(buildId).slice(0, 10);
+const rootKeyOf = (buildId: string, posting: string) => `${shardOf(posting)}\0${keyPrefix(buildId)}:o:${posting}`;
+const indexKeys = (data: Map<string, unknown>, part: string) => [...data.keys()].filter((key) => key.startsWith(KV.graphRetrievalData) && key.includes(part));
 
 afterEach(() => setGraphGenerationListener(null));
 
@@ -89,7 +98,7 @@ describe("bounded graph retrieval index", () => {
     const f = fixture(); await initializeGraphIndex(f.kv, { status: "ready" });
     await f.kv.set(KV.graphNodes, "a", node("a", "same"));
     let writes = 0;
-    f.fail((c, done) => { if (done && c.function_id === "state::set" && c.payload.scope === KV.graphRetrievalData && ++writes === 4) throw new Error("lost ack"); });
+    f.fail((c, done) => { if (done && c.function_id === "state::set" && c.payload.scope.startsWith(KV.graphRetrievalData) && ++writes === 4) throw new Error("lost ack"); });
     await expect(f.kv.set(KV.graphNodes, "b", node("b", "same"))).rejects.toThrow("lost ack");
     f.fail(); await recoverGraphIndex(new StateKV(f.sdk as never));
     const reader = (await createGraphIndexReader(f.kv))!;
@@ -127,7 +136,7 @@ describe("bounded graph retrieval index", () => {
     expect(reader.status.incompleteRecords).toBe(1);
     for (let i = 0; i < 20; i++) await reader.getNode(`absent-${i}`);
     expect(reader.exhausted).toBe(true);
-    expect(calls.filter((c) => c.payload.scope === KV.graphRetrievalData)).toHaveLength(4);
+    expect(calls.filter((c) => c.payload.scope.startsWith(KV.graphRetrievalData))).toHaveLength(4);
     expect(await reader.finish()).toBe(true);
     expect(calls).toHaveLength(8);
     expect(calls.every((c) => c.function_id === "state::get" && ![KV.graphNodes, KV.graphEdges, KV.graphSnapshot].includes(c.payload.scope))).toBe(true);
@@ -213,27 +222,29 @@ describe("bounded graph retrieval index", () => {
     const edge = { id: "edge", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1, sourceObservationIds: [], createdAt: "now" };
     if (kind === "nodes") await kv.set(KV.graphNodes, "a", node("a"));
     else await kv.set(kind === "edges" ? KV.graphEdges : KV.graphEdgeHistory, edge.id, edge);
-    const posting = createHash("sha256").update(JSON.stringify(`${kind}\0`)).digest("hex");
-    const key = `${KV.graphRetrievalData}\0${control.buildId}:root:${posting}`;
-    const root = data.get(key) as { head: string; count: number };
-    expect(root.count).toBe(1);
+    const posting = shortDigest(`${kind}\0`);
+    const key = rootKeyOf(control.buildId, posting);
+    const root = data.get(key) as { head: string | null; count: number; ids: string[] };
+    expect(root).toEqual({ head: null, count: 1, ids: [kind === "nodes" ? "a" : "edge"] });
     data.delete(key);
     await expect((await createGraphIndexReader(kv))!.posting(kind)).rejects.toThrow("Missing graph inventory root");
-    for (const invalid of [{ ...root, count: 0 }, { ...root, head: null }]) {
+    for (const invalid of [{ ...root, count: 0 }, { ...root, ids: [] }, { ...root, ids: "a" }, { ...root, head: "0".repeat(64) }]) {
       data.set(key, invalid);
       await expect((await createGraphIndexReader(kv))!.posting(kind)).rejects.toThrow("Invalid graph posting root");
     }
     if (kind !== "edges") {
-      data.set(key, { ...root, count: 2 });
+      data.set(key, { ...root, count: 2, ids: [...root.ids, "other"] });
       await expect((await createGraphIndexReader(kv))!.posting(kind)).rejects.toThrow("inventory count");
     }
   });
 
   it.each([
-    ["file", "rename"], ["file", "delete"], ["redis", "rename"], ["redis", "delete"],
-  ] as const)("recovers every durable %s %s write boundary before and after acknowledgement", async (backend, operation) => {
+    ["file", "rename", 0], ["file", "delete", 0], ["redis", "rename", 0], ["redis", "delete", 0], ["file", "rename", INLINE], ["file", "delete", INLINE],
+  ] as const)("recovers every durable %s %s write boundary before and after acknowledgement with %i inline members", async (backend, operation, inlineMembers) => {
     const f = fixture(backend); await initializeGraphIndex(f.kv, { status: "ready" });
-    for (const id of ["head", "middle", "tail"]) await f.kv.set(KV.graphNodes, id, node(id, "shared"));
+    const fillers = Array.from({ length: inlineMembers }, (_, i) => `filler${i}`);
+    for (const id of [...fillers, "head", "middle", "tail"]) await f.kv.set(KV.graphNodes, id, node(id, "shared"));
+    if (inlineMembers) expect(indexKeys(f.data, `:e:${shortDigest("name\0shared")}:`)).toHaveLength(3);
     const saved = structuredClone(f.data);
     const mutate = (kv: StateKV) => operation === "rename" ? kv.set(KV.graphNodes, "middle", { ...node("middle", "renamed"), aliases: ["别名"] }) : kv.delete(KV.graphNodes, "middle");
     f.calls.length = 0; await mutate(f.kv);
@@ -251,8 +262,8 @@ describe("bounded graph retrieval index", () => {
       const canonical = f.data.get(`${KV.graphNodes}\0middle`) as GraphNode | undefined;
       const reader = (await createGraphIndexReader(restarted))!;
       expect(await reader.getNode("middle")).toEqual(canonical ?? null);
-      expect((await reader.posting("name", "shared")).ids.sort()).toEqual(canonical?.name === "shared" ? ["head", "middle", "tail"] : ["head", "tail"]);
-      expect((await reader.posting("nodes")).ids.sort()).toEqual(canonical ? ["head", "middle", "tail"] : ["head", "tail"]);
+      expect((await reader.posting("name", "shared")).ids.sort()).toEqual([...fillers, ...(canonical?.name === "shared" ? ["head", "middle", "tail"] : ["head", "tail"])].sort());
+      expect((await reader.posting("nodes")).ids.sort()).toEqual([...fillers, ...(canonical ? ["head", "middle", "tail"] : ["head", "tail"])].sort());
       expect(await reader.finish()).toBe(true);
     }
   });
@@ -271,7 +282,7 @@ describe("bounded graph retrieval index", () => {
       sourceObservationIds: Array.from({ length: 128 }, (_, i) => `${i}-${"a".repeat(1000)}`), properties: { value: "p".repeat(500) } };
     await kv.set(KV.graphNodes, source.id, source);
     expect(await kv.get(KV.graphNodes, source.id)).toEqual(source);
-    for (const [key, value] of data) if (key.startsWith(`${KV.graphRetrievalData}\0`)) expect(Buffer.byteLength(JSON.stringify(value))).toBeLessThanOrEqual(32768);
+    for (const [key, value] of data) if (key.startsWith(KV.graphRetrievalData)) expect(Buffer.byteLength(JSON.stringify(value))).toBeLessThanOrEqual(32768);
     const reader = (await createGraphIndexReader(kv))!;
     expect(await reader.getNode(source.id)).toMatchObject({ indexIncomplete: true });
     expect(await reader.finish()).toBe(true);
@@ -367,5 +378,160 @@ describe("bounded graph retrieval index", () => {
     for (const id of ["\ud800", "\ud801"]) await kv.set(KV.graphNodes, id, node(id, "same"));
     const reader = (await createGraphIndexReader(kv))!;
     expect((await reader.posting("name", "same")).ids.sort()).toEqual(["\ud800", "\ud801"]);
+  });
+
+  it("spreads new index data over shard scopes within the pinned generation", async () => {
+    const { kv, data } = fixture();
+    expect(await initializeGraphIndex(kv, { status: "ready" })).toMatchObject({ schema: 5 });
+    for (let i = 0; i < 24; i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`, `name ${i}`));
+    const scopes = () => new Set([...data.keys()].map((key) => key.split("\0")[0]).filter((scope) => scope.startsWith(KV.graphRetrievalData)));
+    const shards = new Set(Array.from({ length: GRAPH_INDEX_DATA_SHARDS }, (_, index) => KV.graphRetrievalDataShard(index)));
+    expect(scopes().size).toBeGreaterThan(8);
+    for (const scope of scopes()) expect(shards.has(scope)).toBe(true);
+    const reader = (await createGraphIndexReader(kv))!;
+    expect((await reader.posting("nodes")).total).toBe(24);
+    expect(await reader.getNode("n7")).toMatchObject({ name: "name 7" });
+    expect((await reader.posting("name", "name 7")).ids).toEqual(["n7"]);
+    for (let i = 0; i < 24; i++) await kv.delete(KV.graphNodes, `n${i}`);
+    expect([...data.keys()].filter((key) => key.startsWith(KV.graphRetrievalData))).toEqual([]);
+    expect(await getGraphIndexStatus(kv)).toMatchObject({ schema: 5, nodes: 0 });
+    data.clear();
+
+    await resetGraphGeneration(kv, { version: 1, dirty: false });
+    const generation = await kv.get<string>(KV.graphControl, "generation");
+    await kv.set(KV.graphNodes, "fresh", node("fresh"));
+    expect(scopes().size).toBeGreaterThan(0);
+    for (const scope of scopes()) {
+      expect(scope.endsWith(`:generation:${generation}`)).toBe(true);
+      expect(shards.has(scope.slice(0, -`:generation:${generation}`.length))).toBe(true);
+    }
+  });
+
+  it("keeps a schema 2 index in its single data scope", async () => {
+    const { kv, data } = fixture();
+    const control = await initializeGraphIndex(kv, { status: "ready" });
+    data.set(`${KV.graphRetrievalControl}\0current`, { ...control, schema: 2 });
+    await kv.set(KV.graphNodes, "a", node("a"));
+    await kv.set(KV.graphNodes, "b", node("b"));
+    await kv.delete(KV.graphNodes, "b");
+    const dataKeys = [...data.keys()].filter((key) => key.startsWith(KV.graphRetrievalData));
+    expect(dataKeys.length).toBeGreaterThan(0);
+    for (const key of dataKeys) expect(key.startsWith(`${KV.graphRetrievalData}\0`)).toBe(true);
+    expect(await getGraphIndexStatus(kv)).toMatchObject({ schema: 2, nodes: 1 });
+    const reader = (await createGraphIndexReader(kv))!;
+    expect((await reader.posting("nodes")).ids).toEqual(["a"]);
+    expect(await reader.getNode("a")).toMatchObject({ id: "a" });
+    expect(await reader.finish()).toBe(true);
+  });
+
+  it("keeps short posting lists inside their root and writes linked entries only past the inline limit", async () => {
+    const { kv, data } = fixture();
+    const control = await initializeGraphIndex(kv, { status: "ready" });
+    const shared = (id: string): GraphNode => ({ ...node(id), sourceObservationIds: ["obs-shared"] });
+    for (let i = 0; i < INLINE; i++) await kv.set(KV.graphNodes, `n${i}`, shared(`n${i}`));
+    const posting = shortDigest("observation\0obs-shared");
+    const rootKey = rootKeyOf(control.buildId, posting);
+    expect(data.get(rootKey)).toEqual({ head: null, count: INLINE, ids: Array.from({ length: INLINE }, (_, i) => `n${i}`) });
+    expect(indexKeys(data, `:e:${posting}:`)).toEqual([]);
+
+    for (let i = INLINE; i < INLINE + 4; i++) await kv.set(KV.graphNodes, `n${i}`, shared(`n${i}`));
+    expect(data.get(rootKey)).toMatchObject({ head: shortDigest(`n${INLINE + 3}`), count: INLINE + 4 });
+    expect(indexKeys(data, `:e:${posting}:`)).toHaveLength(4);
+
+    let reader = (await createGraphIndexReader(kv))!;
+    const all: string[] = [];
+    let cursor: string | null | undefined;
+    do {
+      const page = await reader.posting("observation", "obs-shared", { cursor, limit: 6 });
+      expect(page.total).toBe(INLINE + 4);
+      all.push(...page.ids); cursor = page.cursor;
+    } while (cursor);
+    expect(all).toEqual(Array.from({ length: INLINE + 4 }, (_, i) => `n${INLINE + 3 - i}`));
+    const prefix = `${control.buildId}.${reader.status.revision}.${posting}.`;
+    expect((await reader.posting("observation", "obs-shared", { cursor: `${prefix}@${INLINE - 2}`, limit: 6 }))).toMatchObject({ ids: ["n1", "n0"], cursor: null });
+    for (const invalid of [`${prefix}@${INLINE}`, `${prefix}@1x`, `${prefix}${"a".repeat(64)}`, `${control.buildId}.0.${posting}.@1`]) {
+      await expect(reader.posting("observation", "obs-shared", { cursor: invalid })).rejects.toThrow("Invalid or expired graph posting cursor");
+    }
+
+    await kv.delete(KV.graphNodes, "n3");
+    await kv.delete(KV.graphNodes, `n${INLINE + 2}`);
+    await kv.set(KV.graphNodes, "late", shared("late"));
+    reader = (await createGraphIndexReader(kv))!;
+    const page = await reader.posting("observation", "obs-shared", { limit: 128 });
+    expect(page).toMatchObject({ total: INLINE + 3, cursor: null });
+    expect(page.ids).toEqual(["late", `n${INLINE + 3}`, `n${INLINE + 1}`, `n${INLINE}`, ...Array.from({ length: INLINE }, (_, i) => `n${INLINE - 1 - i}`).filter((id) => id !== "n3")]);
+    expect((data.get(rootKey) as { ids: string[] }).ids).toHaveLength(INLINE - 1);
+    const boundary = await reader.posting("observation", "obs-shared", { limit: 4 });
+    expect(boundary).toMatchObject({ ids: ["late", `n${INLINE + 3}`, `n${INLINE + 1}`, `n${INLINE}`], cursor: `${control.buildId}.${reader.status.revision}.${posting}.@0` });
+    expect((await reader.posting("observation", "obs-shared", { cursor: boundary.cursor, limit: 2 })).ids).toEqual([`n${INLINE - 1}`, `n${INLINE - 2}`]);
+    expect(await reader.finish()).toBe(true);
+
+    const saved = (await reader.posting("observation", "obs-shared", { limit: 4 })).cursor!;
+    await expect(reader.posting("observation", "obs-missing", { cursor: saved })).rejects.toThrow("Invalid or expired graph posting cursor");
+    for (const id of page.ids) await kv.delete(KV.graphNodes, id);
+    expect(indexKeys(data, "")).toEqual([]);
+    reader = (await createGraphIndexReader(kv))!;
+    expect(await reader.posting("observation", "obs-shared")).toEqual({ ids: [], cursor: null, total: 0 });
+    await expect(reader.posting("observation", "obs-shared", { cursor: saved })).rejects.toThrow("Invalid or expired graph posting cursor");
+    expect(await getGraphIndexStatus(kv)).toMatchObject({ nodes: 0 });
+  });
+
+  it("stores records without their posting digests under a short build prefix and still unlinks every posting", async () => {
+    const { kv, data } = fixture();
+    const control = await initializeGraphIndex(kv, { status: "ready" });
+    await kv.set(KV.graphNodes, "a", { ...node("a", "Alpha"), aliases: ["Al"], sourceObservationIds: ["obs-1", "obs-2"] });
+    const keys = indexKeys(data, "");
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys.every((key) => key.split("\0")[1]!.startsWith(`${keyPrefix(control.buildId)}:`))).toBe(true);
+    expect(keys.some((key) => key.includes(control.buildId))).toBe(false);
+    const record = data.get(`${shardOf(shortDigest("a"))}\0${keyPrefix(control.buildId)}:rn:${shortDigest("a")}`);
+    expect(record).toMatchObject({ row: { id: "a", name: "Alpha" }, incomplete: false });
+    expect(record).not.toHaveProperty("postings");
+    await kv.set(KV.graphNodes, "a", { ...node("a", "Beta"), sourceObservationIds: ["obs-3"] });
+    const reader = (await createGraphIndexReader(kv))!;
+    for (const [kind, key] of [["name", "alpha"], ["name", "al"], ["observation", "obs-1"], ["observation", "obs-2"], ["character", "p"]] as const) {
+      expect((await reader.posting(kind, key)).ids).toEqual([]);
+    }
+    expect((await reader.posting("name", "beta")).ids).toEqual(["a"]);
+    await kv.delete(KV.graphNodes, "a");
+    expect(indexKeys(data, "")).toEqual([]);
+  });
+
+  it("moves an oversized record ID to a linked entry instead of the inline root", async () => {
+    const { kv, data } = fixture();
+    const control = await initializeGraphIndex(kv, { status: "ready" });
+    const long = "x".repeat(1024);
+    const ids = ["a", long, ...["y", "z", "w", "v"].map((suffix) => `${long.slice(1)}${suffix}`)];
+    for (const id of ids) await kv.set(KV.graphNodes, id, { ...node(id), sourceObservationIds: ["obs-long"] });
+    const posting = shortDigest("observation\0obs-long");
+    const root = data.get(rootKeyOf(control.buildId, posting)) as { count: number; ids: string[] };
+    expect(root.count).toBe(6);
+    expect(root.ids).toEqual(ids.slice(0, 4));
+    expect(indexKeys(data, `:e:${posting}:`)).toHaveLength(2);
+    expect((await (await createGraphIndexReader(kv))!.posting("observation", "obs-long")).ids.sort()).toEqual([...ids].sort());
+  });
+
+  it("keeps maintaining a schema 3 index in its linked-entry format", async () => {
+    const { kv, data } = fixture();
+    const control = await initializeGraphIndex(kv, { status: "ready" });
+    data.set(`${KV.graphRetrievalControl}\0current`, { ...control, schema: 3 });
+    await kv.set(KV.graphNodes, "a", node("a"));
+    await kv.set(KV.graphNodes, "b", { ...node("b"), sourceObservationIds: ["obs-a"] });
+    const posting = hexDigest("observation\0obs-a");
+    const scope = KV.graphRetrievalDataShard(parseInt(posting.slice(-2), 16) % GRAPH_INDEX_DATA_SHARDS);
+    expect(data.get(`${scope}\0${control.buildId}:root:${posting}`)).toEqual({ head: hexDigest("b"), count: 2 });
+    expect(indexKeys(data, `:entry:${posting}:`)).toHaveLength(2);
+    let reader = (await createGraphIndexReader(kv))!;
+    expect((await reader.posting("observation", "obs-a")).ids).toEqual(["b", "a"]);
+    expect(await reader.getNode("a")).toMatchObject({ id: "a" });
+    await kv.delete(KV.graphNodes, "b");
+    expect(data.get(`${scope}\0${control.buildId}:root:${posting}`)).toEqual({ head: hexDigest("a"), count: 1 });
+    await kv.delete(KV.graphNodes, "a");
+    expect(data.get(`${scope}\0${control.buildId}:root:${posting}`)).toEqual({ head: null, count: 0 });
+    reader = (await createGraphIndexReader(kv))!;
+    expect((await reader.posting("observation", "obs-a")).ids).toEqual([]);
+    expect(await getGraphIndexStatus(kv)).toMatchObject({ schema: 3, nodes: 0 });
+    data.set(`${scope}\0${control.buildId}:root:${posting}`, { head: null, count: 1, ids: ["a"] });
+    await expect((await createGraphIndexReader(kv))!.posting("observation", "obs-a")).rejects.toThrow("Invalid graph posting root");
   });
 });

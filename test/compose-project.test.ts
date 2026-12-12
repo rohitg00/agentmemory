@@ -48,6 +48,20 @@ describe("Worker Compose project", () => {
     },
   );
 
+  it("adds VIEWER_ALLOWED_ORIGINS to the HTTP worker CORS allowlist", () => {
+    const text = renderWorkerCompose(options({
+      workerEnvironment: { VIEWER_ALLOWED_ORIGINS: "http://localhost:4173, https://App.example/,http://localhost:3511" },
+    }));
+    expect(parse(text).containers.http.config_override.cors.allowed_origins).toEqual([
+      "http://localhost:3511",
+      "http://localhost:3513",
+      "http://127.0.0.1:3511",
+      "http://127.0.0.1:3513",
+      "http://localhost:4173",
+      "https://app.example",
+    ]);
+  });
+
   it("pins registry workers and configures the isolated engine, state and HTTP", () => {
     const text = renderWorkerCompose(options());
     expect(text).toContain("namespace: agentmemory-3511");
@@ -79,7 +93,7 @@ describe("Worker Compose project", () => {
     expect(shellQuote("C:\\Program Files\\Worker & Tools\\node.exe")).toBe(`'C:\\Program Files\\Worker & Tools\\node.exe'`);
   });
 
-  it("executes generated commands through sh -c even with spaces and metacharacters", () => {
+  it.skipIf(process.platform === "win32")("executes generated commands through sh -c even with spaces and metacharacters", () => {
     const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
     const dir = join(root, "Node Runtime & (stable)");
     mkdirSync(dir, { recursive: true });
@@ -150,11 +164,11 @@ describe("Worker Compose project", () => {
     const { getVisibleTools } = await import("../src/mcp/tools-registry.js");
     const previous = process.env.AGENTMEMORY_TOOLS;
     process.env.AGENTMEMORY_TOOLS = app.environment.AGENTMEMORY_TOOLS;
-    try { expect(getVisibleTools()).toHaveLength(8); }
+    try { expect(getVisibleTools()).toHaveLength(9); }
     finally { if (previous === undefined) delete process.env.AGENTMEMORY_TOOLS; else process.env.AGENTMEMORY_TOOLS = previous; }
   });
 
-  it("uses local worker binaries when requested and emits explicit path worker commands", () => {
+  it.skipIf(process.platform === "win32")("uses local worker binaries when requested and emits explicit path worker commands", () => {
     const text = renderWorkerCompose(options({ workerBinDir: "/opt/am/workers-local" }));
     expect(text).toContain(`worker: '${rootUrl}/data/compose/local-workers/state'`);
     expect(text).toContain("local-workers/state");
@@ -222,6 +236,8 @@ describe("Worker Compose project", () => {
     const settings = {
       FALLBACK_PROVIDERS: "openai,gemini",
       OPENROUTER_EMBEDDING_MODEL: "custom/embedding",
+      OPENROUTER_RETRY_INCOMPLETE: "false",
+      OPENROUTER_REASONING_EFFORT: "low",
       OPENAI_API_VERSION: "2024-10-21",
       MINIMAX_BASE_URL: "https://example.test/anthropic",
       AGENTMEMORY_LLM_TIMEOUT_MS: "45000",
@@ -234,6 +250,8 @@ describe("Worker Compose project", () => {
       AGENTMEMORY_VECTOR_BACKFILL_MAX: "100",
       CONSOLIDATION_DECAY_DAYS: "90",
       CONSOLIDATION_INTERVAL_MS: "900000",
+      AGENTMEMORY_REFLECT_BUDGET_MS: "900000",
+      AGENTMEMORY_GRAPH_BUDGET_MS: "2500",
       GRAPH_EXTRACTION_BATCH_SIZE: "5",
       AUTO_FORGET_ENABLED: "false",
       LESSON_DECAY_ENABLED: "false",
@@ -262,6 +280,7 @@ describe("Worker Compose project", () => {
     expect(config.loadFallbackConfig().providers).toEqual(["openai", "gemini"]);
     expect(config.getConsolidationDecayDays()).toBe(90);
     expect(config.getConsolidationIntervalMs()).toBe(900000);
+    expect(config.getReflectBudgetMs()).toBe(900000);
     expect(config.getIndexSaveIntervalMs()).toBe(45000);
     expect(config.getVectorBucketSize()).toBe(250);
     expect(config.getVectorBackfillMax()).toBe(100);
@@ -290,7 +309,7 @@ describe("Worker Compose project", () => {
     expect(written.text).toContain("HOME: '");
   });
 
-  it("writes generated local worker manifests with the pinned worker commands", () => {
+  it.skipIf(process.platform === "win32")("writes generated local worker manifests with the pinned worker commands", () => {
     const binDir = join(root, "workers-local");
     const { mkdirSync } = require("node:fs") as typeof import("node:fs");
     mkdirSync(binDir, { recursive: true });
@@ -320,7 +339,7 @@ describe("Worker Compose project", () => {
     expect(entry.value.trace_storage.directory).toBe(join(root, "data", "observability", "traces"));
     expect(entry.value.sampling_ratio).toBe(0.1);
     expect(entry.value.logs_console_output).toBe(false);
-    expect(statSync(configFile).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(configFile).mode & 0o777).toBe(0o600);
   });
 
   it("stores engine traces under the instance data dir and preserves user observability settings", () => {
@@ -377,6 +396,6 @@ describe("Worker Compose project", () => {
     expect(written.file).toBe(join(root, "data", "compose", "worker-compose.yaml"));
     expect(written.stateDir).toBe(join(root, "data", "compose-state"));
     expect(readFileSync(written.file, "utf8")).toBe(written.text);
-    expect(statSync(written.file).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(written.file).mode & 0o777).toBe(0o600);
   });
 });

@@ -106,12 +106,100 @@ export function backupFile(
   return target;
 }
 
+function stripJsonComments(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (ch === "\\") out += text[++i] ?? "";
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+    } else if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      if (end === -1) throw new SyntaxError("unterminated block comment");
+      i = end + 1;
+      out += " ";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function closesAfter(text: string, from: number): boolean {
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") continue;
+    return ch === "}" || ch === "]";
+  }
+  return false;
+}
+
+function stripTrailingCommas(text: string): string {
+  let out = "";
+  let inString = false;
+  let last = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (ch === "\\") out += text[++i] ?? "";
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === "," && last !== "[" && last !== "{" && last !== "," && closesAfter(text, i + 1)) continue;
+    if (ch === '"') inString = true;
+    if (ch !== " " && ch !== "\t" && ch !== "\n" && ch !== "\r") last = ch;
+    out += ch;
+  }
+  return out;
+}
+
+export function parseJsonLenient<T = unknown>(text: string): T {
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  try {
+    return JSON.parse(body) as T;
+  } catch {
+    return JSON.parse(stripTrailingCommas(stripJsonComments(body))) as T;
+  }
+}
+
 export function readJsonSafe<T = unknown>(path: string): T | null {
   if (!existsSync(path)) return null;
   try {
-    return JSON.parse(readFileSync(path, "utf-8")) as T;
+    return parseJsonLenient<T>(readFileSync(path, "utf-8"));
   } catch {
     return null;
+  }
+}
+
+export function readJsonForUpdate<T = unknown>(path: string): T | null {
+  if (!existsSync(path)) return null;
+  const text = readFileSync(path, "utf-8");
+  if (!text.trim()) return null;
+  try {
+    return parseJsonLenient<T>(text);
+  } catch {
+    throw new Error(
+      `${path} is not valid JSON, so it was left unchanged. Fix the file, then run the command again.`,
+    );
+  }
+}
+
+export function tryReadJsonForUpdate<T = unknown>(
+  path: string,
+): { ok: true; value: T | null } | { ok: false; reason: string } {
+  try {
+    return { ok: true, value: readJsonForUpdate<T>(path) };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
 }
 

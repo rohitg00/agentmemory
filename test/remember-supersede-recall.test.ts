@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { KV } from "../src/state/schema.js";
+import type { CompressedObservation, Session } from "../src/types.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
 vi.mock("../src/logger.js", () => ({
@@ -21,6 +22,67 @@ describe("mem::remember supersession and recall hygiene", () => {
     vi.resetModules();
   });
 
+  describe("BM25 duplicate candidates", () => {
+    const sharedOpening = "canary gates protect releases ".repeat(10);
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function setupWithIndexedMemory(content: string) {
+      const { sdk, kv, search } = await setup();
+      const first = (await sdk.trigger("mem::remember", { content })) as {
+        memory: { id: string };
+      };
+      await search.rebuildIndex(kv as never);
+      expect(search.isMemoryIndexReady()).toBe(true);
+      return { sdk, kv, search, index: search.getSearchIndex(), firstId: first.memory.id };
+    }
+
+    it("supersedes a near-duplicate that observations crowd out of the top 50", async () => {
+      const content = sharedOpening + "Review each deployment after staging confirms steady response times.";
+      const { sdk, kv, search, index, firstId } = await setupWithIndexedMemory(content);
+      // A session observes its own saves, so the saved text comes back in the
+      // tool call and its result. Each observation here repeats the text of the
+      // next save, which makes every one of them score above the memory.
+      const sessionId = "sess-crowd";
+      await kv.set(KV.sessions, sessionId, {
+        id: sessionId,
+        project: "crowd",
+        cwd: "/tmp",
+        startedAt: new Date().toISOString(),
+        status: "completed",
+        observationCount: 60,
+      } as Session);
+      for (let i = 0; i < 60; i++) {
+        const id = `obs_crowd_${i}`;
+        await kv.set(KV.observations(sessionId), id, {
+          id,
+          sessionId,
+          timestamp: new Date().toISOString(),
+          type: "file_write",
+          title: "memory_save",
+          facts: [],
+          narrative: `${content} Record approval. `.repeat(3),
+          concepts: [],
+          files: [],
+          importance: 5,
+        } as CompressedObservation);
+      }
+      await search.rebuildIndex(kv as never);
+      expect(index.size).toBe(61);
+      const lookup = vi.spyOn(index, "search");
+
+      const result = await sdk.trigger("mem::remember", { content: content + " Record approval." });
+
+      expect(lookup.mock.results[0]?.value.map((hit) => hit.obsId)).toContain(firstId);
+      expect(result).toMatchObject({
+        success: true,
+        memory: { supersedes: [firstId], version: 2 },
+      });
+    });
+  });
+
   it("removes the superseded version from the search index", async () => {
     const { sdk, search } = await setup();
     const first = (await sdk.trigger("mem::remember", {
@@ -38,6 +100,57 @@ describe("mem::remember supersession and recall hygiene", () => {
     expect(second.memory.supersedes).toContain(first.memory.id);
     expect(idx.has(first.memory.id)).toBe(false);
     expect(idx.has(second.memory.id)).toBe(true);
+  });
+
+  it("keeps the previous version current when the new version cannot be written", async () => {
+    const { sdk, kv, search } = await setup();
+    const first = (await sdk.trigger("mem::remember", {
+      content: "the deploy pipeline uses blue green rollout with health gates",
+      type: "architecture",
+    })) as { memory: { id: string } };
+    const set = kv.set;
+    kv.set = (async (scope: string, key: string, data: unknown) => {
+      if (scope === KV.memories && key !== first.memory.id) throw new Error("state write failed");
+      return set(scope, key, data);
+    }) as typeof kv.set;
+
+    await expect(
+      sdk.trigger("mem::remember", {
+        content: "the deploy pipeline uses blue green rollout with health gates always",
+        type: "architecture",
+      }),
+    ).rejects.toThrow("state write failed");
+
+    const stored = (await kv.get(KV.memories, first.memory.id)) as { isLatest: boolean };
+    expect(stored.isLatest).toBe(true);
+    expect(search.getSearchIndex().has(first.memory.id)).toBe(true);
+  });
+
+  it("removes the new version when the previous one cannot be marked superseded", async () => {
+    const { sdk, kv, search } = await setup();
+    const first = (await sdk.trigger("mem::remember", {
+      content: "the deploy pipeline uses blue green rollout with health gates",
+      type: "architecture",
+    })) as { memory: { id: string } };
+    const set = kv.set;
+    kv.set = (async (scope: string, key: string, data: unknown) => {
+      if (scope === KV.memories && (data as { isLatest?: boolean }).isLatest === false) {
+        throw new Error("state write failed");
+      }
+      return set(scope, key, data);
+    }) as typeof kv.set;
+
+    await expect(
+      sdk.trigger("mem::remember", {
+        content: "the deploy pipeline uses blue green rollout with health gates always",
+        type: "architecture",
+      }),
+    ).rejects.toThrow("state write failed");
+
+    const memories = (await kv.list(KV.memories)) as Array<{ id: string; isLatest: boolean }>;
+    expect(memories.map((m) => m.id)).toEqual([first.memory.id]);
+    expect(memories[0].isLatest).toBe(true);
+    expect(search.getSearchIndex().has(first.memory.id)).toBe(true);
   });
 
   it("counts each superseding save as a recurrence", async () => {

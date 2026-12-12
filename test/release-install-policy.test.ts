@@ -1,9 +1,21 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { expect, it } from "vitest";
+
+function npm(args: string[], cwd: string, env: NodeJS.ProcessEnv): string {
+  const options = { cwd, env, encoding: "utf8" as const, timeout: 20_000 };
+  if (process.platform !== "win32") return execFileSync("npm", args, options);
+  const running = process.env.npm_execpath ?? "";
+  const cli = basename(running) === "npm-cli.js" && existsSync(running)
+    ? running
+    : join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+  if (existsSync(cli)) return execFileSync(process.execPath, [cli, ...args], options);
+  const quoted = args.map((arg) => `"${arg.replace(/"/g, '\\"')}"`);
+  return execFileSync("npm", quoted, { ...options, shell: true });
+}
 
 it("publication dependency installs cannot execute root or dependency lifecycle scripts", () => {
   const workflow = parse(readFileSync(resolve(".github/workflows/publish.yml"), "utf8"));
@@ -20,11 +32,11 @@ it("publication dependency installs cannot execute root or dependency lifecycle 
   try {
     writeFileSync(join(dependency, "package.json"), JSON.stringify({ name: "release-install-fixture", version: "1.0.0", scripts: { postinstall: "node install.cjs" } }));
     writeFileSync(join(dependency, "install.cjs"), script);
-    const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", root], { cwd: dependency, env, encoding: "utf8", timeout: 20_000 }));
+    const packed = JSON.parse(npm(["pack", "--json", "--ignore-scripts", "--pack-destination", root], dependency, env));
     writeFileSync(join(root, "package.json"), JSON.stringify({ name: "release-policy-root", private: true, dependencies: { "release-install-fixture": `file:./${packed[0].filename}` }, scripts: { postinstall: "node install.cjs" } }));
     writeFileSync(join(root, "install.cjs"), script);
     for (const command of commands) {
-      execFileSync("npm", command.split(" ").slice(1), { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+      npm(command.split(" ").slice(1), root, env);
       expect(existsSync(marker), `${command} executed a lifecycle script`).toBe(false);
     }
     expect(existsSync(join(root, "node_modules/release-install-fixture/install.cjs"))).toBe(true);

@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP-værktøjer" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 automatiske hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 eksterne databaser" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,000+ beståede tests" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,800+ beståede tests" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -316,7 +316,7 @@ Hukommelsen gemmes som standard uden for dit repository:
 | Linux | `$XDG_DATA_HOME/agentmemory` / `~/.local/share/agentmemory` |
 | Windows | `%APPDATA%\agentmemory` |
 
-Instans 0 genbruger en eksisterende `./data/state_store.db`. Vælg en anden placering med `--data-dir <path>` eller `AGENTMEMORY_DATA_DIR`, og behold den ved genstart og opgradering. `--instance 1` bruger undermappen `instance-1`, API-port `3211` og viewer-port `3213`. Se [lagring og backup](../docs/reliability/state-storage.md) for Redis og migrering.
+Instans 0 genbruger en eksisterende `./data/state_store.db` kun, så længe platformsmappen ikke har sessioner eller minder; når den har det, bruges platformsmappen, og CLI'en advarer ved opstart. Vælg en anden placering med `--data-dir <path>` eller `AGENTMEMORY_DATA_DIR`, og behold den ved genstart og opgradering. `--instance 1` bruger undermappen `instance-1`, API-port `3211` og viewer-port `3213`. Se [lagring og backup](../docs/reliability/state-storage.md) for Redis og migrering.
 
 ```bash
 agentmemory --data-dir ~/.agentmemory-projects/main
@@ -657,7 +657,7 @@ npm install && npm run build && npm start
 
 ### Windows
 
-agentmemory kører på Windows 10/11. WSL2 følger Linux-vejen og kan installere den fastlåste engine automatisk. Native Windows installerer også den fastlåste iii-engine v0.26.0 automatisk: CLI’en downloader Windows-ZIP’en, verificerer dens SHA-256 og pakker `iii.exe` ud i `%USERPROFILE%\.agentmemory\bin`. Hvis det mislykkes, så download det tilsvarende arkiv fra [iii v0.26.0-udgivelsessiden](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0), verificér checksum, og pak `iii.exe` ud i samme mappe.
+agentmemory kører på Windows 10/11. WSL2 følger Linux-vejen og kan installere den fastlåste engine automatisk. Native Windows kræver, at den fastlåste iii-engine v0.26.0-binary installeres manuelt; download det tilsvarende arkiv fra [iii v0.26.0-udgivelsessiden](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.26.0), verificér checksum, og placér `iii.exe` på `PATH` (for eksempel `%USERPROFILE%\.local\bin\iii.exe`). CLI’en pakker ikke Windows-ZIP’en ud automatisk.
 
 Automatisk MCP-opsætning på native Windows understøtter kun `agentmemory connect copilot-cli`. Brug den manuelle MCP-blok fra [Andre agenter](#other-agents) til andre native Windows-agenter. Kør kun `connect` i WSL, hvis målagenten er installeret i samme WSL-miljø.
 
@@ -1170,7 +1170,7 @@ Den fulde reference er [`.env.example`](../.env.example) med legitimationsoplysn
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-api.svg"><img src="../assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-147 endpoints på port `3111`. REST API'et binder til `127.0.0.1` som standard. Beskyttede endpoints kræver `Authorization: Bearer <secret>`, og mesh-sync-endpoints kræver en eksplicit sat `AGENTMEMORY_SECRET` på begge peers.
+148 endpoints på port `3111`. REST API'et binder til `127.0.0.1` som standard. Beskyttede endpoints kræver `Authorization: Bearer <secret>`, og mesh-sync-endpoints kræver en eksplicit sat `AGENTMEMORY_SECRET` på begge peers.
 
 **Autentificering er slået til som standard.** Hvis `AGENTMEMORY_SECRET` hverken er sat i shellen eller i `~/.agentmemory/.env`, opretter CLI’en en tilfældig hemmelighed ved første start i `~/.agentmemory/secret` og en kopi med navnet `secret` i den valgte datamappe, med filtilstanden `0600`. Alle medfølgende klienter læser den derfra, når de taler med en lokal server: CLI’en, viewer, hooks under `plugin/scripts`, MCP-serveren og `@agentmemory/mcp`-shimmen, konfigurationerne skrevet af `agentmemory connect`, og de medfølgende OpenCode-, Pi-, OpenClaw-, Hermes- og filesystem-watcher-integrationer. Den lagrede secret sendes kun til loopback-URL’er (`localhost`, `127.0.0.0/8`, `::1`). En eksplicit `AGENTMEMORY_SECRET` vinder altid, og eksterne klienter skal have den i deres miljø. Docker-self-hosting fra repositoryet og `deploy/`-entrypoints genererer og eksporterer deres egen secret. Sådan kaldes API’et manuelt:
 
@@ -1251,7 +1251,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,000+ tests
+npm test                  # 5,800+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

@@ -15,7 +15,7 @@ import {
   backupFile,
   logBackup,
   logInstalled,
-  readJsonSafe,
+  tryReadJsonForUpdate,
   writeJsonAtomic,
 } from "./util.js";
 
@@ -117,7 +117,9 @@ export function installAntigravityCliHooks(
     };
   }
 
-  const existing = readJsonSafe<AntigravityHookManifest>(ANTIGRAVITY_CLI_HOOKS);
+  const hooksRead = tryReadJsonForUpdate<AntigravityHookManifest>(ANTIGRAVITY_CLI_HOOKS);
+  if (!hooksRead.ok) return { kind: "skipped", reason: hooksRead.reason };
+  const existing = hooksRead.value;
   const merged = buildMergedAntigravityHooks(existing, pluginRoot, undefined, commandRoot);
 
   if (opts.dryRun) {

@@ -24,7 +24,7 @@ import { saveImageToDisk } from "../utils/image-store.js";
 import { withoutObservationSource } from "./observation-source.js";
 import { budgetLiveObservationSource } from "./observation-source-budget.js";
 import { observationEmbedText } from "../state/memory-utils.js";
-import { markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
+import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
 
@@ -198,6 +198,10 @@ export function registerObserveFunction(
           toolName,
           dedupInput,
           dedupOutput,
+          {
+            agentId: typeof d["agent_id"] === "string" && d["agent_id"] ? d["agent_id"] : undefined,
+            agentType: typeof d["agent_type"] === "string" && d["agent_type"] ? d["agent_type"] : undefined,
+          },
         );
         if (dedupMap.isDuplicate(dedupHash)) {
           recordDedupSkip();
@@ -231,6 +235,8 @@ export function registerObserveFunction(
 
       if (typeof sanitizedRaw === "object" && sanitizedRaw !== null) {
         const d = sanitizedRaw as Record<string, unknown>;
+        if (typeof d["agent_id"] === "string" && d["agent_id"]) raw.executionAgentId = d["agent_id"];
+        if (typeof d["agent_type"] === "string" && d["agent_type"]) raw.executionAgentType = d["agent_type"];
         if (TOOL_HOOKS.has(payload.hookType)) {
           raw.toolName = d["tool_name"] as string | undefined;
           raw.toolInput = d["tool_input"];
@@ -268,8 +274,12 @@ export function registerObserveFunction(
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
-        const existing = await kv.list<CompressedObservation>(KV.observations(payload.sessionId));
-        const stored = durable ? existing.find((o) => o?.id === obsId) : undefined;
+        const direct = durable
+          ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
+          : null;
+        const keyed = direct?.id === obsId ? direct : undefined;
+        const existing = keyed ? [] : await kv.list<CompressedObservation>(KV.observations(payload.sessionId));
+        const stored = keyed ?? (durable ? existing.find((o) => o?.id === obsId) : undefined);
         if (stored) {
           if (livePrompt) await recordLivePrompt(kv, payload.sessionId, livePrompt, promptRef);
           await restoreIndexEntries(stored);
@@ -320,7 +330,6 @@ export function registerObserveFunction(
           }
         }
 
-        const autoCompress = isAutoCompressEnabled();
         const finalizeIdleMs = getFinalizeIdleMs();
         if (existingSession && existingSession.status !== "active") {
           const dueAt = Date.now() + finalizeIdleMs;
@@ -334,6 +343,7 @@ export function registerObserveFunction(
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
         const unbudgeted = buildSyntheticCompression(raw);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
+        let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();
         try {
           await kv.set(KV.observations(payload.sessionId), obsId, synthetic);
@@ -394,6 +404,10 @@ export function registerObserveFunction(
             if (JSON.stringify(rebudgeted.source) !== JSON.stringify(synthetic.source)) {
               if (rebudgeted.source) synthetic.source = rebudgeted.source;
               else delete synthetic.source;
+              if (autoCompress && compressionRaw(synthetic) === null) {
+                delete synthetic.compression;
+                autoCompress = false;
+              }
               await kv.set(KV.observations(payload.sessionId), obsId, synthetic).catch((err) => {
                 logger.warn("Session cap source re-budget write failed", {
                   sessionId: payload.sessionId,

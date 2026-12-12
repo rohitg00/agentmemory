@@ -17,6 +17,7 @@ interface RecallMetadata {
   excluded_results: Array<{ obsId: string; sessionId: string; title: string }>;
   excluded_results_truncated: boolean;
   minimum_budget?: number;
+  graph_skipped?: boolean;
 }
 
 export type RecallResponse = RecallMetadata & (

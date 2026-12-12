@@ -201,3 +201,50 @@ describe("mem::search agent-scope isolation", () => {
     expect(ids).toContain("obs-b-public");
   });
 });
+
+describe("mem::search caller identity", () => {
+  let sdk: ReturnType<typeof makeMockSdk>;
+  let kv: ReturnType<typeof makeMockKV>;
+
+  beforeEach(() => {
+    sdk = makeMockSdk();
+    kv = makeMockKV();
+    setIndexPersistence(null);
+    (getSearchIndex() as unknown as { clear?: () => void }).clear?.();
+    configState.agentId = undefined;
+    configState.isolated = false;
+    registerSearchFunction(sdk as never, kv as never);
+  });
+
+  const search = async (extra: Record<string, unknown>) => {
+    await seedTwoAgents(kv);
+    const result = (await sdk.trigger("mem::search", {
+      query: "SECRET_MARKER",
+      limit: 10,
+      ...extra,
+    })) as { results: SearchResult[] };
+    return result.results.map((r) => r.observation.id).sort();
+  };
+
+  it("a shared server filters by the caller", async () => {
+    expect(await search({ callerAgentId: "agent_b" })).toEqual(["obs-b-public"]);
+  });
+
+  it("an isolated server keeps its own agent and ignores the caller", async () => {
+    configState.agentId = "agent_a";
+    configState.isolated = true;
+    expect(await search({ callerAgentId: "agent_b" })).toEqual(["obs-a-secret"]);
+  });
+
+  it("an explicit agentId wins over the caller", async () => {
+    expect(await search({ agentId: "agent_a", callerAgentId: "agent_b" })).toEqual(["obs-a-secret"]);
+  });
+
+  it("the explicit wildcard still reads across agents", async () => {
+    expect(await search({ agentId: "*", callerAgentId: "agent_b" })).toEqual(["obs-a-secret", "obs-b-public"]);
+  });
+
+  it("a caller of * is an agent name, not a wildcard", async () => {
+    expect(await search({ callerAgentId: "*" })).toEqual([]);
+  });
+});

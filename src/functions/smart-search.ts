@@ -9,6 +9,7 @@ import type {
   Memory,
 } from "../types.js";
 import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLayer, type SearchResultLayer } from "../state/search-layer.js";
+import type { HybridSearchRequest } from "../state/hybrid-search.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -81,7 +82,7 @@ const SCOPED_RETRY_CANDIDATES = 1000;
 export function registerSmartSearchFunction(
   sdk: IIIClient,
   kv: StateKV,
-  searchFn: (query: string, limit: number, targetLayer?: SearchLayer, authorizeGraph?: GraphObservationAuthorization) => Promise<HybridSearchResult[]>,
+  searchFn: (query: string, limit: number, targetLayer?: SearchLayer, authorizeGraph?: GraphObservationAuthorization, request?: HybridSearchRequest) => Promise<HybridSearchResult[]>,
 ): void {
   sdk.registerFunction("mem::smart-search",
     async (data: {
@@ -95,6 +96,7 @@ export function registerSmartSearchFunction(
       // roles through one server. "*" opts out of the env-default
       // scope and returns hits from every agent.
       agentId?: string;
+      callerAgentId?: string;
       sessionId?: string;
       source?: string;
     }) => {
@@ -110,9 +112,13 @@ export function registerSmartSearchFunction(
           : undefined;
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
+      const callerAgentId =
+        !isolated && typeof data.callerAgentId === "string" && data.callerAgentId.trim().length > 0
+          ? data.callerAgentId.trim().slice(0, 128)
+          : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
-        : explicitAgentId ?? envAgentId;
+        : explicitAgentId ?? envAgentId ?? callerAgentId;
       const project =
         typeof data.project === "string" && data.project.trim()
           ? data.project.trim()
@@ -205,8 +211,9 @@ export function registerSmartSearchFunction(
         if ("content" in record && record.project !== undefined) return record.project === project;
         return (await read<{ project?: string }>(KV.sessions, sessionId))?.project === project;
       };
+      const hybridRequest: HybridSearchRequest = {};
       const [hybridResults, lessons] = await Promise.all([
-        searchFn(data.query, overFetchLimit, targetLayer, authorizeGraph),
+        searchFn(data.query, overFetchLimit, targetLayer, authorizeGraph, hybridRequest),
         includeLessons
           ? recallLessons(sdk, data.query, lessonLimit, project)
           : Promise.resolve([]),
@@ -234,7 +241,7 @@ export function registerSmartSearchFunction(
       if ((filterAgentId || project) && filteredHybrid.length < limit && getSearchIndex().size > overFetchLimit) {
         try {
           const deeper = await scopeResults(
-            await searchFn(data.query, SCOPED_RETRY_CANDIDATES, targetLayer, authorizeGraph),
+            await searchFn(data.query, SCOPED_RETRY_CANDIDATES, targetLayer, authorizeGraph, hybridRequest),
           );
           const seen = new Set(deeper.map((result) => result.observation.id));
           filteredHybrid = [
@@ -251,7 +258,8 @@ export function registerSmartSearchFunction(
       const compact: CompactSearchResult[] = await Promise.all(filteredHybrid.map(async (r) => {
         const layer = r.layer ?? getSearchIndex().layerOf(r.observation.id) ?? getSearchResultLayer(r.observation.id, r.sessionId);
         const memoryType = layer === "memory"
-          ? (await kv.get<Memory>(KV.memories, r.observation.id).catch(() => null))?.type ?? r.observation.memoryType
+          ? r.observation.memoryType
+            ?? (await kv.get<Memory>(KV.memories, r.observation.id).catch(() => null))?.type
           : undefined;
         return {
           obsId: r.observation.id,
@@ -320,8 +328,10 @@ export function registerSmartSearchFunction(
         mode: "compact";
         results: CompactSearchResult[];
         lessons?: CompactLessonResult[];
+        graphSkipped?: boolean;
       } = { mode: "compact", results: compact };
       if (includeLessons) response.lessons = lessons;
+      if (hybridRequest.graphSkipped) response.graphSkipped = true;
       return response;
     },
   );

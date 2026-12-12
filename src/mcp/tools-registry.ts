@@ -78,7 +78,7 @@ export const CORE_TOOLS: McpToolDef[] = [
   {
     name: "memory_recall",
     description:
-      "Search stored memories and session observations for relevant context. Use when you need to recall what happened in previous sessions, find past decisions, or look up how a file was modified before.",
+      "Search stored memories and session observations for relevant context. Use when you need to recall what happened in previous sessions, find past decisions, or look up how a file was modified before. Does not return lessons: use memory_lesson_recall or memory_smart_search for those.",
     inputSchema: {
       type: "object",
       properties: {
@@ -143,11 +143,20 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
         concepts: {
           type: "string",
-          description: "Comma-separated key concepts",
+          description: "Comma-separated key concepts (an array of strings is also accepted)",
         },
         files: {
           type: "string",
-          description: "Comma-separated relevant file paths",
+          description: "Comma-separated relevant file paths (an array of strings is also accepted)",
+        },
+        ttlDays: {
+          type: "number",
+          description: "Forget this memory after this many days. Omit to keep it until it is removed.",
+        },
+        sourceObservationIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Ids of the observations this memory was derived from",
         },
         project: {
           type: "string",
@@ -1075,6 +1084,7 @@ export const ESSENTIAL_TOOLS = new Set([
   "memory_sessions",
   "memory_diagnose",
   "memory_lesson_save",
+  "memory_lesson_recall",
   "memory_reflect",
 ]);
 

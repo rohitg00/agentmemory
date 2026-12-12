@@ -97,6 +97,19 @@ describe("evaluateStatus", () => {
     expect(failing[0].fix).toMatch(/LLM provider/);
   });
 
+  it("judges failures by the recent window so a fixed provider clears the warning", () => {
+    const stale = { functionId: "mem::summarize", totalCalls: 25, successCount: 10, failureCount: 15, avgLatencyMs: 900 };
+    const recovered = evaluateStatus(inputs({ functionMetrics: [{ ...stale, recent: "0111111111" }] }));
+    expect(recovered.problems.filter((p) => p.code === "function-failing")).toHaveLength(0);
+    const failing = evaluateStatus(inputs({ functionMetrics: [{ ...stale, recent: "1111100000" }] }));
+    const [problem] = failing.problems.filter((p) => p.code === "function-failing");
+    expect(problem.message).toBe("mem::summarize failed 5 of the last 10 calls (50%).");
+    expect(problem.fix).toContain("/agentmemory/metrics/reset");
+    expect(renderStatusHtml(failing, "nonce")).toContain("<td>25</td><td>15</td><td>50% of the last 10</td>");
+    const lifetime = evaluateStatus(inputs({ functionMetrics: [stale] }));
+    expect(renderStatusHtml(lifetime, "nonce")).toContain("<td>25</td><td>15</td><td>60%</td>");
+  });
+
   it("escalates to error when the provider circuit breaker is open or health is critical", () => {
     expect(evaluateStatus(inputs({ circuitBreaker: { state: "open", failures: 5 } })).status).toBe("error");
     expect(codes(evaluateStatus(inputs({ circuitBreaker: { state: "open", failures: 5 } })))).toContain(
@@ -280,6 +293,24 @@ describe("evaluateStatus", () => {
     expect(partial.status).toBe("warn");
     expect(partial.problems[0].message).toContain("3 graph records");
     expect(codes(evaluateStatus(inputs({ graphIndex: null })))).toEqual(["graph-index-unavailable"]);
+  });
+
+  it("reports a single-scope graph index data file that nears the state worker save limit", () => {
+    const ready = { state: "ready" as const, ready: true, coverage: "complete" as const };
+    expect(evaluateStatus(inputs({ graphIndex: { ...ready, singleScopeBytes: 100 * 1024 * 1024 } })).problems).toEqual([]);
+    const growing = evaluateStatus(inputs({ graphIndex: { ...ready, singleScopeBytes: 600 * 1024 * 1024 } }));
+    expect(codes(growing)).toEqual(["graph-index-scope-limit"]);
+    expect(growing.status).toBe("warn");
+    expect(growing.problems[0].message).toContain("600 MiB");
+    const stuck = evaluateStatus(inputs({ graphIndex: { ...ready, singleScopeBytes: 1_073_666_728 } }));
+    expect(codes(stuck)).toEqual(["graph-index-scope-limit"]);
+    expect(stuck.status).toBe("error");
+    expect(stuck.problems[0].message).toContain("at or near the 1 GiB limit");
+    expect(stuck.problems[0].message).not.toContain("lost");
+    expect(stuck.problems[0].fix).toContain("graph-index migrate --allow-legacy-scan");
+    const building = evaluateStatus(inputs({ graphIndex: { state: "building", ready: false, coverage: "unknown", action: "wait", singleScopeBytes: 1_070_683_736 } }));
+    expect(codes(building)).toEqual(["graph-index-not-ready", "graph-index-scope-limit"]);
+    expect(building.status).toBe("error");
   });
 
   it("does not recommend legacy snapshot scans for an index-backed graph", () => {
@@ -635,6 +666,18 @@ describe("markLlmFunctions", () => {
 
   it("leaves every function on when an LLM provider is configured", () => {
     expect(markLlmFunctions(metrics, "llm").some((m) => m.offWithoutLlm)).toBe(false);
+  });
+});
+
+describe("vector backfill pause reason", () => {
+  it("names the reason in the fix and on the status page", () => {
+    const reason = "Vector recovery did not start for this run.";
+    const report = evaluateStatus(
+      inputs({ index: { ...inputs().index, pendingVectorBackfill: 7, vectorBackfillState: "paused", vectorBackfillReason: reason } }),
+    );
+    const [pending] = report.problems.filter((p) => p.code === "index-vector-backfill-pending");
+    expect(pending.fix).toContain(`Backfill is paused. ${reason}`);
+    expect(renderStatusHtml(report, "nonce")).toContain(`paused, retried on the next start. ${reason}`);
   });
 });
 

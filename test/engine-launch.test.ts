@@ -1,9 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { redactCredentialUrls, runtimeConfigPath } from "../src/cli/engine-launch.js";
+import { join } from "node:path";
 
 describe("engine runtime metadata paths", () => {
   it("scopes the legacy runtime config path to its resolved data directory", () => {
-    expect(runtimeConfigPath("/var/lib/agentmemory/instance-1")).toBe("/var/lib/agentmemory/instance-1/iii-config.runtime.yaml");
+    expect(runtimeConfigPath("/var/lib/agentmemory/instance-1")).toBe(join("/var/lib/agentmemory/instance-1", "iii-config.runtime.yaml"));
   });
 });
 

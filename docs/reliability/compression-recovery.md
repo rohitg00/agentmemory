@@ -1,6 +1,6 @@
 # Recovering failed observation compression
 
-LLM compression is optional. With `AGENTMEMORY_AUTO_COMPRESS=true`, capture first stores a searchable synthetic observation with privacy-filtered source. A provider error, invalid response or interrupted worker leaves that observation available for search and records a pending or failed compression state. Capture acknowledgement means the observation was stored; it does not mean model compression succeeded.
+LLM compression is optional. With `AGENTMEMORY_AUTO_COMPRESS=true`, capture first stores a searchable synthetic observation with privacy-filtered source. If no usable source remains, capture skips model compression and does not mark the observation pending. A provider error, invalid response or interrupted worker leaves that observation available for search and records a pending or failed compression state. Capture acknowledgement means the observation was stored; it does not mean model compression succeeded.
 
 Inspect a session before retrying:
 
@@ -15,7 +15,7 @@ Inspection makes no model calls. `--retry` explicitly sends the retained source 
 agentmemory compression --session SESSION_ID --retry --json
 ```
 
-The command uses the running service selected by `AGENTMEMORY_URL`, `--port` or `--instance`, with the same authentication as other CLI requests. It fails if that service is unavailable and does not start a server. Separately, the running worker automatically retries pending compression needed by a persisted [session summary repair](summary-recovery.md), including after restart.
+The command uses the running service selected by `AGENTMEMORY_URL`, `--port` or `--instance`, with the same authentication as other CLI requests. It fails if that service is unavailable and does not start a server. An explicit `--retry` also works when automatic compression is disabled. Separately, with `AGENTMEMORY_AUTO_COMPRESS=true`, the running worker automatically retries pending compression needed by a persisted [session summary repair](summary-recovery.md), including after restart. When disabled, it retains that work for a manual retry or a later automatic attempt after re-enabling the setting.
 
 Choose a session or project; a global unscoped retry is rejected. Combining `--session`, `--project` and `--agent-id` narrows the selection. `--limit` defaults to 10 and accepts 1 through 100. Each page scans at most 20 sessions and 1,000 observations. Use the returned `nextCursor` with `--cursor` and the same scope to continue. A page can contain no candidates and still have a cursor.
 

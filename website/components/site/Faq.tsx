@@ -1,4 +1,5 @@
 import { FAQ } from "@/lib/site";
+import { jsonLdScript } from "@/lib/jsonld";
 import s from "./Faq.module.css";
 
 export function Faq() {
@@ -30,7 +31,7 @@ export function Faq() {
           ))}
         </div>
       </div>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(ld).replace(/</g, "\\u003c") }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript(ld) }} />
     </section>
   );
 }
