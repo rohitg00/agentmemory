@@ -48,6 +48,7 @@ export function registerWorkspaceMcp(sdk: IIIClient, secret?: string): void {
   const unavailable = async () => ({ status_code: 404, body: { error: "Unavailable in workspace mode" } });
   const handler = createMcpHttpHandler({
     isKnownTool: name => known.has(name),
+    singleRequestTools: new Set(tools.filter(tool => !tool.annotations?.readOnlyHint).map(tool => tool.name)),
     rest: {
       listTools: async () => ({ status_code: 200, body: { tools } }),
       listResources: async () => ({ status_code: 200, body: { resources: [] } }),
