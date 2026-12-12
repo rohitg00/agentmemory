@@ -9,6 +9,7 @@ import { VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { getSearchIndex } from "../src/functions/search.js";
+import * as search from "../src/functions/search.js";
 import type {
   Session,
   CompressedObservation,
@@ -216,6 +217,24 @@ describe("Export/Import Functions", () => {
 
     const memHit = idx.search("postgres pooling");
     expect(memHit.some((r) => r.obsId === "mem_imported")).toBe(true);
+  });
+
+  it("restores the remaining collections before starting potentially slow embeddings", async () => {
+    const lesson = { ...testLesson, content: "Restored lesson" };
+    let atIndex: unknown;
+    const checkAtIndex = vi.spyOn(search, "indexRecords").mockImplementationOnce(async () => {
+      atIndex = await kv.get(KV.lessons, lesson.id);
+      return 1;
+    });
+    try {
+      await sdk.trigger("mem::import", { strategy: "replace", exportData: {
+        version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+        memories: [testMemory], summaries: [], lessons: [lesson],
+      } });
+      expect(atIndex).toEqual(lesson);
+    } finally {
+      checkAtIndex.mockRestore();
+    }
   });
 
   it.each([KV.memories, KV.semantic])("indexes committed changes when a later %s write fails", async scope => {

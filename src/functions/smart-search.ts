@@ -257,9 +257,12 @@ export function registerSmartSearchFunction(
 
       if ((filterAgentId || project) && !filteredHybrid.length && getSearchIndex().canSearchLiteralFallback(data.query)) {
         const retryLimit = getSearchIndex().size > overFetchLimit ? SCOPED_RETRY_CANDIDATES : overFetchLimit;
-        filteredHybrid = await scopeResults(await searchFn(
-          data.query, retryLimit, targetLayer, authorizeGraph, { ...hybridRequest, literalFallback: true },
-        ));
+        const retry: HybridSearchRequest = { ...hybridRequest, literalFallback: true, candidateCount: undefined };
+        filteredHybrid = await scopeResults(await searchFn(data.query, retryLimit, targetLayer, authorizeGraph, retry));
+        if (!filteredHybrid.length && (retry.candidateCount ?? 0) >= retryLimit) {
+          retry.literalFallback = "bm25";
+          filteredHybrid = await scopeResults(await searchFn(data.query, retryLimit, targetLayer, authorizeGraph, retry));
+        }
       }
 
       const compact: CompactSearchResult[] = await Promise.all(filteredHybrid.map(async (r) => {
