@@ -268,6 +268,7 @@ export function registerSmartSearchFunction(
           title: r.observation.title,
           type: r.observation.type,
           ...(memoryType !== undefined && { memoryType }),
+          ...(r.observation.agentId !== undefined && { agentId: r.observation.agentId }),
           score: r.combinedScore,
           timestamp: r.observation.timestamp,
         };

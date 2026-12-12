@@ -1,0 +1,121 @@
+import { describe, expect, it } from "vitest";
+import { buildRecallResponse } from "../src/functions/recall-response.js";
+import type { SearchResult } from "../src/types.js";
+
+function note(id: string, narrative: string): SearchResult {
+  return {
+    sessionId: "memory", score: 1, layer: "memory",
+    observation: {
+      id, sessionId: "memory", agentId: id, timestamp: "2026-01-01T00:00:00Z",
+      type: "decision", memoryType: "fact", title: "Notes", narrative,
+      facts: [], concepts: [], files: [], importance: 7,
+    },
+  };
+}
+
+const padding = "progress ".repeat(500);
+
+function pack(rows: SearchResult[], budget: number, query = "quartz handoff") {
+  const response = buildRecallResponse(rows, "narrative", budget, query);
+  if (response.format !== "narrative") throw new Error("expected narrative");
+  const used = response.results.reduce((n, r) => n + Math.ceil(JSON.stringify(r).length / 3), 0);
+  expect(response.tokens_used).toBe(used);
+  expect(used).toBeLessThanOrEqual(budget);
+  for (const [i, result] of response.results.entries()) {
+    expect(result.obsId).toBe(rows[i].observation.id);
+    expect(result.agentId).toBe(rows[i].observation.agentId);
+    expect(rows[i].observation.narrative).toContain(result.narrative);
+    expect(response.text).toContain(result.narrative);
+  }
+  return response;
+}
+
+describe("budgeted narrative passages", () => {
+  it("keeps evidence and source agents from two long notes in rank order", () => {
+    const rows = [
+      note("worker", "quartz ".repeat(400) + "Quartz customer handoff due Tuesday." + padding),
+      note("bot", padding + "quartz handoff in room four."),
+      note("third", padding),
+    ];
+    const original = structuredClone(rows);
+    const response = pack(rows, 400);
+    expect(response.results).toHaveLength(2);
+    expect(response.results.every((row) => row.content_truncated && row.memoryType === "fact")).toBe(true);
+    expect(response.text).toContain("due Tuesday");
+    expect(response.text).toContain("room four");
+    expect(response.excluded_by_budget).toBe(1);
+    expect(response.excluded_results[0].obsId).toBe("third");
+    expect(rows).toEqual(original);
+  });
+
+  it("keeps a distinctive decision visible when a matching writer label dominates the log", () => {
+    const status = "Builder: archive queued.\nBUILDER: archive pending.\n".repeat(30);
+    const decision = "Reviewer: Zephyr was approved on Tuesday.";
+    const row = note("coordinator", status + padding + "\n" + decision + "\n" + padding);
+    const page = pack([row], 170, "builder archive zephyr");
+    expect(page.results[0].narrative).toContain(decision);
+    expect(page.results[0].content_truncated).toBe(true);
+    expect(pack([row], 170, "builder").text).toContain("archive queued");
+  });
+
+  it("keeps ordinary prose and a single matching label on the original distinct-term rule", () => {
+    const prose = "The builder checks the archive. ".repeat(60);
+    for (const prefix of ["", "Builder: "]) {
+      const row = note("bot", prefix + prose + padding + "Zephyr was approved.");
+      expect(pack([row], 170, "builder archive zephyr").text).toContain("checks the archive");
+    }
+  });
+
+  it("keeps the decision and its qualification together ahead of lower-ranked excerpts", () => {
+    const primary = note("owner", "Quartz handoff approved. " + "review ".repeat(105) + "Approval expires on Tuesday. " + padding);
+    const others = ["cloud", "bot", "observer", "extra"].map((id) => note(id, padding + "Quartz handoff " + id));
+    const page = pack([primary, ...others], 1200);
+    expect(page.results.map((row) => row.obsId)).toEqual(["owner", "cloud", "bot"]);
+    expect(page.results[0].narrative).toContain("Approval expires on Tuesday.");
+    expect(page.results[1].narrative).toContain("Quartz handoff cloud");
+    expect(page.results[2].narrative).toContain("Quartz handoff bot");
+    expect(page.excluded_results.map((row) => row.obsId)).toEqual(["observer", "extra"]);
+    expect(page.tokens_used).toBe(1200);
+  });
+
+  it("returns unused space from a short note to a longer one in either order", () => {
+    const short = note("a", "quartz handoff 10:00");
+    const long = note("b", padding + "quartz handoff Friday");
+    for (const rows of [[short, long], [long, short]]) {
+      const page = pack(rows, 400);
+      expect(page.results).toHaveLength(2);
+      expect(page.tokens_used).toBeGreaterThanOrEqual(399);
+      expect(page.results.find((r) => r.obsId === "a")?.content_truncated).toBeUndefined();
+      expect(page.text).toContain("Friday");
+    }
+  });
+
+  it("fits escaped text and preserves UTF-16 pairs on both edges", () => {
+    const filler = "\u{1f680}\"\\\n".repeat(300);
+    const row = note("bot", filler + "Quartz Handoff" + filler);
+    for (let budget = 130; budget < 160; budget++) {
+      const { narrative } = pack([row], budget).results[0];
+      expect(narrative).toContain("Quartz Handoff");
+      expect(narrative).not.toMatch(/[\uD800-\uDFFF]/u);
+    }
+  });
+
+  it("finds a literal inside an unsegmented passage and preserves the prefix when no term matches", () => {
+    const row = note("a", "Start here. " + padding + "明天交接时间是上午十点");
+    expect(pack([row], 170, "交接时间").text).toContain("上午十点");
+    expect(pack([row], 170, "unmatched").results[0].narrative.startsWith("Start here.")).toBe(true);
+  });
+
+  it("preserves a large leading identity, the true minimum and unbudgeted output", () => {
+    const leading = note("a".repeat(320), padding + "quartz handoff");
+    const rows = [leading, note("b", "next")];
+    const tiny = pack(rows, 1);
+    expect(tiny.minimum_budget).toBeGreaterThan(200);
+    expect(pack(rows, tiny.minimum_budget!).results).toHaveLength(1);
+    expect(pack(rows, 400).results[0].narrative).toContain("quartz handoff");
+    expect(buildRecallResponse(rows, "narrative", undefined, "handoff"))
+      .toEqual(buildRecallResponse(rows, "narrative"));
+    expect(buildRecallResponse(rows, "full", 400, "handoff")).toEqual(buildRecallResponse(rows, "full", 400));
+    expect(buildRecallResponse([note("worker", "value")], "compact").results[0]).toMatchObject({ agentId: "worker" });
+  });
+});
