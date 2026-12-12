@@ -684,6 +684,111 @@ describe("Export/Import Functions", () => {
     expect((await dest.save()).observations[legacySession.id]).toEqual(saved.observations[legacySession.id]);
   });
 
+  it.each(["summary", "receipt", "ack"])("checks the durable tombstone on a failed %s during expiry", async fault => {
+    const s = passiveStore();
+    const { id: sessionId, project, cwd } = legacySession;
+    await s.load(legacyBackup);
+    const first = await s.sdk.trigger("api::observe", { body: {
+      sessionId, project, cwd, hookType: "prompt_submit", eventId: "eligible-event01",
+      timestamp: "2024-01-01T00:00:00Z", data: { prompt: "First question" },
+    } });
+    const id = first.body.observationId;
+    const scope = KV.observations(sessionId);
+    await s.kv.update(scope, id, [{ type: "set", path: "importance", value: 2 }]);
+    const key = (await s.kv.get(scope, id)).captureKey;
+    const receipt = () => s.kv.get(captureEventScope(key), key);
+    const prior = structuredClone(await receipt());
+    await s.tool(legacySession, project, "a-new-tool");
+    await summarizePassive(s);
+    const list = async () => (await s.sdk.trigger("api::sessions", { query_params: {} })).body.sessions[0];
+    const original = structuredClone(await list());
+    expect(original).toMatchObject({ firstPrompt: "First question", summary: { observationCount: 2 } });
+    registerAutoForgetFunction(s.sdk as never, s.kv as never);
+    const remove = s.kv.delete, set = s.kv.set;
+    let failed = false;
+    const del = vi.spyOn(s.kv, "delete").mockImplementation(async (group, k) => {
+      if (!failed && fault === "summary" && group === KV.summaries) {
+        failed = true;
+        throw new Error("summary still present");
+      }
+      return remove(group, k);
+    });
+    const write = vi.spyOn(s.kv, "set").mockImplementation(async (group, k, value) => {
+      if (!failed && fault !== "summary" && group === captureEventScope(key)) {
+        failed = true;
+        if (fault === "ack") await set(group, k, value);
+        throw new Error("receipt write interrupted");
+      }
+      return set(group, k, value);
+    });
+    const run = () => s.sdk.trigger("mem::auto-forget", {});
+    expect(await run()).toMatchObject({ lowValueObs: [] });
+    del.mockRestore();
+    write.mockRestore();
+    expect(failed).toBe(true);
+    const during = await list();
+    expect(during.observationCount).toBe(2);
+    if (fault === "ack") {
+      expect(await receipt()).toMatchObject({ state: "deleted" });
+      expect(during).not.toHaveProperty("summary");
+      expect(during).not.toHaveProperty("firstPrompt");
+      expect(await s.save()).toMatchObject({ success: false });
+    } else {
+      expect(await receipt()).toEqual(prior);
+      expect(during).toEqual(original);
+      expect((await s.save()).observations[sessionId]).toHaveLength(2);
+    }
+    expect(await run()).toMatchObject({ lowValueObs: [id] });
+    expect((await s.save()).observations[sessionId]).toHaveLength(1);
+  });
+
+  it.each(["before", "after"])("reconciles a failed passive expiry %s the row delete", async when => {
+    const s = passiveStore();
+    const { id: sessionId, project, cwd } = legacySession;
+    await s.load(legacyBackup);
+    const first = await s.sdk.trigger("api::observe", { body: {
+      sessionId, project, cwd, hookType: "prompt_submit", timestamp: "2024-01-01T00:00:00Z",
+      data: { prompt: "Original retained question" },
+    } });
+    const id = first.body.observationId;
+    const scope = KV.observations(sessionId);
+    await s.kv.update(scope, id, [{ type: "set", path: "importance", value: 2 }]);
+    await s.tool(legacySession);
+    await summarizePassive(s);
+    const original = structuredClone(await s.save());
+    expect(original.sessions[0]).toMatchObject({ firstPrompt: "Original retained question", observationCount: 2 });
+    expect(original.summaries).toHaveLength(1);
+    registerAutoForgetFunction(s.sdk as never, s.kv as never);
+    const remove = s.kv.delete;
+    const fail = vi.spyOn(s.kv, "delete").mockImplementation(async (group, key) => {
+      if (group === scope && key === id) {
+        if (when === "after") await remove(group, key);
+        throw new Error("interrupted row deletion");
+      }
+      return remove(group, key);
+    });
+    const run = () => s.sdk.trigger("mem::auto-forget", {});
+    expect(await run()).toMatchObject({ lowValueObs: when === "before" ? [] : [id] });
+    fail.mockRestore();
+    const owner = () => lookupObservationSession(s.kv as never, id);
+    if (when === "before") {
+      expect(await s.save()).toMatchObject({
+        sessions: original.sessions, observations: original.observations, summaries: original.summaries,
+      });
+      expect(await owner()).toBe(sessionId);
+      expect(getSearchIndex().sessionOf(id)).toBe(sessionId);
+      expect(await run()).toMatchObject({ lowValueObs: [id] });
+    }
+    expect(await owner()).toBeNull();
+    expect(getSearchIndex().has(id)).toBe(false);
+    const final = await s.save();
+    expect(final.observations[sessionId]).toHaveLength(1);
+    expect(final.sessions[0].observationCount).toBe(1);
+    expect(final.sessions[0]).not.toHaveProperty("firstPrompt");
+    expect(final.summaries).toEqual([]);
+    expect(await passiveStore().load(final)).toMatchObject({ success: true, observations: 1 });
+  });
+
   it.each(["auto-forget", "evict"])("keeps completed passive backups restorable after %s", async kind => {
     const src = passiveStore();
     const { id, project } = legacySession;
