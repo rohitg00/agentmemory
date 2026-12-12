@@ -598,6 +598,20 @@ async function listRecordPage<T extends { id: string }>(
   return { items, ...(nextCursor ? { nextCursor } : {}) };
 }
 
+export async function handleWorkspace(sdk: IIIClient, req: HttpRequest): Promise<Response> {
+  const payload = workspaceRequest(req.headers?.authorization ?? req.headers?.Authorization, req.body);
+  if (payload === undefined) return { status_code: 401, body: { error: "Workspace token required" } };
+  if (payload === null) return { status_code: 400, body: { error: "Invalid workspace request" } };
+  if (payloadByteLength(payload) > 1024 * 1024) {
+    return { status_code: 413, body: { error: "Workspace write exceeds 1 MiB" } };
+  }
+  try {
+    return await sdk.trigger({ function_id: "mem::workspace", payload });
+  } catch {
+    return { status_code: 503, body: { error: "Workspace unavailable" } };
+  }
+}
+
 export function registerApiTriggers(
   sdk: IIIClient,
   kv: StateKV,
@@ -644,17 +658,7 @@ export function registerApiTriggers(
   sdk.registerFunction("api::workspace", async (req: HttpRequest): Promise<Response> => {
     const rejected = checkAuth(req, undefined) ?? requireConfiguredSecret(secret, "Workspace access");
     if (rejected) return rejected;
-    const payload = workspaceRequest(req.headers?.authorization ?? req.headers?.Authorization, req.body);
-    if (payload === undefined) return { status_code: 401, body: { error: "Workspace token required" } };
-    if (payload === null) return { status_code: 400, body: { error: "Invalid workspace request" } };
-    if (payloadByteLength(payload) > 1024 * 1024) {
-      return { status_code: 413, body: { error: "Workspace write exceeds 1 MiB" } };
-    }
-    try {
-      return await sdk.trigger({ function_id: "mem::workspace", payload });
-    } catch {
-      return { status_code: 503, body: { error: "Workspace unavailable" } };
-    }
+    return handleWorkspace(sdk, req);
   });
   sdk.registerTrigger({
     type: "http", function_id: "api::workspace",

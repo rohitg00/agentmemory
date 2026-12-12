@@ -127,7 +127,7 @@ import { registerApiTriggers } from "./triggers/api.js";
 import { registerEventTriggers } from "./triggers/events.js";
 import { registerViewerStreamTriggers } from "./triggers/viewer-streams.js";
 import { registerViewerSse } from "./triggers/viewer-sse.js";
-import { registerMcpEndpoints } from "./mcp/server.js";
+import { registerMcpEndpoints, registerWorkspaceMcp } from "./mcp/server.js";
 import { getAllTools } from "./mcp/tools-registry.js";
 import { startViewerServer } from "./viewer/server.js";
 import { MetricsStore } from "./eval/metrics-store.js";
@@ -475,6 +475,7 @@ async function main() {
   registerViewerStreamTriggers(sdk, kv, { secret, metricsStore, provider });
   registerViewerSse(sdk);
   registerMcpEndpoints(sdk, kv, secret);
+  registerWorkspaceMcp(sdk, secret);
 
   const healthMonitor = registerHealthMonitor(sdk, kv);
 
