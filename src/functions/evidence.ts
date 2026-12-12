@@ -94,8 +94,9 @@ function nameContext(text: string, match: RegExpExecArray) {
   if (OPENERS.has(word.toLowerCase())) return "plain";
   if (!startsSentence(text, match.index)) return /\p{Lu}/u.test(word) ? "identifier" : "plain";
   const suffix = text.slice(match.index + word.length);
-  // Plural tool nouns such as "can openers" are weak evidence. A final s alone also matches verbs like "alias".
-  if (/^\s+can\s+[a-z]+(?:ers|ors)\b/u.test(suffix)) return "possibleSubject";
+  // In "Order can lids for the kitchen", "can" modifies a noun. Verbs like "process" and "focus" also end in s.
+  const object = /^\s+can\s+([a-z]+s)\s+(?:for|from|with|in|on|at|of|to)\b/u.exec(suffix);
+  if (object && !/(?:ss|us)$/u.test(object[1])) return "possibleSubject";
   if (/^(?:['’]s\b|\s+(?:is|are|was|were|has|have|had|do|does|did|will|would|can|could|may|might|must|shall|should|went)\b)/u.test(suffix)) {
     return "subject";
   }

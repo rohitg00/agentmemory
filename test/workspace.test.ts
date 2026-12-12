@@ -697,6 +697,7 @@ describe("source-linked passages", () => {
     ["`Build` handles billing.", "Build assets before shipping.", "`Build` configuration."],
     ["`Stripe` handles billing.", "stripe went offline.", "Stripe went offline Friday."],
     ["`Order` handles billing.", "Order can openers for the office.", "Order can process refunds."],
+    ["`Order` manages billing.", "Order can lids for the kitchen.", "Order can process refunds."],
   ])("keeps prose out of reference slots for %s", (source, prose, supporting) => {
     const unrelated = Array.from({ length: 8 }, (_, i) => record("b" + i, prose));
     const index = new EvidenceIndex([record("a", source), ...unrelated, record("z", supporting)]);
