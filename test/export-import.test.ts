@@ -1372,9 +1372,11 @@ describe("Export/Import Functions", () => {
       }
       return set(scope, key, data);
     });
-    expect(await dest.load(first)).toMatchObject({ success: true, observations: 1 });
+    const degraded = { success: true, observations: 1, passiveLocationWriteFailures: 1,
+      warning: expect.stringMatching(/retry.*skip/i) };
+    expect(await dest.load(first)).toMatchObject(degraded);
     expect(getSearchIndex().sessionOf(id)).toBe(legacySession.id);
-    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 1 });
+    expect(await dest.load(saved)).toMatchObject(degraded);
     write.mockRestore();
     expect(attempts).toBe(2);
     expect(await lookupObservationSession(dest.kv as never, id)).toBeNull();
@@ -1383,7 +1385,10 @@ describe("Export/Import Functions", () => {
     expect(await dest.kv.get(KV.observations(sibling.id), next)).toMatchObject({ id: next });
     expect(await lookupObservationSession(dest.kv as never, next)).toBe(sibling.id);
     expect(getSearchIndex().sessionOf(next)).toBe(sibling.id);
-    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+    const recovered = await dest.load(saved);
+    expect(recovered).toMatchObject({ success: true, observations: 0 });
+    expect(recovered).not.toHaveProperty("passiveLocationWriteFailures");
+    expect(recovered).not.toHaveProperty("warning");
     expect(await lookupObservationSession(dest.kv as never, id)).toBe(legacySession.id);
     expect(getSearchIndex().sessionOf(id)).toBe(legacySession.id);
   });

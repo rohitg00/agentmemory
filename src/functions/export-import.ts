@@ -701,6 +701,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const keys = [...sessionIds].map(id => `obs:${id}`);
       // Serialize source exclusions with imports of canonical IDs across session buckets.
       if (suppliedCodexRows.length || suppliedExclusions.length) keys.push(CODEX_SOURCE_EXCLUSION_LOCK);
+      let passiveLocationWriteFailures = 0;
       const observationIdsToIndex = new Map<string, string[]>();
       const memoryIdsToIndex: string[] = [];
       let resume: { ids: string[]; revision: string } | undefined;
@@ -1291,6 +1292,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         for (const [sessionId, obs] of plannedObservations) {
           const passive = importedSessions.get(sessionId)?.codexNativeCapture && !codexLifecycle.historySessions.has(sessionId);
+          const saveLocation = async (id: string) => {
+            try {
+              await indexObservationSession(kv, id, sessionId);
+            } catch {
+              if (passive) passiveLocationWriteFailures++;
+            }
+          };
           const idsToIndex: string[] = [];
           await runChunked(obs, async (o) => {
             const receipt = o.captureKey && receiptsToRestore.get(o.captureKey);
@@ -1309,7 +1317,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
                 if (owner !== null && owner !== sessionId) return;
                 if (index.sessionOf(o.id) === sessionId) {
                   // As for a new row, a failed location write can be retried without blocking other sessions.
-                  if (owner === null) await indexObservationSession(kv, o.id, sessionId).catch(() => {});
+                  if (owner === null) await saveLocation(o.id);
                   return;
                 }
               } else if (!isCaptureKey(o.captureKey) || (!receipt && getSearchIndex().sessionOf(o.id) === sessionId)) return;
@@ -1317,7 +1325,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               await kv.set(KV.observations(sessionId), o.id, o);
               stats.observations++;
             }
-            await indexObservationSession(kv, o.id, sessionId).catch(() => {});
+            await saveLocation(o.id);
             idsToIndex.push(o.id);
             if (receipt) {
               // Clearing the marker before storing the row would allow a delayed capture to recreate it.
@@ -1623,7 +1631,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         strategy,
         stats,
       });
-      return { success: true, strategy, ...stats };
+      return {
+        success: true, strategy, ...stats,
+        ...(passiveLocationWriteFailures ? {
+          passiveLocationWriteFailures,
+          warning: "Some Codex observation locations could not be confirmed. Retry the same backup with skip after storage recovers.",
+        } : {}),
+      };
     },
   );
 }
