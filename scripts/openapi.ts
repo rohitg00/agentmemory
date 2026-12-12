@@ -556,7 +556,7 @@ function collect(index: SourceIndex): { routes: Route[]; handlers: Map<string, t
           const id = index.stringConstant(first);
           if (id) handlers.set(id, resolveHandler(index, second));
         }
-        if (method === "registerTrigger" && first && ts.isObjectLiteralExpression(first) && literal(property(first, "type")) === "http") {
+        if (first && ts.isObjectLiteralExpression(first) && (method === "http" || (method === "registerTrigger" && literal(property(first, "type")) === "http"))) {
           const config = property(first, "config");
           const functionId = index.stringConstant(property(first, "function_id"));
           if (config && ts.isObjectLiteralExpression(config) && functionId) {
@@ -564,7 +564,7 @@ function collect(index: SourceIndex): { routes: Route[]; handlers: Map<string, t
             const middleware = index.stringList(property(config, "middleware_function_ids"));
             const methodNode = property(config, "http_method");
             const shorthand = config.properties.some((item) => ts.isShorthandPropertyAssignment(item) && item.name.text === "http_method");
-            const methods = shorthand ? forOfValues(index, config, "http_method") : [literal(methodNode) ?? "POST"];
+            const methods = shorthand ? forOfValues(index, config, "http_method") : [literal(methodNode) ?? (method === "http" ? "GET" : "POST")];
             if (path) {
               for (const httpMethod of methods) {
                 routes.set(`${httpMethod} ${path}`, { path, method: httpMethod, functionId, authMiddleware: middleware.includes("middleware::api-auth") });

@@ -15,7 +15,7 @@ npm run eval:lifecycle
 npm run eval:recall
 ```
 
-The defaults are local and require no model API keys. The HTTP adapter and lifecycle suite require an installed **iii 0.25.1** binary, matching the version pinned by the CLI. Set `AGENTMEMORY_EVAL_III` to its absolute path, or use the binary installed by AgentMemory at `~/.agentmemory/bin/iii`.
+The defaults are local and require no model API keys. The HTTP adapter and lifecycle suite require an installed **iii 0.26.0** binary, matching the version pinned by the CLI. Set `AGENTMEMORY_EVAL_III` to its absolute path, or use the binary installed by AgentMemory at `~/.agentmemory/bin/iii`.
 
 Each HTTP case launches the actual built CLI in a new temporary home, state directory, and port block, with an environment that excludes provider credentials. It uses the noop compression provider, with automatic compression, consolidation, and graph extraction disabled. The parent home and existing daemon are not used. Cleanup runs even after a failed query. `AGENTMEMORY_EVAL_KEEP=1` preserves scratch files for diagnosis; the daemon still stops. This sandbox supports macOS/Linux and needs permission to bind local ports.
 
@@ -159,7 +159,7 @@ These runs retrieve the top `k` sessions with one adapter, give their full trans
 
 ```bash
 export OPENAI_API_KEY=...            # OPENAI_BASE_URL selects another OpenAI-compatible endpoint (https, or http on loopback)
-npm run build                        # the agentmemory adapter runs the built CLI with iii 0.25.1
+npm run build                        # the agentmemory adapter runs the built CLI with iii 0.26.0
 npm run eval:longmemeval:qa          # all 500 LongMemEval-S questions
 npm run eval:locomo                  # all 1,540 LoCoMo-10 questions in categories 1-4
 ```
@@ -283,7 +283,7 @@ export OPENAI_API_KEY=...
 npm run eval:personamem           # all 589 questions in the official 32k split
 ```
 
-The command builds AgentMemory, installs checksum-verified iii 0.25.1 if absent, and downloads and verifies both PersonaMem files on first use. Use `AGENTMEMORY_EVAL_III` to point to an existing pinned binary, and `-- --offline` to use cached data without downloading it. `OPENAI_BASE_URL` can select an OpenAI-compatible endpoint. The default reader is `gpt-4o-mini-2024-07-18`; override it with `-- --reader-model MODEL`. No second model or judge API key is needed.
+The command builds AgentMemory, installs checksum-verified iii 0.26.0 if absent, and downloads and verifies both PersonaMem files on first use. Use `AGENTMEMORY_EVAL_III` to point to an existing pinned binary, and `-- --offline` to use cached data without downloading it. `OPENAI_BASE_URL` can select an OpenAI-compatible endpoint. The default reader is `gpt-4o-mini-2024-07-18`; override it with `-- --reader-model MODEL`. No second model or judge API key is needed.
 
 - Select `-- --split 128k` or `-- --split 1M` to run all questions in that context-length split instead. The split and both immutable file digests are recorded; compare scores for the same split. Larger splits can take substantially longer. `--limit N` runs a non-comparable development subset.
 - The harness uses the original [bowen-upenn/PersonaMem dataset](https://huggingface.co/datasets/bowen-upenn/PersonaMem/tree/a8076d5608c93ba2a28983cd78aa99b01a163ae7) (not v2 or v3). It follows the upstream question-specific history cutoff, ingests consecutive four-message chunks into an isolated AgentMemory sandbox, and retrieves the top 10 chunks by default (`--k` changes this). Only questions sharing the exact history prefix share a sandbox. The reader gets those chunks in original order and the published choices, not the gold answer or later history.

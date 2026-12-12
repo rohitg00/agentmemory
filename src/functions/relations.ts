@@ -10,7 +10,7 @@ import {
 } from "./search.js";
 import { KV, generateId } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { memoryRecordLockKey, withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { safeAudit } from "./audit.js";
 import { recordAccessBatch } from "./access-tracker.js";
 import { logger } from "../logger.js";
@@ -61,9 +61,8 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
       type: MemoryRelation["type"];
       confidence?: number;
     }) => {
-      // Shares the lock with remember/evolve: relate rewrites whole memory
-      // records, so any other writer of the same memory must be excluded.
-      return withKeyedLock("mem:remember", async () => {
+      const memoryKeys = [data.sourceId, data.targetId].map(memoryRecordLockKey);
+      return withKeyedLocks(memoryKeys, () => withKeyedLock("mem:remember", async () => {
         const source = await kv.get<Memory>(KV.memories, data.sourceId);
         const target = await kv.get<Memory>(KV.memories, data.targetId);
         if (!source || !target) {
@@ -89,20 +88,17 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         const relationId = generateId("rel");
         await kv.set(KV.relations, relationId, relation);
 
-        if (!source.relatedIds) source.relatedIds = [];
-        let sourceUpdated = false;
-        if (!source.relatedIds.includes(data.targetId)) {
-          source.relatedIds.push(data.targetId);
-          await kv.set(KV.memories, data.sourceId, source);
-          sourceUpdated = true;
+        const currentSource = await kv.get<Memory>(KV.memories, data.sourceId);
+        const sourceUpdated = currentSource && !(currentSource.relatedIds ?? []).includes(data.targetId);
+        if (sourceUpdated) {
+          currentSource.relatedIds = [...(currentSource.relatedIds ?? []), data.targetId];
+          await kv.set(KV.memories, data.sourceId, currentSource);
         }
-
-        if (!target.relatedIds) target.relatedIds = [];
-        let targetUpdated = false;
-        if (!target.relatedIds.includes(data.sourceId)) {
-          target.relatedIds.push(data.sourceId);
-          await kv.set(KV.memories, data.targetId, target);
-          targetUpdated = true;
+        const currentTarget = await kv.get<Memory>(KV.memories, data.targetId);
+        const targetUpdated = currentTarget && !(currentTarget.relatedIds ?? []).includes(data.sourceId);
+        if (targetUpdated) {
+          currentTarget.relatedIds = [...(currentTarget.relatedIds ?? []), data.sourceId];
+          await kv.set(KV.memories, data.targetId, currentTarget);
         }
 
         await safeAudit(kv, "relation_create", "mem::relate", [relationId], {
@@ -137,7 +133,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           target: data.targetId,
         });
         return { success: true, relationId, relation };
-      });
+      }));
     },
   );
 

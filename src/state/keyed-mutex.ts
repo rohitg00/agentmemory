@@ -23,6 +23,8 @@ export function afterKeyedLock(key: string, fn: () => Promise<void>, taskKey?: s
 
 const locks = new Map<string, Promise<void>>();
 
+export const memoryRecordLockKey = (id: string): string => `memory-record:${id}`;
+
 export function withKeyedLock<T>(
   key: string,
   fn: () => Promise<T>,

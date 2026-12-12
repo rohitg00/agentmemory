@@ -355,7 +355,7 @@ function main(): void {
       if (!original.has(extra)) original.set(extra, read(extra));
     }
     for (const [path, text] of files) {
-      if (path === "website/lib/generated-changelog.json") continue;
+      if (path === "website/lib/generated-changelog.json" || path === "src/cli/engine-install.ts") continue;
       files.set(path, text.replaceAll(previousEngineVersion, engineVersion));
     }
     report.push(`engine: ${previousEngineVersion} -> ${engineVersion}`);

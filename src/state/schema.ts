@@ -29,6 +29,8 @@ export const KV = {
   graphRetrievalDataShard: (index: number) => `mem:graph:retrieval-data:shard:${index.toString(16).padStart(2, "0")}`,
   graphIndexMigration: "mem:graph:index-migration",
   graphIndexManifest: "mem:graph:index-manifest",
+  graphExtractMarks: "mem:graph:extract-marks",
+  relationReactions: "mem:relation-reactions",
   semantic: "mem:semantic",
   procedural: "mem:procedural",
   teamShared: (teamId: string) => `mem:team:${teamId}:shared`,

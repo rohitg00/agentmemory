@@ -8,6 +8,7 @@ import { registerMcpEndpoints } from "../src/mcp/server.js";
 import { getAllTools, getVisibleTools } from "../src/mcp/tools-registry.js";
 import { setRestOriginPorts } from "../src/triggers/api.js";
 import { VERSION } from "../src/version.js";
+import { fakeHandle } from "./helpers/mocks.js";
 
 const PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
 const CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
@@ -32,8 +33,9 @@ function setup(secret?: string, engineDown = false) {
     registerFunction: (id: string, handler: Function) => {
       functions.set(id, handler);
     },
-    registerTrigger: (trigger: (typeof triggers)[number]) => {
-      triggers.push(trigger);
+    observe: (source: { args: { method: string; path: string } }, target: string) => {
+      triggers.push({ function_id: target, config: { api_path: source.args.path, http_method: source.args.method } });
+      return fakeHandle();
     },
     trigger: async (input: { function_id: string; payload: Record<string, unknown> }) => {
       calls.push(input);
