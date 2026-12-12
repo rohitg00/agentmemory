@@ -36,54 +36,129 @@ function prefix(text: string, length: number): string {
   return text.slice(0, end);
 }
 
-function fitText<T>(text: string, budget: number, makeResult: (text: string) => T): T {
+function fitText<T>(text: string, budget: number, makeResult: (text: string) => T, center = 0): T {
+  const excerpt = (length: number) => {
+    const start = Math.max(0, Math.min(text.length - length, center - Math.floor(length / 2)));
+    const skip = start > 0 && /[\uDC00-\uDFFF]/.test(text[start]) ? 1 : 0;
+    return prefix(text.slice(start + skip), Math.max(0, length - skip));
+  };
   let low = 0;
-  let high = text.length;
+  let high = Math.min(text.length, budget * 3);
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (estimateTokens(makeResult(prefix(text, middle))) <= budget) low = middle;
+    if (estimateTokens(makeResult(excerpt(middle))) <= budget) low = middle;
     else high = middle - 1;
   }
-  return makeResult(prefix(text, low));
+  return makeResult(excerpt(low));
 }
 
-function formatResult(result: SearchResult, format: RecallFormat): RecallResult {
-  if (format === "full") return result;
+function compactResult(result: SearchResult): CompactResult {
   const observation = result.observation;
-  const compact: CompactResult = {
+  return {
     obsId: observation.id,
     sessionId: result.sessionId,
     title: observation.title,
     type: observation.type,
+    ...(observation.agentId !== undefined && { agentId: observation.agentId }),
     ...(observation.memoryType !== undefined && { memoryType: observation.memoryType }),
     score: result.score,
     timestamp: observation.timestamp,
     ...(result.layer !== undefined && { layer: result.layer }),
   };
+}
+
+function formatResult(result: SearchResult, format: RecallFormat): RecallResult {
+  if (format === "full") return result;
+  const compact = compactResult(result);
   if (format === "compact") return compact;
   const { type: _type, ...narrative } = compact;
-  return { ...narrative, narrative: observation.narrative };
+  return { ...narrative, narrative: result.observation.narrative };
+}
+
+function passageFrequencies(text: string, words: Set<string>): Map<string, number> | undefined {
+  if (words.size < 2 || !text.includes(":")) return;
+  const labels = new Set<string>();
+  for (const match of text.matchAll(/^([\p{L}\p{N}]+):(?=\s)/gmu)) {
+    const label = match[1].toLowerCase();
+    if (!words.has(label)) continue;
+    if (!labels.has(label)) {
+      labels.add(label);
+      continue;
+    }
+
+    // Repeated speaker or log labels can outweigh the actual decision. Count
+    // only query terms and leave ordinary notes on the single-pass path.
+    const counts = new Map<string, number>();
+    for (const token of text.matchAll(/[\p{L}\p{N}]+/gu)) {
+      const word = token[0].toLowerCase();
+      if (words.has(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
+    }
+    return counts;
+  }
+}
+
+function excerptCenter(text: string, query: string, width: number): number {
+  const terms = query.slice(0, 1024).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const words = new Set(terms.filter((word) => word.length > 1).slice(0, 32));
+  if (!words.size) return 0;
+  if (query.length <= width && (words.size > 1 || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(query))) {
+    const literal = text.indexOf(query);
+    if (literal >= 0) return literal + Math.floor(query.length / 2);
+  }
+
+  // Score distinct terms in a sliding window. Repetition of one word should
+  // not bury a short passage that matches the rest of the query.
+  const frequencies = passageFrequencies(text, words);
+  const latest = new Map<string, number>();
+  let best = 0;
+  let center = 0;
+  for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
+    const word = match[0].toLowerCase();
+    if (!words.has(word)) continue;
+    const end = match.index + match[0].length;
+    latest.set(word, match.index);
+    let start = match.index;
+    let score = 0;
+    let weightedPosition = 0;
+    for (const [term, at] of latest) {
+      if (end - at > width) latest.delete(term);
+      else {
+        start = Math.min(start, at);
+        const weight = frequencies ? term.length / Math.sqrt(frequencies.get(term)!) : term.length;
+        score += weight;
+        if (frequencies) weightedPosition += weight * (at + term.length / 2);
+      }
+    }
+    if (score > best) {
+      best = score;
+      center = Math.floor(frequencies ? weightedPosition / score : (start + end) / 2);
+      if (latest.size === (frequencies?.size ?? words.size)) break;
+    }
+  }
+  return center;
+}
+
+const MIN_PASSAGE_BUDGET = 180;
+
+function narrativeAllowance(remaining: number, next?: SearchResult): number {
+  if (!next || remaining < 2 * MIN_PASSAGE_BUDGET) return remaining;
+
+  // Splitting evenly across a long page can clip the strongest evidence.
+  // Reserve at most half for the next ranked note and reuse any spare room.
+  const reserve = Math.ceil(remaining / 2);
+  if (next.observation.narrative.length > reserve * 3) return remaining - reserve;
+  return remaining - Math.min(reserve, estimateTokens(formatResult(next, "narrative")));
 }
 
 function clipResult(
   result: SearchResult,
   format: RecallFormat,
   budget: number,
+  query?: string,
 ): { result?: RecallResult; minimum: number } {
   const observation = result.observation;
-  const layer = result.layer !== undefined ? { layer: result.layer } : {};
   if (format === "compact") {
-    const base: CompactResult = {
-      obsId: observation.id,
-      sessionId: result.sessionId,
-      title: "",
-      type: observation.type,
-      ...(observation.memoryType !== undefined && { memoryType: observation.memoryType }),
-      score: result.score,
-      timestamp: observation.timestamp,
-      ...layer,
-      content_truncated: true,
-    };
+    const base: CompactResult = { ...compactResult(result), title: "", content_truncated: true };
     const minimum = estimateTokens(base);
     if (minimum > budget) return { minimum };
     return {
@@ -92,20 +167,9 @@ function clipResult(
     };
   }
 
+  const { type: _type, ...identity } = compactResult(result);
   const makeResult = (title: string, narrative: string): FullResult | NarrativeResult => {
-    if (format === "narrative") {
-      return {
-        obsId: observation.id,
-        sessionId: result.sessionId,
-        title,
-        narrative,
-        ...(observation.memoryType !== undefined && { memoryType: observation.memoryType }),
-        score: result.score,
-        timestamp: observation.timestamp,
-        ...layer,
-        content_truncated: true,
-      };
-    }
+    if (format === "narrative") return { ...identity, title, narrative, content_truncated: true };
     return {
       observation: {
         id: observation.id,
@@ -127,7 +191,7 @@ function clipResult(
       },
       score: result.score,
       sessionId: result.sessionId,
-      ...layer,
+      ...(result.layer !== undefined && { layer: result.layer }),
       content_truncated: true,
     };
   };
@@ -137,8 +201,12 @@ function clipResult(
   const titleResult = fitText(prefix(observation.title, 120), budget, (title) => makeResult(title, ""));
   const title = "observation" in titleResult ? titleResult.observation.title : titleResult.title;
   const narrative = observation.narrative || observation.facts.join("\n");
+  const available = budget - estimateTokens(titleResult);
+  const center = format === "narrative" && query && available > 0
+    ? excerptCenter(narrative, query, available * 2)
+    : 0;
   return {
-    result: fitText(narrative, budget, (text) => makeResult(title, text)),
+    result: fitText(narrative, budget, (text) => makeResult(title, text), center),
     minimum,
   };
 }
@@ -147,31 +215,41 @@ export function buildRecallResponse(
   results: SearchResult[],
   format: RecallFormat,
   tokenBudget?: number,
+  query?: string,
 ): RecallResponse {
   const selected: RecallResult[] = [];
   let used = 0;
   let clipped = false;
   let minimumBudget: number | undefined;
+  const packPassages = format === "narrative" && query && tokenBudget !== undefined;
   for (const result of results) {
     const formatted = formatResult(result, format);
     const tokens = estimateTokens(formatted);
-    if (tokenBudget === undefined || used + tokens <= tokenBudget) {
+    const remaining = tokenBudget === undefined ? Infinity : tokenBudget - used;
+    const allowance = packPassages ? narrativeAllowance(remaining, results[selected.length + 1]) : remaining;
+    if (tokens <= allowance) {
       selected.push(formatted);
       used += tokens;
       continue;
     }
-    if (selected.length === 0) {
-      const preview = clipResult(result, format, tokenBudget);
-      if (preview.result) {
-        selected.push(preview.result);
-        used = estimateTokens(preview.result);
-        clipped = true;
+    if (selected.length > 0 && (!packPassages || remaining < MIN_PASSAGE_BUDGET)) break;
+    let preview = clipResult(result, format, allowance, query);
+    if (!preview.result && allowance < remaining) {
+      // A large identity can cost more than its share. Keep the top match first.
+      if (tokens <= remaining) {
+        selected.push(formatted);
+        used += tokens;
         continue;
-      } else {
-        minimumBudget = Math.min(preview.minimum, tokens);
       }
+      preview = clipResult(result, format, remaining, query);
     }
-    break;
+    if (!preview.result) {
+      if (!selected.length) minimumBudget = Math.min(preview.minimum, tokens);
+      break;
+    }
+    selected.push(preview.result);
+    used += estimateTokens(preview.result);
+    clipped = true;
   }
 
   const excluded = results.slice(selected.length);

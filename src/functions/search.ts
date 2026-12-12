@@ -1257,7 +1257,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         hybridLimit = fetchLimit
       }
 
-      const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget)
+      const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget, query)
       void recordAccessBatch(
         kv,
         enriched.slice(0, response.results.length).map((result) => result.observation.id),
