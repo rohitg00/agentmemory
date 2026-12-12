@@ -65,7 +65,9 @@ it("rejects mixed batches before large exports can hide a committed claim receip
   const mixed = [tool(1, "workspace_export"), tool(2, "workspace_export"), claim];
   const response = await post(JSON.stringify(mixed));
   expect(response.status_code).toBe(400);
-  expect(response.body).toMatchObject({ error: { code: -32600, message: expect.stringContaining("workspace_claim") } });
+  expect(response.body).toMatchObject({
+    jsonrpc: "2.0", id: null, error: { code: -32600, message: expect.stringContaining("workspace_claim") },
+  });
   expect((await post([claim])).status_code).toBe(400);
   expect(trigger).not.toHaveBeenCalled();
 

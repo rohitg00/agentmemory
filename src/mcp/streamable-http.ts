@@ -266,7 +266,7 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
   return fail(METHOD_NOT_FOUND, `Method not found: ${clip(method)}`, modern ? 404 : 200);
 }
 
-function errorResponse(id: string | number | undefined, failure: Failure): McpHttpResponse {
+function errorResponse(id: string | number | null | undefined, failure: Failure): McpHttpResponse {
   const error: JsonObject = { code: failure.code, message: failure.message };
   if (failure.data !== undefined) error["data"] = failure.data;
   const body: JsonObject = { jsonrpc: "2.0", error };
@@ -319,7 +319,7 @@ export function createMcpHttpHandler(deps: McpHttpDeps): (req: HttpRequest) => P
         if (!isObject(entry) || !("id" in entry) || entry["method"] !== "tools/call" || !isObject(entry["params"])) continue;
         const name = entry["params"]["name"];
         if (typeof name === "string" && deps.singleRequestTools.has(name)) {
-          return errorResponse(undefined, fail(INVALID_REQUEST, `Send ${clip(name)} as a single request. Only read-only tools are allowed in a batch.`, 400));
+          return errorResponse(null, fail(INVALID_REQUEST, `Send ${clip(name)} as a single request. Only read-only tools are allowed in a batch.`, 400));
         }
       }
     }
