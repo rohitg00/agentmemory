@@ -1,4 +1,5 @@
 import { InvocationError, TriggerAction, type IIIClient } from "iii-sdk";
+import { workspaceRequest } from "../functions/workspace.js";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
@@ -638,6 +639,26 @@ export function registerApiTriggers(
     service: "agentmemory",
     viewerPort: getBoundViewerPort(),
     viewerSkipped: getViewerSkipped(),
+  });
+
+  sdk.registerFunction("api::workspace", async (req: HttpRequest): Promise<Response> => {
+    const rejected = checkAuth(req, undefined) ?? requireConfiguredSecret(secret, "Workspace access");
+    if (rejected) return rejected;
+    const payload = workspaceRequest(req.headers?.authorization ?? req.headers?.Authorization, req.body);
+    if (payload === undefined) return { status_code: 401, body: { error: "Workspace token required" } };
+    if (payload === null) return { status_code: 400, body: { error: "Invalid workspace request" } };
+    if (payloadByteLength(payload) > 1024 * 1024) {
+      return { status_code: 413, body: { error: "Workspace write exceeds 1 MiB" } };
+    }
+    try {
+      return await sdk.trigger({ function_id: "mem::workspace", payload });
+    } catch {
+      return { status_code: 503, body: { error: "Workspace unavailable" } };
+    }
+  });
+  sdk.registerTrigger({
+    type: "http", function_id: "api::workspace",
+    config: { api_path: "/agentmemory/workspace", http_method: "POST" },
   });
 
   sdk.registerFunction("api::liveness",
