@@ -4,7 +4,7 @@ import { collectAll, type StateKV } from "../state/kv.js";
 import type { WorkspaceJob } from "../types.js";
 import { recordAudit } from "./audit.js";
 import { stripPrivateData } from "./privacy.js";
-import type { JobRequest } from "./workspace.js";
+import type { JobRequest } from "./workspace-schema.js";
 
 function state(job: WorkspaceJob, now: number) {
   if (job.completedAt !== undefined) return "completed";

@@ -1,6 +1,8 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import ts from "typescript";
+import { z } from "zod";
+import { input as workspaceInput } from "../src/functions/workspace-schema.js";
 
 type Role = "body" | "query" | "either";
 type JsonType = "string" | "number" | "integer" | "boolean" | "array" | "object";
@@ -658,7 +660,7 @@ const STATUS_TEXT: Record<number, string> = {
   504: "Timed out",
 };
 
-const MCP_HTTP_FUNCTION = "mcp::http";
+const MCP_HTTP_FUNCTIONS = new Set(["mcp::http", "mcp::workspace"]);
 
 const JSON_RPC_ERROR_SCHEMA = {
   type: "object",
@@ -732,7 +734,8 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
     const analysis = emptyAnalysis(hasBody ? "body" : "query");
     const seen = new Set<ts.Node>();
     for (const handler of handlers.get(route.functionId) ?? []) analyze(index, handler, analysis, new Map(), 0, seen);
-    const secured = route.authMiddleware || analysis.checksAuth;
+    const workspace = route.functionId === "api::workspace" || route.functionId === "mcp::workspace";
+    const secured = workspace || route.authMiddleware || analysis.checksAuth;
     const openPath = route.path.replace(/:([A-Za-z0-9_]+)/g, "{$1}");
     const pathParams = [...route.path.matchAll(/:([A-Za-z0-9_]+)/g)].map((m) => m[1]);
 
@@ -751,7 +754,10 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
     }
     if (![...statuses].some((s) => s >= 200 && s < 300)) statuses.add(200);
 
-    const isMcp = route.functionId === MCP_HTTP_FUNCTION;
+    const isMcp = MCP_HTTP_FUNCTIONS.has(route.functionId);
+    if (route.functionId === "api::workspace") {
+      for (const status of [200, 201, 400, 404, 409, 410, 413, 503]) statuses.add(status);
+    }
     const errorSchema = (status: number) => ({
       "application/json": { schema: { $ref: isMcp && (status === 400 || status === 405) ? "#/components/schemas/JsonRpcError" : "#/components/schemas/Error" } },
     });
@@ -768,7 +774,11 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
       };
     };
     const mcpOnlyPost = isMcp && route.method !== "POST";
-    if (isMcp && route.method === "POST") statuses.add(400);
+    if (isMcp && route.method === "POST") {
+      statuses.add(200);
+      statuses.add(202);
+      statuses.add(400);
+    }
     const responses = mcpOnlyPost
       ? sortedObject([401, 403, 405].map((status): [string, unknown] => [String(status), { description: STATUS_TEXT[status], content: errorSchema(status) }]))
       : sortedObject(
@@ -784,7 +794,8 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
     const descriptionParts = [
       summary ? `${summary}.` : `${route.method} ${route.path}.`,
       `Handled by the iii function \`${route.functionId}\`${calls.length ? `, which calls ${calls.map((c) => `\`${c}\``).join(", ")}` : ""}.`,
-      secured ? "Requires the bearer secret." : "Public: no bearer secret is needed.",
+      workspace ? "Requires a workspace bearer token provisioned for the calling principal."
+        : secured ? "Requires the bearer secret." : "Public: no bearer secret is needed.",
     ];
     if (analysis.forwardsBody) descriptionParts.push("The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.");
 
@@ -799,8 +810,13 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
     const choices = analysis.alternatives.map((group) => ({
       anyOf: group.map((alt) => ({ required: [alt.name], ...(Object.keys(alt.schema).length > 0 ? { properties: { [alt.name]: alt.schema } } : {}) })),
     }));
-    if (route.functionId === MCP_HTTP_FUNCTION) {
+    if (isMcp) {
       if (route.method === "POST") operation.requestBody = mcpRequestBody(index);
+    } else if (route.functionId === "api::workspace") {
+      operation.requestBody = {
+        required: true,
+        content: { "application/json": { schema: z.toJSONSchema(workspaceInput, { io: "input" }) } },
+      };
     } else if (hasBody && (analysis.body.size > 0 || analysis.forwardsBody || analysis.readsBody)) {
       operation.requestBody = {
         required: required.length > 0 || choices.length > 0,

@@ -45,8 +45,11 @@ describe("generated REST endpoint methods", () => {
 
   it("documents the MCP routes, including the Streamable HTTP endpoint", () => {
     const rows = collectRestEndpointsInDirectory(fileURLToPath(new URL("../src/mcp", import.meta.url)));
-    expect(rows).toHaveLength(9);
+    expect(rows).toHaveLength(12);
     expect(rows).toEqual(expect.arrayContaining([
+      { path: "/agentmemory/workspace/mcp", method: "POST" },
+      { path: "/agentmemory/workspace/mcp", method: "GET" },
+      { path: "/agentmemory/workspace/mcp", method: "DELETE" },
       { path: "/agentmemory/mcp", method: "POST" },
       { path: "/agentmemory/mcp", method: "GET" },
       { path: "/agentmemory/mcp", method: "DELETE" },

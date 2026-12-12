@@ -10,7 +10,9 @@ import { parseSessionArguments } from "./session-arguments.js";
 import { normalizeRememberFields, normalizeStringList as parseCsvList, rememberFieldsError } from "./remember-arguments.js";
 import { isSearchLayer } from "../state/search-layer.js";
 import { insightHttpResponse } from "../state/insight-response.js";
-import { checkAuth, slotsDisabledResponse } from "../triggers/api.js";
+import { authorizedWorkspace } from "../functions/workspace.js";
+import { workspaceArguments } from "./workspace-tools.js";
+import { checkAuth, checkRestRequest, handleWorkspace, slotsDisabledResponse } from "../triggers/api.js";
 import { isSlotsEnabled } from "../functions/slots.js";
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
@@ -37,6 +39,43 @@ const SLOT_TOOL_NAMES = new Set(
 
 function isSlotTool(name: string): boolean {
   return SLOT_TOOL_NAMES.has(name);
+}
+
+export function registerWorkspaceMcp(sdk: IIIClient, secret?: string): void {
+  const tools = getAllTools("workspace");
+  const known = new Set(tools.map(tool => tool.name));
+  const unavailable = async () => ({ status_code: 404, body: { error: "Unavailable in workspace mode" } });
+  const handler = createMcpHttpHandler({
+    isKnownTool: name => known.has(name),
+    rest: {
+      listTools: async () => ({ status_code: 200, body: { tools } }),
+      listResources: async () => ({ status_code: 200, body: { resources: [] } }),
+      listPrompts: async () => ({ status_code: 200, body: { prompts: [] } }),
+      readResource: unavailable,
+      getPrompt: unavailable,
+      async callTool(req) {
+        const { name, arguments: args } = req.body as { name: string; arguments: Record<string, unknown> };
+        if (Object.hasOwn(args, "op")) return { status_code: 400, body: { error: "Unexpected operation" } };
+        return handleWorkspace(sdk, { ...req, body: workspaceArguments(name, args) });
+      },
+    },
+  });
+
+  sdk.registerFunction("mcp::workspace", async (req: HttpRequest) => {
+    const guard = checkRestRequest(req.method, req.headers);
+    if (guard) return guard;
+    if (!secret || !await authorizedWorkspace(req.headers?.authorization ?? req.headers?.Authorization)) {
+      return { status_code: 401, body: { error: "Workspace token required" },
+        headers: { "WWW-Authenticate": 'Bearer realm="workspace"' } };
+    }
+    return handler(req);
+  });
+  for (const http_method of ["POST", "GET", "DELETE"]) {
+    sdk.registerTrigger({
+      type: "http", function_id: "mcp::workspace",
+      config: { api_path: "/agentmemory/workspace/mcp", http_method },
+    });
+  }
 }
 
 export function registerMcpEndpoints(

@@ -2,7 +2,7 @@
 
 A local agent, a cloud worker and a scheduled bot can use the same HTTP operation through `POST /agentmemory/workspace`. Each client gets its own random bearer token. The worker derives the author from that token. Omitting `team` selects the author's private records. An explicit team selects only that team's records. A stable `project` is required in both modes.
 
-This endpoint uses separate state scopes. Your existing memories, legacy team feed, admin API and MCP tools retain their current semantics. The default server secret cannot grant workspace access on its own. Keep the engine, state files, viewer, admin credentials and administrative routes private. Expose only this operation through an authenticated TLS proxy when clients run remotely. Use one agentmemory writer process per state store. The per-scope mutex and index cache are local to that worker.
+This endpoint uses separate state scopes. Your existing memories, legacy team feed, admin API and MCP tools retain their current semantics. The default server secret cannot grant workspace access on its own. Keep the engine, state files, viewer, admin credentials and administrative routes private. Expose only the workspace endpoints you need through an authenticated TLS proxy when clients run remotely. Use one agentmemory writer process per state store. The per-scope mutex and index cache are local to that worker.
 
 ## Provision a client
 
@@ -32,6 +32,20 @@ Replace both placeholders below with distinct lowercase hex digests. Use a tempo
   ]
 }
 ```
+
+## Connect an MCP client
+
+For Streamable HTTP, configure the endpoint `/agentmemory/workspace/mcp` with the client's bearer token. For stdio, pass the token and the server origin through the process environment when launching the built MCP executable.
+
+```sh
+AGENTMEMORY_URL="$AM_URL" AGENTMEMORY_WORKSPACE_TOKEN="$AM_WORKSPACE_TOKEN" node dist/standalone.mjs
+```
+
+Use HTTPS outside loopback. Keep credentials out of arguments, prompts and checked-in configuration. Setting the workspace token, even to an empty value, disables the personal tools and local fallback in this stdio process. Leave the variable unset for a separate personal client.
+
+Both transports list the same 14 tools. Prefix each operation below with `workspace_` and omit `op` from its arguments. For example, call `workspace_search` with `{"team":"atlas","project":"release","query":"billing"}`. Listing a tool does not grant access. The server checks the current policy for every call.
+
+After building, run `node --import tsx eval/runner/workspace-mcp.ts` to verify both transports with disposable credentials.
 
 ## Save and recall
 
