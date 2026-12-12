@@ -6,7 +6,7 @@ import {
   captureEventScope, hasExplicitlyDeletedCapture, isCaptureKey, markCaptureEventDeleted, withCaptureEventRecordLock,
   type CompletedEvent,
 } from "../capture/event-record.js";
-import { stableStringify } from "../capture/event-id.js";
+import { observationIdFor, stableStringify } from "../capture/event-id.js";
 import type {
   Session,
   CompressedObservation,
@@ -922,7 +922,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         const storedPreviewOwners = new Map<string, string>();
         const previewsToPublish = new Map<string, { source: CompressedObservation; pending: CodexHistoryPreviewPending }>();
         const importedCaptures = new Map<string, CaptureAddress & { sessionForgetEpoch?: string }>();
-        const retainedTools = new Map<string, CompressedObservation>();
+        const sharedTools = new Map<string, Set<string>>();
+        const retainedTools = new Map<string, CompressedObservation[]>();
         const toolImports = new Map<string, string>();
         const receiptsToRestore = new Map<string, CompletedEvent>();
         for (const [sessionId, rows] of Object.entries(importData.observations)) {
@@ -936,6 +937,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const captured = observations.filter(
             (row): row is CompressedObservation & { captureKey: string } => isCaptureKey(row.captureKey),
           );
+          const passive = !nativeHistory && importedSessions.get(sessionId)?.codexNativeCapture;
           const storedSession = captured.length ? storedSessions.get(sessionId) : undefined;
           if (captured.length) {
             const incomingProject = importedSessions.get(sessionId)?.project;
@@ -948,17 +950,32 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
             const forgotten = forgottenSessions.get(sessionId);
             for (const { id: observationId, sessionId: storedSessionId, captureKey } of captured) {
-              if (storedSessionId !== sessionId || importedCaptures.has(captureKey)) {
+              const prior = importedCaptures.get(captureKey);
+              if (storedSessionId !== sessionId || (prior && (!passive || prior.sessionId !== sessionId))) {
                 return { success: false, error: "Import has a duplicate or misplaced capture key" };
               }
-              importedCaptures.set(captureKey, { sessionId, observationId, project, sessionForgetEpoch: forgotten?.epoch });
+              if (prior) {
+                const ids = sharedTools.get(captureKey) ?? new Set([prior.observationId]);
+                ids.add(observationId);
+                sharedTools.set(captureKey, ids);
+              } else {
+                importedCaptures.set(captureKey, { sessionId, observationId, project, sessionForgetEpoch: forgotten?.epoch });
+              }
+            }
+            // A client can reuse a key after expiry. Only admit distinct addresses
+            // derivable from the same bound session's original tool or text rows.
+            for (const row of captured) {
+              if (sharedTools.has(row.captureKey) && (row.origin?.capturedAt !== row.timestamp ||
+                  row.id !== observationIdFor(row.captureKey, row.timestamp, 0) ||
+                  row.id === observationIdFor(row.captureKey, undefined, 0))) {
+                return { success: false, error: "Import cannot verify a reused Codex capture key" };
+              }
             }
           }
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
           if (nativeHistory && rows.length > existing.length) {
             historyImports.set(sessionId, Object.fromEntries(rows.map(row => [row.id, codexToolImportDigest([row])])));
           }
-          const passive = !nativeHistory && importedSessions.get(sessionId)?.codexNativeCapture;
           if (passive && rows.length) {
             const stored = storedSessions.get(sessionId);
             if (!stored || stored.codexToolImportPending) {
@@ -986,7 +1003,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               return { success: false, error: "Codex session summary conflicts with current observations" };
             }
             for (const row of existing) {
-              if (isCaptureKey(row.captureKey)) retainedTools.set(row.captureKey, row);
+              if (!isCaptureKey(row.captureKey)) continue;
+              const members = retainedTools.get(row.captureKey) ?? [];
+              members.push(row);
+              retainedTools.set(row.captureKey, members);
             }
           }
           if (nativeHistory) {
@@ -1009,7 +1029,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               const replacingKey = strategy === "merge" ? keysByObservation.get(row.id) : undefined;
               return (replacingKey !== undefined && replacingKey !== row.captureKey) || (
                 incoming?.sessionId === sessionId &&
-                (incoming.observationId !== row.id || (storedSession && incoming.project !== storedSession.project))
+                ((incoming.observationId !== row.id && !sharedTools.get(row.captureKey)?.has(row.id)) ||
+                  (storedSession && incoming.project !== storedSession.project))
               );
             });
             if (conflicts) return { success: false, error: "Import would reassign a capture event" };
@@ -1110,8 +1131,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           } else if (!event) {
             return;
           } else if (retained
-              ? !ownsBoundCapture(storedSessions.get(address.sessionId)!, retained, event)
-              : event.key !== key || !sameCaptureAddress(event, address)) {
+              ? !retained.some(row => ownsBoundCapture(storedSessions.get(address.sessionId)!, row, event))
+              : sharedTools.has(key) || event.key !== key || !sameCaptureAddress(event, address)) {
             captureError = "Import would reassign a capture event";
           } else if (event.state === "deleted") {
             receiptsToRestore.set(key, event);

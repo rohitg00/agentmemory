@@ -1509,6 +1509,69 @@ describe("Export/Import Functions", () => {
     }
   });
 
+  it.each([false, true])("round-trips a reused passive key after receipt expiry (reverse order: %s)", async reverse => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T08:02:00Z") });
+    vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
+    try {
+      const src = passiveStore();
+      const { id, project } = legacySession;
+      const event = "reused-tool-event";
+      await src.load(legacyBackup);
+      const first = (await src.tool(legacySession, project, event)).body.observationId;
+      vi.setSystemTime(Date.now() + 3601_000);
+      expect(await src.controller.prune()).toBe(1);
+      const timestamp = "2026-12-12T07:00:00Z"; // delivery order need not match the client clock
+      const last = (await src.tool(legacySession, project, event, timestamp)).body.observationId;
+      const saved = JSON.parse(JSON.stringify(await src.save()));
+      const rows = saved.observations[id] as CompressedObservation[];
+      expect(new Set(rows.map(row => row.id))).toEqual(new Set([first, last]));
+      const key = rows[0].captureKey!;
+      const scope = captureEventScope(key);
+      const owner = await src.kv.get<object>(scope, key);
+      expect(owner).toMatchObject({ observationId: last });
+      if (reverse) rows.reverse();
+      expect(await src.load(saved)).toMatchObject({ success: true, observations: 0 });
+      expect(await src.kv.get(scope, key)).toEqual(owner);
+
+      const dest = passiveStore();
+      expect(await dest.load(saved)).toMatchObject({ success: true, observations: 2 });
+      expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+      const replay = await dest.tool(legacySession, project, event, timestamp);
+      expect(replay.body).toMatchObject({ observationId: last });
+      const receipt = await dest.kv.get<object>(scope, key);
+      expect(receipt).toMatchObject({ key, project, sessionId: id, observationId: last });
+      expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+      expect(await dest.kv.count(KV.observations(id))).toBe(2);
+      const roundTrip = await dest.save();
+      expect(roundTrip.observations[id].map(({ captureImportedAt, ...row }: CompressedObservation) => row))
+        .toEqual(expect.arrayContaining(rows));
+
+      for (const change of [{ sessionId: "foreign" }, { observationId: "foreign" }, { project: "foreign" }, { state: "deleted" }]) {
+        const foreign = { ...receipt, ...change };
+        await dest.kv.set(scope, key, foreign);
+        expect(await dest.load(saved)).toMatchObject({ success: false });
+        expect(await dest.kv.get(scope, key)).toEqual(foreign);
+      }
+      await dest.kv.set(scope, key, receipt);
+      const changed = structuredClone(saved);
+      changed.observations[id][0].id = "obs_unrelated";
+      const empty = passiveStore();
+      expect(await empty.load(changed)).toMatchObject({ success: false });
+      const unrelated = { ...testObs, sessionId: testSession.id, captureKey: key };
+      expect(await empty.load({ ...saved, sessions: [...saved.sessions, testSession],
+        observations: { ...saved.observations, [testSession.id]: [unrelated] } })).toMatchObject({ success: false });
+      expect(await empty.kv.count(KV.sessions)).toBe(0);
+      expect(await empty.kv.count(KV.memories)).toBe(0);
+      expect(await dest.sdk.trigger("mem::forget", { sessionId: id, observationIds: [last] }))
+        .toMatchObject({ success: false, deleted: 0 });
+      expect(await dest.forget()).toMatchObject({ success: true, deleted: 3 });
+      expect(await dest.load(saved)).toMatchObject({ success: false });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     "live", "interrupted", "expired again", "owner first", "owner during retry", "owner after expiry", "owner is a prompt",
   ])("forgets both rows after receipt expiry (%s)", async state => {
