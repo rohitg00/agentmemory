@@ -1,3 +1,6 @@
+import { hasCjk } from "../state/cjk-segmenter.js";
+import { queryKeywords } from "../state/search-index.js";
+import { stem } from "../state/stemmer.js";
 import type { CompactSearchResult, SearchResult } from "../types.js";
 
 export type RecallFormat = "full" | "compact" | "narrative";
@@ -79,7 +82,7 @@ function passageFrequencies(text: string, words: Set<string>): Map<string, numbe
   if (words.size < 2 || !text.includes(":")) return;
   const labels = new Set<string>();
   for (const match of text.matchAll(/^([\p{L}\p{N}]+):(?=\s)/gmu)) {
-    const label = match[1].toLowerCase();
+    const label = stem(match[1].toLowerCase());
     if (!words.has(label)) continue;
     if (!labels.has(label)) {
       labels.add(label);
@@ -90,7 +93,7 @@ function passageFrequencies(text: string, words: Set<string>): Map<string, numbe
     // only query terms and leave ordinary notes on the single-pass path.
     const counts = new Map<string, number>();
     for (const token of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-      const word = token[0].toLowerCase();
+      const word = stem(token[0].toLowerCase());
       if (words.has(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
     }
     return counts;
@@ -98,13 +101,20 @@ function passageFrequencies(text: string, words: Set<string>): Map<string, numbe
 }
 
 function excerptCenter(text: string, query: string, width: number): number {
-  const terms = query.slice(0, 1024).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const words = new Set(terms.filter((word) => word.length > 1).slice(0, 32));
-  if (!words.size) return 0;
-  if (query.length <= width && (words.size > 1 || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(query))) {
-    const literal = text.indexOf(query);
-    if (literal >= 0) return literal + Math.floor(query.length / 2);
+  const phrase = query.trim();
+  if (!phrase) return 0;
+  if (phrase.length <= Math.min(width, 1024)) {
+    const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = hasCjk(phrase) ? literal : "(?<![\\p{L}\\p{N}_])" + literal + "(?![\\p{L}\\p{N}_])";
+    const match = new RegExp(pattern, "iu").exec(text);
+    if (match) return match.index + Math.floor(match[0].length / 2);
   }
+
+  const bounded = phrase.slice(0, 1024);
+  const keywords = queryKeywords(bounded);
+  const terms = (keywords.length ? keywords.join(" ") : bounded).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const words = new Set(terms.filter(word => word.length > 1).slice(0, 32).map(stem));
+  if (!words.size) return 0;
 
   // Score distinct terms in a sliding window. Repetition of one word should
   // not bury a short passage that matches the rest of the query.
@@ -113,7 +123,7 @@ function excerptCenter(text: string, query: string, width: number): number {
   let best = 0;
   let center = 0;
   for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-    const word = match[0].toLowerCase();
+    const word = stem(match[0].toLowerCase());
     if (!words.has(word)) continue;
     const end = match.index + match[0].length;
     latest.set(word, match.index);

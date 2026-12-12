@@ -106,6 +106,21 @@ describe("budgeted narrative passages", () => {
     expect(pack([row], 170, "unmatched").results[0].narrative.startsWith("Start here.")).toBe(true);
   });
 
+  it("centers previews on inflected keywords instead of question words", () => {
+    const row = note("a", "What did we do with the notes?" + padding + "They migrated all databases on Friday.");
+    expect(pack([row], 170, "What did we migrate?").text).toContain("migrated all databases");
+  });
+
+  it("prefers a complete phrase over partial word matches", () => {
+    const row = note("a", "A noncanary deployment runs nightly. " + padding + "Canary deploy starts Friday.");
+    expect(pack([row], 170, "canary deploy").text).toContain("starts Friday");
+  });
+
+  it.each(["C++", "C#"])("keeps a literal %s query visible even without long words", (query) => {
+    const row = note("a", padding + "Use " + query + " for the runtime.");
+    expect(pack([row], 170, query.toLowerCase()).text).toContain("for the runtime");
+  });
+
   it("preserves a large leading identity, the true minimum and unbudgeted output", () => {
     const leading = note("a".repeat(320), padding + "quartz handoff");
     const rows = [leading, note("b", "next")];
