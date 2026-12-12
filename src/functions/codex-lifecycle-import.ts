@@ -3,7 +3,9 @@ import { posix, win32 } from "node:path";
 import type { CodexGraphObservationResult, CodexSessionExclusion, CodexSourceExclusion, CompressedObservation, ExportData, Session, SessionSummary } from "../types.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2 } from "../version.js";
 import { captureKey, isValidEventId, observationIdFor, stableStringify } from "../capture/event-id.js";
-import { isCaptureKey, type CompletedEvent } from "../capture/event-record.js";
+import type { StateKV } from "../state/kv.js";
+import { KV } from "../state/schema.js";
+import { hasExplicitlyDeletedCapture, isCaptureKey, type CompletedEvent } from "../capture/event-record.js";
 import { summaryCovers, summaryObservations } from "./summary-state.js";
 import { validateCodexGraphTransfer } from "./codex-graph-transfer.js";
 
@@ -234,9 +236,19 @@ function isPassiveObservation(row: Partial<CompressedObservation>): boolean {
     (!row.source || ["pre_tool_use", "post_tool_use", "post_tool_failure"].includes(row.source.hookType));
 }
 
-export function passiveHeaderAfterRemoval(session: Session, row: Partial<CompressedObservation>, count: number): Session {
+// The caller holds the session lock. Multiple questions may support the same
+// normalized prefix, including an incoming row already stored during cap eviction.
+export async function passiveHeaderAfterRemoval(
+  kv: StateKV, session: Session, row: Partial<CompressedObservation>, count: number,
+): Promise<Session> {
   const header = { ...session, observationCount: count - 1 };
-  if (header.firstPrompt !== undefined && passivePromptPreview(row) === header.firstPrompt) delete header.firstPrompt;
+  if (header.firstPrompt !== undefined && passivePromptPreview(row) === header.firstPrompt) {
+    for (const other of await kv.list<CompressedObservation>(KV.observations(session.id))) {
+      if (other.id !== row.id && other.sessionId === session.id &&
+          passivePromptPreview(other) === header.firstPrompt && !await hasExplicitlyDeletedCapture(kv, [other])) return header;
+    }
+    delete header.firstPrompt;
+  }
   return header;
 }
 

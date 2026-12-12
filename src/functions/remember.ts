@@ -416,6 +416,12 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           }
         }
         if (obs) {
+          let nextHeader: Session | undefined;
+          if (options.passive) {
+            const count = await kv.count(KV.observations(sessionId));
+            if (count < 1) throw new Error("Cannot count the stored Codex tool observation");
+            nextHeader = await passiveHeaderAfterRemoval(kv, options.passive, obs, count);
+          }
           const summary = session?.semanticGraphCompletionVersion === 1 || obs.title
             ? await kv.get<SessionSummary>(KV.summaries, sessionId) : null;
           if (summary && (options.passive || session?.semanticGraphCompletionVersion === 1 || hasCodexSummarySourceRevision(summary))) {
@@ -425,13 +431,8 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           if (!options.sharedReceipt) {
             await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId, project: obs.project ?? options.passive?.project });
           }
-          if (options.passive) {
-            // Reserve the smaller set before deletion. A missing unkeyed row must
-            // not look like an interrupted import on the next skip. Recount on retry.
-            const count = await kv.count(KV.observations(sessionId));
-            if (count < 1) throw new Error("Cannot count the stored Codex tool observation");
-            await kv.set(KV.sessions, sessionId, passiveHeaderAfterRemoval(options.passive, obs, count));
-          }
+          // Reserve the smaller set before deletion so skip cannot refill an unkeyed slot.
+          if (nextHeader) await kv.set(KV.sessions, sessionId, nextHeader);
           if (obs.codexSource && session?.semanticGraphCompletionVersion === 1) {
             const results = await kv.get<CodexGraphObservationResult[]>(KV.codexGraphResults, sessionId);
             const remaining = results?.filter(result => result.id !== obsId) ?? [];

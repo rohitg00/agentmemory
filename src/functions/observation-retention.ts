@@ -33,7 +33,7 @@ export async function expireObservation(
     if (count < 1) return false;
     if (dryRun) return true;
     const summary = await kv.get(KV.summaries, sessionId);
-    const header = passiveHeaderAfterRemoval(session, row, count);
+    const header = await passiveHeaderAfterRemoval(kv, session, row, count);
     try {
       if (summary) await kv.delete(KV.summaries, sessionId);
       await markCaptureEventDeleted(kv, { ...row, project: session.project });

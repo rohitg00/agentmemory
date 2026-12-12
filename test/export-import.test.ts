@@ -467,6 +467,54 @@ describe("Export/Import Functions", () => {
     expect(await s.sdk.trigger("mem::forget", { sessionId, observationIds: [id] })).toMatchObject({ deleted: 1 });
   });
 
+  it.each(["forget", "auto-forget", "same-prefix"])("keeps a passive preview until its last supporting question is removed (%s)", async kind => {
+    const s = passiveStore();
+    await s.load(legacyBackup);
+    const { id: sessionId, project, cwd } = legacySession;
+    const preview = kind === "same-prefix" ? "x".repeat(200) : "Check the build";
+    const submit = (order: number) => s.sdk.trigger("api::observe", { body: {
+      sessionId, project, cwd, hookType: "prompt_submit", timestamp: "2024-01-0" + order + "T09:00:00Z",
+      eventId: "matching-prompt-" + order, data: { prompt: preview + (kind === "same-prefix" ? order : "") },
+    } });
+    const first = (await submit(1)).body.observationId;
+    const second = (await submit(2)).body.observationId;
+    expect(first).not.toBe(second);
+    const remove = async (id: string) => {
+      if (kind === "auto-forget") {
+        await s.kv.update(KV.observations(sessionId), id, [{ type: "set", path: "importance", value: 2 }]);
+        expect(await s.sdk.trigger("mem::auto-forget", {})).toMatchObject({ lowValueObs: [id] });
+      } else {
+        expect(await s.sdk.trigger("mem::forget", { sessionId, observationIds: [id] })).toMatchObject({ deleted: 1 });
+      }
+    };
+    registerAutoForgetFunction(s.sdk as never, s.kv as never);
+    await remove(second);
+    const retained = await s.save();
+    expect(retained.sessions[0]).toMatchObject({ observationCount: 1, firstPrompt: preview });
+    expect(retained.observations[sessionId][0].id).toBe(first);
+    expect(await passiveStore().load(retained)).toMatchObject({ success: true, observations: 1 });
+    await remove(first);
+    expect((await s.save()).sessions[0]).not.toHaveProperty("firstPrompt");
+  });
+
+  it("uses the retained incoming question when the session cap removes the previous preview", async () => {
+    const s = passiveStore();
+    await s.load(legacyBackup);
+    registerObserveFunction(s.sdk as never, s.kv as never, undefined, 1);
+    const { id: sessionId, project, cwd } = legacySession;
+    for (const [i, prompt] of ["old", "new"].entries()) {
+      const response = await s.sdk.trigger("api::observe", { body: {
+        sessionId, project, cwd, hookType: "prompt_submit", timestamp: "2024-01-0" + (i + 1) + "T09:00:00Z",
+        eventId: "capped-prompt-" + i, data: { prompt },
+      } });
+      expect(response.status_code).toBe(201);
+    }
+    const saved = await s.save();
+    expect(saved.sessions[0]).toMatchObject({ observationCount: 1, firstPrompt: "new" });
+    expect(saved.observations[sessionId][0].source.userPrompt).toBe("new");
+    expect(await passiveStore().load(saved)).toMatchObject({ success: true, observations: 1 });
+  });
+
   it.each(["forget", "capture", "retention", "compress"])("checks passive summary coverage on restore and invalidates it on %s", async change => {
     const src = passiveStore();
     const { id, project } = legacySession;

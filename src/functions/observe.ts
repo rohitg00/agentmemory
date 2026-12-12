@@ -495,7 +495,10 @@ export function registerObserveFunction(
           data: { type: "raw", observation: raw, sessionId: payload.sessionId },
         });
 
-        const session = existingSession;
+        // Cap eviction may have cleared the only source of the previous preview.
+        const session = existingSession?.codexNativeCapture && evictedCount > 0
+          ? await kv.get<SessionWithCodexBinding>(KV.sessions, payload.sessionId)
+          : existingSession;
         if (session) {
           const updates: Array<{ type: "set" | "remove"; path: string; value?: unknown }> = [
             { type: "set", path: "updatedAt", value: new Date().toISOString() },
