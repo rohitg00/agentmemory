@@ -4,9 +4,10 @@ export const name = z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/);
 const text = (max: number) => z.string().max(max).refine(value => value.trim().length > 0);
 
 const target = { project: text(256), team: name.optional() };
+const timestamp = z.number().int().min(-8640000000000000).max(8640000000000000);
 const message = z.strictObject({
   role: text(64), content: text(128_000),
-  timestamp: z.number().int().min(-8640000000000000).max(8640000000000000).optional(),
+  timestamp: timestamp.optional(),
 });
 const time = z.number().int().nonnegative().max(8640000000000000);
 const job = { ...target, id: z.string().regex(/^job_[0-9a-f]{64}$/) };
@@ -36,10 +37,16 @@ export type JobRequest = z.infer<typeof jobs[number]>;
 export const input = z.discriminatedUnion("op", [
   ...jobs,
   z.strictObject({ ...target, op: z.literal("save"), messages: z.array(message).min(1).max(512),
-    session: text(256).optional(), eventId: text(512).optional() }),
+    session: text(256).optional(), eventId: text(512).optional(),
+    summary: text(2048).optional(), supersedes: name.optional() }),
   z.strictObject({ ...target, op: z.literal("search"), query: text(4096),
+    session: text(256).optional(), from: timestamp.optional(), until: timestamp.optional(),
+    exclude: z.array(z.string().min(1).max(192)).max(100).optional(),
+    ranking: z.enum(["lexical", "hybrid"]).default("lexical"), groupBy: z.literal("session").optional(),
     limit: z.number().int().min(1).max(100).default(10), expand: z.boolean().default(true) }),
-  z.strictObject({ ...target, op: z.literal("get"), id: name }),
+  z.strictObject({ ...target, op: z.literal("get"), id: name,
+    window: z.strictObject({ message: z.number().int().min(0).max(511), start: z.number().int().min(0).max(128_000).default(0),
+      before: z.number().int().min(0).max(10).default(2), after: z.number().int().min(0).max(10).default(2) }).optional() }),
   z.strictObject({ ...target, op: z.literal("forget"), id: name }),
   z.strictObject({ ...target, op: z.literal("export") }),
 ]);

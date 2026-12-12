@@ -15,6 +15,7 @@ const permissions = ["read", "write", "forget", "export"];
 const credentials = tokens.map((token, i) => ({
   tokenSha256: createHash("sha256").update(token).digest("hex"), id: "p" + i,
 }));
+const trigger = vi.fn();
 let directory: string;
 let invoke: (input: any) => Promise<any>;
 let store: Map<string, Map<string, any>>;
@@ -47,7 +48,8 @@ beforeEach(async () => {
     },
     async list(scope: string) { return [...(store.get(scope)?.values() ?? [])]; },
   };
-  registerWorkspaceFunction({ registerFunction: (_: string, fn: typeof invoke) => { invoke = fn; } } as never, kv as never);
+  trigger.mockReset();
+  registerWorkspaceFunction({ trigger, registerFunction: (_: string, fn: typeof invoke) => { invoke = fn; } } as never, kv as never);
   await configure();
 });
 
@@ -122,6 +124,220 @@ describe("workspace authorization", () => {
     const more = await request(0, { ...save, eventId: "two", messages: [{ role: "user", content: "Quartz <private>raw</private>" }] });
     expect((await request(0, { op: "get", id: more.body.id })).body.record.messages[0].content).toBe("Quartz [REDACTED]");
     expect((await request(0, search)).body.results).toHaveLength(2);
+  });
+});
+
+describe("workspace hybrid retrieval", () => {
+  const hybrid = { op: "search", ranking: "hybrid", query: "bicycle" };
+  const data = { ...save, messages: ["Bicycle manuals", "Cycling routes"].map(content => ({ role: "user", content })) };
+  const embed = ({ payload }: { payload: { texts: string[] } }) => ({
+    model: "test", vectors: payload.texts.map(t => t === "Bicycle manuals" ? [0, 3] : [2, 0]),
+  });
+
+  it("keeps embedding opt-in, applies the limit after ranking and preserves source coordinates", async () => {
+    const { id } = (await request(0, data)).body;
+    expect((await request(0, { ...search, query: "bicycle" })).body.results[0].message).toBe(0);
+    expect(trigger).not.toHaveBeenCalled();
+    trigger.mockImplementation(embed);
+    const result = await request(0, { ...hybrid, limit: 1 });
+    expect(result.body.results).toEqual([expect.objectContaining({
+      sourceId: id, content: "Cycling routes", start: 0, end: 14, message: 1, similarity: 1,
+    })]);
+    expect(trigger.mock.calls.map(([args]) => args.payload.texts)).toEqual([
+      ["bicycle"], ["Bicycle manuals", "Cycling routes"],
+    ]);
+    await request(0, hybrid);
+    expect(trigger).toHaveBeenCalledTimes(3);
+    expect((await request(1, hybrid)).body.results).toEqual([]);
+    await request(0, { op: "forget", id });
+    expect((await request(0, hybrid)).body.results).toEqual([]);
+    expect(trigger).toHaveBeenCalledTimes(3);
+  });
+
+  it("uses nearby conversation evidence without propagating support or crossing filters", async () => {
+    const messages = [
+      { role: "user", content: "unrelated" },
+      { role: "user", content: "route" },
+      { role: "assistant", content: "yes" },
+      { role: "user", content: "later" },
+      { role: "assistant", content: "other" },
+    ];
+    await request(0, { ...data, messages });
+    await request(0, { ...data, eventId: "two", messages: [{ role: "assistant", content: "elsewhere" }] });
+    trigger.mockImplementation(({ payload }) => ({
+      model: "fixture", vectors: payload.texts.map((t: string) => ["bicycle", "route"].includes(t) ? [1, 0] : [0, 1]),
+    }));
+    const direct = (await request(0, { ...hybrid, expand: false })).body.results;
+    expect(direct.find((p: any) => p.content === "yes").score).toBe(0);
+    const hits = (await request(0, hybrid)).body.results;
+    expect(hits.filter((p: any) => p.score > 0).map((p: any) => p.content)).toEqual(["route", "yes"]);
+    const filtered = (await request(0, { ...hybrid, exclude: [hits[0].id] })).body.results;
+    expect(filtered.every((p: any) => p.score === 0)).toBe(true);
+  });
+
+  it("bounds cold inference on long transcripts and applies the scope before that budget", async () => {
+    const messages = Array.from({ length: 180 }, (_, i) => ({
+      role: "user", content: "bicycle " + i + " " + "x".repeat(850),
+    }));
+    await request(0, { ...data, messages, session: "archive" });
+    await request(0, { ...data, eventId: "small", session: "recent" });
+    trigger.mockImplementation(embed);
+    const reply = await request(0, { ...hybrid, limit: 100 });
+    expect(reply.body.results).toHaveLength(100);
+    expect(trigger.mock.calls.flatMap(([args]) => args.payload.texts)).toHaveLength(101);
+    const recent = await request(0, { ...hybrid, session: "recent" });
+    expect(recent.body.results[0].content).toBe("Cycling routes");
+  });
+
+  it("scrubs input and checks the grant again after an embedding call", async () => {
+    await request(0, { ...data, team: "atlas" });
+    trigger.mockImplementation(async args => {
+      await configure([]);
+      return embed(args);
+    });
+    const result = await request(1, { ...hybrid, team: "atlas", query: "bike <private>hidden</private>" });
+    expect(result.status_code).toBe(403);
+    expect(JSON.stringify(trigger.mock.calls)).not.toContain("hidden");
+    expect((await request(2, { ...hybrid, team: "atlas" })).status_code).toBe(403);
+  });
+
+  it("fails closed on missing, malformed, partial and incompatible embedding batches", async () => {
+    await request(0, data);
+    for (const vectors of [[], [[0, 0]], [[NaN]], [[1, 0], [0, 1]], [[1], [1, 2]]]) {
+      trigger.mockResolvedValue({ model: "test", vectors });
+      expect((await request(0, hybrid)).status_code).toBe(503);
+    }
+    trigger.mockResolvedValueOnce({ model: "other", vectors: [[1]] }).mockImplementation(embed);
+    expect((await request(0, hybrid)).status_code).toBe(503);
+    trigger.mockRejectedValueOnce(new Error("private worker error"));
+    const failed = await request(0, hybrid);
+    expect(failed.status_code).toBe(503);
+    expect(JSON.stringify(failed)).not.toContain("private worker error");
+    expect((await request(0, hybrid)).body.results).toHaveLength(2);
+  });
+
+  it("sends bounded batches, refreshes on model changes and keeps the lexical fallback independent", async () => {
+    await request(0, { ...data, messages: Array.from({ length: 67 }, (_, i) => ({ role: "user", content: "Gear " + i })) });
+    trigger.mockImplementation(embed);
+    const first = await request(0, hybrid);
+    expect(first.body.results).toHaveLength(10);
+    expect(trigger.mock.calls.map(([args]) => args.payload.texts.length)).toEqual([1, 32, 32, 3]);
+    trigger.mockImplementation(args => ({ ...embed(args), model: "updated" }));
+    expect((await request(0, hybrid)).body.results).toEqual(first.body.results);
+    expect(trigger).toHaveBeenCalledTimes(8);
+    expect((await request(0, { ...hybrid, ranking: "lexical" })).body.results).toEqual([]);
+  });
+});
+
+describe("workspace history", () => {
+  const message = (content: string, timestamp?: number) => ({ content, timestamp, role: "user" });
+  const team = "atlas";
+
+  it("finds a scrubbed summary and follows a correction without changing the original source", async () => {
+    const first = await request(0, { ...save, team, summary: "Delivery <private>hidden</private>" });
+    const id = first.body.id;
+    const hit = (await request(1, { op: "search", team, query: "Delivery" })).body.results[0];
+    expect(hit).toMatchObject({ sourceId: id, summary: "Delivery [REDACTED]", content: save.messages[0].content });
+    const correction = { ...save, team, supersedes: id, eventId: "correction", messages: [message("Use Topaz on Monday.")] };
+    await configure(["read", "write"]);
+    expect((await request(1, correction)).status_code).toBe(403);
+    expect((await request(0, { ...correction, team: undefined })).status_code).toBe(404);
+    const race = await Promise.all(["a", "b"].map(eventId => request(0, { ...correction, eventId })));
+    expect(race.map(r => r.status_code).sort()).toEqual([201, 409]);
+    const winner = race.findIndex(r => r.status_code === 201);
+    const retry = { ...correction, eventId: ["a", "b"][winner] };
+    const next = race[winner].body.id;
+    expect((await request(0, retry)).body).toEqual({ id: next, replay: true });
+    expect((await request(0, { ...retry, summary: "changed" })).status_code).toBe(409);
+    expect((await request(1, { ...search, team })).body.results).toEqual([]);
+    expect((await request(1, { op: "get", team, id })).body).toMatchObject({
+      supersededBy: next, record: { messages: save.messages },
+    });
+    expect((await request(1, { op: "get", team, id, window: { message: 0 } })).status_code).toBe(409);
+    expect((await request(1, { op: "get", team, id: next })).body.record.supersedes).toBe(id);
+    expect((await request(0, { op: "forget", team, id: next })).status_code).toBe(200);
+    expect((await request(0, retry)).status_code).toBe(410);
+    expect((await request(0, { ...search, team })).body.results).toEqual([]);
+    const records = (await request(0, { op: "export", team })).body.records;
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ id, supersededBy: next });
+    expect(JSON.stringify([...store.values()][0].get(next))).not.toContain("Topaz");
+  });
+
+  it("opens an exact window across batches without crossing a session or reading forgotten passages", async () => {
+    const saveBatch = (session: string, ...lines: string[]) => request(0, {
+      op: "save", session, messages: lines.map(line => message(line)),
+    });
+    const first = (await saveBatch("blue", "First", "Quartz")).body.id;
+    await saveBatch("other", "Not in the window");
+    const last = (await saveBatch("blue", "Third", "Fourth")).body.id;
+    const read = { op: "get", id: first, window: { message: 1, before: 0, after: 1 } };
+    const result = (await request(0, read)).body.window;
+    expect(result.passages.map((p: any) => p.content)).toEqual(["Quartz", "Third"]);
+    expect(result).toMatchObject({ hasBefore: true, hasAfter: true, anchor: first + ".1.0" });
+    expect((await request(0, { ...read, window: { message: 1, start: 1 } })).status_code).toBe(404);
+    expect((await request(1, read)).status_code).toBe(404);
+    await request(0, { op: "forget", id: last });
+    expect((await request(0, read)).body.window.passages).toHaveLength(1);
+    await request(0, { op: "forget", id: first });
+    expect((await request(0, read)).status_code).toBe(404);
+  });
+
+  it("filters before ranking, expansion and embedding, including time zero and missing dates", async () => {
+    await request(0, { op: "save", session: "a", messages: [
+      message("Quartz undated"), message("Quartz release Zephyr", 0), message("Quartz private", 100),
+    ] });
+    await request(0, { op: "save", session: "b", messages: Array.from({ length: 50 }, () => message("Quartz Zephyr", 1)) });
+    const filter = { ...search, session: "a", from: 0, until: 100, limit: 1 };
+    const matches = (await request(0, filter)).body.results;
+    expect(matches).toHaveLength(1);
+    expect(matches[0].message).toBe(1);
+    expect((await request(0, { ...filter, exclude: [matches[0].id] })).body.results).toHaveLength(0);
+    trigger.mockImplementation(({ payload }) => ({ model: "unit", vectors: payload.texts.map(() => [1]) }));
+    const semantic = await request(0, { ...filter, ranking: "hybrid", limit: 50 });
+    expect(semantic.body.results).toHaveLength(1);
+    expect(trigger.mock.calls[1][0].payload.texts).toEqual(["Quartz release Zephyr"]);
+    expect((await request(0, { ...filter, from: 100, until: 200 })).body.results[0].message).toBe(2);
+  });
+
+  it("finds separate sessions even when one has more matches than the search limit", async () => {
+    await request(0, { op: "save", session: "busy", messages: Array.from({ length: 205 }, () => message("Quartz", 5)) });
+    const second = await request(0, { op: "save", session: "quiet", messages: [message("Quartz planning notes", 20)] });
+    const grouped = { ...search, limit: 2, groupBy: "session" };
+    expect((await request(0, { ...search, limit: 2 })).body.results.map((p: any) => p.session)).toEqual(["busy", "busy"]);
+    const hits = (await request(0, grouped)).body.results;
+    expect(hits.map((p: any) => p.session).sort()).toEqual(["busy", "quiet"]);
+    expect(hits[0].score).toBeGreaterThanOrEqual(hits[1].score);
+    const quiet = hits.find((p: any) => p.session === "quiet");
+    expect(quiet.sourceId).toBe(second.body.id);
+    expect((await request(0, { ...grouped, from: 10 })).body.results.map((p: any) => p.id)).toEqual([quiet.id]);
+    expect((await request(0, { ...grouped, exclude: [quiet.id] })).body.results).toHaveLength(1);
+    trigger.mockImplementation(({ payload }) => ({ model: "unit", vectors: payload.texts.map(() => [1]) }));
+    const hybrid = (await request(0, { ...grouped, ranking: "hybrid" })).body.results;
+    expect(hybrid.map((p: any) => p.session).sort()).toEqual(["busy", "quiet"]);
+    await request(0, { op: "forget", id: second.body.id });
+    expect((await request(0, grouped)).body.results.map((p: any) => p.session)).toEqual(["busy"]);
+  });
+
+  it("keeps time and exclusion filters out of the reusable whole-session index", async () => {
+    await request(0, { op: "save", session: "red", messages: [message("Quartz", 0), message("Sapphire", 1)] });
+    await request(0, { op: "save", session: "blue", messages: [message("Quartz", 0)] });
+    const grouped = { ...search, query: "Quartz Sapphire", groupBy: "session", expand: false };
+    const original = (await request(0, grouped)).body.results;
+    const sapphire = (await request(0, { ...search, query: "Sapphire", expand: false })).body.results[0];
+    const early = (await request(0, { ...grouped, until: 1 })).body.results;
+    expect(early).toHaveLength(2);
+    expect(early.every((p: any) => p.content === "Quartz")).toBe(true);
+    expect((await request(0, { ...grouped, exclude: [sapphire.id] })).body.results).toEqual(early);
+    expect((await request(0, grouped)).body.results).toEqual(original);
+    expect(original[0].content).toBe("Sapphire");
+  });
+
+  it("bounds follow-up requests before dispatch", () => {
+    for (const body of [
+      { ...search, groupBy: "author" }, { ...search, from: 4, until: 4 }, { ...search, exclude: Array(101).fill("a") },
+      { op: "get", id: "a", window: { message: 1, before: 11 } }, { ...save, summary: " " },
+    ]) expect(workspaceRequest("Bearer " + tokens[0], { project: "demo", ...body })).toBeNull();
   });
 });
 

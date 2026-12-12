@@ -91,7 +91,7 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 
 ## Coding Standards
 
-- TypeScript, ESM only (`"type": "module"`)
+- Use TypeScript and ESM (`"type": "module"`) for the bundled Node.js worker. The examples in `examples/workers/` use native iii SDKs. Keep them pinned to the engine version and outside the default npm build. Run `npm run eval:workers` to verify the cross-language handoff.
 - No code comments explaining WHAT — use clear naming instead
 - Use `fingerprintId()` for content-addressable dedup, `generateId()` for unique IDs
 - Parallel operations where possible (`Promise.all` for independent kv writes/reads)

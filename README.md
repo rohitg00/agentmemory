@@ -84,6 +84,7 @@
   <a href="#benchmarks">Benchmarks</a> &bull;
   <a href="#vs-competitors">vs Competitors</a> &bull;
   <a href="#works-with-every-agent">Agents</a> &bull;
+  <a href="#programmatic-access">Languages</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
   <a href="#how-it-works">How It Works</a> &bull;
   <a href="#mcp-server">MCP</a> &bull;
@@ -95,6 +96,8 @@
 ---
 
 AgentMemory captures coding sessions, makes decisions and fixes searchable, and lets your agents recall them later. Keep one memory store across tools, inspect what was saved, and choose how much context reaches the model.
+
+[Build memory workers in Python, Go or Rust](examples/workers/). A Python agent can save a decision, a Go service can find it after a restart, and a Rust tool can open the full note. Any language with an HTTP client can use the [REST API](#api).
 
 - **Capture:** native hooks and plugins record supported session events, with secret scrubbing and offline replay.
 - **Recall:** keyword search works without an API key; local or remote embeddings add semantic search.
@@ -327,7 +330,9 @@ agentmemory works with any agent that supports hooks, MCP, or REST API. All agen
 
 <h2 id="architecture">Architecture</h2>
 
-One local server sits between your agents and your memory. Each lane runs locally by default; the dashed line marks what you opt into.
+One local server sits between your agents and your memory. Each lane runs locally by default. The dashed line marks the optional providers.
+
+The [iii engine](https://github.com/iii-hq/iii) is written in Rust and routes calls between workers by namespace and function name. AgentMemory ships its memory functions in a TypeScript worker that runs on Node.js. A worker in another language can register its own functions and call `mem::remember` or `mem::smart-search` through its own iii SDK. [See the handoff across three languages](examples/workers/).
 
 <p align="center">
   <img src="assets/diagrams/architecture.svg" alt="agentmemory architecture: coding agents reach one local server through hooks, MCP and REST. Capture, recall and store each run locally by default, and each optional provider is turned on by its own environment variable." width="100%" />
@@ -724,9 +729,15 @@ The agentmemory entry is the **same MCP server block** across every host that us
 
 ### Programmatic access
 
-Use the [REST API](#api) from any language or the [MCP tools](#mcp-server) from an agent. REST requests use JSON and bearer authentication; see the [save and search example](#validate-a-fresh-install-and-restart-persistence).
+| What you want to do | Where to start |
+| --- | --- |
+| Save and search from any language | [Authenticated REST with JSON](#validate-a-fresh-install-and-restart-persistence) |
+| Give an agent memory tools | [MCP server](#mcp-server) |
+| Grant a cloud agent or scheduled bot private or team access | [Scoped workspace credentials](docs/workspaces.md) |
+| Call the local memory functions directly | [Python client examples](examples/python/) |
+| Register your own memory functions | [Python, Go and Rust workers](examples/workers/) |
 
-For direct runtime integration, see the [Python examples](examples/python/).
+Keep the iii engine socket private to trusted workers. Project and agent filters narrow search results. Use workspace credentials to enforce access permissions.
 
 ### From source
 
@@ -1402,6 +1413,7 @@ npm run dev               # Run the worker from TypeScript
 npm run build             # Production build
 npm test                  # 5,800+ tests
 npm run test:integration  # API tests (requires running services)
+npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned iii binary)
 ```
 
 **Prerequisites:** see [Install](#install). Contribution rules and release checks are in [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -92,6 +92,13 @@ describe("iii engine auto-installer", () => {
     expect(readFileSync("docker-compose.yml", "utf8")).toContain(`III_VERSION: "\${III_VERSION:-${III_PINNED_VERSION}}"`);
   });
 
+  it("pins the native worker examples to the installed engine without requiring their toolchains", () => {
+    const version = III_PINNED_VERSION;
+    expect(readFileSync("examples/workers/python/record.py", "utf8")).toContain(`"iii-sdk==${version}"`);
+    expect(readFileSync("examples/workers/go/go.mod", "utf8")).toContain(`github.com/iii-hq/iii/sdk/packages/go/iii v${version}\n`);
+    expect(readFileSync("examples/workers/rust/Cargo.toml", "utf8")).toContain(`iii-sdk = "=${version}"`);
+  });
+
   it("passes connect and overall timeouts to curl", () => {
     const cmd = iiiDownloadShellCommand();
     expect(cmd).toContain(`--connect-timeout ${III_INSTALL_CONNECT_TIMEOUT_S}`);
