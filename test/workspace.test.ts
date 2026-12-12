@@ -662,6 +662,8 @@ describe("source-linked passages", () => {
     ["Use `stripe` for `Stripe` billing.", "Stripe went offline Friday."],
     ["Use `Stripe` for `stripe` billing.", "Stripe went offline Friday."],
     ["`Order` handles billing.", "Order can focus on refunds."],
+    ["`Atlas` handles billing.", "Atlas can alias account IDs."],
+    ["`Atlas` handles billing.", "Atlas can bias the results."],
   ])("keeps corroborated references from %s to %s", (source, supporting) => {
     const index = new EvidenceIndex([record("a", source), record("b", supporting)]);
     expect(index.search("billing", 3)[1]).toMatchObject({ sourceId: "b", relation: "reference" });
