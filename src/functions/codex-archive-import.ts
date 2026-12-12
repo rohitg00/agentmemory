@@ -29,7 +29,7 @@ function isMemoryArchiveState(value: unknown): value is CodexArchivedMemoryState
     ].includes(key)));
 }
 
-export function checkCodexArchiveImport(data: ExportData):
+export function checkCodexArchiveImport(data: Pick<ExportData, "version" | "archiveStates" | "memories">):
   | { success: true; archived: Map<string, CodexArchivedMemory>; restored: Map<string, CodexRestoredMemoryState> }
   | { success: false; error: string } {
   const archived = new Map<string, CodexArchivedMemory>();

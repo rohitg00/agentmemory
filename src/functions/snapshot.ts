@@ -1,7 +1,7 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
@@ -14,6 +14,7 @@ import type {
   AccessLogExport,
   CaptureSessionForget,
   CodexSourceExclusion,
+  CodexRestoredMemoryState,
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
@@ -26,8 +27,20 @@ import { recordAudit } from "./audit.js";
 import { canonicalCodexObservationId, CODEX_SOURCE_EXCLUSION_LOCK, overlapsCodexSourceExclusions } from "./codex-lifecycle-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
-import { VERSION } from "../version.js";
+import { CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
+import { checkCodexArchiveImport } from "./codex-archive-import.js";
+import type { StoredRestoration } from "../state/memory-utils.js";
 import { logger } from "../logger.js";
+// Only active originals are snapshotted. Use the same body/receipt validation as a lifecycle import.
+function snapshotRestorations(memories: Memory[], archiveStates?: CodexRestoredMemoryState[]) {
+  if (archiveStates === undefined) return new Map<string, CodexRestoredMemoryState>();
+  const checked = checkCodexArchiveImport({ version: CODEX_LIFECYCLE_V2, memories, archiveStates });
+  if (!checked.success || checked.archived.size || new Set(memories.map(m => m.id)).size !== memories.length) {
+    throw new Error("Snapshot contains an incomplete or invalid Codex memory restoration");
+  }
+  return checked.restored;
+}
+
 const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
 
 const execFileAsync = promisify(execFile);
@@ -72,10 +85,17 @@ export function registerSnapshotFunction(
         const ts = new Date().toISOString();
 
         const sessions = await kv.list<Session>(KV.sessions);
-        const memories = await collectAll<Memory>(kv, KV.memories);
+        const { memories, archiveStates, accessLogs } = await withReentrantKeyedLock("mem:remember", async () => {
+          const memories = await collectAll<Memory>(kv, KV.memories);
+          const stored = await collectAll<StoredRestoration>(kv, KV.restoredMemoryStates);
+          const receipts = stored.filter(r => r.state === "restored");
+          if (stored.length !== receipts.length) throw new Error("Codex memory deletion is incomplete; retry the forget");
+          const archiveStates = receipts.length ? receipts : undefined;
+          snapshotRestorations(memories, archiveStates);
+          return { memories, archiveStates, accessLogs: await kv.list<AccessLogExport>(KV.accessLog) };
+        });
         const graphNodes = await collectAll<GraphNode>(kv, KV.graphNodes);
         const graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
-        const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
 
         const observations: Record<string, unknown[]> = {};
         for (const session of sessions) {
@@ -90,6 +110,7 @@ export function registerSnapshotFunction(
           timestamp: ts,
           sessions,
           memories,
+          archiveStates,
           graphNodes,
           graphEdges,
           observations,
@@ -191,11 +212,13 @@ export function registerSnapshotFunction(
         const archive = JSON.parse(content) as {
           sessions?: Array<{ id: string } & Record<string, unknown>>;
           memories?: Memory[];
+          archiveStates?: CodexRestoredMemoryState[];
           graphNodes?: GraphNode[];
           graphEdges?: GraphEdge[];
           observations?: Record<string, CompressedObservation[]>;
           accessLogs?: AccessLogExport[];
         };
+        const restored = snapshotRestorations(archive.memories ?? [], archive.archiveStates);
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         const observationGroups = Object.entries(archive.observations ?? {});
         if (archive.sessions?.some(row => row.semanticGraphCompletionVersion === 1) ||
@@ -217,8 +240,16 @@ export function registerSnapshotFunction(
         try {
           const restoreSessionsAndMemories = async () => {
             for (const memory of archive.memories ?? []) {
-              if (await kv.get(KV.restoredMemoryStates, memory.id)) {
+              const prior = await kv.get(KV.restoredMemoryStates, memory.id);
+              const receipt = restored.get(memory.id);
+              if (prior && !isDeepStrictEqual(prior, receipt)) {
                 throw new Error("Snapshot targets a restored Codex memory");
+              }
+              if (receipt) {
+                const live = await kv.get<Memory>(KV.memories, memory.id);
+                if (live && (!prior || !isDeepStrictEqual(live, memory))) {
+                  throw new Error("Snapshot restoration conflicts with an active memory");
+                }
               }
               if (await kv.get(KV.archivedMemories, memory.id)) {
                 throw new Error("Snapshot targets an archived memory");
@@ -243,10 +274,19 @@ export function registerSnapshotFunction(
               }
             }
             for (const memory of archive.memories ?? []) {
+              const receipt = restored.get(memory.id);
+              if (receipt) await kv.set(KV.restoredMemoryStates, memory.id, receipt);
               await kv.set(KV.memories, memory.id, memory);
               getSearchIndex().remove(memory.id);
               vectorIndexRemove(memory.id);
               memoryIds.add(memory.id);
+            }
+            // A delayed access write must not outlive a forget of the restored original.
+            for (const log of archive.accessLogs ?? []) {
+              if (!restored.has(log.memoryId)) continue;
+              await withKeyedLock(`mem:access:${log.memoryId}`, async () => {
+                if (!await kv.get(KV.accessLog, log.memoryId)) await kv.set(KV.accessLog, log.memoryId, log);
+              });
             }
           };
           const restoreObservations = async () => {
@@ -285,7 +325,7 @@ export function registerSnapshotFunction(
             await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });
           }
           for (const log of archive.accessLogs ?? []) {
-            await kv.set(KV.accessLog, log.memoryId, log);
+            if (!restored.has(log.memoryId)) await kv.set(KV.accessLog, log.memoryId, log);
           }
         } catch (err) {
           restoreError = err;

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { stableStringify } from "../src/capture/event-id.js";
 
 const snapshotContent = vi.hoisted(() => vi.fn(() => '{"version":"0.4.0","sessions":[],"memories":[]}'));
 const gitCalls = vi.hoisted(() => vi.fn());
@@ -243,6 +244,77 @@ describe("Snapshot Functions", () => {
     expect(await kv.get(KV.memories, "unrelated-memory")).toBeNull();
     expect(await kv.get(KV.memories, archived.memory.id)).toBeNull();
     expect(await kv.get(KV.archivedMemories, archived.memory.id)).toEqual(archived);
+  });
+
+  async function restoredPair() {
+    const memory = { ...await kv.get<Memory>(KV.memories, "mem_1"), id: "mem_returned", project: "test" };
+    const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+    const receipt = {
+      version: 1, id: digest(JSON.stringify(["memory", memory.id, null])),
+      target: { kind: "memory", id: memory.id }, project: memory.project, state: "restored",
+      revision: 2, changedAt: "2026-03-04T12:34:00Z", reason: "Synthetic restore", auditId: "aud_return",
+      targetDigest: digest(stableStringify(memory)),
+    };
+    return { memory, receipt };
+  }
+
+  it("round-trips the original and its restoration receipt together, including an interrupted restore", async () => {
+    const { memory, receipt } = await restoredPair();
+    await kv.set(KV.memories, memory.id, memory);
+    await kv.set(KV.restoredMemoryStates, memory.id, receipt);
+    const log = { memoryId: memory.id, count: 3, lastAt: receipt.changedAt, recent: [] };
+    await kv.set(KV.accessLog, memory.id, log);
+    expect(await sdk.trigger("mem::snapshot-create")).toMatchObject({ success: true });
+    const snapshot = String(vi.mocked(writeFileSync).mock.calls[0][1]);
+    expect(JSON.parse(snapshot).archiveStates).toEqual([receipt]);
+    const restore = () => {
+      snapshotContent.mockReturnValueOnce(snapshot);
+      return sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+    };
+    const freshLog = { ...log, count: 12 };
+    await kv.set(KV.accessLog, memory.id, freshLog);
+    expect(await restore()).toMatchObject({ success: true });
+    expect(await kv.get(KV.accessLog, memory.id)).toEqual(freshLog);
+    const dest = mockKV();
+    registerSnapshotFunction(sdk as never, dest as never, snapshotDir);
+    const set = dest.set;
+    const failure = vi.spyOn(dest, "set").mockImplementation(async (scope, id, value) => {
+      if (scope === KV.memories && id === memory.id) throw new Error("interrupted body");
+      return set(scope, id, value);
+    });
+    try { expect(await restore()).toMatchObject({ success: false, error: "interrupted body" }); }
+    finally { failure.mockRestore(); }
+    expect(await dest.get(KV.restoredMemoryStates, memory.id)).toEqual(receipt);
+    expect(await dest.get(KV.memories, memory.id)).toBeNull();
+    expect(await sdk.trigger("mem::snapshot-create")).toMatchObject({ success: false });
+    expect(await restore()).toMatchObject({ success: true });
+    expect(await dest.get(KV.memories, memory.id)).toEqual(memory);
+    expect(await dest.get(KV.accessLog, memory.id)).toEqual(log);
+    expect(await dest.get(KV.restoredMemoryStates, memory.id)).toEqual(receipt);
+  });
+
+  it("rejects changed, orphaned and conflicting snapshot originals before unrelated writes", async () => {
+    const { memory, receipt } = await restoredPair();
+    const reject = async (memories: unknown[] = [memory], archiveStates: unknown[] = [receipt]) => {
+      snapshotContent.mockReturnValueOnce(JSON.stringify({ sessions: [{ id: "unrelated" }], memories, archiveStates }));
+      expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: false });
+      expect(await kv.get(KV.sessions, "unrelated")).toBeNull();
+    };
+    await reject([{ ...memory, content: "changed" }]);
+    await reject([]);
+    await reject([memory, memory]);
+    await reject([memory], [{ ...receipt, state: "archived" }]);
+    await kv.set(KV.memories, memory.id, memory);
+    await reject();
+    expect(await kv.get(KV.restoredMemoryStates, memory.id)).toBeNull();
+    await kv.delete(KV.memories, memory.id);
+    for (const prior of [{ ...receipt, auditId: "other" }, { state: "deleting", id: memory.id }]) {
+      await kv.set(KV.restoredMemoryStates, memory.id, prior);
+      await reject();
+      expect(await kv.get(KV.restoredMemoryStates, memory.id)).toEqual(prior);
+      expect(await kv.get(KV.memories, memory.id)).toBeNull();
+      expect(await sdk.trigger("mem::snapshot-create")).toMatchObject({ success: false });
+    }
   });
 
   it("does not fill a pending Codex memory restoration from an unrelated snapshot", async () => {
