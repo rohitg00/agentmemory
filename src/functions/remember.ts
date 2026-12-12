@@ -418,7 +418,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         if (obs) {
           const summary = session?.semanticGraphCompletionVersion === 1 || obs.title
             ? await kv.get<SessionSummary>(KV.summaries, sessionId) : null;
-          if (summary && (session?.semanticGraphCompletionVersion === 1 || hasCodexSummarySourceRevision(summary))) {
+          if (summary && (options.passive || session?.semanticGraphCompletionVersion === 1 || hasCodexSummarySourceRevision(summary))) {
             await kv.delete(KV.summaries, sessionId);
             deletedSummary = true;
           }

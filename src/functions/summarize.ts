@@ -4,8 +4,8 @@ import type {
   CompressedObservation,
   SessionSummary,
   MemoryProvider,
-  Session,
 } from "../types.js";
+import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import {
@@ -273,7 +273,8 @@ export function registerSummarizeFunction(
 
       const recoveryRevision = data.recoverySessionRevision;
       const readSource = async () => {
-        const session = await kv.get<Session>(KV.sessions, sessionId);
+        const session = await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId);
+        if (session?.codexToolImportPending) return { success: false as const, error: "source_changed" };
         if (recoveryRevision !== undefined && !matchesStaleRecoverySession(session, recoveryRevision)) {
           return { success: false as const, error: "source_changed" };
         }
@@ -432,7 +433,8 @@ export function registerSummarizeFunction(
         const qualityScore = scoreSummary(summaryForValidation);
 
         const published = await withKeyedLock(`obs:${sessionId}`, async () => {
-          const currentSession = await kv.get<Session>(KV.sessions, sessionId);
+          const currentSession = await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId);
+          if (currentSession?.codexToolImportPending || (currentSession?.codexNativeCapture && incomplete)) return false;
           if (!currentSession || currentSession.id !== sessionId || currentSession.semanticGraphCompletionVersion === 1 ||
               (recoveryRevision !== undefined && !matchesStaleRecoverySession(currentSession, recoveryRevision))) return false;
           const currentObservations = summaryObservations(await kv.list<CompressedObservation>(KV.observations(sessionId)));

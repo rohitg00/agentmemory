@@ -390,7 +390,7 @@ export function registerObserveFunction(
         try {
           if (existingSession && synthetic.title) {
             const summary = await kv.get<SessionSummary>(KV.summaries, payload.sessionId);
-            if (summary && matchesR306SummarySources(summary, existingSession, existing) &&
+            if (summary && (existingSession.codexNativeCapture || matchesR306SummarySources(summary, existingSession, existing)) &&
                 !await hasExplicitlyDeletedCapture(kv, existing)) {
               // Remove the previous derivation before publishing any additional source.
               invalidatedSummary = summary;

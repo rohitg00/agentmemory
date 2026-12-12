@@ -62,6 +62,7 @@ import {
   firstCodexHistoryPrompt,
   hasCodexSummarySourceRevision,
   isSourceBackedHistorySummary,
+  isPassiveSessionSummary,
   matchesR306SummarySources,
   overlapsCodexSourceExclusions,
   ownsBoundCapture,
@@ -264,17 +265,23 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const ordinarySummaryObservations = new Map<string, CompressedObservation[]>();
       let detachedHistorySummary = false;
       const uncheckedSummaries = candidateSummaries.filter(summary =>
-        hasCodexSummarySourceRevision(summary) && !selectedHistorySessions.has(summary.sessionId));
+        (hasCodexSummarySourceRevision(summary) || !listedSessions.has(summary.sessionId) ||
+          listedSessions.get(summary.sessionId)?.codexNativeCapture) &&
+        !selectedHistorySessions.has(summary.sessionId));
       // A summary can be published after the session inventory was read.
       await runChunked(uncheckedSummaries, async (summary) => {
         if (detachedHistorySummary) return;
         const id = summary.sessionId;
         const detached = await withKeyedLock(`obs:${id}`, async () => {
           const [session, currentSummary] = await Promise.all([
-            kv.get<Session>(KV.sessions, id),
+            kv.get<SessionWithCodexBinding>(KV.sessions, id),
             kv.get<SessionSummary>(KV.summaries, id),
           ]);
-          if (!session || !isDeepStrictEqual(currentSummary, summary)) return true;
+          // A normal summaries-only backup may have no session. A newly arrived
+          // bound summary cannot be detached from its unlisted source session.
+          if (!isDeepStrictEqual(currentSummary, summary)) return true;
+          if (!listedSessions.has(id) && !hasCodexSummarySourceRevision(summary)) return !!session?.codexNativeCapture;
+          if (!session) return true;
           const selected = selectedSessionIds.has(id);
           // Only suppress a summary when its unchanged owner belongs to another session page.
           if (maxSessions !== undefined && isSelected("sessions") && !selected) {
@@ -284,6 +291,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }
           if (session.semanticGraphCompletionVersion === 1 ||
               (selected && !isDeepStrictEqual(session, listedSessions.get(id)))) return true;
+          // A passive summary travels on its owner's page. Validate it with the locked rows below.
+          if (session.codexNativeCapture) return !selected;
           const rows = await collectAll<CompressedObservation>(kv, KV.observations(id));
           if (!matchesR306SummarySources(summary, session, rows) ||
               await hasExplicitlyDeletedCapture(kv, rows)) return true;
@@ -343,6 +352,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               if (!isDeepStrictEqual(session, await kv.get(KV.sessions, session.id)) ||
                   rows.length !== session.observationCount) {
                 return { error: "Codex tool observations changed or are incomplete; retry the operation" };
+              }
+              const summary = summariesBySession.get(session.id);
+              if ((summary || (isSelected("summaries") && collectionLimit === undefined)) &&
+                  !isDeepStrictEqual(await kv.get(KV.summaries, session.id), summary ?? null)) {
+                return { error: "Codex session summary changed; retry the export" };
               }
               if (await hasExplicitlyDeletedCapture(kv, rows)) {
                 return { error: "Cannot export a deleted Codex tool capture; retry the forget" };
@@ -733,6 +747,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         const batch = passiveInputs.length > 1 ? codexToolImportDigest(passiveInputs.flatMap(([, rows]) => rows)) : undefined;
         const resumingBatch = batch && passiveInputs.some(([id]) =>
           storedSessions.get(id)?.codexToolImportPending?.endsWith(":" + batch));
+        const grownBindings = new Map<string, SessionSummary | null>();
         const graphResultsToStore = new Map<string, CodexGraphObservationResult[]>();
         const retainedGraphResults = new Map<string, CodexGraphObservationResult[]>();
         const sourceExclusionsToStore = new Map<string, CodexSourceExclusion[]>();
@@ -813,16 +828,24 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           if (incomingBound) {
             const retainsHistory = storedBound && codexLifecycle.historySessions.has(sessionId);
             const retainsTools = storedBound && !retainsHistory;
-            if ((storedSummary && (!retainsHistory || (incomingSummary && !isDeepStrictEqual(storedSummary, incomingSummary)))) ||
+            const grew = resumingBatch && retainsTools && !stored.codexToolImportPending &&
+              incomingRows.length > 0 && stored.observationCount > incomingRows.length;
+            if ((!grew && storedSummary && (!storedBound || (incomingSummary && !isDeepStrictEqual(storedSummary, incomingSummary)))) ||
                 (retainsTools && !stored.codexToolImportPending && stored.firstPrompt !== incoming.firstPrompt &&
-                  !(resumingBatch && incoming.firstPrompt === undefined && stored.observationCount > incomingRows.length)) ||
-                (retainsTools && stored.observationCount !== incomingRows.length &&
-                  !(resumingBatch && !stored.codexToolImportPending && incomingRows.length && stored.observationCount > incomingRows.length)) ||
+                  !(grew && incoming.firstPrompt === undefined)) ||
+                (retainsTools && stored.observationCount !== incomingRows.length && !grew) ||
                 ((!retainsTools || !incomingRows.length) && (!retainsHistory || !hasIncomingRows) && await kv.count(scope) > 0)) {
               return { success: false, error: "Codex source binding conflicts with stored observations or summary" };
             }
+            if (grew) {
+              // Skip retains this sibling's current summary (including its absence).
+              // Verify its actual sources with the original subset check below.
+              grownBindings.set(sessionId, storedSummary);
+              continue;
+            }
             const summary = storedSummary ?? incomingSummary;
-            if (summary && !isSourceBackedHistorySummary(summary, stored ?? incoming, incomingRows)) {
+            const validSummary = codexLifecycle.historySessions.has(sessionId) ? isSourceBackedHistorySummary : isPassiveSessionSummary;
+            if (summary && !validSummary(summary, stored ?? incoming, incomingRows)) {
               return { success: false, error: "Codex history summary requires its complete destination observations" };
             }
           } else if (incomingSummary && !incoming && forgottenSessions.has(sessionId)) {
@@ -898,6 +921,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const byId = new Map(available.map(row => [row.id, r306SummaryObservation(row)]));
             if (required.some(row => stableStringify(r306SummaryObservation(row)) !== stableStringify(byId.get(row.id)))) {
               return { success: false, error: "Codex tool observations conflict with the stored session" };
+            }
+            const currentSummary = grownBindings.get(sessionId);
+            if (currentSummary && (!isPassiveSessionSummary(currentSummary, storedSessions.get(sessionId)!, existing) ||
+                await hasExplicitlyDeletedCapture(kv, existing))) {
+              return { success: false, error: "Codex session summary conflicts with current observations" };
             }
             for (const row of existing) {
               if (isCaptureKey(row.captureKey)) retainedTools.set(row.captureKey, row);
@@ -1281,6 +1309,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         }
 
         await runChunked(importData.summaries, async (summary) => {
+          if (grownBindings.has(summary.sessionId)) {
+            stats.skipped++;
+            return;
+          }
           if (strategy === "skip") {
             const existing = await kv
               .get<SessionSummary>(KV.summaries, summary.sessionId)

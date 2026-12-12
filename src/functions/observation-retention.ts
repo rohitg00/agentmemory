@@ -28,6 +28,7 @@ export async function expireObservation(kv: StateKV, sessionId: string, row: Com
     }
     const count = await kv.count(scope);
     if (count < 1) return false;
+    if (await kv.get(KV.summaries, sessionId)) await kv.delete(KV.summaries, sessionId);
     await markCaptureEventDeleted(kv, { ...row, project: session.project });
     // Count from storage so retrying a failed row deletion cannot subtract twice.
     await kv.set(KV.sessions, sessionId, passiveHeaderAfterRemoval(session, row, count));

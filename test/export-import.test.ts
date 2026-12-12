@@ -306,6 +306,58 @@ describe("Export/Import Functions", () => {
     expect(await passiveStore().load(empty)).toMatchObject({ success: true, observations: 0 });
   });
 
+  it.each(["forget", "capture", "retention", "compress"])("checks passive summary coverage on restore and invalidates it on %s", async change => {
+    const src = passiveStore();
+    const { id, project } = legacySession;
+    await src.load(legacyBackup);
+    const first = (await src.tool(legacySession, project, "summary-event-01", "2024-01-01T00:00:00Z")).body.observationId;
+    if (change === "compress") {
+      await src.kv.update(KV.observations(id), first, [{ type: "set", path: "compression", value: pendingCompression() }]);
+    }
+    if (change === "retention") {
+      await src.kv.update(KV.observations(id), first, [{ type: "set", path: "importance", value: 2 }]);
+    }
+    registerSummarizeFunction(src.sdk as never, src.kv as never, {
+      name: "synthetic", compress: async () => "",
+      summarize: async () => "<summary><title>Tool result</title><narrative>A synthetic session with one tool result.</narrative></summary>",
+    });
+    const result = await src.sdk.trigger("mem::summarize", { sessionId: id });
+    expect(result.success).toBe(true);
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    expect(saved.summaries).toEqual([result.summary]);
+    const dest = passiveStore();
+    for (const fields of [{ coveredFingerprint: "mismatch" }, { project: "wrong" }, { coveredThrough: "" },
+      { observationCount: 2 }, { visibilityRevision: 2 }]) {
+      expect(await dest.load({ ...saved, summaries: [{ ...result.summary, ...fields }] })).toMatchObject({ success: false });
+      expect(await dest.kv.count(KV.sessions)).toBe(0);
+    }
+    const edited = structuredClone(saved);
+    edited.observations[id][0].title = "changed";
+    expect(await dest.load(edited)).toMatchObject({ success: false });
+    expect(await dest.load(saved)).toMatchObject({ success: true, summaries: 1 });
+    expect(await dest.load(saved)).toMatchObject({ success: true, summaries: 0 });
+    expect((await dest.save()).summaries).toEqual(saved.summaries);
+    expect(await dest.sdk.trigger("mem::export", { collections: ["summaries"] })).toMatchObject({ success: false });
+    if (change === "capture") {
+      await dest.tool(legacySession, project, "summary-event-02");
+    } else if (change === "compress") {
+      registerCompressFunction(dest.sdk as never, dest.kv as never, {
+        name: "synthetic", summarize: async () => "",
+        compress: async () => "<observation><type>file_read</type><title>Synthetic revised note</title><facts><fact>New note.</fact></facts><narrative>Revised synthetic description.</narrative><concepts></concepts><files></files><importance>6</importance></observation>",
+      });
+      expect(await dest.sdk.trigger("mem::compress", { sessionId: id, observationId: first })).toMatchObject({ success: true });
+    } else if (change === "retention") {
+      registerAutoForgetFunction(dest.sdk as never, dest.kv as never);
+      await dest.sdk.trigger("mem::auto-forget", {});
+    } else {
+      expect(await dest.sdk.trigger("mem::forget", { sessionId: id, observationIds: [first] })).toMatchObject({ deleted: 1 });
+    }
+    const current = await dest.save();
+    expect(current.summaries).toEqual([]);
+    expect(await passiveStore().load(current)).toMatchObject({ success: true, observations: change === "capture" ? 2 : change === "compress" ? 1 : 0 });
+    expect(await dest.load(saved)).toMatchObject({ success: false });
+  });
+
   it.each(["", null, false, 0])("refuses an invalid passive preview (%j) while recovering a tool row", async firstPrompt => {
     const src = passiveStore();
     await src.load(legacyBackup);
@@ -333,6 +385,71 @@ describe("Export/Import Functions", () => {
     expect(await kv.count(scope)).toBe(0);
     for (const observations of [1, 0]) expect(await dest.load(saved)).toMatchObject({ success: true, observations });
     expect((await dest.save()).sessions).toEqual(saved.sessions);
+  });
+
+  async function summarizePassive(s: ReturnType<typeof passiveStore>) {
+    registerSummarizeFunction(s.sdk as never, s.kv as never, {
+      name: "synthetic", compress: async () => "",
+      summarize: async () => "<summary><title>Tool result</title><narrative>A synthetic session with recorded tool activity.</narrative></summary>",
+    });
+    const result = await s.sdk.trigger("mem::summarize", { sessionId: legacySession.id });
+    expect(result.success).toBe(true);
+    return result.summary;
+  }
+
+  it.each([false, true])("checks a newly arrived summary owner after listing sessions (summaries only: %s)", async only => {
+    const src = passiveStore();
+    await src.load(legacyBackup);
+    await src.tool(legacySession);
+    await summarizePassive(src);
+    const backup = await src.save();
+    const dest = passiveStore();
+    const list = dest.kv.list;
+    let arrived = false;
+    dest.kv.list = async <T>(scope: string) => {
+      const rows = await list<T>(scope);
+      if (!arrived && scope === KV.sessions) {
+        arrived = true;
+        expect(await dest.load(backup)).toMatchObject({ success: true, summaries: 1 });
+      }
+      return rows;
+    };
+    const result = await dest.sdk.trigger("mem::export", only ? { collections: ["summaries"] } : {});
+    expect(arrived).toBe(true);
+    expect(result).toMatchObject({ success: false });
+    expect(result).not.toHaveProperty("summaries");
+    expect((await dest.save()).summaries).toEqual(backup.summaries);
+  });
+
+  it.each(["current", "original", "both"])("preserves the grown sibling's actual summary during retry (%s)", async kind => {
+    const src = passiveStore();
+    const id = "sibling";
+    const sibling = { ...legacySession, id, codexNativeCapture: { ...legacyBinding,
+      source: { ...legacyBinding.source, sessionId: id, relativePath: "sessions/sibling.jsonl" } } };
+    const a = legacySession.id;
+    await src.load({ ...legacyBackup, sessions: [legacySession, sibling] });
+    await src.tool(legacySession);
+    await src.tool(sibling, sibling.project, "multisession-event-b");
+    if (kind !== "current") await summarizePassive(src);
+    const saved = JSON.parse(JSON.stringify(await src.save()));
+    const dest = passiveStore();
+    const set = dest.kv.set;
+    const write = vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, data) => {
+      if (scope === KV.observations(id)) throw new Error("missing sibling");
+      return set(scope, key, data);
+    });
+    await expect(dest.load(saved)).rejects.toThrow("missing sibling");
+    write.mockRestore();
+    await dest.tool(legacySession, legacySession.project, "recent-event-a", "2026-12-12T09:02:00Z");
+    const expected = kind === "original" ? [] : [await summarizePassive(dest)];
+    const changed = structuredClone(saved);
+    changed.observations[a][0].source.toolOutput = "modified";
+    expect(await dest.load(changed)).toMatchObject({ success: false });
+    expect(await dest.kv.count(KV.observations(id))).toBe(0);
+    expect(await dest.load(saved)).toMatchObject({ success: true, observations: 1, summaries: 0 });
+    const current = await dest.save();
+    expect(current.summaries).toEqual(expected);
+    expect(await passiveStore().load(current)).toMatchObject({ success: true, observations: 3, summaries: expected.length });
   });
 
   it("does not reassign a passive binding on session start", async () => {

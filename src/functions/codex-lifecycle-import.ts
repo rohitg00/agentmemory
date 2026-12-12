@@ -239,10 +239,21 @@ export function matchesR306SummarySources(source: SessionSummary, session: Sessi
 }
 
 export function isSourceBackedHistorySummary(source: SessionSummary, session: Session, rows: CompressedObservation[]): boolean {
+  return matchesR306SummarySources(source, session, rows) && coversAllSources(source, session, rows);
+}
+
+export function isPassiveSessionSummary(source: SessionSummary, session: Session, rows: CompressedObservation[]): boolean {
+  // Local summaries carry the standard summary watermark, never native graph or lifecycle metadata.
+  return source.sessionId === session.id && source.project === session.project &&
+    Object.keys(source).every(key => ["sessionId", "project", "createdAt", "title", "narrative", "keyDecisions",
+      "filesModified", "concepts", "observationCount", "coveredThrough", "coveredFingerprint"].includes(key)) &&
+    coversAllSources(source, session, rows);
+}
+
+function coversAllSources(source: SessionSummary, session: Session, rows: CompressedObservation[]): boolean {
   const covered = summaryObservations(rows);
   const last = covered.at(-1);
-  return Boolean(last && covered.length === rows.length &&
-    matchesR306SummarySources(source, session, rows) && date(source.createdAt) &&
+  return Boolean(last && covered.length === rows.length && date(source.createdAt) &&
     typeof source.title === "string" && source.title.trim() &&
     typeof source.narrative === "string" && source.narrative.trim() &&
     [source.keyDecisions, source.filesModified, source.concepts].every(
@@ -354,7 +365,7 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
     return deny("Codex source-excluded session requires a source-backed summary");
   }
   if (boundSessions.length > 0 || historySessions.size > 0) {
-    const summarized = new Set<string>();
+    const summarized = new Map<string, SessionSummary>();
     const sessionsById = new Map(data.sessions.map(session => [session.id, session]));
     for (const summary of data.summaries) {
       const id = summary.sessionId;
@@ -363,15 +374,20 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
           !isSourceBackedHistorySummary(summary, sessionsById.get(id)!, data.observations[id]))) {
         return deny("Codex history summary requires its complete original observations");
       }
-      summarized.add(id);
+      if (summarized.has(id) && boundSessions.some(s => s.id === id)) return deny("Duplicate Codex session summary");
+      summarized.set(id, summary);
     }
     for (const session of boundSessions) {
       const rows = Object.hasOwn(data.observations, session.id) ? data.observations[session.id] : [];
       // The first prompt is a preview of a retained local question, never a standalone source.
       if ((Object.hasOwn(session, "firstPrompt") && (typeof session.firstPrompt !== "string" ||
           !session.firstPrompt.trim() || !rows.some(row => passivePromptPreview(row) === session.firstPrompt))) ||
-          session.summary || summarized.has(session.id) || session.observationCount !== rows.length) {
+          session.summary || session.observationCount !== rows.length) {
         return deny("Codex lifecycle import requires metadata-only bound sessions");
+      }
+      const summary = summarized.get(session.id);
+      if (summary && !isPassiveSessionSummary(summary, session, rows)) {
+        return deny("Codex session summary requires its complete local observations");
       }
       if (rows.some(row => row.sessionId !== session.id || canonicalCodexObservationId.test(row.id) ||
           (passivePromptPreview(row) === undefined && (row.origin?.channel !== "tool" ||
