@@ -1,11 +1,16 @@
+import { createHash } from "node:crypto";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { registerRememberFunction } from "../src/functions/remember.js";
+import { CODEX_LIFECYCLE_V2 } from "../src/version.js";
+import { stableStringify } from "../src/capture/event-id.js";
 import { persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
-import { getSearchIndex, indexRecords, setEmbeddingProvider, setIndexPersistence, setVectorIndex } from "../src/functions/search.js";
+import { backfillVectors, getSearchIndex, indexRecords, rebuildIndex, rebuildKeywordIndex, setEmbeddingProvider, setIndexPersistence, setVectorIndex } from "../src/functions/search.js";
 import { StateKV } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import { SearchIndex } from "../src/state/search-index.js";
@@ -22,6 +27,23 @@ const memory = (id: string, marker: string, extra: Partial<Memory> = {}): Memory
 const observation = (id: string, marker: string): CompressedObservation => ({ id, sessionId: "session", timestamp, type: "discovery", title: marker, narrative: marker, concepts: [], files: [], facts: [], importance: 5 });
 const dirs: string[] = [];
 
+function latch() {
+  let open!: () => void;
+  const promise = new Promise<void>(resolve => { open = resolve; });
+  return { open, promise };
+}
+
+function memoryArchive(row: Memory & { project?: string }, sessions: { id: string }[] = []) {
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+  return {
+    version: CODEX_LIFECYCLE_V2, exportedAt: timestamp, sessions, observations: {}, summaries: [], memories: [row],
+    archiveStates: [{
+      version: 1, id: hash(JSON.stringify(["memory", row.id, null])),
+      target: { kind: "memory", id: row.id }, project: row.project, state: "archived", revision: 1,
+      changedAt: timestamp, reason: "Synthetic archive", auditId: "aud_archive_race", targetDigest: hash(stableStringify(row)),
+    }],
+  };
+}
 async function setup() {
   const dir = mkdtempSync(join(process.cwd(), ".graph-ingestion-snapshot-test-"));
   dirs.push(dir);
@@ -51,6 +73,8 @@ async function setup() {
   await initializeGraphIndex(kv, { status: "ready" });
   registerGraphFunction(sdk as never, kv, { name: "noop" } as never);
   registerSnapshotFunction(sdk as never, kv, dir);
+  registerExportImportFunction(sdk as never, kv);
+  registerRememberFunction(sdk as never, kv);
   const call = (id: string, payload: any = {}) => sdk.trigger({ function_id: id, payload });
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const archive = (data: unknown) => {
@@ -93,6 +117,112 @@ describe("Git snapshot ingestion", () => {
     expect(graph.edges.map((e: GraphEdge) => e.id)).toEqual(["ab"]);
     await persistGraphDelta(r.kv, [node("duplicate", "alpha")], []);
     expect((await r.kv.list(KV.graphNodes)).length).toBe(2);
+  });
+
+  it.each(["snapshot", "archive"] as const)("serializes a snapshot's archived-memory conflict when %s wins", async winner => {
+    const r = await setup();
+    const original = memory("mem_snapshot_archive_race", "Synthetic archived snapshot", { project: "synthetic" });
+    const backup = memoryArchive(original, [{ id: "archive-only-session" }]);
+    const sessionId = "snapshot-only-session";
+    const commitHash = r.archive({ sessions: [{ id: sessionId, project: "synthetic", startedAt: timestamp }], memories: [original] });
+    const restore = () => r.call("mem::snapshot-restore", { commitHash });
+    const importArchive = () => r.call("mem::import", { strategy: "skip", exportData: backup });
+    const entered = latch();
+    const released = latch();
+    const snapshotRead = latch();
+    r.intercept(async (id, payload) => {
+      if (id === "state::get" && payload.scope === KV.captureSessionForgets && payload.key === sessionId) {
+        snapshotRead.open();
+      }
+      if (id !== "state::set") return;
+      const target = winner === "snapshot"
+        ? payload.scope === KV.sessions && payload.key === sessionId
+        : payload.scope === KV.archivedMemories && payload.key === original.id;
+      if (target) {
+        entered.open();
+        await released.promise;
+      }
+    });
+    const first = winner === "snapshot" ? restore() : importArchive();
+    let second: Promise<unknown> | undefined;
+    try {
+      await Promise.race([entered.promise, first.then(() => { throw new Error("Winner finished before the gate"); })]);
+      second = winner === "snapshot" ? importArchive() : restore();
+      if (winner === "archive") await snapshotRead.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    } finally {
+      released.open();
+    }
+    const [won, lost] = await Promise.all([first, second!]);
+    expect(won).toMatchObject({ success: true });
+    expect(lost).toMatchObject({ success: false });
+    if (winner === "snapshot") {
+      expect(await r.kv.get(KV.sessions, sessionId)).toMatchObject({ id: sessionId });
+      expect(await r.kv.get(KV.memories, original.id)).toEqual(original);
+      expect(await r.kv.get(KV.archivedMemories, original.id)).toBeNull();
+      expect(await r.kv.get(KV.sessions, "archive-only-session")).toBeNull();
+    } else {
+      expect(await r.kv.get(KV.sessions, sessionId)).toBeNull();
+      expect(await r.kv.get(KV.memories, original.id)).toBeNull();
+      expect(await r.kv.get(KV.archivedMemories, original.id)).toEqual({ memory: original, archive: backup.archiveStates[0] });
+    }
+  });
+
+  it.each(["keyword", "full"] as const)("does not index or embed a newly archived memory during %s rebuild", async mode => {
+    const r = await setup();
+    const original = memory("mem_archived_during_rebuild", "LanternGear archive-only original", { project: "synthetic" });
+    const normal = memory("mem_normal_during_rebuild", "VelvetPulley retained memory", { project: "synthetic" });
+    const backup = memoryArchive(original);
+    await r.kv.set(KV.memories, original.id, original);
+    await r.kv.set(KV.memories, normal.id, normal);
+    const vectors = new VectorIndex();
+    const embedBatch = vi.fn(async (texts: string[]) => texts.map(() => new Float32Array([1, 0])));
+    setVectorIndex(vectors);
+    setEmbeddingProvider({ name: "synthetic", dimensions: 2, embed: vi.fn(), embedBatch });
+    const entered = latch();
+    const released = latch();
+    r.intercept(async (id, payload) => {
+      if (payload.scope === KV.sessions && (id === "state::list" || id === "state::list_keys")) {
+        entered.open();
+        await released.promise;
+      }
+    });
+    const rebuilt = mode === "keyword"
+      ? rebuildKeywordIndex(r.kv, "2020-01-01T00:00:00Z")
+      : rebuildIndex(r.kv);
+    try {
+      await Promise.race([entered.promise, rebuilt.then(() => { throw new Error("Rebuild finished before the gate"); })]);
+      expect(await r.call("mem::forget", { memoryId: original.id })).toMatchObject({ success: true });
+      expect(await r.call("mem::import", { strategy: "skip", exportData: backup })).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.memories, original.id)).toBeNull();
+      expect(await r.kv.get(KV.archivedMemories, original.id)).toEqual({ memory: original, archive: backup.archiveStates[0] });
+      expect(getSearchIndex().has(original.id)).toBe(false);
+    } finally {
+      released.open();
+    }
+    const result = await rebuilt;
+    if (typeof result !== "number") {
+      await backfillVectors(result.vectorJobs);
+      result.vectorJobs.forEach(job => job.revision?.release());
+    }
+    expect(getSearchIndex().has(original.id)).toBe(false);
+    expect(vectors.has(original.id)).toBe(false);
+    expect(embedBatch.mock.calls.flat(2)).toHaveLength(1);
+    expect(embedBatch.mock.calls[0][0][0]).toContain(normal.content);
+    expect(getSearchIndex().has(normal.id)).toBe(true);
+    expect(vectors.has(normal.id)).toBe(true);
+  });
+
+  it("refuses a snapshot overlay of imported native text history before writing unrelated sessions", async () => {
+    const r = await setup();
+    const past = { id: "native-history", project: "synthetic", startedAt: timestamp };
+    await r.kv.set(KV.sessions, past.id, { ...past, semanticGraphCompletionVersion: 1, semanticGraphStatus: "pending" });
+    const unrelated = { id: "unrelated-snapshot-session", project: "synthetic", startedAt: timestamp };
+    const commitHash = r.archive({ sessions: [unrelated, past] });
+    expect(await r.call("mem::snapshot-restore", { commitHash }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/Codex text history/) });
+    expect(await r.kv.get(KV.sessions, unrelated.id)).toBeNull();
+    expect(await r.kv.get(KV.sessions, past.id)).toMatchObject({ semanticGraphCompletionVersion: 1 });
   });
 
   it("restores legacy nodes-only archives as an overlay without changing the Git worktree", async () => {

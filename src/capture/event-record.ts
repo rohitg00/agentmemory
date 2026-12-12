@@ -1,5 +1,6 @@
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
+import { withReentrantKeyedLock } from "../state/keyed-mutex.js";
 
 export const EVENT_SHARD_CHARS = 2;
 export const EVENT_SHARDS = 16 ** EVENT_SHARD_CHARS;
@@ -15,6 +16,8 @@ export interface CompletedEvent {
   attempts: number;
   state?: "deleted";
   deletedAt?: string;
+  removedByReplace?: true;
+  sessionForgetEpoch?: string;
 }
 
 export function captureEventShard(key: string): string {
@@ -25,31 +28,54 @@ export function captureEventScope(key: string): string {
   return KV.captureEvents(captureEventShard(key));
 }
 
+// Acquire after any session lock. The capture queue uses a separate capture:<key> → session order.
+export function withCaptureEventRecordLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  return withReentrantKeyedLock(`capture-record:${key}`, operation);
+}
+
 export function isCaptureKey(value: unknown): value is string {
   return typeof value === "string" && /^cap_[0-9a-f]{40}$/.test(value);
 }
 
+export async function hasExplicitlyDeletedCapture(
+  kv: StateKV,
+  rows: readonly { captureKey?: unknown }[],
+): Promise<boolean> {
+  const keys = rows.map(row => row.captureKey).filter(isCaptureKey);
+  const batchSize = 20;
+  for (let start = 0; start < keys.length; start += batchSize) {
+    const events = await Promise.all(keys.slice(start, start + batchSize)
+      .map(key => kv.get<CompletedEvent>(captureEventScope(key), key)));
+    if (events.some(event => event?.state === "deleted" && event.removedByReplace !== true)) return true;
+  }
+  return false;
+}
+
 export async function markCaptureEventDeleted(
   kv: StateKV,
-  observation: { id: string; sessionId?: string; captureKey?: unknown } | null | undefined,
+  observation: { id: string; sessionId?: string; project?: string; captureKey?: unknown } | null | undefined,
+  removal?: "replace",
 ): Promise<void> {
   const key = observation?.captureKey;
   if (!observation || !isCaptureKey(key)) return;
-  const scope = captureEventScope(key);
-  const existing = await kv.get<CompletedEvent>(scope, key);
-  if (existing?.state === "deleted") return;
-  const now = new Date().toISOString();
-  const marker: CompletedEvent = {
-    key,
-    eventId: existing?.eventId ?? "",
-    sessionId: existing?.sessionId ?? observation.sessionId ?? "",
-    project: existing?.project ?? "",
-    observationId: existing?.observationId || observation.id,
-    acceptedAt: existing?.acceptedAt ?? now,
-    completedAt: existing?.completedAt ?? now,
-    attempts: existing?.attempts ?? 0,
-    state: "deleted",
-    deletedAt: now,
-  };
-  await kv.set(scope, key, marker);
+  await withCaptureEventRecordLock(key, async () => {
+    const scope = captureEventScope(key);
+    const existing = await kv.get<CompletedEvent>(scope, key);
+    if (existing?.state === "deleted" && (removal === "replace" || existing.removedByReplace !== true)) return;
+    const now = new Date().toISOString();
+    const marker: CompletedEvent = {
+      key,
+      eventId: existing?.eventId ?? "",
+      sessionId: existing?.sessionId ?? observation.sessionId ?? "",
+      project: existing?.project || observation.project || "",
+      observationId: existing?.observationId || observation.id,
+      acceptedAt: existing?.acceptedAt ?? now,
+      completedAt: existing?.completedAt ?? now,
+      attempts: existing?.attempts ?? 0,
+      state: "deleted",
+      deletedAt: now,
+      ...(removal === "replace" ? { removedByReplace: true, sessionForgetEpoch: existing?.sessionForgetEpoch } : {}),
+    };
+    await kv.set(scope, key, marker);
+  });
 }

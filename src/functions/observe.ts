@@ -1,5 +1,5 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
+import type { CaptureSessionForget, RawObservation, CompressedObservation, HookPayload, Origin, Session, SessionSummary } from "../types.js";
 
 const TOOL_HOOKS = new Set(["pre_tool_use", "post_tool_use", "post_tool_failure"]);
 import { KV, generateId } from "../state/schema.js";
@@ -10,9 +10,9 @@ import { indexObservationSession } from "../state/obs-index.js";
 import { scrubRecord } from "./privacy.js";
 import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
-import { getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
+import { getCaptureDedupRetentionHours, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
+import { captureEventScope, hasExplicitlyDeletedCapture, isCaptureKey, markCaptureEventDeleted, type CompletedEvent } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -26,6 +26,7 @@ import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
+import { CODEX_TEXT_HISTORY_CAPTURE_ERROR, matchesR306SummarySources } from "./codex-lifecycle-import.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -146,7 +147,7 @@ export function registerObserveFunction(
   maxObservationsPerSession?: number,
 ): void {
   sdk.registerFunction("mem::observe", 
-    async (payload: HookPayload) => {
+    async (payload: HookPayload & { captureAcceptedAt?: number }) => {
 
       if (
         !payload?.sessionId ||
@@ -273,16 +274,51 @@ export function registerObserveFunction(
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+        const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, payload.sessionId);
+        if (forgotten?.codexExclusion) return { captureDeleted: true };
+        if (forgotten?.pending || forgotten?.epoch !== payload.sessionForgetEpoch) {
+          return { success: false, error: "Capture belongs to a forgotten session" };
+        }
+        const existingSession = await kv.get<Session>(KV.sessions, payload.sessionId);
+        if (existingSession?.semanticGraphCompletionVersion === 1) {
+          return { success: false, captureBlocked: true, error: CODEX_TEXT_HISTORY_CAPTURE_ERROR };
+        }
+        const replayKey = durable && isCaptureKey(payload.captureKey) ? payload.captureKey : undefined;
+        if (replayKey && (await kv.get<CompletedEvent>(captureEventScope(replayKey), replayKey))?.state === "deleted") {
+          return { captureDeleted: true };
+        }
         const direct = durable
           ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
           : null;
         const keyed = direct?.id === obsId ? direct : undefined;
-        const existing = keyed ? [] : await kv.list<CompressedObservation>(KV.observations(payload.sessionId));
-        const stored = keyed ?? (durable ? existing.find((o) => o?.id === obsId) : undefined);
+        const proven = replayKey && keyed?.captureKey === replayKey && keyed.sessionId === payload.sessionId
+          ? keyed : undefined;
+        const existing = keyed && (!replayKey || proven) ? [] : await kv.list<CompressedObservation>(KV.observations(payload.sessionId));
+        const stored = keyed ?? (durable ? existing.find((row) => row?.id === obsId) : undefined);
+        // A backup keeps the capture key but may not have a receipt for it in this store.
+        if (replayKey) {
+          const matches = proven ? [proven] : existing.filter((row) => row?.captureKey === replayKey);
+          const acceptedAt = typeof payload.captureAcceptedAt === "number" && Number.isFinite(payload.captureAcceptedAt)
+            ? payload.captureAcceptedAt : Date.now();
+          const cutoff = acceptedAt - getCaptureDedupRetentionHours() * 3600_000;
+          const imported = matches.find((row) => typeof row.captureImportedAt === "number" && row.captureImportedAt >= cutoff);
+          if (imported) {
+            if (matches.length !== 1 || typeof imported.id !== "string" || !imported.id ||
+                imported.sessionId !== payload.sessionId || existingSession?.id !== payload.sessionId ||
+                existingSession.project !== payload.project) {
+              return { success: false, error: "Capture key does not identify a unique observation in this project" };
+            }
+            return { observationId: imported.id, deduplicated: true, existing: true, captureImportedAt: imported.captureImportedAt };
+          }
+          if (stored && (stored.sessionId !== payload.sessionId ||
+              (stored.captureKey !== undefined && stored.captureKey !== replayKey))) {
+            return { success: false, error: "Capture key conflicts with the observation at the requested ID" };
+          }
+        }
         if (stored) {
           if (livePrompt) await recordLivePrompt(kv, payload.sessionId, livePrompt, promptRef);
           await restoreIndexEntries(stored);
-          return { observationId: obsId, deduplicated: true, existing: true };
+          return { observationId: stored.id, deduplicated: true, existing: true };
         }
         if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef))) {
           recordDedupSkip();
@@ -293,12 +329,6 @@ export function registerObserveFunction(
         // undefined). Env AGENT_ID only fires when no session row
         // exists yet — otherwise an unscoped session would get
         // retroactively scoped by a later AGENT_ID export.
-        const existingSession = await kv.get<{
-          agentId?: string;
-          observationCount?: number;
-          firstPrompt?: string;
-          status?: Session["status"];
-        }>(KV.sessions, payload.sessionId);
         const inheritedAgentId = existingSession
           ? existingSession.agentId
           : getAgentId();
@@ -344,8 +374,19 @@ export function registerObserveFunction(
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();
+        const observationScope = KV.observations(payload.sessionId);
+        let invalidatedSummary: SessionSummary | undefined;
         try {
-          await kv.set(KV.observations(payload.sessionId), obsId, synthetic);
+          if (existingSession && synthetic.title) {
+            const summary = await kv.get<SessionSummary>(KV.summaries, payload.sessionId);
+            if (summary && matchesR306SummarySources(summary, existingSession, existing) &&
+                !await hasExplicitlyDeletedCapture(kv, existing)) {
+              // Remove the previous derivation before publishing any additional source.
+              invalidatedSummary = summary;
+              await kv.delete(KV.summaries, payload.sessionId);
+            }
+          }
+          await kv.set(observationScope, obsId, synthetic);
           await indexObservationSession(kv, obsId, payload.sessionId).catch(
             (err) => {
               logger.warn("observation index update failed", {
@@ -357,6 +398,19 @@ export function registerObserveFunction(
           );
 
         } catch (error) {
+          if (invalidatedSummary) {
+            try {
+              // A failed response does not prove the observation was never committed.
+              if (!await kv.get(observationScope, obsId)) {
+                await kv.set(KV.summaries, payload.sessionId, invalidatedSummary);
+              }
+            } catch (restoreError) {
+              logger.warn("Could not restore the previous r306 summary after a failed observation write", {
+                sessionId: payload.sessionId,
+                error: restoreError instanceof Error ? restoreError.message : String(restoreError),
+              });
+            }
+          }
           if (raw.imageData) {
             // Roll back the ref taken above. decrementImageRef deletes the file
             // only when no other observation still references it (deduped images
