@@ -10,12 +10,13 @@ import { collectAll, type StateKV } from "../state/kv.js";
 import { generateId, KV } from "../state/schema.js";
 import type { WorkspaceRecord } from "../types.js";
 import { recordAudit } from "./audit.js";
+import { runJob } from "./workspace-jobs.js";
 import { EvidenceIndex } from "./evidence.js";
 import { stripPrivateData } from "./privacy.js";
 
 const name = z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/);
 const text = (max: number) => z.string().max(max).refine(value => value.trim().length > 0);
-const permission = z.enum(["read", "write", "forget", "export"]);
+const permission = z.enum(["read", "write", "forget", "export", "schedule", "run", "steer", "cancel"]);
 const grant = z.strictObject({ team: name, permissions: z.array(permission) });
 const policy = z.strictObject({
   principals: z.array(z.strictObject({
@@ -29,7 +30,33 @@ const message = z.strictObject({
   role: text(64), content: text(128_000),
   timestamp: z.number().int().min(-8640000000000000).max(8640000000000000).optional(),
 });
+const time = z.number().int().nonnegative().max(8640000000000000);
+const job = { ...target, id: z.string().regex(/^job_[0-9a-f]{64}$/) };
+const lease = { ...job, receipt: z.string().uuid() };
+const duration = z.number().int().min(1).max(3600).default(60);
+const revision = z.number().int().positive();
+const step = z.number().int().nonnegative();
+const requirements = z.array(name).max(32).refine(items => new Set(items).size === items.length);
+const checks = z.array(z.strictObject({ name, passed: z.boolean(), evidence: text(2048) }))
+  .max(32).refine(items => new Set(items.map(c => c.name)).size === items.length);
+
+const jobs = [
+  z.strictObject({ ...target, op: z.literal("schedule"), eventId: text(512), runAt: time, expiresAt: time,
+    content: text(32_000), requirements: requirements.default([]) }),
+  z.strictObject({ ...target, op: z.literal("claim"), leaseSeconds: duration }),
+  z.strictObject({ ...lease, op: z.literal("check") }),
+  z.strictObject({ ...lease, op: z.literal("renew"), revision, leaseSeconds: duration }),
+  z.strictObject({ ...lease, op: z.literal("checkpoint"), revision, step,
+    progress: text(4096), next: text(4096), checks }),
+  z.strictObject({ ...lease, op: z.literal("ack"), revision, step }),
+  z.strictObject({ ...job, op: z.literal("steer"), revision, content: text(32_000), requirements: requirements.optional() }),
+  z.strictObject({ ...job, op: z.literal("cancel") }),
+  z.strictObject({ ...job, op: z.literal("status") }),
+] as const;
+export type JobRequest = z.infer<typeof jobs[number]>;
+
 const input = z.discriminatedUnion("op", [
+  ...jobs,
   z.strictObject({ ...target, op: z.literal("save"), messages: z.array(message).min(1).max(512),
     session: text(256).optional(), eventId: text(512).optional() }),
   z.strictObject({ ...target, op: z.literal("search"), query: text(4096),
@@ -39,7 +66,13 @@ const input = z.discriminatedUnion("op", [
   z.strictObject({ ...target, op: z.literal("export") }),
 ]);
 
-export function digest(value: string): string {
+const requiredPermission = {
+  save: "write", get: "read", search: "read", forget: "forget", export: "export",
+  schedule: "schedule", claim: "run", check: "run", renew: "run", checkpoint: "run",
+  ack: "run", steer: "steer", cancel: "cancel", status: "read",
+} as const satisfies Record<z.infer<typeof input>["op"], z.infer<typeof permission>>;
+
+function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
@@ -76,8 +109,7 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
       // A queued request must not inherit a grant that has since been revoked.
       const current = await principal(tokenHash).catch(() => null);
       if (!current || current.id !== actor.id) return error(401, "Unauthorized");
-      const required = request.op === "save" ? "write" :
-        request.op === "get" || request.op === "search" ? "read" : request.op;
+      const required = requiredPermission[request.op];
       if (request.team && !current.grants.some(g => g.team === request.team && g.permissions.includes(required))) {
         return error(403, "Permission denied");
       }
@@ -117,6 +149,9 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
         return { status_code: 200, body: { id: row.id } };
       }
 
+      if (request.op !== "search" && request.op !== "export") {
+        return runJob(kv, KV.workspaceJobs(scope), actor.id, request);
+      }
       const records = async () => (await collectAll<WorkspaceRecord>(kv, scope)).filter(r => !r.forgottenAt);
       if (request.op === "export") {
         const data = await records();

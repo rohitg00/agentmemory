@@ -61,4 +61,39 @@ curl -fsS "$AM_URL/agentmemory/workspace" \
 
 Search returns verbatim slices of the stored, privacy-scrubbed text. The message number and UTF-16 offsets are zero-based with an exclusive end. The author is authenticated. Roles and event dates are supplied by writers. Missing dates stay absent. The same session can contain multiple disjoint matches. A result with `via` names an earlier passage that led to it through a neighboring message or a matching name or identifier. These are leads to verify. A name match establishes neither causality nor which decision is current.
 
+## Scheduled work and handoff
+
+A scheduled job stores an instruction and an execution window. A bot or cloud worker calls `claim` from its existing scheduler. The memory server never executes instructions or contacts a model on its own. For private work, the principal owns the queue. For a shared project, give the coordinator `schedule`, `steer`, `cancel` and `read`. Give workers `run`. A worker with this grant can see a claimed job and its latest checkpoint but has no general memory access unless separately granted.
+
+Use a stable `eventId` per intended job. Dates are absolute Unix milliseconds. The example schedules a task now with one hour to finish. The server clock controls delivery and expiry.
+
+```js
+const now = Date.now()
+const job = {
+  op: "schedule", team: "atlas", project: "release", eventId: "calendar-42",
+  content: "Check leap years at the century boundary",
+  runAt: now, expiresAt: now + 3600000, requirements: ["year-1900"]
+}
+```
+
+Send each operation to the workspace endpoint with the same project and team. Retain the job ID and keep lease receipts private.
+
+| Operation | Team permission | Fields and behavior |
+| --- | --- | --- |
+| `schedule` | `schedule` | Creates a job once per actor and event. Conflicting replays fail with 409. An identical replay returns its current state. |
+| `claim` | `run` | Selects the oldest due job or returns a null job. `leaseSeconds` defaults to 60 and accepts 1 through 3600. The reply includes `id`, `receipt`, `revision`, `step`, `leaseUntil`, `expiresAt` and any previous checkpoint. |
+| `check` | `run` | Send `id` and `receipt` immediately before an external effect. Read the current instructions, revision and checks again. Stop if ownership, authorization or the deadline changed. |
+| `renew` | `run` | Send `id`, `receipt`, `revision` and `leaseSeconds`. Renewal cannot move the original deadline. |
+| `checkpoint` | `run` | Send `id`, `receipt`, `revision`, current `step`, `progress`, `next` and `checks`. Each check has a unique `name`, boolean `passed` and nonempty `evidence`. The server increments the step. Save observed outcomes and artifact references. Exclude secrets, transcripts and private reasoning. |
+| `steer` | `steer` | Send `id`, current `revision`, replacement `content` and optionally replacement `requirements`. Existing progress stays tagged with its old revision. The job keeps its original deadline. |
+| `ack` | `run` | Send `id`, `receipt`, `revision` and `step`. Completion requires an active lease, the latest step, no failed checks and passing evidence for all required names under the current revision. Retrying a completed receipt is safe. |
+| `cancel` | `cancel` | Send `id`. The server invalidates the current receipt and stops redelivery. |
+| `status` | `read` | Send `id` for state, attempt count, revision, step and dates. Responses omit job contents and receipts. |
+
+A lost worker's lease eventually expires. The next worker receives a fresh receipt and the previous checkpoint. A stale revision or step returns 409. Re-read with `check` before retrying. Never acknowledge a check that has not run. A worker supplies its own evidence, so use independent validation for consequential actions.
+
+Delivery is at least once within the execution window when workers keep polling. Use the job ID as the downstream idempotency key. A check and an external action cannot form one transaction. Cancellation cannot undo an effect already sent. Completion and cancellation discard the instruction and checkpoint. Expiration prevents delivery and does not erase stored data. This queue scans the project's job records on claim and fits modest local deployments.
+
+Run `node --import tsx eval/runner/workspace-jobs.ts` after building for a full handoff with simultaneous claims, a failed check, revised acceptance criteria, restart, redelivery and cancellation.
+
 Run `npm run build` and `node --import tsx eval/runner/workspace.ts` to exercise the built service in a disposable home.

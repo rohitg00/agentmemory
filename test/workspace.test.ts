@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,7 +23,9 @@ async function configure(allowed = ["read"]) {
   const principals = credentials.map((p, i) => ({
     ...p, grants: [{ team: "atlas", permissions: [permissions, allowed, []][i] }],
   }));
-  await writeFile(join(directory, "workspaces.json"), JSON.stringify({ principals }));
+  const path = join(directory, "workspaces.json");
+  await writeFile(path + ".tmp", JSON.stringify({ principals }));
+  await rename(path + ".tmp", path);
 }
 
 function request(index: number, data: object, project = "demo") {
@@ -120,6 +122,99 @@ describe("workspace authorization", () => {
     const more = await request(0, { ...save, eventId: "two", messages: [{ role: "user", content: "Quartz <private>raw</private>" }] });
     expect((await request(0, { op: "get", id: more.body.id })).body.record.messages[0].content).toBe("Quartz [REDACTED]");
     expect((await request(0, search)).body.results).toHaveLength(2);
+  });
+});
+
+describe("scheduled workspace jobs", () => {
+  const schedule = { op: "schedule", eventId: "weekly", content: "Review <private>raw</private>",
+    runAt: 2_000, expiresAt: 10_000 };
+  const claim = { op: "claim", leaseSeconds: 1 };
+  const now = (value: number) => vi.spyOn(Date, "now").mockReturnValue(value);
+  beforeEach(() => { now(1_000); });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("rejects impossible windows and will never deliver a future or expired job", async () => {
+    expect((await request(0, { ...schedule, expiresAt: 2_000 })).status_code).toBe(400);
+    const { id } = (await request(0, schedule)).body;
+    expect((await request(0, claim)).body.job).toBeNull();
+    expect((await request(0, { op: "status", id })).body.state).toBe("scheduled");
+    now(10_000);
+    expect((await request(0, claim)).body.job).toBeNull();
+    expect((await request(0, { op: "status", id })).body.state).toBe("expired");
+    expect((await request(0, schedule)).body.state).toBe("expired");
+    expect((await request(0, { ...schedule, expiresAt: 99_000 })).status_code).toBe(409);
+  });
+
+  it("allows one claimant, then reissues a lost lease with a new receipt", async () => {
+    const created = await Promise.all(Array.from({ length: 5 }, () => request(0, schedule)));
+    expect(created.filter(r => r.status_code === 201)).toHaveLength(1);
+    now(2_000);
+    const claims = await Promise.all(Array.from({ length: 10 }, () => request(0, claim)));
+    const leased = claims.map(r => r.body.job).filter(Boolean);
+    expect(leased).toHaveLength(1);
+    const { id, receipt } = leased[0];
+    expect(leased[0].content).toBe("Review [REDACTED]");
+    expect((await request(1, claim)).body.job).toBeNull();
+    const ack = { op: "ack", id, receipt, revision: 1, step: 0 };
+    now(3_000);
+    expect((await request(0, ack)).status_code).toBe(409);
+    const next = (await request(0, claim)).body.job;
+    expect(next.attempt).toBe(2);
+    expect(next.receipt).not.toEqual(receipt);
+    expect((await request(0, ack)).status_code).toBe(409);
+    expect((await request(0, { ...ack, receipt: next.receipt })).body.state).toBe("completed");
+    expect((await request(0, { ...ack, receipt: next.receipt })).body.replay).toBe(true);
+    expect((await request(0, claim)).body.job).toBeNull();
+    expect((await request(0, { op: "cancel", id })).status_code).toBe(409);
+  });
+
+  it("bounds renewals by the original deadline and invalidates cancelled receipts", async () => {
+    await request(0, schedule);
+    now(3_000);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    const renew = { op: "renew", id, receipt, revision: 1, leaseSeconds: 20 };
+    expect((await request(0, renew)).body.leaseUntil).toBe(10_000);
+    expect((await request(0, { op: "cancel", id })).body.state).toBe("cancelled");
+    expect((await request(0, renew)).status_code).toBe(409);
+    expect((await request(0, { op: "check", id, receipt })).status_code).toBe(409);
+    expect((await request(0, schedule)).body.state).toBe("cancelled");
+    expect((await request(0, claim)).body.job).toBeNull();
+    expect((await request(0, { op: "export" })).body.records).toEqual([]);
+  });
+
+  it("preserves the last verified step and blocks stale writes after steering", async () => {
+    await request(0, { ...schedule, requirements: ["tests"] });
+    now(2_001);
+    const { id, receipt } = (await request(0, claim)).body.job;
+    const checkpoint = { op: "checkpoint", id, receipt, revision: 1, step: 0,
+      progress: "Updated parser", next: "Check smoke", checks: [{ name: "tests", passed: true, evidence: "ok" }] };
+    const ack = { op: "ack", id, receipt, revision: 1, step: 0 };
+    expect((await request(0, ack)).status_code).toBe(409);
+    expect((await request(0, checkpoint)).body.step).toBe(1);
+    expect((await request(0, checkpoint)).status_code).toBe(409);
+    const steer = { op: "steer", id, revision: 1, content: "Verify smoke", requirements: ["smoke"] };
+    expect((await request(0, steer)).body).toMatchObject({ revision: 2, expiresAt: 10_000 });
+    expect((await request(0, steer)).status_code).toBe(409);
+    expect((await request(0, { ...ack, step: 1 })).status_code).toBe(409);
+    expect((await request(0, { ...ack, step: 1, revision: 2 })).status_code).toBe(409);
+    const current = (await request(0, { op: "check", id, receipt })).body.job;
+    expect(current).toMatchObject({ content: "Verify smoke", revision: 2, checkpoint: { step: 1, revision: 1 } });
+    expect((await request(0, { ...checkpoint, revision: 2, step: 1 })).body.step).toBe(2);
+    expect((await request(0, { ...ack, revision: 2, step: 2 })).status_code).toBe(409);
+    const retry = { ...checkpoint, revision: 2, step: 2, checks: [{ name: "smoke", passed: false, evidence: "exit 1" }] };
+    expect((await request(0, retry)).body.step).toBe(3);
+    expect((await request(0, { ...ack, revision: 2, step: 3 })).status_code).toBe(409);
+    now(10_000);
+    expect((await request(0, { op: "check", id, receipt })).status_code).toBe(409);
+  });
+
+  it("denies malformed receipts, arbitrary schedules and duplicated checks", () => {
+    const auth = "Bearer " + tokens[0];
+    const id = "job_" + "a".repeat(64);
+    expect(workspaceRequest(auth, { project: "p", op: "claim", leaseSeconds: 0 })).toBeNull();
+    expect(workspaceRequest(auth, { project: "p", op: "check", id, receipt: "not-a-receipt" })).toBeNull();
+    expect(workspaceRequest(auth, { project: "p", ...schedule, requirements: ["smoke", "smoke"] })).toBeNull();
+    expect(workspaceRequest(auth, { project: "p", ...schedule, execute: true })).toBeNull();
   });
 });
 

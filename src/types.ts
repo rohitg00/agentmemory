@@ -662,6 +662,33 @@ export interface ProceduralMemory {
   lastDecayedAt?: string;
 }
 
+export interface JobCheckpoint {
+  revision: number;
+  step: number;
+  worker: string;
+  savedAt: number;
+  progress: string;
+  next: string;
+  checks: Array<{ name: string; passed: boolean; evidence: string }>;
+}
+
+export interface WorkspaceJob {
+  id: string;
+  author: string;
+  createdAt: string;
+  fingerprint: string;
+  content?: string;
+  requirements: string[];
+  revision: number;
+  checkpoint?: JobCheckpoint;
+  runAt: number;
+  expiresAt: number;
+  attempts: number;
+  lease?: { worker: string; receipt: string; until: number };
+  completedAt?: number;
+  cancelledAt?: number;
+}
+
 export interface WorkspaceMessage {
   content: string;
   role: string;
