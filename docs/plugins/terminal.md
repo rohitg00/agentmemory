@@ -54,8 +54,8 @@ From a checkout, run `gemini extensions install .`. Restart the client and check
 
 ## Verify a handoff
 
-1. Choose a disposable project and a unique, harmless test command. Ask the client to use `memory_save` to store that command as a `workflow`. Omit `ttlDays` unless you want an expiry. Record the ID from the tool response and find it in the viewer.
-2. Open a new session in the same project. Ask which test command to run, without giving the command or ID. Inspect the `memory_recall` result for both the exact command and the original ID.
+1. Choose a disposable project and a unique, harmless test command. Ask the client to call `memory_save` with type `workflow` and content such as `Project test command is pytest -q`. Substitute your command and keep the words `project test command` so keyword search can find it. Omit `ttlDays` for a permanent memory. Record the returned ID.
+2. Open a fresh session in the same project, optionally in another client. Ask it to call `memory_recall` with query `project test command` and `targetLayer` set to `memory`. Withhold the command and ID. Check that the tool returns both.
 3. If the agent cannot retrieve the record, check tool permissions, project scope and `npx -y @agentmemory/agentmemory@latest status`. A client can finish successfully even when tool access was denied. Keep the server secret out of chat.
 
 For [cloud and team agents](../workspaces.md), configure a separate workspace connection with a scoped token. The plugins above use personal memory.

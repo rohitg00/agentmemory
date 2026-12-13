@@ -304,7 +304,7 @@ function replaceFact(text: string, fact: Fact, olds: string[], next: string): st
 }
 
 const VERSION_FILES: Array<{ file: RegExp; pattern: (v: string) => RegExp; replace: (v: string) => string }> = [
-  { file: /(^|\/)(package|plugin|openclaw\.plugin|qwen-extension|gemini-extension)\.json$/, pattern: (v) => new RegExp(`("version":\\s*")${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
+  { file: /(^|\/)(package|plugin|openclaw\.plugin)\.json$/, pattern: (v) => new RegExp(`("version":\\s*")${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
   { file: /^deploy\/.*(Dockerfile|\.ya?ml)$/, pattern: (v) => new RegExp(`(AGENTMEMORY_VERSION[=:]\\s*"?|value:\\s*")${escapeRegex(v)}\\b`, "g"), replace: (v) => `$1${v}` },
   { file: /^src\/version\.ts$/, pattern: (v) => new RegExp(`(VERSION = ")${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
   { file: /^AGENTS\.md$/, pattern: (v) => new RegExp(`(## Current Stats \\(v)${escapeRegex(v)}(\\))`), replace: (v) => `$1${v}$2` },
@@ -381,10 +381,16 @@ function main(): void {
     report.push(`engine: ${previousEngineVersion} -> ${engineVersion}`);
   }
   nextState.engineVersion = engineVersion;
-  const ompPath = "integrations/omp/package.json";
-  const ompManifest = files.get(ompPath);
-  if (ompManifest) {
-    files.set(ompPath, ompManifest.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`));
+  // Plugins can land after the release version has already been synced.
+  for (const path of [
+    "integrations/omp/package.json",
+    "integrations/grok/plugin.json",
+    ".kimi-plugin/plugin.json",
+    "gemini-extension.json",
+    "qwen-extension.json",
+  ]) {
+    const pluginManifest = files.get(path);
+    if (pluginManifest) files.set(path, pluginManifest.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`));
   }
   for (const path of ["integrations/hermes/plugin.yaml", "integrations/openclaw/plugin.yaml"]) {
     const pluginManifest = files.get(path);
