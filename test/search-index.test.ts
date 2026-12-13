@@ -77,6 +77,31 @@ describe("SearchIndex", () => {
     expect(index.search("src/middleware/auth.ts")).toEqual([]);
   });
 
+  it("keeps bare dotted prefixes searchable when a different project has a matching filename", () => {
+    const queries = ["api.users", "express.j", ".env", "foo.ba"];
+    index.add(makeObs({ narrative: "api.users.get express.js .env.local foo.bar", files: [] }), "memory", "app");
+    const matches = (query: string) => index.search(query, 1, "memory", index.scopeFilter("app")).map(hit => hit.obsId);
+    for (const query of queries) expect(matches(query), query).toEqual(["obs_1"]);
+
+    index.add(makeObs({ id: "other", files: queries.map(query => "src/" + query) }), "memory", "other");
+    for (const query of queries) expect(matches(query), query).toEqual(["obs_1"]);
+    expect(index.search("api.users").map(hit => hit.obsId).sort()).toEqual(["obs_1", "other"]);
+    expect(index.search("src/api.users").map(hit => hit.obsId)).toEqual(["other"]);
+  });
+
+  it("keeps keywords inside hyphenated filenames without inventing shorter filenames", () => {
+    index.add(makeObs({ files: ["docker-compose.yml", "src\\build-tools\\action-runner.ts"] }));
+    for (const query of ["compose", "runner", "tools", "docker-compose.yml", "action-runner.ts"]) {
+      expect(index.search(query), query).toHaveLength(1);
+    }
+    expect(index.search("compose.yml")).toEqual([]);
+    expect(index.search("runner.ts")).toEqual([]);
+    const restored = SearchIndex.deserialize(index.serialize());
+    expect(restored.search("compose")).toEqual(index.search("compose"));
+    restored.remove("obs_1");
+    expect(restored.search("compose")).toEqual([]);
+  });
+
   it("separates hyphenated prose after a dotted name", () => {
     index.add(makeObs({ narrative: "Node.js-powered services" }));
     expect(index.search("node.js")).toHaveLength(1);

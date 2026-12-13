@@ -431,6 +431,25 @@ describe("replay import lessons", () => {
     expect(crystals.find(c => c.project === "beta")?.lessons).toEqual([beta?.id]);
   });
 
+  it.each([false, true])("respects a deleted replay source after a project override (has live rule=%s)", async (hasLiveRule) => {
+    const content = "Always run the smoke test before deploying.";
+    const sessionId = "sess-old";
+    const id = fingerprintId("lesson", content.toLowerCase());
+    const deleted = legacyLesson({ id, content, project: "parsed", deleted: true, sourceIds: [sessionId] });
+    await kv.set(KV.lessons, id, deleted);
+    await kv.set(KV.sessions, sessionId, { id: sessionId, project: "stored", status: "completed" });
+    if (hasLiveRule) {
+      await importJsonl({ path: writeSession("other.jsonl", "sess-other", content, "stored") });
+      expect(await lessons()).toHaveLength(2);
+    }
+    const before = structuredClone(await lessons());
+    const path = writeSession("old.jsonl", sessionId, content, "parsed");
+    expect(await importJsonl({ path })).toMatchObject({ success: true });
+    expect(await lessons()).toEqual(before);
+    const crystals = await kv.list<Crystal>(KV.crystals);
+    expect(crystals.find(c => c.sessionId === sessionId)).toMatchObject({ project: "stored", lessons: [] });
+  });
+
   it("uses the stored session project if the transcript loses its working directory", async () => {
     const content = "Always run the smoke test before deploying.";
     await importJsonl({ path: writeSession("one.jsonl", "sess-one", content, "alpha") });

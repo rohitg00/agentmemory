@@ -62,21 +62,24 @@ export function lessonLockKey(id: string): string {
 // deletion or reinforcement cannot race a lookup of an existing content-only ID.
 export function withProjectLesson<T>(
   kv: StateKV,
-  prefix: "lsn" | "lesson",
+  source: "direct" | { replaySessionId: string },
   project: string | undefined,
   content: string,
   write: (id: string, existing: Lesson | null) => Promise<T>,
 ): Promise<T | null> {
+  const replay = source !== "direct";
+  const prefix = replay ? "lesson" : "lsn";
   const normalized = content.trim().toLowerCase();
   const scopedId = fingerprintId(`${prefix}_v1`, JSON.stringify([project, normalized]));
   const legacyId = fingerprintId(prefix, normalized);
   return withKeyedLocks([lessonLockKey(scopedId), lessonLockKey(legacyId)], async () => {
     const scoped = await kv.get<Lesson>(KV.lessons, scopedId);
-    if (scoped) {
-      if ((scoped.project || undefined) !== project) return null;
-      return write(scopedId, scoped);
-    }
-    const legacy = await kv.get<Lesson>(KV.lessons, legacyId);
+    if (scoped && (scoped.project || undefined) !== project) return null;
+    const legacy = !scoped || replay ? await kv.get<Lesson>(KV.lessons, legacyId) : null;
+    // Older imports used the transcript's project even when the stored session
+    // had another project. Its deletion follows that session across the mismatch.
+    if (replay && legacy?.deleted && legacy.sourceIds?.includes(source.replaySessionId)) return null;
+    if (scoped) return write(scopedId, scoped);
     if (legacy && (legacy.project || undefined) === project) return write(legacyId, legacy);
     return write(scopedId, null);
   });
@@ -172,7 +175,7 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
       if (!sourceIds) return { success: false, error: "invalid lesson sourceIds" };
       const project = data.project || undefined;
       const context = typeof data.context === "string" ? data.context.trim() : "";
-      const result = await withProjectLesson(kv, "lsn", project, data.content, async (id, existing) => {
+      const result = await withProjectLesson(kv, "direct", project, data.content, async (id, existing) => {
         const repeated = sourceIds.length > 0 &&
           sourceIds.every((id) => existing?.sourceIds?.includes(id));
         if (existing?.deleted && repeated) {

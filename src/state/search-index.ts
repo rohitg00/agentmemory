@@ -36,6 +36,13 @@ function splitTokens(text: string, query: boolean): string[] {
     if (FILE_TERM.test(word)) {
       const normalized = word.replaceAll("\\", "/").replace(/^-+/, "");
       out.push(query && normalized.startsWith("./") ? normalized.slice(2) : normalized);
+      // Index keywords such as "compose" without treating "compose.yml" as a filename.
+      if (!query && normalized.includes("-")) {
+        for (const segment of normalized.split(/[/.]/)) {
+          if (!segment.includes("-")) continue;
+          for (const part of segment.split("-")) out.push(part);
+        }
+      }
     } else {
       const token = query ? word : raw;
       if (token.includes("-")) {
@@ -505,9 +512,9 @@ export class SearchIndex {
           if (normalized === term || normalized.endsWith(suffix)) yield path;
         }
       }
-      // Bare dotted prefixes can be namespaces. Old snapshots also need prefix
-      // lookup for terms that were stored with their sentence-final period.
-      if (!this.legacyFileStems && (paths || term.includes("/"))) return;
+      // A matching path elsewhere must not suppress bare namespace prefixes.
+      // Legacy paths still need prefix lookup for sentence-final periods.
+      if (!this.legacyFileStems && term.includes("/")) return;
     }
     const sorted = this.getSortedTerms();
     for (let i = this.lowerBound(sorted, term); i < sorted.length; i++) {

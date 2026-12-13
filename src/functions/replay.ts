@@ -135,7 +135,7 @@ async function deriveCrystalAndLessons(
   const lessonIds: string[] = [];
   for (const content of lessonEntries) {
     try {
-      const liveId = await withProjectLesson(kv, "lesson", project, content, async (lessonId, existing) => {
+      const liveId = await withProjectLesson(kv, { replaySessionId: sessionId }, project, content, async (lessonId, existing) => {
         if (existing?.deleted) return null;
         if (existing) {
           const existingSources = existing.sourceIds || [];
