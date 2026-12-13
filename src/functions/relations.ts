@@ -87,6 +87,13 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           }
           restored.add(memory.id);
         }
+        // Neither immutable endpoint can carry this link in a backup or snapshot.
+        if (restored.has(source.id) && restored.has(target.id)) {
+          return {
+            success: false, code: "unportable_relation",
+            error: "Cannot persist a new relation between two restored memories in backups or snapshots",
+          };
+        }
 
         const confidence =
           data.confidence !== undefined

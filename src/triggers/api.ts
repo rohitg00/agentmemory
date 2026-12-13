@@ -2213,8 +2213,10 @@ export function registerApiTriggers(
           body: { error: "sourceId, targetId, and type are required" },
         };
       }
-      const result = await sdk.trigger({ function_id: "mem::relate", payload: req.body });
-      return { status_code: 201, body: result };
+      const result = await sdk.trigger<unknown, { code?: string }>({
+        function_id: "mem::relate", payload: req.body,
+      });
+      return { status_code: result?.code === "unportable_relation" ? 409 : 201, body: result };
     },
   );
   sdk.registerTrigger({

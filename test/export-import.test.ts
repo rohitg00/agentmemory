@@ -2543,6 +2543,37 @@ describe("Export/Import Functions", () => {
   const restoredState = { ...archiveState, state: "restored" as const, revision: 2, auditId: "aud_return" };
   const restoredBackup = { ...archiveBackup, archiveStates: [restoredState] };
 
+  it.each([true, false])("rejects a new relation between two restored originals before writing (reverse: %s)", async reverse => {
+    const { sdk, kv, load, save } = passiveStore();
+    registerRelationsFunction(sdk as never, kv as never);
+    const peer = { ...archivedMemory, id: "mem_second", title: "Second", content: "Synthetic peer" };
+    const receipt = {
+      ...restoredState, auditId: "aud_second", target: { ...restoredState.target, id: peer.id },
+      id: createHash("sha256").update(JSON.stringify(["memory", peer.id, null])).digest("hex"),
+      targetDigest: createHash("sha256").update(stableStringify(peer)).digest("hex"),
+    };
+    const input = { ...restoredBackup, memories: [archivedMemory, peer], archiveStates: [restoredState, receipt] };
+    expect(await load(input)).toMatchObject({ success: true, memories: 2 });
+    const body = { sourceId: reverse ? peer.id : archivedMemory.id, targetId: reverse ? archivedMemory.id : peer.id,
+      type: "related", confidence: 0.82 };
+    const existing = { ...body, createdAt: peer.createdAt };
+    await kv.set(KV.relations, "rel_existing", existing);
+    const writes = vi.spyOn(kv, "set");
+    expect(await sdk.trigger("mem::relate", body)).toMatchObject({ success: false, code: "unportable_relation" });
+    expect(await sdk.trigger("api::relations", { body })).toMatchObject({
+      status_code: 409, body: { success: false, error: expect.stringContaining("two restored") },
+    });
+    expect(writes).not.toHaveBeenCalled();
+    writes.mockRestore();
+    expect(await kv.list(KV.relations)).toEqual([existing]);
+    for (const memoryId of [peer.id, archivedMemory.id]) {
+      expect((await sdk.trigger("mem::get-related", { memoryId })).results).toHaveLength(1);
+    }
+    const saved = await save();
+    expect(saved.memories).toEqual(input.memories);
+    expect(saved.archiveStates).toEqual(input.archiveStates);
+  });
+
   it.each([true, false])("keeps the restored original intact when relating memories (source: %s)", async source => {
     const store = () => {
       const s = passiveStore();
