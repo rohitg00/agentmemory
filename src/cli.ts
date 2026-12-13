@@ -3045,15 +3045,40 @@ function runCommand(
   return false;
 }
 
+function upgradeDependencySkipReason(cwd: string): string | null {
+  let manifest: {
+    name?: string;
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+  } | null;
+  try {
+    manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf-8").replace(/^\uFEFF/, ""));
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT"
+      ? "No package.json in current directory."
+      : "Could not read or parse package.json in current directory.";
+  }
+
+  const hasDependency = (name: string): boolean =>
+    [manifest?.dependencies, manifest?.devDependencies, manifest?.optionalDependencies, manifest?.peerDependencies]
+      .some((dependencies) => typeof dependencies?.[name] === "string");
+  if (
+    manifest?.name === "@agentmemory/agentmemory" ||
+    hasDependency("@agentmemory/agentmemory") ||
+    (hasDependency("iii-sdk") && hasDependency("@iii-dev/helpers"))
+  ) {
+    return null;
+  }
+  return "package.json in current directory does not identify an agentmemory project.";
+}
+
 async function runUpgrade() {
   p.intro("agentmemory upgrade");
 
   const cwd = process.cwd();
-  const hasPackageJson = existsSync(join(cwd, "package.json"));
-  const hasPnpmLock = existsSync(join(cwd, "pnpm-lock.yaml"));
-
-  const pnpmBin = whichBinary("pnpm");
-  const npmBin = whichBinary("npm");
+  const skipReason = upgradeDependencySkipReason(cwd);
 
   p.log.info(`Working directory: ${cwd}`);
   const requireSuccess = (ok: boolean, label: string): void => {
@@ -3063,7 +3088,10 @@ async function runUpgrade() {
     }
   };
 
-  if (hasPackageJson) {
+  if (skipReason === null) {
+    const hasPnpmLock = existsSync(join(cwd, "pnpm-lock.yaml"));
+    const pnpmBin = whichBinary("pnpm");
+    const npmBin = whichBinary("npm");
     const usePnpm = !!pnpmBin && hasPnpmLock;
     if (usePnpm && pnpmBin) {
       const installOk = runCommand(pnpmBin, ["install"], {
@@ -3103,7 +3131,7 @@ async function runUpgrade() {
       p.log.warn("No package manager found (pnpm/npm). Skipping JS dependency upgrade.");
     }
   } else {
-    p.log.warn("No package.json in current directory. Skipping JS dependency upgrade.");
+    p.log.warn(`${skipReason} Skipping JS dependency upgrade.`);
   }
 
   const upgradeEngine = await p.confirm({

@@ -1,0 +1,75 @@
+.run {
+  border-top: 1px solid var(--line);
+  font-size: var(--t-14);
+  color: var(--muted);
+}
+
+.run summary {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 2px 18px;
+  list-style: none;
+  cursor: pointer;
+  padding: 18px 0;
+}
+
+.run summary::-webkit-details-marker { display: none; }
+.run summary::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  margin: 0 5px 4px 0;
+}
+
+.run[open] summary::after { transform: rotate(225deg); margin-bottom: -4px; }
+.run strong { font-size: var(--t-16); font-weight: 550; color: var(--ink); }
+.body {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 20px clamp(32px, 6vw, 112px);
+  padding: 8px 0 var(--s-6);
+}
+
+.run h3 { font-size: var(--t-16); }
+.run ul { list-style: none; padding: 0; margin: 10px 0 0; }
+.run li {
+  display: grid;
+  grid-template-columns: 7.25rem 1fr 4rem 7rem;
+  gap: 10px;
+  align-items: center;
+  min-height: 30px;
+  color: var(--ink-2);
+  font-weight: 510;
+}
+
+.run li[data-primary] { color: var(--accent-ink); }
+.run li > span:global(.mono) { text-align: right; font-size: var(--t-12); }
+.run li > span:global(.mono) span { color: var(--muted); font-weight: 400; }
+.track { background: var(--line); }
+.track span { display: block; height: 6px; background: var(--muted); }
+.run li[data-primary] .track span { background: var(--accent); }
+.notes { max-width: 56ch; }
+.notes p + p { margin-top: var(--s-3); }
+.notes a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-2); }
+.sources { display: flex; gap: 0 24px; flex-wrap: wrap; margin-top: 6px; }
+.sources a { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; text-decoration: none; font-weight: 520; }
+.sources span { color: var(--accent-ink); }
+
+@media (hover: hover) and (pointer: fine) {
+  .run summary:hover strong, .run li a:hover, .notes a:hover { color: var(--accent-ink); }
+}
+
+@media (max-width: 930px) {
+  .body { grid-template-columns: 1fr; }
+  .run summary { grid-template-columns: 1fr auto; }
+  .run summary::after { grid-area: 1 / 2 / span 2; }
+  .notes { max-width: none; }
+}
+@media (max-width: 500px) {
+  .run li { grid-template-columns: 1fr auto auto; gap: 4px 12px; padding: 7px 0; }
+  .track { grid-area: 2 / 1 / 3 / -1; }
+}

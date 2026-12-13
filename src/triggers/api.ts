@@ -1,4 +1,5 @@
 import { InvocationError, TriggerAction, type IIIClient } from "iii-sdk";
+import { workspaceRequest } from "../functions/workspace.js";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
@@ -598,6 +599,20 @@ async function listRecordPage<T extends { id: string }>(
   return { items, ...(nextCursor ? { nextCursor } : {}) };
 }
 
+export async function handleWorkspace(sdk: IIIClient, req: HttpRequest): Promise<Response> {
+  const payload = workspaceRequest(req.headers?.authorization ?? req.headers?.Authorization, req.body);
+  if (payload === undefined) return { status_code: 401, body: { error: "Workspace token required" } };
+  if (payload === null) return { status_code: 400, body: { error: "Invalid workspace request" } };
+  if (payloadByteLength(payload) > 1024 * 1024) {
+    return { status_code: 413, body: { error: "Workspace write exceeds 1 MiB" } };
+  }
+  try {
+    return await sdk.trigger({ function_id: "mem::workspace", payload });
+  } catch {
+    return { status_code: 503, body: { error: "Workspace unavailable" } };
+  }
+}
+
 export function registerApiTriggers(
   sdk: IIIClient,
   kv: StateKV,
@@ -639,6 +654,16 @@ export function registerApiTriggers(
     service: "agentmemory",
     viewerPort: getBoundViewerPort(),
     viewerSkipped: getViewerSkipped(),
+  });
+
+  sdk.registerFunction("api::workspace", async (req: HttpRequest): Promise<Response> => {
+    const rejected = checkAuth(req, undefined) ?? requireConfiguredSecret(secret, "Workspace access");
+    if (rejected) return rejected;
+    return handleWorkspace(sdk, req);
+  });
+  sdk.registerTrigger({
+    type: "http", function_id: "api::workspace",
+    config: { api_path: "/agentmemory/workspace", http_method: "POST" },
   });
 
   sdk.registerFunction("api::liveness",
@@ -4136,7 +4161,12 @@ export function registerApiTriggers(
         body: { error: "invalid numeric parameter: limit" },
       };
     }
-    const result = await sdk.trigger({ function_id: "mem::crystal-list", payload: { project: params.project, sessionId: params.sessionId, limit } });
+    const crystalId = params.crystalId === undefined ? undefined : asNonEmptyString(params.crystalId);
+    if (crystalId === null) return { status_code: 400, body: { error: "crystalId must be a nonempty string" } };
+    const result = await sdk.trigger({
+      function_id: "mem::crystal-list",
+      payload: { crystalId, project: params.project, sessionId: params.sessionId, limit },
+    });
     return { status_code: 200, body: result };
   });
   sdk.registerTrigger({ type: "http", function_id: "api::crystal-list", config: { api_path: "/agentmemory/crystals", http_method: "GET" } });

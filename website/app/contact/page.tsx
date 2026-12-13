@@ -1,14 +1,13 @@
 import type { Metadata } from "next";
 import { TrustPageView } from "@/components/site/TrustPageView";
 import { CONTACT } from "@/lib/trust-pages";
-import { openGraph } from "@/lib/seo";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
+  path: CONTACT.path,
   title: "Contact",
   description: CONTACT.description,
-  alternates: { canonical: CONTACT.path },
-  openGraph: openGraph(CONTACT.path),
-};
+});
 
 export default function ContactPage() {
   return <TrustPageView page={CONTACT} eyebrow="Contact" />;

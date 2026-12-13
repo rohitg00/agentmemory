@@ -205,7 +205,7 @@ describe("viewer graph preview", () => {
       "setGraphData", "mergeGraphRows", "graphNodeList", "graphEdgeList", "graphPreviewEdges",
       "graphLocalDegrees", "graphIsolatedCount", "graphNodeVisible", "graphTypeVisible", "graphNodeLabel",
       "graphStats", "graphTotals", "graphTypeCounts", "graphTypeRank", "graphEdgeTypeCounts",
-      "truncate", "setViewHtml", "renderGraphOverview", "renderGraphToolbar",
+      "graphLlmMode", "graphLlmNote", "truncate", "setViewHtml", "renderGraphOverview", "renderGraphToolbar",
     ].map(extractFunction).join("\n");
     const noop = () => "";
     const f = runInNewContext(`
@@ -214,7 +214,7 @@ describe("viewer graph preview", () => {
       ({ setGraphData, renderGraphOverview, renderGraphToolbar, fetchGraphDetail })
     `, {
       state: { graph }, store: {}, GRAPH_TYPE_ORDER: [], NODE_TYPE_TEXT: {}, EDGE_TYPE_TEXT: {},
-      document: { getElementById: (id: keyof typeof elements) => elements[id] },
+      document: { querySelector: () => null, getElementById: (id: keyof typeof elements) => elements[id] },
       api: async () => ({
         node: { id: "c", type: "file" },
         relations: [{ edgeId: "bc", type: "uses", direction: "in", neighbor: { id: "b" } }],
@@ -237,6 +237,11 @@ describe("viewer graph preview", () => {
     const buttons = [...html.matchAll(/<button [^>]*data-action="graph-select" data-node-id="([^"]+)"/g)];
     expect(buttons.map((m) => m[1])).toEqual(["a", "b"]);
     expect(html).not.toContain("Most connected");
+    expect(html).toContain("Sparse graph.");
+
+    r.setGraphData({ nodes: [...nodes, { id: "c", type: "file" }], edges: [], truncated: true, totalNodes: 500 });
+    r.renderGraphOverview();
+    expect(r.elements["graph-overview"].innerHTML).not.toContain("Sparse graph.");
   });
 
   it("lists only connected nodes until their types are hidden", () => {
@@ -302,6 +307,19 @@ describe("viewer navigation and shared components", () => {
     expect(empty).toMatch(/How to fill it/);
     expect(extractFunction("apiBase")).toMatch(/return REST \+ '\/agentmemory';/);
     expect(viewer).not.toMatch(/localhost:3111/);
+  });
+
+  it("quotes the entire URL and JSON body in terminal examples", () => {
+    const { curlGet, curlPost } = new Function("REST", [
+      extractFunction("apiBase"), extractFunction("shellArg"), extractFunction("curlGet"),
+      extractFunction("curlPost"), "return { curlGet, curlPost };",
+    ].join("\n"))("http://127.0.0.1:7513");
+    expect(curlGet("memories?limit=20&q=some%20text")).toBe(
+      "curl 'http://127.0.0.1:7513/agentmemory/memories?limit=20&q=some%20text'",
+    );
+    expect(curlPost("remember", { content: "team's plan" })).toContain(
+      "-d '{\"content\":\"team'\\''s plan\"}'",
+    );
   });
 
   it("offers keyboard shortcuts for search, help and jumping between pages", () => {

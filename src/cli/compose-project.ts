@@ -148,12 +148,12 @@ function windowsWorkerScript(script: string): string {
   return script;
 }
 
-function windowsNodeRun(nodeBin: string): string {
+function windowsNodeRun(nodeBin: string, heapFlag?: string): string {
   const base = win32.basename(nodeBin);
   if (!WINDOWS_EXE_SAFE.test(base)) {
     throw new Error(`The Node executable name must not contain spaces or cmd metacharacters on Windows; got ${JSON.stringify(nodeBin)}.`);
   }
-  return `${base} dist/index.mjs`;
+  return [base, heapFlag, "dist/index.mjs"].filter(Boolean).join(" ");
 }
 
 function windowsWorkerPath(nodeBin: string, inherited: string | undefined): string {
@@ -238,6 +238,40 @@ function ensureEngineTraceStorageConfig(configDir: string, dataDir: string): voi
   chmodSync(temporaryFile, 0o600);
   renameSync(temporaryFile, configFile);
   chmodSync(configFile, 0o600);
+}
+
+function stripEnvInlineComment(line: string): string {
+  const match = line.match(/^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=/);
+  if (!match) return line;
+  const equals = line.indexOf("=");
+  const rawValue = line.slice(equals + 1);
+  const leading = rawValue.match(/^\s*/)![0];
+  const value = rawValue.slice(leading.length);
+  const quote = value[0] === "'" || value[0] === '"' ? value[0] : "";
+  let kept = value;
+  if (quote) {
+    for (let index = 1; index < value.length; index++) {
+      if (value[index] !== quote) continue;
+      if (quote === '"') {
+        let slashes = 0;
+        for (let cursor = index - 1; cursor >= 0 && value[cursor] === "\\"; cursor--) slashes++;
+        if (slashes % 2 === 1) continue;
+      }
+      if (/^\s*(?:#.*)?$/.test(value.slice(index + 1))) {
+        kept = value.slice(0, index + 1);
+        break;
+      }
+    }
+  } else {
+    if (leading.length > 0 && value.startsWith("#")) {
+      kept = "";
+    } else {
+      const comment = value.search(/\s#/);
+      if (comment !== -1) kept = value.slice(0, comment);
+      kept = kept.trimEnd();
+    }
+  }
+  return kept ? `${line.slice(0, equals + 1)}${leading}${kept}` : line.slice(0, equals + 1);
 }
 
 export interface ComposeProjectOptions {
@@ -370,6 +404,14 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     "        allowed_methods: [GET, POST, PUT, DELETE, OPTIONS]",
   );
 
+  const heapMiB = (options.workerEnvironment ?? process.env).AGENTMEMORY_WORKER_HEAP_MIB;
+  if (heapMiB !== undefined && (!/^[1-9]\d*$/.test(heapMiB) || !Number.isSafeInteger(Number(heapMiB)))) {
+    throw new Error("AGENTMEMORY_WORKER_HEAP_MIB must be a positive integer.");
+  }
+  const heapFlag = heapMiB ? "--max-old-space-size=" + heapMiB : undefined;
+  const workerCommand = windows
+    ? windowsNodeRun(options.nodeBin, heapFlag)
+    : shellCommand(options.nodeBin, [...(heapFlag ? [heapFlag] : []), "dist/index.mjs"]);
   lines.push(
     "  agentmemory:",
     `    worker: ${yamlString(`path://${options.projectRoot}`)}`,
@@ -378,7 +420,7 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     "    config_name: agentmemory",
     ...restartPolicyLines("    ", restartEnabled),
     "    scripts:",
-    `      run: ${yamlString(windows ? windowsNodeRun(options.nodeBin) : shellCommand(options.nodeBin, ["dist/index.mjs"]))}`,
+    `      run: ${yamlString(workerCommand)}`,
   );
   if (filteredEnvFile) lines.push(`    env_file: [${yamlString(filteredEnvFile)}]`);
   const explicitWorkerEnvironment = Object.entries(options.workerEnvironmentOverrides ?? options.workerEnvironment ?? {})
@@ -441,7 +483,7 @@ export function writeWorkerCompose(options: ComposeProjectOptions): { file: stri
     const entries = readFileSync(options.envFile, "utf8").split(/\r?\n/).filter((line) => {
       const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/);
       return !match || !COMPOSE_RESERVED_ENV.has(match[1]!);
-    });
+    }).map(stripEnvInlineComment);
     writeFileSync(filteredPath, `${entries.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
     chmodSync(filteredPath, 0o600);
   }

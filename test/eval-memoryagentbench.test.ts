@@ -1,0 +1,178 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { createChatClient } from "../eval/runner/qa/llm.js";
+import { LONGMEM_JUDGE, SUMMARY_JUDGE, mabMockReply, memoryAgentBench, primaryMetric } from "../eval/runner/qa/memoryagentbench/benchmark.js";
+import { HF_REVISION, SHARDS, itemsFromGroups } from "../eval/runner/qa/memoryagentbench/data.js";
+import { prepareMabEngine } from "../eval/runner/qa/memoryagentbench/engine.js";
+import { startMockServer } from "../eval/runner/qa/mock-server.js";
+import { runQa } from "../eval/runner/qa/pipeline.js";
+import type { Adapter } from "../eval/runner/types.js";
+import { installIiiArchive } from "../src/cli/engine-install.js";
+import { III_PINNED_VERSION } from "../src/version.js";
+
+vi.mock("../src/cli/engine-install.js", () => ({ installIiiArchive: vi.fn() }));
+
+const group = (source: string, split: string, index = 0) => ({
+  split, source, index, chunks: ["Smoke answer: France", "Another source"],
+  questions: [
+    { ordinal: 0, upstreamId: "shared-id", question: "Where?", query: "Now Answer the Question: Where?", answers: ["France", "French Republic"], maxTokens: 50 },
+    { ordinal: 1, upstreamId: "other-id", question: "Which country?", query: "Now Answer the Question: Which country?", answers: ["France"], maxTokens: 50 },
+  ],
+});
+
+describe("MemoryAgentBench", () => {
+  it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("installs and reuses the pinned engine without replacing a different local version", () => {
+    const home = mkdtempSync(join(tmpdir(), "eval-mab-engine-"));
+    const localDir = join(home, ".agentmemory", "bin");
+    const local = join(localDir, "iii");
+    const cached = join(localDir, "eval-iii-" + III_PINNED_VERSION, "iii");
+    const binary = (version: string) => "#!/bin/sh\nprintf '%s\\n' " + version + "\n";
+    const install = vi.mocked(installIiiArchive);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("AGENTMEMORY_EVAL_III", undefined);
+    try {
+      mkdirSync(localDir, { recursive: true });
+      writeFileSync(local, binary("0.0.0"), { mode: 0o755 });
+      install.mockImplementation(({ binDir, binPath }) => {
+        mkdirSync(binDir, { recursive: true });
+        writeFileSync(binPath, binary(III_PINNED_VERSION), { mode: 0o755 });
+        return { ok: true };
+      });
+      expect(prepareMabEngine()).toBe(cached);
+      expect(prepareMabEngine()).toBe(cached);
+      expect(install).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ binPath: cached, version: III_PINNED_VERSION }));
+      expect(readFileSync(local, "utf8")).toBe(binary("0.0.0"));
+      vi.stubEnv("AGENTMEMORY_EVAL_III", local);
+      expect(() => prepareMabEngine()).toThrow("AGENTMEMORY_EVAL_III must point to iii " + III_PINNED_VERSION + "; got 0.0.0");
+    } finally {
+      vi.unstubAllEnvs();
+      install.mockReset();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("pins all four published shards and namespaces repeated upstream IDs without duplicating chunks", () => {
+    expect(SHARDS).toHaveLength(4);
+    expect(SHARDS.every((shard) => shard.revision === HF_REVISION && /^[a-f0-9]{64}$/.test(shard.sha256))).toBe(true);
+    const items = itemsFromGroups([group("eventqa_full", "Accurate_Retrieval"), group("eventqa_65536", "Accurate_Retrieval")]);
+    expect(new Set(items.map((item) => item.id)).size).toBe(4);
+    expect(items[0].task?.answers).toEqual(["France", "French Republic"]);
+    expect(items[0].task?.upstreamId).toBe(items[2].task?.upstreamId);
+    expect(items[0].haystack).toBe(items[1].haystack);
+    expect(items[0].haystack).not.toBe(items[2].haystack);
+    expect(items[0].haystack.map((chunk) => chunk.content)).toEqual(["Smoke answer: France", "Another source"]);
+  });
+
+  it.each([
+    ["ruler_qa1_197K", "substring_exact_match"], ["eventqa_131072", "substring_exact_match"],
+    ["icl_nlu_8296shot_balance", "exact_match"], ["detective_qa", "exact_match"],
+    ["factconsolidation_mh_262k", "substring_exact_match"], ["recsys_redial_full", "recsys_recall@5"],
+    ["infbench_sum_eng_shots2", "gpt-4-f1"], ["longmemeval_s*", "llm_accuracy"],
+  ])("selects the published primary metric for %s", (source, metric) => {
+    expect(primaryMetric(source)).toBe(metric);
+  });
+
+  it("uses the official task query and ranks chunk text before the reader instructions", () => {
+    const item = itemsFromGroups([group("ruler_qa1_197K", "Accurate_Retrieval")])[0];
+    const benchmark = memoryAgentBench({ ask: vi.fn() });
+    expect(benchmark.retrievalQuery(item)).toBe("Where?");
+    const prompt = benchmark.reader(item, [
+      { sessionId: "b", content: "second chunk" }, { sessionId: "a", content: "first chunk" },
+    ]);
+    expect(prompt).toMatchObject({
+      text: "Memory 1:\nsecond chunk\n\nMemory 2:\nfirst chunk\n\nNow Answer the Question: Where?",
+      system: "You are a helpful assistant that can read the context and memorize it for future retrieval.",
+      temperature: 0.7, maxTokens: 50,
+    });
+  });
+
+  it("records a truncated reasoning judge response without awarding credit for its partial verdict", async () => {
+    const items = itemsFromGroups([group("longmemeval_s*", "Accurate_Retrieval")]).slice(0, 1);
+    const judgeModel = "o3-mini";
+    const ask = vi.fn(async ({ action }) => action === "longmem" ? "Judge the answer" : {});
+    const benchmark = memoryAgentBench({ ask: ask as Parameters<typeof memoryAgentBench>[0]["ask"] }, judgeModel);
+    const outDir = mkdtempSync(join(tmpdir(), "eval-mab-truncated-"));
+    try {
+      const [receipt] = await runQa({
+        benchmark, items, adapter: { name: "fixture", init: async () => null, query: async () => [] },
+        adapterKey: "fixture", k: 10, outDir, dataset: { name: "fixture", revision: HF_REVISION, pinned: true, files: [] },
+        readerModel: benchmark.defaultReaderModel, judgeModel, client: {
+          endpoint: "https://example.test/v1",
+          async complete({ model }) {
+            const isJudge = model === judgeModel;
+            return { text: isJudge ? "yes" : "France", responseModel: model, requestId: null,
+              usage: null, latencyMs: 0, attempts: 1, truncated: isJudge };
+          },
+        },
+        command: { invocation: "fixture command", npmScript: null, runArgs: [] }, selection: { full: false }, mock: true,
+        concurrency: 1,
+      });
+      expect(receipt).toMatchObject({ status: "error", phase: "judge", correct: false, scores: {},
+        judgeCalls: [{ model: judgeModel, output: "yes", truncated: true }] });
+      expect(receipt.error).toBe("Reasoning model used its whole completion budget before finishing");
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the shared mock HTTP, calls only the appropriate judges, and records question and dataset receipts", async () => {
+    const items = itemsFromGroups([
+      group("ruler_qa1_197K", "Accurate_Retrieval"),
+      group("longmemeval_s*", "Accurate_Retrieval"),
+      group("recsys_redial_full", "Test_Time_Learning"),
+      group("infbench_sum_eng_shots2", "Long_Range_Understanding"),
+      group("factconsolidation_sh_6k", "Conflict_Resolution"),
+    ]);
+    const benchmark = memoryAgentBench({ ask: vi.fn(async ({ action, task }) => {
+      if (action === "longmem") return "I will give you a question";
+      if (action === "summary-prompts") return [
+        "Please act as an impartial judge and evaluate the fluency", "Please act as an impartial judge and evaluate the recall",
+        'Please act as an impartial judge and return "sentence_count"',
+      ];
+      if (action === "summary-metrics") return { "gpt-4-f1": 0.5 };
+      return { [primaryMetric(task.source)]: 1 };
+    }) as Parameters<typeof memoryAgentBench>[0]["ask"] });
+    const adapter: Adapter<{ id: string }> = {
+      name: "fixture",
+      init: vi.fn(async (chunks) => ({ id: chunks[0].id })),
+      query: async (_query, state) => [{ sessionId: state.id, score: 1 }],
+    };
+    const dir = mkdtempSync(join(tmpdir(), "eval-mab-"));
+    const server = await startMockServer(mabMockReply);
+    const files = SHARDS.map((spec) => ({ ...spec, expectedSha256: spec.sha256, pinned: true, downloaded: false }));
+    try {
+      const receipts = await runQa({
+        benchmark, items, adapter, adapterKey: adapter.name, k: 10, outDir: dir,
+        dataset: { name: "MemoryAgentBench", revision: HF_REVISION, files, pinned: true }, readerModel: "fixture-reader",
+        judgeModel: LONGMEM_JUDGE, client: createChatClient({ baseUrl: server.baseUrl, apiKey: "mock" }),
+        command: { invocation: "fixture command", npmScript: null, runArgs: [] }, selection: { full: false }, mock: true,
+        concurrency: 2,
+      });
+      expect(adapter.init).toHaveBeenCalledTimes(5);
+      expect(server.requests).toBe(18);
+      expect(receipts.map((r) => r.status)).toEqual(items.map(() => "ok"));
+      expect(receipts[0].judgeCalls).toEqual([]);
+      expect(receipts[2].judgeCalls?.map((judge) => judge.model)).toEqual([LONGMEM_JUDGE]);
+      expect(receipts[6].judgeCalls?.map((judge) => judge.model)).toEqual([SUMMARY_JUDGE, SUMMARY_JUDGE, SUMMARY_JUDGE]);
+      expect(receipts[6].scores["gpt-4-f1"]).toBe(0.5);
+      expect(receipts[0].reader).toMatchObject({ model: "fixture-reader", responseModel: "mock:fixture-reader",
+        promptSha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      expect(JSON.parse(readFileSync(join(dir, "manifest.json"), "utf-8"))).toMatchObject({
+        dataset: { revision: HF_REVISION, files }, command: { invocation: "fixture command" }, reader: { model: "fixture-reader" },
+      });
+      expect(readFileSync(join(dir, "receipts.ndjson"), "utf-8").trim().split("\n")).toHaveLength(items.length);
+      expect(JSON.parse(readFileSync(join(dir, "summary.json"), "utf-8"))).toMatchObject({
+        planned: 10, completed: 10, failed: 0, comparable: false,
+        comparableBlockers: expect.arrayContaining(["reader model differs from the standard reader"]),
+        usage: { judge: { promptTokens: expect.any(Number), completionTokens: expect.any(Number) } },
+        byCompetency: { Long_Range_Understanding: { bySource: { infbench_sum_eng_shots2: { score: 0.5 } } } },
+      });
+      expect(JSON.parse(readFileSync(join(dir, "summary.json"), "utf-8")).usage.judge.promptTokens).toBeGreaterThan(0);
+    } finally {
+      await server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

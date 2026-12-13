@@ -352,6 +352,7 @@ export interface HybridSearchResult {
 
 export interface CompactSearchResult {
   obsId: string;
+  agentId?: string;
   sessionId: string;
   title: string;
   type: ObservationType;
@@ -406,7 +407,7 @@ export interface ExportCollectionPagination {
 }
 
 export interface ExportData {
-  version: "0.3.0" | "0.4.0" | "0.5.0" | "0.6.0" | "0.6.1" | "0.7.0" | "0.7.2" | "0.7.3" | "0.7.4" | "0.7.5" | "0.7.6" | "0.7.7" | "0.7.9" | "0.8.0" | "0.8.1" | "0.8.2" | "0.8.3" | "0.8.4" | "0.8.5" | "0.8.6" | "0.8.7" | "0.8.8" | "0.8.9" | "0.8.10" | "0.8.11" | "0.8.12" | "0.8.13" | "0.9.0" | "0.9.1" | "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10" | "0.9.11" | "0.9.12" | "0.9.13" | "0.9.14" | "0.9.15" | "0.9.16" | "0.9.17" | "0.9.18" | "0.9.19" | "0.9.20" | "0.9.21" | "0.9.22" | "0.9.23" | "0.9.24" | "0.9.25" | "0.9.26" | "0.9.27" | "0.9.28" | "0.9.29" | "0.9.30" | "0.9.31" | "0.9.32" | "0.9.33" | "0.9.34";
+  version: "0.3.0" | "0.4.0" | "0.5.0" | "0.6.0" | "0.6.1" | "0.7.0" | "0.7.2" | "0.7.3" | "0.7.4" | "0.7.5" | "0.7.6" | "0.7.7" | "0.7.9" | "0.8.0" | "0.8.1" | "0.8.2" | "0.8.3" | "0.8.4" | "0.8.5" | "0.8.6" | "0.8.7" | "0.8.8" | "0.8.9" | "0.8.10" | "0.8.11" | "0.8.12" | "0.8.13" | "0.9.0" | "0.9.1" | "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10" | "0.9.11" | "0.9.12" | "0.9.13" | "0.9.14" | "0.9.15" | "0.9.16" | "0.9.17" | "0.9.18" | "0.9.19" | "0.9.20" | "0.9.21" | "0.9.22" | "0.9.23" | "0.9.24" | "0.9.25" | "0.9.26" | "0.9.27" | "0.9.28" | "0.9.29" | "0.9.30" | "0.9.31" | "0.9.32" | "0.9.33" | "0.9.34" | "0.9.35";
   exportedAt: string;
   sessions: Session[];
   observations: Record<string, CompressedObservation[]>;
@@ -659,6 +660,52 @@ export interface ProceduralMemory {
   createdAt: string;
   updatedAt: string;
   lastDecayedAt?: string;
+}
+
+export interface JobCheckpoint {
+  revision: number;
+  step: number;
+  worker: string;
+  savedAt: number;
+  progress: string;
+  next: string;
+  checks: Array<{ name: string; passed: boolean; evidence: string }>;
+}
+
+export interface WorkspaceJob {
+  id: string;
+  author: string;
+  createdAt: string;
+  fingerprint: string;
+  content?: string;
+  requirements: string[];
+  revision: number;
+  checkpoint?: JobCheckpoint;
+  finalStep?: number;
+  runAt: number;
+  expiresAt: number;
+  attempts: number;
+  lease?: { worker: string; receipt: string; until: number };
+  completedAt?: number;
+  cancelledAt?: number;
+}
+
+export interface WorkspaceMessage {
+  content: string;
+  role: string;
+  timestamp?: number;
+}
+
+export interface WorkspaceRecord {
+  id: string;
+  author: string;
+  session: string;
+  createdAt: string;
+  fingerprint: string;
+  messages: WorkspaceMessage[];
+  summary?: string;
+  supersedes?: string;
+  forgottenAt?: string;
 }
 
 export interface TeamConfig {

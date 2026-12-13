@@ -88,7 +88,7 @@ function tools(): string {
 function rest(): string {
   const rows = collectRestEndpointsInDirectory(join(SRC, "triggers"));
   const lines = [
-    `The REST API is the primary surface. All paths are under \`http://localhost:3111\` (override with \`--port\`). Send \`Authorization: Bearer <secret>\`: the value of \`AGENTMEMORY_SECRET\`, or the one generated into \`~/.agentmemory/secret\` on first start when it is unset. Writes must use \`Content-Type: application/json\`.`,
+    `REST paths use \`http://localhost:3111\` by default (override with \`--port\`). Send \`Content-Type: application/json\` with JSON writes. Use the server bearer secret for personal routes. The server reads \`AGENTMEMORY_SECRET\` or generates a secret in \`~/.agentmemory/secret\`. The workspace route requires a separate bearer token for each principal. Liveness is public.`,
     "",
     `${rows.length} registered endpoints:`,
     "",
@@ -102,7 +102,7 @@ function rest(): string {
 function mcpHttp(): string {
   const rows = collectRestEndpointsInDirectory(join(SRC, "mcp"));
   const lines = [
-    `MCP over HTTP is served by the same server and uses the same bearer secret. \`POST /agentmemory/mcp\` is the MCP Streamable HTTP endpoint: one JSON-RPC request in, one JSON response out, no session. \`GET\` and \`DELETE\` on that path answer \`405\`. The other routes are plain REST wrappers over the same tools, resources and prompts.`,
+    `Use Streamable HTTP at \`POST /agentmemory/mcp\` with the server bearer secret for personal tools, or \`POST /agentmemory/workspace/mcp\` with a separate workspace bearer token for scoped tools. Both endpoints are stateless and return \`405\` for \`GET\` and \`DELETE\`. The remaining routes wrap personal tools, resources and prompts.`,
     "",
     `${rows.length} registered routes:`,
     "",

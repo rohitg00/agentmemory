@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { AGENTS, src } from "@/lib/site";
+import { AGENT_REACH, src } from "@/lib/site";
 import { compact, getLiveProjectMeta } from "@/lib/meta";
 import { Reveal } from "./client";
 import s from "./Proof.module.css";
@@ -10,7 +10,7 @@ export async function Proof() {
     { value: compact(m.stars), label: "GitHub stars", href: src.stars },
     { value: compact(m.npmAllTime), label: "npm installs, all time", href: src.npm },
     { value: String(m.contributors), label: "contributors", href: src.contributors },
-    { value: String(AGENTS.length), label: "coding agents supported", href: "/agents" },
+    { value: AGENT_REACH, label: "agents and clients", href: "/agents" },
   ];
   return (
     <section className={s.strip} aria-label="Project numbers">

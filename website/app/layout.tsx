@@ -1,8 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import { SITE_URL } from "@/lib/site";
-import { SITE_DESCRIPTION as description, openGraph } from "@/lib/seo";
+import { SITE_ICON, SITE_URL } from "@/lib/site";
+import { SITE_DESCRIPTION as description, homeOpenGraph } from "@/lib/seo";
 
 const sans = Geist({
   subsets: ["latin"],
@@ -25,10 +25,10 @@ export const metadata: Metadata = {
   description,
   alternates: { canonical: "/" },
   icons: {
-    icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
-    apple: "/icon.svg",
+    icon: [{ url: SITE_ICON, type: "image/svg+xml" }],
+    apple: SITE_ICON,
   },
-  openGraph: openGraph("/"),
+  openGraph: homeOpenGraph(),
   twitter: {
     card: "summary_large_image",
     title: "agentmemory",
@@ -38,8 +38,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#fafafa" },
-    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
+    { media: "(prefers-color-scheme: light)", color: "#faf9f6" },
+    { media: "(prefers-color-scheme: dark)", color: "#181917" },
   ],
   width: "device-width",
   initialScale: 1,
