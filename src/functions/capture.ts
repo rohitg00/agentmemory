@@ -269,6 +269,12 @@ export function registerCaptureFunctions(
         return withCaptureEventRecordLock(rec.key, async () => {
           const existing = await kv.get<CompletedEvent>(eventScope(rec.key), rec.key);
           if (imported) {
+            if (existing?.state === "deleted" && !existing.removedByReplace &&
+                existing.key === rec.key && existing.sessionId === rec.sessionId &&
+                existing.observationId === observationId &&
+                (existing.project === rec.project || (existing.project === "" && existing.eventId === ""))) {
+              return "deleted" as const;
+            }
             if (existing && (existing.state === "deleted" || existing.key !== rec.key ||
                 existing.sessionId !== rec.sessionId || existing.project !== rec.project ||
                 existing.observationId !== observationId || existing.sessionForgetEpoch !== rec.sessionForgetEpoch)) return false;

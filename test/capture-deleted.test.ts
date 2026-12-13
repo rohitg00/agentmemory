@@ -129,6 +129,52 @@ describe("deleted captured observations", () => {
     expect(searchIndex().has(collisionId)).toBe(false);
   });
 
+  it.each(["ordinary", "bound", "different owner"] as const)(
+    "discards only a matching individual forget while pinning an imported replay (%s)",
+    async kind => {
+      const kv = mockKV();
+      const { sdk, capture, forget, searchIndex } = await boot(kv);
+      const body = payload("sensitive imported text");
+      const event = "pinned-forget-event";
+      const { sessionId, project } = body;
+      const scope = KV.observations(sessionId);
+      const { observationId } = await capture(body, event);
+      const row = (await kv.get<CompressedObservation>(scope, observationId as string))!;
+      await kv.set(scope, row.id, { ...row, captureImportedAt: Date.now() });
+      clearEventRecords(kv);
+      if (kind === "bound") {
+        Object.assign(kv, { count: async (scope: string) => kv.store.get(scope)?.size ?? 0 });
+        const header = await kv.get<Session>(KV.sessions, sessionId);
+        await kv.set(KV.sessions, sessionId, { ...header, codexNativeCapture: { version: 1 } });
+      }
+      const observe = sdk.fns.get("mem::observe")!;
+      sdk.fns.set("mem::observe", async input => {
+        const result = await observe(input);
+        if (kind === "different owner") {
+          const key = row.captureKey!;
+          await kv.set(KV.captureEvents(key.slice(4, 6)), key, {
+            key, sessionId, project, observationId: "unrelated", state: "deleted",
+          });
+        } else {
+          expect(await forget(sessionId, [row.id])).toMatchObject({ deleted: 1 });
+        }
+        return result;
+      });
+      const outcome = await capture({ ...body, timestamp: new Date(Date.now() + 1000).toISOString() }, event);
+      if (kind === "different owner") {
+        expect(outcome).toMatchObject({ status: "rejected" });
+        expect(await kv.list(KV.captureInbox)).toMatchObject([{ status: "dead" }]);
+        expect(eventRecords(kv)[0].observationId).toBe("unrelated");
+      } else {
+        expect(outcome).toMatchObject({ status: "duplicate", state: "completed" });
+        expect(await kv.list(KV.captureInbox)).toEqual([]);
+        expect(eventRecords(kv)).toMatchObject([{ state: "deleted", observationId: row.id }]);
+        expect(observations(kv)).toEqual([]);
+        expect(searchIndex().has(row.id)).toBe(false);
+      }
+    },
+  );
+
   it.each(["unchanged", "forgotten", "replaced", "moved"] as const)(
     "pins an imported replay across receipt failure and expiration when the source is %s",
     async (state) => {
