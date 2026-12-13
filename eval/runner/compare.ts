@@ -36,8 +36,11 @@ function read<T>(dir: string, name: string, schema: z.ZodType<T>): T {
   }
 }
 
-function loadRun(dir: string, adapter: string) {
+function loadRun(dir: string, adapter: string, at?: number) {
   const m = read(dir, "manifest.json", manifest);
+  if (at !== undefined && (!Number.isInteger(at) || at < 1 || at > m.k)) {
+    throw new Error("--at must be a positive integer no greater than the recorded k");
+  }
   if (!m.adapters.includes(adapter)) throw new Error("Adapter not present in manifest");
   const hash = createHash("sha256").update(JSON.stringify(m.datasetFiles.map(f => f.sha256))).digest("hex");
   if (hash !== m.datasetSha256) throw new Error("Dataset fingerprint mismatch");
@@ -67,14 +70,21 @@ function loadRun(dir: string, adapter: string) {
   const cases = new Map<string, { type: string; gold: string[]; hit: boolean | null; "recall-all": boolean | null }>();
   for (const [questionId, row] of scores) {
     const { goldSessionIds: gold, returned } = receipts.get(questionId)!;
-    const top = new Set([...new Set(returned.map(doc => doc.sessionId))].slice(0, m.k));
-    const hit = gold.length ? gold.some(item => top.has(item)) : null;
-    const all = gold.length ? gold.every(item => top.has(item)) : null;
+    const ranked = [...new Set(returned.map(doc => doc.sessionId))].slice(0, m.k);
+    function measure(k: number) {
+      const top = new Set(ranked.slice(0, k));
+      return {
+        hit: gold.length ? gold.some(item => top.has(item)) : null,
+        "recall-all": gold.length ? gold.every(item => top.has(item)) : null,
+      };
+    }
+    // Always verify the original score, even when reporting a smaller prefix.
+    const { hit, "recall-all": all } = measure(m.k);
     if (row.k !== m.k || (row.answerability === "answerable") !== Boolean(gold.length) ||
         row.hit !== hit || row.recallAllAtK !== (all === null ? null : Number(all))) {
       throw new Error("Scores disagree with evidence or manifest");
     }
-    cases.set(questionId, { type: row.questionType, gold: gold.sort(), hit, "recall-all": all });
+    cases.set(questionId, { type: row.questionType, gold: gold.sort(), ...measure(at ?? m.k) });
   }
   return { m, cases };
 }
@@ -86,9 +96,9 @@ function counts() {
 }
 
 export function compareRuns(baseline: string, baselineAdapter: string, candidate: string, candidateAdapter: string,
-  metric: Metric = "recall-all") {
-  const a = loadRun(baseline, baselineAdapter);
-  const b = loadRun(candidate, candidateAdapter);
+  metric: Metric = "recall-all", at?: number) {
+  const a = loadRun(baseline, baselineAdapter, at);
+  const b = loadRun(candidate, candidateAdapter, at);
   for (const field of ["benchmark", "datasetSha256", "inputTransform", "retrievalUnit", "k"] as const) {
     if (a.m[field] !== b.m[field]) throw new Error("Incompatible " + field);
   }
@@ -122,7 +132,10 @@ export function compareRuns(baseline: string, baselineAdapter: string, candidate
     if (result === "neither") misses.push({ id, type });
   }
   if (!totals.scored) throw new Error("No scorable pairs");
-  const { benchmark, datasetSha256, k } = a.m;
-  return { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter,
+  const { benchmark, datasetSha256 } = a.m;
+  const k = at ?? a.m.k;
+  const overBudget = [...a.cases.values()].filter(row => row.gold.length > k).length;
+  return { benchmark, datasetSha256, k, recordedK: a.m.k, metric, baselineAdapter, candidateAdapter,
+    ...(metric === "recall-all" ? { maxPossible: totals.scored - overBudget } : {}),
     totals, byType: Object.fromEntries(groups), gains, regressions, misses };
 }

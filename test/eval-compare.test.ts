@@ -57,6 +57,20 @@ describe("paired retrieval comparison", () => {
       .toMatchObject({ scored: 470, unscorable: 30, baseline: 417, candidate: 452, gains: 38, regressions: 3 });
   });
 
+  it("validates the recorded depth before measuring shorter prefixes and their strict ceiling", () => {
+    const a = fixture();
+    const path = a.save();
+    const short = compareRuns(path, "local", path, "local", "recall-all", 1);
+    expect(short).toMatchObject({ recordedK: 2, k: 1, maxPossible: 0, totals: { neither: 1 } });
+    expect(compareRuns(path, "local", path, "local", "hit", 1).totals.both).toBe(1);
+    expect(compareRuns(path, "local", path, "local", "recall-all", 2).totals.both).toBe(1);
+    for (const k of [0, 1.5, 3, NaN]) {
+      expect(() => compareRuns(path, "local", path, "local", "hit", k)).toThrow("--at");
+    }
+    a.scores[0].recallAllAtK = 0;
+    expect(() => compareRuns(a.save(), "local", path, "local", "recall-all", 1)).toThrow("disagree");
+  });
+
   it("deduplicates before the cutoff and does not print query text or gold IDs", () => {
     const left = fixture().save(), b = fixture();
     b.evidence[0].returned.unshift({ sessionId: "other", score: 2 });
@@ -104,6 +118,8 @@ describe("paired retrieval comparison", () => {
     expect(gated.status).toBe(1);
     expect(JSON.parse(gated.stdout).regressions).toHaveLength(5);
     expect(run().status).toBe(0);
+    expect(JSON.parse(run("--at", "3").stdout)).toMatchObject({ k: 3, recordedK: 5 });
+    expect(run("--at", "6").status).toBe(2);
     expect(run("--metric", "accuracy").status).toBe(2);
   }, 15_000);
 });

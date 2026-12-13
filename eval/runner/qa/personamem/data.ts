@@ -2,7 +2,7 @@ import { createReadStream, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { repositoryRoot } from "../../fingerprint.js";
-import type { Session } from "../../types.js";
+import type { Session, Turn } from "../../types.js";
 import { ensureDataset, type DatasetBundleReceipt, type DatasetSpec } from "../datasets.js";
 import type { QaItem } from "../pipeline.js";
 
@@ -102,12 +102,12 @@ function loadQuestions(path: string): QuestionRow[] {
   });
 }
 
-function renderMessage(message: unknown): string {
+function parseTurn(message: unknown): Turn {
   const { role, content } = (message ?? {}) as { role?: unknown; content?: unknown };
-  if (typeof content !== "string" || !["system", "user", "assistant"].includes(String(role))) {
+  if (typeof content !== "string" || typeof role !== "string" || !["system", "user", "assistant"].includes(role)) {
     throw new Error("Invalid PersonaMem message");
   }
-  return "[" + role + "] " + content;
+  return { role, content };
 }
 
 export async function loadPersonaMem(questionsPath: string, contextsPath: string, limit?: number): Promise<QaItem[]> {
@@ -126,11 +126,11 @@ export async function loadPersonaMem(questionsPath: string, contextsPath: string
       const group = needed.get(contextId);
       if (!group) continue;
       if (!Array.isArray(messages)) throw new Error("Invalid PersonaMem context: " + contextId);
-      const rendered = messages.map(renderMessage);
+      const turns = messages.map(parseTurn);
       const prefixes = new Map<number, Session[]>();
       const chunks = new Map<string, Session>();
       for (const q of group) {
-        const cutoff = q.end < 0 ? Math.max(0, rendered.length + q.end) : Math.min(q.end, rendered.length);
+        const cutoff = q.end < 0 ? Math.max(0, turns.length + q.end) : Math.min(q.end, turns.length);
         let history = prefixes.get(cutoff);
         if (!history) {
           history = [];
@@ -139,7 +139,9 @@ export async function loadPersonaMem(questionsPath: string, contextsPath: string
             const id = `${contextId}:${String(start).padStart(6, "0")}-${stop}`;
             let chunk = chunks.get(id);
             if (!chunk) {
-              chunk = { id, content: rendered.slice(start, stop).join("\n\n") };
+              const slice = turns.slice(start, stop);
+              const content = slice.map(t => "[" + t.role + "] " + t.content).join("\n\n");
+              chunk = { id, content, turns: slice };
               chunks.set(id, chunk);
             }
             history.push(chunk);

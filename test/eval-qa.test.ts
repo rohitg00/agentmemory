@@ -156,6 +156,20 @@ describe("BEAM loading and judging", () => {
     expect(history[0].content).toBe("user: " + "a".repeat(BEAM_CHUNK_CHARS - 7));
     expect(history[1].content).toBe("😀 at the end\nassistant: first reply");
     expect(history[2].content).toBe("user: second plan");
+    expect(history.map(chunk => chunk.turns)).toEqual([
+      [{ role: "user", content: "a".repeat(BEAM_CHUNK_CHARS - 7) }],
+      [{ role: "user", content: "😀 at the end" }, { role: "assistant", content: "first reply" }],
+      [{ role: "user", content: "second plan" }],
+    ]);
+  });
+
+  it("keeps inline speaker labels in the original BEAM turn across chunk boundaries", () => {
+    const content = "z".repeat(2 * BEAM_CHUNK_CHARS) + "\nuser: quoted text";
+    const chunks = beamHaystack([[{ role: "assistant", content }]], "chat", "100K");
+    expect(chunks).toHaveLength(3);
+    expect(chunks.map(s => s.content).join("")).toBe("assistant: " + content);
+    expect(chunks.map(s => s.turns?.[0].role)).toEqual(["assistant", "assistant", "assistant"]);
+    expect(chunks.map(s => s.turns?.[0].content).join("")).toBe(content);
   });
 
   it("uses the official reference fields instead of substituting rubric text", () => {

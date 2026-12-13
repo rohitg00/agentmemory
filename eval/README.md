@@ -214,6 +214,8 @@ These are the shared adapter names for `eval:coding-life` and `eval:longmemeval`
 
 | CLI name | Measured path | Limitations |
 |---|---|---|
+| `evidence` | Lexical retrieval with structured turn weights | Experimental component, no model required |
+| `evidence-local` | Lexical and local passage retrieval | Requires verified local weights |
 | `grep` | Token substring overlap over complete supplied sessions | Lexical baseline with input-order tie breaking |
 | `bm25` | Production `SearchIndex`, one document per supplied session | Component only; no persistence, compression, embeddings, graph, or reader |
 | `agentmemory` | Built CLI + iii, `/remember` then full `/search` | Retrieval-only ingestion of whole sessions; normal deduplication/supersession remains active |
@@ -222,6 +224,64 @@ These are the shared adapter names for `eval:coding-life` and `eval:longmemeval`
 The HTTP adapter maps returned memory IDs to source sessions outside the searchable content. It fails on unknown sources or unsuccessful writes. It uses full search results rather than silently replacing failed smart-search expansion with the source fixture. The lifecycle suite separately exercises smart search.
 
 The `vector` adapter sends input to the OpenAI embeddings API using `OPENAI_API_KEY` even if a separate endpoint was configured for the reader. It was excluded from the published local runs. Set a spending budget before using it.
+
+## Local evidence experiments
+
+Both rankers run in the evaluation process. Neither changes the daemon's search defaults.
+Use `evidence` for a model-free run. It weights human statements separately in a
+mixed conversation and scores every word in the full session, including assistant
+replies. A history with only user messages gets no second weight.
+
+`evidence-local` adds cosine similarity from BGE-small-en-v1.5. It takes the
+best human turn per session, falling back to speaker lines or the whole text.
+The encoder sees up to 256 tokens per passage. Lexical and cosine scores are
+each scaled to the candidate range and added with equal weight. These scores
+are relative to one query and corpus. Both adapters return original sessions.
+
+```sh
+npm run eval:models
+npm run eval:coding-life -- --adapters bm25,evidence,evidence-local --k 10 --out eval/reports/trial
+npm run --silent eval:compare -- --baseline eval/reports/trial \
+  --baseline-adapter agentmemory-bm25-component --candidate-adapter agentmemory-evidence-local --at 5
+```
+
+Model preparation requires the optional Transformers.js dependency and downloads
+a pinned ONNX model and tokenizer to `eval/reports/models`. Inference verifies
+SHA-256 hashes and loads only local files. The optional `--pairs` flag also
+fetches the MiniLM cross-encoder. Allow about 230 MB for both sets of files.
+
+For LongMemEval retrieval, use the same `--adapters` list with the cleaned data
+below. The QA runners for LongMemEval, LoCoMo, BEAM, MemoryAgentBench and
+PersonaMem, plus ATM-Bench and DolphinBench, accept `--adapter evidence`
+or `--adapter evidence-local`. A local retriever does not make a remote
+reader or judge free. Use the documented mock or smoke flags for QA wiring,
+and `--retrieval-only` for DolphinBench. EnterpriseRAG-Bench accepts
+`evidence` only for smoke and cost estimation. Use a server for the full run.
+
+### Rank individual turns or linked passages
+
+Pass one authorized collection per JSON line. Group consecutive turns by
+session and supply unique IDs. The command outputs ranked IDs and scores.
+It never reads your running memory store.
+
+```sh
+npm run eval:models -- --pairs
+npm run --silent eval:passages <<'JSONL'
+{"questions":["What did we adopt?"],"sessions":[[{"id":"a","content":"We adopted a parrot."},{"id":"b","content":"We named it Kiwi."}]]}
+{"questions":["Where do jaguars live?"],"articles":[{"id":"a","title":"Jaguar","content":"The jaguar lives in the Pantanal."},{"id":"b","title":"Pantanal","content":"The Pantanal is a wetland."}]}
+JSONL
+```
+
+In turn mode, the ranker retrieves up to 100 turns, then scores the first
+30 alone and with their immediate neighbors inside the same session. Each
+pair uses up to 192 tokens. Once the first ten turns are fixed, a strong
+match can bring its previous or next turn into the remaining results.
+This expansion stops after one step. Every returned ID names a single
+original turn. In article mode, pass at most 100 shortlisted passages.
+The ranker combines cosine similarity and 384-token pair scores, then adds
+weight for titles in the question and the strongest explicit link between
+passages. Use the original text to measure coverage after applying your
+reader's token limit. A source hit alone cannot establish answer accuracy.
 
 ## LongMemEval
 
@@ -444,6 +504,12 @@ It checks that both runs finished, match on data hashes, transformation,
 retrieval unit, depth, questions, types and gold IDs, then recomputes
 the selected adapters' scores from distinct returned sessions. Review
 source fingerprints and adapter settings in each manifest separately.
+
+Use `--at K` for a shorter prefix of a recorded ranking. Both runs must
+have the same original depth. The CLI first verifies the full receipts,
+then deduplicates source IDs before applying the smaller cutoff. For strict
+coverage, `maxPossible` counts questions with at most K required sources.
+Questions above that limit still count as misses.
 
 The default metric requires all evidence. Use `--metric hit` for any
 evidence. Output includes gains, regressions and shared misses by ID, with
