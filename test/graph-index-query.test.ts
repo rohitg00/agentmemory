@@ -166,6 +166,50 @@ describe("bounded graph query surfaces", () => {
     expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
   });
 
+  it("finds a page link behind a hub's off-page neighbors and newer self-loops", async () => {
+    const { kv, calls } = await setup();
+    for (let i = 0; i < 350; i++) await kv.set(KV.graphNodes, `old${i}`, node(`old${i}`));
+    for (let i = 0; i < 500; i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
+    await kv.set(KV.graphEdges, "live", edge("live", "n499", "n0"));
+    for (let i = 0; i < 350; i++) await kv.set(KV.graphEdges, `out${i}`, edge(`out${i}`, "n499", `old${i}`));
+    for (let i = 1; i <= 250; i++) await kv.set(KV.graphEdges, `loop${i}`, edge(`loop${i}`, `n${i}`, `n${i}`));
+    calls.length = 0;
+    const result = await queryGraphIndex(kv, { overview: true });
+    expect(result.edges.map(row => row.id)).toEqual(["live"]);
+    expect(result.nodes).toHaveLength(500);
+    expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
+  });
+
+  it("keeps sampling past stale leaves when the hub is outside the node page", async () => {
+    const { kv, calls } = await setup();
+    await kv.set(KV.graphNodes, "hub", node("hub"));
+    for (let i = 0; i < 530; i++) {
+      const id = `n${i}`;
+      await kv.set(KV.graphNodes, id, node(id));
+      await kv.set(KV.graphEdges, `e${i}`, edge(`e${i}`, "hub", id));
+      if (i >= 500) await kv.set(KV.graphNodes, id, node(id, id, { stale: true }));
+    }
+    calls.length = 0;
+    const result = await queryGraphIndex(kv, { overview: true });
+    expect(result.edges).toHaveLength(220);
+    expect(result.nodes.map(row => row.id)).toContain("hub");
+    expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
+  });
+
+  it("checks the last nodes on the page even when the entire sample has stale endpoints", async () => {
+    const { kv, calls } = await setup();
+    for (let i = 0; i <= 500; i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
+    await kv.set(KV.graphEdges, "live", edge("live", "n1", "n2"));
+    for (let i = 0; i < 250; i++) {
+      await kv.set(KV.graphEdges, `bad${i}`, edge(`bad${i}`, `goneA${i}`, `goneB${i}`));
+    }
+    calls.length = 0;
+    const result = await queryGraphIndex(kv, { overview: true });
+    expect(result.edges.map(row => row.id)).toEqual(["live"]);
+    expect(result.nodes).toHaveLength(500);
+    expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
+  });
+
   it("honors zero depth, terminates cycles and omits edges with missing or historical endpoints", async () => {
     const { kv } = await setup();
     for (const id of ["a", "b", "c"]) await kv.set(KV.graphNodes, id, node(id));

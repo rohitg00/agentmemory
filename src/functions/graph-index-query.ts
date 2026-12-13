@@ -14,29 +14,40 @@ export interface IndexedGraphQuery {
 
 async function readPageEdges(
   reader: GraphIndexReader, ids: Set<string>, edges: Map<string, GraphEdge>,
-  overview: boolean, resumeSample?: () => Promise<void>,
+  resumeSample?: () => Promise<void>,
 ) {
-  for (const nodeId of ids) {
-    let cursor: string | undefined;
+  const deferred = new Map<string, string>();
+  async function readPage(nodeId: string, cursor: string | undefined, limit: number) {
+    const page = await reader.posting("adjacency", nodeId, { cursor, limit });
+    for (const id of page.ids) {
+      if (edges.has(id)) continue;
+      if (resumeSample && reader.remainingReads <= ids.size) return;
+      const edge = await reader.getEdge(id);
+      if (!edge || edge.stale || edge.isLatest === false || (resumeSample && edge.sourceNodeId === edge.targetNodeId)) continue;
+      if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) edges.set(id, edge);
+    }
+    return page.cursor ?? undefined;
+  }
+
+  if (resumeSample) {
+    // Probe each node before a hub's neighbors can crowd out the rest of the page.
+    for (const nodeId of ids) {
+      if (reader.exhausted || reader.remainingReads <= ids.size + 1) return;
+      const cursor = await readPage(nodeId, undefined, 1);
+      if (cursor) deferred.set(nodeId, cursor);
+    }
+    if (!edges.size) {
+      await resumeSample();
+      if (edges.size) return;
+    }
+  }
+  for (const nodeId of resumeSample ? deferred.keys() : ids) {
+    let cursor = deferred.get(nodeId);
     do {
-      const limit = overview ? Math.min(64, reader.remainingReads - ids.size - 1) : 64;
-      if (limit < 1) return;
-      const page = await reader.posting("adjacency", nodeId, { cursor, limit });
-      for (const id of page.ids) {
-        if (edges.has(id)) continue;
-        if (overview && reader.remainingReads <= ids.size) return;
-        const edge = await reader.getEdge(id);
-        if (!edge || edge.stale || edge.isLatest === false || (overview && edge.sourceNodeId === edge.targetNodeId)) continue;
-        if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) edges.set(id, edge);
-      }
-      cursor = page.cursor ?? undefined;
-      if (cursor && !edges.size && resumeSample) {
-        await resumeSample();
-        if (edges.size) return;
-        resumeSample = undefined;
-      }
-    } while (cursor && !reader.exhausted);
-    if (reader.exhausted) break;
+      const limit = resumeSample ? Math.min(64, reader.remainingReads - ids.size - 1) : 64;
+      if (limit < 1 || reader.exhausted) return;
+      cursor = await readPage(nodeId, cursor, limit);
+    } while (cursor);
   }
 }
 
@@ -48,7 +59,9 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
   let candidatesLeft = candidateLimit;
   const pageNodes = Math.min(limit, reader.status.nodes);
   const nodePageReads = 1 + 2 * pageNodes;
+  const pageAndRootReads = nodePageReads + pageNodes;
   const readsPerCandidate = 4;
+  let targetFirst = false;
 
   async function sampleEdges(fallbackReads: number) {
     do {
@@ -61,23 +74,22 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
       for (const id of page.ids) {
         const edge = await reader.getEdge(id);
         if (!edge || edge.stale || edge.isLatest === false || edge.sourceNodeId === edge.targetNodeId) continue;
-        const source = nodes.get(edge.sourceNodeId);
-        const target = nodes.get(edge.targetNodeId);
-        if (nodes.size + Number(!source) + Number(!target) > limit) continue;
-        const [sourceNode, targetNode] = await Promise.all([
-          source ?? reader.getNode(edge.sourceNodeId),
-          target ?? reader.getNode(edge.targetNodeId),
-        ]);
-        if (!sourceNode || sourceNode.stale || !targetNode || targetNode.stale) {
-          // A missing pair earns one replacement candidate from the adjacency
-          // allowance. The node page must still fit if every candidate fails.
-          if (reader.status.nodes > limit && fallbackReads > nodePageReads) {
-            fallbackReads = Math.max(nodePageReads, fallbackReads - readsPerCandidate);
+        const firstId = targetFirst ? edge.targetNodeId : edge.sourceNodeId;
+        const secondId = targetFirst ? edge.sourceNodeId : edge.targetNodeId;
+        if (nodes.size + Number(!nodes.has(firstId)) + Number(!nodes.has(secondId)) > limit) continue;
+        // Check the last missing side first so a run of stale endpoints costs one lookup per pair.
+        const first = nodes.get(firstId) ?? await reader.getNode(firstId);
+        const second = first && !first.stale ? nodes.get(secondId) ?? await reader.getNode(secondId) : null;
+        if (!first || first.stale || !second || second.stale) {
+          if (first && !first.stale) targetFirst = !targetFirst;
+          // Replace a missed pair without spending the page's adjacency roots.
+          if (reader.status.nodes > limit && fallbackReads > pageAndRootReads) {
+            fallbackReads = Math.max(pageAndRootReads, fallbackReads - readsPerCandidate);
           }
           continue;
         }
-        nodes.set(sourceNode.id, sourceNode);
-        nodes.set(targetNode.id, targetNode);
+        nodes.set(edge.sourceNodeId, targetFirst ? second : first);
+        nodes.set(edge.targetNodeId, targetFirst ? first : second);
         edges.set(edge.id, edge);
       }
       if (edges.size || page.total <= candidateLimit) fallbackReads = 0;
@@ -86,8 +98,7 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
   }
 
   if (limit > 1 && reader.status.edges > 0) {
-    const adjacencyReads = pageNodes + Math.min(pageNodes, reader.status.edges);
-    await sampleEdges(nodePageReads + adjacencyReads);
+    await sampleEdges(pageAndRootReads + Math.min(pageNodes, reader.status.edges));
   }
 
   const pageIds = new Set<string>();
@@ -100,12 +111,9 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
   }
 
   if (!edges.size && pageIds.size > 1 && reader.status.edges > 0) {
-    // Give the remaining sample a turn before following a long adjacency list.
-    const resumeSample = async () => {
+    await readPageEdges(reader, pageIds, edges, async () => {
       if (edgeCursor && candidatesLeft > 0 && !reader.exhausted) await sampleEdges(pageIds.size);
-    };
-    await readPageEdges(reader, pageIds, edges, true, resumeSample);
-    if (!edges.size) await resumeSample();
+    });
     if (nodes.size && edgeCursor) return { nodes: [...nodes.values()], edges };
   }
   for (const id of pageIds) {
@@ -195,7 +203,7 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
 
     const pageNodes = nodes.slice(offset, offset + limit);
     const ids = new Set(pageNodes.map(node => node.id));
-    if (!overview && (!data.startNodeId || query)) await readPageEdges(reader, ids, edges, false);
+    if (!overview && (!data.startNodeId || query)) await readPageEdges(reader, ids, edges);
     if (!await reader.finish({ allowPartial: true })) return empty("Graph changed during the query. Retry to read a consistent index revision.");
     const pageEdges = [...edges.values()].filter(edge => ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId));
     truncated ||= reader.exhausted || !fullyScanned || nodes.length > pageNodes.length;
