@@ -4,7 +4,7 @@ import type { Memory, CompressedObservation } from "../types.js";
 import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
-import { deleteMemoryUnderLock, sharesMemoryScope, supersededAt } from "../state/memory-utils.js";
+import { deleteMemoryUnderLock, sharesMemoryScope, supersededAt, type StoredRestoration } from "../state/memory-utils.js";
 import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { recordAudit } from "./audit.js";
@@ -42,28 +42,45 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
       };
 
       const memories = await collectAll<Memory>(kv, KV.memories);
+      // A failed expiry can outlive the body. Leave imports and explicit forgets to their own retries.
+      const expirations: Pick<Memory, "id" | "forgetAfter">[] = [...memories];
+      const live = new Set(memories.map(m => m.id));
+      for (const receipt of await collectAll<StoredRestoration>(kv, KV.restoredMemoryStates)) {
+        if (receipt.state === "deleting" && receipt.expiredAt && !live.has(receipt.id)) {
+          expirations.push({ id: receipt.id, forgetAfter: receipt.expiredAt });
+        }
+      }
       const deletedIds = new Set<string>();
       const facetIds = new Set<string>();
       try {
-        for (const mem of memories) {
+        for (const mem of expirations) {
           if (mem.forgetAfter) {
             const expiry = new Date(mem.forgetAfter).getTime();
             if (now > expiry) {
               result.ttlExpired.push(mem.id);
               deletedIds.add(mem.id);
               if (!dryRun) {
-                const removed = await deleteMemoryUnderLock(kv, KV.memories, mem.id);
+                let cleaned = false;
+                const removed = await deleteMemoryUnderLock(kv, KV.memories, mem.id, async () => {
+                  getSearchIndex().remove(mem.id);
+                  vectorIndexRemove(mem.id);
+                  await deleteAccessLog(kv, mem.id, { required: true });
+                  await deleteFacetsForTargets(kv, [mem.id], { required: true });
+                  cleaned = true;
+                }, mem.forgetAfter);
                 if (!removed) continue;
                 if (removed.imageRef) await releaseImageRef(kv, sdk, mem.id, removed.imageRef);
-                facetIds.add(mem.id);
+                if (!cleaned) facetIds.add(mem.id);
                 await recordAudit(kv, "delete", "mem::auto-forget", [mem.id], {
                   resource: "memory",
                   reason: "auto-forget TTL",
                   timestamp: mem.forgetAfter,
                 });
-                await deleteAccessLog(kv, mem.id);
-                getSearchIndex().remove(mem.id);
-                vectorIndexRemove(mem.id);
+                if (!cleaned) {
+                  await deleteAccessLog(kv, mem.id);
+                  getSearchIndex().remove(mem.id);
+                  vectorIndexRemove(mem.id);
+                }
               }
             }
           }

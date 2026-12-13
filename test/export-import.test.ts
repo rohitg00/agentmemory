@@ -2459,6 +2459,70 @@ describe("Export/Import Functions", () => {
     expect(await dest.kv.count(KV.accessLog)).toBe(2);
   });
 
+  function expiredRestoration() {
+    const memory = { ...archivedMemory, forgetAfter: "2020-01-01T00:00:00Z" };
+    const targetDigest = createHash("sha256").update(stableStringify(memory)).digest("hex");
+    return {
+      ...restoredBackup, memories: [memory], archiveStates: [{ ...restoredState, targetDigest }],
+      accessLogs: [{ ...testAccessLog, memoryId: memory.id }],
+    };
+  }
+
+  it("does not clean a new restored memory while recording the previous expiry audit", async () => {
+    const dest = passiveStore();
+    const input = expiredRestoration();
+    const id = archivedMemory.id;
+    await dest.load(input);
+    registerAutoForgetFunction(dest.sdk as never, dest.kv as never);
+    const set = dest.kv.set;
+    let reapplied = false;
+    vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, data) => {
+      if (!reapplied && (data as { functionId?: string })?.functionId === "mem::auto-forget") {
+        reapplied = true;
+        expect(await dest.load({ ...input, accessLogs: [{ ...input.accessLogs[0], count: 42 }] }))
+          .toMatchObject({ success: true, memories: 1 });
+        await set(KV.facets, "facet_fresh", { id: "facet_fresh", targetType: "memory", targetId: id });
+      }
+      return set(scope, key, data);
+    });
+    expect(await dest.sdk.trigger("mem::auto-forget", {})).toMatchObject({ ttlExpired: [id] });
+    expect(reapplied).toBe(true);
+    expect(await dest.kv.get(KV.accessLog, id)).toMatchObject({ count: 42 });
+    expect(await dest.kv.get(KV.facets, "facet_fresh")).not.toBeNull();
+    expect(getSearchIndex().has(id)).toBe(true);
+    expect(await dest.save()).toMatchObject({ memories: input.memories });
+  });
+
+  it.each(["release", "access", "facet"])("retries interrupted restored expiry after %s failure without a body", async fault => {
+    const dest = passiveStore();
+    const input = expiredRestoration();
+    const id = archivedMemory.id;
+    await dest.load(input);
+    registerAutoForgetFunction(dest.sdk as never, dest.kv as never);
+    await dest.kv.set(KV.facets, "fct_old", { id: "fct_old", targetType: "memory", targetId: id });
+    const scope = fault === "release" ? KV.restoredMemoryStates : fault === "access" ? KV.accessLog : KV.facets;
+    const remove = dest.kv.delete;
+    const broken = vi.spyOn(dest.kv, "delete").mockImplementation(async (s, k) => {
+      if (s === scope) throw new Error("expiry cleanup unavailable");
+      return remove(s, k);
+    });
+    await expect(dest.sdk.trigger("mem::auto-forget", {})).rejects.toThrow();
+    broken.mockRestore();
+    expect(await dest.kv.get(KV.memories, id)).toBeNull();
+    expect(await dest.kv.get(KV.restoredMemoryStates, id)).toMatchObject({ state: "deleting" });
+    expect(await dest.load(input)).toMatchObject({ success: false });
+    await dest.sdk.trigger("mem::auto-forget", { dryRun: true });
+    expect(await dest.kv.get(KV.restoredMemoryStates, id)).not.toBeNull();
+    expect(await dest.sdk.trigger("mem::auto-forget", {})).toMatchObject({ ttlExpired: [id] });
+    expect(await dest.kv.get(KV.restoredMemoryStates, id)).toBeNull();
+    expect(await dest.kv.get(KV.accessLog, id)).toBeNull();
+    expect(await dest.kv.get(KV.facets, "fct_old")).toBeNull();
+    expect(getSearchIndex().has(id)).toBe(false);
+    await dest.kv.set(KV.restoredMemoryStates, id, input.archiveStates[0]);
+    expect(await dest.sdk.trigger("mem::auto-forget", {})).toMatchObject({ ttlExpired: [] });
+    expect(await dest.kv.get(KV.restoredMemoryStates, id)).toEqual(input.archiveStates[0]);
+  });
+
   it("finishes restored memory expiry when the final receipt delete fails once", async () => {
     const dest = passiveStore();
     const memory = { ...archivedMemory, forgetAfter: "2020-01-01T00:00:00Z" };

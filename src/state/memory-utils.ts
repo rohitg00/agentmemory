@@ -7,17 +7,20 @@ const MAX_DATE_MS = 8.64e15;
 
 // A missing body alone cannot distinguish a resumable import from an interrupted forget.
 // Replace the receipt before deleting. Never retain the body in the deletion marker.
-export type StoredRestoration = CodexRestoredMemoryState | { state: "deleting"; id: string };
+export type StoredRestoration = CodexRestoredMemoryState | { state: "deleting"; id: string; expiredAt?: string };
 
 export function deleteMemoryUnderLock(
   kv: StateKV,
   scope: string,
   id: string,
   cleanupRestored?: () => Promise<void>,
+  expiredAt?: string,
 ): Promise<Pick<Memory, "id" | "imageRef"> | null> {
   return withReentrantKeyedLock("mem:remember", async () => {
     const current = await kv.get<Memory>(scope, id);
     const receipt = scope === KV.memories ? await kv.get<StoredRestoration>(KV.restoredMemoryStates, id) : null;
+    if (expiredAt && (current ? current.forgetAfter !== expiredAt :
+        receipt?.state !== "deleting" || receipt.expiredAt !== expiredAt)) return null;
     if (!receipt) {
       if (current) await kv.delete(scope, id);
       return current;
@@ -26,7 +29,7 @@ export function deleteMemoryUnderLock(
     if (!current && !cleanupRestored) return null;
     if (current && receipt.state === "restored") {
       try {
-        await kv.set(KV.restoredMemoryStates, id, { state: "deleting", id });
+        await kv.set(KV.restoredMemoryStates, id, { state: "deleting", id, ...(expiredAt ? { expiredAt } : {}) });
       } catch (err) {
         const stored = await kv.get<StoredRestoration>(KV.restoredMemoryStates, id);
         if (stored?.state !== "deleting" || stored.id !== id) throw err;
@@ -44,8 +47,8 @@ export function deleteMemoryUnderLock(
       await kv.delete(KV.restoredMemoryStates, id);
     } catch (err) {
       if (await kv.get(KV.restoredMemoryStates, id)) {
-        // A sweep cannot rediscover an absent body. Retry its final write under the same lock.
-        if (cleanupRestored) throw err;
+        // Maintenance retries a transient release failure immediately.
+        if (cleanupRestored && !expiredAt) throw err;
         await kv.delete(KV.restoredMemoryStates, id);
       }
     }
