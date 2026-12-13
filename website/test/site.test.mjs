@@ -485,8 +485,19 @@ describe("OpenAPI and API catalog", () => {
     assert.equal(spec.openapi, "3.1.0");
     assert.deepEqual(spec.servers.map((s) => s.url), ["http://localhost:3111"]);
     assert.match(spec.info.description, /self-hosted/);
+    assert.deepEqual(spec.security, [{ bearerAuth: [] }]);
     assert.equal(spec.components.securitySchemes.bearerAuth.scheme, "bearer");
     assert.match(spec.components.securitySchemes.bearerAuth.description, /AGENTMEMORY_SECRET/);
+    assert.equal(spec.components.securitySchemes.workspaceBearerAuth.type, "http");
+    assert.equal(spec.components.securitySchemes.workspaceBearerAuth.scheme, "bearer");
+    for (const [method, path] of [
+      ["post", "/agentmemory/workspace"],
+      ["post", "/agentmemory/workspace/mcp"],
+      ["get", "/agentmemory/workspace/mcp"],
+      ["delete", "/agentmemory/workspace/mcp"],
+    ]) {
+      assert.deepEqual(spec.paths[path][method].security, [{ workspaceBearerAuth: [] }], `${method} ${path} requires a workspace token`);
+    }
     const ids = new Set();
     let operations = 0;
     for (const [path, item] of Object.entries(spec.paths)) {
@@ -505,7 +516,7 @@ describe("OpenAPI and API catalog", () => {
             else assert.match(type, /^text\//, `${method} ${path} ${status}`);
           }
         }
-        const secured = op.security === undefined;
+        const secured = (op.security ?? spec.security).length > 0;
         if (secured) assert.ok(op.responses["401"], `${method} ${path} documents 401`);
       }
     }
@@ -738,6 +749,25 @@ describe("structured data, canonical URLs and discovery", () => {
 });
 
 describe("trust pages", () => {
+  test("security and privacy pages explain workspace export and deletion", async () => {
+    for (const path of ["/security", "/privacy"]) {
+      const res = await accept(path, "text/html");
+      assert.equal(res.status, 200, path);
+      const html = await res.text();
+      const main = text(html.slice(html.indexOf("<main"), html.indexOf("</main>")));
+      assert.match(main, /\bworkspace_export\b/, path);
+      assert.match(main, /\bworkspace_forget\b/, path);
+    }
+  });
+
+  test("both agent guides name the workspace token", async () => {
+    for (const path of ["/llms.txt", "/llms-full.txt"]) {
+      const res = await get(path);
+      assert.equal(res.status, 200, path);
+      assert.match(await res.text(), /\bAGENTMEMORY_WORKSPACE_TOKEN\b/, path);
+    }
+  });
+
   for (const path of ["/about", "/contact"]) {
     test(`${path} has substantial content and links to the official channels`, async () => {
       const html = await accept(path, "text/html").then((r) => r.text());
