@@ -124,7 +124,7 @@ describe("batched reader runs", () => {
       }
       return {};
     };
-    await expect(runQa(run)).rejects.toThrow(/receipts\.ndjson/);
+    await expect(runQa(run)).rejects.toMatchObject({ code: "EISDIR" });
     expect(drained).toBe(true);
     expect(readdirSync(run.outDir)).not.toContain("summary.json");
   });
