@@ -51,7 +51,7 @@ function mockSdk() {
     registerFunction: (id: string, handler: Function) => {
       functions.set(id, handler);
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (input: { function_id: string; payload: unknown }) => {
       const handler = overrides.get(input.function_id) ?? functions.get(input.function_id);
       if (!handler) throw new Error(`No function registered: ${input.function_id}`);

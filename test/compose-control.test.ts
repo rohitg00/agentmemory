@@ -142,6 +142,42 @@ describe("Compose control client output", () => {
     }
   });
 
+  it.each([
+    { connectAt: Infinity, attempts: [], error: "Could not connect" },
+    { connectAt: 100, attempts: [125], error: "busy" },
+    { connectAt: 0, attempts: [225, 75], error: "TIMEOUT" },
+  ])("shares one deadline across connection and retries (connect at $connectAt ms)", async ({ connectAt, attempts, error }) => {
+    vi.useFakeTimers();
+    try {
+      const start = performance.now();
+      const budgets: number[] = [];
+      const shutdown = vi.fn(async () => {});
+      const register = (() => ({
+        getConnectionState: () => performance.now() - start >= connectAt ? "connected" : "connecting",
+        getFatalError: () => null,
+        trigger: async ({ timeoutMs }: { timeoutMs: number }) => {
+          budgets.push(timeoutMs);
+          if (budgets.length === 1) throw new Error("busy");
+          await new Promise((resolve) => setTimeout(resolve, timeoutMs));
+          throw new Error("TIMEOUT");
+        },
+        shutdown,
+      })) as unknown as Parameters<typeof composeCall>[1];
+      const call = composeCall(
+        { engineUrl: "ws://127.0.0.1:1", namespace: "n", functionId: "compose::status", file: "/tmp/f.yaml", timeoutMs: 225 },
+        register,
+      );
+      const failure = expect(call).rejects.toThrow(error);
+      await vi.runAllTimersAsync();
+      await failure;
+      expect(budgets).toEqual(attempts);
+      expect(performance.now() - start).toBe(225);
+      expect(shutdown).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("restores console.debug after overlapping calls finish in any order", async () => {
     const original = console.debug;
     let releaseFirst: () => void = () => {};

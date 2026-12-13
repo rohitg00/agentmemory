@@ -43,7 +43,7 @@ function mockSdk() {
       const id = typeof idOrOpts === "string" ? idOrOpts : idOrOpts.id;
       fns.set(id, handler);
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (input: { function_id: string; payload?: unknown }) =>
       fns.get(input.function_id)?.(input.payload),
     fns,

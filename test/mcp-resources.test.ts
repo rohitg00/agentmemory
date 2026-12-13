@@ -47,7 +47,7 @@ function mockSdk() {
       const id = typeof idOrOpts === "string" ? idOrOpts : idOrOpts.id;
       functions.set(id, handler);
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (
       idOrInput: string | { function_id: string; payload: unknown },
       data?: unknown,
@@ -350,7 +350,7 @@ describe("MCP graph/stats resource over live graph state", () => {
     const sdk = {
       registerFunction: (idOrOpts: string | { id: string }, fn: (data?: any) => Promise<any>) =>
         handlers.set(typeof idOrOpts === "string" ? idOrOpts : idOrOpts.id, fn),
-      registerTrigger: vi.fn(),
+      observe: vi.fn(() => ({ ready: async () => {} })),
       trigger: async ({ function_id: id, payload }: { function_id: string; payload: any }): Promise<any> => {
         if (options.failStats && id === "mem::graph-stats") throw new Error("graph index read failed");
         if (!id.startsWith("state::")) return handlers.get(id)!(payload);

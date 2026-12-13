@@ -39,7 +39,7 @@ function rig(provider: MemoryProvider = { name: "test", compress: vi.fn(async ()
   const handlers = new Map<string, (input: any) => Promise<any>>();
   const pending: Promise<unknown>[] = [];
   const sdk = {
-    registerFunction: (id: string, fn: any) => handlers.set(id, fn), registerTrigger: vi.fn(),
+    registerFunction: (id: string, fn: any) => handlers.set(id, fn), observe: vi.fn(() => ({ ready: async () => {} })),
     trigger: vi.fn(async (input: any) => {
       const result = handlers.get(input.function_id)?.({ ...input.payload, _caller_worker_id: "fixture-worker" });
       if (input.function_id === "mem::compress" && input.action) { if (result) pending.push(result); return undefined; }

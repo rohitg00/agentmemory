@@ -64,7 +64,7 @@ function mockSdk() {
     registerFunction: (id: string, handler: Function) => {
       functions.set(id, handler);
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async () => ({}),
   };
 }

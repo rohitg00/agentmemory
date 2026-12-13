@@ -22,7 +22,7 @@ invokes the actual Onyx evaluator with a deterministic judge. It also runs
 unit tests against the upstream scorer and corpus indexing. No model service is contacted and
 the fixture score is **not** a benchmark result. On first use, the runner
 downloads the pinned Python scorer files and creates a cached virtual
-environment; it uses the local iii 0.25.1 binary or installs it if missing.
+environment. It uses the local [pinned iii binary](../../../../src/version.ts) or installs it if missing.
 Set `AGENTMEMORY_EVAL_III` to an absolute path to use an existing pinned binary.
 
 For workspace retrieval, append `-- --adapter workspace-session` to the smoke command. The [workspace adapter table](../../../README.md#test-workspaces-across-all-eight-benchmarks) lists the other modes. Workspace runs store each canonical document as a session and check the indexed count. The default adapter uses bulk memory import.

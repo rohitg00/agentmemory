@@ -64,7 +64,7 @@ function mockSdk() {
       fns.set(id, handler);
       return { id };
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     async trigger(input: { function_id: string; payload?: unknown } | string, data?: unknown) {
       const id = typeof input === "string" ? input : input.function_id;
       const payload = typeof input === "string" ? data : input.payload;

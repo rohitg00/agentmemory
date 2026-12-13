@@ -1,7 +1,7 @@
 """Minimal agentmemory usage via iii-sdk.
 
 Prerequisites:
-    pip install iii-sdk==0.25.1
+    pip install iii-sdk==0.27.1
     npx -y @agentmemory/agentmemory  # daemon at ws://127.0.0.1:49134
 
 Run:
@@ -18,7 +18,7 @@ def main() -> None:
         InitOptions(namespace=os.environ.get("AGENTMEMORY_III_NAMESPACE", "agentmemory-3111")),
     )
     try:
-        iii.trigger(
+        iii.call(
             {
                 "function_id": "mem::remember",
                 "payload": {
@@ -29,7 +29,7 @@ def main() -> None:
             }
         )
 
-        hits = iii.trigger(
+        hits = iii.call(
             {
                 "function_id": "mem::smart-search",
                 "payload": {

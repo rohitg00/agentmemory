@@ -17,7 +17,7 @@ function setup() {
   });
   const sdk = {
     registerFunction: (id: string, fn: Handler) => handlers.set(id, fn),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger,
     on: () => {},
   };

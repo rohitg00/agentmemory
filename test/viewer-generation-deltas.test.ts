@@ -32,7 +32,7 @@ async function setup() {
     sent.push({ type: event.type, data: structuredClone(event.data) });
   });
   const sdk = {
-    registerFunction: vi.fn((id: string, handler: (data: any) => Promise<any>) => handlers.set(id, handler)), registerTrigger: vi.fn(),
+    registerFunction: vi.fn((id: string, handler: (data: any) => Promise<any>) => handlers.set(id, handler)), observe: vi.fn(() => ({ ready: async () => {} })),
     trigger: async ({ function_id, payload }: { function_id: string; payload: any }): Promise<any> => {
       throw new Error(`Unexpected call ${function_id}`);
     },

@@ -49,7 +49,7 @@ function rig(model = provider(), kv = store()) {
   const handlers = new Map<string, (input: any) => Promise<any>>();
   const pending = new Set<Promise<unknown>>();
   const sdk = {
-    registerFunction: (id: string, fn: any) => handlers.set(id, fn), registerTrigger: vi.fn(),
+    registerFunction: (id: string, fn: any) => handlers.set(id, fn), observe: vi.fn(() => ({ ready: async () => {} })),
     trigger: vi.fn(async (input: any) => {
       const result = handlers.get(input.function_id)?.({ ...input.payload, _caller_worker_id: "test-worker" });
       if (input.action && result) {

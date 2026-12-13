@@ -4,9 +4,9 @@ services:
       context: .
       dockerfile: deploy/Dockerfile
       args:
-        III_VERSION: "${III_VERSION:-0.25.1}"
-        STATE_VERSION: "${STATE_VERSION:-0.22.22}"
-        HTTP_VERSION: "${HTTP_VERSION:-0.22.8}"
+        III_VERSION: "${III_VERSION:-0.27.1}"
+        STATE_VERSION: "${STATE_VERSION:-0.23.5}"
+        HTTP_VERSION: "${HTTP_VERSION:-0.23.7}"
     restart: unless-stopped
     environment:
       AGENTMEMORY_DATA_DIR: /data

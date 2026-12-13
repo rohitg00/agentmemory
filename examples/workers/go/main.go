@@ -28,7 +28,7 @@ func main() {
 	client := iii.RegisterWorker(url, iii.WithName("handoff-find"), iii.WithNamespace(namespace))
 	defer client.Close()
 
-	err := client.RegisterFunction("example::handoff::find", func(ctx context.Context, raw json.RawMessage) (any, error) {
+	_, err := client.RegisterFunction("example::handoff::find", func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var in struct{ Project, Query string }
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
@@ -43,7 +43,7 @@ func main() {
 		if err != nil {
 			return nil, err
 		}
-		reply, err := client.Trigger(ctx, iii.TriggerRequest{FunctionID: "mem::smart-search", Data: payload})
+		reply, err := client.Call(ctx, iii.CallRequest{FunctionID: "mem::smart-search", Data: payload})
 		if err != nil {
 			return nil, err
 		}

@@ -142,7 +142,7 @@ describe("skill extraction runs inside the consolidation cooldown", () => {
     const fired: string[] = [];
     const sdk = {
       registerFunction: (id: string, fn: (p: unknown) => Promise<unknown>) => handlers.set(id, fn),
-      registerTrigger: () => undefined,
+      observe: () => ({ ready: async () => {} }),
       trigger: vi.fn(async (req: { function_id: string }) => {
         fired.push(req.function_id);
         return {};

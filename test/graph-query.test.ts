@@ -48,7 +48,7 @@ async function rig() {
   let afterList: ((scope: string) => Promise<void>) | undefined;
   const sdk = {
     registerFunction: (id: string, fn: (data: any) => Promise<any>) => handlers.set(id, fn),
-    registerTrigger: vi.fn(),
+    observe: vi.fn(() => ({ ready: async () => {} })),
     trigger: async ({ function_id: id, payload }: { function_id: string; payload: any }): Promise<any> => {
       if (id.startsWith("stream::")) return {};
       if (!id.startsWith("state::")) return handlers.get(id)!(payload);

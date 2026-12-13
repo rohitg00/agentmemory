@@ -41,7 +41,7 @@ function setup(seed: Record<string, Record<string, unknown>>) {
   const handlers = new Map<string, Handler>();
   const sdk = {
     registerFunction: (id: string, fn: Handler) => handlers.set(id, fn),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: vi.fn(async () => ({})),
     on: () => {},
   };
@@ -160,7 +160,7 @@ describe("paginated and filtered list endpoints", () => {
     const sdkTrigger = (code: string) => vi.fn(async () => ({ success: false, code, error: code }));
     const run = async (code: string) => {
       const handlersForCode = new Map<string, Handler>();
-      const sdk = { registerFunction: (id: string, fn: Handler) => handlersForCode.set(id, fn), registerTrigger: () => {}, trigger: sdkTrigger(code), on: () => {} };
+      const sdk = { registerFunction: (id: string, fn: Handler) => handlersForCode.set(id, fn), observe: () => ({ ready: async () => {} }), trigger: sdkTrigger(code), on: () => {} };
       registerApiTriggers(sdk as never, mockKV({}) as never);
       return handlersForCode.get("api::evolve")!({ headers: {}, query_params: {}, body: { memoryId: "mem_1", newContent: "x" } });
     };

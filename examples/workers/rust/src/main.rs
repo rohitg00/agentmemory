@@ -1,5 +1,5 @@
 use iii_sdk::{
-    protocol::TriggerRequest, register_worker, Error, IIIClient, InitOptions, RegisterFunction,
+    protocol::CallRequest, register_worker, Error, IIIClient, InitOptions, RegisterFunction,
 };
 use serde_json::{json, Value};
 use std::env;
@@ -18,7 +18,7 @@ async fn read(client: &IIIClient, input: Value) -> Result<Value, Error> {
         "expandIds": [id],
     });
     let response = client
-        .trigger(TriggerRequest::new("mem::smart-search", request))
+        .call(CallRequest::new("mem::smart-search", request))
         .await?;
     let results = response["results"]
         .as_array()

@@ -12,7 +12,7 @@ Each example is a separate process that registers a function with the [iii engin
 
 ## Run the end-to-end check
 
-From a source checkout with npm dependencies installed, use macOS or Linux with `uv`, Go 1.24 or newer, and a current stable Rust toolchain with Cargo. Use the iii binary installed by AgentMemory in `~/.agentmemory/bin/iii`, or set `AGENTMEMORY_EVAL_III` to the absolute path of a matching binary. The [engine pin](../../src/version.ts) and all three SDK versions must match.
+From a source checkout with npm dependencies installed, use macOS or Linux with `uv`, Go 1.26 or newer, and a current stable Rust toolchain with Cargo. Use the iii binary installed by AgentMemory in `~/.agentmemory/bin/iii`, or set `AGENTMEMORY_EVAL_III` to the absolute path of a matching binary. The [engine pin](../../src/version.ts) and all three SDK versions must match.
 
 ```sh
 npm run build

@@ -179,7 +179,7 @@ describe("mem::reflect on a large store without a concept graph", () => {
     const functions = new Map<string, Function>();
     const sdk = {
       registerFunction: (id: string, handler: Function) => functions.set(id, handler),
-      registerTrigger: () => {},
+      observe: () => ({ ready: async () => {} }),
       trigger: async () => ({}),
     };
     const provider = { name: "test", summarize: async () => "<insights></insights>", compress: async () => "" };

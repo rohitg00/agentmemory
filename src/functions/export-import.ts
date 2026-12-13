@@ -60,6 +60,8 @@ import { budgetImportedObservationSources } from "./observation-source-budget.js
 // 20 keeps per-chunk fan-out low enough not to overwhelm the state
 // backend while collapsing wallclock by ~20x versus the serial path.
 const IMPORT_CHUNK_SIZE = 20;
+// File-backed merges without access history need only one write per memory.
+const MEMORY_WRITE_CHUNK_SIZE = 128;
 
 // Run `fn` over `items` in fixed-size chunks, awaiting each chunk before
 // starting the next. Preserves ordering guarantees across chunks (chunk N
@@ -69,9 +71,10 @@ const IMPORT_CHUNK_SIZE = 20;
 async function runChunked<T>(
   items: readonly T[],
   fn: (item: T, index: number) => Promise<void>,
+  chunkSize = IMPORT_CHUNK_SIZE,
 ): Promise<void> {
-  for (let i = 0; i < items.length; i += IMPORT_CHUNK_SIZE) {
-    const chunk = items.slice(i, i + IMPORT_CHUNK_SIZE);
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize);
     const results = await Promise.allSettled(chunk.map((item, j) => fn(item, i + j)));
     const failure = results.find((result) => result.status === "rejected");
     if (failure?.status === "rejected") throw failure.reason;
@@ -133,6 +136,8 @@ export class ExportBudget {
 }
 
 export function registerExportImportFunction(sdk: IIIClient, state: StateKV): void {
+  let receiptRevision = 0;
+
   sdk.registerFunction("mem::export",
     async (data?: {
       maxSessions?: number;
@@ -468,6 +473,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       };
 
       const logsByTarget = new Map(importData.accessLogs?.map((log) => [log.memoryId, log]));
+      let cleanRevision: number | undefined;
       const restoreTarget = async (
         scope: string,
         row: Memory | CompressedObservation | Lesson,
@@ -481,6 +487,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await kv.set(scope, id, row);
           await onWrite?.();
         };
+        // The per-memory lock excludes a competing restore of this ID until the write settles.
+        if (scope === KV.memories && cleanRevision === receiptRevision) return write();
         // A missing log alone cannot distinguish a partial import from local data.
         const key = fingerprintId("import_access", stableStringify([scope, id]));
         const log = logsByTarget.get(id);
@@ -506,7 +514,12 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const previous = strategy === "skip" ? null : await kv.get(scope, id);
             const identical = previous != null && stableStringify(previous) === stableStringify(row);
             if (identical) await write();
-            await kv.set(KV.config, key, receipt);
+            try {
+              await kv.set(KV.config, key, receipt);
+            } finally {
+              // Invalidate overlapping imports even when the state write failed after committing.
+              receiptRevision++;
+            }
             if (!identical) await write();
           }
           if (strategy === "skip" && await kv.get(KV.accessLog, id)) {
@@ -689,6 +702,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         const preflightError = await writeSessions();
         if (preflightError) return preflightError;
 
+        if (strategy === "merge" && kv.backend === "file" && logsByTarget.size === 0 &&
+            importData.memories.length >= IMPORT_CHUNK_SIZE) {
+          // Receipts are strings in the small config scope. If we cannot rule them
+          // out, keep the per-ID recovery check. Redis may have other writers.
+          const revision = receiptRevision;
+          const config = await kv.list(KV.config).catch(() => null);
+          if (Array.isArray(config) && !config.some(value => typeof value === "string") &&
+              revision === receiptRevision) cleanRevision = revision;
+        }
         await runChunked(importData.memories, memory =>
           withKeyedLock(`mem:memory:${memory.id}`, async () => {
             // Older exports + hand-edited dumps can omit sessionIds.
@@ -703,6 +725,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               else indexMems.set(restored, getSearchIndex().watchRevision(restored.id));
             });
           }),
+          cleanRevision === undefined ? IMPORT_CHUNK_SIZE : MEMORY_WRITE_CHUNK_SIZE,
         );
 
         if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {

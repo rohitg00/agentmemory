@@ -13,6 +13,7 @@ engine:
     iii-worker-manager:
       host: 127.0.0.1
       port: 49134
+      worker_name_conflict: wait
 containers:
   state:
     worker: package://api.workers.iii.dev/state

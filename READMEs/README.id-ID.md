@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 tool MCP" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 hook otomatis" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 DB eksternal" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,900+ pengujian lolos" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="6,000+ pengujian lolos" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -442,7 +442,7 @@ Gunakan perintah pemeliharaan saat Anda sengaja ingin memperbarui runtime lokal 
 npx -y @agentmemory/agentmemory@latest upgrade
 ```
 
-Perintah ini memperbarui runtime lokal dan dapat memperbarui dependensi JavaScript dalam direktori kerja. Cadangkan data dan baca [panduan upgrade](../docs/upgrades/iii-0.25.md) sebelum memperbarui instalasi yang ada.
+Perintah ini memperbarui runtime lokal dan dapat memperbarui dependensi JavaScript dalam direktori kerja. Cadangkan data dan baca [panduan upgrade](../docs/upgrades/iii-0.27.md) sebelum memperbarui instalasi yang ada.
 
 ### Claude Code (satu blok, tempel saja)
 
@@ -646,7 +646,7 @@ npm install && npm run build && npm start
 
 ### Windows
 
-agentmemory berjalan di Windows 10/11. WSL2 mengikuti jalur Linux dan dapat memasang engine yang dipatok secara otomatis. Pada Windows native, pasang biner iii-engine v0.25.1 yang dipatok secara manual: unduh arsip yang sesuai dari [halaman rilis iii v0.25.1](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.25.1), verifikasi checksum, lalu letakkan `iii.exe` di `PATH` (misalnya `%USERPROFILE%\.local\bin\iii.exe`). CLI tidak mengekstrak ZIP Windows secara otomatis.
+agentmemory berjalan di Windows 10/11. WSL2 mengikuti jalur Linux dan dapat memasang engine yang dipatok secara otomatis. Pada Windows native, pasang biner iii-engine v0.27.1 yang dipatok secara manual: unduh arsip yang sesuai dari [halaman rilis iii v0.27.1](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.27.1), verifikasi checksum, lalu letakkan `iii.exe` di `PATH` (misalnya `%USERPROFILE%\.local\bin\iii.exe`). CLI tidak mengekstrak ZIP Windows secara otomatis.
 
 Wiring MCP otomatis di Windows native hanya mendukung `agentmemory connect copilot-cli`. Untuk agen Windows native lainnya, gunakan blok MCP manual dari [Agen lainnya](#other-agents). Jalankan `connect` di WSL hanya jika agen target juga dipasang di lingkungan WSL yang sama.
 
@@ -658,7 +658,7 @@ npx -y @agentmemory/agentmemory@latest mcp
 npx -y @agentmemory/mcp
 ```
 
-Jalankan `agentmemory doctor` atau restart dengan `--verbose`. Jika port default terpakai, gunakan `--port <N>` atau `--instance <N>`. Lihat [panduan upgrade](../docs/upgrades/iii-0.25.md) untuk kompatibilitas dan pemulihan.
+Jalankan `agentmemory doctor` atau restart dengan `--verbose`. Jika port default terpakai, gunakan `--port <N>` atau `--instance <N>`. Lihat [panduan upgrade](../docs/upgrades/iii-0.27.md) untuk kompatibilitas dan pemulihan.
 
 ---
 
@@ -1263,7 +1263,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,900+ tests
+npm test                  # 6,000+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

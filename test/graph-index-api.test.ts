@@ -4,7 +4,7 @@ import { checkAuth } from "../src/triggers/api.js";
 
 function setup(result: unknown = { success: true, state: "building", jobId: "job" }) {
   const handlers = new Map<string, (data: any) => Promise<any>>();
-  const sdk = { registerFunction: (id: string, fn: (data: any) => Promise<any>) => handlers.set(id, fn), registerTrigger: vi.fn(), trigger: vi.fn(async () => result) };
+  const sdk = { registerFunction: (id: string, fn: (data: any) => Promise<any>) => handlers.set(id, fn), observe: vi.fn(() => ({ ready: async () => {} })), trigger: vi.fn(async () => result) };
   registerGraphIndexApi(sdk as never, "profile-secret", checkAuth);
   const request = (command: string, body?: unknown, authorization = "Bearer profile-secret", method = command === "status" ? "GET" : "POST") =>
     handlers.get(`api::graph-index-${command}`)!({ method, body, headers: { authorization } });

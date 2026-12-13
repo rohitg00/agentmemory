@@ -13,7 +13,7 @@ function mockSdk() {
     registerFunction: (idOrOpts: string | { id: string }, handler: Function) => {
       functions.set(typeof idOrOpts === "string" ? idOrOpts : idOrOpts.id, handler);
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (input: { function_id: string }) => {
       triggered.push(input.function_id);
       return { slots: [] };

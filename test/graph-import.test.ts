@@ -55,7 +55,7 @@ function mockKV() {
 
 type MockSdk = {
   registerFunction: (id: string, handler: Function) => void;
-  registerTrigger: () => void;
+  observe: () => { ready: () => Promise<void> };
   trigger: (input: { function_id: string; payload?: unknown }) => Promise<unknown>;
 };
 
@@ -65,7 +65,7 @@ function mockSdk(): MockSdk {
     registerFunction: (id: string, handler: Function) => {
       fns.set(id, handler);
     },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (input: { function_id: string; payload?: unknown }) => {
       const fn = fns.get(input.function_id);
       if (!fn) throw new Error(`missing handler: ${input.function_id}`);

@@ -20,7 +20,7 @@ function rig() {
   const fns = new Map<string, Handler>();
   const sdk = {
     registerFunction: (id: string | { id: string }, h: Handler) => fns.set(typeof id === "string" ? id : id.id, h),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async ({ function_id: id, payload }: { function_id: string; payload: StatePayload }): Promise<unknown> => {
       if (!id.startsWith("state::")) return fns.get(id)?.(payload);
       const rows = store.get(payload.scope) ?? new Map<string, unknown>();

@@ -31,7 +31,7 @@ async function setup(seed: Record<string, Record<string, unknown>>) {
   const handlers = new Map<string, Handler>();
   const sdk = {
     registerFunction: (id: string, fn: Handler) => handlers.set(id, fn),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: vi.fn(async () => ({})),
     on: () => {},
   };

@@ -4,7 +4,7 @@ Pattern: send hook-style observations during a coding session, then ask
 agentmemory to render the most relevant context back at a fixed token budget.
 
 Prerequisites:
-    pip install iii-sdk==0.25.1
+    pip install iii-sdk==0.27.1
     npx -y @agentmemory/agentmemory
 
 Run:
@@ -37,7 +37,7 @@ def main() -> None:
         ]
 
         for hook_type, data in observations:
-            iii.trigger(
+            iii.call(
                 {
                     "function_id": "mem::observe",
                     "payload": {
@@ -51,7 +51,7 @@ def main() -> None:
                 }
             )
 
-        context = iii.trigger(
+        context = iii.call(
             {
                 "function_id": "mem::context",
                 "payload": {

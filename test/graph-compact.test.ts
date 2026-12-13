@@ -267,7 +267,7 @@ describe("compactGraphProvenance", () => {
           typeof idOrOpts === "string" ? idOrOpts : idOrOpts.id,
           handler,
         ),
-      registerTrigger: () => {},
+      observe: () => ({ ready: async () => {} }),
     };
     registerGraphFunction(
       sdk as never,
@@ -444,7 +444,7 @@ describe("chunked compaction", () => {
           typeof idOrOpts === "string" ? idOrOpts : idOrOpts.id,
           handler,
         ),
-      registerTrigger: () => {},
+      observe: () => ({ ready: async () => {} }),
     };
     registerGraphFunction(
       sdk as never,
@@ -486,7 +486,7 @@ function registerCompact(kv: KV) {
   const sdk = {
     registerFunction: (idOrOpts: string | { id: string }, handler: Function) =>
       functions.set(typeof idOrOpts === "string" ? idOrOpts : idOrOpts.id, handler),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
   };
   registerGraphFunction(
     sdk as never,
@@ -572,7 +572,7 @@ describe("api::graph-compact responses", () => {
     const fns = new Map<string, Function>();
     const sdk = {
       registerFunction: (id: string, h: Function) => fns.set(id, h),
-      registerTrigger: () => {},
+      observe: () => ({ ready: async () => {} }),
       trigger,
     };
     registerApiTriggers(sdk as never, mockKV() as never);

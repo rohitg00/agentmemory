@@ -66,7 +66,7 @@ function mockSdk(opts?: { rejectFor?: string }) {
   return {
     sdk: {
       registerFunction: (id: string, handler: StoppedHandler) => handlers.set(id, handler),
-      registerTrigger: () => {},
+      observe: () => ({ ready: async () => {} }),
       trigger,
     },
     handlers,

@@ -50,9 +50,9 @@ export function collectRestEndpoints(...texts: string[]): { path: string; method
   const sources = texts.map((text, index) => ts.createSourceFile(`source-${index}.ts`, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS));
   const constants = stringConstants(sources);
   function visit(node: ts.Node): void {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerTrigger") {
-      const registration = node.arguments[0];
-      if (registration && ts.isObjectLiteralExpression(registration) && literal(property(registration, "type")) === "http") {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "observeHttpRoute") {
+      const registration = node.arguments[1];
+      if (registration && ts.isObjectLiteralExpression(registration)) {
         const config = property(registration, "config");
         if (config && ts.isObjectLiteralExpression(config)) {
           const value = property(config, "api_path");

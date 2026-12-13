@@ -18,7 +18,7 @@ beforeEach(async () => {
   await writeFile(join(dir, "workspaces.json"), JSON.stringify({ principals: [{ id: "alice", tokenSha256 }] }));
   registerWorkspaceMcp({
     registerFunction: (_: string, fn: typeof invoke) => { invoke = fn; },
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger,
   } as never, randomBytes(32).toString("hex"));
 });

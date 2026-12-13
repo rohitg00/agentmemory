@@ -195,6 +195,8 @@ export async function composeCall<T>(
 }
 
 async function composeCallWithClient<T>(options: ComposeCallOptions, register: typeof registerWorker): Promise<T> {
+  // An explicit timeout covers connection, retries and the RPC together.
+  const deadline = options.timeoutMs === undefined ? Infinity : performance.now() + options.timeoutMs;
   const client = register(options.engineUrl, {
     workerName: "agentmemory-cli",
     namespace: options.namespace,
@@ -203,21 +205,24 @@ async function composeCallWithClient<T>(options: ComposeCallOptions, register: t
     enableMetricsReporting: false,
   });
   try {
-    const connectionDeadline = Date.now() + 8_000;
-    while (client.getConnectionState() !== "connected" && Date.now() < connectionDeadline) {
+    const connectionDeadline = Math.min(deadline, performance.now() + 8_000);
+    while (client.getConnectionState() !== "connected") {
       const fatal = client.getFatalError();
       if (fatal) throw fatal;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      const remaining = Math.ceil(connectionDeadline - performance.now());
+      if (remaining <= 0) throw new Error("Could not connect the Compose control client to its instance engine.");
+      await new Promise((resolve) => setTimeout(resolve, Math.min(50, remaining)));
     }
-    if (client.getConnectionState() !== "connected") throw new Error("Could not connect the Compose control client to its instance engine.");
-    const deadline = Date.now() + 8_000;
+    const retryDeadline = Math.min(deadline, performance.now() + 8_000);
     let lastError: unknown;
-    while (Date.now() < deadline) {
+    while (performance.now() < retryDeadline) {
+      const timeoutMs = options.timeoutMs === undefined ? 30_000 : Math.ceil(deadline - performance.now());
+      if (timeoutMs <= 0) break;
       try {
-        const result = await client.trigger<T & { status?: string; error?: { code?: string; message?: string } }>({
+        const result = await client.trigger<{ file: string }, T & { status?: string; error?: { code?: string; message?: string } }>({
           function_id: options.functionId,
           payload: { file: options.file },
-          timeoutMs: options.timeoutMs ?? 30_000,
+          timeoutMs,
         });
         if (result && typeof result === "object" && result.status === "failed") {
           const detail = result.error?.message ?? result.error?.code ?? "unknown Compose failure";
@@ -227,7 +232,9 @@ async function composeCallWithClient<T>(options: ComposeCallOptions, register: t
       } catch (err) {
         lastError = err;
         if (err && typeof err === "object" && "retryable" in err && (err as { retryable?: boolean }).retryable === false) throw err;
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        const remaining = Math.ceil(retryDeadline - performance.now());
+        if (remaining <= 0) break;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(150, remaining)));
       }
     }
     throw lastError ?? new Error("Compose daemon did not accept the control connection.");

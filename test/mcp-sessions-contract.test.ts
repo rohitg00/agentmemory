@@ -19,7 +19,7 @@ function setup() {
   const kv = new InMemoryKV(undefined);
   const sdk = {
     registerFunction: (id: string, handler: Handler) => handlers.set(id, handler),
-    registerTrigger: () => {}, on: () => {},
+    observe: () => ({ ready: async () => {} }), on: () => {},
     trigger: async ({ function_id, payload }: { function_id: string; payload: unknown }) => {
       const handler = handlers.get(function_id);
       if (!handler) throw new Error(`Missing function ${function_id}`);

@@ -56,6 +56,7 @@ export class LiveEventsHub {
     for (const listener of eventListeners) {
       try { listener(event); } catch { /* observers must not break event delivery */ }
     }
+    if (!this.writers.size) return;
     const frame = formatSseFrame(event);
     for (const writer of this.writers) {
       if (writer.destroyed || writer.writableLength > MAX_BUFFERED_BYTES) {

@@ -238,7 +238,7 @@ describe("REST errors name the real cause", () => {
     triggered.length = 0;
     const sdk = {
       registerFunction: (id: string, fn: Handler) => handlers.set(id, fn),
-      registerTrigger: () => {},
+      observe: () => ({ ready: async () => {} }),
       trigger: vi.fn(async (input: { function_id: string; payload: unknown }) => {
         triggered.push(input);
         throw fail(input.function_id);

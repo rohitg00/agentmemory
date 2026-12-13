@@ -69,7 +69,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,900+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="6,000+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -442,7 +442,7 @@ npx -y @agentmemory/agentmemory@latest import-jsonl ~/.claude/projects/-my-proje
 npx -y @agentmemory/agentmemory@latest upgrade
 ```
 
-यह लोकल रनटाइम अपडेट करता है और वर्तमान कार्य डायरेक्टरी की JavaScript निर्भरताएँ भी बदल सकता है। डेटा का बैकअप लें और मौजूदा इंस्टॉलेशन अपडेट करने से पहले [अपग्रेड गाइड](../docs/upgrades/iii-0.25.md) पढ़ें।
+यह लोकल रनटाइम अपडेट करता है और वर्तमान कार्य डायरेक्टरी की JavaScript निर्भरताएँ भी बदल सकता है। डेटा का बैकअप लें और मौजूदा इंस्टॉलेशन अपडेट करने से पहले [अपग्रेड गाइड](../docs/upgrades/iii-0.27.md) पढ़ें।
 
 ### Claude Code (एक block, paste करें)
 
@@ -646,7 +646,7 @@ npm install && npm run build && npm start
 
 ### Windows
 
-agentmemory Windows 10/11 पर चलता है। WSL2 Linux path अपनाता है और pinned engine को automatically install कर सकता है। Native Windows पर pinned iii-engine v0.25.1 binary manually install करें: [iii v0.25.1 release page](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.25.1) से सही archive download करें, checksum verify करें और `iii.exe` को `PATH` में रखें (उदाहरण: `%USERPROFILE%\.local\bin\iii.exe`)। CLI Windows ZIP को automatically extract नहीं करता।
+agentmemory Windows 10/11 पर चलता है। WSL2 Linux path अपनाता है और pinned engine को automatically install कर सकता है। Native Windows पर pinned iii-engine v0.27.1 binary manually install करें: [iii v0.27.1 release page](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.27.1) से सही archive download करें, checksum verify करें और `iii.exe` को `PATH` में रखें (उदाहरण: `%USERPROFILE%\.local\bin\iii.exe`)। CLI Windows ZIP को automatically extract नहीं करता।
 
 Native Windows में automated MCP wiring केवल `agentmemory connect copilot-cli` को support करती है। अन्य native Windows agents के लिए [Other agents](#other-agents) वाला manual MCP block इस्तेमाल करें। `connect` को WSL में तभी चलाएँ जब target agent भी उसी WSL environment में installed हो।
 
@@ -658,7 +658,7 @@ npx -y @agentmemory/agentmemory@latest mcp
 npx -y @agentmemory/mcp
 ```
 
-`agentmemory doctor` चलाएँ या `--verbose` के साथ रीस्टार्ट करें। डिफ़ॉल्ट पोर्ट व्यस्त हों तो `--port <N>` या `--instance <N>` इस्तेमाल करें। अनुकूलता और recovery के लिए [अपग्रेड गाइड](../docs/upgrades/iii-0.25.md) देखें।
+`agentmemory doctor` चलाएँ या `--verbose` के साथ रीस्टार्ट करें। डिफ़ॉल्ट पोर्ट व्यस्त हों तो `--port <N>` या `--instance <N>` इस्तेमाल करें। अनुकूलता और recovery के लिए [अपग्रेड गाइड](../docs/upgrades/iii-0.27.md) देखें।
 
 ---
 
@@ -1263,7 +1263,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,900+ tests
+npm test                  # 6,000+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

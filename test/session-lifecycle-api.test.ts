@@ -65,7 +65,7 @@ function makeHarness(sessionRows: Array<[string, unknown]> = []) {
   };
   const sdk = {
     registerFunction: (id: string, handler: Function) => functions.set(id, handler),
-    registerTrigger: vi.fn(),
+    observe: vi.fn(() => ({ ready: async () => {} })),
     trigger,
   };
 

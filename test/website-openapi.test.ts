@@ -108,6 +108,9 @@ describe("website OpenAPI description", () => {
     expect(mcp.get.responses["405"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
     expect(mcp.post.responses["401"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } }));
     expect(spec.paths["/agentmemory/viewer"].get.responses["404"]).toMatchObject({ content: { "text/html": {} } });
+    expect(spec.paths["/agentmemory/viewer/events"].get.responses["200"]).toEqual({
+      description: "OK", content: { "text/event-stream": { schema: { type: "string" } } },
+    });
     expect(spec.paths["/agentmemory/health"].get.security).toBeUndefined();
     expect(spec.paths["/agentmemory/health"].get.responses).not.toHaveProperty("415");
     expect(spec.paths["/agentmemory/memories/{id}"].get.parameters).toEqual(
@@ -138,7 +141,7 @@ describe("website OpenAPI description", () => {
             const result = await sdk.trigger({ function_id: "mem::demo", payload: { name: body.name, limit } });
             return { status_code: 201, body: result };
           });
-          sdk.registerTrigger({ type: "http", function_id: "api::demo", config: { api_path: "/agentmemory/demo/:id", http_method: "POST" } });
+          observeHttpRoute(sdk, { function_id: "api::demo", config: { api_path: "/agentmemory/demo/:id", http_method: "POST" } });
         }
         `,
       );

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["iii-sdk==0.25.1", "numpy==2.5.5", "onnxruntime==1.32.0", "tokenizers==0.22.2"]
+# dependencies = ["iii-sdk==0.27.1", "numpy==2.5.5", "onnxruntime==1.32.0", "tokenizers==0.22.2"]
 # ///
 """Embed authorized workspace text with a local, pinned CPU model."""
 

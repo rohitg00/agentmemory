@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { formatSseFrame, LiveEventsHub, type LiveEventWriter } from "../src/viewer/live-events.js";
+import { formatSseFrame, LiveEventsHub, onLiveEvent, type LiveEventWriter } from "../src/viewer/live-events.js";
 
 class Writer extends EventEmitter {
   writableLength = 0;
@@ -37,6 +37,22 @@ describe("LiveEventsHub", () => {
     hub.emit({ id: "e2", type: "session.updated", data: {} });
     expect(hub.stats()).toMatchObject({ subscribers: 0, dropped: 1 });
     vi.useRealTimers();
+  });
+
+  it("keeps local listeners and timestamps without encoding a frame for an empty hub", () => {
+    const hub = new LiveEventsHub();
+    const encode = vi.fn(() => ({}));
+    const listener = vi.fn();
+    const detach = onLiveEvent(listener);
+    const event = { id: "e3", type: "memory.created", data: { toJSON: encode } };
+    try {
+      hub.emit(event);
+      expect(listener).toHaveBeenCalledWith(event);
+      expect(encode).not.toHaveBeenCalled();
+      expect(hub.stats()).toMatchObject({ eventsSent: 0, lastEventAt: expect.any(Number) });
+    } finally {
+      detach();
+    }
   });
 
   it("caps the subscriber set at 32", () => {

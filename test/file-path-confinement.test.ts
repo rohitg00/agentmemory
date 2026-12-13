@@ -34,7 +34,7 @@ function mockSdk() {
   const fns = new Map<string, Function>();
   return {
     registerFunction: (id: string, h: Function) => fns.set(id, h),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (input: { function_id: string; payload?: unknown }) => {
       const fn = fns.get(input.function_id);
       return fn ? fn(input.payload) : { success: true };

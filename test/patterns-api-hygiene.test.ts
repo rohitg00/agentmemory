@@ -22,7 +22,7 @@ function mockSdk() {
   return {
     registerFunction: (id: string, h: (payload: unknown) => Promise<unknown>) =>
       fns.set(id, h),
-    registerTrigger: () => {},
+    observe: () => ({ ready: async () => {} }),
     trigger: async (input: { function_id: string; payload?: unknown }) =>
       fns.get(input.function_id)?.(input.payload),
     _fns: fns,

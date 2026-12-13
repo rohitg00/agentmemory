@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["iii-sdk==0.25.1"]
+# dependencies = ["iii-sdk==0.27.1"]
 # ///
 """Record a decision and its next step as one searchable AgentMemory note."""
 
@@ -33,7 +33,7 @@ def main() -> None:
 
         separator = "\nNext step: "
         content = decision + separator + next_step
-        preview = await worker.trigger_async({
+        preview = await worker.call_async({
             "function_id": "mem::privacy",
             "payload": {"input": content},
         })
@@ -41,7 +41,7 @@ def main() -> None:
         if preview["output"].count(separator) != content.count(separator):
             return {"error": "privacy redaction would remove a handoff separator"}
 
-        result = await worker.trigger_async({
+        result = await worker.call_async({
             "function_id": "mem::remember",
             "payload": {
                 "project": project,

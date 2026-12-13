@@ -97,7 +97,10 @@ class SourceIndex {
         for (const declaration of statement.declarationList.declarations) {
           if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue;
           const initializer = unwrap(declaration.initializer);
-          if (isFunctionLike(initializer) && !this.functions.has(declaration.name.text)) this.functions.set(declaration.name.text, initializer);
+          const handler = ts.isCallExpression(initializer) && ts.isIdentifier(initializer.expression) && initializer.expression.text === "http"
+            ? initializer.arguments[0]
+            : initializer;
+          if (handler && isFunctionLike(handler) && !this.functions.has(declaration.name.text)) this.functions.set(declaration.name.text, handler);
           if (!this.constants.has(declaration.name.text)) this.constants.set(declaration.name.text, initializer);
         }
       }
@@ -551,16 +554,15 @@ function collect(index: SourceIndex): { routes: Route[]; handlers: Map<string, t
     const [dir, file, ...nested] = source.fileName.split(/[\\/]/);
     if (!ROUTE_DIRS.includes(dir) || !file || nested.length > 0) continue;
     const visit = (node: ts.Node): void => {
-      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-        const method = node.expression.name.text;
+      if (ts.isCallExpression(node)) {
         const [first, second] = node.arguments;
-        if (method === "registerFunction" && first && second) {
+        if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerFunction" && first && second) {
           const id = index.stringConstant(first);
           if (id) handlers.set(id, resolveHandler(index, second));
         }
-        if (method === "registerTrigger" && first && ts.isObjectLiteralExpression(first) && literal(property(first, "type")) === "http") {
-          const config = property(first, "config");
-          const functionId = index.stringConstant(property(first, "function_id"));
+        if (ts.isIdentifier(node.expression) && node.expression.text === "observeHttpRoute" && second && ts.isObjectLiteralExpression(second)) {
+          const config = property(second, "config");
+          const functionId = index.stringConstant(property(second, "function_id"));
           if (config && ts.isObjectLiteralExpression(config) && functionId) {
             const path = index.stringConstant(property(config, "api_path"));
             const middleware = index.stringList(property(config, "middleware_function_ids"));

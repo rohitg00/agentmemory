@@ -75,7 +75,7 @@ npm run eval:lifecycle
 npm run eval:recall
 ```
 
-These commands run locally without model API keys. The HTTP adapter and lifecycle suite require an installed **iii 0.25.1** binary, matching the version pinned by the CLI. Set `AGENTMEMORY_EVAL_III` to its absolute path, or use the binary installed by AgentMemory at `~/.agentmemory/bin/iii`.
+These commands run locally without model API keys. The HTTP adapter and lifecycle suite require an installed **iii 0.27.1** binary, matching the version pinned by the CLI. Set `AGENTMEMORY_EVAL_III` to its absolute path, or use the binary installed by AgentMemory at `~/.agentmemory/bin/iii`.
 
 The live adapter uses a temporary home, state directory and port block with the built CLI. The sandbox excludes provider credentials and disables automatic compression, consolidation and graph extraction. `AGENTMEMORY_EVAL_KEEP=1` preserves scratch files for diagnosis. Cleanup still stops the daemon. Run these checks with permission to bind local ports. Avoid using a personal memory store for tests.
 
@@ -386,7 +386,7 @@ For the full reader run on Linux or macOS with Node 22, provide `OPENAI_API_KEY`
 npm run eval:personamem           # all 589 questions in the official 32k split
 ```
 
-The command builds AgentMemory, installs checksum-verified iii 0.25.1 if absent, and downloads and verifies both PersonaMem files on first use. Use `AGENTMEMORY_EVAL_III` to point to an existing pinned binary, and `-- --offline` to use cached data without downloading it. `OPENAI_BASE_URL` can select an OpenAI-compatible endpoint. The default reader is `gpt-4o-mini-2024-07-18`; override it with `-- --reader-model MODEL`. No second model or judge API key is needed.
+The command builds AgentMemory, installs checksum-verified iii 0.27.1 if absent, and downloads and verifies both PersonaMem files on first use. Use `AGENTMEMORY_EVAL_III` to point to an existing pinned binary, and `-- --offline` to use cached data without downloading it. `OPENAI_BASE_URL` can select an OpenAI-compatible endpoint. The default reader is `gpt-4o-mini-2024-07-18`; override it with `-- --reader-model MODEL`. No second model or judge API key is needed.
 
 - Select `-- --split 128k` or `-- --split 1M` to run all questions in that context-length split instead. The split and both immutable file digests are recorded; compare scores for the same split. Larger splits can take substantially longer. `--limit N` runs a non-comparable development subset.
 - The harness uses the original [bowen-upenn/PersonaMem dataset](https://huggingface.co/datasets/bowen-upenn/PersonaMem/tree/a8076d5608c93ba2a28983cd78aa99b01a163ae7) (not v2 or v3). It follows the upstream question-specific history cutoff, ingests consecutive four-message chunks into an isolated AgentMemory sandbox, and retrieves the top 10 chunks by default (`--k` changes this). Only questions sharing the exact history prefix share a sandbox. The reader gets those chunks in original order and the published choices, not the gold answer or later history.
