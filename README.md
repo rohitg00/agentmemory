@@ -73,8 +73,13 @@
 </p>
 
 <p align="center">
-  <a href="assets/demo.gif">
-    <img src="assets/demo.gif" alt="AgentMemory viewer: memories, knowledge graph, sessions and replay in dark and light themes" width="960" />
+  <a href="assets/demo.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="website/public/demo-light-poster.jpg" />
+      <source media="(prefers-reduced-motion: reduce)" srcset="website/public/demo-poster.jpg" />
+      <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.gif" />
+      <img src="assets/demo.gif" alt="Search memories, inspect crystals and explore the knowledge graph in the AgentMemory viewer" width="960" />
+    </picture>
   </a>
 </p>
 

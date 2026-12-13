@@ -73,7 +73,14 @@
 </p>
 
 <p align="center">
-  <img src="../assets/demo.gif" alt="agentmemory 演示" width="720" />
+  <a href="../assets/demo.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="../website/public/demo-light-poster.jpg" />
+      <source media="(prefers-reduced-motion: reduce)" srcset="../website/public/demo-poster.jpg" />
+      <source media="(prefers-color-scheme: light)" srcset="../assets/demo-light.gif" />
+      <img src="../assets/demo.gif" alt="agentmemory 演示" width="960" />
+    </picture>
+  </a>
 </p>
 
 <p align="center">
