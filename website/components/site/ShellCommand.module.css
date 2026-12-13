@@ -31,6 +31,9 @@
   color: var(--accent-ink);
 }
 
+.command .inApp { padding-left: 0; }
+.command .inApp::before { content: none; }
+
 .command :global(.copy-label) {
   min-width: 3.6em;
   font-weight: 500;
