@@ -73,7 +73,7 @@
 </p>
 
 <p align="center">
-  <a href="assets/demo.mp4">
+  <a href="https://www.agent-memory.dev/demo.mp4">
     <picture>
       <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="website/public/demo-light-poster.jpg" />
       <source media="(prefers-reduced-motion: reduce)" srcset="website/public/demo-poster.jpg" />
