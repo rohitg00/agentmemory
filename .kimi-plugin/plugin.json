@@ -1,6 +1,6 @@
 {
   "name": "agentmemory",
-  "version": "0.9.35",
+  "version": "0.9.36",
   "description": "Save project decisions and recall them in another session through your local AgentMemory server.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/rohitg00/agentmemory",
