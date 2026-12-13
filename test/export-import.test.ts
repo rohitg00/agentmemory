@@ -621,6 +621,32 @@ describe("Export/Import Functions", () => {
     expect(await kv.get(KV.accessLog, testLesson.id)).toBeNull();
   });
 
+  it.each(["merge", "replace"])("stages recovery before inserting a lesson during %s", async (strategy) => {
+    const log = { ...testAccessLog, memoryId: testLesson.id };
+    const exportData = await sdk.trigger("mem::export", {}) as ExportData;
+    exportData.accessLogs = [log];
+    await kv.delete(KV.lessons, testLesson.id);
+    failNextWrite(KV.config);
+    await expect(sdk.trigger("mem::import", { strategy, exportData: structuredClone(exportData) }))
+      .rejects.toThrow("write failed");
+    expect(await kv.get(KV.lessons, testLesson.id)).toBeNull();
+
+    expect(await sdk.trigger("mem::import", { strategy: "skip", exportData })).toMatchObject({ success: true });
+    expect(await kv.get(KV.lessons, testLesson.id)).toEqual(testLesson);
+    expect(await kv.get(KV.accessLog, testLesson.id)).toEqual(log);
+  });
+
+  it("leaves a different local lesson untouched if staging a merge fails", async () => {
+    const exportData = await sdk.trigger("mem::export", {}) as ExportData;
+    exportData.accessLogs = [{ ...testAccessLog, memoryId: testLesson.id }];
+    const local = { ...testLesson, content: "Local revision" };
+    await kv.set(KV.lessons, local.id, local);
+    failNextWrite(KV.config);
+    await expect(sdk.trigger("mem::import", { strategy: "merge", exportData })).rejects.toThrow("write failed");
+    expect(await kv.get(KV.lessons, local.id)).toEqual(local);
+    expect(await kv.get(KV.accessLog, local.id)).toBeNull();
+  });
+
   it("does not attach history to an identical existing lesson after a rejected merge write", async () => {
     const exportData = await sdk.trigger("mem::export", {}) as ExportData;
     exportData.accessLogs = [{ ...testAccessLog, memoryId: testLesson.id }];

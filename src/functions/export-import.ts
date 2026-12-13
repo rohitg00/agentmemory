@@ -501,11 +501,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           if (existing) {
             if (pending !== receipt) return;
           } else {
-            // Skip inserts are known to be new. An overwrite must succeed before
-            // a receipt can authorize repair of a previously local record.
-            if (strategy === "skip") await kv.set(KV.config, key, receipt);
-            await write();
-            if (strategy !== "skip") await kv.set(KV.config, key, receipt);
+            // Stage recovery before changing the target. Only an identical local
+            // row would match the receipt even if its overwrite were rejected.
+            const previous = strategy === "skip" ? null : await kv.get(scope, id);
+            const identical = previous != null && stableStringify(previous) === stableStringify(row);
+            if (identical) await write();
+            await kv.set(KV.config, key, receipt);
+            if (!identical) await write();
           }
           if (strategy === "skip" && await kv.get(KV.accessLog, id)) {
             if (!existing) stats.skipped++;
