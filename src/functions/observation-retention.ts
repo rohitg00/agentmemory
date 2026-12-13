@@ -45,7 +45,7 @@ export async function expireObservations(
   kv: StateKV, sessionId: string, candidates: CompressedObservation[],
   eligible: (row: CompressedObservation, selected: CompressedObservation) => boolean,
   dryRun: boolean, afterRemoval: (row: CompressedObservation) => Promise<void>,
-  limit = Infinity,
+  limit = Infinity, retryForCap = false,
 ) {
   // Only confirmed protected rows can be replaced by a later candidate.
   // Missing, changed or unreadable rows must not increase the deletion budget.
@@ -57,10 +57,12 @@ export async function expireObservations(
       const hasSibling = captureSiblings(kv, sessionId);
       const result: CompressedObservation[] = [];
       for (const selected of candidates.slice(start, start + batchSize)) {
+        let attempted = false;
         try {
           const current = await kv.get<CompressedObservation>(KV.observations(sessionId), selected.id);
           if (current && current.id === selected.id && current.sessionId === sessionId &&
               !current.codexSource && eligible(current, selected)) {
+            attempted = true;
             if (!await expireObservation(kv, sessionId, current, dryRun, hasSibling)) continue;
             if (!dryRun) await removeExpiredIndexes(kv, sessionId, current.id);
             result.push(current);
@@ -69,6 +71,13 @@ export async function expireObservations(
           logger.warn("Observation retention failed", {
             sessionId, id: selected.id, error: err instanceof Error ? err.message : String(err),
           });
+          // Only a confirmed, unchanged survivor of the age pass counts
+          // toward the project cap. The cap pass still consumes its slot
+          // on failure so it cannot delete a higher-priority replacement.
+          if (retryForCap && attempted) {
+            const retained = await kv.get(KV.observations(sessionId), selected.id).catch(() => null);
+            if (retained && JSON.stringify(retained) === JSON.stringify(selected)) continue;
+          }
         }
         accounted.add(selected.id);
         if (--limit === 0) break;

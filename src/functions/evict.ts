@@ -143,7 +143,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
           await recordAudit(kv, "delete", "mem::evict", [row.id], {
             resource: "observation", reason, sessionId, dryRun,
           });
-        }, limit);
+        }, limit, reason === "low_importance_old_observation");
       };
 
       const configOverride = await kv

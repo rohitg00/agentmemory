@@ -1684,6 +1684,47 @@ describe("Export/Import Functions", () => {
     for (const row of rows) expect(await kv.get(KV.imageRefs, row.imageRef)).toBe(2);
   });
 
+  it.each(["once", "persistent", "unknown"])("counts an unchanged age victim toward the cap (%s)", async mode => {
+    const { sdk, kv, load } = passiveStore();
+    registerEvictFunction(sdk as never, kv as never);
+    const sessionId = testSession.id;
+    const group = KV.observations(sessionId);
+    const rows = [8, 9, 10].map(rank => ({ ...testObs, id: "obs_r" + rank, timestamp: "2020-01-01T00:00:00Z",
+      importance: rank === 8 ? 1 : rank, imageRef: "rank-" + rank }));
+    const first = rows[0];
+    expect(await load({ version: VERSION, exportedAt: testSession.startedAt, sessions: [testSession],
+      observations: { [sessionId]: rows }, memories: [], summaries: [] })).toMatchObject({ observations: 3 });
+    await kv.set(KV.config, "eviction", { staleSessionDays: 99999, lowImportanceThreshold: 3, maxObservationsPerProject: 2 });
+    for (const row of rows) await kv.set(KV.imageRefs, row.imageRef, 3);
+    const expected = { lowImportanceObs: 1, capEvictions: 0 };
+    expect(await sdk.trigger("mem::evict", { dryRun: true })).toMatchObject(expected);
+    const { list, delete: remove, get, set } = kv;
+    const audits: string[] = [];
+    kv.set = async (scope, key, data) => {
+      const entry = data as { functionId?: string; targetIds: string[] };
+      if (entry?.functionId === "mem::evict") audits.push(...entry.targetIds);
+      return set(scope, key, data);
+    };
+    let attempts = 0;
+    kv.delete = async (scope, key) => {
+      if (scope === group && key === first.id && (++attempts === 1 || mode === "persistent")) {
+        if (mode === "unknown") kv.get = async (s, k) => {
+          if (s === group && k === first.id) throw Error("deletion status unknown");
+          return get(s, k);
+        };
+        throw Error("not deleted");
+      }
+      return remove(scope, key);
+    };
+    const removed = mode === "once";
+    expect(await sdk.trigger("mem::evict", {})).toMatchObject({ lowImportanceObs: 0, capEvictions: removed ? 1 : 0 });
+    expect(await kv.listKeys(group)).toEqual((removed ? rows.slice(1) : rows).map(row => row.id));
+    expect(audits).toEqual(removed ? [first.id] : []);
+    expect(await get(KV.imageRefs, first.imageRef)).toBe(removed ? 2 : 3);
+    expect(getSearchIndex().has(first.id)).toBe(!removed);
+    expect(await lookupObservationSession(kv as never, first.id)).toBe(removed ? null : sessionId);
+  });
+
   it.each(["overlap", "missing", "read", "ack", "low ack"])("never over-evicts a stale batch (%s)", async mode => {
     const { sdk, kv, load } = passiveStore();
     registerEvictFunction(sdk as never, kv as never);
