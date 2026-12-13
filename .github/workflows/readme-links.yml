@@ -36,7 +36,9 @@ jobs:
         run: |
           git ls-files -z ':(icase,glob)**/readme*.md' |
             xargs -0 "$RUNNER_TEMP/lychee" --offline --include-fragments --no-progress --
+      # npm blocks hosted runners on package pages. Its registry still returns 404 for missing packages.
       - name: Check public destinations
         run: |
           git ls-files -z ':(icase,glob)**/readme*.md' |
-            xargs -0 "$RUNNER_TEMP/lychee" --exclude-all-private --no-progress --max-concurrency 6 --max-retries 2 --
+            xargs -0 "$RUNNER_TEMP/lychee" --exclude-all-private --no-progress --max-concurrency 6 --max-retries 2 \
+              --remap "^https://(?:www[.])?npmjs[.]com/package/((?:@[^/]+/)?[^/]+)$ https://registry.npmjs.org/\$1/latest" --
