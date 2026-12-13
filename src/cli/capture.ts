@@ -18,6 +18,7 @@ function headers(secret?: string): Record<string, string> {
 async function serverCapture(base: string, secret?: string): Promise<unknown> {
   try {
     const res = await fetch(`${base}/agentmemory/capture?limit=20`, {
+      redirect: "error",
       headers: headers(secret),
       signal: AbortSignal.timeout(5000),
     });
@@ -38,6 +39,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   const drainDir = (target?: string): Promise<DrainResult> =>
     drainSpool(options.base, async (record: SpoolRecord) => {
       const res = await fetch(`${options.base}/agentmemory/observe`, {
+        redirect: "error",
         method: "POST",
         headers: headers(options.secret),
         body: JSON.stringify({ ...record.body, eventId: record.eventId }),

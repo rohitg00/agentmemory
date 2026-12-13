@@ -206,16 +206,22 @@ test('explains an offline server and a rejected secret', async () => {
   }
 })
 
-test('never sends the secret to a remote host over plain HTTP', async () => {
+test('refuses remote HTTP with and without credentials', async () => {
+  const oldSecret = process.env.AGENTMEMORY_SECRET
   const server = fakeServer(() => ({ status: 200, body: {} }))
   try {
-    const worker = await mountWorker(main, { host: host({ url: 'http://memory.example.com:3111/' }) })
-    const status = await worker.request('memory.status')
-    assert.equal(status.state, 'refused')
-    assert.equal(status.url, 'http://memory.example.com:3111')
-    assert.equal(server.calls.length, 0)
-    await worker.deactivate()
+    for (const secret of ['test-secret', '']) {
+      process.env.AGENTMEMORY_SECRET = secret
+      const worker = await mountWorker(main, { host: host({ url: 'http://memory.example.com:3111/' }) })
+      const status = await worker.request('memory.status')
+      assert.equal(status.state, 'refused')
+      assert.equal(status.url, 'http://memory.example.com:3111')
+      assert.equal(server.calls.length, 0)
+      await worker.deactivate()
+    }
   } finally {
+    if (oldSecret === undefined) delete process.env.AGENTMEMORY_SECRET
+    else process.env.AGENTMEMORY_SECRET = oldSecret
     server.restore()
   }
 })

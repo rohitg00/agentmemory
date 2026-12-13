@@ -69,7 +69,7 @@ The conversation continues when the daemon is unavailable. Explicit save/search 
 | `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` | `5242880` | Queue size limit |
 | `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` | `168` | Maximum queued-event age |
 
-Export remote URL and credentials in the environment that starts OMP. Bearer credentials require HTTPS for non-loopback hosts; redirects are refused. Reconnect with `--with-mcp` after moving or upgrading the installed npm package so its runtime path stays current.
+Export remote URL and credentials in the environment that starts OMP. Remote connections require HTTPS even without a bearer token. The extension refuses redirects. Reconnect with `--with-mcp` after moving or upgrading the installed npm package so its runtime path stays current.
 
 To remove the connector installation, remove its directory from OMP's `extensions` array and then remove the copied `agentmemory` directory. Restart OMP. Existing user MCP entries and stored memories are independent.
 

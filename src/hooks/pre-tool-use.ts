@@ -121,6 +121,7 @@ async function main() {
 
   try {
     const res = await fetch(`${REST_URL}/agentmemory/enrich`, {
+      redirect: "error",
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({

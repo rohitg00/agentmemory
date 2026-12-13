@@ -29,6 +29,7 @@ function authOf(init?: RequestInit): string | null {
 function recordFetch() {
   const calls: Array<{ url: string; auth: string | null }> = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
+    expect(init?.redirect).toBe("error");
     calls.push({ url: String(url), auth: authOf(init) });
     return new Response(JSON.stringify({ tools: [] }), { headers: { "content-type": "application/json" } });
   }));
@@ -91,7 +92,8 @@ describe("shared secret transport rule", () => {
   it("keeps the secret for HTTPS and loopback, and sends nothing without a secret", () => {
     expect(bearerHeaders(HTTPS, { AGENTMEMORY_SECRET: BEARER })).toEqual({ Authorization: `Bearer ${BEARER}` });
     expect(bearerHeaders(LOOPBACK, { AGENTMEMORY_SECRET: BEARER })).toEqual({ Authorization: `Bearer ${BEARER}` });
-    expect(bearerHeaders(LAN, {})).toEqual({});
+    expect(bearerHeaders(HTTPS, {})).toEqual({});
+    expect(() => bearerHeaders(LAN, {})).toThrow(InsecureSecretTransportError);
   });
 });
 
@@ -133,16 +135,11 @@ describe("MCP rest proxy", () => {
     expect(calls.map((c) => c.auth)).toEqual([`Bearer ${BEARER}`, `Bearer ${BEARER}`]);
   });
 
-  it("keeps a no-secret LAN server working", async () => {
+  it("refuses remote HTTP even without a secret", async () => {
     const calls = recordFetch();
     vi.stubEnv("AGENTMEMORY_URL", LAN);
-    const handle = await resolveHandle();
-    if (handle.mode !== "proxy") throw new Error("expected proxy mode");
-    await handle.call("/agentmemory/sessions");
-    expect(calls).toEqual([
-      { url: `${LAN}/agentmemory/livez`, auth: null },
-      { url: `${LAN}/agentmemory/sessions`, auth: null },
-    ]);
+    await expect(resolveHandle()).rejects.toThrow(InsecureSecretTransportError);
+    expect(calls).toEqual([]);
   });
 });
 
@@ -163,11 +160,11 @@ describe("plugin bridge", () => {
     expect(calls.map((c) => c.auth)).toEqual([`Bearer ${BEARER}`]);
   });
 
-  it("keeps a no-secret LAN server working", async () => {
+  it("refuses remote HTTP even without a secret", () => {
     const calls = recordFetch();
     vi.stubEnv("AGENTMEMORY_URL", LAN);
-    await createPluginBridge()("tools/list", {});
-    expect(calls).toEqual([{ url: `${LAN}/agentmemory/mcp/tools`, auth: null }]);
+    expect(() => createPluginBridge()).toThrow(InsecureSecretTransportError);
+    expect(calls).toEqual([]);
   });
 });
 
@@ -178,7 +175,7 @@ describe("filesystem watcher", () => {
   it("refuses to start with a secret and a plain-HTTP LAN URL", () => {
     const calls = recordFetch();
     expect(() => new FilesystemWatcher({ roots: [home], baseUrl: LAN, secret: BEARER, logger })).toThrow(
-      /Refusing to send AGENTMEMORY_SECRET over plain HTTP to http:\/\/192\.168\.1\.231:47311/,
+      /Refusing to send memory data or credentials over plain HTTP to http:\/\/192\.168\.1\.231:47311/,
     );
     expect(calls).toEqual([]);
   });
@@ -189,10 +186,10 @@ describe("filesystem watcher", () => {
     expect(calls.map((c) => c.auth)).toEqual([`Bearer ${BEARER}`]);
   });
 
-  it("keeps a no-secret LAN server working", async () => {
+  it("refuses remote HTTP even without a secret", () => {
     const calls = recordFetch();
-    await new FilesystemWatcher({ roots: [home], baseUrl: LAN, logger }).emit(event);
-    expect(calls).toEqual([{ url: `${LAN}/agentmemory/observe`, auth: null }]);
+    expect(() => new FilesystemWatcher({ roots: [home], baseUrl: LAN, logger })).toThrow("https://");
+    expect(calls).toEqual([]);
   });
 });
 
@@ -214,7 +211,7 @@ describe("OpenCode capture plugin", () => {
   it("sends nothing and says why when the secret would cross plain HTTP to a LAN host", async () => {
     const { calls, messages } = await sessionCreated(LAN, BEARER);
     expect(calls).toEqual([]);
-    expect(messages.some((m) => m.includes("Refusing to send AGENTMEMORY_SECRET over plain HTTP to http://192.168.1.231:47311."))).toBe(true);
+    expect(messages.some((m) => m.includes("Refusing to send memory data or credentials over plain HTTP to http://192.168.1.231:47311."))).toBe(true);
   });
 
   it("does not log URL credentials in the refusal", async () => {
@@ -228,10 +225,9 @@ describe("OpenCode capture plugin", () => {
     expect(calls.every((c) => c.auth === `Bearer ${BEARER}`)).toBe(true);
   });
 
-  it("keeps a no-secret LAN server working", async () => {
+  it("refuses remote HTTP even without a secret", async () => {
     const { calls } = await sessionCreated(LAN, "");
-    expect(calls.length).toBeGreaterThan(0);
-    expect(calls.every((c) => c.url.startsWith(LAN) && c.auth === null)).toBe(true);
+    expect(calls).toEqual([]);
   });
 });
 
@@ -280,7 +276,7 @@ describe("CLI", () => {
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } })}\n`);
     try {
       await vi.waitFor(() => expect(output).toContain('"id":1'), { timeout: 15000, interval: 100 });
-      expect(output).not.toContain("Refusing to send AGENTMEMORY_SECRET");
+      expect(output).not.toContain("Refusing to send memory data or credentials");
     } finally {
       const exited = new Promise((done) => child.once("exit", done));
       child.kill();
@@ -291,7 +287,7 @@ describe("CLI", () => {
   it("exits with an actionable error and sends nothing when the secret would cross plain HTTP", async () => {
     const result = await status("0.0.0.0", BEARER);
     expect(result.code, result.output).toBe(1);
-    expect(result.output).toContain("Refusing to send AGENTMEMORY_SECRET over plain HTTP");
+    expect(result.output).toContain("Refusing to send memory data or credentials over plain HTTP");
     expect(result.output).toContain("Use an https:// AGENTMEMORY_URL");
     expect(result.auth).toEqual([]);
   }, 20000);
@@ -299,7 +295,7 @@ describe("CLI", () => {
   it("doctor refuses up front instead of running repairs against a refused target", async () => {
     const result = await status("0.0.0.0", BEARER, ["doctor", "--all"]);
     expect(result.code, result.output).toBe(1);
-    expect(result.output).toContain("Refusing to send AGENTMEMORY_SECRET over plain HTTP");
+    expect(result.output).toContain("Refusing to send memory data or credentials over plain HTTP");
     expect(result.auth).toEqual([]);
   }, 60000);
 
@@ -310,10 +306,11 @@ describe("CLI", () => {
     expect(sent.every((value) => value === `Bearer ${BEARER}`)).toBe(true);
   }, 20000);
 
-  it.skipIf(process.platform === "win32")("keeps a no-secret non-loopback server working", async () => {
+  it("blocks remote HTTP without a credential", async () => {
     writeFileSync(join(home, ".agentmemory", "secret"), "stored-value-must-stay-local\n");
     const result = await status("0.0.0.0", "");
-    expect(result.auth.length, result.output).toBeGreaterThan(0);
-    expect(result.auth.every((value) => value === undefined)).toBe(true);
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain("https://");
+    expect(result.auth).toEqual([]);
   }, 20000);
 });

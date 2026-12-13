@@ -84,7 +84,8 @@ function isLoopbackUrl(url) {
 }
 function secretTransportAllowed(url) {
 	try {
-		return new URL(url).protocol === "https:" || isLoopbackUrl(url);
+		const parsed = new URL(url);
+		return !parsed.username && !parsed.password && (parsed.protocol === "https:" || parsed.protocol === "http:" && isLoopbackUrl(url));
 	} catch {
 		return false;
 	}
@@ -95,16 +96,14 @@ var InsecureSecretTransportError = class extends Error {
 		try {
 			target = new URL(url).origin;
 		} catch {}
-		super(`Refusing to send AGENTMEMORY_SECRET over plain HTTP to ${target}. Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address (for example an SSH tunnel to http://localhost:3111).`);
+		super(`Refusing to send memory data or credentials over plain HTTP to ${target}. Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address (for example an SSH tunnel to http://localhost:3111).`);
 		this.name = "InsecureSecretTransportError";
 	}
 };
 function resolveClientSecret(baseUrl, env = process.env) {
+	if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
 	const fromEnv = usable(env[SECRET_KEY]);
-	if (fromEnv) {
-		if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
-		return fromEnv;
-	}
+	if (fromEnv) return fromEnv;
 	if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
 	if (!isLoopbackUrl(baseUrl)) return "";
 	return readEnvFileSecret() || readStoredSecret(env);
@@ -292,6 +291,7 @@ async function main() {
 	if (!project) return;
 	try {
 		const res = await fetch(`${REST_URL}/agentmemory/enrich`, {
+			redirect: "error",
 			method: "POST",
 			headers: authHeaders(),
 			body: JSON.stringify({

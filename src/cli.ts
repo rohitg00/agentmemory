@@ -415,6 +415,7 @@ export async function discoverViewerPort(): Promise<void> {
   if (discoveredViewerPort !== null) return;
   try {
     const res = await fetch(`${getBaseUrl()}/agentmemory/livez`, {
+      redirect: "error",
       signal: AbortSignal.timeout(1000),
     });
     if (res.ok) {
@@ -1644,6 +1645,7 @@ async function main() {
   // setups are unaffected.
   try {
     const probe = await fetch(`${getBaseUrl()}/agentmemory/livez`, {
+      redirect: "error",
       signal: AbortSignal.timeout(1500),
     });
     if (probe.ok && readEngineState()?.kind !== "compose") {
@@ -1872,6 +1874,7 @@ async function apiFetch<T = unknown>(base: string, path: string, timeoutMs = 500
   try {
     const headers: Record<string, string> = bearerHeaders(base);
     const res = await fetch(`${base}/agentmemory/${path}`, {
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
       headers,
     });
@@ -2718,6 +2721,7 @@ async function postJsonStrict<T = unknown>(
   timeoutMs = 5000,
 ): Promise<T | null> {
   const res = await fetch(url, {
+    redirect: "error",
     method: "POST",
     headers: { "Content-Type": "application/json", ...bearerHeaders(url) },
     body: JSON.stringify(body),
@@ -2760,6 +2764,7 @@ async function seedDemoSession(
 
     try {
       const res = await fetch(url, {
+        redirect: "error",
         method: "POST",
         headers: { "Content-Type": "application/json", ...bearerHeaders(url) },
         body: JSON.stringify(payload),
@@ -3597,6 +3602,7 @@ async function runImportJsonl(): Promise<void> {
   let probeDetail = "";
   try {
     const probe = await fetch(`${base}/agentmemory/livez`, {
+      redirect: "error",
       signal: AbortSignal.timeout(2000),
     });
     probeOk = probe.ok;
@@ -3628,6 +3634,7 @@ async function runImportJsonl(): Promise<void> {
 
   try {
     const res = await fetch(`${base}/agentmemory/replay/import-jsonl`, {
+      redirect: "error",
       method: "POST",
       headers,
       body: JSON.stringify(body),

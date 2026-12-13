@@ -44,7 +44,7 @@
     },
     "base_url": {
       "label": "Base URL",
-      "help": "agentmemory REST server base URL"
+      "help": "Use HTTPS for a remote server. HTTP is allowed only for loopback addresses."
     },
     "token_budget": {
       "label": "Token Budget",

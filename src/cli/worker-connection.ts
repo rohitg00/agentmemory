@@ -2,7 +2,7 @@ import { createConnection } from "node:net";
 
 export type WorkerConnection = "connected" | "engine-only" | "unrecognized" | "unreachable";
 
-type FetchLike = (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<{
+type FetchLike = (url: string, init: { redirect: "error"; signal: AbortSignal; headers: Record<string, string> }) => Promise<{
   status: number;
   body?: { cancel(): Promise<void> } | null;
 }>;
@@ -21,7 +21,7 @@ async function routeStatus(
   fetchImpl: FetchLike,
 ): Promise<number | null> {
   try {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), headers });
+    const res = await fetchImpl(url, { redirect: "error", signal: AbortSignal.timeout(timeoutMs), headers });
     void res.body?.cancel().catch(() => {});
     return res.status;
   } catch {
