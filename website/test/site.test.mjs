@@ -564,6 +564,9 @@ describe("agent setup guides", () => {
     assert.equal(markdown, await (await accept("/agents", "text/markdown")).text());
     const entries = catalog.agents;
     assert.deepEqual([...directory.matchAll(/data-agent="([^"]+)"/g)].map((m) => m[1]), entries.map((a) => a.id));
+    const links = directory.match(/<a\b[^>]*\bdata-agent="[^"]+"[^>]*>/gi) ?? [];
+    assert.equal(links.length, entries.length);
+    for (const link of links) assert.doesNotMatch(link, /\btabindex="-1"/i, link);
     const list = jsonLd(directory).find((x) => x["@type"] === "ItemList");
     assert.deepEqual(list.itemListElement.map((item) => item.url), entries.map((a) => a.url));
     for (const agent of entries) {

@@ -13,9 +13,10 @@ Review the [terminal plugin](../../integrations/grok/) before using `--trust`. T
 ```sh
 grok plugin install rohitg00/agentmemory#integrations/grok --trust
 grok plugin details agentmemory
+grok mcp doctor --json
 ```
 
-From a checkout, run `grok plugin install ./integrations/grok --trust`. Start a new session. For the desktop client, use the [desktop plugin](../../integrations/cursor/) instead.
+From a checkout, run `grok plugin validate ./integrations/grok` and then `grok plugin install ./integrations/grok --trust`. Check the handshake in the doctor output. A plugin server can be absent from `grok mcp list` even when it is connected. Start a new session. For the desktop client, use the [desktop plugin](../../integrations/cursor/) instead.
 
 ## Kimi Code CLI
 
@@ -34,6 +35,7 @@ From a clean checkout, use `/plugins install .` in Kimi. Confirm that the agentm
 ```sh
 qwen extensions install https://github.com/rohitg00/agentmemory --ref main
 qwen extensions list
+qwen mcp list
 ```
 
 Select agentmemory if prompted. From a checkout, run `qwen extensions install .`. The [extension](../../qwen-extension.json) loads the bundled bridge and [project memory instructions](../../integrations/project-memory.md). Restart the client. For MCP alone, use `agentmemory connect qwen` instead.
@@ -45,14 +47,15 @@ Use the [Antigravity guide](antigravity.md) if your command is `agy`. The older 
 ```sh
 gemini extensions install https://github.com/rohitg00/agentmemory --ref main
 gemini extensions list
+gemini mcp list
 ```
 
 From a checkout, run `gemini extensions install .`. Restart the client and check the MCP server in `/mcp`.
 
 ## Verify a handoff
 
-1. Ask the first client to save a harmless test command with `memory_save` in a test project. Confirm that the write returned a memory ID.
-2. Start a fresh session in the same project, optionally in another connected client. Ask it to retrieve the test command with `memory_recall` and check the source.
-3. If the tool is unavailable, check the server with `npx -y @agentmemory/agentmemory@latest status` and inspect the host's plugin list. Never paste the server secret into chat.
+1. Choose a disposable project and a unique, harmless test command. Ask the client to use `memory_save` to store that command as a `workflow`. Omit `ttlDays` unless you want an expiry. Record the ID from the tool response and find it in the viewer.
+2. Open a new session in the same project. Ask which test command to run, without giving the command or ID. Inspect the `memory_recall` result for both the exact command and the original ID.
+3. If the agent cannot retrieve the record, check tool permissions, project scope and `npx -y @agentmemory/agentmemory@latest status`. A client can finish successfully even when tool access was denied. Keep the server secret out of chat.
 
 For [cloud and team agents](../workspaces.md), configure a separate workspace connection with a scoped token. The plugins above use personal memory.

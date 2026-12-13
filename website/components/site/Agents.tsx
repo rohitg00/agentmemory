@@ -97,6 +97,7 @@ export function Agents() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | Agent["support"]>("all");
   const [selected, setSelected] = useState(AGENTS[0]);
+  const [interactive, setInteractive] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const results = AGENTS.filter((a) =>
     (filter === "all" || a.support === filter || (filter === "mcp" && a.support === "plugin" && a.mcp !== false)) &&
@@ -120,6 +121,7 @@ export function Agents() {
       setSelected(agent);
     }
     sync();
+    setInteractive(true);
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
   }, []);
@@ -161,7 +163,7 @@ export function Agents() {
           <div className={s.list} id="agent-list" ref={list} role="group" aria-label="Choose an agent">
             {results.map((agent, i) => (
               <a href={agentPath(agent)} key={agent.name} data-connect={agent.connect} data-agent={agentId(agent)} aria-current={agent === current}
-                aria-controls="setup-guide" tabIndex={agent === current ? 0 : -1} onClick={(event) => {
+                aria-controls="setup-guide" tabIndex={interactive && agent !== current ? -1 : undefined} onClick={(event) => {
                   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
                   event.preventDefault();
                   select(agent);

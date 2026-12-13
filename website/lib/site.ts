@@ -78,6 +78,7 @@ export const AGENTS: Agent[] = [
     name: "Antigravity CLI", aliases: ["Gemini CLI", "agy"], logo: "https://svgl.app/library/antigravity.svg",
     href: `${REPO_URL}/blob/main/docs/plugins/antigravity.md`, support: "plugin", connect: "antigravity-cli --with-hooks", skill: "antigravity-cli",
     detail: "Use this for agy, the successor to Gemini CLI. The CLI and IDE share MCP and hook settings.",
+    verification: "Check agy mcp list. Save a test command and recall it in a fresh session. Verify the returned memory ID. A headless session can finish even when a tool was denied.",
   },
   { name: "OpenCode", logo: "/opencode.png", href: `${REPO_URL}/tree/main/plugin/opencode`, support: "plugin", detail: "Connect the MCP bridge through opencode.json. Install the OpenCode capture plugin separately for session history.", connect: "opencode" },
   { name: "Devin CLI", logo: "/devin.png", href: "https://devin.ai", support: "plugin", detail: "Configure MCP in Devin’s user settings. Add --with-hooks to capture activity and verify with /hooks in Devin.", connect: "devin" },
@@ -104,7 +105,7 @@ export const AGENTS: Agent[] = [
     detail: "Grok’s terminal plugin adds the project-memory skill and MCP tools. It saves decisions on request. The desktop app uses a separate plugin.",
     plugin: {
       install: `grok plugin install ${REPO}#integrations/grok --trust`,
-      note: "Review integrations/grok before granting trust. Start a new session and check grok plugin details agentmemory.",
+      note: "Review integrations/grok before granting trust. Run grok mcp doctor --json and check the agentmemory handshake.",
     },
     command: "grok mcp add agentmemory -- npx -y @agentmemory/mcp",
   },
@@ -114,7 +115,7 @@ export const AGENTS: Agent[] = [
     detail: "Kimi’s plugin includes the memory skills and a local MCP bridge. Save and recall decisions on request.",
     plugin: {
       install: `/plugins install ${REPO_URL}/tree/main`, inApp: true,
-      note: "Run this inside Kimi Code CLI. Review the plugin, then run /reload and check /plugins info agentmemory.",
+      note: "Run this inside Kimi Code CLI. Run /reload, then /plugins info agentmemory. Check that the MCP server is enabled.",
     },
     setupNote: "Merge the agentmemory entry into ~/.kimi-code/mcp.json, then start a new session.",
   },
@@ -131,7 +132,7 @@ export const AGENTS: Agent[] = [
     detail: "The Qwen extension adds project memory instructions and MCP tools for explicit saves and recall.",
     plugin: {
       install: `qwen extensions install ${REPO_URL} --ref main`,
-      note: "Select agentmemory if prompted. Review the extension, restart Qwen and check qwen extensions list.",
+      note: "Select agentmemory in the marketplace prompt. Restart Qwen and check for a connected server with qwen mcp list.",
     },
   },
   { name: "DeepSeek Harness", logo: "https://svgl.app/library/deepseek.svg", href: "https://github.com/deepseek-ai/deepseek-harness", support: "plugin", detail: "Connect MCP and capture hooks through the home profile patch. Check for the agentmemory tools in a new session.", connect: "dsh --with-hooks" },

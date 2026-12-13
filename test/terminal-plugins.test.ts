@@ -1,12 +1,20 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { getAllTools } from "../src/mcp/tools-registry.js";
 
 const manifest = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const { version } = manifest("package.json");
 const bridge = "plugin/scripts/plugin-bridge.mjs";
 
 describe("terminal plugin distribution", () => {
+  it("gives plugin clients the supported memory categories and an optional expiry", () => {
+    const schema = getAllTools().find((tool) => tool.name === "memory_save")!.inputSchema;
+    expect(schema.properties.type.enum).toEqual(["pattern", "preference", "architecture", "bug", "workflow", "fact"]);
+    expect(schema.properties.ttlDays.type).toBe("number");
+    expect(schema.required).toEqual(["content"]);
+  });
+
   it("resolves the Grok marketplace to an independent, server-backed MCP plugin", () => {
     const [entry] = manifest(".grok-plugin/marketplace.json").plugins;
     const root = entry.source.path;
