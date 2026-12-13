@@ -3,9 +3,11 @@ import { agentmemoryAdapter } from "./adapters/agentmemory.js";
 import { bm25Adapter } from "./adapters/bm25.js";
 import { grepAdapter } from "./adapters/grep.js";
 import { vectorAdapter } from "./adapters/vector.js";
+import { WorkspaceAdapter, workspaceModes } from "./adapters/workspace.js";
 import type { Adapter } from "./types.js";
 
 export const adapters: Record<string, Adapter<any>> = {
+  ...Object.fromEntries(workspaceModes.map(key => [key, new WorkspaceAdapter(key)])),
   grep: grepAdapter, bm25: bm25Adapter, vector: vectorAdapter, agentmemory: agentmemoryAdapter,
 };
 

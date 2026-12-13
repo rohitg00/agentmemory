@@ -90,6 +90,7 @@ import { registerGraphIndexMigrationFunctions } from "./state/graph-index-migrat
 import { GRAPH_COMPACT_BOOT_DELAY_MS, runGraphCompactOnBoot, setGraphCompactBootDisabled } from "./functions/graph-compact-boot.js";
 import { registerGraphImportFunction } from "./functions/graph-import.js";
 import { registerConsolidationPipelineFunction } from "./functions/consolidation-pipeline.js";
+import { registerWorkspaceFunction } from "./functions/workspace.js";
 import { registerTeamFunction } from "./functions/team.js";
 import { registerGovernanceFunction } from "./functions/governance.js";
 import { registerSnapshotFunction } from "./functions/snapshot.js";
@@ -126,7 +127,7 @@ import { registerApiTriggers } from "./triggers/api.js";
 import { registerEventTriggers } from "./triggers/events.js";
 import { registerViewerStreamTriggers } from "./triggers/viewer-streams.js";
 import { registerViewerSse } from "./triggers/viewer-sse.js";
-import { registerMcpEndpoints } from "./mcp/server.js";
+import { registerMcpEndpoints, registerWorkspaceMcp } from "./mcp/server.js";
 import { getAllTools } from "./mcp/tools-registry.js";
 import { startViewerServer } from "./viewer/server.js";
 import { MetricsStore } from "./eval/metrics-store.js";
@@ -376,6 +377,7 @@ async function main() {
     );
   }
 
+  registerWorkspaceFunction(sdk, kv);
   const teamConfig = loadTeamConfig();
   if (teamConfig) {
     registerTeamFunction(sdk, kv, teamConfig);
@@ -473,6 +475,7 @@ async function main() {
   registerViewerStreamTriggers(sdk, kv, { secret, metricsStore, provider });
   registerViewerSse(sdk);
   registerMcpEndpoints(sdk, kv, secret);
+  registerWorkspaceMcp(sdk, secret);
 
   const healthMonitor = registerHealthMonitor(sdk, kv);
 
@@ -656,7 +659,7 @@ async function main() {
     `Ready. ${embeddingProvider ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
   );
   bootLog(
-    `REST API: 148 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
+    `REST API: 149 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
   );
   bootLog(
     `MCP surface (opt-in via \`npx @agentmemory/mcp\`): ${getAllTools().length} tools · 6 resources · 3 prompts`,

@@ -173,6 +173,8 @@
     .ws-status.offline { border-color: var(--accent); color: var(--accent); }
     .ws-status.offline::before { background: var(--accent); }
     .ws-status.stale-health { border-color: var(--yellow); color: var(--yellow); }
+    .ws-status.unauthorized { border-color: var(--yellow); color: var(--yellow); }
+    .ws-status.unauthorized::before { background: var(--yellow); }
     .ws-status.stale-health::before { background: var(--yellow); }
 
     .tab-bar {
@@ -930,6 +932,8 @@
     .viewer-auth-title { font-weight: 600; color: var(--ink); margin-bottom: 2px; }
     .viewer-auth-desc { color: var(--ink-muted); line-height: 1.4; }
     .viewer-auth-desc code { font-family: var(--font-mono); font-size: 10px; color: var(--ink); }
+    .viewer-auth-remember { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--ink-muted); cursor: pointer; }
+    .viewer-auth .viewer-auth-remember input { width: auto; min-width: 0; margin: 0; padding: 0; flex: 0 0 auto; }
     .viewer-auth input {
       width: 100%;
       min-width: 0;
@@ -961,6 +965,9 @@
     .viewer-footer a { color: var(--ink-muted); text-decoration: none; }
     .viewer-footer a:hover { color: var(--ink); text-decoration: underline; }
     .viewer-footer .footer-sep { color: var(--ink-faint); opacity: 0.5; }
+    .viewer-footer .footer-forget { background: none; border: 0; padding: 0; font: inherit; letter-spacing: inherit; color: var(--ink-muted); cursor: pointer; }
+    .viewer-footer .footer-forget:hover { color: var(--ink); text-decoration: underline; }
+    .viewer-footer #footer-forget-secret[hidden] { display: none; }
 
     .loading { color: var(--ink-faint); padding: 20px; text-align: center; font-style: italic; font-family: var(--font-body); }
     .empty { color: var(--ink-muted); padding: 24px; text-align: center; font-family: var(--font-body); font-style: italic; border: 1px dashed var(--border); }
@@ -1514,6 +1521,7 @@
     <a href="https://github.com/rohitg00/agentmemory#readme" target="_blank" rel="noopener">docs</a>
     <span class="footer-sep">·</span>
     <a id="footer-feedback" href="https://github.com/rohitg00/agentmemory/issues/new" target="_blank" rel="noopener">report issue &rarr;</a>
+    <span id="footer-forget-secret" hidden><span class="footer-sep">·</span> <button type="button" class="footer-forget" data-action="forget-viewer-token">forget saved secret</button></span>
     <span class="footer-keys"><kbd>/</kbd> search · <kbd>g</kbd> then a letter to jump · <kbd>?</kbd> glossary</span>
   </footer>
 
@@ -1592,7 +1600,7 @@
       v: 'activity', p: 'profile', h: 'health', u: 'audit'
     };
     var ENTITY_TABS = { memory: 'memories', session: 'sessions', lesson: 'lessons', action: 'actions', crystal: 'crystals', audit: 'audit', node: 'graph' };
-    var VIEWER_TOKEN_STORAGE_KEY = 'agentmemory-viewer-token';
+    var VIEWER_TOKEN_STORAGE_KEY = 'agentmemory-viewer-token:' + REST;
 
     var GLOSSARY = {
       observation: { term: 'Observation', text: 'One thing an agent did during a session: a file read or edit, a command, a search, an error, a decision. Hooks capture them automatically.' },
@@ -2012,13 +2020,31 @@
       }
     }
     function getViewerToken() {
-      try { return sessionStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) || ''; } catch (_) { return ''; }
-    }
-    function setViewerToken(token) {
       try {
-        if (token) sessionStorage.setItem(VIEWER_TOKEN_STORAGE_KEY, token);
-        else sessionStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+        return sessionStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) || localStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) || '';
+      } catch (_) { return ''; }
+    }
+    function hasRememberedViewerToken() {
+      try { return !!localStorage.getItem(VIEWER_TOKEN_STORAGE_KEY); } catch (_) { return false; }
+    }
+    function setViewerToken(token, remember) {
+      try {
+        if (token && remember) {
+          localStorage.setItem(VIEWER_TOKEN_STORAGE_KEY, token);
+          sessionStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+        } else {
+          if (token) sessionStorage.setItem(VIEWER_TOKEN_STORAGE_KEY, token);
+          else sessionStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+          localStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+        }
       } catch (_) {}
+    }
+    function clearRejectedViewerToken(rejected) {
+      try {
+        if (sessionStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) === rejected) sessionStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+        if (localStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) === rejected) localStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+      } catch (_) {}
+      return getViewerToken();
     }
     function showViewerAuthPrompt() {
       var host = document.getElementById('viewer-auth');
@@ -2030,7 +2056,10 @@
             '<div class="viewer-auth-title">Viewer authorization required</div>' +
             '<div id="viewer-auth-desc" class="viewer-auth-desc">Enter <code>AGENTMEMORY_SECRET</code> to unlock viewer API access.</div>' +
           '</div>' +
-          '<input id="viewer-auth-token" type="password" autocomplete="off" spellcheck="false" aria-label="AGENTMEMORY_SECRET" aria-describedby="viewer-auth-desc" placeholder="AGENTMEMORY_SECRET" />' +
+          '<div>' +
+            '<input id="viewer-auth-token" type="password" autocomplete="off" spellcheck="false" aria-label="AGENTMEMORY_SECRET" aria-describedby="viewer-auth-desc" placeholder="AGENTMEMORY_SECRET" />' +
+            '<label class="viewer-auth-remember"><input id="viewer-auth-remember" type="checkbox" /> Remember on this device</label>' +
+          '</div>' +
           '<button class="btn" data-action="save-viewer-token">Unlock</button>' +
         '</div>';
       var input = document.getElementById('viewer-auth-token');
@@ -2523,6 +2552,11 @@
     function renderDashboard() {
       var el = document.getElementById('view-dashboard');
       if (!store.snapshot) {
+        if (conn.state === 'unauthorized') {
+          setViewHtml(el, '<div class="section-head"><h2>Waiting for AGENTMEMORY_SECRET</h2></div>' +
+            '<div class="empty">The server is running. Enter the secret in the authorization form above to load this dashboard.</div>');
+          return;
+        }
         setViewHtml(el, '<div class="section-head"><h2>Connecting to agentmemory</h2></div>' + skeleton(8));
         return;
       }
@@ -7195,6 +7229,9 @@
 
     function healthStaleHtml(r) {
       var last = store.lastHealthAt ? new Date(store.lastHealthAt).toLocaleTimeString() : '';
+      if (conn.state === 'unauthorized') {
+        return '<div class="hstale" id="health-live-state"><strong>Locked: live updates need AGENTMEMORY_SECRET.</strong> The server answered with 401 Unauthorized. Enter the secret in the authorization form to load health and live updates.</div>';
+      }
       if (conn.state === 'reconnecting' || conn.state === 'offline') {
         return '<div class="hstale offline" id="health-live-state"><strong>Offline: live updates are paused.</strong> The viewer lost its connection to agentmemory' + (conn.lostAt ? ' at ' + esc(new Date(conn.lostAt).toLocaleTimeString()) : '') + '. Everything on this page is the last report' + (last ? ' from ' + esc(last) : '') + ' and may be out of date. It refreshes by itself when the connection returns.' +
           '<div style="margin-top:6px;">Check that the server is running:</div>' + cmdBlock('npx @agentmemory/agentmemory status') +
@@ -7219,10 +7256,11 @@
       var text = r ? (r.headline || (r.status === 'ok' ? 'Every check passed.' : 'Some checks need attention.')) : 'Waiting for the first health report from the server.';
       var html = '<div class="card" style="margin-top:0;">';
       var badgeText = level === 'unknown' ? 'waiting' : level;
+      var locked = conn.state === 'unauthorized';
       var paused = conn.state === 'reconnecting' || conn.state === 'offline';
-      var quiet = !paused && store.lastHealthAt && Date.now() - store.lastHealthAt > HEALTH_STALE_MS;
-      if (r && (paused || quiet)) {
-        badgeText = paused ? 'offline' : 'stale';
+      var quiet = !paused && !locked && store.lastHealthAt && Date.now() - store.lastHealthAt > HEALTH_STALE_MS;
+      if (r && (locked || paused || quiet)) {
+        badgeText = locked ? 'locked' : paused ? 'offline' : 'stale';
         level = 'unknown';
         text = 'Last known state: ' + text;
       }
@@ -7547,7 +7585,7 @@
     function renderHealth() {
       var el = document.getElementById('view-health');
       if (!store.snapshot) {
-        setViewHtml(el, skeleton(10));
+        setViewHtml(el, conn.state === 'unauthorized' ? healthStaleHtml(null) : skeleton(10));
         return;
       }
       var r = store.report;
@@ -7770,7 +7808,7 @@
     var wsOpenedAt = null;
     var OFFLINE_AFTER_RETRIES = 3;
     var HEALTH_STALE_MS = 90000;
-    var conn = { state: 'connecting', nextRetryAt: 0, lostAt: 0 };
+    var conn = { state: 'connecting', nextRetryAt: 0, lostAt: 0, tokenRejected: false };
     var liveAbortController = null;
 
     function reconnectDelay(attempt) {
@@ -7794,6 +7832,8 @@
       if (store.snapshot) {
         markDirty(['health']);
         if (state.activeTab === 'health') renderTab('health');
+      } else if (state.activeTab === 'dashboard' || state.activeTab === 'health') {
+        renderTab(state.activeTab);
       }
     }
 
@@ -7803,6 +7843,7 @@
       if (conn.state === 'live') setWsStatus(healthStale ? 'live · health quiet' : 'live', healthStale ? 'stale-health' : 'connected');
       else if (conn.state === 'connecting') setWsStatus('connecting', 'connecting');
       else if (conn.state === 'reconnecting') setWsStatus('reconnecting' + (secs ? ' · ' + secs + 's' : ''), 'reconnecting');
+      else if (conn.state === 'unauthorized') setWsStatus('secret needed', 'unauthorized');
       else setWsStatus('offline' + (secs ? ' · retry ' + secs + 's' : ''), 'offline');
       var chip = document.getElementById('ws-status');
       if (chip) chip.title = healthStale
@@ -7810,6 +7851,15 @@
         : GLOSSARY.live.text;
       var banner = document.getElementById('offline-banner');
       if (!banner) return;
+      if (conn.state === 'unauthorized') {
+        banner.hidden = false;
+        banner.className = 'offline-banner';
+        banner.innerHTML = '<strong>Authorization required.</strong>' +
+          '<span>agentmemory answered with 401 Unauthorized, so the server is reachable but this browser tab has no valid <code>AGENTMEMORY_SECRET</code>. ' +
+          (conn.tokenRejected ? 'The secret entered in this tab was rejected. ' : '') +
+          'Enter the secret in the form below. Tick Remember on this device to skip this step in new tabs.</span>';
+        return;
+      }
       var showBanner = conn.state === 'reconnecting' || conn.state === 'offline';
       if (!showBanner) { banner.hidden = true; banner.innerHTML = ''; return; }
       var asOf = store.snapshotAt ? new Date(conn.lostAt || store.snapshotAt).toLocaleTimeString() : '';
@@ -7900,13 +7950,17 @@
       conn.nextRetryAt = 0;
       var controller = new AbortController();
       liveAbortController = controller;
+      var unauthorized = false;
       try {
         var headers = { 'Cache-Control': 'no-cache', Accept: 'text/event-stream' };
         var viewerToken = getViewerToken();
         if (viewerToken) headers.Authorization = 'Bearer ' + viewerToken;
         var response = await fetch(LIVE_EVENTS_URL, { headers: headers, signal: controller.signal });
         if (!response.ok || !response.body) {
-          if (response.status === 401) showViewerAuthPrompt();
+          if (response.status === 401) {
+            unauthorized = true;
+            showViewerAuthPrompt();
+          }
           throw new Error('SSE request failed: ' + response.status);
         }
         hideViewerAuthPrompt();
@@ -7946,8 +8000,18 @@
         if (liveAbortController === controller) liveAbortController = null;
         if (!controller.signal.aborted) {
           wsOpenedAt = null;
+          var retryToken = '';
+          if (unauthorized) {
+            wsRetries = 0;
+            conn.nextRetryAt = 0;
+            retryToken = viewerToken ? clearRejectedViewerToken(viewerToken) : getViewerToken();
+            if (retryToken === viewerToken) retryToken = '';
+            conn.tokenRejected = !!viewerToken && !retryToken;
+          }
           updateFooter();
-          scheduleReconnect();
+          if (unauthorized && retryToken) wsReconnectTimer = setTimeout(connectWs, 0);
+          else if (unauthorized) setConnection('unauthorized');
+          else scheduleReconnect();
         }
       }
     }
@@ -7959,6 +8023,23 @@
         state.actions.detailAttemptedId = '';
         state.actions.detailRequestFailedId = '';
       }
+    }
+
+    function unlockWithStoredSecret() {
+      conn.tokenRejected = false;
+      setConnection('connecting');
+      reconnectNow();
+      scheduleUnlockSnapshot();
+    }
+
+    var unlockSnapshotTimer = null;
+    function scheduleUnlockSnapshot() {
+      if (unlockSnapshotTimer) clearTimeout(unlockSnapshotTimer);
+      unlockSnapshotTimer = setTimeout(function() {
+        unlockSnapshotTimer = null;
+        if (conn.state === 'live' || conn.state === 'unauthorized') return;
+        resyncAfterConnect(!store.snapshot);
+      }, 4000);
     }
 
     async function resyncAfterConnect(firstConnect) {
@@ -8404,6 +8485,8 @@
     }
 
     function updateFooter() {
+      var forget = document.getElementById('footer-forget-secret');
+      if (forget) forget.hidden = !hasRememberedViewerToken();
       var vEl = document.getElementById('footer-version');
       if (vEl && store.version) vEl.textContent = 'v' + store.version;
       var sync = document.getElementById('footer-sync');
@@ -8712,13 +8795,21 @@
         closeModal();
         return;
       }
+      if (action === 'forget-viewer-token') {
+        setViewerToken('');
+        updateFooter();
+        reconnectNow();
+        return;
+      }
       if (action === 'save-viewer-token') {
         var tokenInput = document.getElementById('viewer-auth-token');
         var token = tokenInput ? tokenInput.value.trim() : '';
         if (token) {
-          setViewerToken(token);
+          var rememberInput = document.getElementById('viewer-auth-remember');
+          setViewerToken(token, !!(rememberInput && rememberInput.checked));
           hideViewerAuthPrompt();
-          resyncAfterConnect(false);
+          updateFooter();
+          unlockWithStoredSecret();
         }
         return;
       }
@@ -9090,6 +9181,16 @@
       if (liveAbortController) return;
       wsRetries = 0;
       reconnectNow();
+    });
+
+    window.addEventListener('storage', function(e) {
+      if (e.key !== VIEWER_TOKEN_STORAGE_KEY) return;
+      updateFooter();
+      if (e.newValue) {
+        if (conn.state !== 'live') unlockWithStoredSecret();
+      } else if (!getViewerToken()) {
+        reconnectNow();
+      }
     });
 
     setInterval(function() {

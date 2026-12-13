@@ -785,6 +785,7 @@ describe("LongMemEval official reader variants", () => {
     await runQa(run);
     expect(models.slice(0, 3)).toEqual(["claude-haiku-5-5", "claude-haiku-5-5", "claude-opus-5-5"]);
     const manifest = JSON.parse(readFileSync(join(run.outDir, "manifest.json"), "utf8"));
+    expect(manifest.adapter.contextSource).toBe("reading notes for retrieved sessions, ordered by session date");
     expect(manifest.reader.notes).toMatchObject({ model: "claude-haiku-5-5", request: { max_tokens: 500 + 4096 } });
     const summary = JSON.parse(readFileSync(join(run.outDir, "summary.json"), "utf8"));
     expect(summary).toMatchObject({ noteModel: "claude-haiku-5-5", noteResponseModels: ["claude-haiku-5-5-snapshot"] });

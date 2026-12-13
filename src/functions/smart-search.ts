@@ -211,7 +211,7 @@ export function registerSmartSearchFunction(
         if ("content" in record && record.project !== undefined) return record.project === project;
         return (await read<{ project?: string }>(KV.sessions, sessionId))?.project === project;
       };
-      const hybridRequest: HybridSearchRequest = {};
+      const hybridRequest: HybridSearchRequest = { accepts: getSearchIndex().scopeFilter(project, filterAgentId) };
       const [hybridResults, lessons] = await Promise.all([
         searchFn(data.query, overFetchLimit, targetLayer, authorizeGraph, hybridRequest),
         includeLessons
@@ -255,6 +255,17 @@ export function registerSmartSearchFunction(
         }
       }
 
+      if ((filterAgentId || project) && !filteredHybrid.length && getSearchIndex().canSearchLiteralFallback(data.query)) {
+        const retryLimit = getSearchIndex().size > overFetchLimit ? SCOPED_RETRY_CANDIDATES : overFetchLimit;
+        hybridRequest.literalFallback = true;
+        hybridRequest.candidateCount = undefined;
+        filteredHybrid = await scopeResults(await searchFn(data.query, retryLimit, targetLayer, authorizeGraph, hybridRequest));
+        if (!filteredHybrid.length && (hybridRequest.candidateCount ?? 0) >= retryLimit) {
+          hybridRequest.literalFallback = "bm25";
+          filteredHybrid = await scopeResults(await searchFn(data.query, retryLimit, targetLayer, authorizeGraph, hybridRequest));
+        }
+      }
+
       const compact: CompactSearchResult[] = await Promise.all(filteredHybrid.map(async (r) => {
         const layer = r.layer ?? getSearchIndex().layerOf(r.observation.id) ?? getSearchResultLayer(r.observation.id, r.sessionId);
         const memoryType = layer === "memory"
@@ -268,6 +279,7 @@ export function registerSmartSearchFunction(
           title: r.observation.title,
           type: r.observation.type,
           ...(memoryType !== undefined && { memoryType }),
+          ...(r.observation.agentId !== undefined && { agentId: r.observation.agentId }),
           score: r.combinedScore,
           timestamp: r.observation.timestamp,
         };
@@ -320,7 +332,7 @@ export function registerSmartSearchFunction(
       }
 
       logger.info("Smart search compact", {
-        query: data.query,
+        queryLength: data.query.length,
         results: compact.length,
         lessons: lessons.length,
       });
@@ -402,8 +414,8 @@ async function detectFollowup(
   logger.info("Smart search followup detected", {
     sessionId,
     windowSeconds: Math.round(windowMs / 1000),
-    priorQuery: prior.query,
-    nextQuery: query,
+    priorQueryLength: typeof prior.query === "string" ? prior.query.length : 0,
+    nextQueryLength: query.length,
     priorResultCount: priorIds.length,
     nextResultCount: currentIds.length,
   });

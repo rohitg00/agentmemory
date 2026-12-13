@@ -3,8 +3,8 @@ import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type { Memory, CompressedObservation, Session } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
-import { deleteMemoryUnderLock, sharesMemoryScope, supersededAt } from "../state/memory-utils.js";
-import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { sharesMemoryScope, supersededAt } from "../state/memory-utils.js";
+import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { recordAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
@@ -48,22 +48,29 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
           if (mem.forgetAfter) {
             const expiry = new Date(mem.forgetAfter).getTime();
             if (now > expiry) {
-              result.ttlExpired.push(mem.id);
               deletedIds.add(mem.id);
-              if (!dryRun) {
-                const removed = await deleteMemoryUnderLock(kv, KV.memories, mem.id);
-                if (!removed) continue;
-                if (removed.imageRef) await releaseImageRef(kv, sdk, mem.id, removed.imageRef);
-                facetIds.add(mem.id);
-                await recordAudit(kv, "delete", "mem::auto-forget", [mem.id], {
-                  resource: "memory",
-                  reason: "auto-forget TTL",
-                  timestamp: mem.forgetAfter,
-                });
-                await deleteAccessLog(kv, mem.id);
+              if (dryRun) {
+                result.ttlExpired.push(mem.id);
+                continue;
+              }
+              const removed = await withKeyedLocks(["mem:remember", `mem:memory:${mem.id}`], async () => {
+                const current = await kv.get<Memory>(KV.memories, mem.id);
+                if (!current?.forgetAfter || !(now > Date.parse(current.forgetAfter))) return null;
+                await kv.delete(KV.memories, mem.id);
                 getSearchIndex().remove(mem.id);
                 vectorIndexRemove(mem.id);
-              }
+                return current;
+              });
+              if (!removed) continue;
+              result.ttlExpired.push(mem.id);
+              if (removed.imageRef) await releaseImageRef(kv, sdk, mem.id, removed.imageRef);
+              facetIds.add(mem.id);
+              await recordAudit(kv, "delete", "mem::auto-forget", [mem.id], {
+                resource: "memory",
+                reason: "auto-forget TTL",
+                timestamp: removed.forgetAfter,
+              });
+              await deleteAccessLog(kv, mem.id);
             }
           }
         }

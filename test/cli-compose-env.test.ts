@@ -12,6 +12,37 @@ import { writeWorkerCompose } from "../src/cli/compose-project.js";
 import { parseEnvContent } from "../src/config.js";
 
 describe("CLI Compose env serialization", () => {
+  it("sets the agentmemory worker heap limit without overwriting the env file's Node options", () => {
+    const root = mkdtempSync(join(tmpdir(), "am-compose-heap-"));
+    try {
+      const envFile = join(root, ".env");
+      writeFileSync(envFile, 'NODE_OPTIONS="--enable-source-maps --max-old-space-size=512"\n');
+      const options = {
+        ports: { restPort: 3111, viewerPort: 3113, enginePort: 49134 },
+        dataDir: join(root, "data"),
+        projectRoot: root,
+        nodeBin: process.execPath,
+        homeDir: root,
+        envFile,
+      };
+      const readContainers = (workerEnvironment: NodeJS.ProcessEnv) => {
+        const { file } = writeWorkerCompose({ ...options, workerEnvironment });
+        return parse(readFileSync(file, "utf8")).containers;
+      };
+      const workers = readContainers({ AGENTMEMORY_WORKER_HEAP_MIB: "12288" });
+      expect(workers.agentmemory.scripts.run).toContain("--max-old-space-size=12288");
+      expect(workers.agentmemory.environment.NODE_OPTIONS).toBeUndefined();
+      expect(parseEnvContent(readFileSync(workers.agentmemory.env_file[0], "utf8")).NODE_OPTIONS)
+        .toBe("--enable-source-maps --max-old-space-size=512");
+      expect(workers.http.scripts?.run ?? "").not.toContain("--max-old-space-size");
+      expect(readContainers({}).agentmemory.scripts.run).not.toContain("--max-old-space-size");
+      expect(() => readContainers({ AGENTMEMORY_WORKER_HEAP_MIB: "12 --require=untrusted" }))
+        .toThrow("must be a positive integer");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("strips unquoted inline comments without changing values", () => {
     const root = mkdtempSync(join(tmpdir(), "am-compose-env-comments-"));
     try {

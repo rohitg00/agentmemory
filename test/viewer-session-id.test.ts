@@ -180,7 +180,7 @@ describe("viewer session rendering", () => {
   it("attaches the saved viewer bearer to API calls", async () => {
     const { sandbox } = loadViewerSandbox();
     const requests: Array<{ url: string; opts: { headers?: Record<string, string> } }> = [];
-    sandbox.sessionStorage.setItem("agentmemory-viewer-token", "viewer-secret");
+    sandbox.sessionStorage.setItem("agentmemory-viewer-token:http://localhost:3113", "viewer-secret");
     sandbox.fetch = async (url: string, opts: { headers?: Record<string, string> }) => {
       requests.push({ url, opts });
       return { ok: true, json: async () => ({ ok: true }) };
@@ -190,6 +190,23 @@ describe("viewer session rendering", () => {
 
     expect(requests).toHaveLength(1);
     expect(requests[0].opts.headers?.Authorization).toBe("Bearer viewer-secret");
+  });
+
+  it("does not send a secret stored for a different API base", async () => {
+    const { sandbox } = loadViewerSandbox();
+    const requests: Array<{ url: string; opts: { headers?: Record<string, string> } }> = [];
+    sandbox.sessionStorage.setItem("agentmemory-viewer-token:http://localhost:4444", "other-secret");
+    sandbox.sessionStorage.setItem("agentmemory-viewer-token", "legacy-secret");
+    sandbox.fetch = async (url: string, opts: { headers?: Record<string, string> }) => {
+      requests.push({ url, opts });
+      return { ok: true, json: async () => ({ ok: true }) };
+    };
+
+    await sandbox.apiGet("health");
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url.startsWith("http://localhost:3113/")).toBe(true);
+    expect(requests[0].opts.headers?.Authorization).toBeUndefined();
   });
 
   it("shows where to find AGENTMEMORY_SECRET after a viewer auth failure", async () => {

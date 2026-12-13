@@ -60,12 +60,13 @@ export class LocalSandbox implements Sandbox {
   readonly home = join(this.directory, "home");
   readonly log = join(this.directory, "daemon.log");
   private port = 0;
+  get baseUrl(): string { return "http://127.0.0.1:" + this.port + "/agentmemory"; }
   private child?: ChildProcess;
   private enginePid?: number;
   private composePid?: number;
   private env: NodeJS.ProcessEnv = {};
 
-  constructor(private readonly ownerSignal?: AbortSignal) {}
+  constructor(private readonly ownerSignal?: AbortSignal, private readonly heapMiB?: number) {}
 
   async start(): Promise<void> {
     this.ownerSignal?.throwIfAborted();
@@ -81,7 +82,8 @@ export class LocalSandbox implements Sandbox {
     this.port ||= await pickPort();
     this.ownerSignal?.throwIfAborted();
     this.env = {
-      PATH: [dirname(process.execPath), bin, "/usr/bin", "/bin"].join(":"),
+      // The macOS CLI uses /usr/sbin/lsof to verify ownership before stopping Compose.
+      PATH: [dirname(process.execPath), bin, "/usr/bin", "/bin", "/usr/sbin"].join(":"),
       HOME: this.home,
       USERPROFILE: this.home,
       TMPDIR: tmpdir(),
@@ -90,6 +92,7 @@ export class LocalSandbox implements Sandbox {
       AGENTMEMORY_AUTO_COMPRESS: "false",
       CONSOLIDATION_ENABLED: "false",
       GRAPH_EXTRACTION_ENABLED: "false",
+      ...(this.heapMiB ? { AGENTMEMORY_WORKER_HEAP_MIB: String(this.heapMiB) } : {}),
       SNAPSHOT_DIR: join(this.directory, "snapshots"),
     };
     const fd = openSync(this.log, "a");
@@ -128,7 +131,7 @@ export class LocalSandbox implements Sandbox {
     const secretFile = join(this.home, ".agentmemory/secret");
     if (existsSync(secretFile)) headers.Authorization = "Bearer " + readFileSync(secretFile, "utf8").trim();
     const timeout = AbortSignal.timeout(15_000);
-    const response = await fetch("http://127.0.0.1:" + this.port + "/agentmemory" + path, {
+    const response = await fetch(this.baseUrl + path, {
       method: method ?? (body === undefined ? "GET" : "POST"), headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: this.ownerSignal ? AbortSignal.any([this.ownerSignal, timeout]) : timeout,
@@ -227,8 +230,8 @@ function onTerminate(): never { process.exit(143); }
 
 process.once("exit", () => { for (const sandbox of active) sandbox.forceStop(); });
 
-export async function startSandbox(ownerSignal?: AbortSignal): Promise<LocalSandbox> {
-  const sandbox = new LocalSandbox(ownerSignal);
+export async function startSandbox(ownerSignal?: AbortSignal, heapMiB?: number): Promise<LocalSandbox> {
+  const sandbox = new LocalSandbox(ownerSignal, heapMiB);
   try {
     await sandbox.start();
     return sandbox;
