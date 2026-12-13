@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -92,6 +92,41 @@ describe("batched reader runs", () => {
       client: scripted(["yes", "yes", "yes"]) }));
     expect(readerCalls).toBe(3);
     expect(receipts.map((r) => r.status)).toEqual(["ok", "ok", "ok"]);
+  });
+
+  it("drains started batches and rejects if a receipt write fails during the next import", async () => {
+    const waiting: Array<() => void> = [];
+    const reader = scripted(["Lot B", "Lot B", "Lot B"]);
+    let drained = false;
+    const run = options({
+      items: ["q1", "q2", "q3"].map(id => item({ id, groupKey: id })),
+      concurrency: 4, client: scripted(["yes", "yes", "yes"]),
+      readerClient: {
+        ...reader, batchMode: "anthropic-message-batches",
+        async complete(request) {
+          const index = waiting.length;
+          if (index < 2) await new Promise<void>(resolve => waiting.push(resolve));
+          if (index === 1) drained = true;
+          return reader.complete(request);
+        },
+      },
+    });
+    let imports = 0;
+    run.adapter.init = async () => {
+      if (++imports === 3) {
+        const path = join(run.outDir, "receipts.ndjson");
+        mkdirSync(path);
+        waiting[0]();
+        // Let the first write fail before the import returns. The second batch is still pending.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        rmSync(path, { recursive: true });
+        setImmediate(waiting[1]);
+      }
+      return {};
+    };
+    await expect(runQa(run)).rejects.toThrow(/receipts\.ndjson/);
+    expect(drained).toBe(true);
+    expect(readdirSync(run.outDir)).not.toContain("summary.json");
   });
 });
 
@@ -414,9 +449,12 @@ describe("QA pipeline receipts", () => {
     { name: "official reading notes", con: true, reason: null },
     { name: "notes answered by another model", con: true, noteReported: "other",
       reason: "endpoint answered with a note model other than the requested note model" },
+    { name: "custom endpoint substituting the reader for notes", con: true, endpoint: "https://example.test/v1",
+      noteModel: "claude-haiku-5-5", noteReported: "gpt-4o-2024-08-06",
+      reason: ["endpoint answered with a note model other than the requested note model", "uses a non-standard model endpoint"] },
     { name: "revised LoCoMo reader", locomoRun: true, reason: null },
     { name: "adversarial LoCoMo", locomoRun: true, adversarial: true, reason: "includes LoCoMo adversarial questions" },
-  ])("assesses comparability with $name", async ({ k, reader, reported, noteReported, endpoint, cot, con, adversarial, locomoRun, reason }) => {
+  ])("assesses comparability with $name", async ({ k, reader, reported, noteModel, noteReported, endpoint, cot, con, adversarial, locomoRun, reason }) => {
     const benchmark = locomoRun ? locomo() : longMemEval({ cot: cot ?? false, ...(con ? { historyFormat: "json", con } : {}) });
     const client: ChatClient = {
       endpoint: endpoint ?? DEFAULT_BASE_URL,
@@ -433,7 +471,7 @@ describe("QA pipeline receipts", () => {
       },
     };
     const run = options({
-      benchmark, client, k: k ?? 10, readerModel: reader ?? benchmark.defaultReaderModel,
+      benchmark, client, noteModel, k: k ?? 10, readerModel: reader ?? benchmark.defaultReaderModel,
       judgeModel: benchmark.defaultJudgeModel, items: [item(adversarial ? { category: 5 } : con ? { haystack: item().haystack.map((s) => ({ ...s,
         turns: [{ role: "user", content: s.content }] })) } : {})],
     });

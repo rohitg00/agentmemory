@@ -379,7 +379,8 @@ async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
         metric ? " " + metric + "=" + receipt.scores[metric] : benchmark.name === "beam" ? "" : " correct=" + receipt.correct));
   };
   const inflight = new Set<Promise<void>>();
-  for (const group of groups.values()) {
+  const completionErrors: unknown[] = [];
+  const runGroup = async (group: QaItem[]) => {
     const start = performance.now();
     let state: unknown;
     let sessions: Map<string, Session>;
@@ -392,7 +393,7 @@ async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
       for (const item of group) {
         record({ ...emptyReceipt(item, adapter.name, k, ingestionMs), status: "error", phase: "init", error: errorText(error) });
       }
-      continue;
+      return;
     }
     const ingestionMs = performance.now() - start;
     const answers = await pool(group, options.concurrency, (item) => evaluate(options, item, sessions, state, ingestionMs));
@@ -412,15 +413,23 @@ async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
       }
       results.forEach(record);
     };
-    if (!options.readerClient?.batchMode) {
-      await finish();
-      continue;
-    }
-    const pending: Promise<void> = finish().finally(() => inflight.delete(pending));
+    if (!options.readerClient?.batchMode) return finish();
+    if (completionErrors.length) return;
+    const pending: Promise<void> = finish()
+      .catch((error: unknown) => { completionErrors.push(error); })
+      .finally(() => inflight.delete(pending));
     inflight.add(pending);
-    while (inflight.size >= options.concurrency) await Promise.race(inflight);
+    if (inflight.size >= options.concurrency) await Promise.race(inflight);
+  };
+  try {
+    for (const group of groups.values()) {
+      if (completionErrors.length) break;
+      await runGroup(group);
+    }
+  } finally {
+    await Promise.all(inflight);
   }
-  await Promise.all(inflight);
+  if (completionErrors.length) throw completionErrors[0];
   const summary = summarize(receipts, items.length);
   const readerEndpoint = (options.readerClient ?? options.client).endpoint;
   const readerOfChoice = !!benchmark.openReaderChoice && PROVIDER_API_ENDPOINTS.includes(readerEndpoint);
@@ -441,9 +450,8 @@ async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
       r.reader.responseModel === standardReader)) &&
       (readerOfChoice ? "endpoint answered with a reader model other than the requested reader" :
         "endpoint answered with a reader model other than the standard reader"),
-    noteResponseModels.some((m) => !(readerOfChoice ? isSnapshotOf(noteModel, m) : m === standardReader)) &&
-      (readerOfChoice ? "endpoint answered with a note model other than the requested note model" :
-        "endpoint answered with a note model other than the standard reader"),
+    noteResponseModels.some((m) => !isSnapshotOf(noteModel, m)) &&
+      "endpoint answered with a note model other than the requested note model",
     !options.mock && mainClientUsed && options.client.endpoint !== DEFAULT_BASE_URL && "uses a non-standard model endpoint",
     !options.mock && !PROVIDER_API_ENDPOINTS.includes(readerEndpoint) && (!mainClientUsed || readerEndpoint !== options.client.endpoint) &&
       "reader uses a non-standard model endpoint",
