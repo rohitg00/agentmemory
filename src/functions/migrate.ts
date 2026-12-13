@@ -141,7 +141,9 @@ export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
         const writeSessionRecord = (sessionId: string, write: () => Promise<void>) =>
           withKeyedLock(`obs:${sessionId}`, async () => {
             const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
-            if (forgotten?.codexExclusion) {
+            const current = await kv.get<Session>(KV.sessions, sessionId);
+            if (excludedSessions.has(sessionId) || forgotten?.pending || forgotten?.codexExclusion ||
+                (current && Object.hasOwn(current, "codexNativeCapture"))) {
               excludedSessions.add(sessionId);
               return false;
             }
