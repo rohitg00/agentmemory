@@ -24,7 +24,7 @@ import { addSessionToProjectIndex } from "../state/session-index.js";
 import { overlapsPendingCodexForget } from "../state/obs-index.js";
 import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
-import { canonicalCodexObservationId, CODEX_SOURCE_EXCLUSION_LOCK, overlapsCodexSourceExclusions } from "./codex-lifecycle-import.js";
+import { type SessionWithCodexBinding, canonicalCodexObservationId, CODEX_SOURCE_EXCLUSION_LOCK, CODEX_TOOL_IMPORT_PENDING, overlapsCodexSourceExclusions } from "./codex-lifecycle-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
@@ -61,6 +61,19 @@ async function ensureGitRepo(dir: string): Promise<void> {
   }
 }
 
+function assertSnapshotSupportsSessions(
+  sessions: readonly { id: string; semanticGraphCompletionVersion?: unknown }[],
+  observations: Record<string, CompressedObservation[]>,
+) {
+  if (sessions.some(row => Object.hasOwn(row, "codexToolImportPending") || Object.hasOwn(row, "codexToolImportResume"))) {
+    throw new Error(CODEX_TOOL_IMPORT_PENDING);
+  }
+  if (sessions.some(row => row.semanticGraphCompletionVersion === 1) ||
+      Object.values(observations).some(rows => rows.some(row => row.codexSource))) {
+    throw new Error("Snapshot contains imported Codex text history; use export/import");
+  }
+}
+
 export function registerSnapshotFunction(
   sdk: IIIClient,
   state: StateKV,
@@ -84,27 +97,30 @@ export function registerSnapshotFunction(
         await ensureGitRepo(snapshotDir);
         const ts = new Date().toISOString();
 
-        const sessions = await kv.list<Session>(KV.sessions);
-        const { memories, archiveStates, accessLogs } = await withReentrantKeyedLock("mem:remember", async () => {
+        // A passive import can publish a resume marker and then fail midway
+        // through its memories. Read both sides of that boundary together.
+        const { sessions, memories, archiveStates, accessLogs } = await withReentrantKeyedLock("mem:remember", async () => {
+          const sessions = await kv.list<Session>(KV.sessions);
           const memories = await collectAll<Memory>(kv, KV.memories);
           const stored = await collectAll<StoredRestoration>(kv, KV.restoredMemoryStates);
           const receipts = stored.filter(r => r.state === "restored");
           if (stored.length !== receipts.length) throw new Error("Codex memory deletion is incomplete; retry the forget");
           const archiveStates = receipts.length ? receipts : undefined;
           snapshotRestorations(memories, archiveStates);
-          return { memories, archiveStates, accessLogs: await kv.list<AccessLogExport>(KV.accessLog) };
+          return { sessions, memories, archiveStates, accessLogs: await kv.list<AccessLogExport>(KV.accessLog) };
         });
         const graphNodes = await collectAll<GraphNode>(kv, KV.graphNodes);
         const graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
 
-        const observations: Record<string, unknown[]> = {};
+        const observations: Record<string, CompressedObservation[]> = {};
         for (const session of sessions) {
-          const obs = await kv.list(KV.observations(session.id));
+          const obs = await kv.list<CompressedObservation>(KV.observations(session.id));
           if (obs.length > 0) {
             observations[session.id] = obs;
           }
         }
 
+        assertSnapshotSupportsSessions(sessions, observations);
         const state = {
           version: VERSION,
           timestamp: ts,
@@ -221,15 +237,21 @@ export function registerSnapshotFunction(
         const restored = snapshotRestorations(archive.memories ?? [], archive.archiveStates);
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         const observationGroups = Object.entries(archive.observations ?? {});
-        if (archive.sessions?.some(row => row.semanticGraphCompletionVersion === 1) ||
-            observationGroups.some(([, rows]) => rows.some(row => row.codexSource))) {
-          throw new Error("Snapshot contains imported Codex text history; use export/import");
-        }
+        assertSnapshotSupportsSessions(archive.sessions ?? [], archive.observations ?? {});
+        const incoming = new Map((archive.sessions ?? []).map(session => [session.id, session]));
+        if (incoming.size !== (archive.sessions?.length ?? 0)) throw new Error("Duplicate snapshot session");
         const assertSessionCanRestore = async (sessionId: string) => {
           const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
-          if (forgotten?.codexExclusion) throw new Error("Snapshot targets an excluded Codex session");
-          const stored = await kv.get<Session>(KV.sessions, sessionId);
+          if (forgotten?.codexExclusion || forgotten?.pending) throw new Error("Snapshot targets an excluded Codex session");
+          const stored = await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId);
           if (stored?.semanticGraphCompletionVersion === 1) throw new Error("Snapshot targets imported Codex text history");
+          const session = incoming.get(sessionId);
+          if (stored && (stored.codexNativeCapture || session?.codexNativeCapture) &&
+              (!stored.codexNativeCapture || !session?.codexNativeCapture || stored.codexToolImportPending || stored.codexToolImportResume ||
+               stored.project !== session.project || stored.cwd !== session.cwd || stored.agentId !== session.agentId ||
+               !isDeepStrictEqual(stored.codexNativeCapture, session.codexNativeCapture))) {
+            throw new Error("Snapshot conflicts with stored Codex session binding");
+          }
         };
         const sessionIds = new Set([...Object.keys(archive.observations ?? {}), ...(archive.sessions ?? []).map(row => row.id)]);
         for (const sessionId of sessionIds) await assertSessionCanRestore(sessionId);

@@ -45,6 +45,7 @@ import { CODEX_LIFECYCLE_V1 } from "../src/version.js";
 import { currentAuditScope } from "./helpers/mocks.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
+import { applyUpdateOps } from "../src/state/kv.js";
 import { getProjectSessionIndex } from "../src/state/session-index.js";
 import type { Session, Memory, SnapshotMeta } from "../src/types.js";
 
@@ -58,6 +59,10 @@ function mockKV() {
       if (!store.has(scope)) store.set(scope, new Map());
       store.get(scope)!.set(key, data);
       return data;
+    },
+    update: async (scope: string, key: string, ops: Parameters<typeof applyUpdateOps>[1]) => {
+      const rows = store.get(scope)!;
+      rows.set(key, applyUpdateOps(rows.get(key), ops));
     },
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
@@ -144,6 +149,98 @@ describe("Snapshot Functions", () => {
     expect(archive.observations).toEqual({});
     expect(archive.accessLogs).toEqual([]);
   });
+
+  it("reads passive import reservations and memories under the same lock", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    const { startedAt, ...plain } = (await kv.get<Session>(KV.sessions, "ses_1"))!;
+    const memory = (await kv.get<Memory>(KV.memories, "mem_1"))!;
+    await kv.delete(KV.sessions, plain.id);
+    await kv.delete(KV.memories, memory.id);
+    const bound = { ...plain, startedAt, codexNativeCapture: {
+      version: 1, initializedAt: startedAt, status: "reconcile_required", indexPending: true,
+      source: { sessionId: plain.id, cwd: plain.cwd, createdAt: startedAt, source: "cli", relativePath: "sessions/synthetic.jsonl" },
+    } };
+    const row = { id: "obs_tool", sessionId: plain.id, timestamp: startedAt, title: "Tool", type: "other",
+      narrative: "Tool result", facts: [], concepts: [], files: [], importance: 5,
+      origin: { channel: "tool", capturedAt: startedAt } };
+    const load = (memories: Memory[]) => sdk.trigger("mem::import", { strategy: "skip", exportData: {
+      version: "0.9.35", exportedAt: startedAt, sessions: [bound], observations: { [plain.id]: [row] }, summaries: [], memories,
+    } });
+    expect(await load([])).toMatchObject({ success: true, observations: 1 });
+    const pair = [memory, { ...memory, id: "mem_two" }];
+    const set = kv.set, list = kv.list;
+    let entered!: () => void, release!: () => void;
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    kv.list = async <T>(scope: string) => {
+      const rows = structuredClone(await list<T>(scope));
+      if (scope === KV.sessions) { entered(); await gate; }
+      return rows;
+    };
+    kv.set = async (scope, key, value) => {
+      if (scope === KV.memories && key === "mem_two") throw new Error("Second memory interrupted");
+      return set(scope, key, value);
+    };
+    const creating = sdk.trigger("mem::snapshot-create");
+    await ready;
+    const interrupted = expect(load(pair)).rejects.toThrow("Second memory interrupted");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    release();
+    const [snapshot] = await Promise.all([creating, interrupted]);
+    expect(snapshot).toMatchObject({ success: true, snapshot: { stats: { memories: 0 } } });
+    expect(JSON.parse(String(vi.mocked(writeFileSync).mock.calls[0][1])).memories).toEqual([]);
+    expect(await kv.count(KV.memories)).toBe(1);
+    expect(await sdk.trigger("mem::snapshot-create")).toMatchObject({ success: false });
+    kv.set = set;
+    expect(await load(pair)).toMatchObject({ success: true, memories: 1 });
+    expect(await sdk.trigger("mem::snapshot-create")).toMatchObject({ success: true, snapshot: { stats: { memories: 2 } } });
+  });
+
+  it.each(["codexToolImportPending", "codexToolImportResume"])(
+    "rejects unfinished passive imports before snapshot publication or restore (%s)", async marker => {
+      const header = { id: "bound", observationCount: 1, codexNativeCapture: { version: 1 }, [marker]: "pending" };
+      await kv.set(KV.sessions, header.id, header);
+      const rejected = { success: false, error: expect.stringContaining("retry the original backup") };
+      expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject(rejected);
+      expect(writeFileSync).not.toHaveBeenCalled();
+      expect(gitCalls.mock.calls.some(([args]) => args[0] === "commit")).toBe(false);
+
+      await kv.delete(KV.sessions, header.id);
+      snapshotContent.mockReturnValueOnce(JSON.stringify({ sessions: [{ id: "unrelated" }, header] }));
+      expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject(rejected);
+      expect(await kv.get(KV.sessions, header.id)).toBeNull();
+      expect(await kv.get(KV.sessions, "unrelated")).toBeNull();
+    },
+  );
+
+  it.each(["header", "row"])("refuses to publish unrestorable native history (%s)", async kind => {
+    if (kind === "header") {
+      await kv.set(KV.sessions, "ses_1", { id: "ses_1", semanticGraphCompletionVersion: 1 });
+    } else {
+      await kv.set(KV.observations("ses_1"), "obs_1", { id: "obs_1", codexSource: {} });
+    }
+    expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject({
+      success: false, error: expect.stringContaining("use export/import"),
+    });
+    expect(writeFileSync).not.toHaveBeenCalled();
+    expect(gitCalls.mock.calls.some(([args]) => args[0] === "commit")).toBe(false);
+  });
+
+  it.each(["stored", "incoming", "other owner", "ordinary", "matching"])(
+    "preserves passive binding ownership during snapshot restore (%s)", async kind => {
+      const plain = (await kv.get<Session>(KV.sessions, "ses_1"))!;
+      const bound = { ...plain, codexNativeCapture: { version: 1, source: { sessionId: plain.id } } };
+      const stored = kind === "incoming" || kind === "ordinary" ? plain : bound;
+      const incoming = kind === "other owner" ? { ...bound, project: "another" } :
+        kind === "matching" || kind === "incoming" ? bound : plain;
+      await kv.set(KV.sessions, plain.id, stored);
+      snapshotContent.mockReturnValueOnce(JSON.stringify({ sessions: [{ id: "unrelated" }, incoming] }));
+      const ok = kind === "ordinary" || kind === "matching";
+      expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: ok });
+      expect(await kv.get(KV.sessions, plain.id)).toEqual(stored);
+      expect(Boolean(await kv.get(KV.sessions, "unrelated"))).toBe(ok);
+    },
+  );
 
   it.each([
     ["observations", KV.observations("ses_1")],
