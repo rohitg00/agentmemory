@@ -19,6 +19,7 @@ import { lookupObservationSession, unindexObservationSession } from "../src/stat
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
 import { registerCompressFunction } from "../src/functions/compress.js";
+import { registerRelationsFunction } from "../src/functions/relations.js";
 import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
 import { pendingCompression } from "../src/functions/compression-state.js";
 import { registerEvictFunction } from "../src/functions/evict.js";
@@ -2316,6 +2317,43 @@ describe("Export/Import Functions", () => {
 
   const restoredState = { ...archiveState, state: "restored" as const, revision: 2, auditId: "aud_return" };
   const restoredBackup = { ...archiveBackup, archiveStates: [restoredState] };
+
+  it.each([true, false])("keeps the restored original intact when relating memories (source: %s)", async source => {
+    const store = () => {
+      const s = passiveStore();
+      registerRelationsFunction(s.sdk as never, s.kv as never);
+      return s;
+    };
+    const s = store();
+    const peer = { ...testMemory, project: archivedMemory.project };
+    const input = { ...restoredBackup, memories: [archivedMemory, peer] };
+    const { id } = archivedMemory;
+    const ids = source ? [id, peer.id] : [peer.id, id];
+    const relate = () => s.sdk.trigger("mem::relate", { sourceId: ids[0], targetId: ids[1], type: "related" });
+    const check = async (dest: ReturnType<typeof store>) => {
+      expect(await dest.kv.get(KV.memories, id)).toEqual(archivedMemory);
+      expect(await dest.kv.get(KV.restoredMemoryStates, id)).toEqual(restoredState);
+      for (const [memoryId, linked] of [[id, peer.id], [peer.id, id]]) {
+        const result = await dest.sdk.trigger("mem::get-related", { memoryId, maxHops: 1 });
+        expect(result.results).toMatchObject([{ memory: { id: linked } }]);
+      }
+    };
+    expect(await s.load(structuredClone(input))).toMatchObject({ success: true });
+    expect(await relate()).toMatchObject({ success: true });
+    const saved = JSON.parse(JSON.stringify(await s.save()));
+    expect(saved.archiveStates).toEqual([restoredState]);
+    await check(s);
+    const fresh = store();
+    expect(await fresh.load(saved)).toMatchObject({ success: true, memories: 2 });
+    await check(fresh);
+    expect(await fresh.sdk.trigger("mem::forget", { memoryId: id })).toMatchObject({ deleted: 1 });
+    expect(await fresh.kv.get(KV.restoredMemoryStates, id)).toBeNull();
+    expect(await fresh.sdk.trigger("mem::get-related", { memoryId: peer.id })).toEqual({ results: [] });
+    await s.kv.set(KV.memories, id, { ...archivedMemory, content: "mismatch" });
+    expect(await relate()).toMatchObject({ success: false });
+    expect(await s.save()).toMatchObject({ success: false });
+    expect(await s.kv.count(KV.relations)).toBe(1);
+  });
 
   it.each([true, false])("protects restored originals during contradiction cleanup (restored: %s)", async restored => {
     const dest = passiveStore();

@@ -1,6 +1,9 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { Memory, MemoryRelation } from "../types.js";
 import { memoryToObservation, observationEmbedText, writeSuccessor } from "../state/memory-utils.js";
+import type { StoredRestoration } from "../state/memory-utils.js";
+import { CODEX_LIFECYCLE_V2 } from "../version.js";
+import { checkCodexArchiveImport } from "./codex-archive-import.js";
 import { memoryTitleFromContent } from "./remember.js";
 import {
   getSearchIndex,
@@ -73,6 +76,18 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           };
         }
 
+        const restored = new Set<string>();
+        for (const memory of [source, target]) {
+          const receipt = await kv.get<StoredRestoration>(KV.restoredMemoryStates, memory.id);
+          if (!receipt) continue;
+          if (receipt.state !== "restored" || !checkCodexArchiveImport({
+            version: CODEX_LIFECYCLE_V2, memories: [memory], archiveStates: [receipt],
+          }).success) {
+            return { success: false, error: "Cannot relate an incomplete or inconsistent restored memory" };
+          }
+          restored.add(memory.id);
+        }
+
         const confidence =
           data.confidence !== undefined
             ? Math.max(0, Math.min(1, data.confidence))
@@ -89,21 +104,17 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         const relationId = generateId("rel");
         await kv.set(KV.relations, relationId, relation);
 
-        if (!source.relatedIds) source.relatedIds = [];
-        let sourceUpdated = false;
-        if (!source.relatedIds.includes(data.targetId)) {
-          source.relatedIds.push(data.targetId);
-          await kv.set(KV.memories, data.sourceId, source);
-          sourceUpdated = true;
-        }
-
-        if (!target.relatedIds) target.relatedIds = [];
-        let targetUpdated = false;
-        if (!target.relatedIds.includes(data.sourceId)) {
-          target.relatedIds.push(data.sourceId);
-          await kv.set(KV.memories, data.targetId, target);
-          targetUpdated = true;
-        }
+        // The relation is authoritative. Only cache it on mutable endpoints:
+        // the complete original, including relatedIds, is bound to its receipt.
+        const cacheLink = async (memory: Memory, otherId: string) => {
+          if (restored.has(memory.id) || memory.relatedIds?.includes(otherId)) return false;
+          await kv.set(KV.memories, memory.id, {
+            ...memory, relatedIds: [...(memory.relatedIds ?? []), otherId],
+          });
+          return true;
+        };
+        const sourceUpdated = await cacheLink(source, data.targetId);
+        const targetUpdated = await cacheLink(target, data.sourceId);
 
         await safeAudit(kv, "relation_create", "mem::relate", [relationId], {
           type: data.type,
@@ -283,6 +294,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
       const allRelations = await collectAll<MemoryRelation>(kv, KV.relations)
         .catch(() => []);
 
+      let backlinks: Map<string, string[]> | undefined;
       const visited = new Set<string>();
       const result: Array<{
         memory: Memory;
@@ -316,6 +328,24 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           }
         }
 
+        if (current.hop >= maxHops) continue;
+        // Backups and snapshots carry memory records, not the relation table.
+        // On a restored original the ordinary peer holds the portable link.
+        let incoming: string[] = [];
+        if (await kv.get(KV.restoredMemoryStates, current.id)) {
+          if (!backlinks) {
+            backlinks = new Map();
+            for (const peer of await collectAll<Memory>(kv, KV.memories)) {
+              if (!Array.isArray(peer.relatedIds)) continue;
+              for (const id of peer.relatedIds) {
+                const ids = backlinks.get(id) ?? [];
+                ids.push(peer.id);
+                backlinks.set(id, ids);
+              }
+            }
+          }
+          incoming = backlinks.get(current.id) ?? [];
+        }
         const relatedIds = memory.relatedIds || [];
         const supersedes = memory.supersedes || [];
         const parentId = memory.parentId ? [memory.parentId] : [];
@@ -325,7 +355,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           .map((r) => (r.sourceId === current.id ? r.targetId : r.sourceId));
 
         const allLinks = [
-          ...new Set([...relatedIds, ...supersedes, ...parentId, ...kvLinked]),
+          ...new Set([...relatedIds, ...supersedes, ...parentId, ...kvLinked, ...incoming]),
         ];
 
         for (const nextId of allLinks) {
