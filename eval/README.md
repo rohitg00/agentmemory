@@ -416,6 +416,47 @@ Reports go to a fresh, gitignored `eval/reports/<run>/` directory:
 
 Query timing excludes initialization and cleanup. Ingestion timing includes sandbox startup for the HTTP adapter. Latency figures are diagnostic, with no warmup or repeated timing trials. No reader/judge tokens or dollars are measured. Existing output directories are refused; there is no mixed-configuration resume. Interrupted runs lack a complete summary and cannot support a claim. Keep private datasets and their receipts private.
 
+## Compare before and after
+
+To find the specific questions that changed, run the same retrieval command
+before and after an edit with separate output directories. For example,
+use `npm run eval:coding-life -- --adapters bm25 --out eval/reports/before`,
+repeat with `--out eval/reports/after`, then run
+
+```sh
+npm run --silent eval:compare -- \
+  --baseline eval/reports/before --baseline-adapter agentmemory-bm25-component \
+  --candidate eval/reports/after --candidate-adapter agentmemory-bm25-component \
+  --fail-on-regression
+```
+
+For an immediate example, compare two adapters in one archived run.
+
+```sh
+npm run --silent eval:compare -- \
+  --baseline docs/benchmarks/receipts/2026-10-28/longmemeval \
+  --baseline-adapter grep --candidate-adapter agentmemory-bm25-component
+```
+
+The comparison accepts `distinct-session-retrieval-v2` reports from
+`eval:longmemeval` and `eval:coding-life`, including compressed receipts.
+It checks that both runs finished, match on data hashes, transformation,
+retrieval unit, depth, questions, types and gold IDs, then recomputes
+the selected adapters' scores from distinct returned sessions. Review
+source fingerprints and adapter settings in each manifest separately.
+
+The default metric requires all evidence. Use `--metric hit` for any
+evidence. Output includes gains, regressions and shared misses by ID, with
+counts by question type. Unanswerable questions are counted separately.
+An invalid comparison exits 2. With `--fail-on-regression`, any lost case
+exits 1 even when more questions improved. Keep sensitive IDs private.
+
+To check whether a skill selects the right tools, run
+`npm run eval:skills -- --help` and follow the
+[paired skill example](../plugin/skills/write-agentmemory-skill/EXAMPLES.md).
+It uses independent action traces with separate development and holdout cases.
+Evaluate tool selection and retrieval separately.
+
 ## Original lifecycle fixture
 
 `eval:lifecycle` runs `coding-memory-lifecycle-v1`, an original synthetic fixture, through the public REST API. It checks positive recall, supersession, project filtering, full-content expansion, forgetting, capture provenance, restart persistence, and creating an Action record from retrieved text. Missing-memory and conflicting-memory controls require abstention; the conflict control first proves both memories were retrieved.
@@ -428,7 +469,9 @@ The reader is a deterministic command selector over returned text. The fixture c
 iii. Each of five queries has one long saved memory and 360 short tool observations;
 a separate-project memory tests scope preservation. It checks filtering before
 retrieval limits, all recall formats over REST and MCP, tiny-budget disclosure,
-full-content expansion, observation-only search, and restart persistence. Reports
+full-content expansion, observation-only search, and restart persistence.
+It also checks filename lookup across a restart, identical lessons in separate
+projects and a REST write retried through MCP with the same evidence. Reports
 include mixed and memory-only result IDs, source fingerprints, and every check.
 The distractors exceed both keyword and hybrid candidate windows, and the mixed
 search control must miss the saved record before filtered recall is tested.
