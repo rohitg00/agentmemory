@@ -352,6 +352,7 @@ export interface HybridSearchResult {
 
 export interface CompactSearchResult {
   obsId: string;
+  agentId?: string;
   sessionId: string;
   title: string;
   type: ObservationType;
@@ -659,6 +660,52 @@ export interface ProceduralMemory {
   createdAt: string;
   updatedAt: string;
   lastDecayedAt?: string;
+}
+
+export interface JobCheckpoint {
+  revision: number;
+  step: number;
+  worker: string;
+  savedAt: number;
+  progress: string;
+  next: string;
+  checks: Array<{ name: string; passed: boolean; evidence: string }>;
+}
+
+export interface WorkspaceJob {
+  id: string;
+  author: string;
+  createdAt: string;
+  fingerprint: string;
+  content?: string;
+  requirements: string[];
+  revision: number;
+  checkpoint?: JobCheckpoint;
+  finalStep?: number;
+  runAt: number;
+  expiresAt: number;
+  attempts: number;
+  lease?: { worker: string; receipt: string; until: number };
+  completedAt?: number;
+  cancelledAt?: number;
+}
+
+export interface WorkspaceMessage {
+  content: string;
+  role: string;
+  timestamp?: number;
+}
+
+export interface WorkspaceRecord {
+  id: string;
+  author: string;
+  session: string;
+  createdAt: string;
+  fingerprint: string;
+  messages: WorkspaceMessage[];
+  summary?: string;
+  supersedes?: string;
+  forgottenAt?: string;
 }
 
 export interface TeamConfig {

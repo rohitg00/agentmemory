@@ -14,7 +14,8 @@ import { normalizeRememberFields, normalizeStringList, rememberFieldsError, ttlE
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
 import type { Memory, SearchResult, Session } from "../types.js";
 import { VERSION } from "../version.js";
-import { InsecureSecretTransportError } from "../secret-store.js";
+import { workspaceArguments } from "./workspace-tools.js";
+import { InsecureSecretTransportError, secretTransportAllowed } from "../secret-store.js";
 import { generateId } from "../state/schema.js";
 import { queryAudit, safeAudit } from "../functions/audit.js";
 import {
@@ -48,7 +49,8 @@ const SERVER_INFO = {
   version: VERSION,
 };
 
-const kv = new InMemoryKV(getStandalonePersistPath());
+const workspaceMode = process.env.AGENTMEMORY_WORKSPACE_TOKEN !== undefined;
+const kv = new InMemoryKV(workspaceMode ? undefined : getStandalonePersistPath());
 let modeAnnounced = false;
 
 function displayAgentmemoryUrl(): string {
@@ -72,7 +74,7 @@ function announceMode(handle: Handle): void {
   } else {
     const fullToolCount = getAllTools().length;
     process.stderr.write(
-      `[@agentmemory/mcp] no server reachable at ${displayAgentmemoryUrl()}; running reduced LOCAL FALLBACK with ${IMPLEMENTED_TOOLS.size} of ${fullToolCount} tools. Start 'npx @agentmemory/agentmemory' (and point AGENTMEMORY_URL at it) to unlock all ${fullToolCount} tools.\n`,
+      `[@agentmemory/mcp] no server reachable at ${displayAgentmemoryUrl()}; running reduced LOCAL FALLBACK with ${IMPLEMENTED_TOOLS.size} of ${fullToolCount} tools. Start 'npx @agentmemory/agentmemory' and point AGENTMEMORY_URL at it to use the server's enabled tools.\n`,
     );
   }
 }
@@ -430,7 +432,7 @@ async function handleLocal(
           const observation = memoryToObservation(memory);
           return { sessionId: observation.sessionId, observation, score: 1, layer: "memory" };
         });
-        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget), true);
+        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query), true);
       }
       return textResponse({ mode: "compact", results: results.map((memory) => ({
         ...memory, type: "decision", memoryType: memory.type, obsId: memory.id, sessionId: memory.sessionIds?.[0] ?? "memory", layer: "memory",
@@ -508,10 +510,7 @@ async function handleProxyGeneric(
   args: Record<string, unknown>,
   handle: ProxyHandle,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
-  // Forward to the server's full MCP surface so non-Claude clients can
-  // reach all 54 tools (lessons, sentinels, slots, signals, graph, …)
-  // instead of being capped at the 7 IMPLEMENTED_TOOLS set baked into
-  // this shim. The server validates arguments per tool.
+  // The server validates arguments for tools outside the local fallback.
   const result = (await handle.call("/agentmemory/mcp/call", {
     method: "POST",
     body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity() }),
@@ -522,11 +521,33 @@ async function handleProxyGeneric(
   return textResponse(result, true);
 }
 
+async function callWorkspace(tool: string, args: Record<string, unknown>) {
+  const token = process.env.AGENTMEMORY_WORKSPACE_TOKEN;
+  const origin = process.env.AGENTMEMORY_URL;
+  if (!token || !/^\S{32,512}$/.test(token) || !origin) {
+    throw new Error("Set AGENTMEMORY_URL and a valid AGENTMEMORY_WORKSPACE_TOKEN");
+  }
+  const url = new URL(origin);
+  if (!secretTransportAllowed(origin) || !["https:", "http:"].includes(url.protocol) ||
+      url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+    throw new Error("Use an HTTPS or loopback workspace origin without credentials, path or query");
+  }
+  const body = JSON.stringify(workspaceArguments(tool, args));
+  const response = await fetch(new URL("/agentmemory/workspace", url), {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body,
+  });
+  if (!response.ok) throw new Error("Workspace request failed (HTTP " + response.status + ")");
+  return textResponse(await response.json());
+}
+
 export async function handleToolCall(
   toolName: string,
   args: Record<string, unknown>,
   kvInstance: InMemoryKV = kv,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
+  if (workspaceMode) return callWorkspace(toolName, args);
   const handle = await resolveHandle();
   announceMode(handle);
 
@@ -543,7 +564,7 @@ export async function handleToolCall(
       }
     }
     throw new Error(
-      `Unknown tool: ${toolName} (local fallback supports only ${[...IMPLEMENTED_TOOLS].join(", ")}; start an agentmemory server and set AGENTMEMORY_URL to use the full tool set)`,
+      `Unknown tool: ${toolName} (local fallback supports only ${[...IMPLEMENTED_TOOLS].join(", ")}; start an agentmemory server and set AGENTMEMORY_URL to use the server's enabled tools)`,
     );
   }
 
@@ -566,6 +587,7 @@ export async function handleToolCall(
 }
 
 export async function handleToolsList(): Promise<{ tools: unknown[] }> {
+  if (workspaceMode) return { tools: getAllTools("workspace") };
   const debug = process.env["AGENTMEMORY_DEBUG"] === "1" || process.env["AGENTMEMORY_DEBUG"] === "true";
   const handle = await resolveHandle();
   announceMode(handle);

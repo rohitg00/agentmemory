@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { inline } from "@/lib/markdown";
 import {
   authorPath,
@@ -75,6 +75,22 @@ function BlockView({ block, k, id }: { block: Block; k: string; id?: string }) {
           <figcaption>{block.cite}</figcaption>
         </figure>
       );
+    case "barViews":
+      return (
+        <fieldset className={s.views} aria-label={block.label}>
+          {block.views.map(({ label, chart }, i) => (
+            <Fragment key={label}>
+              <label>
+                <input type="radio" name={k} value={label} defaultChecked={i === 0} />
+                {label}
+              </label>
+              <Figure caption={rich(chart.caption, `${k}-${i}`)}>
+                <BarRows chart={chart} />
+              </Figure>
+            </Fragment>
+          ))}
+        </fieldset>
+      );
     case "bars":
       return (
         <Figure caption={rich(block.chart.caption, k)}>
@@ -90,7 +106,7 @@ function BlockView({ block, k, id }: { block: Block; k: string; id?: string }) {
     case "table":
       return (
         <div className={s.tableWrap} role="region" aria-label={block.caption} tabIndex={0}>
-          <table className={s.table}>
+          <table className={s.table} data-compact={block.compact || undefined}>
             <caption>{block.caption}</caption>
             <thead>
               <tr>
@@ -162,16 +178,15 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
             </nav>
           </aside>
           <article className={s.article}>
-            <nav className={s.crumbs} aria-label="Breadcrumb">
-              <Link href="/research">Research</Link>
-              {post.categories.map((c) => (
-                <span key={c}>
-                  {" | "}
-                  <Link href={categoryPath(c)}>{categoryLabel(c)}</Link>
-                </span>
-              ))}
-            </nav>
-            <RssLine />
+            <div className={s.postTools}>
+              <nav className={s.crumbs} aria-label="Breadcrumb">
+                <Link href="/research">← All articles</Link>
+                {post.categories.map((c) => (
+                  <Link key={c} href={categoryPath(c)}>{categoryLabel(c)}</Link>
+                ))}
+              </nav>
+              <RssLine />
+            </div>
             <header className={s.postHead}>
               <p className={s.postMeta}>
                 <time dateTime={post.date}>{longDate(post.date)}</time>
@@ -224,7 +239,7 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
                   <ul>
                     {post.reproduce.links.map((l) => (
                       <li key={l.href + l.label}>
-                        <a href={l.href} target="_blank" rel="noreferrer">
+                        <a href={l.href} download={l.href.endsWith(".json") || undefined} target="_blank" rel="noreferrer">
                           {l.label}
                         </a>
                       </li>
@@ -256,6 +271,10 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
                 </div>
               </section>
               {post.ps && <p className={s.ps}>ps: {rich(post.ps, "ps")}</p>}
+              <nav className={s.postTools} aria-label="Further reading">
+                <Link href="/research">← All articles</Link>
+                <Link href="/benchmarks">Current benchmarks →</Link>
+              </nav>
             </div>
           </article>
         </div>

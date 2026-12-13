@@ -6,30 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.9.36] — 2026-12-10
+## [0.9.36] — 2026-12-13
 
 ### Upgrade notes
 
-- **Viewer: optional "Remember on this device".** The viewer unlock form has a **Remember on this device** box, unchecked by default. When it is ticked, `AGENTMEMORY_SECRET` is also kept in the browser's local storage, so new tabs open straight into the live viewer; **forget saved secret** in the footer removes it, and a secret the server rejects is removed automatically. Without the box, the secret stays in session storage for the tab, as before (#1928).
+- Workspaces are opt-in. Existing personal memory stays separate. Give each client its own workspace token and grant team access explicitly. See [workspace setup](https://github.com/rohitg00/agentmemory/blob/main/docs/workspaces.md) (#1956, #1958).
+- Check `AGENTMEMORY_INJECT_CONTEXT` before upgrading. Hooks now honor the value saved by the installer. Set it to `true` to inject recalled context (#1967).
+- The viewer keeps the server secret in the current tab by default. Selecting **Remember on this device** saves it in browser local storage. Choose **Forget saved secret** to remove it (#1928).
 
 ### Added
 
-- `mem::file-context` and `POST /agentmemory/file-context` return a structured `files` list next to `context`: one entry per requested file with history, each observation with `sessionId`, `obsId`, `type`, `title`, `narrative`, `importance` and `timestamp`. Empty results return `files: []`. `context` is unchanged, so `mem::enrich` and the MCP file-history tool behave as before (#1921).
-- `AGENTMEMORY_WORKER_HEAP_MIB` sets the Node heap limit (`--max-old-space-size`) of the worker in the generated Compose project, as a positive integer of MiB; other values stop the start with an error (#1912).
-- **Benchmarks.** `npm run eval:enterpriseragbench` (keyless `:smoke` and a cost estimate) and `npm run eval:atmbench` (BM25 retrieval scored with the official ATM-Bench scorer, pinned and SHA256-checked dataset) join the eval harnesses. LongMemEval-S QA runs accept the official json history and chain-of-note reader modes and `--types` subsets; LoCoMo has a multi-hop/open-domain reader and `--categories` subsets; QA runs can use a separate reader endpoint (`READER_BASE_URL`, `READER_API_KEY`) with the official judge (#1908, #1909, #1910, #1911, #1912, #1913, #1914).
+- Local agents, cloud workers and scheduled bots can share project records over HTTP or MCP, with private and team scopes, leased jobs and separate workspace permissions (#1956, #1957, #1958).
+- In the [cross-language handoff](https://github.com/rohitg00/agentmemory/tree/main/examples/workers), Python saves a decision, Go finds it after a restart and Rust reads it by ID (#1959).
+- Workspace search can combine lexical and vector results and return supporting passages. Personal recall previews keep matching paths, commands and quoted phrases in view (#1955, #1959).
+- `POST /agentmemory/file-context` returns structured file history in `files` alongside the existing Markdown context (#1921).
+- Set `AGENTMEMORY_WORKER_HEAP_MIB` to a positive integer to limit the Compose worker's Node heap in MiB (#1912).
+- The evaluation harness adds EnterpriseRAG-Bench and ATM-Bench, local hybrid retrieval for ATM-Bench, additional LongMemEval-S and LoCoMo reader modes and an [eight-suite workspace smoke test](https://github.com/rohitg00/agentmemory/blob/main/eval/README.md#test-workspaces-across-all-eight-benchmarks). The smoke test checks integration with local fixtures and stubs. It does not measure answer quality (#1908, #1909, #1910, #1911, #1912, #1913, #1914, #1915, #1916, #1920, #1960).
 
 ### Fixed
 
-- **Viewer:** a `401` from the live stream shows "secret needed" and says the server answered, instead of "agentmemory is unreachable", `OFFLINE` and a reconnect countdown. A rejected secret is named as rejected, the dashboard and health page say they are waiting for `AGENTMEMORY_SECRET`, and saving a secret reconnects the live stream at once. Other failures still back off and show reconnecting, then offline (#1928, fixes #1926 reported by @anotherdoesnm).
+- The viewer distinguishes rejected credentials from connectivity failures, clears a rejected saved secret and reconnects when you enter a new one (#1928, reported in #1926 by @anotherdoesnm).
+- Search logs omit query expansion input. Backups preserve access logs for observations and lessons, including when a restore resumes after interruption (#1966, #1968).
+- Cleanup and consolidation process observations in bounded batches. The upgrade command skips unrelated package manifests (#1969, #1935).
+- MemoryAgentBench uses an isolated tokenizer cache (#1971).
 
-### Infrastructure
+### Documentation
 
-- `docs/recipes/pairings.md` points Graphify at `Graphify-Labs/graphify` and its session memory pairing guide (#1921).
-- Website: a research section with RSS, categories, authors and posts on LLM Wiki v2 and "Beat grep first" (#1918).
-
-### Issues closed
-
-#1926.
+- Added [agent workflows](https://github.com/rohitg00/agentmemory/blob/main/INSTALL_FOR_AGENTS.md), the [workspace skill](https://github.com/rohitg00/agentmemory/blob/main/plugin/skills/agentmemory-workspaces/SKILL.md), Docker Sandbox instructions, research articles and an interactive benchmark explorer (#1933, #1918, #1963, #1972).
 
 ## [0.9.35] — 2026-12-06
 

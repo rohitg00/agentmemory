@@ -1,8 +1,11 @@
 import "server-only";
+import runs from "@/public/benchmark-runs.json";
 import { COMPETITORS } from "./compare";
 import {
   AGENTS,
   AGENT_INSTALL_PROMPT,
+  agentCommand,
+  agentId,
   CLI_BIN,
   CONTACT_URL,
   FAQ,
@@ -13,15 +16,50 @@ import {
   REPO_URL,
   SECURITY_POLICY_URL,
   SITE_URL,
+  SKILLS_CMD,
   src,
 } from "./site";
-import { MCP_JSON } from "./rest";
+import { MCP_JSON, MCP_SETUP } from "./rest";
 import { EVALUATION, evaluationProse, percent } from "./bench";
 import { getProjectMeta } from "./meta";
 import { FEED_PATH, POSTS, longDate, postUrl } from "./research";
 
+const SKILLS = `Run \`${SKILLS_CMD}\` to choose skills for your connected agent. Hermes, OpenClaw, Pi and Oh My Pi already include them through their native connectors.`;
+
+const WORKSPACE = `For [private and team workspaces](${REPO_URL}/blob/main/docs/workspaces.md), use a separate bearer token per client at \`/agentmemory/workspace\` or \`/agentmemory/workspace/mcp\`. For MCP over stdio, set \`AGENTMEMORY_URL\` and \`AGENTMEMORY_WORKSPACE_TOKEN\`. Use HTTPS outside loopback. Use \`workspace_export\` and \`workspace_forget\` for workspace records.`;
+
 const SUMMARY =
-  "agentmemory is open-source persistent memory for AI coding agents. Hooks capture what an agent does during a session, the server stores and indexes it on the user's machine by default, and the next session starts with the relevant memories already in context. It runs locally with no account and no API key, and is licensed Apache-2.0.";
+  "agentmemory is open-source persistent memory for AI agents. Save project decisions and recall them across sessions over MCP or HTTP. The server runs locally by default without an account or a model key. You can also host it on your infrastructure for cloud agents. It is licensed Apache-2.0.";
+
+export function benchmarkMarkdown(): string {
+  return [
+    "# AgentMemory benchmarks",
+    "",
+    "Local development builds measured on " + runs.date + ". " + runs.scope,
+    "Compare methods only within the same question set. Execution checks use simulated answers.",
+    "See the [cross-tool retrieval tests](" + SITE_URL + "/vs) and [local comparison data](" + SITE_URL + "/comparison-runs.json) for LoCoMo and HotpotQA.",
+    "",
+    ...runs.suites.flatMap((suite) => [
+      "## " + suite.name + " · " + suite.kind,
+      "",
+      suite.method,
+      "",
+      ...suite.views.map((view) => {
+        const results = suite.rows.map(({ label }, i) => {
+          const value = view.values[i];
+          if (suite.mode === "check") return label + " " + value + " processed";
+          const ratio = suite.mode === "mean" ? value : value / view.n;
+          return label + " " + (100 * ratio).toFixed(2) + "%";
+        });
+        return "- [" + view.label + "](" + SITE_URL + "/benchmarks#" + suite.id + "/" + view.id + ") · " +
+          view.metric + " · " + view.n + " " + view.unit + " · " + results.join(", ");
+      }),
+      "",
+    ]),
+    "[Download the results and source revisions](" + SITE_URL + "/benchmark-runs.json)",
+    "",
+  ].join("\n");
+}
 
 export function llmsTxt(): string {
   const m = getProjectMeta();
@@ -35,23 +73,26 @@ export function llmsTxt(): string {
     "**When to use agentmemory**",
     "",
     "- A coding agent should remember decisions, fixes, conventions and file history from earlier sessions instead of starting from an empty context.",
-    "- Several agents on one machine (for example Claude Code, Codex CLI and Cursor) should share one memory.",
-    "- Memory has to stay on the user's machine, with no account and no API key. Keyword recall works keyless; semantic recall needs `EMBEDDING_PROVIDER=local` or a configured provider.",
+    "- Several agents on one machine (for example Claude Code, Codex CLI and Grok Build) should share one memory.",
+    "- For local search without a model key, use the default keyword index. Set `EMBEDDING_PROVIDER=local` for on-device semantic recall. Remote storage and model providers receive the data they process.",
     "- Not a fit when you need a hosted memory API: agentmemory has no hosted tier, so the user runs the server.",
     "",
     "**How an agent should use it**",
     "",
     `- CLI: the official \`${CLI_BIN}\` CLI is published on npm as [${NPM_PACKAGE}](${src.npm}). \`${INSTALL_CMD}\` starts the server (REST and MCP HTTP on 127.0.0.1:3111, viewer on 3113). For a permanent \`${CLI_BIN}\` command run \`${GLOBAL_INSTALL_CMD}\`. Wire an agent with \`${CLI_BIN} connect <agent>\`, check health with \`${CLI_BIN} status\` and \`${CLI_BIN} doctor\`. Requires Node.js 20 or newer.`,
     "- MCP: add the `@agentmemory/mcp` server (`npx -y @agentmemory/mcp`). Save with `memory_save` or `memory_lesson_save`; recall with `memory_smart_search`, `memory_recall` or `memory_lesson_recall`; list past work with `memory_sessions`.",
-    `- REST: call \`http://localhost:3111/agentmemory/*\` with \`Authorization: Bearer <secret>\`, where the secret is \`AGENTMEMORY_SECRET\` or the file \`~/.agentmemory/secret\`. For example \`POST /agentmemory/remember\` saves and \`POST /agentmemory/smart-search\` searches. The OpenAPI 3.1 description is at ${SITE_URL}/openapi.json; agent-memory.dev itself serves no API.`,
+    `- Personal REST: call \`http://localhost:3111/agentmemory\` routes with \`Authorization: Bearer <secret>\`, where the secret is \`AGENTMEMORY_SECRET\` or the file \`~/.agentmemory/secret\`. For example \`POST /agentmemory/remember\` saves and \`POST /agentmemory/smart-search\` searches. The OpenAPI 3.1 description is at ${SITE_URL}/openapi.json; agent-memory.dev itself serves no API.`,
+    `- ${WORKSPACE}`,
+    `- ${SKILLS}`,
     `- Step-by-step install runbook for agents: ${REPO_URL}/blob/main/INSTALL_FOR_AGENTS.md`,
     "",
     `Contact: open a GitHub issue at ${CONTACT_URL}. Report vulnerabilities privately as described in ${SECURITY_POLICY_URL}.`,
     "",
     "## Pages",
     "",
+    `- [Agent setup guides](${SITE_URL}/agents) for ${AGENTS.length} agents and clients, including Grok Build and Antigravity CLI`,
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
-    `- [Benchmarks](${SITE_URL}/benchmarks): retrieval recall and token cost, with methodology`,
+    `- [Benchmarks](${SITE_URL}/benchmarks) with local results and [source revisions](${SITE_URL}/benchmark-runs.json)`,
     `- [Research](${SITE_URL}/research): engineering notes, methods and measurements, each number linked to its source`,
     ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}): ${p.dek}`),
     `- [Security](${SITE_URL}/security): what runs where, auth, and how to report a vulnerability`,
@@ -59,7 +100,7 @@ export function llmsTxt(): string {
     `- [Changelog](${SITE_URL}/changelog): every release`,
     `- [About](${SITE_URL}/about): who builds agentmemory, license and where the code lives`,
     `- [Contact](${SITE_URL}/contact): how to reach the maintainers`,
-    `- [Compare](${SITE_URL}/vs): agentmemory side by side with other memory tools, with sources`,
+    `- [Compare](${SITE_URL}/vs): local retrieval on LoCoMo and HotpotQA, historical results and feature guides`,
     ...COMPETITORS.map((c) => `- [agentmemory vs ${c.name}](${SITE_URL}/vs/${c.slug})`),
     "",
     "## API",
@@ -97,24 +138,28 @@ export function llmsFullTxt(): string {
   const summary = evaluationProse();
   const plugins = AGENTS.filter((a) => a.support === "plugin");
   const others = AGENTS.filter((a) => a.support !== "plugin");
-  const agentLine = (a: (typeof AGENTS)[number]) =>
-    `- ${a.name}: ${a.detail}${a.connect ? `. Wire it with \`agentmemory connect ${a.connect}\`` : ""}`;
+  const agentLine = (a: (typeof AGENTS)[number]) => {
+    const command = agentCommand(a);
+    return `- [${a.name}](${SITE_URL}/agents#agent/${agentId(a)}): ${a.detail}${command ? ` Run \`${command}\`` : ""}`;
+  };
   return [
     "# agentmemory",
     "",
     SUMMARY,
     "",
-    `Version ${m.version}. ${m.mcpTools} MCP tools, ${m.hooks} capture hooks, ${m.restEndpoints} REST endpoints, ${m.testCases} test cases in the suite. Website: ${SITE_URL}. Source: ${REPO_URL}.`,
+    `Version ${m.version}. ${m.skills} skills, ${m.hooks} capture hooks, ${m.restEndpoints} REST endpoints, ${m.testCases} test cases in the suite. Website: ${SITE_URL}. Source: ${REPO_URL}.`,
     "",
     "## Install",
     "",
     "Requires Node.js 20 or newer.",
     "",
-    `1. Start the memory server: \`${INSTALL_CMD}\`. The first run installs the pinned engine, starts the server on port 3111 and the viewer on port 3113, and asks which agents to wire.`,
-    "2. Wire another agent at any time: `agentmemory connect <agent>`. Add `--with-hooks` for automatic capture where the agent supports it.",
-    `3. Or hand a coding agent this instruction: "${AGENT_INSTALL_PROMPT}"`,
+    `1. Run \`${INSTALL_CMD}\` in a terminal. On first run, choose which agents to connect and confirm. The server listens on port 3111 and the viewer on 3113. Restart your agent.`,
+    `2. To add another agent later, use \`${INSTALL_CMD} connect <agent>\`. Automatic capture requires a supported integration, plugin or hooks.`,
+    `3. ${SKILLS}`,
+    `4. Verify the active connection with \`tools/list\`. The personal daemon advertises ${m.defaultTools} tools by default, ${m.coreTools} in core mode and ${m.mcpTools} with all tools and slots enabled. A separate workspace connection lists ${m.workspaceTools} tools. See [the workspace skill](${REPO_URL}/blob/main/plugin/skills/agentmemory-workspaces/SKILL.md).`,
+    `Or give your coding agent this setup prompt instead: "${AGENT_INSTALL_PROMPT}"`,
     "",
-    "Any other MCP client: merge this entry into its mcpServers object. With no variables set it talks to http://localhost:3111.",
+    MCP_SETUP + " The MCP server connects to http://localhost:3111 by default.",
     "",
     "```json",
     MCP_JSON,
@@ -122,24 +167,26 @@ export function llmsFullTxt(): string {
     "",
     "## Operate",
     "",
+    `These examples assume a global CLI install (\`${GLOBAL_INSTALL_CMD}\`). Otherwise replace \`agentmemory\` with \`${INSTALL_CMD}\`.`,
+    "",
     "- `agentmemory demo --serve` seeds sample sessions, shows recall and stops the server it started.",
     "- `agentmemory doctor` finds configuration problems and offers a fix for each one.",
     "- `agentmemory status` reports health, memory count and feature flags.",
-    "- `agentmemory stop` stops the runtime; `agentmemory remove` undoes agent connections and keeps memory data by default.",
-    "- No API key is needed. LLM features and cloud embeddings run only when `AGENTMEMORY_LLM_PROVIDER` or `EMBEDDING_PROVIDER` names a provider.",
+    "- `agentmemory stop` stops the runtime. Back up the store before uninstalling. Use `agentmemory remove --keep-data` to retain data and review the plan before confirming.",
+    "- Local keyword recall needs no API key. LLMs and embeddings are opt-in. Check `AGENTMEMORY_LLM_PROVIDER`, `AGENTMEMORY_ALLOW_AGENT_SDK` and `EMBEDDING_PROVIDER` before sending sensitive data.",
     `- Run it as a background service with the systemd and launchd recipes in ${SITE_URL}/docs/deployment.`,
     "",
     "## How it works",
     "",
-    "1. Capture. Hooks fire on every prompt and tool call. Each event is posted to the local server on port 3111 with a restart-safe id, or spooled to disk if the server is down.",
+    "1. Capture. Native plugins and supported hooks capture events allowed by the host and capture settings. Run `agentmemory capture` to check the local spool and server inbox. MCP-only clients can save explicitly.",
     "2. Store. By default, each event becomes an observation in the local data directory: the tool, the file, a bounded copy of the output, and the session it came from. The data directory is ~/Library/Application Support/agentmemory on macOS, $XDG_DATA_HOME/agentmemory or ~/.local/share/agentmemory on Linux, and %APPDATA%\\agentmemory on Windows; AGENTMEMORY_DATA_DIR overrides it. A configured Redis backend stores records in Redis instead.",
     "3. Index. BM25 indexes keywords by default. Optional local or remote embeddings add vector retrieval.",
-    "4. Summarize. Session summaries process new observations incrementally. Optional consolidation creates source-linked memories.",
+    "4. Summarize. A configured language model can summarize new observations incrementally. Optional consolidation creates source-linked memories.",
     "5. Recall. Connected integrations retrieve context when injection is enabled. MCP and REST also support explicit recall.",
     "",
     "## Agents",
     "",
-    `Native plugins (${plugins.length}): capture requires an installed plugin or hooks. Use --with-hooks where hook capture is opt-in.`,
+    `Native integrations (${plugins.length}): capture requires an installed plugin or hooks. Use --with-hooks where hook capture is opt-in.`,
     "",
     ...plugins.map(agentLine),
     "",
@@ -155,6 +202,10 @@ export function llmsFullTxt(): string {
     "- Summaries are incremental, and graph enrichment has a 500 ms budget before keyword and vector results return without it (0.9.31).",
     "",
     "## Benchmarks",
+    "",
+    `See the [local development runs](${SITE_URL}/benchmarks) and [aggregate results](${SITE_URL}/benchmark-runs.json). Compare [local memory tools](${SITE_URL}/vs) using [evidence coverage](${SITE_URL}/comparison-runs.json).`,
+    "",
+    "### Earlier retrieval evaluation, 28 October 2026",
     "",
     summary.longmemeval,
     `BM25 component strict recall-all@5 ${percent(EVALUATION.longmemeval.byAdapter["agentmemory-bm25-component"].recallAll)}; grep ${percent(EVALUATION.longmemeval.byAdapter.grep.recallAll)}. Unanswerable questions are excluded from retrieval metrics.`,
@@ -177,9 +228,10 @@ export function llmsFullTxt(): string {
     "",
     "- Memories and captured activity are stored in the local data directory by default (~/Library/Application Support/agentmemory on macOS, $XDG_DATA_HOME/agentmemory or ~/.local/share/agentmemory on Linux, %APPDATA%\\agentmemory on Windows). ~/.agentmemory holds configuration and the generated secret. There is no account, no hosted service and no telemetry.",
     "- Memory text stays local with local storage and keyless search or local models. Keyless search does not guarantee local storage: a configured remote Redis backend stores memory records remotely. Configured remote services receive the text they process. Installation, updates and first-use model downloads need network access.",
-    "- The REST API requires a bearer token by default. A secret is generated into ~/.agentmemory/secret on first start when AGENTMEMORY_SECRET is unset.",
+    `- ${WORKSPACE}`,
+    "- The personal REST API requires a bearer token by default. A secret is generated into ~/.agentmemory/secret on first start when AGENTMEMORY_SECRET is unset.",
     "- The CLI's local REST and viewer listeners bind to 127.0.0.1 by default; the engine WebSocket is internal runtime traffic.",
-    `- Report vulnerabilities privately through GitHub Security Advisories, as described in ${REPO_URL}/blob/main/SECURITY.md`,
+    `- Report vulnerabilities privately using the channels in ${REPO_URL}/blob/main/SECURITY.md. Use the email fallback if private reporting is unavailable.`,
     "",
     "## FAQ",
     "",

@@ -1,12 +1,72 @@
 # AgentMemory evaluations
 
-Development evaluations for retrieval and persistent-memory behavior. These are separate from end-to-end answer accuracy, agent task success, and competitor rankings. Current component results are in the [2026-10-28 retrieval report](../docs/benchmarks/2026-10-28-retrieval-evaluation.md). The [2026-10-09 baseline](../docs/benchmarks/2026-10-09-evaluation-baseline.md) preserves the earlier runtime results and failures.
+Use the [benchmark guide](../docs/benchmarks/README.md) to choose among eight suites and read the [recorded measurements](../website/public/benchmark-runs.json). This page describes how to run the code from the repository root. For cross-tool evidence checks, see the [local comparison](../benchmark/COMPARISON.md).
+
+## Before you start
+
+For all eight suites use Linux or macOS with Node.js 22, Git, curl and Python 3.12 available as `python3` with `venv`. Run `npm install --legacy-peer-deps` and `npm run eval:check`. The latter type-checks and tests the harness. Run `npm run eval:atmbench:smoke` for a quick fixture that needs no downloads after setup.
+
+Use a fresh `--out` directory for each run that supports this flag. Cache files live in `eval/data/` and reports in `eval/reports/`. Keep raw prompts, model outputs and private data local. A dataset's `--offline` switch only controls the downloads that runner checks. It does not turn off model calls or install missing dependencies. Use a smoke command or an explicit keyless path below for local validation.
+
+## Test workspaces across all eight benchmarks
+
+```sh
+npm run eval:workspace:smoke -- --adapter workspace-session
+```
+
+This runs LongMemEval-S, LoCoMo, BEAM, MemoryAgentBench, PersonaMem, DolphinBench,
+ATM-Bench and EnterpriseRAG-Bench through an authenticated, disposable local server.
+The suite passes no provider keys to its children. It uses fixtures or small samples
+with local stubs for generation and judging. The first run may fetch pinned public
+data, Python dependencies and the iii binary. Inspect `checks.json` and each
+runner's receipts. The seven entries in `checks.json` should all be true. Look
+under `qa/longmemeval-s` and `qa/locomo` for the two runs behind `qa`. The
+other six commands each run one suite. Mock answers and judgments only
+exercise the pipeline.
+
+| Adapter | Ranking | Selection |
+| --- | --- | --- |
+| `workspace` | Lexical | First passage per source from up to 100 hits |
+| `workspace-session` | Lexical | Server groups and ranks sessions |
+| `workspace-hybrid` | Local MiniLM and lexical | First passage per source from up to 100 hits |
+| `workspace-hybrid-session` | Local MiniLM and lexical | Server groups hybrid hits by session |
+
+The hybrid adapters require the cached q8 model from the ATM-Bench
+`--local-hybrid` run below. They reject missing local weights or a missing worker.
+Every source keeps its original benchmark ID in the runner. Only opaque keys
+go into the session and event ID fields. Source text uses the same date prefix
+as the HTTP baseline. Messages over 128,000 characters are split within one
+session. Queries over 4,096 characters use reciprocal rank fusion across windows
+with a constant of 60. The runner checks the indexed session count and verifies
+the source and session of every hit before hydrating the original benchmark
+context. A fresh project isolates each history, including PersonaMem prefixes.
+The QA and retrieval loops restart their disposable host after 32 histories or
+8,388,608 imported text characters, whichever comes first. At that size a
+single history starts with an empty-project check. This builds the index as
+independent sessions arrive. The import includes this work in its timing.
+The query timeout, questions and evidence budget stay the same.
+
+Use `--adapter` to select one workspace mode in an individual suite. Use
+`--adapters` with a comma-separated list for LongMemEval retrieval or the
+coding fixture. After building, setting up the pinned engine and caching
+the [LongMemEval](#longmemeval), LoCoMo and ATM datasets, try the following. The final
+estimate can download the entire enterprise archive on first use.
+
+```sh
+npm run eval:longmemeval -- --data ~/datasets/longmemeval/longmemeval_s_cleaned.json --adapters bm25,workspace-session --k 5
+npm run eval:locomo -- --offline --mock --adapter workspace-session
+npm run eval:atmbench -- --offline --adapter workspace-session
+npm run eval:enterpriseragbench -- --estimate --adapter workspace-session
+```
+
+The EnterpriseRAG estimate scans the corpus and indexes the upstream sample.
+The full run still requires explicit budget approval. The workspace path keeps
+the same title and body limits as the import baseline. It saves the latest
+document version, then verifies the number of indexed sessions before searching.
 
 ## Run locally
 
 ```sh
-npm install
-npm run eval:check
 npm run eval:coding-life -- --adapters grep,bm25
 
 npm run build
@@ -15,11 +75,20 @@ npm run eval:lifecycle
 npm run eval:recall
 ```
 
-The defaults are local and require no model API keys. The HTTP adapter and lifecycle suite require an installed **iii 0.25.1** binary, matching the version pinned by the CLI. Set `AGENTMEMORY_EVAL_III` to its absolute path, or use the binary installed by AgentMemory at `~/.agentmemory/bin/iii`.
+These commands run locally without model API keys. The HTTP adapter and lifecycle suite require an installed **iii 0.25.1** binary, matching the version pinned by the CLI. Set `AGENTMEMORY_EVAL_III` to its absolute path, or use the binary installed by AgentMemory at `~/.agentmemory/bin/iii`.
 
-Each HTTP case launches the actual built CLI in a new temporary home, state directory, and port block, with an environment that excludes provider credentials. It uses the noop compression provider, with automatic compression, consolidation, and graph extraction disabled. The parent home and existing daemon are not used. Cleanup runs even after a failed query. `AGENTMEMORY_EVAL_KEEP=1` preserves scratch files for diagnosis; the daemon still stops. This sandbox supports macOS/Linux and needs permission to bind local ports.
+The live adapter uses a temporary home, state directory and port block with the built CLI. The sandbox excludes provider credentials and disables automatic compression, consolidation and graph extraction. `AGENTMEMORY_EVAL_KEEP=1` preserves scratch files for diagnosis. Cleanup still stops the daemon. Run these checks with permission to bind local ports. Avoid using a personal memory store for tests.
 
-The old sourced `eval/scripts/sandbox.sh` now prints these instructions and exits without creating or deleting state. Do not run evaluations against a personal memory store.
+After the build, exercise the same sandbox with these targeted checks.
+
+| Command | Behavior under test |
+| --- | --- |
+| `npm run eval:handoff` | Bounded recall through REST and MCP across projects and agents |
+| `node --import tsx eval/runner/workspace.ts` | Private and team visibility, retries, revocation and corrections across restarts |
+| `node --import tsx eval/runner/workspace-jobs.ts` | Competing claims, lease expiry, delayed work, cancellation and recovery |
+| `node --import tsx eval/runner/workspace-mcp.ts` | Stdio to HTTP handoff, grant enforcement and job acknowledgement |
+| `npm run eval:workers` | Python records a decision, Go finds it after a restart and Rust reads it. Requires uv, Go and Cargo and can fetch dependencies. |
+| `node --import tsx eval/runner/contract-check.ts` | [Add and Search contract](contract.md) including duplicate writes and user isolation |
 
 ## EnterpriseRAG-Bench: enterprise document QA
 
@@ -32,7 +101,7 @@ command (requires budget approval).
 ## ATM-Bench: evidence retrieval
 
 [ATM-Bench](https://github.com/JingbiaoMei/ATM-Bench) tests retrieval of evidence
-from a shared archive of emails, photos and videos. This harness indexes all
+from a shared archive of emails, photos and videos. By default, the harness indexes all
 11,034 items once using AgentMemory's local BM25 component, then retrieves up to
 10 evidence IDs per question. It uses released email text and precomputed media
 captions, OCR, tags, timestamps and locations. It does not start a daemon,
@@ -53,6 +122,18 @@ commands download the pinned public release from
 [Hugging Face](https://huggingface.co/datasets/Jingbiao/ATM-Bench/tree/78e826dc07e97466b2f54443831ef9a83ab8b27c)
 (CC BY-NC 4.0). Use `--offline` to require cached files under
 `eval/data/atmbench/`; cached and downloaded files must match their pinned SHA256s.
+
+To compare BM25 with AgentMemory's local BM25/vector fusion, add
+`--local-hybrid`. This runs the existing weighted RRF ranker with graph and
+reranking disabled and embeds the same corpus text with pinned
+`Xenova/all-MiniLM-L6-v2` q8 weights on-device; it does not call a model API.
+Run it once without `--offline` to cache the model, then add `--offline`
+to require both the dataset and model to be cached. Hybrid reports record
+the model revision and ranking settings. The fixture rejects `--local-hybrid`.
+To test workspace retrieval with the fixture, build the CLI, provide the
+pinned engine and pass `--adapter workspace-session` to `eval:atmbench:smoke`.
+The workspace hybrid adapters use the cached weights. Choose one adapter
+or `--local-hybrid` per run.
 
 The vendored [official scorer](https://github.com/JingbiaoMei/ATM-Bench/blob/ef4e5dff1a47ec71213a06e359f02753defa8fb1/memqa/utils/evaluator/evaluate_retrieval/comprehensive_eval.py)
 computes **recall@10** as the mean fraction of distinct gold IDs retrieved in
@@ -84,6 +165,21 @@ After `npm install`, on Linux or macOS with Git, curl and Python 3.10+ with
 npm run eval:dolphinbench:smoke
 ```
 
+To check retrieval on all 600 tasks without an answer model, app calls or a judge, run
+
+```sh
+npm run eval:dolphinbench -- --retrieval-only --adapter workspace-session --k 10
+```
+
+Each task uses its persona's full released history. The retriever receives only
+the task and its timestamp. After retrieval, each distinct required fact counts
+as covered if at least one of its annotated source sessions appears in the first
+k results. `factCoverage` divides the number covered by the number of required
+facts across tasks. `allFactsRate` measures the fraction of tasks with all
+required facts covered. These are local evidence diagnostics. The summary sets
+`accuracy` to null and `comparable` to false. The official score requires the
+action and grading stages.
+
 Smoke uses one released Morgan task and the first 450 released history
 messages, real AgentMemory retrieval, a deterministic tool-calling answerer,
 and the official deterministic scorer. It makes no model calls and is not a
@@ -114,6 +210,8 @@ leaderboard submission ZIP.
 
 ## Retrieval adapters
 
+These are the shared adapter names for `eval:coding-life` and `eval:longmemeval`, in addition to the four [workspace modes](#test-workspaces-across-all-eight-benchmarks). Individual QA and task runners can restrict the set. A mock reader does not make the paid `vector` adapter local.
+
 | CLI name | Measured path | Limitations |
 |---|---|---|
 | `grep` | Token substring overlap over complete supplied sessions | Lexical baseline with input-order tie breaking |
@@ -123,7 +221,7 @@ leaderboard submission ZIP.
 
 The HTTP adapter maps returned memory IDs to source sessions outside the searchable content. It fails on unknown sources or unsuccessful writes. It uses full search results rather than silently replacing failed smart-search expansion with the source fixture. The lifecycle suite separately exercises smart search.
 
-The vector adapter reads `OPENAI_API_KEY` from the environment only when explicitly selected. It has not been included in the published local runs. Set a spending budget before using hosted adapters; no cost estimate is assumed.
+The `vector` adapter sends input to the OpenAI embeddings API using `OPENAI_API_KEY` even if a separate endpoint was configured for the reader. It was excluded from the published local runs. Set a spending budget before using it.
 
 ## LongMemEval
 
@@ -155,20 +253,25 @@ The pinned dataset contains 13 repeated distractor IDs with identical transcript
 
 ## Answer accuracy: LongMemEval-S and LoCoMo
 
-These runs retrieve the top `k` sessions with one adapter, give their full transcripts (ordered by session date) to a reader model, and have an LLM judge label each answer. Any OpenAI-compatible endpoint works; the only requirement for a real run is an API key:
+These commands retrieve up to `k` sessions, present selected context to a reader and judge the answers with a model. They can incur charges. Provide `OPENAI_API_KEY` through your environment after checking the budget. Use `OPENAI_BASE_URL` to select an OpenAI-compatible endpoint over HTTPS or loopback HTTP. The default live adapter requires the built CLI and pinned engine.
 
-```bash
-export OPENAI_API_KEY=...            # OPENAI_BASE_URL selects another OpenAI-compatible endpoint (https, or http on loopback)
-npm run build                        # the agentmemory adapter runs the built CLI with iii 0.25.1
+```sh
+npm run build
 npm run eval:longmemeval:qa          # all 500 LongMemEval-S questions
-npm run eval:locomo                  # all 1,540 LoCoMo-10 questions in categories 1-4
+npm run eval:locomo                  # all 1,540 LoCoMo-10 questions in categories 1 to 4
 ```
 
 To answer with a model from another provider while the judge stays on `OPENAI_API_KEY`, set `READER_BASE_URL` to that provider's OpenAI-compatible endpoint and `READER_API_KEY` to its key, for example `READER_BASE_URL=https://api.anthropic.com/v1` with `--reader-model claude-opus-5-5`. The manifest records it as `readerEndpoint`. Claude models from Opus/Sonnet/Haiku 4.7 and 5 onward reject `temperature`, so it is left out for them. Claude 5 models think before answering by default, so they also get the 4,096-token allowance, and a reply cut off at the limit fails the question. On LongMemEval-S and LoCoMo the reader is a free choice, as on their leaderboards: a reader on the OpenAI or Anthropic API stays comparable, and `summary.json` records the requested `readerModel` and the `readerResponseModels` the endpoint reported. An alias answered by its dated snapshot (`gpt-4o-mini` → `gpt-4o-mini-2024-07-18`) still counts; any other reader endpoint, or an endpoint answering with a different model, makes the run non-comparable. `READER_BASE_URL` also applies to PersonaMem.
 
+With `READER_BASE_URL=https://api.anthropic.com/v1`, `--batch` sends reader and note calls through Anthropic's Message Batches API. Check the batch cost before running. Each request uses the same model, prompt, `max_tokens` and `temperature` as a synchronous call. The judge still uses `OPENAI_API_KEY`. The manifest records `reader.batch` as `anthropic-message-batches`. Batching preserves comparability.
+
+The runner collects requests for five seconds before submitting a batch. While one group waits for answers, the runner can ingest and retrieve the next groups. Set `--concurrency` from 1 to 32 to limit how many groups can wait at once. The default is 4.
+
+Overloaded or expired requests get up to three attempts in total. Each HTTP attempt has a two-minute deadline, extended to ten minutes for downloading results. If batch creation times out, loses its connection or returns a server error, the runner stops that submission because Anthropic may already have created the batch.
+
 Reasoning models (`o1`/`o3`/`o4` and `gpt-5` families) are called without `temperature`, which those endpoints reject, and with `max_completion_tokens` set to the benchmark budget plus a 4,096-token allowance. That limit covers reasoning and the visible answer together, so a model that reasons past the allowance can still run out; a reply cut off that way (`finish_reason: "length"`) fails the question, which counts as wrong. The manifest records the exact request settings under `reader.request` and `judge.request`.
 
-Each command downloads its dataset on first use to `eval/data/` and refuses a file whose SHA256 differs from the pin (`--allow-unpinned` runs anyway and marks the run non-comparable). `--offline` never downloads; `--data` or `LONGMEMEVAL_PATH` / `LOCOMO_PATH` point at an existing copy.
+Each command downloads its dataset on first use to `eval/data/` and refuses a file whose SHA256 differs from the pin (`--allow-unpinned` runs anyway and marks the run non-comparable). `--offline` requires cached dataset files. Use `--data` or `LONGMEMEVAL_PATH` / `LOCOMO_PATH` to select an existing copy.
 
 | Benchmark | Dataset pin | Reader prompt | Judge | Default reader / judge |
 |---|---|---|---|---|
@@ -177,7 +280,7 @@ Each command downloads its dataset on first use to `eval/data/` and refuses a fi
 
 Prompts are copied verbatim from LongMemEval `9e0b455f` and the mem0 `aae5989e` judge. The LoCoMo reader is adapted from mem0 `d85fcda`. LoCoMo category 5 (adversarial) is excluded from the main score as in the Mem0 protocol and added with `--include-adversarial`. Options: `--adapter` (default `agentmemory`), `--k` (default 10), `--reader-model`, `--judge-model`, `--concurrency` (questions in flight per ingested haystack, default 4), `--limit`, `--stratify N` (first N per question type), `--types a,b` (only these question types), `--out`.
 
-LongMemEval-S follows `run_generation.py` exactly: `nl` history renders each turn as `role: content`, `json` renders the session's turns with Python's `json.dumps`, and the answer budget is 500 tokens (800 with `--cot`). `--con` first asks the reader model for a reading note on each retrieved session with the official chain-of-note prompt (500 tokens each), then answers from those notes; the notes are kept per question under `notes` in `receipts.ndjson` and counted under `usage.notes` in `summary.json`. A session recorded on several dates gets one note per date. The official modes (`--cot`, `--history-format json`, `--con`) count as standard runs: they do not block comparability, and the mode is recorded as `reader.mode` in `manifest.json` and `readerMode` in `summary.json`, with the models that answered the note calls in `noteResponseModels`.
+LongMemEval-S follows `run_generation.py` exactly: `nl` history renders each turn as `role: content`, `json` renders the session's turns with Python's `json.dumps`, and the answer budget is 500 tokens (800 with `--cot`). `--con` first asks the reader model for a reading note on each retrieved session with the official chain-of-note prompt (500 tokens each), then answers from those notes; the notes are kept per question under `notes` in `receipts.ndjson` and counted under `usage.notes` in `summary.json`. A session recorded on several dates gets one note per date. `--note-model` writes the notes with another model on the reader's endpoint (e.g. `--reader-model claude-opus-5-5 --note-model claude-haiku-5-5`); `manifest.json` records it under `reader.notes.model` and `summary.json` as `noteModel` with `noteResponseModels`. The official modes (`--cot`, `--history-format json`, `--con`) count as standard runs: they do not block comparability, and the mode is recorded as `reader.mode` in `manifest.json` and `readerMode` in `summary.json`.
 
 LoCoMo's `--categories 1,3` selects multi-hop and open-domain questions from the pinned dataset before stratification or limiting. The manifest records the selected categories and question IDs and marks it as a subset.
 
@@ -188,20 +291,21 @@ Every run directory holds:
 - `manifest.json`: git revision and dirty flag, source and dependency digests, exact invocation, dataset URL, revision, expected and actual SHA256, adapter, `k`, reader and judge model IDs, prompt sources and the endpoint (no key).
 - `receipts.ndjson`: one line per question with the ranked session IDs, scores, gold flags and content hashes, the reader and judge prompt SHA256, requested and returned model IDs, request IDs, token usage, latency, raw outputs, the label and the failing phase if any.
 - `hypotheses.jsonl`: `{question_id, hypothesis}` lines. For LongMemEval-S this is the format the official `evaluate_qa.py` reads, for an independent re-judge. A question that failed before producing an answer, or whose reasoning answer was cut off, gets an empty hypothesis; check `status` in `receipts.ndjson` and leave those placeholders out when reading a re-judge. LoCoMo IDs are `sample_id:index`, which `evaluate_qa.py` does not know, so re-judge a LoCoMo run from the `question`, `goldAnswer` and `reader.output` fields of `receipts.ndjson` with the mem0 judge.
-- `summary.json`: accuracy over all planned questions (errors count as wrong), per-type accuracy, task-averaged accuracy, LoCoMo F1, retrieval hit rates, token totals, and `comparable` with reasons a run is not leaderboard-comparable. Questions with unresolved evidence (e.g. LoCoMo's `D:11:26`) keep those references in `retrieval.unresolvedEvidence` and are excluded from retrieval hit rates. Comparability requires a clean revision, the full pinned dataset, `k=10`, the standard judge at the default OpenAI endpoint, a reader on the OpenAI or Anthropic API that answers as the requested model, and no failures. Mock runs, LongMemEval's `--cot` prompt variant, and LoCoMo runs with adversarial questions are non-comparable.
+- `summary.json`: accuracy over all planned questions (errors count as wrong), per-type accuracy, task-averaged accuracy, LoCoMo F1, retrieval hit rates, token totals, and `comparable` with reasons a run is not leaderboard-comparable. Questions with unresolved evidence (e.g. LoCoMo's `D:11:26`) keep those references in `retrieval.unresolvedEvidence` and are excluded from retrieval hit rates. Comparability requires a clean revision, the full pinned dataset, `k=10`, the standard judge at the default OpenAI endpoint, a reader on the OpenAI or Anthropic API that answers as the requested model, and no failures. Check `comparableBlockers` before quoting a result. Mock runs, LoCoMo's default v2 reader and adversarial LoCoMo runs block comparability. LongMemEval's official `--cot` mode alone does not.
 
-`npm run eval:qa:smoke` proves the whole path without a key or any spend: it starts a local OpenAI-compatible mock (an extractive reader and a containment judge), then runs one LongMemEval-S question per type and two LoCoMo questions per category, including adversarial. `-- --adapter agentmemory` exercises the live iii sandbox; the smoke accepts only the keyless adapters (`bm25`, `grep`, `agentmemory`). Its numbers measure the mock, not agentmemory, and its summaries say so.
+`npm run eval:qa:smoke` uses an extractive reader and a containment judge on loopback. It runs one LongMemEval-S question per type and two LoCoMo questions per category, including adversarial. The default adapter is `bm25`. Other choices are `grep`, `agentmemory` and the four workspace modes. Use `npm run eval:qa:smoke -- --adapter workspace-session` after building the CLI and setting up the engine. It checks the pipeline with simulated answers.
 
 ## MemoryAgentBench: all four competencies
 
-From a checkout with the repository's npm dependencies installed and Python 3.10–3.13 with `venv` available (Linux/macOS for the live adapter):
+Use Python 3.10 through 3.13 with `venv` on Linux or macOS. The full run requires a budget and `OPENAI_API_KEY` in the environment. For keyless checks, use the smoke or mock command at the end of this section.
 
-```bash
-export OPENAI_API_KEY=…
+```sh
 npm run eval:memoryagentbench
 ```
 
-The default command builds AgentMemory from the checkout, reuses an installed iii-engine only if it matches the pinned version, and otherwise installs a checksum-verified copy in a separate benchmark cache without replacing the existing binary. If set, `AGENTMEMORY_EVAL_III` must point to the pinned version. The runner caches the Python evaluator environment and dataset under `eval/data/memoryagentbench/`. The first run needs network access. It answers all **3,671 questions** across 146 corpora in the pinned [ai-hyz/MemoryAgentBench revision](https://huggingface.co/datasets/ai-hyz/MemoryAgentBench/tree/7ea066982b140a19337e17e60d45d4076e042faf); expect paid API calls and a longer runtime than the smoke. Each parquet shard and the ReDial movie vocabulary is SHA256-verified before use; the full digests are in [data.ts](runner/qa/memoryagentbench/data.ts) and the run manifest.
+The default command builds AgentMemory from the checkout. It reuses an installed iii-engine that matches the pinned version. Otherwise it installs a checksum-verified copy in a separate benchmark cache without replacing the existing binary. If set, `AGENTMEMORY_EVAL_III` must point to the pinned version. The runner caches the Python evaluator environment and dataset under `eval/data/memoryagentbench/`. The first run needs network access.
+
+The full run answers **3,671 questions** across 146 corpora in the pinned [ai-hyz/MemoryAgentBench revision](https://huggingface.co/datasets/ai-hyz/MemoryAgentBench/tree/7ea066982b140a19337e17e60d45d4076e042faf). Expect paid API calls and a longer runtime than the smoke. The runner checks each Parquet shard, the ReDial movie vocabulary and the Punkt tokenizer archive against pinned SHA256 hashes. Record the Python dependency versions alongside comparisons because sentence boundaries affect the chunks. See [data.ts](runner/qa/memoryagentbench/data.ts) and the run manifest.
 
 | Competency | Sub-datasets | Published primary metric |
 |---|---|---|
@@ -276,10 +380,9 @@ verify the pipeline only, not benchmark performance.
 
 ## Answer accuracy: PersonaMem
 
-After `npm install`, run on Linux or macOS with Node 22:
+For the full reader run on Linux or macOS with Node 22, provide `OPENAI_API_KEY` in the environment or configure a separate reader endpoint with `READER_BASE_URL` and `READER_API_KEY`. Check the reader cost before starting.
 
 ```sh
-export OPENAI_API_KEY=...
 npm run eval:personamem           # all 589 questions in the official 32k split
 ```
 
@@ -292,9 +395,9 @@ The command builds AgentMemory, installs checksum-verified iii 0.25.1 if absent,
 
 `npm run eval:personamem:smoke` runs the same retrieval and scoring path against a tiny synthetic dataset and a local deterministic reader with no key. It must find the correct options in retrieved history to pass. Its result is a plumbing check, not a benchmark score.
 
-## Metrics and receipts
+## Retrieval metrics and receipts
 
-Each adapter starts fresh for each question. Ranked IDs are deduplicated before taking the first k distinct source sessions.
+For `eval:longmemeval` and `eval:coding-life`, each adapter initializes a separate search history for each question. Ranked IDs are deduplicated before taking the first k distinct source sessions.
 
 - **Precision@k**: retrieved gold sessions divided by k, including unused slots.
 - **Fractional recall@k**: retrieved gold sessions divided by all required gold sessions.
@@ -336,6 +439,6 @@ Useful methods were adapted from [gbrain-evals](https://github.com/garrytan/gbra
 
 A public competitive claim requires the same dataset revision and split, ingestion semantics, context budget, reader model/prompt, judge/rubric, retries and failure accounting across systems. Publish full per-case receipts, operational failure rates, phase costs and paired uncertainty estimates. Keep development tuning separate from held-out evaluation; freeze configuration before the held-out run. A tie or a small selected slice does not establish leadership. Vendor headline answer scores cannot be compared with these retrieval scores.
 
-Next evaluation layers are matched competitor adapters, capture-based coding tasks, and BEAM long-history stress. They remain unmeasured until their complete paths actually run.
+The [cross-tool comparison data](../website/public/comparison-runs.json) records a separate local text coverage study. Its LoCoMo questions require resolvable turns. The session-level explorer can score questions with only resolvable session IDs. BEAM's published execution counts used simulated answers and grades. See the [benchmark guide](../docs/benchmarks/README.md) for the scope of each measurement.
 
 To add an adapter, implement `Adapter<State>` in `runner/types.ts` and register it in `runner/cli.ts`. `init` receives only projected session fields and non-secret configuration; `query` receives the question and optional question date. Return actual retrieved text and source IDs. Clean partially initialized resources before throwing from `init`, and implement `teardown` for successful initialization. Configuration is recorded in receipts, so never put credentials there.

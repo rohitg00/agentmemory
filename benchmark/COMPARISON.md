@@ -1,6 +1,23 @@
 # Choosing a memory system
 
-Checked against the linked primary sources on 2026-10-28. Products evolve; deployment, model usage and commercial plans depend on the selected configuration.
+[Compare the retrieval results](https://www.agent-memory.dev/vs) or [run the evaluation suites](../docs/benchmarks/README.md).
+
+## Local retrieval measurements
+
+The [12 December 2026 run record](../website/public/comparison-runs.json) covers local configurations with original ranking order. Each cell counts questions for which every required passage or turn survived the cutoff. The comparison used AgentMemory hybrid retrieval and LangGraph locally, plus verified archived outputs from the other three configurations. No reader or judge generated an answer.
+
+| Dataset and cutoff | Eligible | AgentMemory | Mem0 | LangGraph | Supermemory | Hindsight |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LoCoMo, 1,200 tokens | 1,531 | 1,111 | 1,081 | 1,055 | 1,035 | 952 |
+| LoCoMo, 400 tokens | 1,531 | 917 | 914 | 833 | 850 | 555 |
+| LoCoMo, first five results | 1,531 | 770 | 822 | 671 | 680 | 350 |
+| HotpotQA, 1,200 tokens | 200 | 184 | 192 | 188 | 182 | 183 |
+
+The ordering changes with the workload and cutoff. At 1,200 tokens AgentMemory covered 30 more LoCoMo questions than Mem0. At five results it covered 52 fewer. The [LoCoMo analysis](https://www.agent-memory.dev/research/locomo-retrieval) breaks down the difference by question type and reports a separate shared reranking experiment. The featured settings were chosen after inspecting the results. HotpotQA used only the first 200 distractor validation questions. Neither result establishes hosted performance or answer accuracy.
+
+## Deployment guide
+
+The table below reflects primary sources checked on 28 October 2026. See the [comparison directory](https://www.agent-memory.dev/vs) for more tools. Deployment, model usage and commercial plans depend on the selected configuration.
 
 | Project | Main use | Deployment and integration |
 |---|---|---|
@@ -16,7 +33,7 @@ AgentMemory fits developers who want one local memory service shared by their ex
 
 ## Compare measurements on the same terms
 
-The [current retrieval report](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) measures the BM25 component and a grep baseline over identical supplied sessions. It includes strict recall-all@5, partial recall, any-hit, coverage and failures. It does not rank the products above.
+The [October component report](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) measures the BM25 component and a grep baseline over identical supplied sessions. It includes strict recall-all@5, partial recall, any-hit, coverage and failures. It does not rank the products above.
 
 A useful comparison must hold the dataset revision, ingestion path, retrieved unit, cutoff, model, context budget, reader and judge constant. Retrieval recall, answer accuracy, task completion and token use measure different things. Historical scores and unrelated datasets should not share a leaderboard.
 

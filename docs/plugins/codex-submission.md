@@ -1,8 +1,9 @@
 # Local MCP submission preparation
 
-Status: local Codex package implemented; public directory eligibility, release
-version, policy URLs, accessible demo, and review execution remain to be completed.
-Nothing has been submitted or published by this workflow.
+This draft covers the local stdio bridge in `agentmemory-codex-review`. The
+[skills-only listing](codex-local.md#official-listing) and the
+[local plugin with hooks](codex-local.md#build-and-try-the-current-source) have
+different contents. Confirm directory eligibility for the bridge separately.
 
 ## Brief for the OpenAI contact
 
@@ -22,7 +23,7 @@ Codex surfaces can install it, and how reviewers should receive and launch the
 local daemon. Please also confirm whether capture hooks require a separate review
 path. We can provide an isolated sample dataset and a recorded local walkthrough.
 
-This is a draft to send after release details are filled in. It has not been sent.
+Include the tested release version and archive hash with this brief.
 
 ## Reviewer scenarios
 
@@ -46,11 +47,12 @@ access to the local daemon cannot read other projects in that same store.
 
 ## Release gates
 
-- Rebuild from the final release commit after reviewing overlapping pending PRs.
-  Existing work includes MCP annotations, project scoping, standalone resources
-  and prompts, Codex hook refresh, and shim version pinning. Preserve those PRs.
+- Run `npm run plugin:pack:codex` from the final release commit. Match the
+  runtime and manifest versions and record the revision and hashes in
+  `dist/plugins/build-info.json`.
 - Validate the packaged bridge over stdio and HTTP, then install it in a clean
-  Codex CLI and desktop profile. Verify one real captured event and a restart.
+  Codex CLI and desktop profile. Verify a save and recall across a restart. Test
+  capture separately with the hook-enabled local package.
 - Run `npm run plugin:verify:published` after publishing matched versions; a
   successful source build does not establish npm compatibility.
 - Test Claude Code and Codex against the same isolated daemon for handoff.

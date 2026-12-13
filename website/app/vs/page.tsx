@@ -1,36 +1,62 @@
 import type { Metadata } from "next";
-import Link from "next/link";
-import { DocPage, Prose } from "@/components/site/Doc";
-import { CHECKED_ON, COMPETITORS } from "@/lib/compare";
-import s from "./vs.module.css";
+import { GuideHeader } from "@/components/site/GuideHeader";
+import { COMPETITORS } from "@/lib/compare";
 import { pageMetadata } from "@/lib/seo";
+import { Coverage } from "./Coverage";
+import { PublishedRun } from "./PublishedRun";
+import { Directory } from "./Directory";
+import { ComparisonPage } from "./ComparisonPage";
+import s from "./vs.module.css";
 
 export const metadata: Metadata = pageMetadata({
   path: "/vs",
-  title: "Compare",
-  description: "How agentmemory compares with other memory tools for AI agents, with sources for every fact.",
+  title: "Compare memory tools",
+  description: "Compare AgentMemory, Mem0, Supermemory, Hindsight and LangGraph on LoCoMo and HotpotQA. Find memory providers by name and compare their features.",
 });
+
+const thresholds = [
+  [0, 8, 2, 10], [12, 4, 14, 6],
+  [3, 11, 1, 9], [15, 7, 13, 5],
+];
+
+function Overlap() {
+  const dots = ["", ""];
+  for (let y = 0; y < 56; y++) {
+    for (let x = 0; x < 94; x++) {
+      const left = Math.hypot(x - 30, y - 27);
+      const right = Math.hypot(x - 63, y - 27);
+      const shared = Math.max(left, right) < 26;
+      const side = shared ? (x + y) % 2 : Number(right < left);
+      const radius = Math.min(left, right);
+      if (radius > 26) continue;
+      const intensity = 0.85 - 0.48 * (radius / 26) ** 2 + (y - 27) * 0.009;
+      const threshold = (thresholds[y % 4][x % 4] + 0.5) / 16;
+      if (shared || intensity >= threshold) dots[side] += `M${x} ${y}h1`;
+    }
+  }
+  return (
+    <svg viewBox="0 0 94 56" shapeRendering="crispEdges" fill="none" className={s.overlap} aria-hidden="true">
+      <path d={dots[0]} stroke="var(--accent)" />
+      <path d={dots[1]} stroke="var(--ink)" />
+    </svg>
+  );
+}
 
 export default function Page() {
   return (
-    <DocPage
-      eyebrow="Compare"
-      title="agentmemory compared"
-      lede="Side by side with other memory tools for AI agents. Every fact links to its source, and each page says when to choose the other tool."
-    >
-      <Prose>
-        <ul className={s.index}>
-          {COMPETITORS.map((c) => (
-            <li key={c.slug}>
-              <Link href={`/vs/${c.slug}`} className={s.card}>
-                <span className={s.cardTitle}>agentmemory vs {c.name}</span>
-                <span className={s.cardSub}>{c.tagline}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-        <p className={s.checked}>Facts checked on {CHECKED_ON}.</p>
-      </Prose>
-    </DocPage>
+    <ComparisonPage>
+      <GuideHeader
+        eyebrow="Retrieval benchmarks"
+        title="Compare memory tools"
+        lede={<>We tested five tools on the same 1,731 questions. See how much evidence each retrieved or <a href="#features">browse all {COMPETITORS.length} comparisons<span aria-hidden="true"> ↓</span></a></>}
+      >
+        <Overlap />
+      </GuideHeader>
+      <div className="wrap">
+        <Coverage />
+        <PublishedRun />
+      </div>
+      <Directory />
+    </ComparisonPage>
   );
 }

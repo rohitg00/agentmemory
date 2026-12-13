@@ -69,11 +69,17 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,700+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,900+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
-  <img src="../assets/demo.gif" alt="agentmemory 데모" width="720" />
+  <a href="https://www.agent-memory.dev/demo.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="../website/public/demo-poster.jpg" />
+      <source media="(prefers-color-scheme: light)" srcset="../assets/demo-light.gif" />
+      <img src="../assets/demo.gif" alt="agentmemory 데모" width="960" />
+    </picture>
+  </a>
 </p>
 
 <p align="center">
@@ -117,7 +123,7 @@ API는 `http://localhost:3111`, 라이브 뷰어는 `http://localhost:3113`입�
 
 ```bash
 npx -y @agentmemory/agentmemory@latest demo  # seed sample sessions + exercise recall
-npx skills add rohitg00/agentmemory -y   # 17 native skills so your agent knows when to reach for memory
+npx skills add rohitg00/agentmemory -y   # 18 native skills so your agent knows when to reach for memory
 ```
 
 키워드 검색은 기본 키 없는 모드에서 BM25를 통해 적중해야 합니다. 데모의 `database performance optimization` 쿼리는 의도적으로 시맨틱 쿼리이며, 임베딩 프로바이더가 설정되지 않으면 결과가 0개일 수 있습니다.
@@ -365,16 +371,18 @@ npx -y @agentmemory/agentmemory@latest demo
 
 ```bash
 curl -fsS http://localhost:3111/agentmemory/livez
-curl -fsS http://localhost:3111/agentmemory/health
 curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status`는 서버 상태, 프로바이더와 임베딩 모드, 캡처 전달, 복구 상태를 표시합니다. 보호된 REST 요청에는 서버 비밀값이 필요합니다. 설정한 `AGENTMEMORY_SECRET`을 사용하거나, 미설정 시 생성된 로컬 비밀값을 읽으세요.
+`status`는 서버 상태, 프로바이더와 임베딩 모드, 캡처 전달, 복구 상태를 표시합니다. 보호된 REST 요청에는 서버 비밀값이 필요합니다.
+
+서버의 `AGENTMEMORY_SECRET` 값을 `~/.agentmemory/.env` 파일에만 설정했더라도 이 터미널에도 같은 값을 화면에 표시하지 않고 설정하세요. `~/.agentmemory/secret` 파일은 자동 생성된 비밀값에만 사용하세요.
 
 ```bash
-# Default generated local secret. For an explicit AGENTMEMORY_SECRET, use that value instead.
-read -r AGENTMEMORY_SECRET < "$HOME/.agentmemory/secret"
+if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
+  read -r AGENTMEMORY_SECRET < "$HOME/.agentmemory/secret"
+fi
 
 curl -fsS -X POST http://localhost:3111/agentmemory/remember \
   -H "Authorization: Bearer $AGENTMEMORY_SECRET" \
@@ -437,7 +445,7 @@ npx -y @agentmemory/agentmemory@latest upgrade
 ### Claude Code (블록 한 번, 붙여넣기)
 
 ```text
-Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory` — the plugin registers all 12 hooks, 17 skills, AND auto-wires the `@agentmemory/mcp` stdio server via its `.mcp.json`, so you get 54 MCP tools (memory_smart_search, memory_save, memory_sessions, memory_governance_delete, etc.) without any extra config step. Verify with `curl http://localhost:3111/agentmemory/health`. The real-time viewer is at http://localhost:3113. Keyless mode disables vectors: `memory_recall` uses BM25, and `memory_smart_search` can also use existing structural graph data. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
+Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory`. The plugin registers 12 hooks, 18 skills and its bundled stdio MCP bridge through `.mcp.json`. It lists the running daemon's enabled tools. Verify the daemon with `curl -fsS http://localhost:3111/agentmemory/livez`. The real-time viewer is at http://localhost:3113. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
 ```
 
 #### 플러그인 설치 없이 Claude Code 사용 (MCP 독립형 경로)
@@ -470,7 +478,7 @@ Codex 플러그인은 Claude Code 플러그인과 동일한 `plugin/` 디렉터�
 
 - 실행 중인 데몬에 연결되는 번들된 stdio MCP 브리지로, npm 다운로드도 폴백 저장소도 없습니다. 미출시 빌드를 테스트하려면 [로컬 Codex 가이드](../docs/plugins/codex-local.md)를 참고하십시오.
 - 6개의 라이프사이클 hook: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `Stop`
-- 호출 가능한 skill 9개: `/recall`, `/remember`, `/session-history`, `/forget`, `/recap`, `/handoff`, `/lesson`, `/commit-context`, `/commit-history`, 그리고 에이전트가 필요할 때 로드하는 참조 skill 8개(memory discipline, MCP 도구, REST API, 설정, 에이전트, hook, 아키텍처, skill 작성 가이드)
+- 호출 가능한 skill 9개: `/recall`, `/remember`, `/session-history`, `/forget`, `/recap`, `/handoff`, `/lesson`, `/commit-context`, `/commit-history`, 그리고 에이전트가 필요할 때 로드하는 참조 skill 9개(memory discipline, MCP 도구, REST API, 설정, 에이전트, hook, 아키텍처, skill 작성 가이드) · [`agentmemory-workspaces`](../plugin/skills/agentmemory-workspaces/SKILL.md)
 
 Codex의 hook 엔진은 hook 서브프로세스에 `CLAUDE_PLUGIN_ROOT`를 주입하므로([`codex-rs/hooks/src/engine/discovery.rs`](https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/discovery.rs) 참고), 동일한 hook 스크립트가 중복 없이 두 호스트 모두에서 동작합니다. Subagent / SessionEnd / Notification / TaskCompleted / PostToolUseFailure 이벤트는 Claude Code 전용이며 Codex에는 등록되지 않습니다.
 
@@ -514,7 +522,7 @@ agentmemory connect omp --with-mcp
 agentmemory connect dsh --with-hooks
 ```
 
-호스트에 맞는 명령을 선택하세요. Pi와 OMP는 네이티브 회상과 캡처, 오프라인 재전송, 17개 스킬을 설치하며 `--with-mcp`는 전체 도구를 추가합니다. Pi에서 `/reload`를 실행하거나 OMP를 재시작한 뒤 `/agentmemory-status`를 확인하세요. DSH는 MCP와 번들 캡처 플러그인을 설치하므로 연결 후 재시작하세요.
+호스트에 맞는 명령을 선택하세요. Pi와 OMP는 네이티브 회상과 캡처, 오프라인 재전송, 18개 스킬을 설치하며 `--with-mcp`는 전체 도구를 추가합니다. Pi에서 `/reload`를 실행하거나 OMP를 재시작한 뒤 `/agentmemory-status`를 확인하세요. DSH는 MCP와 번들 캡처 플러그인을 설치하므로 연결 후 재시작하세요.
 
 Pi는 `@agentmemory/pi` 패키지로도 설치할 수 있습니다. 로컬 설치와 npm 제공 여부는 [Pi 가이드](../integrations/pi/)를 참고하고 호스트마다 한 가지 설치 방법만 사용하세요.
 
@@ -524,21 +532,9 @@ Pi는 `@agentmemory/pi` 패키지로도 설치할 수 있습니다. 로컬 설�
 <summary><b>OpenClaw (이 프롬프트를 붙여넣으세요)</b></summary>
 
 ```text
-Install agentmemory for OpenClaw. Run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server on localhost:3111. Then add this to my OpenClaw MCP config so agentmemory is available with all 54 memory tools:
+Install agentmemory for OpenClaw. Start the server in a separate terminal with `npx -y @agentmemory/agentmemory@latest`. Verify it with `curl -fsS http://localhost:3111/agentmemory/livez`.
 
-{
-  "mcpServers": {
-    "agentmemory": {
-      "command": "npx",
-      "args": ["-y", "@agentmemory/mcp"],
-      "env": {
-        "AGENTMEMORY_URL": "http://localhost:3111"
-      }
-    }
-  }
-}
-
-Restart OpenClaw. Verify with `curl http://localhost:3111/agentmemory/health`. Open http://localhost:3113 for the real-time viewer. For deeper memory-slot integration, copy `integrations/openclaw` to `~/.openclaw/extensions/agentmemory` and enable `plugins.slots.memory = "agentmemory"` in `~/.openclaw/openclaw.json`.
+Preview `npx -y @agentmemory/agentmemory@latest connect openclaw --dry-run`. After confirmation run the same command without `--dry-run`. This selects the memory slot and grants conversation access. Restart OpenClaw and run `openclaw config validate`.
 ```
 
 전체 가이드: [`integrations/openclaw/`](../integrations/openclaw/)
@@ -549,17 +545,9 @@ Restart OpenClaw. Verify with `curl http://localhost:3111/agentmemory/health`. O
 <summary><b>Hermes Agent (이 프롬프트를 붙여넣으세요)</b></summary>
 
 ```text
-Install agentmemory for Hermes. Run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server on localhost:3111. Then add this to ~/.hermes/config.yaml so Hermes can use agentmemory as an MCP server with all 54 memory tools:
+Install agentmemory for Hermes. Start the server in a separate terminal with `npx -y @agentmemory/agentmemory@latest`. Verify it with `curl -fsS http://localhost:3111/agentmemory/livez`.
 
-mcp_servers:
-  agentmemory:
-    command: npx
-    args: ["-y", "@agentmemory/mcp"]
-
-memory:
-  provider: agentmemory
-
-Verify with `curl http://localhost:3111/agentmemory/health`. Open http://localhost:3113 for the real-time viewer. For deeper 6-hook memory provider integration (pre-LLM context injection, turn capture, MEMORY.md mirroring, system prompt block), copy integrations/hermes from https://github.com/rohitg00/agentmemory to ~/.hermes/plugins/agentmemory.
+Preview `npx -y @agentmemory/agentmemory@latest connect hermes --dry-run`. After confirmation run the same command without `--dry-run`. Run `hermes memory setup` to select AgentMemory and configure the server privately. Verify with `hermes memory status`.
 ```
 
 전체 가이드: [`integrations/hermes/`](../integrations/hermes/)
@@ -574,7 +562,7 @@ Verify with `curl http://localhost:3111/agentmemory/health`. Open http://localho
 
 #### `npx skills add`를 통한 네이티브 skill
 
-agentmemory는 Claude-Code 스타일의 `<dir>/SKILL.md` 형식으로 17개의 skill을 제공합니다: 호출 가능한 action skill 9개(`remember`, `recall`, `recap`, `handoff`, `forget`, `lesson`, `commit-context`, `commit-history`, `session-history`)와 에이전트가 필요할 때 로드하는 참조 skill 8개(`memory-discipline`, `agentmemory-mcp-tools`, `agentmemory-rest-api`, `agentmemory-config`, `agentmemory-agents`, `agentmemory-hooks`, `agentmemory-architecture`, `write-agentmemory-skill`)입니다. 참조 skill은 소스에서 생성된 데이터 표를 담고 있어 절대 어긋나지 않습니다. vercel-labs의 [`skills`](https://npmjs.com/package/skills) CLI는 호출한 에이전트의 네이티브 skill 디렉터리에, 50+개의 에이전트(Claude Code, Cursor, Cline, Continue, Droid, Warp, Codex, Antigravity, Kiro, OpenCode, Goose, Roo, Trae, Windsurf 등)에 걸쳐 자동으로 설치합니다:
+agentmemory는 Claude-Code 스타일의 `<dir>/SKILL.md` 형식으로 18개의 skill을 제공합니다: 호출 가능한 action skill 9개(`remember`, `recall`, `recap`, `handoff`, `forget`, `lesson`, `commit-context`, `commit-history`, `session-history`)와 에이전트가 필요할 때 로드하는 참조 skill 9개(`memory-discipline`, `agentmemory-mcp-tools`, `agentmemory-rest-api`, `agentmemory-config`, `agentmemory-agents`, `agentmemory-hooks`, `agentmemory-architecture`, [`agentmemory-workspaces`](../plugin/skills/agentmemory-workspaces/SKILL.md), `write-agentmemory-skill`)입니다. 참조 skill은 소스에서 생성된 데이터 표를 담고 있어 절대 어긋나지 않습니다. vercel-labs의 [`skills`](https://npmjs.com/package/skills) CLI는 호출한 에이전트의 네이티브 skill 디렉터리에, 50+개의 에이전트(Claude Code, Cursor, Cline, Continue, Droid, Warp, Codex, Antigravity, Kiro, OpenCode, Goose, Roo, Trae, Windsurf 등)에 걸쳐 자동으로 설치합니다:
 
 ```bash
 npx skills add rohitg00/agentmemory -y          # auto-detects the calling agent
@@ -586,7 +574,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 
 Hermes, OpenClaw, Pi, Oh My Pi 커넥터는 기본적으로 네이티브 통합과 스킬을 설치합니다. MCP는 `--with-mcp`로 추가합니다. 다른 호스트에서는 `npx skills add rohitg00/agentmemory`로 스킬을 설치할 수 있습니다.
 
-skill CLI가 아직 다루지 않는 일부 에이전트(Zed v1.3.x 이하)의 경우, 17개의 SKILL.md 파일을 에이전트의 네이티브 skill 디렉터리에 직접 넣으십시오. 동일한 형식이 어디서나 동작합니다.
+수동으로 설치하려면 [`plugin/skills/`](../plugin/skills/)에서 필요한 각 스킬의 하위 디렉터리 전체를 에이전트의 스킬 디렉터리로 복사하세요. `SKILL.md` 파일과 여기에서 참조하는 [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md) 등의 파일을 모두 포함하세요.
 
 #### 표준 MCP 블록
 
@@ -612,19 +600,19 @@ agentmemory 항목은 `mcpServers` 형태를 사용하는 모든 호스트(Curso
 | **Claude Desktop** | `claude_desktop_config.json` (Application Support) | `mcpServers`에 병합하십시오. 수정 후 Claude Desktop을 재시작하십시오. |
 | **Cline / Roo Code / Kilo Code** | Cline MCP 설정 (Settings UI → MCP Servers → Edit) | 동일한 `mcpServers` 블록. |
 | **Devin CLI (MCP + hook)** | `~/.config/devin/config.json` | `agentmemory connect devin`이 MCP 항목을 병합하고, `--with-hooks`는 Devin의 소문자 tool matcher를 사용하는 6개의 네이티브 자동 캡처 hook(SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd)을 추가합니다. `devin mcp list`와 devin 안에서 `/hooks`로 확인하십시오. |
-| **Devin CLI (전체 플러그인)** | `plugin/.devin-plugin/` | 체크아웃에서 `devin plugins install ./plugin`을 실행하면 17개의 skill 전부가 `/agentmemory:<skill>` 슬래시 명령으로, 그리고 MCP 서버가 함께 등록됩니다. Devin 플러그인 hook은 `SessionStart`/`SessionEnd`를 발생시킬 수 없으므로, 전체 세션 캡처를 위해 `connect devin --with-hooks`와 함께 사용하십시오. |
-| **Devin (클라우드)** | Settings → Connections → MCP servers | 커스텀 MCP(STDIO)를 추가하십시오: command `npx`, args `-y @agentmemory/mcp@latest`, env로 네트워크에서 도달 가능한 agentmemory 배포를 가리키는 `AGENTMEMORY_URL`과 `AGENTMEMORY_SECRET`(클라우드 세션은 localhost에 도달할 수 없습니다 — [`deploy/`](../deploy/) 참고). 시크릿은 Devin Secrets에 저장한 다음, "Test listing tools"로 54개 도구가 모두 나타나는지 확인하십시오. |
+| **Devin CLI (전체 플러그인)** | `plugin/.devin-plugin/` | 체크아웃에서 `devin plugins install ./plugin`을 실행하면 18개의 skill 전부가 `/agentmemory:<skill>` 슬래시 명령으로, 그리고 MCP 서버가 함께 등록됩니다. Devin 플러그인 hook은 `SessionStart`/`SessionEnd`를 발생시킬 수 없으므로, 전체 세션 캡처를 위해 `connect devin --with-hooks`와 함께 사용하십시오. |
+| **Devin (클라우드)** | Settings → Connections → MCP servers | `npx -y @agentmemory/mcp@latest` · [`AGENTMEMORY_URL` (HTTPS)](../deploy/) · [`AGENTMEMORY_WORKSPACE_TOKEN`](../docs/workspaces.md) (Devin Secrets) · `workspace_search` |
 | **Gemini CLI** | `~/.gemini/settings.json` | `gemini mcp add agentmemory npx -y @agentmemory/mcp --scope user` (자동 병합). |
 | **GitHub Copilot CLI (MCP만)** | `~/.copilot/mcp-config.json` | `agentmemory connect copilot-cli`가 `mcpServers.agentmemory`를 병합합니다. Copilot은 다음 실행 시 또는 `/mcp`에서 이를 인식합니다. |
 | **GitHub Copilot CLI (전체 플러그인)** | Copilot 플러그인 설치 | GitHub 서브디렉터리의 플러그인을 위해 `copilot plugin install rohitg00/agentmemory:plugin`. |
-| **OpenClaw** | OpenClaw MCP 설정 | 동일한 `mcpServers` 블록. 더 깊은 통합: `openclaw plugins install ./integrations/openclaw`는 OpenClaw의 memory 슬롯을 차지합니다(`memory-core`에서 자동 전환). `plugins.entries.agentmemory.hooks.allowConversationAccess=true`를 설정하지 않으면 턴 캡처가 조용히 차단됩니다. [`integrations/openclaw`](../integrations/openclaw/) 참고. |
+| **OpenClaw** | [`integrations/openclaw/`](../integrations/openclaw/) | `agentmemory connect openclaw` · `openclaw config validate` |
 | **Codex CLI (MCP만)** | `.codex/config.toml` | TOML 형태: `codex mcp add agentmemory -- npx -y @agentmemory/mcp`, 또는 `[mcp_servers.agentmemory]`를 수동으로 추가. |
-| **Codex CLI (전체 플러그인)** | Codex 플러그인 마켓플레이스 | `codex plugin marketplace add rohitg00/agentmemory` 후 `codex plugin add agentmemory@agentmemory`. MCP + 라이프사이클 hook 6개 + skill 17개를 등록합니다. 호스트에서 hooks를 신뢰하고 캡처를 확인하십시오. [Codex 설정 및 검증](../docs/plugins/codex-local.md) 참고. |
+| **Codex CLI (전체 플러그인)** | Codex 플러그인 마켓플레이스 | `codex plugin marketplace add rohitg00/agentmemory` 후 `codex plugin add agentmemory@agentmemory`. MCP + 라이프사이클 hook 6개 + skill 18개를 등록합니다. 호스트에서 hooks를 신뢰하고 캡처를 확인하십시오. [Codex 설정 및 검증](../docs/plugins/codex-local.md) 참고. |
 | **OpenCode (MCP만)** | `opencode.json` | 다른 형태: 최상위 `mcp` 키, command는 배열: `{"mcp": {"agentmemory": {"type": "local", "command": ["npx", "-y", "@agentmemory/mcp"], "enabled": true}}}`. |
 | **OpenCode (전체 플러그인)** | `plugin/opencode/` | 세션 라이프사이클, 메시지, 도구, 오류를 다루는 자동 캡처 hook 22개. 프로젝트 귀속은 세션 단위이므로, 여러 저장소를 넘나드는 OpenCode 프로세스 하나도 각 세션을 자신의 프로젝트 아래에 기록합니다. 슬래시 명령 2개(`/recall`, `/remember`). `plugin/opencode/`를 OpenCode workspace에 복사하고 플러그인 항목을 `opencode.json`에 추가하십시오. 전체 hook 표와 gap 분석은 [`plugin/opencode/README.md`](../plugin/opencode/README.md)를 참고하십시오. |
 | **pi** | `~/.pi/agent` | `agentmemory connect pi --with-mcp` · 네이티브 회상 + 캡처 + 스킬. [Pi](../integrations/pi/) |
 | **Oh My Pi (OMP)** | `~/.omp/agent/config.yml` | `agentmemory connect omp --with-mcp` · 네이티브 회상 + 캡처 + 스킬. [Oh My Pi](../integrations/omp/) |
-| **Hermes Agent** | `~/.hermes/config.yaml` | `cp -r integrations/hermes ~/.hermes/plugins/agentmemory` + `memory.provider: agentmemory`로 6-hook 메모리 프로바이더(prefetch, 턴 캡처, 세션 종료, 압축 전 처리, MEMORY.md 미러링, 시스템 프롬프트 블록)를 얻습니다. `hermes plugins doctor`와 `hermes memory status`로 검증하십시오. [`integrations/hermes`](../integrations/hermes/) 참고. |
+| **Hermes Agent** | [`integrations/hermes/`](../integrations/hermes/) | `agentmemory connect hermes` · `hermes memory setup` · `hermes memory status` |
 | **Qwen Code** | `~/.qwen/settings.json` | `agentmemory connect qwen`은 표준 `mcpServers` 블록을 작성합니다. hook payload는 Claude Code와 필드 호환되므로, 기존 12-hook 스크립트가 수정 없이 동작합니다. 동일한 `settings.json`의 `hooks` 섹션을 통해 연결하십시오. |
 | **Antigravity IDE / 2.0** | `~/.gemini/config/mcp_config.json` | `agentmemory connect antigravity --with-hooks`는 공유 커스터마이징 디렉터리에 MCP와 캡처 hooks를 설치합니다. [Antigravity 설정 및 제한사항](../docs/plugins/antigravity.md) 참고. |
 | **Antigravity CLI** (`agy`) | `~/.gemini/config/mcp_config.json` | `agentmemory connect antigravity-cli --with-hooks`는 현재 IDE 버전과 동일한 MCP 및 hook 설정을 사용합니다. 기존 설치는 `--force`로 갱신해야 합니다. [업그레이드 노트](../docs/plugins/antigravity.md) 참고. |
@@ -850,13 +838,21 @@ EMBEDDING_PROVIDER=local
 
 <h2 id="mcp-server"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-mcp.svg"><img src="../assets/tags/section-mcp.svg" alt="MCP 서버" height="32" /></picture></h2>
 
-도구 54개, 리소스 6개, 프롬프트 3개, skill 17개.
+도구 54개, 리소스 6개, 프롬프트 3개, skill 18개.
 
-> **MCP shim 대 전체 서버:** 게시된 `@agentmemory/mcp` 패키지는 얇은 shim입니다. `AGENTMEMORY_URL`을 통해 **실행 중인 agentmemory 서버에 도달할 수 있을 때만**(프록시 모드) 54개 도구 전체 표면을 노출합니다. 도달 가능한 서버가 없으면, shim은 7개 도구로 구성된 로컬 세트(`memory_save`, `memory_recall`, `memory_smart_search`, `memory_sessions`, `memory_export`, `memory_audit`, `memory_governance_delete`)로 폴백합니다. `AGENTMEMORY_TOOLS=core|all` 환경 변수는 *서버 측* 플래그입니다. shim의 `env` 블록에 설정해도 아무 효과가 없습니다. Cursor / OpenCode / Gemini CLI에서 도구가 7개만 보인다면, `npx -y @agentmemory/agentmemory@latest`(또는 Docker 스택)를 시작하고 `AGENTMEMORY_URL=http://localhost:3111`을 설정하십시오.
+> [`@agentmemory/mcp`](../plugin/skills/agentmemory-mcp-tools/SKILL.md#transports) → `AGENTMEMORY_URL` → `tools/list` · [`AGENTMEMORY_FORCE_PROXY=1`](../plugin/skills/agentmemory-mcp-tools/TROUBLESHOOTING.md)
 
 ### 54개 도구
 
-가장 작은 것부터 가장 큰 것까지 세 가지 도구 표면이 있습니다: `AGENTMEMORY_TOOLS=core`는 가시성을 8개의 핵심 도구(`memory_save`, `memory_recall`, `memory_consolidate`, `memory_smart_search`, `memory_sessions`, `memory_diagnose`, `memory_lesson_save`, `memory_reflect`)로 줄이고, 아래의 기본 세트는 레지스트리의 14개 기초 도구이며, 기본값(`AGENTMEMORY_TOOLS=all`)은 54개 전부를 노출합니다.
+<!-- mcp-visibility -->
+| [MCP](../plugin/skills/agentmemory-mcp-tools/REFERENCE.md) | `tools/list` |
+| --- | ---: |
+| `AGENTMEMORY_TOOLS=all` | 48 |
+| `AGENTMEMORY_TOOLS=all` + `AGENTMEMORY_SLOTS=true` | 54 |
+| `AGENTMEMORY_TOOLS=core` | 9 |
+| [`/agentmemory/workspace/mcp`](../docs/workspaces.md#connect-an-mcp-client) | 14 |
+| [`@agentmemory/mcp`](../plugin/skills/agentmemory-mcp-tools/SKILL.md#transports) · `standalone.json` | 7 |
+<!-- /mcp-visibility -->
 
 <details>
 <summary>기본 도구 (14개)</summary>
@@ -881,7 +877,7 @@ EMBEDDING_PROVIDER=local
 </details>
 
 <details>
-<summary>확장 도구 (총 54개, 기본 표면)</summary>
+<summary>확장 도구</summary>
 
 | 도구 | 설명 |
 |------|-------------|
@@ -919,7 +915,7 @@ EMBEDDING_PROVIDER=local
 
 </details>
 
-### 리소스 6개 · 프롬프트 3개 · skill 17개
+### 리소스 6개 · 프롬프트 3개 · skill 18개
 
 | 유형 | 이름 | 설명 |
 |------|------|-------------|
@@ -937,7 +933,7 @@ EMBEDDING_PROVIDER=local
 | Skill | `/session-history` | 최근 세션 요약 |
 | Skill | `/forget` | 관측/세션 삭제 |
 
-이 표는 핵심 skill 4개만 보여줍니다. 전체 세트는 호출 가능한 skill 9개와 참조 skill 8개입니다. 위의 네이티브 skill 섹션을 참고하십시오.
+이 표는 핵심 skill 4개만 보여줍니다. 전체 세트는 호출 가능한 skill 9개와 참조 skill 9개입니다. 위의 네이티브 skill 섹션을 참고하십시오.
 
 ### 독립형 MCP
 
@@ -1175,12 +1171,20 @@ EMBEDDING_PROVIDER=local
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-api.svg"><img src="../assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-포트 `3111`의 엔드포인트 148개. REST API는 기본적으로 `127.0.0.1`에 바인딩됩니다. 보호된 엔드포인트는 `Authorization: Bearer <secret>`을 요구하며, mesh sync 엔드포인트는 양쪽 피어 모두에 `AGENTMEMORY_SECRET`이 명시적으로 설정되어 있어야 합니다.
+포트 `3111`의 엔드포인트 149개. REST API는 기본적으로 `127.0.0.1`에 바인딩됩니다. 보호된 엔드포인트는 `Authorization: Bearer <secret>`을 요구하며, mesh sync 엔드포인트는 양쪽 피어 모두에 `AGENTMEMORY_SECRET`이 명시적으로 설정되어 있어야 합니다.
 
-인증은 기본적으로 활성화됩니다. `AGENTMEMORY_SECRET`이 없으면 CLI가 처음 시작할 때 임의의 비밀값을 `~/.agentmemory/secret`에 저장하고 선택한 데이터 디렉터리의 `secret`에도 복사합니다. 권한은 `0600`입니다. 번들 클라이언트는 로컬 연결 시 이 공통 파일을 우선하며 저장된 비밀값은 루프백 URL에만 보냅니다. 명시적인 `AGENTMEMORY_SECRET`이 우선하고 원격 클라이언트는 환경 변수로 설정해야 합니다. Docker 배포는 자체 비밀값을 생성합니다.
+인증은 기본적으로 활성화됩니다. `AGENTMEMORY_SECRET`이 없으면 CLI가 처음 시작할 때 임의의 비밀값을 `~/.agentmemory/secret`에 저장하고 선택한 데이터 디렉터리의 `secret`에도 복사합니다. 권한은 `0600`입니다. CLI와 훅은 로컬 연결 시 이 파일에서 비밀값을 읽을 수 있으며 루프백 URL로만 전송합니다. 명시적인 `AGENTMEMORY_SECRET`이 우선하고 원격 클라이언트는 환경 변수로 설정해야 합니다. Docker 배포는 자체 비밀값을 생성합니다.
+
+Hermes 기본 제공자는 `~/.agentmemory/secret` 또는 `~/.agentmemory/.env` 파일을 읽지 않습니다. 활성 Hermes 프로필에서 `hermes memory setup` 명령을 실행하고 AgentMemory를 선택한 뒤 서버 URL을 입력하세요. 서버 비밀값이 자동으로 생성되었더라도 보안 입력란에 직접 입력하세요.
+
+서버의 `AGENTMEMORY_SECRET` 값을 `~/.agentmemory/.env` 파일에만 설정했더라도 이 터미널에도 같은 값을 화면에 표시하지 않고 설정하세요. `~/.agentmemory/secret` 파일은 자동 생성된 비밀값에만 사용하세요.
 
 ```bash
-curl -H "Authorization: Bearer $(cat ~/.agentmemory/secret)" http://localhost:3111/agentmemory/health
+if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
+  read -r AGENTMEMORY_SECRET < "$HOME/.agentmemory/secret"
+fi
+curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" \
+  http://localhost:3111/agentmemory/health
 ```
 
 **쓰기 요청 규칙.** REST API와 뷰어에 대한 `POST`, `PUT`, `PATCH`, `DELETE` 요청은 본문이 있을 때마다 `Content-Type: application/json`을 보내야 하며(`charset` 파라미터는 괜찮습니다), `Origin` 헤더가 있다면 설정된 REST 또는 뷰어 포트의 loopback origin이거나 `VIEWER_ALLOWED_ORIGINS`(쉼표로 구분, 예: `https://memory.example.com`)에 나열되어 있어야 합니다. `Origin` 헤더를 보내지 않는 클라이언트(CLI, hook, MCP, curl, 서버 간 호출)는 영향을 받지 않습니다. 뷰어는 자신의 origin도 허용합니다.
@@ -1194,7 +1198,8 @@ curl -H "Authorization: Bearer $(cat ~/.agentmemory/secret)" http://localhost:31
 
 | 메서드 | Path | 설명 |
 |--------|------|-------------|
-| `GET` | `/agentmemory/health` | Health 체크 (항상 공개) |
+| `GET` | `/agentmemory/livez` | `200 OK` |
+| `GET` | `/agentmemory/health` | `Authorization: Bearer $AGENTMEMORY_SECRET` |
 | `GET` | `/agentmemory/status` | 무엇이 문제인지와 해결 방법 (브라우저에는 HTML, 그 외에는 JSON) |
 | `GET` | `/agentmemory/viewer/snapshot` | 뷰어가 보여주는 모든 것을 하나의 응답으로 |
 | `POST` | `/agentmemory/session/start` | 세션 시작 + 컨텍스트 받기 |
@@ -1239,14 +1244,14 @@ curl -H "Authorization: Bearer $(cat ~/.agentmemory/secret)" http://localhost:31
 수동으로 실행하려면 `POST /agentmemory/graph/compact`를 호출하십시오. 모든 노드와 엣지를 나열하는 대신 name과 edge-key 인덱스를 순회하며, 다시 실행해도 안전합니다. id를 정리할 때는 `graph_compact` 감사 항목을 기록합니다.
 
 ```bash
-curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer <secret>" -H "Content-Type: application/json" -d '{}'
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{}'
 ```
 
 큰 스토어에서, 또는 호출이 504를 반환할 때는 조각 단위로 실행하십시오. `scope`(`nodes`, `edges`, `history`), `offset`, `limit`을 보낸 다음, 반환된 `nextOffset`이 `null`이 될 때까지 다시 호출하십시오. `nodes`, `edges`, `history` 각각에 대해 이를 수행하고, 조각 단위 실행은 캐시된 스냅샷을 건드리지 않으므로 마지막에 `{"scope":"snapshot"}` 호출 하나로 마무리하십시오.
 
 ```bash
-curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer <secret>" -H "Content-Type: application/json" -d '{"scope":"nodes","offset":0,"limit":200}'
-curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer <secret>" -H "Content-Type: application/json" -d '{"scope":"snapshot"}'
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{"scope":"nodes","offset":0,"limit":200}'
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{"scope":"snapshot"}'
 ```
 
 ---
@@ -1256,7 +1261,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,700+ tests
+npm test                  # 5,900+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

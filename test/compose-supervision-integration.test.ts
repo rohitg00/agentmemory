@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -26,7 +26,7 @@ const children: ChildProcess[] = [];
 const childLogs = new WeakMap<ChildProcess, string>();
 const cleanEnv = () => {
   const env = { ...process.env, RUST_LOG: "error" };
-  for (const key of ["III_URL", "III_ENGINE_URL", "III_NAMESPACE", "III_COMPOSE_STATE_DIR", "AGENTMEMORY_DATA_DIR", "AGENTMEMORY_RUNTIME_DIR", "AGENTMEMORY_DISABLE_COMPOSE_RESTART"]) delete env[key];
+  for (const key of ["III_URL", "III_ENGINE_URL", "III_NAMESPACE", "III_COMPOSE_STATE_DIR", "AGENTMEMORY_DATA_DIR", "AGENTMEMORY_RUNTIME_DIR", "AGENTMEMORY_SECRET", "AGENTMEMORY_ENV_FILE", "AGENTMEMORY_DISABLE_COMPOSE_RESTART"]) delete env[key];
   return env;
 };
 function freePort(): number {
@@ -69,16 +69,16 @@ function stateFile(project: { data: string; namespace: string }): string | null 
   }
   return null;
 }
-async function waitFor(project: { data: string; namespace: string }, predicate: (state: any) => boolean, timeout = 90_000): Promise<any> {
+async function waitFor(project: { data: string; namespace: string }, predicate: (state: any) => boolean | Promise<boolean>, timeout = 90_000, target = "compose state"): Promise<any> {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const child = children.at(-1);
     if (child?.exitCode !== null && child?.exitCode !== undefined) throw new Error(`compose exited ${child.exitCode}: ${childLogs.get(child) ?? ""}`);
     const path = stateFile(project);
-    if (path) { const state = JSON.parse(readFileSync(path, "utf8")); if (predicate(state)) return state; }
+    if (path) { const state = JSON.parse(readFileSync(path, "utf8")); if (await predicate(state)) return state; }
     await sleep(100);
   }
-  throw new Error(`timed out waiting for compose state for ${project.namespace}: ${childLogs.get(children.at(-1)!) ?? ""}`);
+  throw new Error(`timed out waiting for ${target} for ${project.namespace}: ${childLogs.get(children.at(-1)!) ?? ""}`);
 }
 function start(project: { compose: string; namespace: string; data: string }): ChildProcess {
   if (!engine) throw new Error(`iii ${III_PINNED_VERSION} is not available`);
@@ -122,11 +122,29 @@ describe.skipIf(!engine || process.platform !== "linux" || process.env.AGENTMEMO
   it("retains and recalls a saved memory after a real state worker SIGKILL and restart", async () => {
     const project = prepare("{ condition: on-failure, delay: 500ms, max_delay: 1s, max_attempts: 5, window: 60s }");
     const child = start(project);
-    let app;
     try {
-      await waitFor(project, (s) => s.containers?.agentmemory?.status === "ready" && s.containers?.state?.status === "ready");
-      const secret = readFileSync(join(project.data, "secret"), "utf8").trim();
       const base = `http://127.0.0.1:${project.rest}`;
+      const secretPath = join(project.data, "secret");
+      let secret = "";
+      // Compose can report readiness before secret creation and HTTP route registration.
+      await waitFor(project, async (s) => {
+        if (s.containers?.agentmemory?.status !== "ready" || s.containers?.state?.status !== "ready") return false;
+        if (!existsSync(secretPath)) return false;
+        secret = readFileSync(secretPath, "utf8").trim();
+        if (!secret) return false;
+        try {
+          const response = await fetch(`${base}/agentmemory/memories?limit=1`, {
+            headers: { authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(1500),
+          });
+          await response.body?.cancel();
+          if ([404, 502, 503, 504].includes(response.status)) return false;
+          if (!response.ok) throw new Error(`memory readiness check failed (HTTP ${response.status})`);
+          return true;
+        } catch (error) {
+          if (error instanceof Error && (error.name === "TimeoutError" || (error.cause as NodeJS.ErrnoException)?.code === "ECONNREFUSED")) return false;
+          throw error;
+        }
+      }, 60_000, "the generated secret and authenticated memory API");
       const marker = `supervision-state-memory-${Date.now()}`;
       const saved = await fetch(`${base}/agentmemory/remember`, { method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" }, body: JSON.stringify({ content: `${marker}: keep this after the state worker restarts`, type: "fact", project: "compose-supervision-test" }) });
       expect(saved.status).toBe(201);

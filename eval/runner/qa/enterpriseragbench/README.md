@@ -11,7 +11,7 @@ On Linux or macOS, use Node 22+, Git, curl, and Python 3.10+ with `venv`.
 From the repository root:
 
 ```sh
-npm install
+npm install --legacy-peer-deps
 npm run build
 npm run eval:enterpriseragbench:smoke
 ```
@@ -25,20 +25,47 @@ downloads the pinned Python scorer files and creates a cached virtual
 environment; it uses the local iii 0.25.1 binary or installs it if missing.
 Set `AGENTMEMORY_EVAL_III` to an absolute path to use an existing pinned binary.
 
-After Rohit approves the budget, supply `OPENAI_API_KEY` securely and run:
+For workspace retrieval, append `-- --adapter workspace-session` to the smoke command. The [workspace adapter table](../../../README.md#test-workspaces-across-all-eight-benchmarks) lists the other modes. Workspace runs store each canonical document as a session and check the indexed count. The default adapter uses bulk memory import.
+
+## Full run
+
+First [estimate the workload](#measure-before-spending). After securing budget approval, supply `OPENAI_API_KEY` through the environment and run the following command.
 
 ```sh
 npm run build
 npm run eval:enterpriseragbench -- --allow-paid
 ```
 
+The full command downloads the approximately 1 GB public archive on first
+use, verifies it on each run, and streams documents into a fresh daemon with
+a 12 GiB Node heap limit. Use a host with at least 24 GiB RAM and ample free
+disk for the cache, temporary state and outputs. The large import and the
+sequential reader calls can take a long time. A full paid run has not been
+executed.
+
+If judging fails after the reader has run, retry into a new output directory
+with `--reader-cache <previous-output>/reader-responses.ndjson` on the paid
+command. Reuse only a file from a run you trust. The runner redoes retrieval
+and judging but reuses completed reader calls when the exact prompt and model
+settings match. Uncached calls and judging can still incur charges.
+
+By default, `eval/reports/enterpriseragbench-<mode>-<timestamp>/` holds the
+source fingerprint and command, benchmark provenance, ranked canonical IDs,
+reader checkpoint, submitted answer JSONL, and upstream results and
+gold-question corrections. `--out` selects a new directory. Runs never write to
+an existing AgentMemory store. Mock results have a separate filename and
+must not be uploaded to the leaderboard.
+
+## Optional 25-question sample
+
 The separate, **non-comparable 25-question sample** reuses the retrieval
 artifacts from a keyless `--estimate` run (978-document index, not the full
 corpus). It selects questions proportionally by type with seed `1912`, uses
 Claude Opus 4.8 to read and GPT-5.4 to judge, and takes one document vote
-where the upstream evaluator may take more. Start with:
+where the upstream evaluator may take more. The following preflight uses the estimate directory created by the first command. The estimate can download the archive. If you have already run the estimate, substitute its output path for `eval/reports/erb-cost-final` and skip the first command.
 
 ```sh
+npm run eval:enterpriseragbench -- --estimate --out eval/reports/erb-cost-final
 eval/data/enterpriseragbench/venv/bin/python eval/runner/qa/enterpriseragbench/sample.py \
   --cache eval/data/enterpriseragbench --retrieval eval/reports/erb-cost-final \
   --out eval/reports/erb-sample25-preflight --preflight
@@ -57,26 +84,6 @@ projection. Resume requires reader checkpoint hashes and request settings
 that match the new run and a settled, non-stopped spend ledger. A stopped
 ledger cannot be resumed even if judging has not begun. Older checkpoints
 without this metadata cannot be reused.
-
-The full command downloads the approximately 1 GB public archive on first
-use, verifies it on each run, and streams documents into a fresh daemon with
-a 12 GiB Node heap limit. Use a host with at least 24 GiB RAM and ample free
-disk for the cache, temporary state and outputs. The large import and the
-sequential reader calls can take a long time. A full paid run has not been
-executed.
-
-If judging fails after the reader has run, retry into a new output directory
-with `--reader-cache <previous-output>/reader-responses.ndjson` on the paid
-command. Reuse only a file from a run you trust. The runner redoes retrieval
-and judging but reuses completed reader calls when the exact prompt and model
-settings match; uncached calls and judging can still incur charges.
-
-By default, `eval/reports/enterpriseragbench-<mode>-<timestamp>/` holds the
-source fingerprint and command, benchmark provenance, ranked canonical IDs,
-reader checkpoint, submitted answer JSONL, and upstream results and
-gold-question corrections. `--out` selects a new directory. Runs never write to
-an existing AgentMemory store. Mock results have a separate filename and
-must not be uploaded to the leaderboard.
 
 ## Protocol and provenance
 
@@ -150,7 +157,7 @@ The raw counts are written to `token-counts.json`:
 | Judge input: citation stripping / document vote / fact / correctness | 108,205 / 9,131,025 / 1,096,605 / 344,736 tokens |
 | Judge calls in that same order | 500 / 470 / 2,427 / 500 |
 
-At [OpenAI's GPT-5.4 standard rates](https://developers.openai.com/api/docs/models/gpt-5.4)
+Using the recorded [GPT-5.4 rate assumptions](https://developers.openai.com/api/docs/models/gpt-5.4)
 of $2.50 per million uncached input tokens and $15 per million output tokens
 (including reasoning), those 33,784,374 measured prompt tokens cost about
 **$84.46**. Assuming 3,000 output tokens per reader call (1,500 calls, each
