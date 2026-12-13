@@ -554,22 +554,96 @@ describe("Export/Import Functions", () => {
     expect(await kv.list(KV.accessLog)).toEqual([testAccessLog]);
   });
 
+  function failNextWrite(bucket: string) {
+    const write = kv.set;
+    const writes = vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === bucket) {
+        writes.mockRestore();
+        throw new Error("write failed");
+      }
+      return write(scope, key, value);
+    });
+  }
+
+  it.each([
+    [KV.memories, testMemory.id],
+    [KV.observations(testSession.id), testObs.id],
+    [KV.lessons, testLesson.id],
+  ])("repairs only the failed %s access log on a skip retry", async (scope, id) => {
+    const exported = await sdk.trigger("mem::export", {}) as ExportData;
+    const log = { ...testAccessLog, memoryId: id };
+    await kv.delete(scope, id);
+    await kv.delete(KV.accessLog, id);
+    const restore = (history = log) => sdk.trigger("mem::import", {
+      strategy: "skip", exportData: { ...structuredClone(exported), accessLogs: [history] },
+    });
+
+    failNextWrite(KV.accessLog);
+    await expect(restore()).rejects.toThrow("write failed");
+    expect(await kv.get(scope, id)).toMatchObject({ id });
+
+    sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    await restore({ ...log, count: 99 });
+    expect(await kv.get(KV.accessLog, id)).toBeNull();
+    expect(await restore()).toMatchObject({ success: true, observations: 0, memories: 0 });
+    expect(await kv.get(KV.accessLog, id)).toEqual(log);
+
+    await kv.delete(KV.accessLog, id);
+    await restore();
+    expect(await kv.get(KV.accessLog, id)).toBeNull();
+  });
+
+  it("keeps live access history recorded between a failed skip import and retry", async () => {
+    const exported = await sdk.trigger("mem::export", {}) as ExportData;
+    await kv.delete(KV.memories, testMemory.id);
+    await kv.delete(KV.accessLog, testMemory.id);
+    const restore = () => sdk.trigger("mem::import", { strategy: "skip", exportData: structuredClone(exported) });
+    failNextWrite(KV.accessLog);
+    await expect(restore()).rejects.toThrow("write failed");
+    const live = { ...testAccessLog, count: 42 };
+    await kv.set(KV.accessLog, testMemory.id, live);
+    expect(await restore()).toMatchObject({ success: true });
+    expect(await kv.get(KV.accessLog, testMemory.id)).toEqual(live);
+  });
+
+  it("discards failed access history when replace restores the same lesson without a log", async () => {
+    const backup = await sdk.trigger("mem::export", {}) as ExportData;
+    const exportData = { ...backup, accessLogs: [{ ...testAccessLog, memoryId: testLesson.id }] };
+    await kv.delete(KV.lessons, testLesson.id);
+    failNextWrite(KV.accessLog);
+    const restore = () => sdk.trigger("mem::import", { strategy: "skip", exportData: structuredClone(exportData) });
+    await expect(restore()).rejects.toThrow("write failed");
+
+    expect(await sdk.trigger("mem::import", { strategy: "replace", exportData: backup })).toMatchObject({ success: true });
+    expect(await kv.get(KV.lessons, testLesson.id)).toEqual(testLesson);
+    expect(await restore()).toMatchObject({ success: true });
+    expect(await kv.get(KV.accessLog, testLesson.id)).toBeNull();
+  });
+
+  it("does not attach history to an identical existing lesson after a rejected merge write", async () => {
+    const exportData = await sdk.trigger("mem::export", {}) as ExportData;
+    exportData.accessLogs = [{ ...testAccessLog, memoryId: testLesson.id }];
+    failNextWrite(KV.lessons);
+    await expect(sdk.trigger("mem::import", { strategy: "merge", exportData: structuredClone(exportData) }))
+      .rejects.toThrow("write failed");
+    expect(await kv.get(KV.lessons, testLesson.id)).toEqual(testLesson);
+    expect(await sdk.trigger("mem::import", { strategy: "skip", exportData })).toMatchObject({ success: true });
+    expect(await kv.get(KV.accessLog, testLesson.id)).toBeNull();
+  });
+
   it("makes a restored lesson searchable even if its access log write fails", async () => {
     await kv.delete(KV.lessons, testLesson.id);
     registerLessonsFunctions(sdk as never, kv as never);
     const { lesson } = await sdk.trigger("mem::lesson-save", { content: "Verify permissions" });
     const recall = () => sdk.trigger("mem::lesson-recall", { query: "restored" });
     expect(await recall()).toMatchObject({ lessons: [] });
-    const write = kv.set;
-    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
-      if (scope === KV.accessLog) throw new Error("log write failed");
-      return write(scope, key, value);
-    });
+    failNextWrite(KV.accessLog);
     await expect(sdk.trigger("mem::import", { exportData: {
       version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
       memories: [], summaries: [], lessons: [{ ...lesson, content: "Restored permissions" }],
       accessLogs: [{ ...testAccessLog, memoryId: lesson.id }],
-    } })).rejects.toThrow("log write failed");
+    } })).rejects.toThrow("write failed");
     expect(await recall()).toMatchObject({ lessons: [{ id: lesson.id }] });
   });
 
