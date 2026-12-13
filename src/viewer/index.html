@@ -3004,6 +3004,7 @@
           });
           mergeGraphRows(extraNodes, extraEdges);
           if (typeof res.degree === 'number') g.degrees[id] = res.degree;
+          renderGraphToolbar();
           syncGraphSim(false);
           centerGraphOn(id);
         }
@@ -3844,11 +3845,16 @@
       html += '</div>';
 
       var degrees = graphLocalDegrees();
-      var top = graphNodeList().filter(function(n) { return graphNodeVisible(n) && degrees[n.id]; }).sort(function(a, b) { return degrees[b.id] - degrees[a.id] || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b))); }).slice(0, 12);
+      var visible = graphNodeList().filter(graphNodeVisible);
+      var connected = visible.filter(function(n) { return degrees[n.id] > 0; });
+      var top = (connected.length ? connected : visible).sort(function(a, b) {
+        return (degrees[b.id] || 0) - (degrees[a.id] || 0) || graphNodeLabel(a).localeCompare(graphNodeLabel(b));
+      }).slice(0, 12);
       if (top.length) {
-        html += '<div class="mem-section"><div class="mem-section-title">Most connected in the preview</div><ol class="go-top">';
+        var title = connected.length ? 'Most connected in the preview' : 'Nodes in the preview';
+        html += '<div class="mem-section"><div class="mem-section-title">' + title + '</div><ol class="go-top">';
         top.forEach(function(n) {
-          html += '<li><button type="button" class="gd-neighbor" data-action="graph-select" data-node-id="' + esc(n.id) + '" aria-current="' + (n.id === g.selectedId ? 'true' : 'false') + '">' + shapeSvg(n.type, 11) + '<span>' + esc(graphNodeLabel(n, 40)) + '</span><span class="go-num">' + fmtNum(degrees[n.id]) + '</span></button></li>';
+          html += '<li><button type="button" class="gd-neighbor" data-action="graph-select" data-node-id="' + esc(n.id) + '" aria-current="' + (n.id === g.selectedId ? 'true' : 'false') + '">' + shapeSvg(n.type, 11) + '<span>' + esc(graphNodeLabel(n, 40)) + '</span><span class="go-num">' + fmtNum(degrees[n.id] || 0) + '</span></button></li>';
         });
         html += '</ol></div>';
       }

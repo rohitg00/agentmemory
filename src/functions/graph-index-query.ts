@@ -17,9 +17,18 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
   const edges = new Map<string, GraphEdge>();
   let edgeCursor: string | undefined;
   if (limit > 1 && reader.status.edges > 0) {
-    let candidatesLeft = Math.min(250, Math.max(64, limit));
+    const pageNodes = Math.min(limit, reader.status.nodes);
+    // A sparse fallback needs the inventory root, a posting, record and adjacency
+    // root per node, plus room for one edge per node.
+    let fallbackReads = 1 + 3 * pageNodes + Math.min(pageNodes, reader.status.edges);
+    const candidateLimit = Math.min(250, Math.max(64, limit));
+    let candidatesLeft = candidateLimit;
     do {
-      const page = await reader.posting("edges", "", { cursor: edgeCursor, limit: Math.min(64, candidatesLeft) });
+      // One inventory root, then at most a posting, edge and two endpoints per candidate.
+      const sampleReads = reader.remainingReads - fallbackReads - 1;
+      const batch = Math.min(64, candidatesLeft, Math.floor(sampleReads / 4));
+      if (batch < 1) break;
+      const page = await reader.posting("edges", "", { cursor: edgeCursor, limit: batch });
       candidatesLeft -= page.ids.length;
       for (const id of page.ids) {
         const edge = await reader.getEdge(id);
@@ -36,6 +45,7 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
         nodes.set(targetNode.id, targetNode);
         edges.set(edge.id, edge);
       }
+      if (edges.size || page.total <= candidateLimit) fallbackReads = 0;
       edgeCursor = page.cursor ?? undefined;
     } while (edgeCursor && candidatesLeft > 0 && !reader.exhausted);
   }

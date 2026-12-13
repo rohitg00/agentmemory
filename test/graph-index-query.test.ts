@@ -87,20 +87,25 @@ describe("bounded graph query surfaces", () => {
     expect(result).toMatchObject({ totalNodes: 3, totalEdges: 65, truncated: true });
   });
 
-  it("finds drawable relations on the node page when self-loops fill the edge sample", async () => {
+  it.each([
+    { nodes: 252, loops: 250 },
+    { nodes: 500, loops: 350 },
+    { nodes: 512, loops: 200 },
+  ])("finds the oldest link among $nodes nodes and $loops newer self-loops", async ({ nodes, loops }) => {
     const { kv, calls } = await setup();
-    for (const id of ["left", "right"]) await kv.set(KV.graphNodes, id, node(id));
-    await kv.set(KV.graphEdges, "live", edge("live", "left", "right"));
-    for (let i = 0; i < 250; i++) {
-      const id = `loop-${i}`;
-      await kv.set(KV.graphNodes, id, node(id));
-      await kv.set(KV.graphEdges, id, edge(id, id, id));
+    for (let i = 0; i < nodes; i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
+    await kv.set(KV.graphEdges, "live", edge("live", "n0", "n1"));
+    for (let i = 0; i < loops; i++) {
+      const id = `n${i + 2}`;
+      await kv.set(KV.graphEdges, `loop-${i}`, edge(`loop-${i}`, id, id));
     }
 
     calls.length = 0;
-    const result = await queryGraphIndex(kv, { overview: true });
-    expect(result).toMatchObject({ edges: [expect.objectContaining({ id: "live" })], totalNodes: 252, totalEdges: 251, truncated: true });
-    expect(calls.filter(call => call.scope.startsWith(KV.graphRetrievalData)).length).toBeLessThanOrEqual(2048);
+    const result = await queryGraphIndex(kv, { overview: true, limit: 500 });
+    expect(result).toMatchObject({ totalNodes: nodes, totalEdges: loops + 1, truncated: true });
+    expect(result.nodes).toHaveLength(Math.min(500, nodes));
+    expect(result.edges.map(row => row.id)).toEqual(["live"]);
+    expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
   });
 
   it("honors zero depth, terminates cycles and omits edges with missing or historical endpoints", async () => {
