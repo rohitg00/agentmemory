@@ -218,6 +218,14 @@ export function passivePromptPreview(row: Partial<CompressedObservation>): strin
   return row.source.userPrompt.replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
+// A shared key alone cannot distinguish captures made across a receipt expiry.
+// Both the stored origin and the ID must attest to a non-fallback hook time.
+export function hasPassiveCaptureAddress(row: CompressedObservation, key: string): boolean {
+  return row.captureKey === key && row.codexSource === undefined && isPassiveObservation(row) &&
+    row.origin?.capturedAt === row.timestamp && row.id === observationIdFor(key, row.timestamp, 0) &&
+    row.id !== observationIdFor(key, undefined, 0);
+}
+
 function isPassiveObservation(row: Partial<CompressedObservation>): boolean {
   if (row.origin?.channel === "user" || row.origin?.channel === "agent") {
     const question = row.origin.channel === "user";

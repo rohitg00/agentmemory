@@ -1595,7 +1595,9 @@ describe("Export/Import Functions", () => {
     }
   });
 
-  it.each([false, true])("round-trips a reused passive key after receipt expiry (reverse order: %s)", async reverse => {
+  it.each([
+    [false, true], [false, false], [true, true], [true, false],
+  ])("round-trips a reused passive key after receipt expiry (reverse: %s, first event replayed first: %s)", async (reverse, oldestFirst) => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T08:02:00Z") });
     vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
     try {
@@ -1622,23 +1624,55 @@ describe("Export/Import Functions", () => {
       const dest = passiveStore();
       expect(await dest.load(saved)).toMatchObject({ success: true, observations: 2 });
       expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
-      const replay = await dest.tool(legacySession, project, event, timestamp);
-      expect(replay.body).toMatchObject({ observationId: last });
+      const primary = oldestFirst ? first : last;
+      const sibling = oldestFirst ? last : first;
+      const replay = (address: string) => dest.tool(legacySession, project, event, address === last ? timestamp : undefined);
+      expect((await replay(primary)).body).toMatchObject({ observationId: primary });
       const receipt = await dest.kv.get<object>(scope, key);
-      expect(receipt).toMatchObject({ key, project, sessionId: id, observationId: last });
+      expect(receipt).toMatchObject({ key, project, sessionId: id, observationId: primary });
+      getSearchIndex().clear();
+      const get = dest.kv.get;
+      const preserved = await dest.kv.list(KV.observations(id));
+      for (const failed of [primary, sibling]) {
+        dest.kv.get = async (group, name) => {
+          if (group === KV.observations(id) && name === failed) {
+            dest.kv.get = get;
+            throw Error("observation read failed");
+          }
+          return get(group, name);
+        };
+        await expect(replay(sibling)).rejects.toThrow("observation read failed");
+        expect(await dest.kv.get(scope, key)).toEqual(receipt);
+        expect(await dest.kv.list(KV.observations(id))).toEqual(preserved);
+        expect(getSearchIndex().has(primary)).toBe(false);
+        expect(getSearchIndex().has(sibling)).toBe(false);
+      }
+      expect((await replay(sibling)).body).toMatchObject({ observationId: sibling });
+      expect(getSearchIndex().sessionOf(sibling)).toBe(id);
+      expect(getSearchIndex().has(primary)).toBe(false);
+      expect((await replay(primary)).body).toMatchObject({ observationId: primary });
+      expect(await dest.kv.get(scope, key)).toEqual(receipt);
       expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
       expect(await dest.kv.count(KV.observations(id))).toBe(2);
       const roundTrip = await dest.save();
       expect(roundTrip.observations[id].map(({ captureImportedAt, ...row }: CompressedObservation) => row))
         .toEqual(expect.arrayContaining(rows));
 
+      const restored = passiveStore();
+      expect(await restored.load(roundTrip)).toMatchObject({ success: true, observations: 2 });
       for (const change of [{ sessionId: "foreign" }, { observationId: "foreign" }, { project: "foreign" }, { state: "deleted" }]) {
         const foreign = { ...receipt, ...change };
         await dest.kv.set(scope, key, foreign);
+        getSearchIndex().clear();
+        expect((await replay(sibling)).body.observationId).not.toBe(sibling);
+        expect(getSearchIndex().has(sibling)).toBe(false);
         expect(await dest.load(saved)).toMatchObject({ success: false });
         expect(await dest.kv.get(scope, key)).toEqual(foreign);
       }
       await dest.kv.set(scope, key, receipt);
+      expect(await dest.sdk.trigger("mem::forget", { sessionId: id, observationIds: [first] }))
+        .toMatchObject({ success: false, deleted: 0 });
+      expect(await dest.kv.get(scope, key)).toEqual(receipt);
       const changed = structuredClone(saved);
       changed.observations[id][0].id = "obs_unrelated";
       const empty = passiveStore();

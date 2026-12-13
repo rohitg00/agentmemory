@@ -20,7 +20,10 @@ import {
   type CompletedEvent,
 } from "../capture/event-record.js";
 import { restoreIndexEntries } from "./observe.js";
-import { CODEX_TEXT_HISTORY_CAPTURE_ERROR, CODEX_TOOL_IMPORT_PENDING, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
+import {
+  CODEX_TEXT_HISTORY_CAPTURE_ERROR, CODEX_TOOL_IMPORT_PENDING,
+  hasPassiveCaptureAddress, ownsBoundCapture, type SessionWithCodexBinding,
+} from "./codex-lifecycle-import.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
@@ -301,11 +304,12 @@ export function registerCaptureFunctions(
     return "completed";
   }
 
-  async function storedObservation(done: CompletedEvent): Promise<CompressedObservation | null | undefined> {
+  async function storedObservation(done: CompletedEvent, requireRead: boolean): Promise<CompressedObservation | null | undefined> {
     if (!done.observationId) return undefined;
     try {
       return (await kv.get<CompressedObservation>(KV.observations(done.sessionId), done.observationId)) ?? null;
-    } catch {
+    } catch (error) {
+      if (requireRead) throw error;
       return undefined;
     }
   }
@@ -446,7 +450,12 @@ export function registerCaptureFunctions(
 
         const ownsObservation = done.key === key && done.sessionId === payload.sessionId && done.project === payload.project;
         if (ownsObservation && done.state !== "deleted" && done.sessionForgetEpoch === epoch) {
-          const stored = await storedObservation(done);
+          // A different bound address needs proof of both rows. An unreadable
+          // owner cannot establish that the receipt alone identifies this replay.
+          const requested = session?.codexNativeCapture ? observationIdFor(key, payload.timestamp, 0) : undefined;
+          const checkSibling = requested !== undefined && requested !== done.observationId &&
+            requested !== observationIdFor(key, undefined, 0);
+          const stored = await storedObservation(done, checkSibling);
           if (stored === null) {
             // A repaired bound capture must still prove ownership from the supplied
             // timestamp and the receipt. Never rewrite the hook time to fit an old ID.
@@ -462,6 +471,18 @@ export function registerCaptureFunctions(
               observationId: done.observationId,
             });
             return { epoch, observationId: done.observationId, observationAcceptedAt: done.acceptedAt };
+          }
+          // A passive backup can retain multiple addresses for one expired and
+          // reused key. A duplicate may repair its own index, never move the receipt.
+          if (checkSibling && stored && session?.codexNativeCapture && session.id === payload.sessionId &&
+              session.project === payload.project && done.eventId === eventId &&
+              ownsBoundCapture(session, stored, done) && hasPassiveCaptureAddress(stored, key)) {
+            const sibling = await kv.get<CompressedObservation>(KV.observations(session.id), requested);
+            if (sibling?.id === requested && sibling.sessionId === session.id && hasPassiveCaptureAddress(sibling, key)) {
+              await restoreIndexEntries(sibling).catch(() => {});
+              counters.duplicates++;
+              return { result: { status: "duplicate", state: "completed", eventId, observationId: requested, deduplicated: true } };
+            }
           }
           if (stored?.id === done.observationId && stored.sessionId === payload.sessionId &&
               (stored.captureKey === undefined || stored.captureKey === key)) {

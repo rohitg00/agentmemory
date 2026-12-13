@@ -6,7 +6,7 @@ import {
   captureEventScope, hasExplicitlyDeletedCapture, isCaptureKey, markCaptureEventDeleted, withCaptureEventRecordLock,
   type CompletedEvent,
 } from "../capture/event-record.js";
-import { observationIdFor, stableStringify } from "../capture/event-id.js";
+import { stableStringify } from "../capture/event-id.js";
 import type {
   Session,
   CompressedObservation,
@@ -63,6 +63,7 @@ import {
   codexImportRevision,
   firstCodexHistoryPrompt,
   hasCodexSummarySourceRevision,
+  hasPassiveCaptureAddress,
   isSourceBackedHistorySummary,
   isPassiveSessionSummary,
   matchesR306SummarySources,
@@ -965,9 +966,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             // A client can reuse a key after expiry. Only admit distinct addresses
             // derivable from the same bound session's original tool or text rows.
             for (const row of captured) {
-              if (sharedTools.has(row.captureKey) && (row.origin?.capturedAt !== row.timestamp ||
-                  row.id !== observationIdFor(row.captureKey, row.timestamp, 0) ||
-                  row.id === observationIdFor(row.captureKey, undefined, 0))) {
+              if (sharedTools.has(row.captureKey) && !hasPassiveCaptureAddress(row, row.captureKey)) {
                 return { success: false, error: "Import cannot verify a reused Codex capture key" };
               }
             }
