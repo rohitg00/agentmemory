@@ -48,7 +48,7 @@ export function incomingMemoryLinks(kv: StateKV, id: string): Iterable<string> {
 export type StoredRestoration = CodexRestoredMemoryState | {
   state: "deleting"; id: string; expiredAt?: string; nonLatestCreatedAt?: string; targetDigest?: string;
 };
-export type MemoryExpiry = { expiredAt: string } | { nonLatestCreatedAt: string };
+export type MemoryExpiry = { expiredAt: string } | { nonLatestCreatedAt: string; resumeOnly?: boolean };
 
 export function deleteMemoryUnderLock(
   kv: StateKV,
@@ -65,7 +65,7 @@ export function deleteMemoryUnderLock(
       if (receipt?.state === "deleting") {
         if ("expiredAt" in expiry ? receipt.expiredAt !== expiry.expiredAt :
             receipt.nonLatestCreatedAt !== expiry.nonLatestCreatedAt) return null;
-      } else if (!current) return null;
+      } else if (!current || ("resumeOnly" in expiry && expiry.resumeOnly)) return null;
       if (current && receipt?.targetDigest &&
           createHash("sha256").update(stableStringify(current)).digest("hex") !== receipt.targetDigest) return null;
       if (current && ("expiredAt" in expiry ? current.forgetAfter !== expiry.expiredAt :

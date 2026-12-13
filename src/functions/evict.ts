@@ -292,11 +292,13 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
       const memories = await collectAll<Memory>(kv, KV.memories).catch(() => []);
       const deletedMemIds = new Set<string>();
       try {
-        for (const mem of await memoryExpiryCandidates(kv, memories)) {
+        const deleting = new Set<string>();
+        for (const mem of await memoryExpiryCandidates(kv, memories, deleting)) {
           const expiry = mem.forgetAfter && now > Date.parse(mem.forgetAfter)
             ? { expiredAt: mem.forgetAfter }
-            : mem.isLatest === false && mem.createdAt && now - Date.parse(mem.createdAt) > cfg.lowImportanceMaxDays * MS_PER_DAY
-              ? { nonLatestCreatedAt: mem.createdAt } : null;
+            : mem.isLatest === false && mem.createdAt && (deleting.has(mem.id) ||
+                now - Date.parse(mem.createdAt) > cfg.lowImportanceMaxDays * MS_PER_DAY)
+              ? { nonLatestCreatedAt: mem.createdAt, ...(deleting.has(mem.id) && { resumeOnly: true }) } : null;
           if (!expiry) continue;
           const counter = expiry.expiredAt ? "expiredMemories" : "nonLatestMemories";
           const reason = expiry.expiredAt ? "expired_memory" : "old_non_latest_memory";

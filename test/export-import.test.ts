@@ -3533,6 +3533,51 @@ describe("Export/Import Functions", () => {
     expect(getSearchIndex().has(b.id)).toBe(true);
   });
 
+  it.each(["body", "log", "replaced"])("finishes reserved non-latest cleanup after the age policy changes (%s)", async phase => {
+    const { sdk, kv, load } = passiveStore();
+    registerEvictFunction(sdk as never, kv as never);
+    const original = { ...archivedMemory, isLatest: false, createdAt: "2020-04-05T00:00:00Z" };
+    const id = original.id;
+    const targetDigest = createHash("sha256").update(stableStringify(original)).digest("hex");
+    const input = { ...restoredBackup, memories: [original], archiveStates: [{ ...restoredState, targetDigest }],
+      accessLogs: [{ ...testAccessLog, memoryId: id, count: 3 }] };
+    const config = (days: number) => kv.set(KV.config, "eviction", { lowImportanceMaxDays: days });
+    const run = (dryRun = false) => sdk.trigger("mem::evict", { dryRun });
+    await config(1);
+    expect(await load(input)).toMatchObject({ memories: 1 });
+    const { delete: remove, list } = kv;
+    kv.delete = async (scope, key) => {
+      if (key === id && scope === (phase === "body" ? KV.memories : KV.accessLog)) {
+        kv.delete = remove;
+        throw Error("interrupted cleanup");
+      }
+      return remove(scope, key);
+    };
+    expect(await run()).toMatchObject({ nonLatestMemories: 0 });
+    const pending = await kv.get(KV.restoredMemoryStates, id);
+    expect(pending).toMatchObject({ state: "deleting", nonLatestCreatedAt: original.createdAt });
+    await config(9999);
+    expect(await run(true)).toMatchObject({ nonLatestMemories: 1 });
+    expect(await kv.get(KV.restoredMemoryStates, id)).toEqual(pending);
+    if (phase === "replaced") kv.list = async scope => {
+      const values = await list(scope);
+      if (scope === KV.restoredMemoryStates) {
+        kv.list = list;
+        await kv.set(KV.restoredMemoryStates, id, input.archiveStates[0]);
+        await kv.set(KV.memories, id, original);
+      }
+      return values;
+    };
+    expect(await run()).toMatchObject({ nonLatestMemories: phase === "replaced" ? 0 : 1 });
+    if (phase !== "replaced") {
+      for (const scope of [KV.memories, KV.restoredMemoryStates, KV.accessLog]) expect(await kv.get(scope, id)).toBeNull();
+      expect(await load(input)).toMatchObject({ memories: 1 });
+    }
+    expect(await run()).toMatchObject({ nonLatestMemories: 0 });
+    expect(await kv.get(KV.memories, id)).toEqual(original);
+    expect(await kv.get(KV.accessLog, id)).toMatchObject({ count: 3 });
+  });
+
   it.each([1, 61])("resumes non-latest cleanup with its original reason after %i seconds", async seconds => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-13T00:00:00Z") });
     try {
