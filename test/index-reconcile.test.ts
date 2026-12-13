@@ -15,6 +15,7 @@ function mockKV() {
   });
   return {
     list,
+    listKeys: async (scope: string) => Array.from(store.get(scope)?.keys() ?? []),
     get: async <T>(scope: string, key: string): Promise<T | null> =>
       (store.get(scope)?.get(key) as T) ?? null,
     set: async <T>(scope: string, key: string, data: T): Promise<T> => {

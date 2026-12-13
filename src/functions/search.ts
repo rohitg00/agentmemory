@@ -488,6 +488,72 @@ async function withCurrentMemories<T>(
   })
 }
 
+// Collect only keys before publishing the first chunk. Another session
+// can own an ID even when its row is unreadable or has no searchable text.
+async function observationCollisions(kv: StateKV, sessions: Session[]): Promise<Set<string>> {
+  const repeated = new Set<string>()
+  if (sessions.length < 2) return repeated
+  const seen = new Set<string>()
+  for (let i = 0; i < sessions.length; i += 10) {
+    const keys = await Promise.all(sessions.slice(i, i + 10).map(s => kv.listKeys(KV.observations(s.id))))
+    for (const group of keys) {
+      for (const id of group) {
+        if (seen.has(id)) repeated.add(id)
+        else seen.add(id)
+      }
+    }
+  }
+  return repeated
+}
+
+// The same ID can occur in two ordinary sessions. Consult the durable
+// location only for collisions, including those spanning chunks or retries.
+type RebuildOwners = { kv: StateKV; collisions: Set<string>; invalidated: Set<string> }
+
+async function publishRebuiltObservations(
+  { kv, collisions, invalidated }: RebuildOwners, rows: CompressedObservation[],
+  publish: (row: CompressedObservation) => void,
+  retry?: (session: string) => void, current = () => true,
+): Promise<void> {
+  const idx = getSearchIndex()
+  const first = new Map<string, CompressedObservation>()
+  const conflicts = new Map<string, CompressedObservation[]>()
+  for (const row of rows) {
+    const prior = first.get(row.id)
+    if (!prior) first.set(row.id, row)
+    const owner = prior?.sessionId ?? idx.sessionOf(row.id)
+    if (owner !== undefined && owner !== row.sessionId) collisions.add(row.id)
+    if (collisions.has(row.id)) {
+      const group = conflicts.get(row.id) ?? (prior ? [prior] : [])
+      group.push(row)
+      conflicts.set(row.id, group)
+    }
+  }
+  for (const row of first.values()) {
+    if (!conflicts.has(row.id) && !invalidated.has(`row:${row.id}`)) publish(row)
+  }
+  for (const [id, candidates] of conflicts) {
+    await withObservationLocation(id, async () => {
+      let owner: string | null
+      try {
+        owner = await lookupObservationSession(kv, id, { throwOnError: true })
+      } catch {
+        if (!current()) return
+        owner = null
+        const previous = idx.sessionOf(id)
+        if (previous) retry?.(previous)
+        for (const row of candidates) retry?.(row.sessionId)
+      }
+      if (!current() || invalidated.has(`row:${id}`)) return
+      if (idx.layerOf(id) === 'observation' && idx.sessionOf(id) !== owner) idx.remove(id)
+      const vector = vectorIndex?.get(id)
+      if (vector && vector.sessionId !== owner) vectorIndexRemove(id)
+      const chosen = candidates.find(row => row.sessionId === owner)
+      if (chosen) publish(chosen)
+    })
+  }
+}
+
 // Shared BM25 + batched-vector indexing for a set of records. The full
 // rebuild and every import path (export-import, jsonl replay) funnel
 // through this so they index identically and none can silently skip the
@@ -498,6 +564,7 @@ async function withCurrentMemories<T>(
 export async function indexRecords(
   observations: CompressedObservation[] | StoredObservationBatch,
   memories: Memory[] | StoredMemoryBatch,
+  rebuilding?: RebuildOwners,
 ): Promise<number> {
   const idx = getSearchIndex()
   const vectorEnabled = Boolean(vectorIndex && currentEmbeddingProvider)
@@ -554,7 +621,8 @@ export async function indexRecords(
       })
     }
     if (Array.isArray(observations)) {
-      for (const obs of observations) addObservation(obs)
+      if (rebuilding) await publishRebuiltObservations(rebuilding, observations, addObservation)
+      else for (const obs of observations) addObservation(obs)
     } else {
       const { kv, idsBySession, onLocationReadFailure } = observations
       for (const [sessionId, ids] of idsBySession) {
@@ -619,6 +687,23 @@ export async function indexRecords(
   return count
 }
 
+// A session's read may finish before a sibling or a location lookup.
+// Track only writes that overtake an active scan, through publication.
+const activeScans = new Set<Set<string>>()
+async function withRebuildGuard<T>(scan: (invalidated: Set<string>) => Promise<T>): Promise<T> {
+  const invalidated = new Set<string>()
+  activeScans.add(invalidated)
+  try {
+    return await scan(invalidated)
+  } finally {
+    activeScans.delete(invalidated)
+  }
+}
+
+export function noteImportedObservation(id: string): void {
+  for (const scan of activeScans) scan.add(`row:${id}`)
+}
+
 export async function findUnindexedObservations(
   kv: StateKV,
 ): Promise<{ sessions: number; missing: CompressedObservation[] }> {
@@ -639,14 +724,23 @@ export async function findUnindexedObservations(
 }
 
 export async function reconcileIndex(kv: StateKV): Promise<number> {
+  return withRebuildGuard(invalidated => reconcileMissing(kv, invalidated))
+}
+
+async function reconcileMissing(kv: StateKV, invalidated: Set<string>): Promise<number> {
   const idx = getSearchIndex()
   const { missing } = await findUnindexedObservations(kv)
   const stillMissing = missing.filter((obs) => !idx.has(obs.id))
   if (stillMissing.length === 0) return 0
-  return indexRecords(stillMissing, [])
+  const collisions = await observationCollisions(kv, await kv.list<Session>(KV.sessions))
+  return indexRecords(stillMissing, [], { kv, collisions, invalidated })
 }
 
 export async function rebuildIndex(kv: StateKV): Promise<number> {
+  return withRebuildGuard(invalidated => rebuildAll(kv, invalidated))
+}
+
+async function rebuildAll(kv: StateKV, invalidated: Set<string>): Promise<number> {
   const idx = getSearchIndex()
   idx.clear()
   memoryIndexReady = false
@@ -677,6 +771,7 @@ export async function rebuildIndex(kv: StateKV): Promise<number> {
   // Index each session chunk as it loads instead of accumulating every
   // observation first, so peak memory stays bounded to one chunk.
   let indexed = 0
+  const rebuilding = { kv, invalidated, collisions: await observationCollisions(kv, sessions) }
   for (let batch = 0; batch < sessions.length; batch += 10) {
     const chunk = sessions.slice(batch, batch + 10)
     const results = await Promise.all(
@@ -691,7 +786,7 @@ export async function rebuildIndex(kv: StateKV): Promise<number> {
     )
     const chunkObs = results.flat()
     if (chunkObs.length > 0) {
-      indexed += await indexRecords(chunkObs, [])
+      indexed += await indexRecords(chunkObs, [], rebuilding)
     }
   }
   if (failedSessions.length > 0) {
@@ -757,7 +852,7 @@ export async function rebuildKeywordIndex(
 ): Promise<KeywordRebuildResult> {
   keywordRebuildsRunning++
   try {
-    return await runKeywordRebuild(kv, vectorBackfillSince)
+    return await withRebuildGuard(invalidated => runKeywordRebuild(kv, invalidated, vectorBackfillSince))
   } finally {
     keywordRebuildsRunning--
     keywordRebuildPending = false
@@ -797,7 +892,7 @@ function setAsideInterruptedSupersedes(memories: Memory[]) {
 }
 
 async function runKeywordRebuild(
-  kv: StateKV,
+  kv: StateKV, invalidated: Set<string>,
   vectorBackfillSince?: string | null,
 ): Promise<KeywordRebuildResult> {
   const idx = getSearchIndex()
@@ -866,13 +961,15 @@ async function runKeywordRebuild(
     keywordRetry.memories = true
   }
 
-  if (sessions === null) {
+  const collisions = sessions && await observationCollisions(kv, sessions).catch(() => null)
+  if (!sessions || !collisions) {
     bm25RebuildIncomplete = true
     keywordRetry.sessionList = true
     if (memoriesLoaded) memoryIndexReady = true
     scheduleKeywordRetry(kv)
     return { documents, vectorJobs, fullBackfillPending, historicalVectorGaps }
   }
+  keywordRetry.collisions = collisions
   const failedSessions: string[] = []
   for (let batch = 0; batch < sessions.length; batch += 10) {
     const chunk = sessions.slice(batch, batch + 10)
@@ -886,12 +983,12 @@ async function runKeywordRebuild(
         }
       })
     )
-    for (const obs of results.flat()) {
-      if (!obs.title || !obs.narrative) continue
+    await publishRebuiltObservations({ kv, invalidated, collisions: keywordRetry.collisions }, results.flat(), obs => {
+      if (!obs.title || !obs.narrative) return
       idx.add(obs)
       consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
       documents++
-    }
+    }, id => failedSessions.push(id))
   }
   if (failedSessions.length > 0) {
     bm25RebuildIncomplete = true
@@ -913,6 +1010,7 @@ type KeywordRetryState = {
   memories: boolean
   sessionList: boolean
   sessions: Set<string>
+  collisions: Set<string>
   attempts: number
   nextAt: number | null
   timer: ReturnType<typeof setTimeout> | null
@@ -925,6 +1023,7 @@ const keywordRetry: KeywordRetryState = {
   memories: false,
   sessionList: false,
   sessions: new Set(),
+  collisions: new Set(),
   attempts: 0,
   nextAt: null,
   timer: null,
@@ -973,6 +1072,7 @@ function resetKeywordRetry(): void {
   keywordRetry.memories = false
   keywordRetry.sessionList = false
   keywordRetry.sessions.clear()
+  keywordRetry.collisions.clear()
   keywordRetry.attempts = 0
   keywordRetry.stopped = false
 }
@@ -992,7 +1092,7 @@ function scheduleKeywordRetry(kv: StateKV): void {
     keywordRetry.timer = null
     keywordRetry.nextAt = null
     if (generation !== keywordRetry.generation) return
-    void retryKeywordRebuild(kv, generation)
+    void withRebuildGuard(invalidated => retryKeywordRebuild(kv, generation, invalidated))
   }, wait)
   keywordRetry.timer.unref?.()
 }
@@ -1004,7 +1104,7 @@ async function listSessionObservations(kv: StateKV, scope: string, pageSize: num
   return out
 }
 
-async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<void> {
+async function retryKeywordRebuild(kv: StateKV, generation: number, invalidated: Set<string>): Promise<void> {
   keywordRetry.runningGeneration = generation
   keywordRetry.attempts++
   const pageSize = Math.max(KEYWORD_RETRY_MIN_PAGE_SIZE, Math.floor(KEYWORD_RETRY_PAGE_SIZE / 2 ** (keywordRetry.attempts - 1)))
@@ -1040,6 +1140,9 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
       const sessions = await collectAll<Session>(kv, KV.sessions).catch(() => null)
       if (!current()) return
       if (sessions) {
+        const collisions = await observationCollisions(kv, sessions)
+        if (!current()) return
+        keywordRetry.collisions = collisions
         for (const session of sessions) keywordRetry.sessions.add(session.id)
         keywordRetry.sessionList = false
       }
@@ -1050,16 +1153,13 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
       const results = await Promise.all(chunk.map((id) =>
         listSessionObservations(kv, KV.observations(id), pageSize).catch(() => null)))
       if (!current()) return
-      for (let i = 0; i < chunk.length; i++) {
-        const observations = results[i]
-        if (!observations) continue
-        for (const obs of observations) {
-          if (!obs.title || !obs.narrative || idx.has(obs.id)) continue
-          idx.add(obs)
-          added++
-        }
-        keywordRetry.sessions.delete(chunk[i])
-      }
+      for (const [i, rows] of results.entries()) if (rows) keywordRetry.sessions.delete(chunk[i])
+      await publishRebuiltObservations({ kv, invalidated, collisions: keywordRetry.collisions }, results.flatMap(rows => rows ?? []), obs => {
+        if (!obs.title || !obs.narrative || idx.has(obs.id)) return
+        idx.add(obs)
+        added++
+      }, id => keywordRetry.sessions.add(id), current)
+      if (!current()) return
     }
   } catch (err) {
     logger.warn('keyword index retry failed', { error: err instanceof Error ? err.message : String(err) })

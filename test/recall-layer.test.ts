@@ -44,6 +44,7 @@ function fixture() {
     get: async <T>(scope: string, id: string): Promise<T | null> => (records.get(`${scope}/${id}`) as T) ?? null,
     set: async <T>(scope: string, id: string, value: T): Promise<T> => { records.set(`${scope}/${id}`, value); return value; },
     delete: async (scope: string, id: string): Promise<void> => { records.delete(`${scope}/${id}`); },
+    listKeys: async (scope: string) => [...records.keys()].filter(key => key.startsWith(`${scope}/`)).map(key => key.slice(scope.length + 1)),
     list: async <T>(scope: string): Promise<T[]> => [...records].filter(([key]) => key.startsWith(`${scope}/`)).map(([, value]) => value as T),
   };
   const handlers = new Map<string, (data: any) => Promise<any>>();

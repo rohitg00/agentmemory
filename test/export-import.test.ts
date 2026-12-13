@@ -1473,6 +1473,379 @@ describe("Export/Import Functions", () => {
       .toMatchObject({ id, sessionId: session.id });
   });
 
+  it.each(["same", "importance", "read", "keyword", "text", "owner"])(
+    "preserves or repairs the stored observation vector on %s", async mode => {
+      const { kv, sdk, load, save } = passiveStore();
+      const { setHybridRanker } = await import("../src/functions/search.js");
+      const { HybridSearch } = await import("../src/state/hybrid-search.js");
+      const vectors = new VectorIndex();
+      const embedded: string[] = [];
+      let offline = false;
+      const provider = {
+        name: "test", dimensions: 2,
+        embed: async () => new Float32Array([1, 0]),
+        embedBatch: async (texts: string[]) => {
+          if (offline) throw Error("synthetic offline");
+          embedded.push(...texts);
+          return texts.map(() => new Float32Array([1, 0]));
+        },
+      };
+      setVectorIndex(vectors);
+      setEmbeddingProvider(provider);
+      const index = getSearchIndex();
+      const hybrid = new HybridSearch(index, vectors, provider, kv as never, 0.5, 0.5, 0, false);
+      setHybridRanker(hybrid.search.bind(hybrid));
+      registerSearchFunction(sdk as never, kv as never);
+      const hits = async () => (await sdk.trigger("mem::search", {
+        query: "vectoronlyzz", targetLayer: "observation", format: "full",
+      })).results.map((hit: { sessionId: string }) => hit.sessionId);
+      try {
+        const { id } = testObs;
+        const row = { ...testObs, title: "peachfixture", narrative: "peachfixture" };
+        await load({ version: VERSION, exportedAt: row.timestamp, sessions: [testSession],
+          observations: { [testSession.id]: [row] }, memories: [], summaries: [] });
+        const data = JSON.parse(JSON.stringify(await save()));
+        expect(await hits()).toEqual([testSession.id]);
+        const session = mode === "owner" ? "ses_next" : testSession.id;
+        const next = data.observations[testSession.id][0];
+        next.sessionId = data.sessions[0].id = session;
+        data.observations = { [session]: [next] };
+        if (mode === "text") next.concepts = ["apricotfixture"];
+        if (mode === "keyword") next.facts = ["apricotfixture"];
+        if (mode === "importance") next.importance = 9;
+        if (mode === "read") {
+          const { get, set } = kv;
+          let shard = "";
+          kv.set = async (scope, key, value) => {
+            if (scope.startsWith("mem:idx:obs:") && key === id) shard = scope;
+            return set(scope, key, value);
+          };
+          kv.get = async (scope, key) => {
+            if (scope === shard && key === id) { kv.get = get; throw Error("location recheck"); }
+            return get(scope, key);
+          };
+        }
+        offline = true;
+        const result = await sdk.trigger("mem::import", { strategy: "merge", exportData: data });
+        expect(result).toMatchObject({ success: true, observations: 1 });
+        if (mode === "read") expect(result.observationLocationFailures).toBe(1);
+        offline = false;
+        const changed = mode === "text" || mode === "owner";
+        expect(index.sessionOf(id)).toBe(session);
+        expect(vectors.has(id)).toBe(!changed);
+        expect(await hits()).toEqual(changed ? [] : [session]);
+        if (mode === "keyword") expect(index.search("apricotfixture")).toHaveLength(1);
+        const ignored = structuredClone(data);
+        ignored.observations[session][0].title = "ignoredfixture";
+        embedded.length = 0;
+        for (let i = 0; i < 2; i++) expect(await load(ignored)).toMatchObject({ observations: 0 });
+        expect(embedded).toEqual(changed ? [expect.stringContaining(mode === "text" ? "apricotfixture" : "peachfixture")] : []);
+        expect(embedded.join(" ")).not.toContain("ignoredfixture");
+        expect(vectors.get(id)?.sessionId).toBe(session);
+        expect(await hits()).toEqual([session]);
+      } finally {
+        setHybridRanker(null);
+        setVectorIndex(null);
+        setEmbeddingProvider(null);
+      }
+    },
+  );
+
+  it.each(["same", "same warning", "other", "other warning", "vector", "reconcile", "retry", "ownership"])(
+    "does not overwrite a newer import while rebuilding (%s)", async mode => {
+      const { kv, sdk, load } = passiveStore();
+      registerSearchFunction(sdk as never, kv as never);
+      const { id } = testObs;
+      const a = { ...testSession, id: "ses_zz_late" }, b = { ...a, id: "ses_aa_first" };
+      const owner = mode.startsWith("other") ? b : a;
+      const data = (h: Session, title?: string) => ({
+        version: VERSION, exportedAt: h.startedAt, sessions: [{ ...h, observationCount: title ? 1 : 0 }],
+        observations: { [h.id]: title ? [{ ...testObs, sessionId: h.id, title, narrative: title }] : [] },
+        memories: [], summaries: [],
+      });
+      if (mode === "ownership") await load(data(b, "unrelatedfixture"));
+      await load(data(a, "peachfixture"));
+      if (mode !== "ownership") await load(data(b));
+      const { get, set, list } = kv;
+      const index = getSearchIndex();
+      index.clear();
+      const vectors = new VectorIndex();
+      if (mode === "vector") {
+        setVectorIndex(vectors);
+        setEmbeddingProvider({ name: "test", dimensions: 2, embed: async () => new Float32Array([1, 0]),
+          embedBatch: async texts => texts.map(t => new Float32Array(t.includes("grapefixture") ? [0, 1] : [1, 0])) });
+      }
+      const search = async (query: string) => (await sdk.trigger("mem::search", {
+        query, targetLayer: "observation", format: "full",
+      })).results.map((hit: { sessionId: string }) => hit.sessionId);
+      let entered!: () => void, release!: () => void;
+      const ready = new Promise<void>(resolve => { entered = resolve; });
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      try {
+        let fail = mode === "retry";
+        kv.list = async <T>(scope: string) => {
+          if (fail && scope.startsWith("mem:obs:")) throw Error("unavailable");
+          const rows = structuredClone(await list<T>(scope));
+          if (scope === KV.observations(b.id) && mode !== "ownership") {
+            kv.list = list;
+            entered();
+            await gate;
+          }
+          return rows;
+        };
+        if (fail) {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          await rebuildKeywordIndex(kv as never);
+          fail = false;
+        }
+        if (mode === "ownership") {
+          kv.get = async <T>(scope: string, key: string) => {
+            const value = await get<T>(scope, key);
+            if (scope.startsWith("mem:idx:obs:") && key === id) {
+              kv.get = get;
+              entered();
+              await gate;
+            }
+            return value;
+          };
+        }
+        const { reconcileIndex, rebuildIndex } = await import("../src/functions/search.js");
+        const running = mode === "vector" ? rebuildIndex(kv as never)
+          : mode === "reconcile" ? reconcileIndex(kv as never)
+          : mode === "retry" ? vi.advanceTimersByTimeAsync(30_000)
+          : search("peachfixture");
+        await ready;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        let saved = false;
+        kv.set = async (scope, key, value) => {
+          if (scope === KV.observations(owner.id) && key === id) saved = true;
+          if (mode.endsWith("warning") && scope.startsWith("mem:idx:obs:") && key === id) {
+            kv.get = async (g, k) => {
+              if (g === scope && k === id) { kv.get = get; throw Error("recheck"); }
+              return get(g, k);
+            };
+          }
+          return set(scope, key, value);
+        };
+        const merged = sdk.trigger("mem::import", { strategy: "merge", exportData: data(owner, "grapefixture") });
+        if (mode === "ownership") await new Promise<void>(resolve => setImmediate(resolve));
+        else await merged;
+        expect(saved).toBe(true);
+        release();
+        const [result] = await Promise.all([merged, running]);
+        expect(result.observationLocationFailures ?? 0).toBe(mode.endsWith("warning") ? 1 : 0);
+        expect(await search("peachfixture")).toEqual([]);
+        for (let i = 0; i < 2; i++) {
+          expect(await load(data(owner, "ignoredfixture"))).toMatchObject({ observations: 0 });
+          expect(await search("grapefixture")).toEqual([owner.id]);
+          expect(await search("peachfixture")).toEqual([]);
+          expect(await search("ignoredfixture")).toEqual([]);
+        }
+        if (mode === "vector") expect(vectors.get(id)?.embedding).toEqual(new Float32Array([0, 1]));
+      } finally {
+        release();
+        stopKeywordRebuildRetry();
+        vi.useRealTimers();
+        setVectorIndex(null);
+        setEmbeddingProvider(null);
+      }
+    },
+  );
+
+  it.each(["untitled", "gapped", "paused", "unreadable", "keys", "independent"])(
+    "checks ownership before any rebuild publication (%s)", async mode => {
+      const { kv, sdk, load } = passiveStore();
+      const { getKeywordRetryStatus, rebuildIndex, reconcileIndex } = await import("../src/functions/search.js");
+      const a = testSession;
+      const b = { ...a, id: "ses_owner" };
+      const { id } = testObs;
+      const data = (h: Session, title?: string) => ({
+        version: VERSION, exportedAt: h.startedAt, sessions: [{ ...h, observationCount: title === undefined ? 0 : 1 }],
+        observations: { [h.id]: title === undefined ? [] : [{
+          ...testObs, sessionId: h.id, title, narrative: title || "grapefixture",
+          id: mode === "independent" && h === b ? "obs_independent" : id,
+        }] }, memories: [], summaries: [],
+      });
+      const hidden = mode === "untitled" || mode === "gapped";
+      const late = mode === "paused";
+      await load(late ? data(a, "peachfixture") : data(b));
+      if (late || mode === "gapped") {
+        for (let i = 0; i < 10; i++) await load(data({ ...a, id: "ses_blank_" + i }));
+      }
+      if (!late) await load(data(a, "peachfixture"));
+      await sdk.trigger("mem::import", { strategy: "merge", exportData: data(b, hidden ? "" : "grapefixture") });
+      const index = getSearchIndex();
+      const vectors = new VectorIndex();
+      setVectorIndex(vectors);
+      setEmbeddingProvider({ name: "test", dimensions: 2, embed: async () => new Float32Array([1, 0]),
+        embedBatch: async texts => texts.map(() => new Float32Array([1, 0])) });
+      const { get, list, listKeys } = kv;
+      let locations = 0, visited = false;
+      kv.get = async (scope, key) => {
+        if (scope.startsWith("mem:idx:obs:")) locations++;
+        return get(scope, key);
+      };
+      try {
+        if (mode === "keys" || mode === "unreadable") vi.useFakeTimers();
+        if (mode === "keys") kv.listKeys = async scope => {
+          if (scope === KV.observations(b.id)) { kv.listKeys = listKeys; throw Error("missing keys"); }
+          return listKeys(scope);
+        };
+        kv.list = async <T>(scope: string) => {
+          if (scope === KV.observations(b.id)) {
+            kv.list = list;
+            if (late) visited = index.has(id);
+            if (mode === "unreadable") throw Error("not ready");
+          }
+          return list<T>(scope);
+        };
+        index.clear();
+        await rebuildKeywordIndex(kv as never);
+        expect(visited).toBe(false);
+        if (mode === "unreadable" || mode === "keys") {
+          expect(index.has(id)).toBe(false);
+          const status = getKeywordRetryStatus();
+          expect(status.sessionListPending || status.failedSessions > 0).toBe(true);
+          await vi.advanceTimersByTimeAsync(30_000);
+        }
+        const expected = mode === "independent" ? a.id : hidden ? undefined : b.id;
+        expect(index.sessionOf(id)).toBe(expected);
+        await rebuildIndex(kv as never);
+        expect(index.sessionOf(id)).toBe(expected);
+        expect(vectors.get(id)?.sessionId).toBe(expected);
+        index.clear();
+        vectors.clear();
+        await reconcileIndex(kv as never);
+        expect(index.sessionOf(id)).toBe(expected);
+        expect(vectors.get(id)?.sessionId).toBe(expected);
+        if (mode === "independent") expect(locations).toBe(0);
+      } finally {
+        stopKeywordRebuildRetry();
+        vi.useRealTimers();
+        setVectorIndex(null);
+        setEmbeddingProvider(null);
+      }
+    },
+  );
+
+  it.each(["first", "last", "skip", "later chunk", "unknown", "retry", "list retry"])(
+    "resolves a repeated observation ID during rebuild (%s)", async mode => {
+      const { kv, sdk, load } = passiveStore();
+      const { rebuildIndex, reconcileIndex } = await import("../src/functions/search.js");
+      registerSearchFunction(sdk as never, kv as never);
+      const a = { ...testSession, id: "ses_zz_late" };
+      const b = { ...testSession, id: "ses_aa_first" };
+      const id = testObs.id;
+      const backup = (h: Session, word?: string) => ({
+        version: VERSION, exportedAt: h.startedAt, sessions: [{ ...h, observationCount: word ? 1 : 0 }],
+        observations: { [h.id]: word ? [{ ...testObs, sessionId: h.id, title: word, narrative: word }] : [] },
+        memories: [], summaries: [],
+      });
+      if (mode !== "last") await load(backup(b));
+      if (mode === "later chunk") {
+        for (let i = 0; i < 10; i++) await load(backup({ ...testSession, id: "ses_gap_" + i }, undefined));
+      }
+      await load(backup(a, "peachfixture"));
+      const { get, set, list } = kv;
+      let shard = "";
+      kv.set = async (scope, key, value) => {
+        if (scope.startsWith("mem:idx:obs:") && key === id) shard = scope;
+        return set(scope, key, value);
+      };
+      kv.get = async (scope, key) => {
+        if (scope === shard && key === id) { kv.get = get; throw Error("delayed location read"); }
+        return get(scope, key);
+      };
+      const result = await sdk.trigger("mem::import", {
+        strategy: mode === "skip" ? "skip" : "merge", exportData: backup(b, "grapefixture"),
+      });
+      expect(result).toMatchObject({ observations: 1, observationLocationFailures: 1 });
+      const index = getSearchIndex();
+      expect(index.size).toBe(0);
+      const search = async (query: string) => (await sdk.trigger("mem::search", {
+        query, targetLayer: "observation", format: "full",
+      })).results.map((hit: { sessionId: string }) => hit.sessionId);
+      let reads = 0;
+      kv.get = async (scope, key) => {
+        if (scope === shard && key === id) {
+          reads++;
+          if (mode === "retry" && reads === 1) throw Error("not yet readable");
+          if (mode === "unknown") return null;
+        }
+        return get(scope, key);
+      };
+      try {
+        if (mode === "retry" || mode === "list retry") {
+          vi.useFakeTimers();
+          if (mode === "list retry") kv.list = async <T>(scope: string) => {
+            if (scope === KV.observations(b.id)) { kv.list = list; throw Error("session unavailable"); }
+            return list<T>(scope);
+          };
+          await rebuildKeywordIndex(kv as never);
+          if (mode === "retry") expect(index.has(id)).toBe(false);
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(index.sessionOf(id)).toBe(b.id);
+        }
+        expect(await search("peachfixture")).toEqual([]);
+        expect(await search("grapefixture")).toEqual(mode === "unknown" ? [] : [b.id]);
+        expect(reads).toBeGreaterThan(0);
+        const expected = mode === "unknown" ? undefined : b.id;
+        await rebuildIndex(kv as never);
+        expect(index.sessionOf(id)).toBe(expected);
+        index.clear();
+        await reconcileIndex(kv as never);
+        expect(index.sessionOf(id)).toBe(expected);
+        expect(await get(shard, id)).toBe(b.id);
+        for (const session of [a, b]) expect(await get(KV.observations(session.id), id)).toMatchObject({ id });
+      } finally {
+        stopKeywordRebuildRetry();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["same", "other", "uncommitted"])("does not publish stale keywords during location repair (%s)", async mode => {
+    const { kv, sdk, load } = passiveStore();
+    const id = testObs.id;
+    const backup = (session: Session, word: string) => ({ version: VERSION, exportedAt: session.startedAt,
+      sessions: [session], observations: { [session.id]: [{ ...testObs, sessionId: session.id, title: word, narrative: word }] },
+      memories: [], summaries: [] });
+    const next = mode === "same" ? testSession : { ...testSession, id: "ses_claim" };
+    const a = backup(testSession, "peachfixture");
+    const b = backup(next, "grapefixture");
+    const hits = (word: string) => getSearchIndex().search(word).map(x => x.sessionId);
+    expect(await load(a)).toMatchObject({ observations: 1 });
+    expect(hits("peachfixture")).toEqual([testSession.id]);
+    const { get, set } = kv;
+    let shard = "";
+    kv.set = async (scope, key, value) => {
+      if (scope.startsWith("mem:idx:obs:") && key === id) {
+        kv.set = set;
+        if (mode === "uncommitted") throw Error("location not saved");
+        shard = scope;
+      }
+      return set(scope, key, value);
+    };
+    kv.get = async (scope, key) => {
+      if (scope === shard && key === id) {
+        kv.get = get;
+        throw Error("delayed location read");
+      }
+      return get(scope, key);
+    };
+    expect(await sdk.trigger("mem::import", { strategy: "merge", exportData: b }))
+      .toMatchObject({ success: true, observations: 1, observationLocationFailures: 1 });
+    const unchanged = mode === "uncommitted";
+    expect(hits("peachfixture")).toEqual(unchanged ? [testSession.id] : []);
+    for (let i = 0; i < 2; i++) {
+      expect(await load(backup(next, "ignoredfixture"))).toMatchObject({ observations: 0 });
+      expect(hits("grapefixture")).toEqual(unchanged ? [] : [next.id]);
+      expect(hits("ignoredfixture")).toEqual([]);
+      expect(hits("peachfixture")).toEqual(unchanged ? [testSession.id] : []);
+      expect(await lookupObservationSession(kv as never, id)).toBe(unchanged ? testSession.id : next.id);
+    }
+  });
+
   it.each(["merge", "skip"])("repairs stale search ownership after a failed location recheck on %s", async strategy => {
     const { kv, sdk, load } = passiveStore();
     const id = testObs.id;
@@ -1501,7 +1874,7 @@ describe("Export/Import Functions", () => {
     expect(await sdk.trigger("mem::import", { strategy, exportData: b })).toMatchObject({
       success: true, observations: 1, observationLocationFailures: 1,
     });
-    expect(await locations()).toEqual([other.id, testSession.id]);
+    expect(await locations()).toEqual([other.id, undefined]);
     for (const data of [b, b, a]) {
       expect(await load(data)).toMatchObject({ success: true, observations: 0 });
       expect(await locations()).toEqual([other.id, other.id]);

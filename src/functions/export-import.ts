@@ -81,8 +81,10 @@ import { recordAudit } from "./audit.js";
 import {
   indexRecords,
   needsMemoryIndexing,
+  noteImportedObservation,
   clipEmbedInput,
   getVectorIndex,
+  getEmbeddingProvider,
   getSearchIndex,
   vectorIndexRemove,
   flushIndexSave,
@@ -925,6 +927,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }
         }
         const plannedObservations = new Map<string, CompressedObservation[]>();
+        const unchangedTerms = new Set<CompressedObservation>();
+        const unchangedEmbeddings = new Set<CompressedObservation>();
         const ordinarySummaryDigests = new Map<string, string>();
         const storedPreviewOwners = new Map<string, string>();
         const previewsToPublish = new Map<string, { source: CompressedObservation; pending: CodexHistoryPreviewPending }>();
@@ -1055,6 +1059,23 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const owner = storedSessions.get(sessionId) ?? importedSessions.get(sessionId)!;
             if (!validateCodexGraphTransfer(owner, [...destination.values()], retainedGraph)) {
               return { success: false, error: "Codex graph completion conflicts with destination observations" };
+            }
+          }
+          // Use the stored rows already read under the session locks. Keyword
+          // fields and clipped embedding input can change independently.
+          if (strategy === "merge" && existing.length) {
+            const prior = new Map(existing.map(row => [row.id, row]));
+            const terms = (row: CompressedObservation) => [
+              row.timestamp, row.type, row.title, row.subtitle, row.narrative,
+              row.facts, row.files, row.concepts, row.source,
+            ];
+            for (const row of planned.observations) {
+              const old = prior.get(row.id);
+              if (!old || old.sessionId !== sessionId) continue;
+              if (isDeepStrictEqual(terms(old), terms(row))) unchangedTerms.add(row);
+              if (clipEmbedInput(observationEmbedText(old)) === clipEmbedInput(observationEmbedText(row))) {
+                unchangedEmbeddings.add(row);
+              }
             }
           }
           plannedObservations.set(sessionId, planned.observations);
@@ -1366,9 +1387,12 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const saveLocation = async (id: string) => {
             try {
               await indexObservationSession(kv, id, sessionId);
+              noteImportedObservation(id);
+              return true;
             } catch {
               locationFailures.add(id);
               if (passive) passiveLocationWriteFailures++;
+              return false;
             }
           };
           const idsToIndex: string[] = [];
@@ -1399,15 +1423,36 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
                     if (index.has(o.id) && index.sessionOf(o.id) !== sessionId) return;
                     await saveLocation(o.id);
                   }
-                  if (index.sessionOf(o.id) !== sessionId) idsToIndex.push(o.id);
+                  const vectors = getVectorIndex();
+                  if (index.sessionOf(o.id) !== sessionId ||
+                      (vectors && getEmbeddingProvider() && vectors.get(o.id)?.sessionId !== sessionId)) {
+                    idsToIndex.push(o.id);
+                  }
                 });
                 return;
               }
             } else {
               await kv.set(KV.observations(sessionId), o.id, o);
+              noteImportedObservation(o.id);
               stats.observations++;
             }
-            await saveLocation(o.id);
+            await withObservationLocation(o.id, async () => {
+              const saved = await saveLocation(o.id);
+              // Do not serve the old owner's text while publication is queued
+              // or if its owner recheck fails. A failed location write alone
+              // gives no authority to remove another session's search entry.
+              const index = getSearchIndex();
+              const owner = index.sessionOf(o.id);
+              if (index.layerOf(o.id) === "observation" && (saved || owner === sessionId) &&
+                  (owner !== sessionId || (!existing && !unchangedTerms.has(o)))) {
+                index.remove(o.id);
+              }
+              const vector = getVectorIndex()?.get(o.id);
+              if (vector && (saved || vector.sessionId === sessionId) &&
+                  (vector.sessionId !== sessionId || (!existing && !unchangedEmbeddings.has(o)))) {
+                vectorIndexRemove(o.id);
+              }
+            });
             idsToIndex.push(o.id);
             if (receipt) {
               // Clearing the marker before storing the row would allow a delayed capture to recreate it.
