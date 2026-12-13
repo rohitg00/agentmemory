@@ -9,7 +9,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test test/site.test.mjs",
+    "test": "node --test test/github-stats.test.mjs test/site.test.mjs",
     "lint": "next lint"
   },
   "dependencies": {

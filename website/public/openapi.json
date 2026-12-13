@@ -2504,6 +2504,14 @@
         ],
         "parameters": [
           {
+            "name": "crystalId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -3176,8 +3184,8 @@
     "/agentmemory/export": {
       "get": {
         "operationId": "getExport",
-        "summary": "Export all data",
-        "description": "Export all data. Handled by the iii function `api::export`, which calls `mem::export`. Requires the bearer secret.",
+        "summary": "Export selected personal collections with paging for large stores",
+        "description": "Export selected personal collections with paging for large stores. Handled by the iii function `api::export`, which calls `mem::export`. Requires the bearer secret.",
         "tags": [
           "export"
         ],
@@ -9343,8 +9351,8 @@
     "/agentmemory/search": {
       "post": {
         "operationId": "postSearch",
-        "summary": "POST /agentmemory/search",
-        "description": "POST /agentmemory/search. Handled by the iii function `api::search`, which calls `mem::search`. Requires the bearer secret.",
+        "summary": "Search saved memories and captured activity within a token budget",
+        "description": "Search saved memories and captured activity within a token budget. Handled by the iii function `api::search`, which calls `mem::search`. Requires the bearer secret.",
         "tags": [
           "search"
         ],
@@ -12893,8 +12901,8 @@
     "/agentmemory/workspace": {
       "post": {
         "operationId": "postWorkspace",
-        "summary": "POST /agentmemory/workspace",
-        "description": "POST /agentmemory/workspace. Handled by the iii function `api::workspace`, which calls `mem::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
+        "summary": "Private or team memory and jobs with a workspace bearer token",
+        "description": "Private or team memory and jobs with a workspace bearer token. Handled by the iii function `api::workspace`, which calls `mem::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
         "tags": [
           "workspace"
         ],
@@ -13341,6 +13349,14 @@
                       "eventId": {
                         "type": "string",
                         "maxLength": 512
+                      },
+                      "summary": {
+                        "type": "string",
+                        "maxLength": 2048
+                      },
+                      "supersedes": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
                       }
                     },
                     "required": [
@@ -13368,6 +13384,41 @@
                       "query": {
                         "type": "string",
                         "maxLength": 4096
+                      },
+                      "session": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "from": {
+                        "type": "integer",
+                        "minimum": -8640000000000000,
+                        "maximum": 8640000000000000
+                      },
+                      "until": {
+                        "type": "integer",
+                        "minimum": -8640000000000000,
+                        "maximum": 8640000000000000
+                      },
+                      "exclude": {
+                        "maxItems": 100,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 192
+                        }
+                      },
+                      "ranking": {
+                        "default": "lexical",
+                        "type": "string",
+                        "enum": [
+                          "lexical",
+                          "hybrid"
+                        ]
+                      },
+                      "groupBy": {
+                        "type": "string",
+                        "const": "session"
                       },
                       "limit": {
                         "default": 10,
@@ -13405,6 +13456,38 @@
                       "id": {
                         "type": "string",
                         "pattern": "^[a-zA-Z0-9_.-]{1,128}$"
+                      },
+                      "window": {
+                        "type": "object",
+                        "properties": {
+                          "message": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 511
+                          },
+                          "start": {
+                            "default": 0,
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "before": {
+                            "default": 2,
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10
+                          },
+                          "after": {
+                            "default": 2,
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10
+                          }
+                        },
+                        "required": [
+                          "message"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -13680,8 +13763,8 @@
       },
       "post": {
         "operationId": "postWorkspaceMcp",
-        "summary": "POST /agentmemory/workspace/mcp",
-        "description": "POST /agentmemory/workspace/mcp. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal. Legacy batches accept only read-only tools. A state-changing tool rejects the entire batch with HTTP 400 before execution. Send it as a single request.",
+        "summary": "Workspace MCP using the same token and grants",
+        "description": "Workspace MCP using the same token and grants. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal. Legacy batches accept only read-only tools. A state-changing tool rejects the entire batch with HTTP 400 before execution. Send it as a single request.",
         "tags": [
           "workspace"
         ],

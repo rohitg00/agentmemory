@@ -731,6 +731,8 @@ export interface WorkspaceRecord {
   createdAt: string;
   fingerprint: string;
   messages: WorkspaceMessage[];
+  summary?: string;
+  supersedes?: string;
   forgottenAt?: string;
 }
 

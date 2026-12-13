@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { installIiiArchive } from "../../src/cli/engine-install.js";
 import { III_PINNED_VERSION } from "../../src/version.js";
 import { agentmemoryAdapter } from "./adapters/agentmemory.js";
+import { WorkspaceAdapter, workspaceMode } from "./adapters/workspace.js";
 import { enginePath, repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
 import { chatClientFromEnv, createChatClient, readerClientFromEnv } from "./qa/llm.js";
@@ -30,6 +31,7 @@ function prepareRuntime(): void {
 
 const argv = process.argv.slice(2);
 const { values } = parseArgs({ args: argv, options: {
+  adapter: { type: "string", default: "agentmemory" },
   split: { type: "string" }, k: { type: "string", default: "10" },
   limit: { type: "string" }, concurrency: { type: "string", default: "4" },
   out: { type: "string" }, "reader-model": { type: "string" }, offline: { type: "boolean" },
@@ -43,6 +45,8 @@ function integer(key: "k" | "limit" | "concurrency", max = Number.MAX_SAFE_INTEG
   return value;
 }
 
+const mode = workspaceMode(values.adapter);
+const adapter = mode ? new WorkspaceAdapter(mode) : agentmemoryAdapter;
 const k = integer("k", 100)!;
 const concurrency = integer("concurrency", 32)!;
 const limit = integer("limit");
@@ -61,7 +65,7 @@ const mock = smoke ? await startMockServer(fixtureReply) : null;
 try {
   console.log("PersonaMem report: " + outDir);
   const receipts = await runQa({
-    benchmark: personamem, items, dataset, k, outDir, adapter: agentmemoryAdapter, adapterKey: "agentmemory",
+    benchmark: personamem, items, dataset, k, outDir, adapter, adapterKey: values.adapter,
     readerModel: smoke ? "personamem-fixture-v1" : values["reader-model"] ?? personamem.defaultReaderModel,
     client: mock ? createChatClient({ baseUrl: mock.baseUrl, apiKey: "mock" }) : remoteClient!,
     ...(readerClient ? { readerClient } : {}),

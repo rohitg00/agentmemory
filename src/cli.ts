@@ -257,7 +257,8 @@ Options:
   --help, -h         Show this help
   --verbose, -v      Show engine stderr, boot log, and diagnostic info
   --reset            Wipe ~/.agentmemory/preferences.json and re-run onboarding
-  --tools all|core   Tool visibility (default: all = ${ALL_TOOLS_COUNT} tools; core = ${CORE_TOOLS_COUNT} essentials)
+  --tools all|core   all (default) lists up to ${ALL_TOOLS_COUNT} tools with AGENTMEMORY_SLOTS=true.
+                     core lists ${CORE_TOOLS_COUNT} essentials.
   --no-engine        Skip auto-starting iii-engine
   --port <N>         Override REST port (default: 3111). Viewer (N+2) and
                      iii engine (N+46023) derive from N for side-by-side instances.

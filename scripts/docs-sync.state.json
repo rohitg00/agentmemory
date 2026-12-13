@@ -14,25 +14,31 @@
       "149"
     ],
     "skills": [
-      "17"
+      "18"
     ],
     "hooks": [
       "12"
     ],
     "tests": [
-      "5900+"
+      "6100+"
     ],
     "functions": [
       "324"
     ],
     "sourceFiles": [
-      "281"
+      "283"
     ],
     "loc": [
       "68000"
     ],
     "kvScopes": [
       "71"
+    ],
+    "defaultTools": [
+      "48"
+    ],
+    "workspaceTools": [
+      "14"
     ]
   },
   "engineVersion": "0.26.0"

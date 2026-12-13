@@ -23,7 +23,6 @@ def main() -> None:
                 "function_id": "mem::remember",
                 "payload": {
                     "project": "demo",
-                    "title": "auth-stack",
                     "content": "Service uses HMAC bearer tokens; refresh every 24h.",
                     "concepts": ["auth", "hmac", "refresh"],
                 },
@@ -36,13 +35,14 @@ def main() -> None:
                 "payload": {
                     "project": "demo",
                     "query": "how do tokens refresh",
+                    "targetLayer": "memory",
                     "limit": 5,
                 },
             }
         )
 
         for memory in hits.get("results", []):
-            print(f"[{memory.get('score', 0):.3f}] {memory.get('title')}: {memory.get('content')}")
+            print(f"[{memory['score']:.3f}] {memory['obsId']} {memory['title']}")
     finally:
         iii.shutdown()
 

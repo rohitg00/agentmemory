@@ -28,6 +28,11 @@ export function hookSetting(
   return filled(env[name]);
 }
 
+export function contextInjectionEnabled(): boolean {
+  const name = "AGENTMEMORY_INJECT_CONTEXT";
+  return (process.env[name] ?? readEnvFileValue(name)) === "true";
+}
+
 export function resolveSettingSecret(url: string, env: NodeJS.ProcessEnv = process.env): string {
   const secretEnv: NodeJS.ProcessEnv = { ...env };
   const explicit = hookSetting("AGENTMEMORY_SECRET", env);
