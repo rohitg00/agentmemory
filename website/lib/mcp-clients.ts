@@ -106,11 +106,6 @@ const clients: Omit<Agent, "support" | "connect">[] = [
     config: json(), skill: "junie",
   },
   {
-    name: "Kimi Code CLI", logo: icon("kimi-icon"), href: "https://moonshotai.github.io/kimi-code/en/customization/mcp.html",
-    detail: "Merge this entry into ~/.kimi-code/mcp.json, then start a new session.",
-    config: json(), skill: "kimi-code-cli",
-  },
-  {
     name: "LM Studio", logo: "https://github.com/lmstudio-ai.png", href: "https://lmstudio.ai/docs/app/mcp",
     detail: "Open the Program tab. Choose Install, then Edit mcp.json. Merge the server into mcpServers.",
     config: json(),

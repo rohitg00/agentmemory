@@ -5,7 +5,7 @@ import {
   AGENTS,
   AGENT_INSTALL_PROMPT,
   agentCommand,
-  agentId,
+  agentPath,
   CLI_BIN,
   CONTACT_URL,
   FAQ,
@@ -90,6 +90,7 @@ export function llmsTxt(): string {
     "",
     "## Pages",
     "",
+    `- [Integration catalog](${SITE_URL}/agents.json) for exact setup commands, configuration and plugin alternatives. [Markdown directory](${SITE_URL}/agents.md).`,
     `- [Agent setup guides](${SITE_URL}/agents) for ${AGENTS.length} agents and clients, including Grok Build and Antigravity CLI`,
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
     `- [Benchmarks](${SITE_URL}/benchmarks) with local results and [source revisions](${SITE_URL}/benchmark-runs.json)`,
@@ -102,6 +103,10 @@ export function llmsTxt(): string {
     `- [Contact](${SITE_URL}/contact): how to reach the maintainers`,
     `- [Compare](${SITE_URL}/vs): local retrieval on LoCoMo and HotpotQA, historical results and feature guides`,
     ...COMPETITORS.map((c) => `- [agentmemory vs ${c.name}](${SITE_URL}/vs/${c.slug})`),
+    "",
+    "## Agent setup",
+    "",
+    ...AGENTS.map((a) => `- [${a.name}](${SITE_URL}${agentPath(a)}.md): ${a.detail}`),
     "",
     "## API",
     "",
@@ -116,7 +121,7 @@ export function llmsTxt(): string {
     "",
     "## Optional",
     "",
-    `- [llms-full.txt](${SITE_URL}/llms-full.txt): the whole site as plain text`,
+    `- [llms-full.txt](${SITE_URL}/llms-full.txt): installation, operation, benchmarks and client setup as plain text`,
     `- [Source code](${REPO_URL})`,
     `- [npm package](${src.npm}): \`${CLI_BIN}\` CLI`,
     "",
@@ -140,7 +145,9 @@ export function llmsFullTxt(): string {
   const others = AGENTS.filter((a) => a.support !== "plugin");
   const agentLine = (a: (typeof AGENTS)[number]) => {
     const command = agentCommand(a);
-    return `- [${a.name}](${SITE_URL}/agents#agent/${agentId(a)}): ${a.detail}${command ? ` Run \`${command}\`` : ""}`;
+    const plugin = a.plugin ? ` ${a.plugin.note} \`${a.plugin.install}\`` : "";
+    const setup = command ? ` ${a.plugin ? "Alternatively, for MCP only" : "Run"} \`${command}\`` : "";
+    return `- [${a.name}](${SITE_URL}${agentPath(a)}): ${a.detail}${plugin}${setup}`;
   };
   return [
     "# agentmemory",
@@ -154,7 +161,7 @@ export function llmsFullTxt(): string {
     "Requires Node.js 20 or newer.",
     "",
     `1. Run \`${INSTALL_CMD}\` in a terminal. On first run, choose which agents to connect and confirm. The server listens on port 3111 and the viewer on 3113. Restart your agent.`,
-    `2. To add another agent later, use \`${INSTALL_CMD} connect <agent>\`. Automatic capture requires a supported integration, plugin or hooks.`,
+    `2. Check the [setup directory](${SITE_URL}/agents) or [machine-readable catalog](${SITE_URL}/agents.json). For clients with a connector, use \`${INSTALL_CMD} connect <agent>\`. Automatic capture requires a supported integration, plugin or hooks.`,
     `3. ${SKILLS}`,
     `4. Verify the active connection with \`tools/list\`. The personal daemon advertises ${m.defaultTools} tools by default, ${m.coreTools} in core mode and ${m.mcpTools} with all tools and slots enabled. A separate workspace connection lists ${m.workspaceTools} tools. See [the workspace skill](${REPO_URL}/blob/main/plugin/skills/agentmemory-workspaces/SKILL.md).`,
     `Or give your coding agent this setup prompt instead: "${AGENT_INSTALL_PROMPT}"`,
@@ -186,7 +193,7 @@ export function llmsFullTxt(): string {
     "",
     "## Agents",
     "",
-    `Native integrations (${plugins.length}): capture requires an installed plugin or hooks. Use --with-hooks where hook capture is opt-in.`,
+    `Native integrations (${plugins.length}): automatic capture requires supported hooks or a capture plugin. Install only one MCP connection per client.`,
     "",
     ...plugins.map(agentLine),
     "",

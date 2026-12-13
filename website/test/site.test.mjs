@@ -36,8 +36,7 @@ async function waitFor(url) {
   throw new Error(`server did not start at ${url}`);
 }
 
-before(async () => {
-  if (remote) return;
+async function startServer() {
   assert.ok(existsSync(join(websiteDir, ".next", "BUILD_ID")), "run `npm run build` before `npm test`");
   const port = await freePort();
   server = spawn(process.execPath, [join(websiteDir, "node_modules", "next", "dist", "bin", "next"), "start", "-p", String(port)], {
@@ -46,6 +45,14 @@ before(async () => {
   });
   base = `http://127.0.0.1:${port}`;
   await waitFor(`${base}/llms.txt`);
+}
+
+let catalog;
+before(async () => {
+  if (!remote) await startServer();
+  const response = await fetch(`${base}/agents.json`);
+  assert.equal(response.status, 200);
+  catalog = await response.json();
 });
 
 after(() => {
@@ -113,6 +120,7 @@ function pageRoutes() {
       else if (name === "page.tsx") {
         const route = relative(app, dirname(path)).split(sep).join("/");
         if (route === "vs/[slug]") out.push(...comparisonSlugs().map((slug) => `/vs/${slug}`));
+        else if (route === "agents/[slug]") out.push(...catalog.agents.map((a) => "/agents/" + a.id));
         else if (route === "research/[slug]") out.push(...researchPosts().map((p) => `/research/${p.slug}`));
         else if (route === "research/category/[cat]") out.push(...[...new Set(researchPosts().flatMap((p) => p.categories))].map((c) => `/research/category/${c}`));
         else if (route === "research/author/[slug]") out.push(...[...new Set(researchPosts().map((p) => p.author))].map((a) => `/research/author/${a}`));
@@ -548,6 +556,57 @@ describe("OpenAPI and API catalog", () => {
   });
 });
 
+describe("agent setup guides", () => {
+  test("directory, HTML, Markdown and JSON agree on every setup without client rendering", async () => {
+    const [directory, markdown, index] = await Promise.all(
+      ["/agents", "/agents.md", "/llms.txt"].map((path) => get(path).then((r) => r.text())),
+    );
+    assert.equal(markdown, await (await accept("/agents", "text/markdown")).text());
+    const entries = catalog.agents;
+    assert.deepEqual([...directory.matchAll(/data-agent="([^"]+)"/g)].map((m) => m[1]), entries.map((a) => a.id));
+    const list = jsonLd(directory).find((x) => x["@type"] === "ItemList");
+    assert.deepEqual(list.itemListElement.map((item) => item.url), entries.map((a) => a.url));
+    for (const agent of entries) {
+      const path = "/agents/" + agent.id;
+      assert.equal(agent.url, SITE + path);
+      assert.equal(agent.markdown, SITE + path + ".md");
+      assert.ok(directory.includes(`href="${path}"`), path);
+      assert.ok(markdown.includes(agent.markdown) && index.includes(agent.markdown), path);
+      const [page, md, direct] = await Promise.all([get(path), accept(path, "text/markdown"), get(path + ".md")]);
+      for (const res of [page, md, direct]) assert.equal(res.status, 200, path);
+      for (const res of [md, direct]) assert.match(res.headers.get("content-type"), /^text\/markdown/);
+      const html = await page.text();
+      const article = jsonLd(html).find((x) => x["@type"] === "TechArticle");
+      assert.equal(article.url, agent.url);
+      assert.ok(text(html).includes(article.headline), path);
+      assert.ok(html.includes(`type="text/markdown" href="${agent.markdown}"`), path);
+      const body = await md.text();
+      assert.equal(body, await direct.text());
+      assert.ok(body.includes("# " + article.headline), path);
+      const visible = text(html).replaceAll("&quot;", '"').replaceAll("&#x27;", "'").replaceAll("&gt;", ">").replaceAll("&lt;", "<");
+      for (const value of [catalog.server.command, agent.setup.value, agent.mcpAlternative?.value, agent.optionalSkills, agent.legacyGeminiExtension].filter(Boolean)) {
+        assert.ok(body.includes(value), path);
+        assert.ok(visible.replace(/\s/g, "").includes(value.replace(/\s/g, "")), path);
+      }
+    }
+  });
+
+  test("in-app commands, plugin alternatives and invalid slugs", async () => {
+    const byId = Object.fromEntries(catalog.agents.map((agent) => [agent.id, agent]));
+    assert.equal(byId["kimi-code-cli"].setup.type, "in-app");
+    assert.match(byId["kimi-code-cli"].setup.value, /^\/plugins install /);
+    assert.equal(byId["kimi-code-cli"].mcpAlternative.type, "configuration");
+    assert.match(byId["grok-build-tui"].setup.value, /^grok plugin install .*#integrations\/grok --trust$/);
+    assert.match(byId["grok-build"].setup.value, /connect cursor$/);
+    assert.match(byId.qwen.setup.value, /^qwen extensions install /);
+    assert.match(byId["antigravity-cli"].legacyGeminiExtension, /^gemini extensions install /);
+    for (const path of ["/agents/unknown", "/agents/unknown.md", "/agents/index.md"]) {
+      assert.equal((await get(path)).status, 404, path);
+      assert.equal((await accept(path, "text/markdown")).status, 404, path);
+    }
+  });
+});
+
 describe("structured data, canonical URLs and discovery", () => {
   test("the site uses one fixed dark logo for navigation, footer and icons", async () => {
     const html = await accept("/", "text/html").then((res) => res.text());
@@ -643,7 +702,7 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.equal(options.length, new Set(options).size);
     assert.ok(options.length);
     const directory = await (await get("/agents")).text();
-    const commands = [...directory.matchAll(/<button[^>]+data-connect="([^"]+)"/g)].map((m) => m[1]);
+    const commands = [...directory.matchAll(/<a[^>]+data-connect="([^"]+)"/g)].map((m) => m[1]);
     assert.match(directory, /id="setup-guide"/);
     assert.match(directory, /Verify recall/);
     for (const setup of [install, directory]) {
@@ -670,7 +729,7 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.deepEqual(new Set(commands.map((cmd) => cmd.split(" ")[0])),
       new Set(adapters.filter((id) => id !== "openhuman" && id !== "gemini-cli")));
     const guide = await (await get("/llms-full.txt")).text();
-    for (const id of entries) assert.ok(guide.includes("/agents#agent/" + id + ")"), id);
+    for (const id of entries) assert.ok(guide.includes("/agents/" + id + ")"), id);
     for (const content of [text(install), text(directory), guide]) {
       assert.match(content, /Merge this JSON at the root.*If mcpServers already exists, add only its agentmemory entry\./);
     }

@@ -1,3 +1,8 @@
+export const REST_CURL = `curl http://localhost:3111/agentmemory/smart-search \\
+  -H "Authorization: Bearer <secret>" \\
+  -H "Content-Type: application/json" \\
+  -d '{"query": "auth refresh"}'`;
+
 export const MCP_SETUP = "Merge this JSON at the root of your client’s configuration file. If mcpServers already exists, add only its agentmemory entry.";
 
 export const MCP_JSON = `{

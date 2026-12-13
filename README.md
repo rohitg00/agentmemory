@@ -184,7 +184,9 @@ This kit is not a standalone `docker run` image. For that, use the [self-hosting
 
 <h2 id="works-with-every-agent"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-agents.svg"><img src="assets/tags/section-agents.svg" alt="Works with every agent" height="32" /></picture></h2>
 
-Browse [setup instructions for 50+ agents and clients](https://www.agent-memory.dev/agents). The [connector reference](plugin/skills/agentmemory-agents/REFERENCE.md) lists the names accepted by `agentmemory connect`. Other clients can use [MCP](#mcp-server) or [REST](#api) directly.
+Browse [agent and client setup guides](https://www.agent-memory.dev/agents) or use the [JSON catalog](https://www.agent-memory.dev/agents.json) to find the right command and where to run it. The [connector reference](plugin/skills/agentmemory-agents/REFERENCE.md) lists the names accepted by `agentmemory connect`. Other clients can use [MCP](#mcp-server) or [REST](#api) directly.
+
+For a terminal plugin, choose [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui), [Kimi Code CLI](docs/plugins/terminal.md#kimi-code-cli), [Qwen Code](docs/plugins/terminal.md#qwen-code) or [legacy Gemini CLI](docs/plugins/terminal.md#legacy-gemini-cli). Choose one setup per client to avoid registering the same server twice.
 
 A successful MCP connection lets an agent call tools. Automatic capture needs a native integration or hooks. To verify capture separately, perform a supported action in a new session and look for it in the [viewer](#real-time-viewer).
 
@@ -601,7 +603,7 @@ copilot plugin install rohitg00/agentmemory:plugin
 <a id="cursor"></a>
 ### Grok Build desktop (Cursor)
 
-The desktop integration keeps the `cursor` connector name and config path. For the terminal app, use [Grok Build TUI](https://docs.grok.com/build/features/mcp-servers) and its own `~/.grok/config.toml`.
+The desktop integration keeps the `cursor` connector name and config path. For the terminal app, use the [Grok Build TUI plugin](docs/plugins/terminal.md#grok-build-tui) or its own `~/.grok/config.toml`.
 
 ```bash
 # Desktop MCP wiring
@@ -731,7 +733,8 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 | **Devin CLI (MCP + hooks)** | `~/.config/devin/config.json` | `agentmemory connect devin` merges the MCP entry; `--with-hooks` adds six native auto-capture hooks (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd) with Devin's lowercase tool matchers. Verify with `devin mcp list` and `/hooks` inside devin. |
 | **Devin CLI (full plugin)** | `plugin/.devin-plugin/` | `devin plugins install ./plugin` from a checkout registers the bundled skills and the MCP server. Devin plugin hooks cannot fire `SessionStart`/`SessionEnd`, so pair it with `connect devin --with-hooks` for full session capture. |
 | **Devin (cloud)** | Settings → Connections → MCP servers | Run `npx -y @agentmemory/mcp@latest` with `AGENTMEMORY_URL` pointing at a reachable HTTPS [deployment](deploy/). For scoped access set `AGENTMEMORY_WORKSPACE_TOKEN` via Devin Secrets and verify `workspace_search`. A trusted client with full personal access can instead use `AGENTMEMORY_SECRET` and `AGENTMEMORY_FORCE_PROXY=1` to require a live daemon. |
-| **Grok Build TUI** | `~/.grok/config.toml` | `grok mcp add agentmemory -- npx -y @agentmemory/mcp` |
+| **Grok Build TUI** | [Terminal plugin](docs/plugins/terminal.md#grok-build-tui) | Review the plugin before running `grok plugin install rohitg00/agentmemory#integrations/grok --trust`. For MCP alone, use `grok mcp add agentmemory -- npx -y @agentmemory/mcp`. |
+| **Kimi Code CLI** | [Kimi plugin](docs/plugins/terminal.md#kimi-code-cli) | Run `/plugins install https://github.com/rohitg00/agentmemory/tree/main` inside Kimi, then `/reload`. |
 | **Gemini CLI (legacy)** | `~/.gemini/settings.json` | `agentmemory connect gemini-cli`. For `agy` use `antigravity-cli`. |
 | **GitHub Copilot CLI (MCP only)** | `~/.copilot/mcp-config.json` | `agentmemory connect copilot-cli` merges `mcpServers.agentmemory`; Copilot picks it up on next launch or `/mcp`. |
 | **GitHub Copilot CLI (full plugin)** | Copilot plugin install | `copilot plugin install rohitg00/agentmemory:plugin` for the plugin from the GitHub subdir. |

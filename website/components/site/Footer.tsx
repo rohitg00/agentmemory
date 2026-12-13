@@ -1,7 +1,6 @@
 import Link from "next/link";
-import { DOCS_URL, NPM_URL, REPO_URL, SITE_URL } from "@/lib/site";
+import { AGENTS, agentPath, DOCS_URL, NPM_URL, REPO_URL, SITE_URL } from "@/lib/site";
 import { getProjectMeta } from "@/lib/meta";
-import { COMPETITORS } from "@/lib/compare";
 import { Logo } from "./Logo";
 import { ChatGptLogo, ClaudeLogo, GeminiLogo, PerplexityLogo } from "./AiLogos";
 import { CopyAndOpenLink } from "./client";
@@ -25,7 +24,7 @@ const COLUMNS = [
       { label: "How it works", href: "/how-it-works" },
       { label: "Benchmarks", href: "/benchmarks" },
       { label: "Research", href: "/research" },
-      { label: "Agent integrations", href: "/agents" },
+      { label: "Compare", href: "/vs" },
       { label: "Install", href: "/#install" },
       { label: "Changelog", href: "/changelog" },
     ],
@@ -51,10 +50,11 @@ const COLUMNS = [
     ],
   },
   {
-    head: "Compare",
+    head: "Integrations",
     links: [
-      ...COMPETITORS.slice(0, 6).map((c) => ({ label: `vs ${c.name}`, href: `/vs/${c.slug}` })),
-      { label: `All ${COMPETITORS.length} comparisons`, href: "/vs#features" },
+      ...AGENTS.filter((a) => a.plugin || a.connect === "claude-code" || a.connect === "codex")
+        .map((a) => ({ label: a.name, href: agentPath(a) })),
+      { label: `All ${AGENTS.length} setups`, href: "/agents" },
     ],
   },
   {
@@ -63,7 +63,8 @@ const COLUMNS = [
       { label: "llms.txt", href: "/llms.txt" },
       { label: "llms-full.txt", href: "/llms-full.txt" },
       { label: "OpenAPI", href: "/openapi.json" },
-      { label: "INSTALL_FOR_AGENTS.md", href: `${REPO_URL}/blob/main/INSTALL_FOR_AGENTS.md` },
+      { label: "Setup catalog", href: "/agents.json" },
+      { label: "Install runbook", href: `${REPO_URL}/blob/main/INSTALL_FOR_AGENTS.md` },
     ],
   },
 ];
