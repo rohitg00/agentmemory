@@ -10,20 +10,17 @@ const skills = resolve("plugin/skills");
 const names = readdirSync(skills).filter((name) => existsSync(join(skills, name, "SKILL.md")));
 
 describe("individually installed skills", () => {
-  it("keeps referenced recovery documents inside each copied skill", () => {
+  it.each(names)("keeps recovery documents inside an isolated copy of %s", (name) => {
     const root = mkdtempSync(join(tmpdir(), "agentmemory-skills-"));
     try {
-      const errors: string[] = [];
-      for (const name of names) {
-        const installed = join(root, name);
-        cpSync(join(skills, name), installed, { recursive: true });
-        const text = readFileSync(join(installed, "SKILL.md"), "utf8");
-        for (const [reference] of text.matchAll(/[\w./-]*TROUBLESHOOTING\.md/g)) {
-          const target = resolve(installed, reference);
-          if (!target.startsWith(installed + sep) || !existsSync(target)) errors.push(`${name}: ${reference}`);
-        }
+      const installed = join(root, name);
+      cpSync(join(skills, name), installed, { recursive: true });
+      const text = readFileSync(join(installed, "SKILL.md"), "utf8");
+      for (const [reference] of text.matchAll(/[\w./-]*TROUBLESHOOTING\.md/g)) {
+        const target = resolve(installed, reference);
+        expect(target.startsWith(installed + sep), reference).toBe(true);
+        expect(existsSync(target), reference).toBe(true);
       }
-      expect(errors).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

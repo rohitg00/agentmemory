@@ -4,7 +4,7 @@ The native plugin recalls relevant project memories before a turn and captures c
 
 ## Install and configure
 
-agentmemory is listed on [ClawHub](https://clawhub.ai/plugins/agentmemory):
+agentmemory is listed on [ClawHub](https://clawhub.ai/rohitg00/plugins/agentmemory):
 
 ```bash
 openclaw plugins install clawhub:agentmemory
@@ -26,7 +26,7 @@ Setup preserves unrelated settings, supports JSON5, backs up changed configurati
 
 Run `agentmemory` in another terminal, then restart OpenClaw and validate its configuration with `openclaw config validate`. A new conversation should produce an AgentMemory observation; a fresh session in the same profile should recall it.
 
-The connector selects `plugins.slots.memory: "agentmemory"` and grants `hooks.allowConversationAccess` for capture. A separately configured `hooks.allowPromptInjection: false` still disables recalled context. Copying the source folder manually does not record native installation provenance; use the connector or the host's installer with a prepared archive.
+The connector selects `plugins.slots.memory: "agentmemory"` and grants `hooks.allowConversationAccess` for capture. To disable recalled context while keeping capture enabled, set `hooks.allowPromptModification` to `false`. Older OpenClaw versions use `hooks.allowPromptInjection` for this setting. Copying the source folder manually does not record native installation provenance; use the connector or the host's installer with a prepared archive.
 
 ## Credentials
 

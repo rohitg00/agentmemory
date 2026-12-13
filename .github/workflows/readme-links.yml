@@ -1,0 +1,44 @@
+name: README links
+
+on:
+  pull_request:
+    paths:
+      - "**/README*.md"
+      - ".github/workflows/readme-links.yml"
+  push:
+    branches: [main]
+    paths:
+      - "**/README*.md"
+      - ".github/workflows/readme-links.yml"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install lychee 0.24.2
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-x86_64-unknown-linux-gnu.tar.gz -o lychee.tar.gz
+          echo "1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a  lychee.tar.gz" | sha256sum --check
+          tar -xzf lychee.tar.gz --strip-components=1 lychee-x86_64-unknown-linux-gnu/lychee
+      - name: Check local files and heading anchors
+        run: |
+          git ls-files -z ':(icase,glob)**/readme*.md' |
+            xargs -0 "$RUNNER_TEMP/lychee" --offline --include-fragments --no-progress --
+      # npm blocks hosted runners on package pages. Its registry still returns 404 for missing packages.
+      - name: Check public destinations
+        run: |
+          git ls-files -z ':(icase,glob)**/readme*.md' |
+            xargs -0 "$RUNNER_TEMP/lychee" --exclude-all-private --no-progress --max-concurrency 6 --max-retries 2 \
+              --remap "^https://(?:www[.])?npmjs[.]com/package/((?:@[^/]+/)?[^/]+)$ https://registry.npmjs.org/\$1/latest" --
