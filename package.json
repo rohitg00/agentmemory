@@ -57,6 +57,7 @@
     "eval:beam": "npm run build --silent && node --import tsx eval/runner/beam.ts",
     "eval:personamem": "node --import tsx eval/runner/personamem.ts",
     "eval:personamem:smoke": "node --import tsx eval/runner/personamem.ts",
+    "eval:workspace:smoke": "npm run build --silent && node --import tsx eval/runner/workspace-smoke.ts",
     "eval:qa:smoke": "node --import tsx eval/runner/qa-smoke.ts",
     "eval:dolphinbench": "node --import tsx eval/runner/dolphinbench.ts",
     "eval:dolphinbench:smoke": "node --import tsx eval/runner/dolphinbench.ts --smoke",
@@ -69,7 +70,7 @@
     "eval:handoff": "node --import tsx eval/runner/handoff.ts",
     "eval:workers": "node --import tsx eval/runner/workers.ts",
     "eval:recall": "node --import tsx eval/runner/recall-quality.ts",
-    "eval:check": "tsc --noEmit --project tsconfig.eval.json && vitest run test/eval-adapters.test.ts test/eval-integrity.test.ts test/eval-qa.test.ts test/eval-personamem.test.ts test/eval-memoryagentbench.test.ts test/eval-dolphinbench.test.ts test/eval-atmbench.test.ts test/eval-enterpriseragbench.test.ts",
+    "eval:check": "tsc --noEmit --project tsconfig.eval.json && vitest run test/eval-adapters.test.ts test/eval-integrity.test.ts test/eval-qa.test.ts test/eval-personamem.test.ts test/eval-memoryagentbench.test.ts test/eval-dolphinbench.test.ts test/eval-atmbench.test.ts test/eval-enterpriseragbench.test.ts test/eval-workspace.test.ts",
     "prepack": "node scripts/plugins/prepare-native.mjs",
     "plugin:pack:openclaw": "node scripts/plugins/prepare-native.mjs && node -e \"require('node:fs').mkdirSync('dist/plugins', { recursive: true })\" && npm pack ./integrations/openclaw --pack-destination dist/plugins"
   },

@@ -306,6 +306,20 @@ describe("workspace hybrid retrieval", () => {
 });
 
 describe("workspace history", () => {
+  it("keeps exports current after an empty search and drops cached evidence on correction and deletion", async () => {
+    const query = { ...search, groupBy: "session" };
+    expect((await request(0, query)).body.indexedSessions).toBe(0);
+    const { id } = (await request(0, save)).body;
+    expect((await request(0, query)).body.results[0].sourceId).toBe(id);
+    expect((await request(0, { op: "export" })).body.records).toMatchObject([{ id }]);
+    const correction = await request(0, { ...save, eventId: "fix", supersedes: id,
+      messages: [{ role: "user", content: "Use basalt." }] });
+    expect(correction.status_code).toBe(201);
+    expect((await request(0, query)).body.results).toEqual([]);
+    expect((await request(0, { op: "forget", id: correction.body.id })).status_code).toBe(200);
+    expect((await request(0, query)).body.indexedSessions).toBe(0);
+  });
+
   const message = (content: string, timestamp?: number) => ({ content, timestamp, role: "user" });
   const team = "atlas";
 
@@ -733,6 +747,25 @@ describe("source-linked passages", () => {
     const seed = record("a", "Use React for billing");
     const index = new EvidenceIndex([seed, record("b", "Reactive design"), record("c", "Use another tool")]);
     expect(index.search("billing", 10)).toHaveLength(1);
+  });
+
+  it("matches a cold rebuild after incremental imports and declines reordered or dependent writes", () => {
+    const live = new EvidenceIndex([]);
+    const grouped = { groupBy: "session" } as const;
+    expect(live.search("anything", 1, false, grouped)).toEqual([]);
+    const rows = [record("a", "Quartz", "Launch Friday"), record("b", "Quartz launch Friday"),
+      { ...record("c", "On Friday"), summary: "Quartz" },
+      { ...record("ca", "Quartz forecast"), author: "other", session: "a" }];
+    for (const row of rows) expect(live.append(row)).toBe(true);
+    expect(live.indexedSessions).toBe(4);
+    const cold = new EvidenceIndex([...rows].reverse());
+    for (const filters of [{}, grouped, { ...grouped, exclude: ["b.0.0"] }]) {
+      expect(live.search("Quartz Friday", 5, true, filters)).toEqual(cold.search("Quartz Friday", 5, true, filters));
+    }
+    expect(live.append(record("aa", "stale"))).toBe(false);
+    expect(live.append({ ...record("d", "stale"), session: "a" })).toBe(false);
+    expect(live.append({ ...record("e", "stale"), supersedes: "a" })).toBe(false);
+    expect(live.search("stale", 5)).toEqual([]);
   });
 
   it("connects distinct sessions using a name and preserves the supporting date", () => {
