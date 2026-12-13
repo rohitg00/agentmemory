@@ -375,7 +375,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-يعرض `status` صحة الخادم والمزوّدين ووضع التضمين وتسليم الملاحظات والاستعادة. تتطلب طلبات REST المحمية سر الخادم. استخدم قيمة `AGENTMEMORY_SECRET` التي حددتها؛ وإلا فاقرأ السر المحلي المُنشأ:
+يعرض `status` صحة الخادم والمزوّدين ووضع التضمين وتسليم الملاحظات والاستعادة. تتطلب طلبات REST المحمية سر الخادم.
+
+إذا ضبطت `AGENTMEMORY_SECRET` للخادم، ولو في `~/.agentmemory/.env` فقط، فاضبط القيمة نفسها في هذه الطرفية من دون عرضها. يقرأ المثال السر من `~/.agentmemory/secret` فقط إذا أنشأه الخادم تلقائيًا.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -577,7 +579,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 - يكتب `agentmemory connect <agent>` عادةً إعدادات MCP. يثبت Hermes وOpenClaw وPi وOh My Pi التكامل الأصلي والمهارات افتراضيًا؛ ويمكن تفعيل MCP باستخدام `--with-mcp`.
 - يثبت `npx skills add rohitg00/agentmemory` المهارات للوكلاء الذين لا تتضمن حزمهم مهارات أصلية. تخطّ هذه الخطوة مع Hermes وOpenClaw وPi وOh My Pi؛ فموصلاتها تثبت المهارات بالفعل.
 
-بالنسبة للوكلاء القليلين الذين لا تغطيهم واجهة سطر الأوامر skills بعد (Zed بالإصدار v1.3.x وما قبله)، ضع ملفات SKILL.md الـ18 بنفسك تحت دليل المهارات الأصلي للوكيل؛ فالتنسيق نفسه يعمل في كل مكان.
+للتثبيت اليدوي، انسخ مجلد كل مهارة مطلوبة كاملًا من [`plugin/skills/`](../plugin/skills/) إلى دليل مهارات الوكيل، بما في ذلك `SKILL.md` والملفات المشار إليها فيه مثل [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
 
 #### كتلة MCP القياسية
 
@@ -1153,7 +1155,9 @@ EMBEDDING_PROVIDER=local
 
 149 نقطة نهاية على المنفذ `3111`. ترتبط REST API بـ `127.0.0.1` افتراضيًا. تتطلب نقاط النهاية المحمية ترويسة `Authorization: Bearer <secret>`، وتتطلب نقاط نهاية مزامنة mesh ضبط `AGENTMEMORY_SECRET` صريحًا على كلا الطرفين.
 
-**المصادقة مُفعّلة افتراضيًا.** إذا لم يُضبط `AGENTMEMORY_SECRET`، ينشئ CLI عند التشغيل الأول سرًا عشوائيًا في `~/.agentmemory/secret` بصلاحيات `0600` وينسخه أيضًا إلى مجلد البيانات المحدد. يقرأ كل عميل مضمّن هذا السر عند الاتصال بخادم محلي: CLI والعارض والخطافات تحت `plugin/scripts` وخادم MCP ووسيط `@agentmemory/mcp` والإعدادات التي يكتبها `agentmemory connect` وتكاملات OpenCode وPi وOpenClaw وHermes ومراقب نظام الملفات المضمّنة. لا يُرسل السر المحفوظ إلا إلى عناوين loopback (`localhost` و`127.0.0.0/8` و`::1`). وتكون الأولوية دائمًا لقيمة `AGENTMEMORY_SECRET` الصريحة، كما يجب ضبط السر في بيئة العملاء البعيدين. تنشئ عمليات الاستضافة الذاتية عبر Docker من المستودع ونقاط دخول [`deploy/`](../deploy/) سرها وتصدّره. لاستدعاء API يدويًا:
+**المصادقة مُفعّلة افتراضيًا.** إذا لم يُضبط `AGENTMEMORY_SECRET`، ينشئ CLI عند التشغيل الأول سرًا عشوائيًا في `~/.agentmemory/secret` بصلاحيات `0600` وينسخه أيضًا إلى مجلد البيانات المحدد. يقرأ كل عميل مضمّن هذا السر عند الاتصال بخادم محلي: CLI والعارض والخطافات تحت `plugin/scripts` وخادم MCP ووسيط `@agentmemory/mcp` والإعدادات التي يكتبها `agentmemory connect` وتكاملات OpenCode وPi وOpenClaw وHermes ومراقب نظام الملفات المضمّنة. لا يُرسل السر المحفوظ إلا إلى عناوين loopback (`localhost` و`127.0.0.0/8` و`::1`). وتكون الأولوية دائمًا لقيمة `AGENTMEMORY_SECRET` الصريحة، كما يجب ضبط السر في بيئة العملاء البعيدين. تنشئ عمليات الاستضافة الذاتية عبر Docker من المستودع ونقاط دخول [`deploy/`](../deploy/) سرها وتصدّره.
+
+إذا ضبطت `AGENTMEMORY_SECRET` للخادم، ولو في `~/.agentmemory/.env` فقط، فاضبط القيمة نفسها في هذه الطرفية من دون عرضها. يقرأ المثال السر من `~/.agentmemory/secret` فقط إذا أنشأه الخادم تلقائيًا.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

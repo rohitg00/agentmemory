@@ -369,7 +369,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` 顯示伺服器健康、提供者、嵌入模式、捕捉傳遞和復原狀態。受保護的 REST 請求需要伺服器密鑰。使用已設定的 `AGENTMEMORY_SECRET`；若未設定，則讀取產生的本機密鑰。
+`status` 顯示伺服器健康、提供者、嵌入模式、捕捉傳遞和復原狀態。受保護的 REST 請求需要伺服器密鑰。
+
+如果已為伺服器設定 `AGENTMEMORY_SECRET`，即使只在 `~/.agentmemory/.env` 中設定，也要在目前的終端機中設定相同的值，避免在螢幕上顯示密鑰。僅在系統自動產生密鑰時使用 `~/.agentmemory/secret`。
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -566,7 +568,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 
 Hermes、OpenClaw、Pi 和 Oh My Pi 的連接器預設安裝原生整合和 skills；MCP 透過 `--with-mcp` 選裝。其他宿主可用 `npx skills add rohitg00/agentmemory` 安裝 skills。
 
-對於 skills CLI 尚未涵蓋的少數代理(Zed v1.3.x 及更早版本),請自行把這 18 個 SKILL.md 檔案放到該代理的原生 skill 目錄下;同一種格式在任何地方都適用。
+手動安裝時，請將所需技能的整個子目錄從 [`plugin/skills/`](../plugin/skills/) 複製到代理的技能目錄中，包含 `SKILL.md` 和其中引用的所有檔案，例如 [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md)。
 
 #### 標準 MCP 區塊
 
@@ -1156,6 +1158,8 @@ EMBEDDING_PROVIDER=local
 連接埠 `3111` 上有 149 個端點。REST API 預設綁定 `127.0.0.1`。受保護的端點需要 `Authorization: Bearer <secret>`,而網狀同步端點要求兩端都明確設定 `AGENTMEMORY_SECRET`。
 
 驗證預設開啟。未設定 `AGENTMEMORY_SECRET` 時，CLI 首次啟動會將隨機密鑰儲存到 `~/.agentmemory/secret`，並鏡像到所選資料目錄的 `secret`，權限為 `0600`。內建客戶端連接本機伺服器時優先讀取此共用檔案，只向回環 URL 傳送儲存的密鑰。明確設定的 `AGENTMEMORY_SECRET` 優先；遠端客戶端需透過環境變數設定密鑰。Docker 部署會產生自己的密鑰。
+
+如果已為伺服器設定 `AGENTMEMORY_SECRET`，即使只在 `~/.agentmemory/.env` 中設定，也要在目前的終端機中設定相同的值，避免在螢幕上顯示密鑰。僅在系統自動產生密鑰時使用 `~/.agentmemory/secret`。
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

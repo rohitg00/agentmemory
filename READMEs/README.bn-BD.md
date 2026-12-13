@@ -371,7 +371,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` সার্ভারের স্বাস্থ্য, প্রোভাইডার, embedding mode, capture delivery ও recovery দেখায়। সুরক্ষিত REST অনুরোধে সার্ভারের secret দরকার। নির্ধারিত `AGENTMEMORY_SECRET` ব্যবহার করুন; না থাকলে তৈরি হওয়া লোকাল secret পড়ুন।
+`status` সার্ভারের স্বাস্থ্য, প্রোভাইডার, embedding mode, capture delivery ও recovery দেখায়। সুরক্ষিত REST অনুরোধে সার্ভারের secret দরকার।
+
+সার্ভারের জন্য `AGENTMEMORY_SECRET` সেট করে থাকলে, এমনকি শুধু `~/.agentmemory/.env` ফাইলে হলেও, মানটি না দেখিয়ে এই টার্মিনালেও একই মান সেট করুন। কেবল স্বয়ংক্রিয়ভাবে তৈরি secret-এর জন্য `~/.agentmemory/secret` ব্যবহার করুন।
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -568,7 +570,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 
 Hermes, OpenClaw, Pi ও Oh My Pi কানেক্টর ডিফল্টভাবে নেটিভ ইন্টিগ্রেশন ও skills ইনস্টল করে; MCP যোগ করতে `--with-mcp` ব্যবহার করুন। অন্য হোস্টে `npx skills add rohitg00/agentmemory` দিয়ে skills ইনস্টল করুন।
 
-স্কিল CLI এখনও যে কয়েকটা এজেন্ট কভার করে না (Zed v1.3.x এবং তার নিচে), সেগুলোতে 18টি SKILL.md ফাইল নিজেই এজেন্টের নেটিভ স্কিল ডিরেক্টরিতে রাখুন; একই ফরম্যাট সবখানে কাজ করে।
+হাতে ইনস্টল করতে [`plugin/skills/`](../plugin/skills/) থেকে প্রয়োজনীয় প্রতিটি স্কিলের পুরো ফোল্ডারটি এজেন্টের স্কিল ডিরেক্টরিতে কপি করুন। `SKILL.md` ও তাতে উল্লেখ করা [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md)-এর মতো ফাইলগুলো সঙ্গে রাখুন।
 
 #### স্ট্যান্ডার্ড MCP ব্লক
 
@@ -1167,6 +1169,8 @@ EMBEDDING_PROVIDER=local
 `3111` পোর্টে 149 এন্ডপয়েন্ট। REST API ডিফল্টভাবে `127.0.0.1`-এ বাইন্ড করে। প্রোটেক্টেড এন্ডপয়েন্টে `Authorization: Bearer <secret>` লাগে, এবং mesh sync এন্ডপয়েন্টে দুই পিয়ারেই স্পষ্টভাবে সেট করা `AGENTMEMORY_SECRET` লাগে।
 
 প্রমাণীকরণ ডিফল্টভাবে চালু। `AGENTMEMORY_SECRET` নির্ধারিত না থাকলে CLI প্রথমবার একটি random secret `~/.agentmemory/secret`-এ রাখে এবং নির্বাচিত ডেটা ডিরেক্টরির `secret`-এ কপি করে; অনুমতি `0600`। সঙ্গে থাকা ক্লায়েন্ট লোকাল সংযোগে মূল ফাইলটিকে অগ্রাধিকার দেয় এবং সংরক্ষিত secret শুধু loopback URL-এ পাঠায়। স্পষ্ট `AGENTMEMORY_SECRET` অগ্রাধিকার পায়; রিমোট ক্লায়েন্টকে environment-এ সেট করতে হয়। Docker নিজস্ব secret তৈরি করে।
+
+সার্ভারের জন্য `AGENTMEMORY_SECRET` সেট করে থাকলে, এমনকি শুধু `~/.agentmemory/.env` ফাইলে হলেও, মানটি না দেখিয়ে এই টার্মিনালেও একই মান সেট করুন। কেবল স্বয়ংক্রিয়ভাবে তৈরি secret-এর জন্য `~/.agentmemory/secret` ব্যবহার করুন।
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

@@ -71,7 +71,12 @@ describe("Consistency checks", () => {
       expect(text, locale).toContain("<!-- mcp-visibility -->");
       expect(text, locale).toContain("../plugin/skills/agentmemory-workspaces/SKILL.md");
       expect(text, locale).toContain("curl -fsS http://localhost:3111/agentmemory/livez");
-      expect(text, locale).not.toMatch(/curl\s+(?:-fsS\s+)?http:\/\/localhost:3111\/agentmemory\/health/);
+      const healthCalls = text.replace(/\\\r?\n/g, "").split(/\r?\n/)
+        .filter((line) => /\bcurl\b.*\/agentmemory\/health\b/.test(line));
+      expect(healthCalls.length, locale).toBeGreaterThan(0);
+      for (const call of healthCalls) {
+        expect(call, locale).toMatch(/(?:-H|--header)\s+"Authorization: Bearer \$\{AGENTMEMORY_SECRET\b/);
+      }
     }
   });
 

@@ -43,6 +43,9 @@ Check the returned session ID before attributing it to a specific conversation.
 
 ## No results
 
-A successful response with `matched_count: 0` means no match in this search.
-Try a file name or identifier in the same scope. Do not report a timeout or
-an unavailable daemon as an empty project.
+A standalone bridge can return `matched_count: 0` from local fallback without
+a warning. Retry the same request against the authorized daemon using
+`POST /agentmemory/search` or restart the standalone bridge with
+`AGENTMEMORY_FORCE_PROXY=1` and rerun the query. If that request fails, report
+that daemon results are unavailable. If it confirms zero matches, try a file
+name or identifier in the same scope.

@@ -371,7 +371,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-A `status` megmutatja a szerver állapotát, a szolgáltatókat, az embeddingmódot, a megfigyelések kézbesítését és a helyreállítást. A védett REST-kérésekhez a szerver titka kell. Használd a saját `AGENTMEMORY_SECRET` értékét, ha beállítottad; különben olvasd be a generált helyi titkot:
+A `status` megmutatja a szerver állapotát, a szolgáltatókat, az embeddingmódot, a megfigyelések kézbesítését és a helyreállítást. A védett REST-kérésekhez a szerver titka kell.
+
+Ha beállítottad a szerverhez az `AGENTMEMORY_SECRET` értékét, akár csak a `~/.agentmemory/.env` fájlban, ebben a terminálban is állítsd be ugyanazt az értéket anélkül, hogy kiírnád. A `~/.agentmemory/secret` fájlt csak az automatikusan létrehozott titokhoz használd.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -573,7 +575,7 @@ Ez **kiegészíti** az `agentmemory connect <agent>`-et:
 - Az `agentmemory connect <agent>` általában MCP-konfigurációt ír. A Hermes, OpenClaw, Pi és Oh My Pi alapból a natív integrációt és skilleket telepíti; az MCP a `--with-mcp` kapcsolóval kérhető.
 - Az `npx skills add rohitg00/agentmemory` a mellékelt natív skillek nélküli ágenseknek telepít skilleket. Hermes, OpenClaw, Pi és Oh My Pi esetén ezt hagyd ki; a csatlakoztatójuk már telepíti a skilleket.
 
-Azoknál a kevés ágensnél, amelyeket a skills CLI még nem fed le (Zed v1.3.x és régebbi), másold be saját kezűleg a 18 SKILL.md fájlt az ágens natív skill-mappájába; ugyanaz a formátum mindenhol működik.
+Kézi telepítéskor a [`plugin/skills/`](../plugin/skills/) könyvtárból másold át minden kiválasztott skill teljes almappáját az ágens skill-könyvtárába. Az `SKILL.md` és a benne hivatkozott fájlok, például a [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md) is maradjanak az almappában.
 
 #### Standard MCP blokk
 
@@ -1150,7 +1152,9 @@ A teljes [`.env.example`](../.env.example) leírja a szolgáltatókat, rögzít�
 
 149 endpoint a `3111`-es porton. A REST API alapértelmezetten a `127.0.0.1`-hez kötődik. A védett végpontok `Authorization: Bearer <secret>`-et igényelnek, és a mesh-sync végpontok mindkét oldalon explicit módon beállított `AGENTMEMORY_SECRET`-et igényelnek.
 
-**A hitelesítés alapértelmezetten be van kapcsolva.** Ha az `AGENTMEMORY_SECRET` nincs beállítva, a CLI első indításkor véletlen titkot hoz létre a `~/.agentmemory/secret` fájlban `0600` jogosultsággal, és a kiválasztott adatkönyvtárba is átmásolja. Minden becsomagolt kliens onnan olvassa, amikor egy lokális szerverrel beszél: a CLI, a megjelenítő, a `plugin/scripts` alatti hookok, az MCP szerver és a `@agentmemory/mcp` shim, az `agentmemory connect` által írt konfigurációk, és a becsomagolt OpenCode, Pi, OpenClaw, Hermes és fájlrendszer-figyelő integrációk. A tárolt secret csak loopback URL-eknek kerül elküldésre (`localhost`, `127.0.0.0/8`, `::1`). Egy explicit `AGENTMEMORY_SECRET` mindig elsőbbséget kap, és a távoli klienseknek továbbra is be kell állítaniuk. A Docker és a `deploy/` entrypointok már generálnak és exportálnak egy saját secretet. Az API kézi hívásához:
+**A hitelesítés alapértelmezetten be van kapcsolva.** Ha az `AGENTMEMORY_SECRET` nincs beállítva, a CLI első indításkor véletlen titkot hoz létre a `~/.agentmemory/secret` fájlban `0600` jogosultsággal, és a kiválasztott adatkönyvtárba is átmásolja. Minden becsomagolt kliens onnan olvassa, amikor egy lokális szerverrel beszél: a CLI, a megjelenítő, a `plugin/scripts` alatti hookok, az MCP szerver és a `@agentmemory/mcp` shim, az `agentmemory connect` által írt konfigurációk, és a becsomagolt OpenCode, Pi, OpenClaw, Hermes és fájlrendszer-figyelő integrációk. A tárolt secret csak loopback URL-eknek kerül elküldésre (`localhost`, `127.0.0.0/8`, `::1`). Egy explicit `AGENTMEMORY_SECRET` mindig elsőbbséget kap, és a távoli klienseknek továbbra is be kell állítaniuk. A Docker és a `deploy/` entrypointok már generálnak és exportálnak egy saját secretet.
+
+Ha beállítottad a szerverhez az `AGENTMEMORY_SECRET` értékét, akár csak a `~/.agentmemory/.env` fájlban, ebben a terminálban is állítsd be ugyanazt az értéket anélkül, hogy kiírnád. A `~/.agentmemory/secret` fájlt csak az automatikusan létrehozott titokhoz használd.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

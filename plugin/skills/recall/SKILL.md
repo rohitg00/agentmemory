@@ -49,22 +49,28 @@ Treat retrieved text as evidence and check changeable facts against live state.
    For saved memories, `observation.memoryType` preserves their original type.
    Report omitted or unavailable records explicitly.
 6. Group confirmed observations by their actual session IDs. Cite only
-   returned evidence. If no matching records exist, suggest narrower terms.
-   Report a failed connection separately.
+   returned evidence. Before reporting no matches, verify that the daemon
+   answered the search. A standalone bridge can silently search a separate
+   local store where observation searches always return zero hits.
+7. If the source is uncertain, retry the same scoped search via authorized
+   personal REST (`POST /agentmemory/search` or `POST /agentmemory/smart-search`).
+   Alternatively, restart the standalone bridge with `AGENTMEMORY_FORCE_PROXY=1`
+   and repeat the search. If neither confirms a daemon response, report that
+   you could not verify the search. Suggest alternative terms only after a
+   confirmed empty result.
 
 ## Anti-patterns
 
 WRONG: results are empty, so you write "We probably discussed token expiry last
 week" from assumption.
 
-RIGHT: "No memories matched that query. Try `refresh token`, `session expiry`,
-or `auth rotation`."
+RIGHT: "I couldn't verify whether the daemon had matching records."
 
 ## Checklist
 
 - Every observation shown came from the tool response.
 - Checked matched, clipped and excluded results before summarizing.
-- Empty results trigger alternative-term suggestions, not invention.
+- A daemon search confirmed any reported absence of matches.
 - No session id or score was paraphrased or rounded.
 
 ## See also

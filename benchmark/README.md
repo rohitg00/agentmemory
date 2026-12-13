@@ -18,8 +18,11 @@ it starts. These benchmarks run separately from the default test suite.
 before each run, clearing every database on the server selected by
 `BENCH_REDIS_URL`. Use only a dedicated disposable instance. A separate
 database number on a shared server does not isolate this operation.
-Leave `BENCH_ROOT` unset to use a temporary directory. The harness
-removes existing run directories with matching names under that root.
+
+**Leave `BENCH_ROOT` unset or use a disposable directory.** Unless you set
+`BENCH_KEEP=1`, the harness deletes each run directory after use and then
+recursively deletes the entire root, including unrelated files. Even with
+`BENCH_KEEP=1`, each run replaces any matching directory under that root.
 
 Run from the repository root with the pinned iii binary installed.
 

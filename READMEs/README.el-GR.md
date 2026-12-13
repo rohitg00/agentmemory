@@ -373,7 +373,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-Το `status` δείχνει υγεία διακομιστή, παρόχους, λειτουργία embeddings, παράδοση καταγραφών και ανάκτηση. Τα προστατευμένα REST αιτήματα απαιτούν το μυστικό του διακομιστή. Χρησιμοποιήστε το δικό σας `AGENTMEMORY_SECRET` αν έχει οριστεί, αλλιώς φορτώστε το τοπικό μυστικό που δημιουργήθηκε:
+Το `status` δείχνει υγεία διακομιστή, παρόχους, λειτουργία embeddings, παράδοση καταγραφών και ανάκτηση. Τα προστατευμένα REST αιτήματα απαιτούν το μυστικό του διακομιστή.
+
+Αν έχετε ορίσει το `AGENTMEMORY_SECRET` για τον διακομιστή, έστω και μόνο στο `~/.agentmemory/.env`, ορίστε την ίδια τιμή σε αυτό το τερματικό χωρίς να την εμφανίσετε. Χρησιμοποιήστε το `~/.agentmemory/secret` μόνο για το μυστικό που δημιουργήθηκε αυτόματα.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -575,7 +577,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 - Το `agentmemory connect <agent>` συνήθως γράφει τη ρύθμιση MCP. Hermes, OpenClaw, Pi και Oh My Pi εγκαθιστούν προεπιλεγμένα εγγενή ενσωμάτωση και skills· το MCP ενεργοποιείται με `--with-mcp`.
 - Το `npx skills add rohitg00/agentmemory` εγκαθιστά skills για agents χωρίς ενσωματωμένα εγγενή skills. Παραλείψτε το για Hermes, OpenClaw, Pi και Oh My Pi· οι connectors τους τα εγκαθιστούν ήδη.
 
-Για τους λίγους agents που το CLI skills δεν καλύπτει ακόμα (Zed v1.3.x και παλαιότερα), τοποθετήστε τα 18 αρχεία SKILL.md μόνοι σας στον εγγενή κατάλογο skills του agent· η ίδια μορφή λειτουργεί παντού.
+Για χειροκίνητη εγκατάσταση, αντιγράψτε ολόκληρο τον υποφάκελο κάθε επιλεγμένου skill από το [`plugin/skills/`](../plugin/skills/) στον κατάλογο skills του agent, μαζί με το `SKILL.md` και τα αρχεία στα οποία παραπέμπει, όπως το [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
 
 #### Τυπικό block MCP
 
@@ -1152,7 +1154,9 @@ EMBEDDING_PROVIDER=local
 
 149 endpoints στη θύρα `3111`. Το REST API συνδέεται στο `127.0.0.1` από προεπιλογή. Τα προστατευμένα endpoints απαιτούν `Authorization: Bearer <secret>`, και τα endpoints mesh sync απαιτούν ένα ρητά ρυθμισμένο `AGENTMEMORY_SECRET` και στους δύο peers.
 
-**Η πιστοποίηση είναι ενεργή από προεπιλογή.** Όταν δεν ορίζεται `AGENTMEMORY_SECRET`, στην πρώτη εκκίνηση το CLI δημιουργεί τυχαίο μυστικό στο `~/.agentmemory/secret` με δικαιώματα `0600` και το αντιγράφει και στον επιλεγμένο κατάλογο δεδομένων. Κάθε ενσωματωμένος client το διαβάζει από εκεί όταν μιλά με έναν τοπικό διακομιστή: το CLI, το viewer, τα hooks κάτω από το `plugin/scripts`, ο διακομιστής MCP και το shim `@agentmemory/mcp`, οι ρυθμίσεις που γράφει το `agentmemory connect`, και οι ενσωματωμένες ενσωματώσεις OpenCode, Pi, OpenClaw, Hermes, και filesystem-watcher. Το αποθηκευμένο secret αποστέλλεται μόνο σε loopback URLs (`localhost`, `127.0.0.0/8`, `::1`). Ένα ρητό `AGENTMEMORY_SECRET` υπερισχύει πάντα, και οι απομακρυσμένοι clients εξακολουθούν να το χρειάζονται ρυθμισμένο. Το Docker και τα entrypoints του `deploy/` δημιουργούν και εξάγουν ήδη το δικό τους secret. Για να καλέσετε το API χειροκίνητα:
+**Η πιστοποίηση είναι ενεργή από προεπιλογή.** Όταν δεν ορίζεται `AGENTMEMORY_SECRET`, στην πρώτη εκκίνηση το CLI δημιουργεί τυχαίο μυστικό στο `~/.agentmemory/secret` με δικαιώματα `0600` και το αντιγράφει και στον επιλεγμένο κατάλογο δεδομένων. Κάθε ενσωματωμένος client το διαβάζει από εκεί όταν μιλά με έναν τοπικό διακομιστή: το CLI, το viewer, τα hooks κάτω από το `plugin/scripts`, ο διακομιστής MCP και το shim `@agentmemory/mcp`, οι ρυθμίσεις που γράφει το `agentmemory connect`, και οι ενσωματωμένες ενσωματώσεις OpenCode, Pi, OpenClaw, Hermes, και filesystem-watcher. Το αποθηκευμένο secret αποστέλλεται μόνο σε loopback URLs (`localhost`, `127.0.0.0/8`, `::1`). Ένα ρητό `AGENTMEMORY_SECRET` υπερισχύει πάντα, και οι απομακρυσμένοι clients εξακολουθούν να το χρειάζονται ρυθμισμένο. Το Docker και τα entrypoints του `deploy/` δημιουργούν και εξάγουν ήδη το δικό τους secret.
+
+Αν έχετε ορίσει το `AGENTMEMORY_SECRET` για τον διακομιστή, έστω και μόνο στο `~/.agentmemory/.env`, ορίστε την ίδια τιμή σε αυτό το τερματικό χωρίς να την εμφανίσετε. Χρησιμοποιήστε το `~/.agentmemory/secret` μόνο για το μυστικό που δημιουργήθηκε αυτόματα.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

@@ -373,7 +373,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` سرور کی صحت، فراہم کنندہ، embedding mode، capture delivery اور بحالی دکھاتا ہے۔ محفوظ REST درخواست میں سرور کا راز درکار ہے۔ مقررہ `AGENTMEMORY_SECRET` استعمال کریں؛ ورنہ بنایا گیا مقامی راز پڑھیں۔
+`status` سرور کی صحت، فراہم کنندہ، embedding mode، capture delivery اور بحالی دکھاتا ہے۔ محفوظ REST درخواست میں سرور کا راز درکار ہے۔
+
+اگر آپ نے سرور کے لیے `AGENTMEMORY_SECRET` مقرر کیا ہے، چاہے صرف `~/.agentmemory/.env` میں، تو اسی قدر کو اس ٹرمینل میں بھی دکھائے بغیر مقرر کریں۔ `~/.agentmemory/secret` صرف خودکار طور پر بنائے گئے راز کے لیے استعمال کریں۔
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -570,7 +572,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 
 Hermes، OpenClaw، Pi اور Oh My Pi connectors بطور طے شدہ مقامی انضمام اور skills نصب کرتے ہیں؛ MCP کو `--with-mcp` سے شامل کریں۔ دوسرے ہوسٹس پر `npx skills add rohitg00/agentmemory` سے skills نصب کریں۔
 
-ان چند ایجنٹس کے لیے جنہیں skills CLI ابھی کَوَر نہیں کرتا (Zed v1.3.x اور اس سے نیچے)، خود 18 SKILL.md فائلیں ایجنٹ کی نیٹیو اسکل ڈائرکٹری میں رکھیں؛ وہی فارمیٹ ہر جگہ کام کرتا ہے۔
+دستی تنصیب کے لیے [`plugin/skills/`](../plugin/skills/) سے ہر منتخب اسکل کا پورا ذیلی فولڈر ایجنٹ کی اسکل ڈائرکٹری میں کاپی کریں۔ اس میں `SKILL.md` اور اس میں درج تمام متعلقہ فائلیں، مثلاً [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md)، بھی شامل رکھیں۔
 
 #### معیاری MCP بلاک
 
@@ -1158,6 +1160,8 @@ EMBEDDING_PROVIDER=local
 پورٹ `3111` پر 149 اینڈ پوائنٹس۔ REST API ڈیفالٹ کے طور پر `127.0.0.1` سے bind ہوتا ہے۔ محفوظ اینڈ پوائنٹس کو `Authorization: Bearer <secret>` درکار ہے، اور mesh sync اینڈ پوائنٹس کو دونوں peers پر واضح طور پر سیٹ کیا گیا `AGENTMEMORY_SECRET` درکار ہے۔
 
 توثیق بطور طے شدہ فعال ہے۔ `AGENTMEMORY_SECRET` مقرر نہ ہو تو CLI پہلی بار بے ترتیب راز `~/.agentmemory/secret` میں محفوظ کرتا ہے اور منتخب ڈیٹا ڈائریکٹری کے `secret` میں اس کی نقل رکھتا ہے؛ اجازت `0600` ہوتی ہے۔ ساتھ آنے والے کلائنٹس مقامی رابطے میں اس اصل فائل کو ترجیح دیتے ہیں اور محفوظ راز صرف loopback URL کو بھیجتے ہیں۔ واضح `AGENTMEMORY_SECRET` مقدم ہے؛ دور کے کلائنٹس اسے environment میں مقرر کریں۔ Docker اپنا راز بناتا ہے۔
+
+اگر آپ نے سرور کے لیے `AGENTMEMORY_SECRET` مقرر کیا ہے، چاہے صرف `~/.agentmemory/.env` میں، تو اسی قدر کو اس ٹرمینل میں بھی دکھائے بغیر مقرر کریں۔ `~/.agentmemory/secret` صرف خودکار طور پر بنائے گئے راز کے لیے استعمال کریں۔
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

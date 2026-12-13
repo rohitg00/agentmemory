@@ -367,7 +367,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` แสดงสุขภาพเซิร์ฟเวอร์ ผู้ให้บริการ โหมด embedding การส่ง capture และการกู้คืน คำขอ REST ที่ป้องกันไว้ต้องใช้รหัสลับเซิร์ฟเวอร์ ใช้ `AGENTMEMORY_SECRET` ที่ตั้งไว้ หรืออ่านรหัสลับในเครื่องที่ระบบสร้างหากยังไม่ได้ตั้ง
+`status` แสดงสุขภาพเซิร์ฟเวอร์ ผู้ให้บริการ โหมด embedding การส่ง capture และการกู้คืน คำขอ REST ที่ป้องกันไว้ต้องใช้รหัสลับเซิร์ฟเวอร์
+
+หากคุณตั้งค่า `AGENTMEMORY_SECRET` สำหรับเซิร์ฟเวอร์ไว้ แม้จะตั้งไว้เฉพาะใน `~/.agentmemory/.env` ให้ตั้งค่าเดียวกันในเทอร์มินัลนี้โดยไม่แสดงค่าบนหน้าจอ ใช้ `~/.agentmemory/secret` เฉพาะเมื่อระบบสร้างรหัสลับให้โดยอัตโนมัติ
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -560,7 +562,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 
 ตัวเชื่อมต่อ Hermes, OpenClaw, Pi และ Oh My Pi ติดตั้งการเชื่อมต่อ native และ skills ตามค่าเริ่มต้น เพิ่ม MCP ด้วย `--with-mcp` ส่วน host อื่นใช้ `npx skills add rohitg00/agentmemory` เพื่อติดตั้ง skills ได้
 
-สำหรับ agent ไม่กี่ตัวที่ skills CLI ยังไม่ครอบคลุม (Zed v1.3.x และเก่ากว่า) ให้วางไฟล์ SKILL.md ทั้ง 18 ไฟล์ลงใน native skill directory ของ agent นั้นด้วยตัวเอง รูปแบบเดียวกันนี้ใช้ได้ทุกที่
+หากติดตั้งด้วยตนเอง ให้คัดลอกโฟลเดอร์ย่อยทั้งโฟลเดอร์ของแต่ละสกิลที่ต้องการจาก [`plugin/skills/`](../plugin/skills/) ไปยังไดเรกทอรีสกิลของเอเจนต์ รวมทั้ง `SKILL.md` และไฟล์ที่อ้างถึง เช่น [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md)
 
 #### Standard MCP block
 
@@ -1154,6 +1156,8 @@ EMBEDDING_PROVIDER=local
 149 endpoint บนพอร์ต `3111` REST API จะ bind กับ `127.0.0.1` โดย default endpoint ที่ป้องกันไว้ต้องมี `Authorization: Bearer <secret>` และ endpoint ของ mesh sync ต้องตั้งค่า `AGENTMEMORY_SECRET` ไว้อย่างชัดเจนทั้งสองฝั่ง
 
 เปิดการยืนยันตัวตนตามค่าเริ่มต้น หากไม่ตั้ง `AGENTMEMORY_SECRET` CLI จะสร้างรหัสลับสุ่มครั้งแรกที่ `~/.agentmemory/secret` และคัดลอกไปยัง `secret` ในไดเรกทอรีข้อมูลที่เลือก โดยใช้สิทธิ์ `0600` ไคลเอนต์ที่รวมมาจะอ่านไฟล์หลักนี้ก่อนเมื่อเชื่อมต่อในเครื่อง และส่งรหัสลับที่บันทึกไว้เฉพาะ URL แบบ loopback ค่า `AGENTMEMORY_SECRET` ที่ระบุเองมีลำดับความสำคัญสูงกว่า ไคลเอนต์ระยะไกลต้องตั้งผ่าน environment ส่วน Docker สร้างรหัสลับของตนเอง
+
+หากคุณตั้งค่า `AGENTMEMORY_SECRET` สำหรับเซิร์ฟเวอร์ไว้ แม้จะตั้งไว้เฉพาะใน `~/.agentmemory/.env` ให้ตั้งค่าเดียวกันในเทอร์มินัลนี้โดยไม่แสดงค่าบนหน้าจอ ใช้ `~/.agentmemory/secret` เฉพาะเมื่อระบบสร้างรหัสลับให้โดยอัตโนมัติ
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

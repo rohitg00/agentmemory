@@ -33,12 +33,14 @@ real answer, never a cue to invent past work.
 3. Use `observationCount` as the recorded count. Each session can include
    `firstPrompt` and an optional `summary`. A structured summary can carry
    `title`, `keyDecisions` and `filesModified`. Handle missing summaries.
-4. If the user needs highlights, fetch observations separately. Use
-   `memory_recall` with the same project, agent filter and
-   `targetLayer: "observation"`. Only show hits matching the selected session ID.
-   With authorized personal REST access, use
-   `GET /agentmemory/observations?sessionId=<id>` for exact session records.
-   Keep any requested `agentId` filter and encode all query values.
+4. For highlights, prefer `GET /agentmemory/observations?sessionId=<id>`
+   with authorized personal REST access. Use the full session ID, keep any
+   requested `agentId` filter and encode all query values.
+5. If exact lookup is unavailable, use `memory_recall` with the same project,
+   agent filter and `targetLayer: "observation"`. Keep only hits matching the
+   full session ID. Disclose that highlights may be incomplete. Recall has no
+   session filter, so other sessions can fill the result limit even when the
+   selected session has matching observations.
 
 ## Anti-patterns
 

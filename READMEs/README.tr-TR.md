@@ -373,7 +373,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` sunucu sağlığını, sağlayıcıları, embedding modunu, kayıt teslimini ve kurtarmayı gösterir. Korumalı REST istekleri sunucu sırrını gerektirir. Ayarladıysanız kendi `AGENTMEMORY_SECRET` değerinizi kullanın; aksi hâlde üretilen yerel sırrı okuyun:
+`status` sunucu sağlığını, sağlayıcıları, embedding modunu, kayıt teslimini ve kurtarmayı gösterir. Korumalı REST istekleri sunucu sırrını gerektirir.
+
+Sunucu için `AGENTMEMORY_SECRET` değerini yalnızca `~/.agentmemory/.env` dosyasında ayarlamış olsanız bile bu terminalde de aynı değeri ekrana yazdırmadan ayarlayın. `~/.agentmemory/secret` dosyasını yalnızca otomatik oluşturulan sır için kullanın.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -575,7 +577,7 @@ Bu, `agentmemory connect <agent>`'ı **tamamlayıcı** niteliktedir:
 - `agentmemory connect <agent>` genellikle MCP yapılandırmasını yazar. Hermes, OpenClaw, Pi ve Oh My Pi varsayılan olarak yerel entegrasyonu ve becerileri kurar; MCP için `--with-mcp` kullanılır.
 - `npx skills add rohitg00/agentmemory`, yerel becerileri paketlenmemiş ajanlara beceri kurar. Hermes, OpenClaw, Pi ve Oh My Pi için bu adımı atlayın; bağlayıcıları becerileri zaten kurar.
 
-skills CLI'sinin henüz kapsamadığı birkaç ajan için (Zed v1.3.x ve altı), 18 SKILL.md dosyasını ajanın yerel skill dizinine kendiniz bırakın; aynı format her yerde çalışır.
+Elle kurulum için seçtiğiniz her skill’in alt dizinini [`plugin/skills/`](../plugin/skills/) dizininden ajanın skill dizinine tüm içeriğiyle kopyalayın. `SKILL.md` ve içinde bağlantı verilen [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md) gibi dosyaları da dahil edin.
 
 #### Standart MCP bloğu
 
@@ -1151,8 +1153,9 @@ Tam [`.env.example`](../.env.example) sağlayıcıları, kayıt filtrelerini, sa
 
 `3111` portunda 149 endpoint. REST API, varsayılan olarak `127.0.0.1`'e bağlanır. Korumalı endpoint'ler `Authorization: Bearer <secret>` gerektirir ve mesh sync endpoint'leri her iki peer'da da açıkça ayarlanmış bir `AGENTMEMORY_SECRET` gerektirir.
 
-**Kimlik doğrulama varsayılan olarak açıktır.** `AGENTMEMORY_SECRET` ayarlanmamışsa CLI ilk başlatmada `~/.agentmemory/secret` dosyasında `0600` izinleriyle rastgele bir sır oluşturur ve seçilen veri dizinine de kopyalar. Paketli istemciler yerel sunucuya bağlanırken buradan okur; secret yalnız loopback URL’lerine (`localhost`, `127.0.0.0/8`, `::1`) gönderilir. Uzak istemciler secret’ı kendi ortamında sağlamalıdır. Docker self-host ve `deploy/` kendi secret’larını üretir. API’yi elle çağırmak için:
+**Kimlik doğrulama varsayılan olarak açıktır.** `AGENTMEMORY_SECRET` ayarlanmamışsa CLI ilk başlatmada `~/.agentmemory/secret` dosyasında `0600` izinleriyle rastgele bir sır oluşturur ve seçilen veri dizinine de kopyalar. Paketli istemciler yerel sunucuya bağlanırken buradan okur; secret yalnız loopback URL’lerine (`localhost`, `127.0.0.0/8`, `::1`) gönderilir. Uzak istemciler secret’ı kendi ortamında sağlamalıdır. Docker self-host ve `deploy/` kendi secret’larını üretir.
 
+Sunucu için `AGENTMEMORY_SECRET` değerini yalnızca `~/.agentmemory/.env` dosyasında ayarlamış olsanız bile bu terminalde de aynı değeri ekrana yazdırmadan ayarlayın. `~/.agentmemory/secret` dosyasını yalnızca otomatik oluşturulan sır için kullanın.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

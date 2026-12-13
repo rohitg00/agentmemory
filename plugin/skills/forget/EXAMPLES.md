@@ -27,15 +27,32 @@ For mixed results, state the actual count and any failed or missing IDs.
 
 User: "Delete everything from the throwaway spike session."
 
-Explain that this tool deletes selected durable memories only. A relevance
-search limited to 20 results cannot enumerate all session data, and observation
-IDs are not accepted as durable-memory IDs. Do not claim complete erasure.
-For a whole-session request, verify the scope of `POST /agentmemory/forget`
-with the user first. Confirm the session and its associated observations and
-summary before using the session-wide operation. For a single observation send
-the confirmed session ID and a nonempty `observationIds` array. If no eligible
-IDs were found, stop without making a request.
-Lessons have a separate `memory_lesson_delete` operation.
+A session may contain records from multiple agents. Only with authorization
+to inspect all agents in personal REST, verify the session and fetch its
+complete inventory.
+
+```text
+GET /agentmemory/sessions?q=7f3a9c21&agentId=*
+GET /agentmemory/observations?sessionId=7f3a9c21&agentId=*
+```
+
+Stop if either lookup is unavailable or the observation list is incomplete.
+If the response contains three observations and `total: 3`, ask for
+confirmation using the actual returned IDs and redacted titles.
+
+> Delete session `7f3a9c21` in project `app`, its summary “Spike results”
+> and all three observations across agents?
+>
+> - Codex (1) · `obs_a` “Start spike”
+> - Claude Code (1) · `obs_b` “Run tests”
+> - Unassigned (1) · `obs_c` “Record results”
+>
+> Saved memories and lessons will remain.
+
+Only after explicit confirmation of the unchanged inventory, send
+`POST /agentmemory/forget` with `{"sessionId":"7f3a9c21"}`. For a selection,
+send only the confirmed IDs in a **nonempty** `observationIds` array with
+the session ID. An empty array also triggers whole-session deletion.
 
 ## User declines
 

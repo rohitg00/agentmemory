@@ -41,7 +41,9 @@ records. Omitting `team` selects that caller's private workspace. Personal
    `session` for more detail. Use `exclude` with passage IDs to avoid repeats.
    Lexical ranking works without a model. Hybrid requires an embedding worker.
 4. **Record an authorized decision.** Reuse the same `eventId` and payload for
-   retries of that event. Use a fresh ID for a new decision.
+   retries by the same principal in the same scope. Without an `eventId`,
+   retrying creates a new record even after deletion. Use a fresh ID for a
+   new decision.
 
    ```text
    workspace_save {"project":"release","team":"atlas","eventId":"billing-37","session":"review","messages":[{"role":"user","content":"Keep monthly billing for the pilot."}]}
@@ -54,6 +56,10 @@ records. Omitting `team` selects that caller's private workspace. Personal
    replacement does not restore the previous version or remove backups.
 
 ### Scheduled handoff
+
+For different principals, use the same `team` and `project` on every call.
+The coordinator needs the team's `schedule` grant and the worker needs `run`.
+For a private job, omit `team` and use the same principal and project throughout.
 
 1. An authorized coordinator uses `workspace_schedule` with a stable `eventId`,
    an instruction in `content`, absolute Unix millisecond `runAt` and `expiresAt`,

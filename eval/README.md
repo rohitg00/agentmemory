@@ -49,11 +49,11 @@ The query timeout, questions and evidence budget stay the same.
 Use `--adapter` to select one workspace mode in an individual suite. Use
 `--adapters` with a comma-separated list for LongMemEval retrieval or the
 coding fixture. After building, setting up the pinned engine and caching
-the LongMemEval, LoCoMo and ATM datasets, try the following. The final
+the [LongMemEval](#longmemeval), LoCoMo and ATM datasets, try the following. The final
 estimate can download the entire enterprise archive on first use.
 
 ```sh
-npm run eval:longmemeval -- --data eval/data/longmemeval/longmemeval_s_cleaned.json --adapters bm25,workspace-session --k 5
+npm run eval:longmemeval -- --data ~/datasets/longmemeval/longmemeval_s_cleaned.json --adapters bm25,workspace-session --k 5
 npm run eval:locomo -- --offline --mock --adapter workspace-session
 npm run eval:atmbench -- --offline --adapter workspace-session
 npm run eval:enterpriseragbench -- --estimate --adapter workspace-session

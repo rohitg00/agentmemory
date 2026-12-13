@@ -375,7 +375,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` מציג את מצב השרת, הספקים, מצב ה-embeddings, מסירת התצפיות והשחזור. בקשות REST מוגנות דורשות את סוד השרת. השתמשו ב-`AGENTMEMORY_SECRET` שהגדרתם; אחרת טענו את הסוד המקומי שנוצר:
+`status` מציג את מצב השרת, הספקים, מצב ה-embeddings, מסירת התצפיות והשחזור. בקשות REST מוגנות דורשות את סוד השרת.
+
+אם הגדרתם את `AGENTMEMORY_SECRET` עבור השרת, גם אם רק בקובץ `~/.agentmemory/.env`, הגדירו את אותו ערך גם במסוף הזה בלי להציג אותו. השתמשו בקובץ `~/.agentmemory/secret` רק עבור הסוד שנוצר אוטומטית.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -577,7 +579,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 - `agentmemory connect <agent>` בדרך כלל כותב את הגדרות MCP. ‏Hermes, OpenClaw, Pi ו-Oh My Pi מתקינים כברירת מחדל אינטגרציה מובנית ו-skills; להפעלת MCP השתמשו ב-`--with-mcp`.
 - `npx skills add rohitg00/agentmemory` מתקין skills לסוכנים שאין להם skills מובנים בחבילה. דלגו על שלב זה עבור Hermes, OpenClaw, Pi ו-Oh My Pi; המחברים שלהם כבר מתקינים את ה-skills.
 
-לכמה מהסוכנים שה-CLI של skills עדיין לא מכסה (Zed v1.3.x ומטה), שימו את 18 קבצי ה-SKILL.md בעצמכם תחת תיקיית ה-skills המובנית של הסוכן; אותו פורמט עובד בכל מקום.
+להתקנה ידנית, העתיקו מ־[`plugin/skills/`](../plugin/skills/) לתיקיית ה־skills של הסוכן את כל תיקיית המשנה של כל skill שבחרתם, כולל `SKILL.md` והקבצים שהוא מפנה אליהם, כמו [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
 
 #### בלוק MCP סטנדרטי
 
@@ -1153,7 +1155,9 @@ EMBEDDING_PROVIDER=local
 
 149 endpoints בפורט `3111`. ה-REST API נקשר ל-`127.0.0.1` כברירת מחדל. endpoints מוגנים דורשים `Authorization: Bearer <secret>`, ו-endpoints של mesh sync דורשים `AGENTMEMORY_SECRET` מוגדר באופן מפורש בשני ה-peers.
 
-**אימות (Authentication) פעיל כברירת מחדל.** אם `AGENTMEMORY_SECRET` לא מוגדר, בהפעלה הראשונה ה-CLI יוצר סוד אקראי ב-`~/.agentmemory/secret` עם הרשאות `0600`, ומעתיק אותו גם לתיקיית הנתונים שנבחרה. כל לקוח מצורף קורא אותו משם כשהוא מדבר עם שרת מקומי: ה-CLI, המציג, ה-hooks תחת `plugin/scripts`, שרת ה-MCP וה-shim `@agentmemory/mcp`, התצורות שנכתבות על ידי `agentmemory connect`, והאינטגרציות המצורפות של OpenCode, Pi, OpenClaw, Hermes וה-filesystem-watcher. ה-secret המאוחסן נשלח רק ל-URLs של loopback (`localhost`, `127.0.0.0/8`, `::1`). `AGENTMEMORY_SECRET` מפורש גובר תמיד, ולקוחות מרוחקים עדיין צריכים אותו מוגדר. Docker וה-entrypoints של `deploy/` כבר מייצרים ומייצאים את ה-secret שלהם. כדי לקרוא ל-API ביד:
+**אימות (Authentication) פעיל כברירת מחדל.** אם `AGENTMEMORY_SECRET` לא מוגדר, בהפעלה הראשונה ה-CLI יוצר סוד אקראי ב-`~/.agentmemory/secret` עם הרשאות `0600`, ומעתיק אותו גם לתיקיית הנתונים שנבחרה. כל לקוח מצורף קורא אותו משם כשהוא מדבר עם שרת מקומי: ה-CLI, המציג, ה-hooks תחת `plugin/scripts`, שרת ה-MCP וה-shim `@agentmemory/mcp`, התצורות שנכתבות על ידי `agentmemory connect`, והאינטגרציות המצורפות של OpenCode, Pi, OpenClaw, Hermes וה-filesystem-watcher. ה-secret המאוחסן נשלח רק ל-URLs של loopback (`localhost`, `127.0.0.0/8`, `::1`). `AGENTMEMORY_SECRET` מפורש גובר תמיד, ולקוחות מרוחקים עדיין צריכים אותו מוגדר. Docker וה-entrypoints של `deploy/` כבר מייצרים ומייצאים את ה-secret שלהם.
+
+אם הגדרתם את `AGENTMEMORY_SECRET` עבור השרת, גם אם רק בקובץ `~/.agentmemory/.env`, הגדירו את אותו ערך גם במסוף הזה בלי להציג אותו. השתמשו בקובץ `~/.agentmemory/secret` רק עבור הסוד שנוצר אוטומטית.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

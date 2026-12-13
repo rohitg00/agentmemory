@@ -369,7 +369,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` mostra a saúde do servidor e os provedores e embeddings ativos. Salve uma memória de teste e confirme a pesquisa:
+`status` mostra a saúde do servidor e os provedores e embeddings ativos. Salve uma memória de teste e confirme a pesquisa.
+
+Se você definiu `AGENTMEMORY_SECRET` para o servidor, mesmo que apenas em `~/.agentmemory/.env`, defina o mesmo valor neste terminal sem exibi-lo. Use `~/.agentmemory/secret` somente para o segredo gerado automaticamente.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -566,7 +568,7 @@ Isso é **complementar** a `agentmemory connect <agent>`:
 - `agentmemory connect <agent>` normalmente grava a configuração MCP. Hermes, OpenClaw, Pi e Oh My Pi instalam a integração nativa e as skills incluídas por padrão; MCP é opcional com `--with-mcp`.
 - `npx skills add rohitg00/agentmemory` instala skills para agentes que não as incluem nativamente. Pule esta etapa para Hermes, OpenClaw, Pi e Oh My Pi: seus conectores já instalam as skills.
 
-Para os poucos agentes que o CLI de skills ainda não cobre (Zed v1.3.x e anteriores), coloque você mesmo os 18 arquivos SKILL.md no diretório nativo de skills do agente; o mesmo formato funciona em todo lugar.
+Para instalar manualmente, copie de [`plugin/skills/`](../plugin/skills/) para o diretório de skills do agente a subpasta completa de cada skill escolhida, incluindo `SKILL.md` e os arquivos referenciados, como [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
 
 #### Bloco MCP padrão
 
@@ -1158,7 +1160,9 @@ A referência completa está em [`.env.example`](../.env.example): credenciais, 
 
 149 endpoints na porta `3111`. A REST API faz bind em `127.0.0.1` por padrão. Endpoints protegidos exigem `Authorization: Bearer <secret>`, e endpoints de mesh sync exigem um `AGENTMEMORY_SECRET` explicitamente definido em ambos os peers.
 
-**A autenticação vem ativada por padrão.** Quando `AGENTMEMORY_SECRET` não está definida na shell nem em `~/.agentmemory/.env`, a CLI gera um segredo aleatório na primeira execução em `~/.agentmemory/secret` e grava uma cópia chamada `secret` no diretório de dados selecionado, com permissões `0600`. Todos os clientes empacotados o leem de lá ao falar com um servidor local: CLI, viewer, hooks em `plugin/scripts`, servidor MCP e shim `@agentmemory/mcp`, configurações escritas por `agentmemory connect` e integrações empacotadas de OpenCode, Pi, OpenClaw, Hermes e filesystem-watcher. O secret armazenado só é enviado para URLs de loopback (`localhost`, `127.0.0.0/8`, `::1`). Um `AGENTMEMORY_SECRET` explícito sempre prevalece, e clientes remotos precisam ter o secret definido em seu ambiente. Deploys self-hosted com Docker baseados no repositório e os entrypoints de `deploy/` geram e exportam seu próprio secret. Para chamar a API manualmente:
+**A autenticação vem ativada por padrão.** Quando `AGENTMEMORY_SECRET` não está definida na shell nem em `~/.agentmemory/.env`, a CLI gera um segredo aleatório na primeira execução em `~/.agentmemory/secret` e grava uma cópia chamada `secret` no diretório de dados selecionado, com permissões `0600`. Todos os clientes empacotados o leem de lá ao falar com um servidor local: CLI, viewer, hooks em `plugin/scripts`, servidor MCP e shim `@agentmemory/mcp`, configurações escritas por `agentmemory connect` e integrações empacotadas de OpenCode, Pi, OpenClaw, Hermes e filesystem-watcher. O secret armazenado só é enviado para URLs de loopback (`localhost`, `127.0.0.0/8`, `::1`). Um `AGENTMEMORY_SECRET` explícito sempre prevalece, e clientes remotos precisam ter o secret definido em seu ambiente. Deploys self-hosted com Docker baseados no repositório e os entrypoints de `deploy/` geram e exportam seu próprio secret.
+
+Se você definiu `AGENTMEMORY_SECRET` para o servidor, mesmo que apenas em `~/.agentmemory/.env`, defina o mesmo valor neste terminal sem exibi-lo. Use `~/.agentmemory/secret` somente para o segredo gerado automaticamente.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

@@ -369,7 +369,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` toont de serverstatus en de actieve providers en embeddings. Sla een testherinnering op en controleer de zoekfunctie:
+`status` toont de serverstatus en de actieve providers en embeddings. Sla een testherinnering op en controleer de zoekfunctie.
+
+Als je `AGENTMEMORY_SECRET` voor de server hebt ingesteld, ook als dat alleen in `~/.agentmemory/.env` was, stel dan in deze terminal dezelfde waarde in zonder die weer te geven. Gebruik `~/.agentmemory/secret` alleen voor het automatisch gegenereerde geheim.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -564,7 +566,7 @@ Dit is **complementair** aan `agentmemory connect <agent>`:
 - `agentmemory connect <agent>` schrijft normaal de MCP-configuratie. Hermes, OpenClaw, Pi en Oh My Pi installeren standaard hun native integratie en meegeleverde skills; MCP is optioneel met `--with-mcp`.
 - `npx skills add rohitg00/agentmemory` installeert skills voor agents zonder meegeleverde native skills. Sla deze stap over voor Hermes, OpenClaw, Pi en Oh My Pi: hun connectors installeren de skills al.
 
-Voor de paar agents die de skills-CLI nog niet dekt (Zed v1.3.x en lager), plaats je de 18 SKILL.md-bestanden zelf in de native skills-map van de agent; hetzelfde formaat werkt overal.
+Kopieer bij handmatige installatie voor elke gewenste skill de volledige submap uit [`plugin/skills/`](../plugin/skills/) naar de skills-map van de agent, inclusief `SKILL.md` en de bestanden waarnaar dit verwijst, zoals [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
 
 #### Standaard MCP-blok
 
@@ -1154,7 +1156,9 @@ De volledige referentie staat in [`.env.example`](../.env.example), met provider
 
 149 endpoints op poort `3111`. De REST API bindt standaard aan `127.0.0.1`. Beschermde endpoints vereisen `Authorization: Bearer <secret>`, en mesh-sync-endpoints vereisen een expliciet ingestelde `AGENTMEMORY_SECRET` op beide peers.
 
-**Authenticatie staat standaard aan.** Als `AGENTMEMORY_SECRET` niet in de shell of in `~/.agentmemory/.env` staat, maakt de CLI bij de eerste start een willekeurig secret in `~/.agentmemory/secret` en een kopie met de naam `secret` in de geselecteerde gegevensmap, met bestandsmodus `0600`. Elke gebundelde client leest het daar wanneer die met een lokale server communiceert: de CLI, viewer, hooks onder `plugin/scripts`, MCP-server en `@agentmemory/mcp`-shim, configs geschreven door `agentmemory connect`, en de gebundelde OpenCode-, Pi-, OpenClaw-, Hermes- en filesystem-watcher-integraties. Het opgeslagen secret wordt alleen verstuurd naar loopback-URL's (`localhost`, `127.0.0.0/8`, `::1`). Een expliciete `AGENTMEMORY_SECRET` wint altijd, en externe clients hebben het secret in hun omgeving nodig. Docker self-host deployments vanuit de repository en de `deploy/`-entrypoints genereren en exporteren hun eigen secret. Zo roep je de API handmatig aan:
+**Authenticatie staat standaard aan.** Als `AGENTMEMORY_SECRET` niet in de shell of in `~/.agentmemory/.env` staat, maakt de CLI bij de eerste start een willekeurig secret in `~/.agentmemory/secret` en een kopie met de naam `secret` in de geselecteerde gegevensmap, met bestandsmodus `0600`. Elke gebundelde client leest het daar wanneer die met een lokale server communiceert: de CLI, viewer, hooks onder `plugin/scripts`, MCP-server en `@agentmemory/mcp`-shim, configs geschreven door `agentmemory connect`, en de gebundelde OpenCode-, Pi-, OpenClaw-, Hermes- en filesystem-watcher-integraties. Het opgeslagen secret wordt alleen verstuurd naar loopback-URL's (`localhost`, `127.0.0.0/8`, `::1`). Een expliciete `AGENTMEMORY_SECRET` wint altijd, en externe clients hebben het secret in hun omgeving nodig. Docker self-host deployments vanuit de repository en de `deploy/`-entrypoints genereren en exporteren hun eigen secret.
+
+Als je `AGENTMEMORY_SECRET` voor de server hebt ingesteld, ook als dat alleen in `~/.agentmemory/.env` was, stel dan in deze terminal dezelfde waarde in zonder die weer te geven. Gebruik `~/.agentmemory/secret` alleen voor het automatisch gegenereerde geheim.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

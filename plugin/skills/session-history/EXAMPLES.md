@@ -26,6 +26,16 @@ and the recorded decision. To continue, substitute the exact returned cursor.
 memory_sessions {"project":"app","limit":1,"cursor":"RETURNED_CURSOR"}
 ```
 
+## Highlights for one session
+
+With authorized personal REST access, request
+`GET /agentmemory/observations?sessionId=7f3a9c21`, preserving any requested
+`agentId` filter. If only ranked recall is available and all hits belong to
+other sessions, report the limitation.
+
+> The session recorded 14 observations. The search returned only other
+> sessions, so I couldn't verify additional highlights.
+
 ## No observations
 
 If a session has `observationCount: 0`, show the session and say there are

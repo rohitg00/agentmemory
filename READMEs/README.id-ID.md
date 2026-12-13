@@ -371,7 +371,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` menampilkan kesehatan server, penyedia, mode embedding, pengiriman capture, dan pemulihan. Permintaan REST yang dilindungi memerlukan rahasia server. Gunakan `AGENTMEMORY_SECRET` yang dikonfigurasi atau baca rahasia lokal yang dibuat otomatis jika tidak disetel.
+`status` menampilkan kesehatan server, penyedia, mode embedding, pengiriman capture, dan pemulihan. Permintaan REST yang dilindungi memerlukan rahasia server.
+
+Jika Anda menetapkan `AGENTMEMORY_SECRET` untuk server, meskipun hanya di `~/.agentmemory/.env`, tetapkan nilai yang sama di terminal ini tanpa menampilkannya. Gunakan `~/.agentmemory/secret` hanya untuk rahasia yang dibuat secara otomatis.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -568,7 +570,7 @@ Ini **melengkapi** `agentmemory connect <agent>`:
 
 Konektor Hermes, OpenClaw, Pi, dan Oh My Pi memasang integrasi native serta skill secara default; MCP bersifat opt-in lewat `--with-mcp`. Untuk host lain, pasang skill dengan `npx skills add rohitg00/agentmemory`.
 
-Untuk sedikit agen yang belum dicakup CLI skills (Zed v1.3.x ke bawah), letakkan sendiri 18 file SKILL.md di bawah direktori skill native agen tersebut; format yang sama bekerja di mana saja.
+Untuk instalasi manual, salin seluruh subdirektori setiap skill yang dipilih dari [`plugin/skills/`](../plugin/skills/) ke direktori skill agen, termasuk `SKILL.md` dan berkas yang dirujuknya seperti [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
 
 #### Blok MCP standar
 
@@ -1168,6 +1170,8 @@ Referensi lengkap ada di [`.env.example`](../.env.example), termasuk penyedia, f
 149 endpoint di port `3111`. REST API terbind ke `127.0.0.1` secara default. Endpoint yang terlindungi membutuhkan `Authorization: Bearer <secret>`, dan endpoint mesh sync membutuhkan `AGENTMEMORY_SECRET` yang diset secara eksplisit di kedua peer.
 
 Autentikasi aktif secara default. Jika `AGENTMEMORY_SECRET` tidak disetel, CLI membuat rahasia acak saat pertama dijalankan di `~/.agentmemory/secret` dan menyalinnya ke `secret` dalam direktori data terpilih, dengan mode `0600`. Klien bawaan mengutamakan file kanonis ini untuk koneksi lokal dan hanya mengirim rahasia tersimpan ke URL loopback. `AGENTMEMORY_SECRET` eksplisit selalu diutamakan; klien remote harus mengaturnya melalui environment. Deployment Docker membuat rahasianya sendiri.
+
+Jika Anda menetapkan `AGENTMEMORY_SECRET` untuk server, meskipun hanya di `~/.agentmemory/.env`, tetapkan nilai yang sama di terminal ini tanpa menampilkannya. Gunakan `~/.agentmemory/secret` hanya untuk rahasia yang dibuat secara otomatis.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

@@ -373,7 +373,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` ukazuje zdraví serveru, poskytovatele, režim embeddingů, doručování záznamů a obnovu. Chráněné REST požadavky vyžadují secret serveru. Pokud používáte vlastní `AGENTMEMORY_SECRET`, použijte stejnou hodnotu; jinak načtěte automaticky vygenerovaný lokální secret:
+`status` ukazuje zdraví serveru, poskytovatele, režim embeddingů, doručování záznamů a obnovu. Chráněné REST požadavky vyžadují secret serveru.
+
+Pokud jste pro server nastavili `AGENTMEMORY_SECRET`, byť jen v souboru `~/.agentmemory/.env`, nastavte stejnou hodnotu i v tomto terminálu bez vypsání na obrazovku. Soubor `~/.agentmemory/secret` použijte pouze pro automaticky vygenerovaný klíč.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -575,7 +577,7 @@ Toto je **doplňkové** k `agentmemory connect <agent>`:
 - `agentmemory connect <agent>` obvykle zapisuje konfiguraci MCP. Hermes, OpenClaw, Pi a Oh My Pi standardně instalují nativní integraci a skills; MCP zapnete pomocí `--with-mcp`.
 - `npx skills add rohitg00/agentmemory` instaluje skills pro agenty bez přibalených nativních skills. U Hermes, OpenClaw, Pi a Oh My Pi tento krok vynechte; skills už instaluje jejich konektor.
 
-Pro těch několik agentů, které CLI skills ještě nepokrývá (Zed v1.3.x a nižší), vložte 18 souborů SKILL.md do nativního adresáře skills agenta sami; stejný formát funguje všude.
+Při ruční instalaci zkopírujte z [`plugin/skills/`](../plugin/skills/) do adresáře skills agenta celý podadresář každé vybrané dovednosti včetně `SKILL.md` a souborů, na které odkazuje, například [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
 
 #### Standardní blok MCP
 
@@ -1152,7 +1154,9 @@ EMBEDDING_PROVIDER=local
 
 149 endpointů na portu `3111`. REST API se ve výchozím stavu váže na `127.0.0.1`. Chráněné endpointy vyžadují `Authorization: Bearer <secret>`, a endpointy pro mesh sync vyžadují explicitně nastavené `AGENTMEMORY_SECRET` na obou stranách.
 
-**Autentizace je ve výchozím stavu zapnutá.** Pokud `AGENTMEMORY_SECRET` není nastaveno, CLI při prvním spuštění vygeneruje náhodný secret v `~/.agentmemory/secret` s oprávněním `0600` a zkopíruje jej také do vybraného datového adresáře. Všichni zabalení klienti jej načítají odtud při komunikaci s lokálním serverem: CLI, viewer, hooks v `plugin/scripts`, server MCP a shim `@agentmemory/mcp`, konfigurace zapsané pomocí `agentmemory connect` a zabalené integrace OpenCode, Pi, OpenClaw, Hermes a filesystem-watcher. Uložený secret se odesílá pouze na loopback URL (`localhost`, `127.0.0.0/8`, `::1`). Výslovně nastavená `AGENTMEMORY_SECRET` má vždy přednost a vzdálení klienti ji musí mít ve svém prostředí. Self-host nasazení Dockeru z repozitáře a entrypointy `deploy/` generují a exportují vlastní secret. Pro ruční volání API:
+**Autentizace je ve výchozím stavu zapnutá.** Pokud `AGENTMEMORY_SECRET` není nastaveno, CLI při prvním spuštění vygeneruje náhodný secret v `~/.agentmemory/secret` s oprávněním `0600` a zkopíruje jej také do vybraného datového adresáře. Všichni zabalení klienti jej načítají odtud při komunikaci s lokálním serverem: CLI, viewer, hooks v `plugin/scripts`, server MCP a shim `@agentmemory/mcp`, konfigurace zapsané pomocí `agentmemory connect` a zabalené integrace OpenCode, Pi, OpenClaw, Hermes a filesystem-watcher. Uložený secret se odesílá pouze na loopback URL (`localhost`, `127.0.0.0/8`, `::1`). Výslovně nastavená `AGENTMEMORY_SECRET` má vždy přednost a vzdálení klienti ji musí mít ve svém prostředí. Self-host nasazení Dockeru z repozitáře a entrypointy `deploy/` generují a exportují vlastní secret.
+
+Pokud jste pro server nastavili `AGENTMEMORY_SECRET`, byť jen v souboru `~/.agentmemory/.env`, nastavte stejnou hodnotu i v tomto terminálu bez vypsání na obrazovku. Soubor `~/.agentmemory/secret` použijte pouze pro automaticky vygenerovaný klíč.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

@@ -13,15 +13,22 @@ The user wants to resume work. Optional cwd override: $ARGUMENTS
 memory_sessions {"project":"app","limit":20}
 ```
 
-Choose the most recent matching session by its `cwd` and project. If its
-`summary.concepts` includes `refresh rotation`, try a focused follow-up.
+Choose the most recent matching session by its `cwd` and project. With
+authorized personal REST access, inspect its observations first using
+`GET /agentmemory/observations?sessionId=<id>`. Encode the full session ID
+and preserve any requested `agentId` filter.
+
+If exact lookup is unavailable, use a concept from the summary for partial
+evidence.
 
 ```text
 memory_recall {"project":"app","query":"refresh rotation","targetLayer":"observation","limit":10}
 ```
 
-Preserve any requested `agentId` in both calls. Include only results with
-the chosen `sessionId` when reconstructing that session.
+Keep the same project and agent filters. `memory_recall` has no session filter.
+Other sessions can fill the result limit. Use only hits with the chosen
+`sessionId` and disclose that the search cannot establish the session’s
+complete state, even if no hits remain.
 
 ## Why
 
@@ -45,9 +52,8 @@ gets mistaken for this one. Never invent observations for an empty session.
    have only a short string or no summary. Use `firstPrompt` when present
    to identify the task, without inferring its outcome.
 4. Surface a genuinely unresolved question first. Inspect later observations
-   before treating a question mark as an open decision. When authorized,
-   `GET /agentmemory/observations?sessionId=<id>` retrieves the exact session
-   via personal REST. Preserve any requested `agentId` in the query.
+   from the exact session before treating a question as open. If you have
+   only partial recall, say which decisions you could not verify.
 5. Check current files and state before recommending a next step. A scheduled
    workspace job requires its own claim and lease check. Never resume a job
    from a personal session summary alone.

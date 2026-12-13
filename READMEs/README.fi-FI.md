@@ -373,7 +373,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` näyttää palvelimen tilan, palveluntarjoajat, upotustilan, havaintojen toimituksen ja palautumisen. Suojatut REST-pyynnöt tarvitsevat palvelimen salaisuuden. Käytä omaa `AGENTMEMORY_SECRET`-arvoa, jos se on asetettu; muutoin lue luotu paikallinen salaisuus:
+`status` näyttää palvelimen tilan, palveluntarjoajat, upotustilan, havaintojen toimituksen ja palautumisen. Suojatut REST-pyynnöt tarvitsevat palvelimen salaisuuden.
+
+Jos olet asettanut palvelimelle muuttujan `AGENTMEMORY_SECRET` vaikka vain tiedostossa `~/.agentmemory/.env`, aseta sama arvo myös tässä päätteessä tulostamatta sitä. Käytä tiedostoa `~/.agentmemory/secret` vain automaattisesti luotua salaisuutta varten.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -575,7 +577,7 @@ Tämä täydentää komentoa `agentmemory connect <agent>`:
 - `agentmemory connect <agent>` kirjoittaa tavallisesti MCP-asetukset. Hermes, OpenClaw, Pi ja Oh My Pi asentavat oletuksena natiivin integraation ja taidot; MCP otetaan käyttöön valinnalla `--with-mcp`.
 - `npx skills add rohitg00/agentmemory` asentaa taidot agenteille, joilla ei ole mukana tulevia natiiveja taitoja. Ohita tämä vaihe Hermesin, OpenClaw’n, Pi:n ja Oh My Pi:n kohdalla; niiden liittimet asentavat taidot jo.
 
-Niille harvoille agenteille, joita skills-CLI ei vielä kata (Zed v1.3.x ja vanhemmat), pudota 18 SKILL.md-tiedostoa agentin natiiviin taitohakemistoon itse; sama formaatti toimii kaikkialla.
+Kun asennat taitoja käsin, kopioi jokaisen valitun taidon koko alihakemisto hakemistosta [`plugin/skills/`](../plugin/skills/) agentin taitohakemistoon. Ota mukaan `SKILL.md` ja kaikki sen linkittämät tiedostot, kuten [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
 
 #### Standardi MCP-lohko
 
@@ -1152,7 +1154,9 @@ Täydellinen [`.env.example`](../.env.example) kattaa palveluntarjoajat, tallenn
 
 149 endpointia portissa `3111`. REST-rajapinta sitoutuu oletuksena osoitteeseen `127.0.0.1`. Suojatut endpointit vaativat `Authorization: Bearer <secret>`, ja mesh-synkronointiendpointit vaativat nimenomaisesti asetetun `AGENTMEMORY_SECRET`-arvon molemmilla vertaisilla.
 
-**Autentikointi on oletuksena päällä.** Jos `AGENTMEMORY_SECRET` puuttuu, CLI luo ensimmäisellä käynnistyksellä satunnaisen salaisuuden tiedostoon `~/.agentmemory/secret` oikeuksilla `0600` ja kopioi sen myös valittuun datahakemistoon. Kaikki mukana toimitetut asiakkaat lukevat salaisuuden sieltä käyttäessään paikallista palvelinta: CLI, katseluohjelma, `plugin/scripts`-hakemiston hookit, MCP-palvelin ja `@agentmemory/mcp`-shim, `agentmemory connect` -komennon luomat asetukset sekä mukana toimitetut OpenCode-, Pi-, OpenClaw-, Hermes- ja filesystem-watcher-integraatiot. Tallennettu salaisuus lähetetään vain loopback-osoitteisiin (`localhost`, `127.0.0.0/8`, `::1`). Nimenomainen `AGENTMEMORY_SECRET` voittaa aina, ja etäasiakkaiden on asetettava salaisuus ympäristöönsä. Repositorion Docker-itseylläpitokäyttöönotot ja `deploy/`-entrypointit luovat ja vievät oman salaisuutensa. Rajapinnan manuaalinen kutsu:
+**Autentikointi on oletuksena päällä.** Jos `AGENTMEMORY_SECRET` puuttuu, CLI luo ensimmäisellä käynnistyksellä satunnaisen salaisuuden tiedostoon `~/.agentmemory/secret` oikeuksilla `0600` ja kopioi sen myös valittuun datahakemistoon. Kaikki mukana toimitetut asiakkaat lukevat salaisuuden sieltä käyttäessään paikallista palvelinta: CLI, katseluohjelma, `plugin/scripts`-hakemiston hookit, MCP-palvelin ja `@agentmemory/mcp`-shim, `agentmemory connect` -komennon luomat asetukset sekä mukana toimitetut OpenCode-, Pi-, OpenClaw-, Hermes- ja filesystem-watcher-integraatiot. Tallennettu salaisuus lähetetään vain loopback-osoitteisiin (`localhost`, `127.0.0.0/8`, `::1`). Nimenomainen `AGENTMEMORY_SECRET` voittaa aina, ja etäasiakkaiden on asetettava salaisuus ympäristöönsä. Repositorion Docker-itseylläpitokäyttöönotot ja `deploy/`-entrypointit luovat ja vievät oman salaisuutensa.
+
+Jos olet asettanut palvelimelle muuttujan `AGENTMEMORY_SECRET` vaikka vain tiedostossa `~/.agentmemory/.env`, aseta sama arvo myös tässä päätteessä tulostamatta sitä. Käytä tiedostoa `~/.agentmemory/secret` vain automaattisesti luotua salaisuutta varten.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

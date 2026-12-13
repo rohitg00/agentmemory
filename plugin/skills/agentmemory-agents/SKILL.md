@@ -36,10 +36,18 @@ plugins or hooks capture events. Verify each part the user requested.
 - For a separate skill installation run `npx skills add rohitg00/agentmemory`
   and choose the intended host and skills. Verify an installed skill opens its
   local support files. This does not start the server or grant tool access.
-- Hermes, OpenClaw, Pi and Oh My Pi bundle skills and native memory. Add
-  `--with-mcp` to their connector for the wider toolset. Reload Pi with
-  `/reload` or restart OMP, then run `/agentmemory-status`. Re-run a native
-  connector after moving the installation so paths stay current.
+- Hermes and OpenClaw bundle skills and native memory. The optional MCP
+  connection bypasses native profile filters and can reach other profiles'
+  records on the backend. Add `--with-mcp` only with the user's approval
+  for a trusted, intentionally shared backend.
+- After moving the installation, reconnect the native plugin. Hermes and
+  OpenClaw preserve existing MCP entries on reconnect. If the entry still
+  points to the old path, review its settings and any local customizations.
+  Preview `agentmemory connect <name> --with-mcp --force --dry-run` and get
+  approval before dropping `--dry-run` to replace the entry.
+- Pi and Oh My Pi bundle skills and native memory. Add `--with-mcp` for
+  additional tools. Reload Pi with `/reload` or restart OMP, then run
+  `/agentmemory-status`.
 - For capture, check the specific host's supported hooks. For example,
   `agentmemory connect dsh --with-hooks` activates the bundled DSH plugin
   after restart. Cursor's lifecycle hooks come from its enabled plugin,

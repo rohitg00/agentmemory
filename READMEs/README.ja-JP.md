@@ -371,7 +371,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` はヘルス、プロバイダー、埋め込み、キャプチャ配送、復旧状態を表示します。保護された REST リクエストにはサーバーのシークレットが必要です。明示的な `AGENTMEMORY_SECRET` を使うか、未設定なら生成されたローカルシークレットを読み込みます。
+`status` はヘルス、プロバイダー、埋め込み、キャプチャ配送、復旧状態を表示します。保護された REST リクエストにはサーバーのシークレットが必要です。
+
+サーバーの `AGENTMEMORY_SECRET` を設定した場合は、設定先が `~/.agentmemory/.env` だけでも、この端末で値を表示せずに同じ値を設定してください。`~/.agentmemory/secret` は自動生成されたシークレットにのみ使用します。
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -568,7 +570,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 
 Hermes、OpenClaw、Pi、Oh My Pi のコネクターはネイティブ統合と skills を標準でインストールします。MCP は `--with-mcp` で追加します。それ以外のホストでは `npx skills add rohitg00/agentmemory` で skills を追加できます。
 
-skills CLI がまだカバーしていない少数のエージェント(Zed v1.3.x 以前)では、18 個の SKILL.md ファイルをエージェントのネイティブ skill ディレクトリに自分で置いてください。同じフォーマットがどこでも動きます。
+手動でインストールする場合は、[`plugin/skills/`](../plugin/skills/) から必要なスキルのサブディレクトリを丸ごとエージェントのスキルディレクトリにコピーします。`SKILL.md` と、そこから参照される [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md) などのファイルも含めてください。
 
 #### 標準的な MCP ブロック
 
@@ -1167,6 +1169,8 @@ EMBEDDING_PROVIDER=local
 ポート `3111` 上の 149 エンドポイント。REST API はデフォルトで `127.0.0.1` にバインドします。保護されたエンドポイントは `Authorization: Bearer <secret>` を要求し、mesh sync エンドポイントは両ピアで明示的に設定された `AGENTMEMORY_SECRET` を要求します。
 
 認証はデフォルトで有効です。`AGENTMEMORY_SECRET` が未設定なら、CLI は初回起動時にランダムなシークレットを `~/.agentmemory/secret` に保存し、選択したデータディレクトリの `secret` にも複製します。権限は `0600` です。同梱クライアントはローカル接続時にこの共通ファイルを優先し、保存されたシークレットを送るのはループバック URL だけです。明示的な `AGENTMEMORY_SECRET` が優先され、リモート接続には環境変数で指定します。Docker デプロイは独自のシークレットを生成します。
+
+サーバーの `AGENTMEMORY_SECRET` を設定した場合は、設定先が `~/.agentmemory/.env` だけでも、この端末で値を表示せずに同じ値を設定してください。`~/.agentmemory/secret` は自動生成されたシークレットにのみ使用します。
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

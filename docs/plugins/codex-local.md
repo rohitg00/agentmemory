@@ -142,6 +142,11 @@ or refresh them even with MCP already configured. Preview with `--dry-run`.
 Reserve `--force` for replacing the agentmemory MCP entry after reviewing any
 custom settings.
 
+If the package moves, inspect `~/.codex/hooks.json` before reconnecting.
+Remove only the AgentMemory handlers pointing to the old `plugin/scripts/`
+path. The installer replaces handlers for the current path only, so stale
+commands can fail or capture an event twice.
+
 After publishing the selected runtime and shim versions, run:
 
 ```sh

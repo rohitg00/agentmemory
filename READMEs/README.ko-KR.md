@@ -369,7 +369,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status`는 서버 상태, 프로바이더와 임베딩 모드, 캡처 전달, 복구 상태를 표시합니다. 보호된 REST 요청에는 서버 비밀값이 필요합니다. 설정한 `AGENTMEMORY_SECRET`을 사용하거나, 미설정 시 생성된 로컬 비밀값을 읽으세요.
+`status`는 서버 상태, 프로바이더와 임베딩 모드, 캡처 전달, 복구 상태를 표시합니다. 보호된 REST 요청에는 서버 비밀값이 필요합니다.
+
+서버의 `AGENTMEMORY_SECRET` 값을 `~/.agentmemory/.env` 파일에만 설정했더라도 이 터미널에도 같은 값을 화면에 표시하지 않고 설정하세요. `~/.agentmemory/secret` 파일은 자동 생성된 비밀값에만 사용하세요.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -566,7 +568,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 
 Hermes, OpenClaw, Pi, Oh My Pi 커넥터는 기본적으로 네이티브 통합과 스킬을 설치합니다. MCP는 `--with-mcp`로 추가합니다. 다른 호스트에서는 `npx skills add rohitg00/agentmemory`로 스킬을 설치할 수 있습니다.
 
-skill CLI가 아직 다루지 않는 일부 에이전트(Zed v1.3.x 이하)의 경우, 18개의 SKILL.md 파일을 에이전트의 네이티브 skill 디렉터리에 직접 넣으십시오. 동일한 형식이 어디서나 동작합니다.
+수동으로 설치하려면 [`plugin/skills/`](../plugin/skills/)에서 필요한 각 스킬의 하위 디렉터리 전체를 에이전트의 스킬 디렉터리로 복사하세요. `SKILL.md` 파일과 여기에서 참조하는 [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md) 등의 파일을 모두 포함하세요.
 
 #### 표준 MCP 블록
 
@@ -1166,6 +1168,8 @@ EMBEDDING_PROVIDER=local
 포트 `3111`의 엔드포인트 149개. REST API는 기본적으로 `127.0.0.1`에 바인딩됩니다. 보호된 엔드포인트는 `Authorization: Bearer <secret>`을 요구하며, mesh sync 엔드포인트는 양쪽 피어 모두에 `AGENTMEMORY_SECRET`이 명시적으로 설정되어 있어야 합니다.
 
 인증은 기본적으로 활성화됩니다. `AGENTMEMORY_SECRET`이 없으면 CLI가 처음 시작할 때 임의의 비밀값을 `~/.agentmemory/secret`에 저장하고 선택한 데이터 디렉터리의 `secret`에도 복사합니다. 권한은 `0600`입니다. 번들 클라이언트는 로컬 연결 시 이 공통 파일을 우선하며 저장된 비밀값은 루프백 URL에만 보냅니다. 명시적인 `AGENTMEMORY_SECRET`이 우선하고 원격 클라이언트는 환경 변수로 설정해야 합니다. Docker 배포는 자체 비밀값을 생성합니다.
+
+서버의 `AGENTMEMORY_SECRET` 값을 `~/.agentmemory/.env` 파일에만 설정했더라도 이 터미널에도 같은 값을 화면에 표시하지 않고 설정하세요. `~/.agentmemory/secret` 파일은 자동 생성된 비밀값에만 사용하세요.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

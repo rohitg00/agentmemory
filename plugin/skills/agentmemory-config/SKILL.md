@@ -56,8 +56,12 @@ Restart each affected process after changing its configuration.
 - Basic keyword recall requires no model key. Enable `EMBEDDING_PROVIDER=local`
   for on-device embeddings after a model download. Remote embedding providers
   can receive the text they embed.
-- A key alone does not select an LLM. `AGENTMEMORY_LLM_PROVIDER` selects a
-  provider. `AGENTMEMORY_ALLOW_AGENT_SDK=true` enables an SDK fallback.
+- A key alone does not select an LLM. Set `AGENTMEMORY_LLM_PROVIDER` to
+  choose one. With no selection, `AGENTMEMORY_ALLOW_AGENT_SDK=true` enables
+  the Claude Agent SDK only if no chat key remains unclaimed by the embedding
+  provider. If an unclaimed key is present, LLM features stay off until you
+  select a provider. To use the SDK in that case, keep the opt-in and set
+  `AGENTMEMORY_LLM_PROVIDER=agent-sdk`.
   Summaries, consolidation and reflection can send session excerpts to the
   configured provider. Per-observation LLM compression also needs
   `AGENTMEMORY_AUTO_COMPRESS=true`.

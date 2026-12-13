@@ -371,7 +371,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` hiển thị sức khỏe máy chủ, nhà cung cấp, chế độ embedding, chuyển giao capture và phục hồi. REST được bảo vệ cần bí mật của máy chủ. Dùng `AGENTMEMORY_SECRET` đã cấu hình hoặc đọc bí mật cục bộ được tạo nếu chưa đặt.
+`status` hiển thị sức khỏe máy chủ, nhà cung cấp, chế độ embedding, chuyển giao capture và phục hồi. REST được bảo vệ cần bí mật của máy chủ.
+
+Nếu bạn đã đặt `AGENTMEMORY_SECRET` cho máy chủ, dù chỉ trong `~/.agentmemory/.env`, hãy đặt cùng giá trị đó trong terminal này mà không hiển thị ra màn hình. Chỉ dùng `~/.agentmemory/secret` cho khóa bí mật được tạo tự động.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -568,7 +570,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 
 Connector Hermes, OpenClaw, Pi và Oh My Pi mặc định cài tích hợp native cùng skill; MCP là tùy chọn qua `--with-mcp`. Với host khác, cài skill bằng `npx skills add rohitg00/agentmemory`.
 
-Với một số ít agent mà CLI skills chưa hỗ trợ (Zed v1.3.x và thấp hơn), hãy tự đặt 18 file SKILL.md vào thư mục skill gốc của agent đó; cùng một định dạng hoạt động ở mọi nơi.
+Để cài đặt thủ công, hãy sao chép nguyên thư mục con của từng skill đã chọn từ [`plugin/skills/`](../plugin/skills/) vào thư mục skill của agent, bao gồm `SKILL.md` và các tệp được liên kết trong đó như [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
 
 #### Block MCP chuẩn
 
@@ -1163,6 +1165,8 @@ Tham chiếu đầy đủ ở [`.env.example`](../.env.example), gồm nhà cung
 149 endpoint trên port `3111`. REST API bind vào `127.0.0.1` theo mặc định. Các endpoint được bảo vệ cần `Authorization: Bearer <secret>`, và các endpoint mesh sync cần `AGENTMEMORY_SECRET` được đặt rõ ràng trên cả hai phía.
 
 Xác thực bật mặc định. Nếu chưa đặt `AGENTMEMORY_SECRET`, CLI tạo bí mật ngẫu nhiên lần đầu tại `~/.agentmemory/secret` và sao chép vào `secret` trong thư mục dữ liệu đã chọn, với quyền `0600`. Client đi kèm ưu tiên tệp chính này khi kết nối cục bộ và chỉ gửi bí mật đã lưu đến URL loopback. `AGENTMEMORY_SECRET` đặt tường minh luôn được ưu tiên; client từ xa phải đặt qua biến môi trường. Triển khai Docker tạo bí mật riêng.
+
+Nếu bạn đã đặt `AGENTMEMORY_SECRET` cho máy chủ, dù chỉ trong `~/.agentmemory/.env`, hãy đặt cùng giá trị đó trong terminal này mà không hiển thị ra màn hình. Chỉ dùng `~/.agentmemory/secret` cho khóa bí mật được tạo tự động.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then

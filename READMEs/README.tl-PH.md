@@ -371,7 +371,9 @@ curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-Ipinapakita ng `status` ang server health, provider, embedding mode, capture delivery, at recovery. Kailangan ng server secret ang protected REST requests. Gamitin ang naka-configure na `AGENTMEMORY_SECRET` o basahin ang generated local secret kung wala nito.
+Ipinapakita ng `status` ang server health, provider, embedding mode, capture delivery, at recovery. Kailangan ng server secret ang protected REST requests.
+
+Kung nagtakda ka ng `AGENTMEMORY_SECRET` para sa server, kahit sa `~/.agentmemory/.env` lang, itakda rin ang parehong halaga sa terminal na ito nang hindi ito ipinapakita. Gamitin lang ang `~/.agentmemory/secret` para sa awtomatikong ginawang secret.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
@@ -568,7 +570,7 @@ Ito ay **komplementaryo** sa `agentmemory connect <agent>`:
 
 Ini-install ng Hermes, OpenClaw, Pi, at Oh My Pi connectors ang native integration at skills bilang default; idagdag ang MCP gamit ang `--with-mcp`. Sa ibang host, mag-install ng skills gamit ang `npx skills add rohitg00/agentmemory`.
 
-Para sa ilang agent na hindi pa saklaw ng skills CLI (Zed v1.3.x pababa), ilagay mo mismo ang 18 SKILL.md file sa ilalim ng native skill directory ng agent; gumagana ang parehong format kahit saan.
+Para sa manu-manong pag-install, kopyahin ang buong subfolder ng bawat napiling skill mula sa [`plugin/skills/`](../plugin/skills/) papunta sa skill directory ng agent, kasama ang `SKILL.md` at mga file na naka-link dito, tulad ng [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
 
 #### Standard na MCP Block
 
@@ -1163,6 +1165,8 @@ Nasa [`.env.example`](../.env.example) ang buong reference, kasama ang provider,
 149 na endpoint sa port `3111`. Nagbibind ang REST API sa `127.0.0.1` bilang default. Kinakailangan ng mga protected endpoint ang `Authorization: Bearer <secret>`, at kinakailangan ng mga mesh sync endpoint ang tahasang naka-set na `AGENTMEMORY_SECRET` sa dalawang peer.
 
 Naka-on ang authentication bilang default. Kapag walang `AGENTMEMORY_SECRET`, gumagawa ang CLI ng random secret sa unang start sa `~/.agentmemory/secret` at kinokopya sa `secret` ng napiling data directory, na may mode `0600`. Inuuna ng bundled clients ang canonical file sa local connection at ipinapadala lang ang naka-save na secret sa loopback URL. Mas mataas ang prayoridad ng explicit na `AGENTMEMORY_SECRET`; dapat itong itakda ng remote clients sa environment. Gumagawa ang Docker deployment ng sarili nitong secret.
+
+Kung nagtakda ka ng `AGENTMEMORY_SECRET` para sa server, kahit sa `~/.agentmemory/.env` lang, itakda rin ang parehong halaga sa terminal na ito nang hindi ito ipinapakita. Gamitin lang ang `~/.agentmemory/secret` para sa awtomatikong ginawang secret.
 
 ```bash
 if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
