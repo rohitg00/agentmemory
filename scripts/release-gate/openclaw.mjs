@@ -241,13 +241,26 @@ try {
       finally { config.plugins.entries.agentmemory.hooks.allowConversationAccess = true; saveConfig(); }
     });
     await check(`${label}: denied prompt injection`, async () => {
-      config.plugins.entries.agentmemory.hooks.allowPromptInjection = false; saveConfig();
+      const hooks = config.plugins.entries.agentmemory.hooks;
+      hooks.allowPromptInjection = false; saveConfig();
       try {
+        const validation = await run([nativeCli, "config", "validate", "--json"], env, home, `${label}-prompt-policy`);
+        if (validation.code !== 0) {
+          const { issues } = JSON.parse(validation.output);
+          assert(issues?.length === 1 && issues[0].path === "plugins.entries.agentmemory.hooks"
+            && issues[0].message.includes("allowPromptInjection"), validation.output);
+          delete hooks.allowPromptInjection;
+          hooks.allowPromptModification = false; saveConfig();
+        }
         const denied = await turn("denied-prompt");
         assert(!denied.calls.some((call) => call.path.endsWith("smart-search")));
         assert(!JSON.stringify(denied.models).includes("COBALT-9271"));
         assert(denied.calls.some((call) => call.path.endsWith("observe") && call.status < 300));
-      } finally { delete config.plugins.entries.agentmemory.hooks.allowPromptInjection; saveConfig(); }
+      } finally {
+        delete hooks.allowPromptInjection;
+        delete hooks.allowPromptModification;
+        saveConfig();
+      }
     });
     await check(`${label}: offline fallback and restart preserve recall`, async () => {
       await stopBackend();
