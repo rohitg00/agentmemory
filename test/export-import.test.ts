@@ -6,6 +6,7 @@ vi.mock("../src/logger.js", () => ({
 
 import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { registerLessonsFunctions } from "../src/functions/lessons.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
@@ -533,6 +534,45 @@ describe("Export/Import Functions", () => {
     expect(reExported.memories.length).toBe(exported.memories.length);
   });
 
+  it("restores logs for all three target kinds and ignores orphan rows", async () => {
+    const exported = (await sdk.trigger("mem::export", {})) as ExportData;
+    exported.accessLogs = [testMemory.id, testObs.id, testLesson.id, "obs_missing", "lsn_missing"]
+      .map((memoryId) => ({ ...testAccessLog, memoryId }));
+
+    expect(await sdk.trigger("mem::import", { exportData: exported, strategy: "replace" }))
+      .toMatchObject({ success: true });
+    const logs = await kv.list<{ memoryId: string }>(KV.accessLog);
+    expect(logs.map((log) => log.memoryId).sort()).toEqual([testLesson.id, testMemory.id, testObs.id]);
+  });
+
+  it("does not attach imported logs to targets skipped because they already exist", async () => {
+    const exported = (await sdk.trigger("mem::export", {})) as ExportData;
+    exported.accessLogs = [testMemory.id, testObs.id, testLesson.id]
+      .map((memoryId) => ({ ...testAccessLog, memoryId, count: 99 }));
+    expect(await sdk.trigger("mem::import", { exportData: exported, strategy: "skip" }))
+      .toMatchObject({ success: true });
+    expect(await kv.list(KV.accessLog)).toEqual([testAccessLog]);
+  });
+
+  it("makes a restored lesson searchable even if its access log write fails", async () => {
+    await kv.delete(KV.lessons, testLesson.id);
+    registerLessonsFunctions(sdk as never, kv as never);
+    const { lesson } = await sdk.trigger("mem::lesson-save", { content: "Verify permissions" });
+    const recall = () => sdk.trigger("mem::lesson-recall", { query: "restored" });
+    expect(await recall()).toMatchObject({ lessons: [] });
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.accessLog) throw new Error("log write failed");
+      return write(scope, key, value);
+    });
+    await expect(sdk.trigger("mem::import", { exportData: {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+      memories: [], summaries: [], lessons: [{ ...lesson, content: "Restored permissions" }],
+      accessLogs: [{ ...testAccessLog, memoryId: lesson.id }],
+    } })).rejects.toThrow("log write failed");
+    expect(await recall()).toMatchObject({ lessons: [{ id: lesson.id }] });
+  });
+
   it("import rejects unsupported version", async () => {
     const exportData = {
       version: "1.0.0",
@@ -703,6 +743,41 @@ describe("Export collection pages and import", () => {
     expect(seen.sort()).toEqual(logged);
   });
 
+  it("pairs access logs with their targets across mixed collection and session pages", async () => {
+    const target = mockKV();
+    const targetSdk = mockSdk();
+    registerExportImportFunction(targetSdk as never, target as never);
+    for (let i = 0; i < 2; i++) {
+      const sessionId = `ses_${i}`;
+      await kv.set(KV.sessions, sessionId, { ...testSession, id: sessionId });
+      await kv.set(KV.observations(sessionId), `obs_${i}`, { ...testObs, id: `obs_${i}`, sessionId });
+      await kv.set(KV.lessons, `lsn_${i}`, { ...testLesson, id: `lsn_${i}` });
+      for (const memoryId of [`obs_${i}`, `lsn_${i}`]) {
+        await kv.set(KV.accessLog, memoryId, { ...testAccessLog, memoryId });
+      }
+    }
+
+    for (let i = 0; i < 2; i++) {
+      const page = (await sdk.trigger("mem::export", {
+        collections: "sessions,lessons,accessLogs", maxSessions: 1, offset: i,
+        collectionLimit: 1, collectionOffset: i,
+      })) as ExportData;
+      expect(page.accessLogs?.map((log) => log.memoryId).sort()).toEqual([`lsn_${i}`, `obs_${i}`]);
+      expect(page.collectionPagination?.hasMore).toBe(i === 0);
+      expect(page.pagination?.hasMore).toBe(i === 0);
+      expect(await targetSdk.trigger("mem::import", { exportData: page, strategy: "merge" }))
+        .toMatchObject({ success: true });
+    }
+    const logs = await target.list<{ memoryId: string }>(KV.accessLog);
+    expect(logs.map((log) => log.memoryId).sort()).toEqual(["lsn_0", "lsn_1", "obs_0", "obs_1"]);
+
+    const first = (await sdk.trigger("mem::export", { maxSessions: 1 })) as ExportData;
+    expect(first.accessLogs?.map((log) => log.memoryId).sort())
+      .toEqual(["lsn_0", "lsn_1", ...logged, "obs_0"]);
+    const lessons = (await sdk.trigger("mem::export", { collections: "lessons,accessLogs" })) as ExportData;
+    expect(lessons.accessLogs?.map((log) => log.memoryId).sort()).toEqual(["lsn_0", "lsn_1"]);
+  });
+
   it("restores every access log when the pages are imported one by one", async () => {
     const target = mockKV();
     const targetSdk = mockSdk();
@@ -775,6 +850,7 @@ describe("Export collection pages and import", () => {
       collectionLimit: 3,
     })) as ExportData;
 
+    expect(page.accessLogs).toBeUndefined();
     expect(page.collectionPagination?.hasMore).toBe(false);
   });
 });

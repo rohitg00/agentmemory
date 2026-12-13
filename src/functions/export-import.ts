@@ -96,13 +96,13 @@ const EXPORT_COLLECTIONS: ReadonlyArray<readonly [keyof ExportData, string]> = [
   ["routines", KV.routines],
   ["signals", KV.signals],
   ["checkpoints", KV.checkpoints],
-  ["accessLogs", KV.accessLog],
 ];
 
 const EXPORT_COLLECTION_NAMES: ReadonlySet<string> = new Set([
   "sessions",
   "memories",
   "summaries",
+  "accessLogs",
   ...EXPORT_COLLECTIONS.map(([field]) => field),
 ]);
 
@@ -216,22 +216,32 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       if (!budget.fits(profiles)) return refuse("profiles");
 
       const partial = collectionLimit !== undefined || selection !== undefined;
-      const exportedMemoryIds = new Set(memories.map((m) => m.id));
-      const accessLogsFor = (rows: AccessLogExport[]): AccessLogExport[] => {
-        collectionTotals["accessLogs"] = rows.length;
-        if (!isSelected("accessLogs")) return [];
-        return rows.filter((row) => exportedMemoryIds.has(row.memoryId));
-      };
       const collections: Partial<ExportData> = {};
       for (const [field, scope] of EXPORT_COLLECTIONS) {
         const rows = await collectAll<unknown>(kv, scope);
-        const items =
-          field === "accessLogs" && partial
-            ? accessLogsFor(rows as AccessLogExport[])
-            : sliceCollection(field, rows);
+        const items = sliceCollection(field, rows);
         if (items.length === 0) continue;
         if (!budget.fits(items, field)) return refuse(field);
         (collections as Record<string, unknown>)[field] = items;
+      }
+
+      // Access logs travel with their targets so each page can be restored independently.
+      const logs = await collectAll<AccessLogExport>(kv, KV.accessLog);
+      collectionTotals["accessLogs"] = logs.length;
+      if (isSelected("accessLogs") && logs.length) {
+        let pageLogs = logs;
+        if (partial || paginatedSessions.length < allSessions.length) {
+          const targets = new Set(memories.map((m) => m.id));
+          for (const lesson of collections.lessons ?? []) targets.add(lesson.id);
+          for (const bucket of Object.values(observations)) {
+            for (const obs of bucket) targets.add(obs.id);
+          }
+          pageLogs = logs.filter((log) => targets.has(log.memoryId));
+        }
+        if (pageLogs.length) {
+          if (!budget.fits(pageLogs, "accessLogs")) return refuse("accessLogs");
+          collections.accessLogs = pageLogs;
+        }
       }
 
       const exportData: ExportData = {
@@ -428,7 +438,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         }
       }
       const rowKeys: Record<string, string> = { summaries: "sessionId", profiles: "project", accessLogs: "memoryId" };
-      for (const section of ["sessions", "memories", "summaries", "profiles", ...EXPORT_COLLECTIONS.map(([field]) => field)] as const) {
+      for (const section of ["sessions", "memories", "summaries", "profiles", "accessLogs", ...EXPORT_COLLECTIONS.map(([field]) => field)] as const) {
         const rows = importData[section];
         if (rows !== undefined && !Array.isArray(rows)) {
           return { success: false, error: `${section} must be an array` };
@@ -454,6 +464,19 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         skipped: 0,
         sourceTruncated: 0,
         sourceOmitted: 0,
+      };
+
+      const logsByTarget = new Map(importData.accessLogs?.map((log) => [log.memoryId, log]));
+      const restoreAccessLog = async (id: string) => {
+        const log = logsByTarget.get(id);
+        if (!log) return;
+        await withKeyedLock(`mem:access:${id}`, async () => {
+          if (strategy === "skip" && await kv.get(KV.accessLog, id)) {
+            stats.skipped++;
+            return;
+          }
+          await kv.set(KV.accessLog, id, normalizeAccessLog(log));
+        });
       };
 
       const replaceSessions = strategy === "replace" ? await kv.list<Session>(KV.sessions) : [];
@@ -612,6 +635,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             await indexObservationSession(kv, o.id, sessionId).catch(() => {});
             stats.observations++;
             indexObs.push(o);
+            await restoreAccessLog(o.id);
           });
         }
 
@@ -655,6 +679,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             stats.memories++;
             if (memory.isLatest === false) unindexMemory(memory.id);
             else indexMems.set(memory, getSearchIndex().watchRevision(memory.id));
+            await restoreAccessLog(memory.id);
           }),
         );
 
@@ -787,9 +812,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
                 if (existing) { stats.skipped++; return; }
               }
               await kv.set(KV.lessons, lesson.id, lesson);
+              await restoreAccessLog(lesson.id);
             }),
-          );
-          resetLessonIndex();
+          ).finally(resetLessonIndex);
         }
         if (importData.insights) {
           await runChunked(importData.insights, async (insight) => {
@@ -798,25 +823,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.insights, insight.id, insight);
-          });
-        }
-        if (importData.accessLogs) {
-          const memoryIds = new Set<string>(
-            importData.memories.map((m) => m.id),
-          );
-          await runChunked(importData.accessLogs, async (raw) => {
-            const log = normalizeAccessLog(raw);
-            if (!log.memoryId || !memoryIds.has(log.memoryId)) return;
-            if (strategy === "skip") {
-              const existing = await kv
-                .get(KV.accessLog, log.memoryId)
-                .catch(() => null);
-              if (existing) {
-                stats.skipped++;
-                return;
-              }
-            }
-            await kv.set(KV.accessLog, log.memoryId, log);
           });
         }
       } finally {
