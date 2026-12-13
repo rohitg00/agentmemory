@@ -14,7 +14,7 @@ import { registerExportImportFunction } from "../src/functions/export-import.js"
 import { recordAccess } from "../src/functions/access-tracker.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
-import { applyUpdateOps } from "../src/state/kv.js";
+import { applyUpdateOps, StateKV } from "../src/state/kv.js";
 import { lookupObservationSession, unindexObservationSession } from "../src/state/obs-index.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
@@ -29,7 +29,7 @@ import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerCaptureFunctions } from "../src/functions/capture.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
-import { getSearchIndex, rebuildKeywordIndex, registerSearchFunction, setEmbeddingProvider, setVectorIndex, stopKeywordRebuildRetry } from "../src/functions/search.js";
+import { getSearchIndex, markKeywordRebuildPending, rebuildKeywordIndex, registerSearchFunction, setEmbeddingProvider, setVectorIndex, stopKeywordRebuildRetry } from "../src/functions/search.js";
 import { VectorIndex } from "../src/state/vector-index.js";
 import type {
   Session,
@@ -2542,6 +2542,166 @@ describe("Export/Import Functions", () => {
 
   const restoredState = { ...archiveState, state: "restored" as const, revision: 2, auditId: "aud_return" };
   const restoredBackup = { ...archiveBackup, archiveStates: [restoredState] };
+
+  it("marks reverse relations partial before and during the initial keyword rebuild", async () => {
+    const { registerMcpEndpoints } = await import("../src/mcp/server.js");
+    const sdk = mockSdk();
+    const store = mockKV();
+    const id = archivedMemory.id;
+    const peer = { ...testMemory, relatedIds: [id] };
+    await store.set(KV.memories, id, archivedMemory);
+    await store.set(KV.memories, peer.id, peer);
+    await store.set(KV.restoredMemoryStates, id, restoredState);
+    sdk.registerFunction("state::list_keys", ({ scope }: { scope: string }) => store.listKeys(scope));
+    sdk.registerFunction("state::get", ({ scope, key }: { scope: string; key: string }) => store.get(scope, key));
+    sdk.registerFunction("state::set", ({ scope, key, value }: { scope: string; key: string; value: unknown }) =>
+      store.set(scope, key, value));
+    const kv = new StateKV(sdk as never, { backend: "file" });
+    registerRelationsFunction(sdk as never, kv);
+    markKeywordRebuildPending();
+    registerMcpEndpoints(sdk as never, kv);
+    const read = async (memoryId: string) => {
+      const res = await sdk.trigger("mcp::tools::call", {
+        headers: {}, body: { name: "memory_relations", arguments: { memoryId, maxHops: 1 } },
+      });
+      expect(res.status_code).toBe(200);
+      return JSON.parse(res.body.content[0].text);
+    };
+    const pending = await read(id);
+    let signal!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { signal = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const get = kv.get.bind(kv);
+    kv.get = async (scope, key) => {
+      if (scope === KV.memories && key === peer.id) {
+        kv.get = get;
+        signal();
+        await gate;
+      }
+      return get(scope, key);
+    };
+    const rebuilding = rebuildKeywordIndex(kv);
+    let during;
+    try {
+      await started;
+      during = await read(id);
+      expect((await read(peer.id)).results).toMatchObject([{ memory: { id } }]);
+    } finally {
+      release();
+      await rebuilding;
+    }
+    for (const page of [pending, during]) expect(page).toEqual({ partial: true, results: [] });
+    for (const [from, to] of [[id, peer.id], [peer.id, id]]) {
+      const complete = await read(from);
+      expect(complete.partial).toBeUndefined();
+      expect(complete.results).toMatchObject([{ memory: { id: to } }]);
+    }
+  });
+
+  it("reads only linked memories at one hop and tolerates an unrelated read failure", async () => {
+    const { kv, sdk, load } = passiveStore();
+    const id = archivedMemory.id;
+    expect(await load({ ...restoredBackup, memories: [archivedMemory, testMemory] })).toMatchObject({ success: true });
+    for (let n = 0; n < 9_998; n++) {
+      const key = "mem_unrelated_" + n;
+      await kv.set(KV.memories, key, { ...testMemory, id: key });
+    }
+    const gets: string[] = [];
+    let scans = 0;
+    let fail = "";
+    sdk.registerFunction("state::list_keys", ({ scope }: { scope: string }) => {
+      if (scope === KV.memories) scans++;
+      return kv.listKeys(scope);
+    });
+    sdk.registerFunction("state::get", ({ scope, key }: { scope: string; key: string }) => {
+      if (scope === KV.memories) {
+        gets.push(key);
+        if (key === fail) throw Error("unrelated read");
+      }
+      return kv.get(scope, key);
+    });
+    sdk.registerFunction("state::set", ({ scope, key, value }: { scope: string; key: string; value: unknown }) =>
+      kv.set(scope, key, value));
+    const file = new StateKV(sdk as never, { backend: "file" });
+    registerRelationsFunction(sdk as never, file);
+    expect(await sdk.trigger("mem::relate", { sourceId: id, targetId: testMemory.id,
+      type: "related", confidence: 0.82 })).toMatchObject({ success: true });
+    for (fail of ["", "mem_unrelated_457"]) {
+      gets.length = 0;
+      scans = 0;
+      const response = await sdk.trigger("mem::get-related", { memoryId: id, maxHops: 1 });
+      expect(response.results).toMatchObject([{ memory: { id: testMemory.id }, confidence: 0.82 }]);
+      expect(response.partial).toBeUndefined();
+      expect([scans, gets.length, new Set(gets).size]).toEqual([0, 2, 2]);
+    }
+  });
+
+  it.each([true, false])("looks up portable incoming links across pages and rebuild (peer first: %s)", async peerFirst => {
+    const { sdk, kv, load } = passiveStore();
+    registerRelationsFunction(sdk as never, kv as never);
+    const id = archivedMemory.id;
+    const peer = { ...testMemory, relatedIds: [id] };
+    const plain = { version: VERSION, exportedAt: peer.createdAt, sessions: [], observations: {}, summaries: [], memories: [peer] };
+    for (const input of peerFirst ? [plain, restoredBackup] : [restoredBackup, plain]) {
+      expect(await load(input)).toMatchObject({ success: true, memories: 1 });
+    }
+    const check = async () => {
+      for (const [memoryId, other] of [[id, peer.id], [peer.id, id]]) {
+        const response = await sdk.trigger("mem::get-related", { memoryId, maxHops: 1 });
+        expect(response.results).toMatchObject([{ memory: { id: other }, confidence: 0.5 }]);
+      }
+    };
+    expect(await kv.count(KV.relations)).toBe(0);
+    const list = vi.spyOn(kv, "list");
+    await check();
+    expect(list).not.toHaveBeenCalledWith(KV.memories);
+    list.mockRestore();
+    await rebuildKeywordIndex(kv as never);
+    await check();
+    await kv.set(KV.memories, peer.id, testMemory);
+    expect((await sdk.trigger("mem::get-related", { memoryId: id })).results).toEqual([]);
+    expect(await load(plain)).toMatchObject({ success: true, memories: 0 });
+    expect((await sdk.trigger("mem::get-related", { memoryId: id })).results).toEqual([]);
+  });
+
+  it("keeps verified neighbors when the restoration lookup fails", async () => {
+    const { sdk, kv, load } = passiveStore();
+    registerRelationsFunction(sdk as never, kv as never);
+    const id = archivedMemory.id;
+    await load({ ...restoredBackup, memories: [archivedMemory, testMemory] });
+    expect(await sdk.trigger("mem::relate", { sourceId: id, targetId: testMemory.id, type: "related" }))
+      .toMatchObject({ success: true });
+    const get = kv.get;
+    kv.get = async (group, key) => {
+      if (group === KV.restoredMemoryStates && key === id) throw Error("marker unavailable");
+      return get(group, key);
+    };
+    expect(await sdk.trigger("mem::get-related", { memoryId: id })).toMatchObject({
+      partial: true, results: [{ memory: { id: testMemory.id } }],
+    });
+  });
+
+  it("returns partial incoming links when one reverse candidate cannot be confirmed", async () => {
+    const { sdk, kv, load } = passiveStore();
+    registerRelationsFunction(sdk as never, kv as never);
+    const id = archivedMemory.id;
+    const peer = { ...testMemory, relatedIds: [id] };
+    const other = { ...peer, id: "mem_also_linked" };
+    await load({ ...restoredBackup, memories: [archivedMemory, peer, other] });
+    const get = kv.get;
+    kv.get = async (group, key) => {
+      if (group === KV.memories && key === peer.id) throw Error("peer unavailable");
+      return get(group, key);
+    };
+    const lookup = () => sdk.trigger("mem::get-related", { memoryId: id, maxHops: 1 });
+    expect(await lookup()).toMatchObject({ partial: true, results: [{ memory: { id: other.id } }] });
+    kv.get = get;
+    const complete = await lookup();
+    expect(complete.partial).toBeUndefined();
+    expect(complete.results).toHaveLength(2);
+    expect(await sdk.trigger("mem::forget", { memoryId: peer.id })).toMatchObject({ deleted: 1 });
+    expect((await lookup()).results).toMatchObject([{ memory: { id: other.id } }]);
+  });
 
   it.each([true, false])("rejects a new relation between two restored originals before writing (reverse: %s)", async reverse => {
     const { sdk, kv, load, save } = passiveStore();

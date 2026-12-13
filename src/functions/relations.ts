@@ -1,12 +1,14 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { Memory, MemoryRelation } from "../types.js";
 import { memoryToObservation, observationEmbedText, writeSuccessor } from "../state/memory-utils.js";
-import type { StoredRestoration } from "../state/memory-utils.js";
+import { incomingMemoryLinks, type StoredRestoration, updateMemoryLinks } from "../state/memory-utils.js";
 import { CODEX_LIFECYCLE_V2 } from "../version.js";
 import { checkCodexArchiveImport } from "./codex-archive-import.js";
 import { memoryTitleFromContent } from "./remember.js";
 import {
+  getKeywordRetryStatus,
   getSearchIndex,
+  isKeywordRebuildInProgress,
   scheduleIndexSave,
   vectorIndexAddGuarded,
   vectorIndexRemove,
@@ -115,9 +117,9 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         // the complete original, including relatedIds, is bound to its receipt.
         const cacheLink = async (memory: Memory, otherId: string) => {
           if (restored.has(memory.id) || memory.relatedIds?.includes(otherId)) return false;
-          await kv.set(KV.memories, memory.id, {
-            ...memory, relatedIds: [...(memory.relatedIds ?? []), otherId],
-          });
+          const linked = { ...memory, relatedIds: [...(memory.relatedIds ?? []), otherId] };
+          await kv.set(KV.memories, memory.id, linked);
+          updateMemoryLinks(kv, linked);
           return true;
         };
         const sourceUpdated = await cacheLink(source, data.targetId);
@@ -298,26 +300,31 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         ? Math.max(0, Math.min(1, rawMinConf))
         : 0;
 
+      let partial = false;
       const allRelations = await collectAll<MemoryRelation>(kv, KV.relations)
-        .catch(() => []);
+        .catch(() => { partial = true; return []; });
 
-      let backlinks: Map<string, string[]> | undefined;
       const visited = new Set<string>();
       const result: Array<{
         memory: Memory;
         hop: number;
         confidence: number;
       }> = [];
-      const queue: Array<{ id: string; hop: number }> = [
+      const queue: Array<{ id: string; hop: number; reverseOf?: string }> = [
         { id: data.memoryId, hop: 0 },
       ];
 
       while (queue.length > 0 && visited.size < MAX_VISITED) {
         const current = queue.shift()!;
         if (visited.has(current.id) || current.hop > maxHops) continue;
+        const memory = await kv.get<Memory>(KV.memories, current.id).catch(err => {
+          if (current.hop === 0) throw err;
+          partial = true;
+          return null;
+        });
+        if (current.reverseOf && (!Array.isArray(memory?.relatedIds) ||
+            !memory.relatedIds.includes(current.reverseOf))) continue;
         visited.add(current.id);
-
-        const memory = await kv.get<Memory>(KV.memories, current.id);
         if (!memory) continue;
 
         if (current.hop > 0) {
@@ -338,21 +345,8 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         if (current.hop >= maxHops) continue;
         // Backups and snapshots carry memory records, not the relation table.
         // On a restored original the ordinary peer holds the portable link.
-        let incoming: string[] = [];
-        if (await kv.get(KV.restoredMemoryStates, current.id)) {
-          if (!backlinks) {
-            backlinks = new Map();
-            for (const peer of await collectAll<Memory>(kv, KV.memories)) {
-              if (!Array.isArray(peer.relatedIds)) continue;
-              for (const id of peer.relatedIds) {
-                const ids = backlinks.get(id) ?? [];
-                ids.push(peer.id);
-                backlinks.set(id, ids);
-              }
-            }
-          }
-          incoming = backlinks.get(current.id) ?? [];
-        }
+        const restoration = await kv.get(KV.restoredMemoryStates, current.id)
+          .catch(() => { partial = true; return null; });
         const relatedIds = memory.relatedIds || [];
         const supersedes = memory.supersedes || [];
         const parentId = memory.parentId ? [memory.parentId] : [];
@@ -361,13 +355,16 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           .filter((r) => r.sourceId === current.id || r.targetId === current.id)
           .map((r) => (r.sourceId === current.id ? r.targetId : r.sourceId));
 
-        const allLinks = [
-          ...new Set([...relatedIds, ...supersedes, ...parentId, ...kvLinked, ...incoming]),
-        ];
-
-        for (const nextId of allLinks) {
-          if (!visited.has(nextId)) {
-            queue.push({ id: nextId, hop: current.hop + 1 });
+        const direct = new Set([...relatedIds, ...supersedes, ...parentId, ...kvLinked]);
+        for (const id of direct) {
+          if (!visited.has(id)) queue.push({ id, hop: current.hop + 1 });
+        }
+        if (restoration) {
+          if (isKeywordRebuildInProgress() || getKeywordRetryStatus().memoriesPending) partial = true;
+          for (const id of incomingMemoryLinks(kv, current.id)) {
+            if (!direct.has(id) && !visited.has(id)) {
+              queue.push({ id, hop: current.hop + 1, reverseOf: current.id });
+            }
           }
         }
       }
@@ -383,7 +380,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         memoryId: data.memoryId,
         found: result.length,
       });
-      return { results: result };
+      return { results: result, ...(partial && { partial: true }) };
     },
   );
 }

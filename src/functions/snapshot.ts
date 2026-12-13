@@ -33,7 +33,7 @@ import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingest
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
 import { checkCodexArchiveImport } from "./codex-archive-import.js";
-import type { StoredRestoration } from "../state/memory-utils.js";
+import { type StoredRestoration, updateMemoryLinks } from "../state/memory-utils.js";
 import { logger } from "../logger.js";
 // Only active originals are snapshotted. Use the same body/receipt validation as a lifecycle import.
 function snapshotRestorations(memories: Memory[], archiveStates?: CodexRestoredMemoryState[]) {
@@ -350,6 +350,7 @@ export function registerSnapshotFunction(
               const receipt = restored.get(memory.id);
               if (receipt) await kv.set(KV.restoredMemoryStates, memory.id, receipt);
               await kv.set(KV.memories, memory.id, memory);
+              updateMemoryLinks(state, memory);
               getSearchIndex().remove(memory.id);
               vectorIndexRemove(memory.id);
               memoryIds.add(memory.id);

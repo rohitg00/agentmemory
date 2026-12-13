@@ -49,7 +49,7 @@ import {
   withObservationLocation,
   unindexObservationSession,
 } from "../state/obs-index.js";
-import type { StoredRestoration } from "../state/memory-utils.js";
+import { type StoredRestoration, updateMemoryLinks } from "../state/memory-utils.js";
 import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
 import { isDeepStrictEqual } from "node:util";
@@ -1257,6 +1257,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           });
           await runChunked(memories, async (m) => {
             await kv.delete(KV.memories, m.id);
+            updateMemoryLinks(state, { id: m.id });
             getSearchIndex().remove(m.id);
             vectorIndexRemove(m.id);
           });
@@ -1558,6 +1559,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             } else {
               stats.skipped++;
             }
+            updateMemoryLinks(state, memory);
             if (memory.isLatest && needsMemoryIndexing(memory.id)) memoryIdsToIndex.push(memory.id);
             return;
           }
@@ -1565,6 +1567,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const existing = await kv.get<Memory>(KV.memories, memory.id);
             if (existing) {
               stats.skipped++;
+              if (existing.id === memory.id) updateMemoryLinks(state, existing);
               if (existing.supersedes?.length) recheckRestoredChains = true;
               if (existing.id === memory.id && existing.isLatest !== false && needsMemoryIndexing(memory.id)) {
                 memoryIdsToIndex.push(memory.id);
@@ -1578,6 +1581,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             origin: importOrigin(memory.origin, memory.createdAt),
           });
           stats.memories++;
+          updateMemoryLinks(state, memory);
           if (memory.supersedes?.length) recheckRestoredChains = true;
           if (memory.isLatest === false) unindexMemory(memory.id);
           else memoryIdsToIndex.push(memory.id);

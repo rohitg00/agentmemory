@@ -10,7 +10,7 @@ import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLay
 import { SearchIndex, type SearchIndexRevision } from '../state/search-index.js'
 import { VectorIndex } from '../state/vector-index.js'
 import type { EmbeddingProvider } from '../types.js'
-import { memoryToObservation, observationEmbedText, supersededAt, supersededButLatest } from '../state/memory-utils.js'
+import { memoryToObservation, observationEmbedText, supersededAt, supersededButLatest, updateMemoryLinks } from '../state/memory-utils.js'
 import { buildRecallResponse, type RecallFormat } from "./recall-response.js";
 import { recordAccessBatch } from './access-tracker.js'
 import { logger } from "../logger.js";
@@ -478,6 +478,8 @@ async function withCurrentMemories<T>(
         else if (row) failed.add(chunk[index])
       }
     }
+    // Reuse the boot/retry point reads, including non-latest peers.
+    if (rebuildListing) for (const row of current) updateMemoryLinks(kv, row)
     if (!rebuildListing || !failed.size) return publish(current, true)
     logger.warn("Keyword rebuild will retry unreadable memories", { count: failed.size })
     // Neither side of an unreadable chain can be classified from the partial set.

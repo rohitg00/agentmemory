@@ -7,6 +7,42 @@ import { withReentrantKeyedLock } from "./keyed-mutex.js";
 
 const MAX_DATE_MS = 8.64e15;
 
+// A restored original cannot cache the other endpoint's portable link.
+// Retain candidate IDs per store, never memory bodies. Traversal checks
+// the current peer record before following a reverse link.
+const memoryLinks = new WeakMap<StateKV, {
+  incoming: Map<string, Set<string>>;
+  outgoing: Map<string, Set<string>>;
+}>();
+
+export function updateMemoryLinks(kv: StateKV, row: Pick<Memory, "id" | "relatedIds">): void {
+  const targets = Array.isArray(row.relatedIds) ? row.relatedIds : [];
+  let index = memoryLinks.get(kv);
+  if (!index) {
+    if (!targets.length) return;
+    index = { incoming: new Map(), outgoing: new Map() };
+    memoryLinks.set(kv, index);
+  }
+  for (const id of index.outgoing.get(row.id) ?? []) {
+    const peers = index.incoming.get(id);
+    peers?.delete(row.id);
+    if (!peers?.size) index.incoming.delete(id);
+  }
+  index.outgoing.delete(row.id);
+  if (!targets.length) return;
+  const ids = new Set(targets.filter(id => typeof id === "string" && id));
+  for (const id of ids) {
+    const peers = index.incoming.get(id) ?? new Set<string>();
+    peers.add(row.id);
+    index.incoming.set(id, peers);
+  }
+  index.outgoing.set(row.id, ids);
+}
+
+export function incomingMemoryLinks(kv: StateKV, id: string): Iterable<string> {
+  return memoryLinks.get(kv)?.incoming.get(id) ?? [];
+}
+
 // A missing body alone cannot distinguish a resumable import from an interrupted forget.
 // Replace the receipt before deleting. Never retain the body in the deletion marker.
 export type StoredRestoration = CodexRestoredMemoryState | {
@@ -37,6 +73,7 @@ export function deleteMemoryUnderLock(
     }
     if (!receipt) {
       if (current) await kv.delete(scope, id);
+      if (scope === KV.memories) updateMemoryLinks(kv, { id });
       return current;
     }
     // A maintenance pass must not release a pending forget without its cleanup.
@@ -58,6 +95,7 @@ export function deleteMemoryUnderLock(
         if (await kv.get(scope, id)) throw err;
       }
     }
+    updateMemoryLinks(kv, { id });
     if (current || receipt.state === "deleting") await cleanupRestored?.();
     try {
       await kv.delete(KV.restoredMemoryStates, id);
@@ -87,6 +125,7 @@ export async function writeSuccessor(
   now: string,
 ): Promise<void> {
   await kv.set(KV.memories, successor.id, successor);
+  updateMemoryLinks(kv, successor);
   try {
     await kv.set(KV.memories, previous.id, {
       ...previous,
@@ -98,7 +137,8 @@ export async function writeSuccessor(
       () => true,
       () => false,
     );
-    if (restored) await kv.delete(KV.memories, successor.id).catch(() => {});
+    if (restored) await kv.delete(KV.memories, successor.id)
+      .then(() => updateMemoryLinks(kv, { id: successor.id })).catch(() => {});
     throw error;
   }
 }
