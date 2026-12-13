@@ -1160,7 +1160,9 @@ Tam [`.env.example`](../.env.example) sağlayıcıları, kayıt filtrelerini, sa
 
 `3111` portunda 149 endpoint. REST API, varsayılan olarak `127.0.0.1`'e bağlanır. Korumalı endpoint'ler `Authorization: Bearer <secret>` gerektirir ve mesh sync endpoint'leri her iki peer'da da açıkça ayarlanmış bir `AGENTMEMORY_SECRET` gerektirir.
 
-**Kimlik doğrulama varsayılan olarak açıktır.** `AGENTMEMORY_SECRET` ayarlanmamışsa CLI ilk başlatmada `~/.agentmemory/secret` dosyasında `0600` izinleriyle rastgele bir sır oluşturur ve seçilen veri dizinine de kopyalar. Paketli istemciler yerel sunucuya bağlanırken buradan okur; secret yalnız loopback URL’lerine (`localhost`, `127.0.0.0/8`, `::1`) gönderilir. Uzak istemciler secret’ı kendi ortamında sağlamalıdır. Docker self-host ve `deploy/` kendi secret’larını üretir.
+**Kimlik doğrulama varsayılan olarak açıktır.** `AGENTMEMORY_SECRET` ayarlanmamışsa CLI ilk başlatmada `~/.agentmemory/secret` dosyasında `0600` izinleriyle rastgele bir sır oluşturur ve seçilen veri dizinine de kopyalar. CLI ve hook’lar yerel bağlantılarda sırrı bu dosyadan okuyabilir; secret yalnız loopback URL’lerine (`localhost`, `127.0.0.0/8`, `::1`) gönderilir. Uzak istemciler secret’ı kendi ortamında sağlamalıdır. Docker self-host ve `deploy/` kendi secret’larını üretir.
+
+Hermes’in yerel sağlayıcısı `~/.agentmemory/secret` ve `~/.agentmemory/.env` dosyalarını okumaz. Etkin Hermes profilinde `hermes memory setup` komutunu çalıştırın, AgentMemory’yi seçin ve sunucu URL’sini girin. Otomatik oluşturulmuş olsa bile sunucu sırrını gizli alana girin.
 
 Sunucu için `AGENTMEMORY_SECRET` değerini yalnızca `~/.agentmemory/.env` dosyasında ayarlamış olsanız bile bu terminalde de aynı değeri ekrana yazdırmadan ayarlayın. `~/.agentmemory/secret` dosyasını yalnızca otomatik oluşturulan sır için kullanın.
 

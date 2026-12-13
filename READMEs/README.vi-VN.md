@@ -1171,7 +1171,9 @@ Tham chiếu đầy đủ ở [`.env.example`](../.env.example), gồm nhà cung
 
 149 endpoint trên port `3111`. REST API bind vào `127.0.0.1` theo mặc định. Các endpoint được bảo vệ cần `Authorization: Bearer <secret>`, và các endpoint mesh sync cần `AGENTMEMORY_SECRET` được đặt rõ ràng trên cả hai phía.
 
-Xác thực bật mặc định. Nếu chưa đặt `AGENTMEMORY_SECRET`, CLI tạo bí mật ngẫu nhiên lần đầu tại `~/.agentmemory/secret` và sao chép vào `secret` trong thư mục dữ liệu đã chọn, với quyền `0600`. Client đi kèm ưu tiên tệp chính này khi kết nối cục bộ và chỉ gửi bí mật đã lưu đến URL loopback. `AGENTMEMORY_SECRET` đặt tường minh luôn được ưu tiên; client từ xa phải đặt qua biến môi trường. Triển khai Docker tạo bí mật riêng.
+Xác thực bật mặc định. Nếu chưa đặt `AGENTMEMORY_SECRET`, CLI tạo bí mật ngẫu nhiên lần đầu tại `~/.agentmemory/secret` và sao chép vào `secret` trong thư mục dữ liệu đã chọn, với quyền `0600`. CLI và các hook có thể đọc khóa bí mật từ tệp này khi kết nối cục bộ và chỉ gửi khóa đến URL loopback. `AGENTMEMORY_SECRET` đặt tường minh luôn được ưu tiên; client từ xa phải đặt qua biến môi trường. Triển khai Docker tạo bí mật riêng.
+
+Trình cung cấp gốc của Hermes không đọc `~/.agentmemory/secret` hay `~/.agentmemory/.env`. Chạy `hermes memory setup` trong hồ sơ Hermes đang dùng, chọn AgentMemory và nhập URL máy chủ. Nhập khóa bí mật của máy chủ vào ô được che ngay cả khi khóa được tạo tự động.
 
 Nếu bạn đã đặt `AGENTMEMORY_SECRET` cho máy chủ, dù chỉ trong `~/.agentmemory/.env`, hãy đặt cùng giá trị đó trong terminal này mà không hiển thị ra màn hình. Chỉ dùng `~/.agentmemory/secret` cho khóa bí mật được tạo tự động.
 

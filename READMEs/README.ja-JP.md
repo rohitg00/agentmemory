@@ -1175,7 +1175,9 @@ EMBEDDING_PROVIDER=local
 
 ポート `3111` 上の 149 エンドポイント。REST API はデフォルトで `127.0.0.1` にバインドします。保護されたエンドポイントは `Authorization: Bearer <secret>` を要求し、mesh sync エンドポイントは両ピアで明示的に設定された `AGENTMEMORY_SECRET` を要求します。
 
-認証はデフォルトで有効です。`AGENTMEMORY_SECRET` が未設定なら、CLI は初回起動時にランダムなシークレットを `~/.agentmemory/secret` に保存し、選択したデータディレクトリの `secret` にも複製します。権限は `0600` です。同梱クライアントはローカル接続時にこの共通ファイルを優先し、保存されたシークレットを送るのはループバック URL だけです。明示的な `AGENTMEMORY_SECRET` が優先され、リモート接続には環境変数で指定します。Docker デプロイは独自のシークレットを生成します。
+認証はデフォルトで有効です。`AGENTMEMORY_SECRET` が未設定なら、CLI は初回起動時にランダムなシークレットを `~/.agentmemory/secret` に保存し、選択したデータディレクトリの `secret` にも複製します。権限は `0600` です。CLI とフックはローカル接続時にこのファイルからシークレットを読み込むことができ、送信先はループバック URL に限られます。明示的な `AGENTMEMORY_SECRET` が優先され、リモート接続には環境変数で指定します。Docker デプロイは独自のシークレットを生成します。
+
+Hermes のネイティブプロバイダーは `~/.agentmemory/secret` も `~/.agentmemory/.env` も読み込みません。使用中の Hermes プロファイルで `hermes memory setup` を実行し、AgentMemory を選択してサーバーの URL を入力します。自動生成されたシークレットも、専用の非表示欄に入力してください。
 
 サーバーの `AGENTMEMORY_SECRET` を設定した場合は、設定先が `~/.agentmemory/.env` だけでも、この端末で値を表示せずに同じ値を設定してください。`~/.agentmemory/secret` は自動生成されたシークレットにのみ使用します。
 

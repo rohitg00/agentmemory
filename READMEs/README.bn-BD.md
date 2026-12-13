@@ -1175,7 +1175,9 @@ EMBEDDING_PROVIDER=local
 
 `3111` পোর্টে 149 এন্ডপয়েন্ট। REST API ডিফল্টভাবে `127.0.0.1`-এ বাইন্ড করে। প্রোটেক্টেড এন্ডপয়েন্টে `Authorization: Bearer <secret>` লাগে, এবং mesh sync এন্ডপয়েন্টে দুই পিয়ারেই স্পষ্টভাবে সেট করা `AGENTMEMORY_SECRET` লাগে।
 
-প্রমাণীকরণ ডিফল্টভাবে চালু। `AGENTMEMORY_SECRET` নির্ধারিত না থাকলে CLI প্রথমবার একটি random secret `~/.agentmemory/secret`-এ রাখে এবং নির্বাচিত ডেটা ডিরেক্টরির `secret`-এ কপি করে; অনুমতি `0600`। সঙ্গে থাকা ক্লায়েন্ট লোকাল সংযোগে মূল ফাইলটিকে অগ্রাধিকার দেয় এবং সংরক্ষিত secret শুধু loopback URL-এ পাঠায়। স্পষ্ট `AGENTMEMORY_SECRET` অগ্রাধিকার পায়; রিমোট ক্লায়েন্টকে environment-এ সেট করতে হয়। Docker নিজস্ব secret তৈরি করে।
+প্রমাণীকরণ ডিফল্টভাবে চালু। `AGENTMEMORY_SECRET` নির্ধারিত না থাকলে CLI প্রথমবার একটি random secret `~/.agentmemory/secret`-এ রাখে এবং নির্বাচিত ডেটা ডিরেক্টরির `secret`-এ কপি করে; অনুমতি `0600`। CLI ও হুকগুলো লোকাল সংযোগে এই ফাইল থেকে secret পড়তে পারে এবং তা শুধু loopback URL-এ পাঠায়। স্পষ্ট `AGENTMEMORY_SECRET` অগ্রাধিকার পায়; রিমোট ক্লায়েন্টকে environment-এ সেট করতে হয়। Docker নিজস্ব secret তৈরি করে।
+
+Hermes-এর নেটিভ প্রোভাইডার `~/.agentmemory/secret` বা `~/.agentmemory/.env` পড়ে না। সক্রিয় Hermes প্রোফাইলে `hermes memory setup` চালিয়ে AgentMemory বেছে নিন। সার্ভারের URL দিন এবং secret স্বয়ংক্রিয়ভাবে তৈরি হলেও তা গোপন ইনপুট ফিল্ডে লিখুন।
 
 সার্ভারের জন্য `AGENTMEMORY_SECRET` সেট করে থাকলে, এমনকি শুধু `~/.agentmemory/.env` ফাইলে হলেও, মানটি না দেখিয়ে এই টার্মিনালেও একই মান সেট করুন। কেবল স্বয়ংক্রিয়ভাবে তৈরি secret-এর জন্য `~/.agentmemory/secret` ব্যবহার করুন।
 

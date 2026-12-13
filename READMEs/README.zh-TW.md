@@ -1164,7 +1164,9 @@ EMBEDDING_PROVIDER=local
 
 連接埠 `3111` 上有 149 個端點。REST API 預設綁定 `127.0.0.1`。受保護的端點需要 `Authorization: Bearer <secret>`,而網狀同步端點要求兩端都明確設定 `AGENTMEMORY_SECRET`。
 
-驗證預設開啟。未設定 `AGENTMEMORY_SECRET` 時，CLI 首次啟動會將隨機密鑰儲存到 `~/.agentmemory/secret`，並鏡像到所選資料目錄的 `secret`，權限為 `0600`。內建客戶端連接本機伺服器時優先讀取此共用檔案，只向回環 URL 傳送儲存的密鑰。明確設定的 `AGENTMEMORY_SECRET` 優先；遠端客戶端需透過環境變數設定密鑰。Docker 部署會產生自己的密鑰。
+驗證預設開啟。未設定 `AGENTMEMORY_SECRET` 時，CLI 首次啟動會將隨機密鑰儲存到 `~/.agentmemory/secret`，並鏡像到所選資料目錄的 `secret`，權限為 `0600`。CLI 和掛鉤可以在本機連線時從此檔案讀取密鑰，並且只將密鑰傳送至回環 URL。明確設定的 `AGENTMEMORY_SECRET` 優先；遠端客戶端需透過環境變數設定密鑰。Docker 部署會產生自己的密鑰。
+
+Hermes 原生提供者不會讀取 `~/.agentmemory/secret` 或 `~/.agentmemory/.env`。請在目前使用的 Hermes 設定檔中執行 `hermes memory setup`，選擇 AgentMemory 並輸入伺服器 URL。即使密鑰是自動產生的，也要在隱藏輸入內容的欄位中輸入伺服器密鑰。
 
 如果已為伺服器設定 `AGENTMEMORY_SECRET`，即使只在 `~/.agentmemory/.env` 中設定，也要在目前的終端機中設定相同的值，避免在螢幕上顯示密鑰。僅在系統自動產生密鑰時使用 `~/.agentmemory/secret`。
 

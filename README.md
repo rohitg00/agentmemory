@@ -663,7 +663,9 @@ hermes memory setup
 hermes memory status
 ```
 
-In `hermes memory setup`, select AgentMemory and enter the server URL and its secret. Hermes Desktop can install it from the link `hermes://plugin/install?catalog=agentmemory`. The catalog installs the commit that Hermes reviewed, so it can lag the latest npm release.
+The native provider reads credentials from the active Hermes profile. It does not read `~/.agentmemory/secret` or `~/.agentmemory/.env`. Run `hermes memory setup`, choose AgentMemory and enter the server URL. Enter the server secret at the private prompt even if AgentMemory generated it.
+
+Hermes Desktop can install it from the link `hermes://plugin/install?catalog=agentmemory`. The catalog installs the commit that Hermes reviewed, so it can lag the latest npm release.
 
 `agentmemory connect hermes` installs the provider and the bundled skills from the installed package instead. Add `--with-mcp` for the full MCP tool set. Full guide: [`integrations/hermes/`](integrations/hermes/).
 
@@ -1392,7 +1394,7 @@ The complete reference is [`.env.example`](.env.example), including provider cre
 
 149 endpoints on port `3111`. The REST API binds to `127.0.0.1` by default. Protected personal endpoints use `Authorization: Bearer <secret>`. Mesh sync requires an explicitly set `AGENTMEMORY_SECRET` on both peers. The [workspace endpoints](docs/workspaces.md) require separate per-client tokens.
 
-**Authentication is on by default.** Set `AGENTMEMORY_SECRET` in the server environment or `~/.agentmemory/.env`. If unset, the CLI generates a secret, stores it at `~/.agentmemory/secret` and mirrors it to `secret` in the [data directory](#data-storage) with mode `0600`. Bundled clients can read local credentials for loopback connections (`localhost`, `127.0.0.0/8`, `::1`). For a remote personal daemon, use HTTPS and supply its secret through the client's environment or secure settings. See the [deployment guide](deploy/README.md) for container credentials.
+**Authentication is on by default.** Set `AGENTMEMORY_SECRET` in the server environment or `~/.agentmemory/.env`. If unset, the CLI generates a secret, stores it at `~/.agentmemory/secret` and mirrors it to `secret` in the [data directory](#data-storage) with mode `0600`. The CLI and hooks can read local credentials for loopback connections (`localhost`, `127.0.0.0/8`, `::1`). For a remote personal daemon, use HTTPS and supply its secret through the client's environment or secure settings. See the [deployment guide](deploy/README.md) for container credentials.
 
 For a local health check, set `AGENTMEMORY_SECRET` in this terminal if you supplied it to the daemon. Otherwise, the example reads the generated credential. Keep shell tracing off.
 

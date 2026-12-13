@@ -12,7 +12,7 @@ npm install -g @agentmemory/agentmemory@latest
 agentmemory
 ```
 
-Leave the service running and open a second terminal. If you set `AGENTMEMORY_SECRET` only in the first terminal, export the same value in the second before running `agentmemory status`. Use the same `--instance`, `--port` and `--data-dir` flags you used to start the service.
+Leave the service running and open a second terminal. If you set `AGENTMEMORY_SECRET` only in the first terminal, export the same value in the second. Run `agentmemory status` with the same `--instance`, `--port` and `--data-dir` flags you used at startup. If you started the service with `III_REST_PORT=3211`, set it again in the second terminal or run `agentmemory status --port 3211`.
 
 Preserve the data directory and `~/.agentmemory`, including its secret. The new CLI will not adopt a running engine with a different version or overwrite a user-managed global iii binary. It can install the verified engine under `~/.agentmemory/bin` on macOS, Linux and native Windows; see the [Windows setup](../../README.md#windows) if automatic installation fails.
 

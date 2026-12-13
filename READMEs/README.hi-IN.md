@@ -1176,7 +1176,9 @@ EMBEDDING_PROVIDER=local
 
 Port `3111` पर 149 endpoints। REST API default रूप से `127.0.0.1` से bind होता है। Protected endpoints `Authorization: Bearer <secret>` की आवश्यकता रखते हैं, और mesh sync endpoints दोनों peers पर एक explicitly set `AGENTMEMORY_SECRET` की आवश्यकता रखते हैं।
 
-प्रमाणीकरण डिफ़ॉल्ट रूप से चालू है। `AGENTMEMORY_SECRET` सेट न होने पर CLI पहली बार एक random secret `~/.agentmemory/secret` में रखता है और चुनी हुई डेटा डायरेक्टरी के `secret` में उसकी प्रति बनाता है; permissions `0600` होती हैं। साथ आए क्लाइंट लोकल कनेक्शन में इस मूल फ़ाइल को प्राथमिकता देते हैं और सेव किया secret सिर्फ loopback URL को भेजते हैं। स्पष्ट `AGENTMEMORY_SECRET` प्राथमिकता रखता है; रिमोट क्लाइंट को इसे environment में सेट करना होता है। Docker अपना secret बनाता है।
+प्रमाणीकरण डिफ़ॉल्ट रूप से चालू है। `AGENTMEMORY_SECRET` सेट न होने पर CLI पहली बार एक random secret `~/.agentmemory/secret` में रखता है और चुनी हुई डेटा डायरेक्टरी के `secret` में उसकी प्रति बनाता है; permissions `0600` होती हैं। CLI और हुक लोकल कनेक्शन के लिए इस फ़ाइल से secret पढ़ सकते हैं और इसे सिर्फ़ loopback URL पर भेजते हैं। स्पष्ट `AGENTMEMORY_SECRET` प्राथमिकता रखता है; रिमोट क्लाइंट को इसे environment में सेट करना होता है। Docker अपना secret बनाता है।
+
+Hermes का नेटिव प्रोवाइडर `~/.agentmemory/secret` या `~/.agentmemory/.env` नहीं पढ़ता। सक्रिय Hermes प्रोफ़ाइल में `hermes memory setup` चलाएँ, AgentMemory चुनें और सर्वर का URL दें। सर्वर का secret अपने आप बना हो तब भी उसे सुरक्षित फ़ील्ड में दर्ज करें।
 
 अगर आपने सर्वर के लिए `AGENTMEMORY_SECRET` सेट किया है, भले ही सिर्फ़ `~/.agentmemory/.env` में, तो इस टर्मिनल में भी वही मान बिना दिखाए सेट करें। `~/.agentmemory/secret` का इस्तेमाल सिर्फ़ अपने आप बने secret के लिए करें।
 

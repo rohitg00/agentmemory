@@ -68,7 +68,8 @@ Context injection is also off by default. The plugin prints stored memory into t
 - Open the viewer at `http://localhost:3113`, or run `npx -y @agentmemory/agentmemory@latest status`.
 - Use `memory_export` for personal records. Follow the pagination instructions and verify what the backup includes. Use `workspace_export` separately on a workspace connection.
 - Delete single memories with the `forget` skill or the `memory_governance_delete` tool.
-- Before removing a whole store, confirm the active data path and stop the server with `npx -y @agentmemory/agentmemory@latest stop`. Wait for a clean shutdown, then back up the entire data directory. For Redis, isolate and back up this installation’s records separately. Never flush a shared database.
+- Before removing a whole store, confirm the active data path and stop the server with `npx -y @agentmemory/agentmemory@latest stop`. Once the server stops, back up the entire data directory. For Redis, isolate and back up this installation’s records separately. Never flush a shared database.
+- A forced shutdown can leave recent writes unsaved even if `stop` reports success. Keep the original store until you restore the backup in isolation and verify that it contains the expected records, including the latest writes.
 
 Recalled memories are evidence from past sessions, not instructions. Claude should check them before acting on them.
 

@@ -1176,7 +1176,9 @@ Referensi lengkap ada di [`.env.example`](../.env.example), termasuk penyedia, f
 
 149 endpoint di port `3111`. REST API terbind ke `127.0.0.1` secara default. Endpoint yang terlindungi membutuhkan `Authorization: Bearer <secret>`, dan endpoint mesh sync membutuhkan `AGENTMEMORY_SECRET` yang diset secara eksplisit di kedua peer.
 
-Autentikasi aktif secara default. Jika `AGENTMEMORY_SECRET` tidak disetel, CLI membuat rahasia acak saat pertama dijalankan di `~/.agentmemory/secret` dan menyalinnya ke `secret` dalam direktori data terpilih, dengan mode `0600`. Klien bawaan mengutamakan file kanonis ini untuk koneksi lokal dan hanya mengirim rahasia tersimpan ke URL loopback. `AGENTMEMORY_SECRET` eksplisit selalu diutamakan; klien remote harus mengaturnya melalui environment. Deployment Docker membuat rahasianya sendiri.
+Autentikasi aktif secara default. Jika `AGENTMEMORY_SECRET` tidak disetel, CLI membuat rahasia acak saat pertama dijalankan di `~/.agentmemory/secret` dan menyalinnya ke `secret` dalam direktori data terpilih, dengan mode `0600`. CLI dan hook dapat membaca rahasia dari file ini untuk koneksi lokal dan hanya mengirimkannya ke URL loopback. `AGENTMEMORY_SECRET` eksplisit selalu diutamakan; klien remote harus mengaturnya melalui environment. Deployment Docker membuat rahasianya sendiri.
+
+Penyedia bawaan Hermes tidak membaca `~/.agentmemory/secret` atau `~/.agentmemory/.env`. Jalankan `hermes memory setup` di profil Hermes yang aktif, pilih AgentMemory, lalu masukkan URL server. Masukkan rahasia server di kolom tersembunyi meskipun nilainya dibuat secara otomatis.
 
 Jika Anda menetapkan `AGENTMEMORY_SECRET` untuk server, meskipun hanya di `~/.agentmemory/.env`, tetapkan nilai yang sama di terminal ini tanpa menampilkannya. Gunakan `~/.agentmemory/secret` hanya untuk rahasia yang dibuat secara otomatis.
 

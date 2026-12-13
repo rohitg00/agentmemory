@@ -1174,7 +1174,9 @@ EMBEDDING_PROVIDER=local
 
 포트 `3111`의 엔드포인트 149개. REST API는 기본적으로 `127.0.0.1`에 바인딩됩니다. 보호된 엔드포인트는 `Authorization: Bearer <secret>`을 요구하며, mesh sync 엔드포인트는 양쪽 피어 모두에 `AGENTMEMORY_SECRET`이 명시적으로 설정되어 있어야 합니다.
 
-인증은 기본적으로 활성화됩니다. `AGENTMEMORY_SECRET`이 없으면 CLI가 처음 시작할 때 임의의 비밀값을 `~/.agentmemory/secret`에 저장하고 선택한 데이터 디렉터리의 `secret`에도 복사합니다. 권한은 `0600`입니다. 번들 클라이언트는 로컬 연결 시 이 공통 파일을 우선하며 저장된 비밀값은 루프백 URL에만 보냅니다. 명시적인 `AGENTMEMORY_SECRET`이 우선하고 원격 클라이언트는 환경 변수로 설정해야 합니다. Docker 배포는 자체 비밀값을 생성합니다.
+인증은 기본적으로 활성화됩니다. `AGENTMEMORY_SECRET`이 없으면 CLI가 처음 시작할 때 임의의 비밀값을 `~/.agentmemory/secret`에 저장하고 선택한 데이터 디렉터리의 `secret`에도 복사합니다. 권한은 `0600`입니다. CLI와 훅은 로컬 연결 시 이 파일에서 비밀값을 읽을 수 있으며 루프백 URL로만 전송합니다. 명시적인 `AGENTMEMORY_SECRET`이 우선하고 원격 클라이언트는 환경 변수로 설정해야 합니다. Docker 배포는 자체 비밀값을 생성합니다.
+
+Hermes 기본 제공자는 `~/.agentmemory/secret` 또는 `~/.agentmemory/.env` 파일을 읽지 않습니다. 활성 Hermes 프로필에서 `hermes memory setup` 명령을 실행하고 AgentMemory를 선택한 뒤 서버 URL을 입력하세요. 서버 비밀값이 자동으로 생성되었더라도 보안 입력란에 직접 입력하세요.
 
 서버의 `AGENTMEMORY_SECRET` 값을 `~/.agentmemory/.env` 파일에만 설정했더라도 이 터미널에도 같은 값을 화면에 표시하지 않고 설정하세요. `~/.agentmemory/secret` 파일은 자동 생성된 비밀값에만 사용하세요.
 
