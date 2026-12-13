@@ -1,9 +1,101 @@
+import { fetchWithTimeout } from "../providers/_fetch.js";
 import type { HybridSearchResult } from "../types.js";
 
 const MODEL = "Xenova/ms-marco-MiniLM-L-6-v2";
 const MAX_TOKENS = 512;
 const LOAD_RETRY_MS = 60_000;
+const HTTP_MAX_QUERY_CHARS = 1_000;
+const HTTP_MAX_DOCUMENT_CHARS = 4_000;
+const HTTP_TIMEOUT_MS = 10_000;
 type ScorePair = (query: string, document: string) => Promise<number>;
+
+interface HttpRerankConfig {
+  url: string;
+  model: string;
+  apiKey?: string;
+  timeoutMs: number;
+}
+
+function httpRerankConfig(): HttpRerankConfig | null {
+  if (process.env.RERANK_PROVIDER?.trim().toLowerCase() !== "http") return null;
+  const url = process.env.RERANK_URL?.trim();
+  const model = process.env.RERANK_MODEL?.trim();
+  if (!url || !model) return null;
+  const timeout = Number.parseInt(process.env.RERANK_TIMEOUT_MS ?? "", 10);
+  return {
+    url,
+    model,
+    apiKey: process.env.RERANK_API_KEY?.trim() || undefined,
+    timeoutMs: Number.isFinite(timeout) && timeout >= 1_000 && timeout <= 60_000 ? timeout : HTTP_TIMEOUT_MS,
+  };
+}
+
+function httpRerankDocument(result: HybridSearchResult): string {
+  const text = `${result.observation.title || ""} ${result.observation.narrative || ""}`.trim();
+  return (text || result.observation.id).slice(0, HTTP_MAX_DOCUMENT_CHARS);
+}
+
+function parseHttpRerankScores(payload: unknown, size: number): Map<number, number> | null {
+  const body = payload as {
+    output?: { results?: unknown };
+    results?: unknown;
+  };
+  const items = Array.isArray(body?.output?.results)
+    ? body.output.results
+    : Array.isArray(body?.results)
+      ? body.results
+      : null;
+  if (!items) return null;
+  const scores = new Map<number, number>();
+  for (const item of items as Array<{ index?: unknown; relevance_score?: unknown; score?: unknown }>) {
+    const index = item?.index;
+    if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= size) continue;
+    const raw = item?.relevance_score ?? item?.score;
+    const score = typeof raw === "number" ? raw : Number(raw);
+    if (!Number.isFinite(score)) continue;
+    scores.set(index as number, score);
+  }
+  return scores.size === size ? scores : null;
+}
+
+async function rerankWithHttp(
+  query: string,
+  results: HybridSearchResult[],
+  topK: number,
+  config: HttpRerankConfig,
+): Promise<HybridSearchResult[]> {
+  const candidates = results.slice(0, topK);
+  const response = await fetchWithTimeout(config.url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
+    },
+    body: JSON.stringify({
+      model: config.model,
+      input: {
+        query: query.slice(0, HTTP_MAX_QUERY_CHARS),
+        documents: candidates.map(httpRerankDocument),
+      },
+      parameters: { return_documents: false, top_n: candidates.length },
+    }),
+  }, config.timeoutMs);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`HTTP rerank failed (${response.status})`);
+  }
+  const scores = parseHttpRerankScores(await response.json(), candidates.length);
+  if (!scores) throw new Error("HTTP rerank returned incomplete or invalid scores");
+  return candidates
+    .map((result, position) => ({ result, position, score: scores.get(position) as number }))
+    .sort((a, b) => b.score - a.score || a.position - b.position)
+    .map<HybridSearchResult>(({ result, score }, i) => ({
+      ...result,
+      rerankScore: score,
+      rerankPosition: i + 1,
+    }))
+    .concat(results.slice(candidates.length));
+}
 
 let scorer: ScorePair | null = null;
 let scorerLoading: Promise<ScorePair | null> | null = null;
@@ -71,6 +163,15 @@ export async function rerank(
 ): Promise<HybridSearchResult[]> {
   if (results.length <= 1 || !query.trim() || !Number.isSafeInteger(topK) || topK <= 1) return results;
 
+  const http = httpRerankConfig();
+  if (http) {
+    try {
+      return await rerankWithHttp(query, results, topK, http);
+    } catch {
+      return results;
+    }
+  }
+
   const scorePair = await loadScorer();
   if (!scorePair) return results;
   const candidates = results.slice(0, topK);
@@ -93,5 +194,5 @@ export async function rerank(
 }
 
 export function isRerankerAvailable(): boolean {
-  return scorer !== null;
+  return httpRerankConfig() !== null || scorer !== null;
 }

@@ -8,4 +8,10 @@ Result order reflects reranking within that candidate window. Candidates after t
 
 Expanded queries first merge their hybrid results, then rerank the merged window once against the original query. Model logits from different queries are not blended with hybrid retrieval scores.
 
+## Remote HTTP reranking
+
+Set `RERANK_PROVIDER=http` to call a remote rerank API instead of the bundled cross-encoder. The request is DashScope-compatible: `POST RERANK_URL` with `{"model": RERANK_MODEL, "input": {"query": ..., "documents": [...]}, "parameters": {"return_documents": false, "top_n": N}}`. `RERANK_API_KEY` is sent as a Bearer token when set. Responses may return scores under `output.results` or top-level `results`, using `relevance_score` or `score`.
+
+The remote call scores at most the first 20 candidates and keeps any candidates beyond that window in their original order. Queries are truncated to 1,000 characters and documents to 4,000 characters. A request that fails, times out (`RERANK_TIMEOUT_MS`, default 10,000 ms), or returns missing/invalid scores leaves the hybrid ordering untouched.
+
 If any candidate fails inference or returns an invalid score, the entire request keeps its original hybrid ordering and scores. A failed model load also preserves those results; a later search may retry loading after a one-minute cooldown. Concurrent searches share model loading. Reranking stays disabled unless explicitly enabled.
