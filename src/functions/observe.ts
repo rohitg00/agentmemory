@@ -14,8 +14,7 @@ import { getCaptureDedupRetentionHours, getFinalizeIdleMs, isAutoCompressEnabled
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { captureEventScope, hasExplicitlyDeletedCapture, isCaptureKey, markCaptureEventDeleted, type CompletedEvent } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
-import { getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
-import { unindexObservationSession } from "../state/obs-index.js";
+import { getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded } from "./search.js";
 import { safeAudit } from "./audit.js";
 import { getAgentId } from "../config.js";
 import { logger } from "../logger.js";
@@ -24,7 +23,7 @@ import { withoutObservationSource } from "./observation-source.js";
 import { budgetLiveObservationSource } from "./observation-source-budget.js";
 import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
-import { expireObservation } from "./observation-retention.js";
+import { captureSiblings, expireObservation, removeExpiredIndexes } from "./observation-retention.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
 import {
@@ -56,11 +55,12 @@ async function evictForSessionCap(
   const needed = existing.length - cap + 1;
   const candidates = evictionCandidates(existing, incomingId);
   const evicted: CompressedObservation[] = [];
+  const hasSibling = captureSiblings(kv, sessionId);
   for (const victim of candidates) {
     if (evicted.length >= needed) break;
     try {
       if (bound) {
-        if (!await expireObservation(kv, sessionId, victim)) continue;
+        if (!await expireObservation(kv, sessionId, victim, false, hasSibling)) continue;
       } else {
         await markCaptureEventDeleted(kv, victim);
         await kv.delete(KV.observations(sessionId), victim.id);
@@ -74,15 +74,13 @@ async function evictForSessionCap(
       continue;
     }
     evicted.push(victim);
-    getSearchIndex().remove(victim.id);
-    vectorIndexRemove(victim.id);
+    await removeExpiredIndexes(kv, sessionId, victim.id);
   }
   if (evicted.length === 0) return { evicted, needed };
 
   scheduleIndexSave();
   const { decrementImageRef } = await import("./image-refs.js");
   for (const victim of evicted) {
-    await unindexObservationSession(kv, victim.id).catch(() => {});
     const refs = new Set([victim.imageData, victim.imageRef].filter((r): r is string => typeof r === "string" && r.length > 0));
     for (const ref of refs) {
       await decrementImageRef(kv, sdk, ref).catch((err) => {

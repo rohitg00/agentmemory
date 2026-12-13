@@ -993,6 +993,92 @@ describe("Export/Import Functions", () => {
     expect(await passiveStore().load(backup)).toMatchObject({ success: true, observations: 1 });
   });
 
+  it.each(["auto-forget", "low importance", "project cap"])(
+    "keeps the reimported location when %s overlaps a same-ID merge", async kind => {
+      const { sdk, kv, load } = passiveStore();
+      const id = testSession.id;
+      const rows = ["obs_old_a", "obs_old_b"].map(key => ({
+        ...testObs, id: key, importance: 1, timestamp: "2021-01-01T00:00:00Z",
+      }));
+      const fresh = { ...rows[1], title: "Reimported", importance: 9, timestamp: "2026-12-01T00:00:00Z" };
+      const backup = { version: VERSION, exportedAt: fresh.timestamp, sessions: [testSession],
+        observations: { [id]: [...rows, { ...testObs, importance: 9 }] }, summaries: [], memories: [] };
+      expect(await load(backup)).toMatchObject({ success: true, observations: 3 });
+      registerAutoForgetFunction(sdk as never, kv as never);
+      registerEvictFunction(sdk as never, kv as never);
+      await kv.set(KV.config, "eviction", { maxObservationsPerProject: kind === "project cap" ? 1 : 100,
+        staleSessionDays: 99999, lowImportanceThreshold: 3, lowImportanceMaxDays: kind === "project cap" ? 99999 : 1 });
+      let entered!: () => void, resume!: () => void;
+      const started = new Promise<void>(resolve => { entered = resolve; });
+      const release = new Promise<void>(resolve => { resume = resolve; });
+      const remove = kv.delete;
+      const released: string[] = [];
+      kv.delete = async (scope, key) => {
+        if (scope.startsWith("mem:idx:obs:")) {
+          released.push(key);
+          if (key === rows[0].id) { entered(); await release; }
+        }
+        await remove(scope, key);
+      };
+      const cleanup = sdk.trigger(kind === "auto-forget" ? "mem::auto-forget" : "mem::evict", {});
+      await Promise.race([started, cleanup.then(() => { throw new Error("Location not released"); })]);
+      const merging = sdk.trigger("mem::import", { strategy: "merge", exportData: {
+        ...backup, sessions: [], observations: { [id]: [fresh] },
+      } });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      resume();
+      const [, result] = await Promise.all([cleanup, merging]);
+      expect(result.success).toBe(true);
+      expect(await kv.get(KV.observations(id), fresh.id)).toMatchObject(fresh);
+      expect(getSearchIndex().sessionOf(fresh.id)).toBe(id);
+      expect(await lookupObservationSession(kv as never, fresh.id)).toBe(id);
+      expect(released).toEqual(rows.map(row => row.id));
+    },
+  );
+
+  it("respects another session's location when a same-ID row expires", async () => {
+    const { sdk, kv, load } = passiveStore();
+    const sibling = { ...testSession, id: "ses_other" };
+    for (const session of [testSession, sibling]) {
+      const row = { ...testObs, sessionId: session.id, importance: session === sibling ? 9 : 1, timestamp: "2021-01-01T00:00:00Z" };
+      expect(await load({ version: VERSION, exportedAt: row.timestamp, sessions: [session],
+        observations: { [session.id]: [row] }, summaries: [], memories: [] })).toMatchObject({ success: true });
+    }
+    registerAutoForgetFunction(sdk as never, kv as never);
+    expect(await lookupObservationSession(kv as never, testObs.id)).toBe(sibling.id);
+    expect(getSearchIndex().sessionOf(testObs.id)).toBe(sibling.id);
+    expect(await sdk.trigger("mem::auto-forget", {})).toMatchObject({ lowValueObs: [testObs.id] });
+    expect(await lookupObservationSession(kv as never, testObs.id)).toBe(sibling.id);
+    expect(getSearchIndex().sessionOf(testObs.id)).toBe(sibling.id);
+  });
+
+  it.each(["auto-forget", "low importance", "project cap"])(
+    "scans passive siblings once per locked retention batch during %s", async kind => {
+      const s = passiveStore();
+      const { sdk, kv } = s;
+      const { id, project } = legacySession;
+      await s.load(legacyBackup);
+      const scope = KV.observations(id);
+      for (let i = 0; i < 8; i++) {
+        const response = await s.tool(legacySession, project, "retention-batch-" + i, "2024-03-11T00:00:00Z");
+        const key = response.body.observationId;
+        const row = await kv.get<CompressedObservation>(scope, key);
+        await kv.set(scope, key, { ...row, title: "Eligible " + i, importance: 2 });
+      }
+      registerAutoForgetFunction(sdk as never, kv as never);
+      registerEvictFunction(sdk as never, kv as never);
+      await kv.set(KV.config, "eviction", {
+        maxObservationsPerProject: kind === "project cap" ? 1 : 100,
+        staleSessionDays: 99999, lowImportanceThreshold: 3, lowImportanceMaxDays: kind === "project cap" ? 99999 : 1,
+      });
+      const lists = vi.spyOn(kv, "list");
+      await sdk.trigger(kind === "auto-forget" ? "mem::auto-forget" : "mem::evict", {});
+      expect(await kv.count(scope)).toBe(kind === "project cap" ? 1 : 0);
+      // One candidate read plus one fresh sibling check inside the lock.
+      expect(lists.mock.calls.filter(([name]) => name === scope)).toHaveLength(2);
+    },
+  );
+
   it.each(["auto-forget", "evict"])("keeps completed passive backups restorable after %s", async kind => {
     const src = passiveStore();
     const { id, project } = legacySession;

@@ -1,14 +1,80 @@
 import type { CompressedObservation } from "../types.js";
 import type { StateKV } from "../state/kv.js";
+import { unindexObservationSession } from "../state/obs-index.js";
 import { KV } from "../state/schema.js";
 import {
   captureEventScope, isCaptureKey, markCaptureEventDeleted, withCaptureEventRecordLock, type CompletedEvent,
 } from "../capture/event-record.js";
 import { ownsBoundCapture, passiveHeaderAfterRemoval, type SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 
+import { withKeyedLock } from "../state/keyed-mutex.js";
+import { getSearchIndex, vectorIndexRemove } from "./search.js";
+import { logger } from "../logger.js";
+
+// This cache belongs to a single uninterrupted session lock. Each shared key
+// protects all its rows, so only unique keys can disappear during the batch.
+export function captureSiblings(kv: StateKV, sessionId: string) {
+  let shared: Set<string> | undefined;
+  return async (key: string) => {
+    if (!shared) {
+      const rows = await kv.list<CompressedObservation>(KV.observations(sessionId));
+      const seen = new Set<string>();
+      shared = new Set();
+      for (const row of rows) {
+        if (!isCaptureKey(row.captureKey)) continue;
+        if (seen.has(row.captureKey)) shared.add(row.captureKey);
+        seen.add(row.captureKey);
+      }
+    }
+    return shared.has(key);
+  };
+}
+
+// Finish both removals before releasing the session. Observation IDs can also
+// occur in another session, so each index must still belong to this session.
+export async function removeExpiredIndexes(kv: StateKV, sessionId: string, id: string) {
+  const index = getSearchIndex();
+  if (!index.has(id) || index.sessionOf(id) === sessionId) {
+    index.remove(id);
+    vectorIndexRemove(id);
+  }
+  await unindexObservationSession(kv, id, sessionId).catch(() => {});
+}
+
+export async function* expireObservations(
+  kv: StateKV, sessionId: string, candidates: CompressedObservation[],
+  eligible: (row: CompressedObservation, selected: CompressedObservation) => boolean,
+  dryRun = false,
+) {
+  // Release the session between bounded batches and before image cleanup and audit.
+  const batchSize = 64;
+  for (let start = 0; start < candidates.length; start += batchSize) {
+    const removed = await withKeyedLock(`obs:${sessionId}`, async () => {
+      const hasSibling = captureSiblings(kv, sessionId);
+      const result: CompressedObservation[] = [];
+      for (const selected of candidates.slice(start, start + batchSize)) {
+        try {
+          const current = await kv.get<CompressedObservation>(KV.observations(sessionId), selected.id);
+          if (!current || current.id !== selected.id || current.codexSource || !eligible(current, selected)) continue;
+          if (!await expireObservation(kv, sessionId, current, dryRun, hasSibling)) continue;
+          if (!dryRun) await removeExpiredIndexes(kv, sessionId, current.id);
+          result.push(current);
+        } catch (err) {
+          logger.warn("Observation retention failed", {
+            sessionId, id: selected.id, error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      return result;
+    });
+    yield* removed;
+  }
+}
+
 // Caller holds obs:<sessionId> and has rechecked the retention rule on this row.
 export async function expireObservation(
-  kv: StateKV, sessionId: string, row: CompressedObservation, dryRun = false,
+  kv: StateKV, sessionId: string, row: CompressedObservation, dryRun: boolean,
+  hasSibling: ReturnType<typeof captureSiblings>,
 ): Promise<boolean> {
   const session = await kv.get<SessionWithCodexBinding>(KV.sessions, sessionId);
   if (session?.codexToolImportPending || session?.semanticGraphCompletionVersion === 1 || row.codexSource) return false;
@@ -26,8 +92,7 @@ export async function expireObservation(
       const receipt = await kv.get<CompletedEvent>(captureEventScope(key), key);
       if (receipt && !ownsBoundCapture(session, row, receipt)) return false;
       // As with individual forget, a reused key cannot be tombstoned for one sibling.
-      const rows = await kv.list<CompressedObservation>(scope);
-      if (rows.some(other => other.id !== row.id && other.captureKey === key)) return false;
+      if (await hasSibling(key)) return false;
     }
     const count = await kv.count(scope);
     if (count < 1) return false;

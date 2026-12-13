@@ -1,3 +1,4 @@
+import { withKeyedLock } from "./keyed-mutex.js";
 import { KV } from "./schema.js";
 import { collectAll, type StateKV } from "./kv.js";
 import type { CaptureSessionForget } from "../types.js";
@@ -50,14 +51,20 @@ export async function indexObservationSession(
   obsId: string,
   sessionId: string,
 ): Promise<void> {
-  await kv.set(KV.obsSessionIndex(shardFor(obsId)), obsId, sessionId);
+  await withKeyedLock(`obs-location:${obsId}`, () =>
+    kv.set(KV.obsSessionIndex(shardFor(obsId)), obsId, sessionId));
 }
 
 export async function unindexObservationSession(
   kv: StateKV,
   obsId: string,
+  expectedSessionId?: string,
 ): Promise<void> {
-  await kv.delete(KV.obsSessionIndex(shardFor(obsId)), obsId);
+  await withKeyedLock(`obs-location:${obsId}`, async () => {
+    if (expectedSessionId !== undefined &&
+        await lookupObservationSession(kv, obsId, { throwOnError: true }) !== expectedSessionId) return;
+    await kv.delete(KV.obsSessionIndex(shardFor(obsId)), obsId);
+  });
 }
 
 export async function lookupObservationSession(

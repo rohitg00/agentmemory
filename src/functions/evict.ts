@@ -1,5 +1,5 @@
 import type { IIIClient } from "iii-sdk";
-import { expireObservation } from "./observation-retention.js";
+import { expireObservations } from "./observation-retention.js";
 import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import type {
   Session,
@@ -127,19 +127,22 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
       const dryRun = data?.dryRun ?? false;
       const { releaseImageRef } = await import("./image-refs.js");
       let indexCleaned = false;
-      const removeObservation = (
-        sessionId: string,
-        selected: CompressedObservation,
-        eligible: (current: CompressedObservation) => boolean,
-      ) => withKeyedLock(`obs:${sessionId}`, async () => {
-        const current = await kv.get<CompressedObservation>(KV.observations(sessionId), selected.id);
-        if (!current || current.codexSource || !eligible(current)) return null;
-        if (!await expireObservation(kv, sessionId, current)) return null;
-        getSearchIndex().remove(selected.id);
-        vectorIndexRemove(selected.id);
-        indexCleaned = true;
-        return current;
-      });
+      const removeObservations = async (
+        sessionId: string, candidates: CompressedObservation[],
+        eligible: (row: CompressedObservation, selected: CompressedObservation) => boolean,
+        reason: "low_importance_old_observation" | "project_observation_cap",
+      ) => {
+        for await (const row of expireObservations(kv, sessionId, candidates, eligible)) {
+          indexCleaned = true;
+          if (reason === "project_observation_cap") stats.capEvictions++;
+          else stats.lowImportanceObs++;
+          if (row.imageData) await releaseImageRef(kv, sdk, row.id, row.imageData);
+          if (row.imageRef && row.imageRef !== row.imageData) await releaseImageRef(kv, sdk, row.id, row.imageRef);
+          await recordAudit(kv, "delete", "mem::evict", [row.id], {
+            resource: "observation", reason, sessionId, dryRun,
+          });
+        }
+      };
 
       const configOverride = await kv
         .get<Partial<EvictionConfig>>(KV.config, "eviction")
@@ -255,46 +258,12 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
           .catch(() => []);
         const compressed = obs.filter((o) => o.title && !o.codexSource);
 
-        for (const o of compressed) {
-          if (!o.timestamp) continue;
-          const age = now - new Date(o.timestamp).getTime();
-          const maxAge = cfg.lowImportanceMaxDays * MS_PER_DAY;
-          if (
-            age > maxAge &&
-            (o.importance ?? 5) < cfg.lowImportanceThreshold
-          ) {
-            if (dryRun) {
-              stats.lowImportanceObs++;
-            } else {
-              let removed: CompressedObservation | null;
-              try {
-                removed = await removeObservation(session.id, o, (current) =>
-                  Boolean(current.title) && now - new Date(current.timestamp).getTime() > maxAge &&
-                  (current.importance ?? 5) < cfg.lowImportanceThreshold,
-                );
-                if (!removed) continue;
-                stats.lowImportanceObs++;
-              } catch (err) {
-                logger.warn("Eviction delete failed", {
-                  resource: "observation",
-                  id: o.id,
-                  sessionId: session.id,
-                  error: err instanceof Error ? err.message : String(err),
-                });
-                continue;
-              }
-              await unindexObservationSession(kv, o.id).catch(() => {});
-              if (removed.imageData) await releaseImageRef(kv, sdk, o.id, removed.imageData);
-              if (removed.imageRef && removed.imageRef !== removed.imageData) await releaseImageRef(kv, sdk, o.id, removed.imageRef);
-              await recordAudit(kv, "delete", "mem::evict", [o.id], {
-                resource: "observation",
-                reason: "low_importance_old_observation",
-                sessionId: session.id,
-                dryRun,
-              });
-            }
-          }
-        }
+        const eligible = (row: CompressedObservation) =>
+          Boolean(row.title && row.timestamp) && now - new Date(row.timestamp).getTime() > cfg.lowImportanceMaxDays * MS_PER_DAY &&
+          (row.importance ?? 5) < cfg.lowImportanceThreshold;
+        const victims = compressed.filter(eligible);
+        if (dryRun) stats.lowImportanceObs += victims.length;
+        else await removeObservations(session.id, victims, eligible, "low_importance_old_observation");
 
         const project = session.project || "unknown";
         const existing = projectObs.get(project) || [];
@@ -314,32 +283,15 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
           if (dryRun) {
             stats.capEvictions += toEvict.length;
           } else {
-            for (const o of toEvict) {
-              let removed: CompressedObservation | null;
-              try {
-                removed = await removeObservation(o.sessionId, o, (current) =>
-                  JSON.stringify(current) === JSON.stringify(o),
-                );
-                if (!removed) continue;
-                stats.capEvictions++;
-              } catch (err) {
-                logger.warn("Eviction delete failed", {
-                  resource: "observation",
-                  id: o.id,
-                  sessionId: o.sessionId,
-                  error: err instanceof Error ? err.message : String(err),
-                });
-                continue;
-              }
-              await unindexObservationSession(kv, o.id).catch(() => {});
-              if (removed.imageData) await releaseImageRef(kv, sdk, o.id, removed.imageData);
-              if (removed.imageRef && removed.imageRef !== removed.imageData) await releaseImageRef(kv, sdk, o.id, removed.imageRef);
-              await recordAudit(kv, "delete", "mem::evict", [o.id], {
-                resource: "observation",
-                reason: "project_observation_cap",
-                sessionId: o.sessionId,
-                dryRun,
-              });
+            const bySession = new Map<string, CompressedObservation[]>();
+            for (const row of toEvict) {
+              const victims = bySession.get(row.sessionId) ?? [];
+              victims.push(row);
+              bySession.set(row.sessionId, victims);
+            }
+            for (const [sessionId, victims] of bySession) {
+              await removeObservations(sessionId, victims, (current, selected) =>
+                JSON.stringify(current) === JSON.stringify(selected), "project_observation_cap");
             }
           }
         }

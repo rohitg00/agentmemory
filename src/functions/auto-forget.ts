@@ -1,12 +1,11 @@
 import type { IIIClient } from "iii-sdk";
-import { expireObservation } from "./observation-retention.js";
+import { expireObservations } from "./observation-retention.js";
 import type { Memory, CompressedObservation } from "../types.js";
 import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { deleteMemoryUnderLock, sharesMemoryScope, supersededAt, type StoredRestoration } from "../state/memory-utils.js";
-import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
-import { unindexObservationSession } from "../state/obs-index.js";
+import { withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
@@ -200,45 +199,24 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
         );
         obsPerSession.push(...results);
       }
+      const eligible = (row: CompressedObservation) =>
+        Boolean(row.timestamp) && now - new Date(row.timestamp).getTime() > 180 * MS_PER_DAY && (row.importance ?? 5) <= 2;
       for (let i = 0; i < sessions.length; i++) {
-        for (const obs of obsPerSession[i]) {
-          if (!obs.timestamp) continue;
-          const age = now - new Date(obs.timestamp).getTime();
-          if (age > 180 * MS_PER_DAY && (obs.importance ?? 5) <= 2) {
-            const sessionId = sessions[i].id;
-            let removed: CompressedObservation | null;
-            try {
-              removed = await withKeyedLock(`obs:${sessionId}`, async () => {
-                const current = await kv.get<CompressedObservation>(KV.observations(sessionId), obs.id);
-                if (!current?.timestamp) return null;
-                const currentAge = now - new Date(current.timestamp).getTime();
-                if (!(currentAge > 180 * MS_PER_DAY && (current.importance ?? 5) <= 2)) return null;
-                if (!await expireObservation(kv, sessionId, current, dryRun)) return null;
-                if (!dryRun) {
-                  getSearchIndex().remove(obs.id);
-                  vectorIndexRemove(obs.id);
-                }
-                return current;
-              });
-            } catch {
-              logger.warn("Auto-forget observation cleanup failed");
-              continue;
-            }
-            if (!removed) continue;
-            result.lowValueObs.push(obs.id);
-            if (dryRun) continue;
-            await unindexObservationSession(kv, obs.id).catch(() => {});
-            if (removed.imageData) await releaseImageRef(kv, sdk, obs.id, removed.imageData);
-            if (removed.imageRef && removed.imageRef !== removed.imageData) {
-              await releaseImageRef(kv, sdk, obs.id, removed.imageRef);
-            }
-            await recordAudit(kv, "delete", "mem::auto-forget", [obs.id], {
-              resource: "observation",
-              reason: "auto-forget low-value observation",
-              sessionId,
-              timestamp: removed.timestamp,
-            });
+        const sessionId = sessions[i].id;
+        const victims = obsPerSession[i].filter(eligible);
+        for await (const removed of expireObservations(kv, sessionId, victims, eligible, dryRun)) {
+          result.lowValueObs.push(removed.id);
+          if (dryRun) continue;
+          if (removed.imageData) await releaseImageRef(kv, sdk, removed.id, removed.imageData);
+          if (removed.imageRef && removed.imageRef !== removed.imageData) {
+            await releaseImageRef(kv, sdk, removed.id, removed.imageRef);
           }
+          await recordAudit(kv, "delete", "mem::auto-forget", [removed.id], {
+            resource: "observation",
+            reason: "auto-forget low-value observation",
+            sessionId,
+            timestamp: removed.timestamp,
+          });
         }
       }
 
