@@ -137,7 +137,7 @@ function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-export function codexHistoryCaptureKey(row: Pick<CompressedObservation, "sessionId" | "codexSource">): string | undefined {
+export function codexHistoryCaptureKey(row: { sessionId: string; codexSource?: { key: string } }): string | undefined {
   return row.codexSource && "cap_" + digest(JSON.stringify(["codex-history-import", row.sessionId, row.codexSource.key])).slice(0, 40);
 }
 

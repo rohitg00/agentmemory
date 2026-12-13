@@ -3868,6 +3868,87 @@ describe("Codex native text history", () => {
     };
   }
 
+  it.each([false, true])("never unindexes another session for an unwritten reservation (native first: %s)", async nativeFirst => {
+    const s = sessionForgetStore();
+    const pair = { ...backup, sessions: [{ ...session, observationCount: 2 }],
+      observations: { [sessionId]: [original, kept] } };
+    const other = { ...testObs, id: kept.id };
+    const install = async () => {
+      expect(await s.load({ version: VERSION, exportedAt: testSession.startedAt, sessions: [testSession],
+        observations: { [testSession.id]: [other] }, summaries: [], memories: [] }))
+        .toMatchObject({ success: true, observations: 1 });
+    };
+    if (!nativeFirst) await install();
+    const set = s.kv.set;
+    const write = vi.spyOn(s.kv, "set").mockImplementation(async (group, id, data) => {
+      if (group === KV.observations(sessionId) && id === kept.id) throw Error("source not written");
+      return set(group, id, data);
+    });
+    try { await expect(s.load(pair)).rejects.toThrow("source not written"); }
+    finally { write.mockRestore(); }
+    if (nativeFirst) await install();
+    const checkOwner = async () => {
+      expect(await s.kv.get(KV.observations(sessionId), kept.id)).toBeNull();
+      expect(await s.kv.get(KV.observations(testSession.id), kept.id)).toEqual({ ...other, origin: { channel: "import", capturedAt: other.timestamp } });
+      expect(await lookupObservationSession(s.kv as never, kept.id)).toBe(testSession.id);
+      expect(getSearchIndex().sessionOf(kept.id)).toBe(testSession.id);
+    };
+    await checkOwner();
+    const header = await s.kv.get(KV.sessions, sessionId);
+    expect(await s.sdk.trigger("mem::forget", { sessionId, observationIds: [kept.id] }))
+      .toMatchObject({ deleted: 0, failed: 0 });
+    await checkOwner();
+    expect(await s.kv.get(KV.sessions, sessionId)).toEqual(header);
+    expect(await s.save()).toMatchObject({ success: false });
+  });
+
+  it.each(["ack", "missing", "changed", "delete", "delete ack"])("checks survivors after forgetting a reserved source (%s)", async fault => {
+    const pair = { ...backup, sessions: [{ ...session, observationCount: 2 }],
+      observations: { [sessionId]: [original, kept] } };
+    const s = sessionForgetStore();
+    const scope = KV.observations(sessionId);
+    const set = s.kv.set;
+    const write = vi.spyOn(s.kv, "set").mockImplementation(async (group, id, data) => {
+      if (group !== scope || id !== kept.id) return set(group, id, data);
+      if (fault !== "missing") await set(group, id, data);
+      throw Error("no acknowledgement");
+    });
+    try { await expect(s.load(pair)).rejects.toThrow("no acknowledgement"); }
+    finally { write.mockRestore(); }
+    expect(await s.save()).toMatchObject({ success: false });
+    if (fault === "changed") {
+      const other = await s.kv.get<CompressedObservation>(scope, kept.id);
+      await s.kv.set(scope, kept.id, { ...other, title: "changed after interruption" });
+    }
+    const forget = () => sessionForgetStore(s.kv).sdk.trigger("mem::forget", { sessionId, observationIds: [original.id] });
+    if (fault === "delete" || fault === "delete ack") {
+      const remove = s.kv.delete;
+      const fail = vi.spyOn(s.kv, "delete").mockImplementation(async (group, id) => {
+        if (group !== scope || id !== original.id) return remove(group, id);
+        if (fault === "delete ack") await remove(group, id);
+        throw Error("delete interrupted");
+      });
+      try { expect(await forget()).toMatchObject({ failed: 1 }); }
+      finally { fail.mockRestore(); }
+      expect(await s.save()).toMatchObject({ success: false });
+    }
+    expect(await forget()).toMatchObject({ success: true, deleted: 1 });
+    expect(await s.load(pair)).toMatchObject({ success: false });
+    const saved = await s.save();
+    if (fault === "missing" || fault === "changed") {
+      expect(saved).toMatchObject({ success: false });
+      return;
+    }
+    expect(saved.observations[sessionId]).toEqual([kept]);
+    expect(saved.sessions[0]).toMatchObject({ observationCount: 1 });
+    expect(saved.sessions[0]).not.toHaveProperty("codexHistoryImportPending");
+    expect(saved.codexCaptureExclusions).toMatchObject([{ observationId: original.id }]);
+    const fresh = sessionForgetStore();
+    expect(await fresh.load(saved)).toMatchObject({ success: true, observations: 1 });
+    expect(await fresh.load(pair)).toMatchObject({ success: false });
+    expect((await fresh.save()).observations[sessionId]).toEqual([kept]);
+  });
+
   it.each([false, true])("requires every reserved native source on retry (existing session: %s)", async established => {
     const s = sessionForgetStore();
     if (established) expect(await s.load(backup)).toMatchObject({ success: true });
