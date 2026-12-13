@@ -12,6 +12,7 @@ import { stableStringify } from "../src/capture/event-id.js";
 import { persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
 import { backfillVectors, getSearchIndex, indexRecords, rebuildIndex, rebuildKeywordIndex, setEmbeddingProvider, setIndexPersistence, setVectorIndex } from "../src/functions/search.js";
 import { StateKV } from "../src/state/kv.js";
+import * as locks from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { VectorIndex } from "../src/state/vector-index.js";
@@ -129,11 +130,7 @@ describe("Git snapshot ingestion", () => {
     const importArchive = () => r.call("mem::import", { strategy: "skip", exportData: backup });
     const entered = latch();
     const released = latch();
-    const snapshotRead = latch();
     r.intercept(async (id, payload) => {
-      if (id === "state::get" && payload.scope === KV.captureSessionForgets && payload.key === sessionId) {
-        snapshotRead.open();
-      }
       if (id !== "state::set") return;
       const target = winner === "snapshot"
         ? payload.scope === KV.sessions && payload.key === sessionId
@@ -147,9 +144,15 @@ describe("Git snapshot ingestion", () => {
     let second: Promise<unknown> | undefined;
     try {
       await Promise.race([entered.promise, first.then(() => { throw new Error("Winner finished before the gate"); })]);
-      second = winner === "snapshot" ? importArchive() : restore();
-      if (winner === "archive") await snapshotRead.promise;
-      await new Promise<void>(resolve => setImmediate(resolve));
+      // Both contenders now acquire the memory lock before checking the
+      // destination. Waiting for a session read here would block the winner.
+      const lock = vi.spyOn(locks, "withReentrantKeyedLock");
+      try {
+        second = winner === "snapshot" ? importArchive() : restore();
+        await vi.waitFor(() => expect(lock).toHaveBeenCalledWith("mem:remember", expect.any(Function)));
+      } finally {
+        lock.mockRestore();
+      }
     } finally {
       released.open();
     }

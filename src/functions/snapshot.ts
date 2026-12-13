@@ -1,12 +1,12 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   SnapshotMeta,
-  Session,
   Memory,
   GraphNode,
   GraphEdge,
@@ -22,9 +22,13 @@ import { collectAll } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { overlapsPendingCodexForget } from "../state/obs-index.js";
-import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
-import { type SessionWithCodexBinding, canonicalCodexObservationId, CODEX_SOURCE_EXCLUSION_LOCK, CODEX_TOOL_IMPORT_PENDING, overlapsCodexSourceExclusions } from "./codex-lifecycle-import.js";
+import {
+  type SessionWithCodexBinding, canonicalCodexObservationId, CODEX_SOURCE_EXCLUSION_LOCK, CODEX_TOOL_IMPORT_PENDING,
+  checkCodexLifecycleImport, codexToolImportDigest, overlapsCodexSourceExclusions,
+} from "./codex-lifecycle-import.js";
+import { hasExplicitlyDeletedCapture } from "../capture/event-record.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
@@ -72,6 +76,18 @@ function assertSnapshotSupportsSessions(
       Object.values(observations).some(rows => rows.some(row => row.codexSource))) {
     throw new Error("Snapshot contains imported Codex text history; use export/import");
   }
+  for (const session of sessions) {
+    if (!Object.hasOwn(session, "codexNativeCapture")) continue;
+    const bound = session as SessionWithCodexBinding;
+    const rows = observations[session.id] ?? [];
+    const check = checkCodexLifecycleImport({
+      version: VERSION, exportedAt: bound.startedAt, sessions: [bound],
+      observations: { [session.id]: rows }, memories: [], summaries: [],
+    }, "skip");
+    if (!check.success || new Set(rows.map(row => row.id)).size !== rows.length) {
+      throw new Error("Snapshot contains inconsistent Codex session observations");
+    }
+  }
 }
 
 export function registerSnapshotFunction(
@@ -99,8 +115,20 @@ export function registerSnapshotFunction(
 
         // A passive import can publish a resume marker and then fail midway
         // through its memories. Read both sides of that boundary together.
+        const observations: Record<string, CompressedObservation[]> = {};
         const { sessions, memories, archiveStates, accessLogs } = await withReentrantKeyedLock("mem:remember", async () => {
-          const sessions = await kv.list<Session>(KV.sessions);
+          const sessions = await kv.list<SessionWithCodexBinding>(KV.sessions);
+          for (const session of sessions) {
+            if (!session.codexNativeCapture) continue;
+            await withKeyedLock(`obs:${session.id}`, async () => {
+              const current = await kv.get(KV.sessions, session.id);
+              const rows = await kv.list<CompressedObservation>(KV.observations(session.id));
+              if (!isDeepStrictEqual(session, current) || await hasExplicitlyDeletedCapture(kv, rows)) {
+                throw new Error("Codex session changed or contains a deleted capture; retry the snapshot");
+              }
+              if (rows.length) observations[session.id] = rows;
+            });
+          }
           const memories = await collectAll<Memory>(kv, KV.memories);
           const stored = await collectAll<StoredRestoration>(kv, KV.restoredMemoryStates);
           const receipts = stored.filter(r => r.state === "restored");
@@ -112,8 +140,8 @@ export function registerSnapshotFunction(
         const graphNodes = await collectAll<GraphNode>(kv, KV.graphNodes);
         const graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
 
-        const observations: Record<string, CompressedObservation[]> = {};
         for (const session of sessions) {
+          if (session.codexNativeCapture) continue;
           const obs = await kv.list<CompressedObservation>(KV.observations(session.id));
           if (obs.length > 0) {
             observations[session.id] = obs;
@@ -240,6 +268,10 @@ export function registerSnapshotFunction(
         assertSnapshotSupportsSessions(archive.sessions ?? [], archive.observations ?? {});
         const incoming = new Map((archive.sessions ?? []).map(session => [session.id, session]));
         if (incoming.size !== (archive.sessions?.length ?? 0)) throw new Error("Duplicate snapshot session");
+        // A newly installed binding is incomplete until its rows are in place.
+        // Bind retries to the whole Git payload, including accompanying memories.
+        const reservations = new Map<string, Record<string, unknown>>();
+        let snapshotDigest: string | undefined;
         const assertSessionCanRestore = async (sessionId: string) => {
           const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId);
           if (forgotten?.codexExclusion || forgotten?.pending) throw new Error("Snapshot targets an excluded Codex session");
@@ -247,14 +279,36 @@ export function registerSnapshotFunction(
           if (stored?.semanticGraphCompletionVersion === 1) throw new Error("Snapshot targets imported Codex text history");
           const session = incoming.get(sessionId);
           if (stored && (stored.codexNativeCapture || session?.codexNativeCapture) &&
-              (!stored.codexNativeCapture || !session?.codexNativeCapture || stored.codexToolImportPending || stored.codexToolImportResume ||
+              (!stored.codexNativeCapture || !session?.codexNativeCapture || stored.codexToolImportResume ||
                stored.project !== session.project || stored.cwd !== session.cwd || stored.agentId !== session.agentId ||
                !isDeepStrictEqual(stored.codexNativeCapture, session.codexNativeCapture))) {
             throw new Error("Snapshot conflicts with stored Codex session binding");
           }
+          if (session?.codexNativeCapture) {
+            const rows = archive.observations?.[sessionId] ?? [];
+            const live = await kv.list<CompressedObservation>(KV.observations(sessionId));
+            if (await hasExplicitlyDeletedCapture(kv, rows)) {
+              throw new Error("Snapshot contains a deleted Codex capture");
+            }
+            if ((!stored || stored.codexToolImportPending) && rows.length) {
+              snapshotDigest ??= "snapshot-" + createHash("sha256").update(content).digest("hex");
+              const { firstPrompt: _preview, ...header } = session;
+              const pending = { ...header, codexToolImportPending: snapshotDigest };
+              const expected = new Map(rows.map(row => [row.id, row]));
+              if ((stored ? !isDeepStrictEqual(stored, pending) : live.length > 0) ||
+                  live.some(row => !isDeepStrictEqual(row, expected.get(row.id)))) {
+                throw new Error("Snapshot conflicts with an interrupted Codex restore");
+              }
+              reservations.set(sessionId, pending);
+            } else if (stored
+              ? stored.codexToolImportPending || stored.observationCount !== live.length ||
+                codexToolImportDigest(live, stored.firstPrompt) !== codexToolImportDigest(rows, session.firstPrompt as string | undefined)
+              : live.length > 0) {
+              throw new Error("Snapshot conflicts with stored Codex observations");
+            }
+          }
         };
         const sessionIds = new Set([...Object.keys(archive.observations ?? {}), ...(archive.sessions ?? []).map(row => row.id)]);
-        for (const sessionId of sessionIds) await assertSessionCanRestore(sessionId);
 
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
@@ -279,10 +333,7 @@ export function registerSnapshotFunction(
             }
             if (archive.sessions) {
               for (const session of archive.sessions) {
-                await withKeyedLock(`obs:${session.id}`, async () => {
-                  await assertSessionCanRestore(session.id);
-                  await kv.set(KV.sessions, session.id, session);
-                });
+                await kv.set(KV.sessions, session.id, reservations.get(session.id) ?? session);
                 const project = session.project;
                 const startedAt = session.startedAt;
                 if (typeof project === "string" && typeof startedAt === "string") {
@@ -313,36 +364,35 @@ export function registerSnapshotFunction(
           };
           const restoreObservations = async () => {
             for (const [sessionId, observations] of observationGroups) {
-              await withKeyedLock(`obs:${sessionId}`, async () => {
-                await assertSessionCanRestore(sessionId);
-                for (const observation of observations) {
-                  await kv.set(KV.observations(sessionId), observation.id, observation);
-                  getSearchIndex().remove(observation.id);
-                  vectorIndexRemove(observation.id);
-                  observationSessions.set(observation.id, sessionId);
-                }
-              });
+              for (const observation of observations) {
+                await kv.set(KV.observations(sessionId), observation.id, observation);
+                getSearchIndex().remove(observation.id);
+                vectorIndexRemove(observation.id);
+                observationSessions.set(observation.id, sessionId);
+              }
             }
           };
           const withMemoryLock = (restore: () => Promise<void>) => archive.memories?.length
             ? withReentrantKeyedLock("mem:remember", restore) : restore();
           const canonicalRows = observationGroups.flatMap(([, observations]) =>
             observations.filter(row => canonicalCodexObservationId.test(row.id)));
-          if (canonicalRows.length) {
-            // Match import's memory → exclusion → session lock order. Keep the check and row writes together.
-            await withMemoryLock(() => withKeyedLock(CODEX_SOURCE_EXCLUSION_LOCK, async () => {
+          // Match import's memory → exclusion → session order. Check the entire
+          // destination before writing even an unrelated session or memory.
+          const locks = [...sessionIds].map(id => `obs:${id}`);
+          if (canonicalRows.length) locks.push(CODEX_SOURCE_EXCLUSION_LOCK);
+          await withMemoryLock(() => withKeyedLocks(locks, async () => {
+            for (const id of sessionIds) await assertSessionCanRestore(id);
+            if (canonicalRows.length) {
               const exclusions = (await collectAll<CodexSourceExclusion[]>(kv, KV.codexSourceExclusions)).flat();
               if (overlapsCodexSourceExclusions(canonicalRows, exclusions) ||
                   await overlapsPendingCodexForget(kv, canonicalRows)) {
                 throw new Error("Snapshot targets an excluded Codex observation");
               }
-              await restoreSessionsAndMemories();
-              await restoreObservations();
-            }));
-          } else {
-            await withMemoryLock(restoreSessionsAndMemories);
+            }
+            await restoreSessionsAndMemories();
             await restoreObservations();
-          }
+            for (const id of reservations.keys()) await kv.set(KV.sessions, id, incoming.get(id)!);
+          }));
           if (archive.graphNodes?.length || archive.graphEdges?.length) {
             await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });
           }

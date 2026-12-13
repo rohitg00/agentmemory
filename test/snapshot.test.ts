@@ -42,6 +42,7 @@ import { registerSnapshotFunction } from "../src/functions/snapshot.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { getSearchIndex } from "../src/functions/search.js";
 import { CODEX_LIFECYCLE_V1 } from "../src/version.js";
+import { captureEventScope } from "../src/capture/event-record.js";
 import { currentAuditScope } from "./helpers/mocks.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
@@ -226,10 +227,122 @@ describe("Snapshot Functions", () => {
     expect(gitCalls.mock.calls.some(([args]) => args[0] === "commit")).toBe(false);
   });
 
+  async function passiveSnapshot() {
+    const { startedAt, ...plain } = (await kv.get<Session>(KV.sessions, "ses_1"))!;
+    const bound = { ...plain, startedAt, codexNativeCapture: {
+      version: 1, initializedAt: startedAt, status: "reconcile_required", indexPending: true,
+      source: { sessionId: plain.id, cwd: plain.cwd, createdAt: startedAt, source: "cli", relativePath: "sessions/synthetic.jsonl" },
+    } };
+    const row = { id: "obs_tool", sessionId: plain.id, timestamp: startedAt, title: "Tool", type: "other",
+      narrative: "Tool result", facts: [], concepts: [], files: [], importance: 5,
+      captureKey: "cap_" + "a".repeat(40), origin: { channel: "tool", capturedAt: startedAt } };
+    return { bound, row };
+  }
+
+  it.each(["header ack", "memory", "first", "second", "last ack", "publish"])(
+    "retries only the exact interrupted passive snapshot after %s failure", async failure => {
+      const { bound, row } = await passiveSnapshot();
+      const group = KV.observations(bound.id);
+      const next = { ...row, id: "obs_two", captureKey: "cap_" + "b".repeat(40) };
+      const header = { ...bound, observationCount: 2 };
+      const memory = (await kv.get<Memory>(KV.memories, "mem_1"))!;
+      const original = { sessions: [header], observations: { [bound.id]: [row, next] }, memories: [memory] };
+      await kv.delete(KV.sessions, bound.id);
+      await kv.delete(KV.memories, memory.id);
+      const restore = (input = original) => {
+        snapshotContent.mockReturnValueOnce(JSON.stringify(input));
+        return sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+      };
+      const set = kv.set;
+      kv.set = async <T>(scope: string, key: string, value: T) => {
+        const stage = scope === KV.sessions ? (await kv.get(scope, key) ? "publish" : "header ack")
+          : scope === KV.memories ? "memory" : scope === group ? (key === row.id ? "first" : "second") : "";
+        if (stage === failure || (stage === "second" && failure === "last ack")) {
+          kv.set = set;
+          if (failure.endsWith("ack")) await set(scope, key, value);
+          throw Error("interrupted");
+        }
+        return set(scope, key, value);
+      };
+      expect(await restore()).toMatchObject({ success: false, error: "interrupted" });
+      expect(await kv.get(KV.sessions, bound.id)).toHaveProperty("codexToolImportPending");
+      expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject({ success: false });
+      expect(await restore({ ...original, memories: [{ ...memory, id: "mem_different" }] })).toMatchObject({ success: false });
+      expect(await kv.get(KV.memories, "mem_different")).toBeNull();
+      if (failure === "second") {
+        await set(group, row.id, { ...row, title: "Changed" });
+        expect(await restore()).toMatchObject({ success: false });
+        expect(await kv.get(group, next.id)).toBeNull();
+        await set(group, row.id, row);
+      }
+      expect(await restore()).toMatchObject({ success: true });
+      expect(await kv.get(KV.sessions, bound.id)).toEqual(header);
+      expect(await kv.list(group)).toEqual([row, next]);
+      expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject({ success: true });
+    },
+  );
+
+  it.each(["deleted", "added", "changed", "mismatched count", "duplicate"])(
+    "checks passive snapshot rows before any restore writes (%s)", async kind => {
+      const { bound, row } = await passiveSnapshot();
+      const group = KV.observations(bound.id);
+      const extra = { ...row, id: "obs_other", captureKey: undefined };
+      const rows = kind === "duplicate" ? [row, row] : kind === "mismatched count" ? [row, extra] : [row];
+      await kv.delete(KV.sessions, bound.id);
+      if (kind === "added" || kind === "changed") {
+        await kv.set(KV.sessions, bound.id, { ...bound, observationCount: kind === "added" ? 2 : 1 });
+        await kv.set(group, row.id, kind === "changed" ? { ...row, title: "Updated" } : row);
+        if (kind === "added") await kv.set(group, extra.id, extra);
+      }
+      const existing = await kv.list(group);
+      const header = await kv.get(KV.sessions, bound.id);
+      snapshotContent.mockReturnValueOnce(JSON.stringify({
+        sessions: [{ id: "unrelated" }, { ...bound, observationCount: kind === "duplicate" ? 2 : 1 }],
+        observations: { [bound.id]: rows }, memories: [{ id: "mem_decoy" }],
+      }));
+      let restoring!: Promise<unknown>;
+      await withKeyedLock(`obs:${bound.id}`, async () => {
+        restoring = sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+        await new Promise(resolve => setImmediate(resolve));
+        if (kind === "deleted") await kv.set(captureEventScope(row.captureKey), row.captureKey,
+          { state: "deleted", key: row.captureKey, sessionId: bound.id, observationId: row.id, project: bound.project });
+      });
+      expect(await restoring).toMatchObject({ success: false });
+      expect(await kv.get(KV.sessions, "unrelated")).toBeNull();
+      expect(await kv.get(KV.memories, "mem_decoy")).toBeNull();
+      expect(await kv.get(KV.sessions, bound.id)).toEqual(header);
+      expect(await kv.list(group)).toEqual(existing);
+    },
+  );
+
+  it("captures passive snapshot rows and their header together", async () => {
+    const { bound, row } = await passiveSnapshot();
+    const group = KV.observations(bound.id);
+    await kv.set(KV.sessions, bound.id, bound);
+    await kv.set(group, row.id, row);
+    const list = kv.list;
+    let adding!: Promise<void>;
+    kv.list = async <T>(scope: string) => {
+      if (scope === group && !adding) {
+        adding = withKeyedLock(`obs:${bound.id}`, async () => {
+          await kv.set(group, "obs_new", { ...row, id: "obs_new", captureKey: undefined });
+          await kv.set(KV.sessions, bound.id, { ...bound, observationCount: 2 });
+        });
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      return list<T>(scope);
+    };
+    expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject({ success: true });
+    await adding;
+    const archive = JSON.parse(vi.mocked(writeFileSync).mock.calls[0][1] as string);
+    expect(archive.observations[bound.id]).toHaveLength(archive.sessions[0].observationCount);
+    expect(await kv.list(group)).toHaveLength(2);
+  });
+
   it.each(["stored", "incoming", "other owner", "ordinary", "matching"])(
     "preserves passive binding ownership during snapshot restore (%s)", async kind => {
       const plain = (await kv.get<Session>(KV.sessions, "ses_1"))!;
-      const bound = { ...plain, codexNativeCapture: { version: 1, source: { sessionId: plain.id } } };
+      const bound = { ...(await passiveSnapshot()).bound, observationCount: 0 };
       const stored = kind === "incoming" || kind === "ordinary" ? plain : bound;
       const incoming = kind === "other owner" ? { ...bound, project: "another" } :
         kind === "matching" || kind === "incoming" ? bound : plain;
