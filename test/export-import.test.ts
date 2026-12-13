@@ -1402,6 +1402,115 @@ describe("Export/Import Functions", () => {
     expect(getSearchIndex().sessionOf(next)).toBe(a);
   });
 
+  it.each(["warm", "lookup", "race", "late"])("repairs an ordinary observation location safely (%s)", async mode => {
+    const { kv, sdk, load } = passiveStore();
+    const id = testObs.id;
+    const owner = () => lookupObservationSession(kv as never, id);
+    const backup = (session: Session) => ({ version: VERSION, exportedAt: session.startedAt, sessions: [session],
+      observations: { [session.id]: [{ ...testObs, sessionId: session.id }] }, memories: [], summaries: [] });
+    const input = backup(testSession);
+    const { get, set } = kv;
+    const isLocation = (scope: string, key: string) => scope.startsWith("mem:idx:obs:") && key === id;
+    kv.set = async (scope, key, data) => {
+      if (isLocation(scope, key)) throw Error("location write failed");
+      return set(scope, key, data);
+    };
+    const result = await load(input);
+    kv.set = set;
+    expect(await owner()).toBeNull();
+    expect(getSearchIndex().sessionOf(id)).toBe(testSession.id);
+    if (mode !== "warm") getSearchIndex().clear();
+    if (mode === "warm" || mode === "lookup") {
+      if (mode === "lookup") {
+        kv.get = async (scope, key) => {
+          if (isLocation(scope, key)) throw Error("unknown owner");
+          return get(scope, key);
+        };
+        expect(await load({ ...restoredBackup, sessions: input.sessions, observations: input.observations }))
+          .toMatchObject({ success: true, observationLocationFailures: 1, memories: 1, warning: expect.stringMatching(/retry.*skip/i) });
+        kv.get = get;
+        expect(await owner()).toBeNull();
+        expect(getSearchIndex().has(id)).toBe(false);
+        expect(await get(KV.memories, archivedMemory.id)).toEqual(archivedMemory);
+      }
+      expect(await load(input)).not.toHaveProperty("warning");
+      expect(await owner()).toBe(testSession.id);
+      expect(getSearchIndex().sessionOf(id)).toBe(testSession.id);
+      expect(result).toMatchObject({ success: true, observationLocationFailures: 1 });
+      return;
+    }
+    const other = { ...testSession, id: "ses_second" };
+    let entered!: () => void, release!: () => void;
+    const ready = new Promise<void>(r => { entered = r; });
+    const gate = new Promise<void>(r => { release = r; });
+    kv.get = async (scope, key) => {
+      const value = await get(scope, key);
+      if (mode === "race" && isLocation(scope, key)) {
+        kv.get = get;
+        entered();
+        await gate;
+      }
+      return value;
+    };
+    kv.set = async (scope, key, data) => {
+      if (mode === "late" && scope === KV.memories) {
+        entered();
+        await gate;
+      }
+      return set(scope, key, data);
+    };
+    const repairing = load({ ...input, memories: mode === "late" ? [testMemory] : [] });
+    await Promise.race([ready, repairing.then(() => { throw Error("missed barrier"); })]);
+    const claiming = sdk.trigger("mem::import", { strategy: "merge", exportData: backup(other) });
+    await new Promise(resolve => setImmediate(resolve));
+    release();
+    expect(await repairing).toMatchObject({ success: true, observations: 0 });
+    expect(await claiming).toMatchObject({ success: true, observations: 1 });
+    expect(await owner()).toBe(other.id);
+    expect(getSearchIndex().sessionOf(id)).toBe(other.id);
+    for (const session of [other, testSession]) expect(await get(KV.observations(session.id), id))
+      .toMatchObject({ id, sessionId: session.id });
+  });
+
+  it.each(["merge", "skip"])("repairs stale search ownership after a failed location recheck on %s", async strategy => {
+    const { kv, sdk, load } = passiveStore();
+    const id = testObs.id;
+    const backup = (session: Session) => ({ version: VERSION, exportedAt: session.startedAt, sessions: [session],
+      observations: { [session.id]: [{ ...testObs, sessionId: session.id, title: session.id, narrative: "body " + session.id }] },
+      memories: [], summaries: [] });
+    const other = { ...testSession, id: "ses_second" };
+    const a = backup(testSession), b = backup(other);
+    const locations = async () => [await lookupObservationSession(kv as never, id), getSearchIndex().sessionOf(id)];
+    expect(await load(a)).toMatchObject({ observations: 1 });
+    expect(await locations()).toEqual([testSession.id, testSession.id]);
+    const { get, set } = kv;
+    let shard = "";
+    kv.set = async (scope, key, value) => {
+      const result = await set(scope, key, value);
+      if (scope.startsWith("mem:idx:obs:") && key === id && value === other.id) shard = scope;
+      return result;
+    };
+    kv.get = async (scope, key) => {
+      if (scope === shard && key === id) {
+        kv.get = get;
+        throw Error("delayed location read");
+      }
+      return get(scope, key);
+    };
+    expect(await sdk.trigger("mem::import", { strategy, exportData: b })).toMatchObject({
+      success: true, observations: 1, observationLocationFailures: 1,
+    });
+    expect(await locations()).toEqual([other.id, testSession.id]);
+    for (const data of [b, b, a]) {
+      expect(await load(data)).toMatchObject({ success: true, observations: 0 });
+      expect(await locations()).toEqual([other.id, other.id]);
+    }
+    for (const h of [testSession, other]) expect(await get(KV.observations(h.id), id)).toMatchObject({ title: h.id });
+    await kv.delete(shard, id);
+    expect(await load(a)).toMatchObject({ success: true, observations: 0 });
+    expect(await locations()).toEqual([null, other.id]);
+  });
+
   it("repairs passive tool locations without taking another session's observation ID", async () => {
     const dest = passiveStore();
     await dest.load(legacyBackup);

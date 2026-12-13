@@ -4,6 +4,7 @@ import type { HybridSearchRequest } from "../state/hybrid-search.js";
 import type { IndexPersistenceStatus } from "../state/index-persistence.js";
 import type { CaptureSessionForget, CompressedObservation, Memory, SearchResult, Session } from '../types.js'
 import { KV } from '../state/schema.js'
+import { lookupObservationSession, withObservationLocation } from "../state/obs-index.js"
 import { StateKV, collectAll } from '../state/kv.js'
 import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLayer, type SearchResultLayer } from "../state/search-layer.js";
 import { SearchIndex, type SearchIndexRevision } from '../state/search-index.js'
@@ -419,6 +420,7 @@ function getRebuildEmbedBatchSize(): number {
 interface StoredObservationBatch {
   kv: StateKV
   idsBySession: ReadonlyMap<string, readonly string[]>
+  onLocationReadFailure?: (id: string) => void
 }
 
 interface StoredMemoryBatch {
@@ -496,7 +498,7 @@ export async function indexRecords(
     if (Array.isArray(observations)) {
       for (const obs of observations) addObservation(obs)
     } else {
-      const { kv, idsBySession } = observations
+      const { kv, idsBySession, onLocationReadFailure } = observations
       for (const [sessionId, ids] of idsBySession) {
         await withReentrantKeyedLock(`obs:${sessionId}`, async () => {
           const forgotten = await kv.get<CaptureSessionForget>(KV.captureSessionForgets, sessionId)
@@ -506,7 +508,25 @@ export async function indexRecords(
             const chunk = ids.slice(offset, offset + 20)
             const rows = await Promise.all(chunk.map(id => kv.get<CompressedObservation>(scope, id)))
             for (const [index, row] of rows.entries()) {
-              if (row && row.id === chunk[index] && row.sessionId === sessionId) addObservation(row)
+              if (!row || row.id !== chunk[index] || row.sessionId !== sessionId) continue
+              if (!onLocationReadFailure) {
+                addObservation(row)
+                continue
+              }
+              // A different session may have claimed this ID since import
+              // released the session locks. Check again at BM25 publication.
+              await withObservationLocation(row.id, async () => {
+                let owner: string | null
+                try {
+                  owner = await lookupObservationSession(kv, row.id, { throwOnError: true })
+                } catch {
+                  onLocationReadFailure(row.id)
+                  return
+                }
+                if (owner !== null ? owner === sessionId : !idx.has(row.id) || idx.sessionOf(row.id) === sessionId) {
+                  addObservation(row)
+                }
+              })
             }
           }
         })

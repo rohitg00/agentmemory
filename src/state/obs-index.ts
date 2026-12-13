@@ -1,4 +1,4 @@
-import { withKeyedLock } from "./keyed-mutex.js";
+import { withKeyedLock, withReentrantKeyedLock } from "./keyed-mutex.js";
 import { KV } from "./schema.js";
 import { collectAll, type StateKV } from "./kv.js";
 import type { CaptureSessionForget } from "../types.js";
@@ -46,12 +46,16 @@ export async function hasStoredObservationKey(
   return false;
 }
 
+export function withObservationLocation<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  return withReentrantKeyedLock(`obs-location:${id}`, fn);
+}
+
 export async function indexObservationSession(
   kv: StateKV,
   obsId: string,
   sessionId: string,
 ): Promise<void> {
-  await withKeyedLock(`obs-location:${obsId}`, () =>
+  await withObservationLocation(obsId, () =>
     kv.set(KV.obsSessionIndex(shardFor(obsId)), obsId, sessionId));
 }
 

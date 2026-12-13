@@ -46,6 +46,7 @@ import {
   overlapsPendingCodexForget,
   indexObservationSession,
   lookupObservationSession,
+  withObservationLocation,
   unindexObservationSession,
 } from "../state/obs-index.js";
 import type { StoredRestoration } from "../state/memory-utils.js";
@@ -731,6 +732,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       // Serialize source exclusions with imports of canonical IDs across session buckets.
       if (suppliedCodexRows.length || suppliedExclusions.length) keys.push(CODEX_SOURCE_EXCLUSION_LOCK);
       let passiveLocationWriteFailures = 0;
+      const locationFailures = new Set<string>();
       const observationIdsToIndex = new Map<string, string[]>();
       const memoryIdsToIndex: string[] = [];
       let resume: { ids: string[]; revision: string } | undefined;
@@ -1360,6 +1362,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             try {
               await indexObservationSession(kv, id, sessionId);
             } catch {
+              locationFailures.add(id);
               if (passive) passiveLocationWriteFailures++;
             }
           };
@@ -1372,24 +1375,29 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             if (existing) {
               stats.skipped++;
               if (existing.id !== o.id || existing.sessionId !== sessionId || existing.captureKey !== o.captureKey) return;
-              if (passive && !receipt) {
-                // A previous attempt can publish either index without the other.
-                // Repair only missing locations for the identical rows validated above.
-                const index = getSearchIndex();
-                if (index.has(o.id) && index.sessionOf(o.id) !== sessionId) return;
-                const owner = await lookupObservationSession(kv, o.id, { throwOnError: true });
-                if (owner !== null && owner !== sessionId) return;
-                if (index.sessionOf(o.id) === sessionId) {
-                  // As for a new row, a failed location write can be retried without blocking other sessions.
-                  if (owner === null) await saveLocation(o.id);
-                  return;
-                }
-              } else if (!isCaptureKey(o.captureKey)) {
-                // A prior import may have committed these rows without reaching indexRecords.
-                if (getSearchIndex().has(o.id)) return;
-                const owner = await lookupObservationSession(kv, o.id, { throwOnError: true });
-                if (owner !== null && owner !== sessionId) return;
-              } else if (!receipt && getSearchIndex().sessionOf(o.id) === sessionId) return;
+              if (!receipt) {
+                // Check ownership and repair the durable entry as one operation.
+                // A warm search hit is not proof the location write succeeded.
+                await withObservationLocation(o.id, async () => {
+                  const index = getSearchIndex();
+                  let owner: string | null;
+                  try {
+                    owner = await lookupObservationSession(kv, o.id, { throwOnError: true });
+                  } catch (err) {
+                    if (passive) throw err;
+                    locationFailures.add(o.id);
+                    return;
+                  }
+                  if (owner !== null && owner !== sessionId) return;
+                  // Only a confirmed durable owner may replace another session's stale search hit.
+                  if (owner === null) {
+                    if (index.has(o.id) && index.sessionOf(o.id) !== sessionId) return;
+                    await saveLocation(o.id);
+                  }
+                  if (index.sessionOf(o.id) !== sessionId) idsToIndex.push(o.id);
+                });
+                return;
+              }
             } else {
               await kv.set(KV.observations(sessionId), o.id, o);
               stats.observations++;
@@ -1734,7 +1742,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       // failures are logged, not fatal — the KV writes already committed
       // and the restart rebuild is the backstop.
       try {
-        await indexRecords({ kv, idsBySession: observationIdsToIndex }, { kv, ids: memoryIdsToIndex });
+        await indexRecords({
+          kv, idsBySession: observationIdsToIndex,
+          onLocationReadFailure: id => locationFailures.add(id),
+        }, { kv, ids: memoryIdsToIndex });
       } catch (err) {
         logger.warn("Import indexing failed; restart rebuild will recover", {
           error: err instanceof Error ? err.message : String(err),
@@ -1748,9 +1759,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       });
       return {
         success: true, strategy, ...stats,
-        ...(passiveLocationWriteFailures ? {
-          passiveLocationWriteFailures,
-          warning: "Some Codex observation locations could not be confirmed. Retry the same backup with skip after storage recovers.",
+        ...(passiveLocationWriteFailures ? { passiveLocationWriteFailures } : {}),
+        ...(locationFailures.size ? {
+          observationLocationFailures: locationFailures.size,
+          warning: "Some observation locations could not be confirmed. Retry the same backup with skip after storage recovers.",
         } : {}),
       };
     },
