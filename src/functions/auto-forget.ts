@@ -182,13 +182,23 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
               // Re-read under the shared lock: the snapshot from collectAll may
               // predate a relate or evolve that rewrote this record since.
               const eligible = await withReentrantKeyedLock("mem:remember", async () => {
+                const newer = older === memA ? memB : memA;
+                if (previewed.has(older.id) || previewed.has(newer.id)) return false;
                 const current = await kv.get<Memory>(KV.memories, older.id);
-                if (!current || current.isLatest === false) return false;
+                const peer = await kv.get<Memory>(KV.memories, newer.id);
+                // Neither side of the comparison may have disappeared, changed
+                // its matching inputs or entered deletion since the listing.
+                const matches = (row: Memory, listed: Memory) =>
+                  row.id === listed.id && row.isLatest !== false && row.content === listed.content &&
+                  row.createdAt === listed.createdAt && row.forgetAfter === listed.forgetAfter &&
+                  JSON.stringify(row.concepts) === JSON.stringify(listed.concepts);
+                if (!current || !peer || !matches(current, older) || !matches(peer, newer) ||
+                    !sharesMemoryScope(current, peer)) return false;
+                if ((await kv.get<StoredRestoration>(KV.restoredMemoryStates, newer.id))?.state === "deleting") return false;
                 // A restored original is bound to the digest in its archive receipt.
                 if (await kv.get(KV.restoredMemoryStates, older.id)) return false;
                 if (dryRun) {
                   // Simulate the isLatest change later pairs would observe.
-                  if (previewed.has(older.id)) return false;
                   previewed.add(older.id);
                   return true;
                 }

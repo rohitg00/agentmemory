@@ -3418,6 +3418,45 @@ describe("Export/Import Functions", () => {
     }
   });
 
+  it.each(["deleted", "deleting", "updated", "demoted"])("rechecks both contradiction candidates under lock (%s)", async mode => {
+    for (const dryRun of [true, false]) {
+      const { sdk, kv, load } = passiveStore();
+      registerAutoForgetFunction(sdk as never, kv as never);
+      const newer = { ...archivedMemory, concepts: ["fixture"], isLatest: true, createdAt: "2026-03-10T00:00:00Z" };
+      const older = { ...newer, id: "mem_older", createdAt: "2026-02-10T00:00:00Z" };
+      const targetDigest = createHash("sha256").update(stableStringify(newer)).digest("hex");
+      const paired = { ...restoredBackup, memories: [newer, older], archiveStates: [{ ...restoredState, targetDigest }] };
+      expect(await load(paired)).toMatchObject({ memories: 2 });
+      const { list, delete: remove } = kv;
+      const forget = () => sdk.trigger("mem::forget", { memoryId: newer.id });
+      kv.list = async scope => {
+        const values = await list(scope);
+        if (scope === KV.restoredMemoryStates) {
+          kv.list = list;
+          if (mode === "updated") {
+            await kv.set(KV.memories, older.id, { ...older, content: "unrelated update" });
+          } else if (mode === "demoted") {
+            await kv.set(KV.memories, newer.id, { ...newer, isLatest: false });
+          } else {
+            if (mode === "deleting") kv.delete = async (group, key) => {
+              if (group === KV.memories && key === newer.id) {
+                kv.delete = remove;
+                throw Error("body retained");
+              }
+              return remove(group, key);
+            };
+            expect(await forget()).toMatchObject({ failed: mode === "deleting" ? 1 : 0 });
+          }
+        }
+        return values;
+      };
+      expect(await sdk.trigger("mem::auto-forget", { dryRun })).toMatchObject({ contradictions: [] });
+      if (mode === "deleting") expect(await forget()).toMatchObject({ deleted: 1 });
+      expect(await kv.get(KV.memories, older.id)).toMatchObject({ isLatest: true });
+      expect(getSearchIndex().has(older.id)).toBe(true);
+    }
+  });
+
   it.each(["2026-04-01", "2099-01-01"])("excludes a pending explicit forget from contradictions (TTL %s)", async date => {
     const { sdk, kv, load } = passiveStore();
     registerAutoForgetFunction(sdk as never, kv as never);
