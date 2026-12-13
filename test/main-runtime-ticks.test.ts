@@ -77,9 +77,14 @@ describe("real main() runtime tick", () => {
     const deliver = (event: string) => engine.functions.get(observer!.target)!({
       observer_id: String(observer!.options?.id), activation_id: `act-${event}`, input: { event },
     });
-    engine.workers.push({ worker_id: "w-other", worker_name: "agentmemory" });
     await deliver("worker_connected");
     await main.settle();
+    expect(getDuplicateWorkers()).toBeNull();
+    engine.workers.push({ worker_id: "w-other", worker_name: "agentmemory" });
+    const probes = engine.callsTo("state::get");
+    await deliver("worker_metadata_updated");
+    await main.settle();
+    expect(engine.callsTo("state::get")).toBe(probes);
     expect(getDuplicateWorkers()?.count).toBe(2);
     engine.workers.pop();
     await deliver("worker_disconnected");

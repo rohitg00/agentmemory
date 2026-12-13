@@ -76,14 +76,16 @@ export interface StateWorkerReturnState {
   probeReady: boolean;
 }
 
+const WORKER_CHANGE_EVENTS = ["worker_connected", "worker_disconnected", "worker_metadata_updated"] as const;
+type WorkerChangeReason = typeof WORKER_CHANGE_EVENTS[number] | "observer_active";
+
 export function onStateWorkerReturn(
   sdk: IIIClient,
   bindings: Bindings,
   cb: () => void | Promise<void>,
   opts: {
     pending?: () => boolean;
-    /** A worker connected or disconnected, or the observer reporting those events became active again. */
-    onWorkersChanged?: (reason: "worker_connected" | "worker_disconnected" | "observer_active") => void;
+    onWorkersChanged?: (reason: WorkerChangeReason) => void;
   } = {},
 ): { state: StateWorkerReturnState; probeTick: () => Promise<void>; stop: () => void } {
   const client = sdk as unknown as SdkLike;
@@ -131,7 +133,7 @@ export function onStateWorkerReturn(
     // The first handle is covered by the boot check; a conflict replacement
     // replaces one that never delivered, so it counts as a recovery even when
     // it is already active.
-    const reportWorkersChanged = (reason: "worker_connected" | "worker_disconnected" | "observer_active") => {
+    const reportWorkersChanged = (reason: WorkerChangeReason) => {
       if (!stopped) opts.onWorkersChanged?.(reason);
     };
     let firstRuntimeHandle = true;
@@ -146,10 +148,11 @@ export function onStateWorkerReturn(
     });
     client.registerFunction?.("runtime::on-workers-changed", async (payload: unknown) => {
       const event = unwrapObserved<{ event?: string } | undefined>(payload, "input")?.event;
-      if (event !== "worker_connected" && event !== "worker_disconnected") return { handled: false };
+      const change = WORKER_CHANGE_EVENTS.find((candidate) => candidate === event);
+      if (!change) return { handled: false };
       if (stopped) return { handled: false };
-      reportWorkersChanged(event);
-      if (event !== "worker_connected") return { handled: true };
+      reportWorkersChanged(change);
+      if (change !== "worker_connected") return { handled: true };
       try {
         await probeOnce(client, 2000);
         stateWorkerStatus.ready = true;
@@ -163,7 +166,7 @@ export function onStateWorkerReturn(
     bindings.observeRuntime(
       {
         function_id: "engine::on-workers-changed",
-        filters: { "input.event": { $in: ["worker_connected", "worker_disconnected"] } },
+        filters: { "input.event": { $in: [...WORKER_CHANGE_EVENTS] } },
         capture: ["input"],
       },
       "runtime::on-workers-changed",

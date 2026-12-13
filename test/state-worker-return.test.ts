@@ -430,7 +430,7 @@ describe("engine::on-workers-changed observer", () => {
     onStateWorkerReturn(sdk as never, new Bindings(sdk as never), vi.fn());
     expect(workersChanged(sdk)).toHaveLength(1);
     expect(workersChanged(sdk)[0]!.source.filters).toEqual({
-      "input.event": { $in: ["worker_connected", "worker_disconnected"] },
+      "input.event": { $in: ["worker_connected", "worker_disconnected", "worker_metadata_updated"] },
     });
   });
 

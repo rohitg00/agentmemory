@@ -5,6 +5,7 @@ import type { HttpRequest } from "@iii-dev/helpers/http";
 import { z } from "zod";
 import { readHeader, timingSafeCompare } from "../../src/auth.js";
 import { composeNamespace } from "../../src/cli/compose-project.js";
+import { getBindings } from "../../src/runtime/bindings.js";
 import { identity, provision, workspace } from "./workspace-client.js";
 import { startSandbox } from "./sandbox.js";
 
@@ -95,14 +96,15 @@ export async function startEvaluation(key: string, expand = true, ownerSignal?: 
       otel: { enabled: false }, enableMetricsReporting: false,
     });
     try {
+      const bindings = getBindings(sdk);
       for (const operation of ["add", "search"] as const) {
         const id = "evaluation::" + operation;
         sdk.registerFunction(id, async (req: HttpRequest) => handle(operation, req));
-        sdk.registerTrigger({ type: "http", function_id: id,
+        bindings.http({ function_id: id,
           config: { api_path: "/agentmemory/eval/" + operation, http_method: "POST" } });
       }
       sdk.registerFunction("evaluation::health", async () => ({ status_code: 200, body: { status: "ok" } }));
-      sdk.registerTrigger({ type: "http", function_id: "evaluation::health",
+      bindings.http({ function_id: "evaluation::health",
         config: { api_path: "/agentmemory/eval/health", http_method: "GET" } });
       for (let i = 0; i < 100; i++) {
         ownerSignal?.throwIfAborted();
