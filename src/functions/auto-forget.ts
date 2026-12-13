@@ -237,9 +237,9 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
       for (let i = 0; i < sessions.length; i++) {
         const sessionId = sessions[i].id;
         const victims = obsPerSession[i].filter(eligible);
-        for await (const removed of expireObservations(kv, sessionId, victims, eligible, dryRun)) {
+        await expireObservations(kv, sessionId, victims, eligible, dryRun, async removed => {
           result.lowValueObs.push(removed.id);
-          if (dryRun) continue;
+          if (dryRun) return;
           if (removed.imageData) await releaseImageRef(kv, sdk, removed.id, removed.imageData);
           if (removed.imageRef && removed.imageRef !== removed.imageData) {
             await releaseImageRef(kv, sdk, removed.id, removed.imageRef);
@@ -250,7 +250,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
             sessionId,
             timestamp: removed.timestamp,
           });
-        }
+        });
       }
 
       if (!dryRun && (result.ttlExpired.length > 0 || result.lowValueObs.length > 0 || result.contradictions.length > 0)) {

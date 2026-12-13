@@ -132,7 +132,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
         eligible: (row: CompressedObservation, selected: CompressedObservation) => boolean,
         reason: "low_importance_old_observation" | "project_observation_cap",
       ) => {
-        for await (const row of expireObservations(kv, sessionId, candidates, eligible)) {
+        await expireObservations(kv, sessionId, candidates, eligible, false, async row => {
           indexCleaned = true;
           if (reason === "project_observation_cap") stats.capEvictions++;
           else stats.lowImportanceObs++;
@@ -141,7 +141,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
           await recordAudit(kv, "delete", "mem::evict", [row.id], {
             resource: "observation", reason, sessionId, dryRun,
           });
-        }
+        });
       };
 
       const configOverride = await kv

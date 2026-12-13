@@ -41,10 +41,10 @@ export async function removeExpiredIndexes(kv: StateKV, sessionId: string, id: s
   await unindexObservationSession(kv, id, sessionId).catch(() => {});
 }
 
-export async function* expireObservations(
+export async function expireObservations(
   kv: StateKV, sessionId: string, candidates: CompressedObservation[],
   eligible: (row: CompressedObservation, selected: CompressedObservation) => boolean,
-  dryRun = false,
+  dryRun: boolean, afterRemoval: (row: CompressedObservation) => Promise<void>,
 ) {
   // Release the session between bounded batches and before image cleanup and audit.
   const batchSize = 64;
@@ -67,7 +67,17 @@ export async function* expireObservations(
       }
       return result;
     });
-    yield* removed;
+    // These rows are already gone. A failed audit must not abandon the
+    // remaining images or audits, or begin another destructive batch.
+    const errors: unknown[] = [];
+    for (const row of removed) {
+      try {
+        await afterRemoval(row);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw errors[0];
   }
 }
 

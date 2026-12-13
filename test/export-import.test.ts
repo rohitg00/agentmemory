@@ -1545,6 +1545,35 @@ describe("Export/Import Functions", () => {
     expect((await dest.save()).observations[id]).toHaveLength(3);
   });
 
+  it.each(["mem::evict", "mem::auto-forget"])("finishes an already deleted batch after an audit error in %s", async fn => {
+    const { sdk, kv } = passiveStore();
+    registerEvictFunction(sdk as never, kv as never);
+    registerAutoForgetFunction(sdk as never, kv as never);
+    await kv.set(KV.config, "eviction", { staleSessionDays: 99999 });
+    await kv.set(KV.sessions, testSession.id, testSession);
+    const group = KV.observations(testSession.id);
+    const rows = [1, 2].map(i => ({ ...testObs, id: "obs_batch_" + i, timestamp: "2021-01-01T00:00:00Z",
+      importance: 1, imageRef: "synthetic-image-" + i }));
+    for (const row of rows) {
+      await kv.set(group, row.id, row);
+      await kv.set(KV.imageRefs, row.imageRef, 3);
+    }
+    const audits: string[] = [];
+    const set = kv.set;
+    kv.set = async (scope, key, data) => {
+      const entry = data as { functionId?: string; targetIds: string[] };
+      if (entry?.functionId === fn) {
+        audits.push(...entry.targetIds);
+        if (audits.length === 1) throw Error("first audit unavailable");
+      }
+      return set(scope, key, data);
+    };
+    await expect(sdk.trigger(fn, {})).rejects.toThrow("first audit unavailable");
+    expect(await kv.list(group)).toHaveLength(0);
+    expect(audits).toEqual(rows.map(row => row.id));
+    for (const row of rows) expect(await kv.get(KV.imageRefs, row.imageRef)).toBe(2);
+  });
+
   it.each(["auto-forget", "low importance", "project cap"])("keeps the receipt owner during %s after a partial session forget", async kind => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T08:02:00Z") });
     vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
