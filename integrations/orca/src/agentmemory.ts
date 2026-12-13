@@ -7,7 +7,7 @@ import type { MemoryItem } from './protocol'
 export const DEFAULT_URL = 'http://localhost:3111'
 export const DEFAULT_VIEWER_URL = 'http://localhost:3113'
 
-export type Reply = { status: number; body: unknown }
+export type Reply = { status: number; body: unknown; refusal?: 'credentials' | 'transport' }
 
 function usableSecret(value: unknown): string {
   const trimmed = typeof value === 'string' ? value.trim() : ''
@@ -68,13 +68,13 @@ export function resolveSecret(url: string): string {
   return envFileSecret() || usableSecret(readAgentmemoryFile('secret'))
 }
 
-function transportAllowed(url: string): boolean {
+function transportRefusal(url: string): Reply['refusal'] {
   try {
     const parsed = new URL(url)
-    return !parsed.username && !parsed.password &&
-      (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopbackUrl(url)));
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackUrl(url))) return 'transport'
+    if (parsed.username || parsed.password) return 'credentials'
   } catch {
-    return false
+    return 'transport'
   }
 }
 
@@ -83,7 +83,8 @@ export async function callServer(
   path: string,
   options: { method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<Reply> {
-  if (!transportAllowed(url)) return { status: -1, body: null }
+  const refusal = transportRefusal(url)
+  if (refusal) return { status: -1, body: null, refusal }
   const secret = resolveSecret(url)
   const signals = [AbortSignal.timeout(options.timeoutMs ?? 4000)]
   if (options.signal) signals.push(options.signal)
@@ -105,6 +106,7 @@ export async function callServer(
 }
 
 export function failureText(reply: Reply): string {
+  if (reply.refusal === 'credentials') return 'The server URL contains embedded credentials. Remove the username and password from the URL and set AGENTMEMORY_SECRET instead.'
   if (reply.status === -1) return 'Refusing to send memory data over plain HTTP to a remote host. Use HTTPS or a loopback address.'
   if (reply.status === 0) return 'agentmemory is not running at this URL. Start it with: npx @agentmemory/agentmemory'
   if (reply.status === 401 || reply.status === 403) return 'agentmemory rejected the request. Check AGENTMEMORY_SECRET or ~/.agentmemory/.env.'

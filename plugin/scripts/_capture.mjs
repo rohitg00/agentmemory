@@ -947,6 +947,10 @@ async function drainSpool(url, send, options = {}) {
 		skipped: "locked"
 	};
 	try {
+		if (options.replayRetained) reconcileSent(url, null, {
+			dir: paths.dir,
+			policy
+		});
 		const files = claimFiles(paths);
 		if (files.length === 0) return {
 			...result,

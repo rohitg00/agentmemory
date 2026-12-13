@@ -72,7 +72,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
         if (mark && retainSentOutcome(options.base, record.eventId, record.body, mark, { dir }) === "failed") return "retry";
       }
       return outcome;
-    }, { dir: target });
+    }, { dir: target, replayRetained: from >= 0 });
 
   const earlier: Array<{ drain?: DrainResult; spool: SpoolSummary }> = [];
   if (drain) output["drain"] = await drainDir(dir);
@@ -98,6 +98,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   if (drain) log(drainLine(output["drain"] as DrainResult));
   log(`Local spool: ${spool.enabled ? `${spool.records} waiting, ${spool.bytes} bytes` : "off (AGENTMEMORY_CAPTURE_SPOOL=false)"}`);
   log(`  file: ${spool.path}`);
+  if (spool.retained) log(`  retained for recovery: ${spool.retained}`);
   log(`  limits: ${spool.maxBytes} bytes, ${spool.maxAgeHours} h`);
   log(`  totals: ${spool.stats.spooled} spooled, ${spool.stats.delivered} delivered, ${spool.stats.duplicates} duplicates, ${spool.stats.dropped} dropped, ${spool.stats.expired} expired`);
   if (spool.stats.lastDrainAt) log(`  last drain: ${spool.stats.lastDrainAt}`);
@@ -106,6 +107,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   for (const item of earlier) {
     log(`Earlier spool folder: ${item.spool.records} waiting, ${item.spool.bytes} bytes`);
     log(`  file: ${item.spool.path}`);
+    if (item.spool.retained) log(`  retained for recovery: ${item.spool.retained}`);
     if (item.drain) log(`  ${drainLine(item.drain)}`);
   }
 

@@ -1,8 +1,10 @@
 import { createConnection } from "node:net";
 
-export type WorkerConnection = "connected" | "engine-only" | "unrecognized" | "unreachable";
+export type WorkerConnection = "connected" | "engine-only" | "unrecognized" | "unreachable" | "redirected";
 
-type FetchLike = (url: string, init: { redirect: "error"; signal: AbortSignal; headers: Record<string, string> }) => Promise<{
+export const REDIRECT_FIX = "Set AGENTMEMORY_URL to the final HTTPS or loopback endpoint.";
+
+type FetchLike = (url: string, init: { redirect: "manual"; signal: AbortSignal; headers: Record<string, string> }) => Promise<{
   status: number;
   body?: { cancel(): Promise<void> } | null;
 }>;
@@ -21,7 +23,7 @@ async function routeStatus(
   fetchImpl: FetchLike,
 ): Promise<number | null> {
   try {
-    const res = await fetchImpl(url, { redirect: "error", signal: AbortSignal.timeout(timeoutMs), headers });
+    const res = await fetchImpl(url, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers });
     void res.body?.cancel().catch(() => {});
     return res.status;
   } catch {
@@ -55,6 +57,7 @@ export async function probeWorkerConnection(
     routeStatus(`${base}/agentmemory/health`, headers, timeoutMs, fetchImpl),
   ]);
   if (livez === null && health === null) return "unreachable";
+  if ([livez, health].some(status => status !== null && [301, 302, 303, 307, 308].includes(status))) return "redirected";
   const answered = (status: number | null) => status !== null && status !== 404;
   if (answered(livez) || answered(health)) return "connected";
   const busReachable = options.engineBusReachable

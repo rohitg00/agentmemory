@@ -12,7 +12,7 @@ import {
 } from "../src/secret-store.js";
 import { hookAuthHeaders, resolveHookEndpoint } from "../src/hooks/_endpoint.js";
 import { resetHandleForTests, resolveHandle } from "../src/mcp/rest-proxy.js";
-import { appendSpool, spoolSummary } from "../src/capture/spool.js";
+import { appendSpool, retainSent, spoolSummary } from "../src/capture/spool.js";
 import { runCaptureCommand } from "../src/cli/capture.js";
 import { createPluginBridge } from "../src/mcp/plugin-bridge.js";
 import { FilesystemWatcher, secretTransportAllowed as watcherTransportAllowed } from "../integrations/filesystem-watcher/watcher.mjs";
@@ -192,6 +192,41 @@ describe("HTTP spool migration", () => {
     expect(spoolSummary(other, { dir: home }).records).toBe(1);
   });
 
+  it("moves retained copies from both spool folders using their original IDs only on explicit drain", async () => {
+    vi.stubEnv("AGENTMEMORY_URL", HTTPS);
+    const dirs = [home, join(home, "legacy")];
+    const options = { base: HTTPS, secret: BEARER, dirs, log: vi.fn() };
+    for (const [i, dir] of dirs.entries()) {
+      expect(retainSent(LAN, `evt-retained-${i}`, { sessionId: "s" },
+        { bootId: "oldServer", durableAfterMs: 60000 }, { dir })).toBe(true);
+    }
+    const requests: string[] = [];
+    const ids: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      requests.push(url);
+      if (!init.body) return Response.json({});
+      ids.push(JSON.parse(String(init.body)).eventId);
+      return Response.json({ bootId: "newServer", durableAfterMs: 60000 }, { status: 202 });
+    });
+    await runCaptureCommand({ ...options, args: ["--from-url", LAN] });
+    expect(ids).toEqual([]);
+    for (const dir of dirs) expect(spoolSummary(LAN, { dir }).retained).toBe(1);
+    await runCaptureCommand({ ...options, args });
+    await runCaptureCommand({ ...options, args });
+    expect(ids).toEqual(["evt-retained-0", "evt-retained-1"]);
+    expect(requests.every(url => new URL(url).origin === HTTPS)).toBe(true);
+    for (const dir of dirs) expect(spoolSummary(LAN, { dir })).toMatchObject({ retained: 0, records: 0 });
+    expect(spoolSummary(HTTPS, { dir: home }).retained).toBe(2);
+  });
+
+  it("keeps a recoverable copy if the destination refuses a migration", async () => {
+    vi.stubEnv("AGENTMEMORY_URL", HTTPS);
+    retainSent(LAN, "evt-retry", {}, { bootId: "oldServer", durableAfterMs: 5000 }, { dir: home });
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+    await runCaptureCommand({ base: HTTPS, dirs: [home], args, log: vi.fn() });
+    expect(spoolSummary(LAN, { dir: home })).toMatchObject({ records: 1, retained: 0 });
+  });
+
   it("requires an explicit secure destination and rejects malformed selectors without logging them", async () => {
     const calls = recordFetch();
     const log = vi.fn();
@@ -278,11 +313,14 @@ describe("OpenCode capture plugin", () => {
 });
 
 describe("CLI", () => {
-  async function status(host: string, bearer: string, command: string[] = ["status"]) {
+  async function status(host: string, bearer: string, command: string[] = ["status"], redirect = false) {
     const auth: Array<string | undefined> = [];
+    const paths: Array<string | undefined> = [];
     const server = createServer((req, res) => {
       auth.push(req.headers.authorization);
-      res.setHeader("Content-Type", "application/json");
+      paths.push(req.url);
+      if (redirect && req.url !== "/redirect-target") res.writeHead(307, { Location: "/redirect-target" });
+      else res.setHeader("Content-Type", "application/json");
       res.end("{}");
     });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -302,7 +340,7 @@ describe("CLI", () => {
         child.on("error", reject);
         child.on("close", (code) => done({ code, output }));
       });
-      return { ...result, auth };
+      return { ...result, auth, paths };
     } finally {
       server.closeAllConnections();
       await new Promise<void>((done) => server.close(() => done()));
@@ -344,6 +382,14 @@ describe("CLI", () => {
     expect(result.output).toContain("Refusing to send memory data or credentials over plain HTTP");
     expect(result.auth).toEqual([]);
   }, 60000);
+
+  it("identifies refused worker redirects without contacting their target", async () => {
+    const result = await status("127.0.0.1", BEARER, ["status"], true);
+    expect(result.code).toBe(1);
+    expect(result.output).toMatch(/refused a redirect/i);
+    expect(result.output).toContain("AGENTMEMORY_URL");
+    expect(result.paths.sort()).toEqual(["/", "/agentmemory/health", "/agentmemory/livez"]);
+  }, 20000);
 
   it("authenticates every request to a loopback URL", async () => {
     const result = await status("127.0.0.1", BEARER);

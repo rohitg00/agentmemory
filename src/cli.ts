@@ -109,7 +109,7 @@ import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, com
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
 import { classifyEngineProcess, describeRefusedTargets, planSignalTargets as planProcessSignals, recheckEngine, type EngineRecheck, type InspectedProcess, type ProcessIdentity, type SignalPlan, type SignalTarget } from "./cli/process-identity.js";
-import { DEFAULT_START_COMMAND, engineOnlyLines, probeWorkerConnection, shellArg, tcpPortOpen, unrecognizedServiceLines, type WorkerConnection } from "./cli/worker-connection.js";
+import { DEFAULT_START_COMMAND, engineOnlyLines, probeWorkerConnection, REDIRECT_FIX, shellArg, tcpPortOpen, unrecognizedServiceLines, type WorkerConnection } from "./cli/worker-connection.js";
 import { NO_HOOK_CAPTURE, hookCaptureMissing } from "./functions/status.js";
 import type { CaptureStatus } from "./functions/capture.js";
 
@@ -1970,6 +1970,7 @@ async function runStatus() {
   if (workerMissing && !composeExplainsMissingRoutes) {
     let lines: string[];
     if (connection === "engine-only") lines = engineOnlyLines(base, recoveryStartCommand());
+    else if (connection === "redirected") lines = ["AgentMemory refused a redirect while checking worker health.", REDIRECT_FIX];
     else if (connection === "unrecognized") lines = unrecognizedServiceLines(base);
     else lines = [`A server answers at ${base}, but /agentmemory/livez and /agentmemory/health did not respond.`, "Check the agentmemory logs, then run status again."];
     p.log.error(lines.join("\n"));
@@ -2249,7 +2250,7 @@ function buildDoctorEffects(): DoctorEffects {
     },
     workerConnection: async () => {
       const connection = await probeTargetWorker(getBaseUrl());
-      if (connection === "connected" || connection === "unreachable") return connection;
+      if (connection === "connected" || connection === "unreachable" || connection === "redirected") return connection;
       return doctorTargetsManagedCompose() ? "managed-worker-down" : connection;
     },
     viewerReachable: async (timeoutMs = 2000) => {

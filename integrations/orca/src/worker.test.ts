@@ -206,6 +206,22 @@ test('explains an offline server and a rejected secret', async () => {
   }
 })
 
+test('refuses embedded credentials without echoing them in the panel', async () => {
+  const server = fakeServer(healthy)
+  try {
+    const worker = await mountWorker(main, { host: host({ url: 'https://fixture-user@memory.example.com' }) })
+    const status = await worker.request('memory.status')
+    assert.equal(status.state, 'refused')
+    assert.match(status.message, /embedded credentials.*Remove the username and password.*AGENTMEMORY_SECRET/)
+    assert.doesNotMatch(status.message, /plain HTTP/)
+    assert.doesNotMatch(JSON.stringify(status), /fixture-user/)
+    assert.equal(server.calls.length, 0)
+    await worker.deactivate()
+  } finally {
+    server.restore()
+  }
+})
+
 test('refuses remote HTTP with and without credentials', async () => {
   const oldSecret = process.env.AGENTMEMORY_SECRET
   const server = fakeServer(() => ({ status: 200, body: {} }))
@@ -215,6 +231,7 @@ test('refuses remote HTTP with and without credentials', async () => {
       const worker = await mountWorker(main, { host: host({ url: 'http://memory.example.com:3111/' }) })
       const status = await worker.request('memory.status')
       assert.equal(status.state, 'refused')
+      assert.equal(status.message, 'Refusing to send memory data over plain HTTP to a remote host. Use HTTPS or a loopback address.')
       assert.equal(status.url, 'http://memory.example.com:3111')
       assert.equal(server.calls.length, 0)
       await worker.deactivate()
