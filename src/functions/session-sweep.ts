@@ -6,6 +6,7 @@ import type { Session } from "../types.js";
 import { logger } from "../logger.js";
 import { safeAudit } from "./audit.js";
 import { requestSummaryRefresh } from "./summary-state.js";
+import { snapshotPending } from "./codex-lifecycle-import.js";
 import { clearSessionFinalize } from "./session-finalize.js";
 import {
   isSessionSweepEnabled,
@@ -55,7 +56,7 @@ export function registerSessionSweepFunction(sdk: IIIClient, kv: StateKV): void 
         try {
           const abandonedSession = await withKeyedLock(`obs:${candidate.id}`, async () => {
             const current = await kv.get<Session>(KV.sessions, candidate.id);
-            if (!isStaleActive(current, cutoff)) return null;
+            if (!isStaleActive(current, cutoff) || snapshotPending(current)) return null;
             await requestSummaryRefresh(kv, candidate.id);
             await kv.update(KV.sessions, candidate.id, [
               { type: "set", path: "status", value: "abandoned" },

@@ -32,7 +32,9 @@ vi.mock("node:util", async () => {
   };
 });
 
-vi.mock("node:fs", () => ({
+vi.mock("node:fs", async () => ({
+  constants: (await vi.importActual<typeof import("node:fs")>("node:fs")).constants,
+  readFileSync: vi.fn().mockReturnValue(""),
   existsSync: vi.fn().mockReturnValue(true),
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
@@ -238,6 +240,50 @@ describe("Snapshot Functions", () => {
       captureKey: "cap_" + "a".repeat(40), origin: { channel: "tool", capturedAt: startedAt } };
     return { bound, row };
   }
+
+  it.each(["sweep", "defer", "end", "finalize"])("preserves an interrupted snapshot during %s", async mode => {
+    const { registerSessionSweepFunction } = await import("../src/functions/session-sweep.js");
+    const { registerSessionFinalizeFunction, scheduleSessionFinalize } = await import("../src/functions/session-finalize.js");
+    const { registerApiTriggers } = await import("../src/triggers/api.js");
+    registerSessionSweepFunction(sdk as never, kv as never);
+    registerSessionFinalizeFunction(sdk as never, kv as never);
+    registerApiTriggers(sdk as never, kv as never);
+    sdk.registerFunction("mem::summary-recover", vi.fn());
+    sdk.registerFunction("event::session::stopped", vi.fn());
+    const { bound, row } = await passiveSnapshot();
+    const header = { ...bound, observationCount: 1, status: "active" };
+    const id = bound.id;
+    await kv.delete(KV.sessions, id);
+    const restore = () => {
+      snapshotContent.mockReturnValueOnce(JSON.stringify({ sessions: [header], observations: { [id]: [row] } }));
+      return sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+    };
+    const set = kv.set;
+    kv.set = async (scope, key, value) => {
+      if (scope === KV.observations(id)) {
+        kv.set = set;
+        throw Error("interrupted");
+      }
+      return set(scope, key, value);
+    };
+    expect(await restore()).toMatchObject({ success: false, error: "interrupted" });
+    const pending = structuredClone(await kv.get(KV.sessions, id));
+    expect(pending).toHaveProperty("codexToolImportPending");
+    if (mode === "sweep") {
+      expect(await sdk.trigger("mem::session-sweep", {})).toMatchObject({ abandoned: 0 });
+    } else if (mode === "finalize") {
+      await scheduleSessionFinalize(kv as never, id, 1);
+      expect(await sdk.trigger("mem::session-finalize", {})).toMatchObject({ finalized: 0 });
+    } else {
+      expect(await sdk.trigger("api::session::end", { body: { sessionId: id, final: mode === "end" } }))
+        .toMatchObject({ body: { ended: false, reason: "snapshot_pending" } });
+    }
+    expect(await kv.get(KV.sessions, id)).toEqual(pending);
+    expect(await restore()).toMatchObject({ success: true });
+    expect(await kv.get(KV.sessions, id)).toEqual(header);
+    expect(await sdk.trigger("api::session::end", { body: { sessionId: id, final: true } }))
+      .toMatchObject({ body: { ended: true } });
+  });
 
   it.each(["header ack", "memory", "first", "second", "last ack", "publish"])(
     "retries only the exact interrupted passive snapshot after %s failure", async failure => {

@@ -14,6 +14,11 @@ export const CODEX_TOOL_IMPORT_PENDING = "Codex tool import is incomplete; retry
 export const CODEX_SOURCE_EXCLUSION_LOCK = "codex:source-exclusion-import";
 export const canonicalCodexObservationId = /^obs_codex_[a-f0-9]{64}$/;
 
+// Snapshot retries compare the reserved header exactly until publication.
+export function snapshotPending(session: SessionWithCodexBinding): boolean {
+  return session.codexToolImportPending?.startsWith("snapshot-") === true;
+}
+
 type Row = Record<string, unknown>;
 export interface CodexHistoryPreviewPending {
   observationId: string;

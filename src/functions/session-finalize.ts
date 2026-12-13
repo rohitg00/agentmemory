@@ -6,6 +6,7 @@ import type { Session } from "../types.js";
 import { logger } from "../logger.js";
 import { getFinalizeIdleMs } from "../config.js";
 import { requestSummaryRefresh } from "./summary-state.js";
+import { snapshotPending } from "./codex-lifecycle-import.js";
 
 export const FINALIZE_DUE_KEY = "finalize:due";
 export const FINALIZE_TICK_MS = 30_000;
@@ -81,7 +82,7 @@ export function registerSessionFinalizeFunction(sdk: IIIClient, kv: StateKV): vo
         try {
           const outcome = await withKeyedLock(`obs:${sessionId}`, async () => {
             const session = await kv.get<Session>(KV.sessions, sessionId);
-            if (!session || session.id !== sessionId || session.status !== "active") {
+            if (!session || session.id !== sessionId || session.status !== "active" || snapshotPending(session)) {
               return "drop" as const;
             }
             const idleUntil = lastActivityMs(session) + idleMs;

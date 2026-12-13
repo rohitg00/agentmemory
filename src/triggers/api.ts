@@ -1,5 +1,5 @@
 import { InvocationError, TriggerAction, type IIIClient } from "iii-sdk";
-import type { SessionWithCodexBinding } from "../functions/codex-lifecycle-import.js";
+import { snapshotPending, type SessionWithCodexBinding } from "../functions/codex-lifecycle-import.js";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
@@ -1291,6 +1291,7 @@ export function registerApiTriggers(
         const deferResult = await withKeyedLock(`obs:${sessionId}`, async () => {
           const session = await kv.get<Session>(KV.sessions, sessionId);
           if (!session || session.id !== sessionId) return "not_found" as const;
+          if (snapshotPending(session)) return "snapshot_pending" as const;
           if (session.status === "completed") return "already_completed" as const;
           const updates: Array<{ type: "set" | "remove"; path: string; value?: unknown }> = [
             { type: "set", path: "updatedAt", value: new Date().toISOString() },
@@ -1322,6 +1323,7 @@ export function registerApiTriggers(
       const endResult = await withKeyedLock(`obs:${sessionId}`, async () => {
         const session = await kv.get<Session>(KV.sessions, sessionId);
         if (!session || session.id !== sessionId) return "not_found" as const;
+        if (snapshotPending(session)) return "snapshot_pending" as const;
         if (session.status === "completed") return "already_completed" as const;
 
         await requestSummaryRefresh(kv, sessionId);
