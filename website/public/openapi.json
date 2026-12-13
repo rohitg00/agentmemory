@@ -3184,8 +3184,8 @@
     "/agentmemory/export": {
       "get": {
         "operationId": "getExport",
-        "summary": "Export all data",
-        "description": "Export all data. Handled by the iii function `api::export`, which calls `mem::export`. Requires the bearer secret.",
+        "summary": "Export selected personal collections with paging for large stores",
+        "description": "Export selected personal collections with paging for large stores. Handled by the iii function `api::export`, which calls `mem::export`. Requires the bearer secret.",
         "tags": [
           "export"
         ],
@@ -9351,8 +9351,8 @@
     "/agentmemory/search": {
       "post": {
         "operationId": "postSearch",
-        "summary": "POST /agentmemory/search",
-        "description": "POST /agentmemory/search. Handled by the iii function `api::search`, which calls `mem::search`. Requires the bearer secret.",
+        "summary": "Search saved memories and captured activity within a token budget",
+        "description": "Search saved memories and captured activity within a token budget. Handled by the iii function `api::search`, which calls `mem::search`. Requires the bearer secret.",
         "tags": [
           "search"
         ],
@@ -12901,8 +12901,8 @@
     "/agentmemory/workspace": {
       "post": {
         "operationId": "postWorkspace",
-        "summary": "POST /agentmemory/workspace",
-        "description": "POST /agentmemory/workspace. Handled by the iii function `api::workspace`, which calls `mem::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
+        "summary": "Private or team memory and jobs with a workspace bearer token",
+        "description": "Private or team memory and jobs with a workspace bearer token. Handled by the iii function `api::workspace`, which calls `mem::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
         "tags": [
           "workspace"
         ],
@@ -13763,8 +13763,8 @@
       },
       "post": {
         "operationId": "postWorkspaceMcp",
-        "summary": "POST /agentmemory/workspace/mcp",
-        "description": "POST /agentmemory/workspace/mcp. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal. Legacy batches accept only read-only tools. A state-changing tool rejects the entire batch with HTTP 400 before execution. Send it as a single request.",
+        "summary": "Workspace MCP using the same token and grants",
+        "description": "Workspace MCP using the same token and grants. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal. Legacy batches accept only read-only tools. A state-changing tool rejects the entire batch with HTTP 400 before execution. Send it as a single request.",
         "tags": [
           "workspace"
         ],

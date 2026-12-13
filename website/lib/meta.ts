@@ -5,6 +5,10 @@ import { REPO } from "./site";
 export interface ProjectMeta {
   version: string;
   mcpTools: number;
+  defaultTools: number;
+  coreTools: number;
+  workspaceTools: number;
+  skills: number;
   hooks: number;
   restEndpoints: number;
   testCases: string;

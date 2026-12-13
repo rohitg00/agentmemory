@@ -119,7 +119,7 @@ Bevis derefter, at recall virker, og giv din agent dens skills:
 
 ```bash
 npx -y @agentmemory/agentmemory@latest demo  # seed sample sessions + exercise recall
-npx skills add rohitg00/agentmemory -y   # 17 native skills so your agent knows when to reach for memory
+npx skills add rohitg00/agentmemory -y   # 18 native skills so your agent knows when to reach for memory
 ```
 
 Nøgleordssøgningerne bør give hit i standard nøgleløs tilstand via BM25. Demoens `database performance optimization`-forespørgsel er bevidst semantisk og kan give nul resultater, før en embedding-udbyder er konfigureret.
@@ -367,7 +367,6 @@ Kontrollér sundhed, viewer og status, mens serveren kører:
 
 ```bash
 curl -fsS http://localhost:3111/agentmemory/livez
-curl -fsS http://localhost:3111/agentmemory/health
 curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
@@ -375,8 +374,9 @@ npx -y @agentmemory/agentmemory@latest status
 `status` viser serverens tilstand og de aktive udbydere og embeddings. Gem en testhukommelse, og kontrollér søgningen:
 
 ```bash
-# Default generated local secret. For an explicit AGENTMEMORY_SECRET, use that value instead.
-read -r AGENTMEMORY_SECRET < "$HOME/.agentmemory/secret"
+if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
+  read -r AGENTMEMORY_SECRET < "$HOME/.agentmemory/secret"
+fi
 
 curl -fsS -X POST http://localhost:3111/agentmemory/remember \
   -H "Authorization: Bearer $AGENTMEMORY_SECRET" \
@@ -436,7 +436,7 @@ Kommandoen opdaterer den lokale runtime og kan opdatere JavaScript-afhængighede
 ### Claude Code (én blok, indsæt den)
 
 ```text
-Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory` — the plugin registers all 12 hooks, 17 skills, AND auto-wires the `@agentmemory/mcp` stdio server via its `.mcp.json`, so you get 54 MCP tools (memory_smart_search, memory_save, memory_sessions, memory_governance_delete, etc.) without any extra config step. Verify with `curl http://localhost:3111/agentmemory/health`. The real-time viewer is at http://localhost:3113. Keyless mode disables vectors: `memory_recall` uses BM25, and `memory_smart_search` can also use existing structural graph data. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
+Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory`. The plugin registers 12 hooks, 18 skills and its bundled stdio MCP bridge through `.mcp.json`. It lists the running daemon's enabled tools. Verify the daemon with `curl -fsS http://localhost:3111/agentmemory/livez`. The real-time viewer is at http://localhost:3113. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
 ```
 
 #### Claude Code uden plugin-installation (MCP-standalone-vej)
@@ -469,7 +469,7 @@ Codex-pluginet leveres fra samme `plugin/`-mappe som Claude Code-pluginet. Det r
 
 - En medfølgende stdio MCP-bridge til den kørende daemon, uden npm-download eller fallback-lager. Se [den lokale Codex-guide](../docs/plugins/codex-local.md) for at teste en build, der endnu ikke er udgivet.
 - 6 livscyklus-hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `Stop`
-- 9 kaldbare skills: `/recall`, `/remember`, `/session-history`, `/forget`, `/recap`, `/handoff`, `/lesson`, `/commit-context`, `/commit-history`, samt 8 referenceskills, som agenten indlæser efter behov (hukommelsesdisciplin, MCP-værktøjer, REST API, konfiguration, agenter, hooks, arkitektur og guiden til at skrive skills)
+- 9 kaldbare skills: `/recall`, `/remember`, `/session-history`, `/forget`, `/recap`, `/handoff`, `/lesson`, `/commit-context`, `/commit-history`, samt 9 referenceskills, som agenten indlæser efter behov (hukommelsesdisciplin, MCP-værktøjer, REST API, konfiguration, agenter, hooks, arkitektur og guiden til at skrive skills) · [`agentmemory-workspaces`](../plugin/skills/agentmemory-workspaces/SKILL.md)
 
 Codex' hook-motor injicerer `CLAUDE_PLUGIN_ROOT` i hook-underprocesser (jf. [`codex-rs/hooks/src/engine/discovery.rs`](https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/discovery.rs)), så de samme hook-scripts virker på begge hosts uden duplikering. Subagent-/SessionEnd-/Notification-/TaskCompleted-/PostToolUseFailure-events er kun til Claude Code og registreres ikke for Codex.
 
@@ -515,7 +515,7 @@ agentmemory connect omp --with-mcp
 agentmemory connect dsh --with-hooks
 ```
 
-Vælg kommandoen til din host. Pi og OMP installerer søgning, registrering, offline-gensendelse og 17 skills; `--with-mcp` tilføjer alle værktøjer. Kør `/reload` i Pi, eller genstart OMP, og kontrollér `/agentmemory-status`. DSH installerer MCP og det medfølgende registreringsplugin; genstart DSH bagefter.
+Vælg kommandoen til din host. Pi og OMP installerer søgning, registrering, offline-gensendelse og 18 skills; `--with-mcp` tilføjer alle værktøjer. Kør `/reload` i Pi, eller genstart OMP, og kontrollér `/agentmemory-status`. DSH installerer MCP og det medfølgende registreringsplugin; genstart DSH bagefter.
 
 Pi understøtter også pakken `@agentmemory/pi`. [Pi-vejledningen](../integrations/pi/) beskriver lokal installation og tilgængelighed på npm. Brug én installationsmetode pr. host.
 
@@ -525,21 +525,9 @@ Pi understøtter også pakken `@agentmemory/pi`. [Pi-vejledningen](../integratio
 <summary><b>OpenClaw (indsæt denne prompt)</b></summary>
 
 ```text
-Install agentmemory for OpenClaw. Run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server on localhost:3111. Then add this to my OpenClaw MCP config so agentmemory is available with all 54 memory tools:
+Install agentmemory for OpenClaw. Start the server in a separate terminal with `npx -y @agentmemory/agentmemory@latest`. Verify it with `curl -fsS http://localhost:3111/agentmemory/livez`.
 
-{
-  "mcpServers": {
-    "agentmemory": {
-      "command": "npx",
-      "args": ["-y", "@agentmemory/mcp"],
-      "env": {
-        "AGENTMEMORY_URL": "http://localhost:3111"
-      }
-    }
-  }
-}
-
-Restart OpenClaw. Verify with `curl http://localhost:3111/agentmemory/health`. Open http://localhost:3113 for the real-time viewer. For deeper memory-slot integration, copy `integrations/openclaw` to `~/.openclaw/extensions/agentmemory` and enable `plugins.slots.memory = "agentmemory"` in `~/.openclaw/openclaw.json`.
+Preview `npx -y @agentmemory/agentmemory@latest connect openclaw --dry-run`. After confirmation run the same command without `--dry-run`. This selects the memory slot and grants conversation access. Restart OpenClaw and run `openclaw config validate`.
 ```
 
 Fuld guide: [`integrations/openclaw/`](../integrations/openclaw/)
@@ -550,17 +538,9 @@ Fuld guide: [`integrations/openclaw/`](../integrations/openclaw/)
 <summary><b>Hermes Agent (indsæt denne prompt)</b></summary>
 
 ```text
-Install agentmemory for Hermes. Run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server on localhost:3111. Then add this to ~/.hermes/config.yaml so Hermes can use agentmemory as an MCP server with all 54 memory tools:
+Install agentmemory for Hermes. Start the server in a separate terminal with `npx -y @agentmemory/agentmemory@latest`. Verify it with `curl -fsS http://localhost:3111/agentmemory/livez`.
 
-mcp_servers:
-  agentmemory:
-    command: npx
-    args: ["-y", "@agentmemory/mcp"]
-
-memory:
-  provider: agentmemory
-
-Verify with `curl http://localhost:3111/agentmemory/health`. Open http://localhost:3113 for the real-time viewer. For deeper 6-hook memory provider integration (pre-LLM context injection, turn capture, MEMORY.md mirroring, system prompt block), copy integrations/hermes from https://github.com/rohitg00/agentmemory to ~/.hermes/plugins/agentmemory.
+Preview `npx -y @agentmemory/agentmemory@latest connect hermes --dry-run`. After confirmation run the same command without `--dry-run`. Run `hermes memory setup` to select AgentMemory and configure the server privately. Verify with `hermes memory status`.
 ```
 
 Fuld guide: [`integrations/hermes/`](../integrations/hermes/)
@@ -575,7 +555,7 @@ Start hukommelsesserveren: `npx -y @agentmemory/agentmemory@latest`
 
 #### Native skills via `npx skills add`
 
-agentmemory leveres med 17 skills i Claude-Code-stilens `<dir>/SKILL.md`-format: 9 kaldbare action-skills (`remember`, `recall`, `recap`, `handoff`, `forget`, `lesson`, `commit-context`, `commit-history`, `session-history`) og 8 referenceskills, som agenten indlæser efter behov (`memory-discipline`, `agentmemory-mcp-tools`, `agentmemory-rest-api`, `agentmemory-config`, `agentmemory-agents`, `agentmemory-hooks`, `agentmemory-architecture`, `write-agentmemory-skill`). Referenceskillene indeholder datatabeller genereret fra kildekoden, så de aldrig driver ud af kurs. [`skills`](https://npmjs.com/package/skills)-CLI'en fra vercel-labs installerer dem automatisk i den kaldende agents native skill-mappe på tværs af 50+ agenter (Claude Code, Cursor, Cline, Continue, Droid, Warp, Codex, Antigravity, Kiro, OpenCode, Goose, Roo, Trae, Windsurf og flere):
+agentmemory leveres med 18 skills i Claude-Code-stilens `<dir>/SKILL.md`-format: 9 kaldbare action-skills (`remember`, `recall`, `recap`, `handoff`, `forget`, `lesson`, `commit-context`, `commit-history`, `session-history`) og 9 referenceskills, som agenten indlæser efter behov (`memory-discipline`, `agentmemory-mcp-tools`, `agentmemory-rest-api`, `agentmemory-config`, `agentmemory-agents`, `agentmemory-hooks`, `agentmemory-architecture`, [`agentmemory-workspaces`](../plugin/skills/agentmemory-workspaces/SKILL.md), `write-agentmemory-skill`). Referenceskillene indeholder datatabeller genereret fra kildekoden, så de aldrig driver ud af kurs. [`skills`](https://npmjs.com/package/skills)-CLI'en fra vercel-labs installerer dem automatisk i den kaldende agents native skill-mappe på tværs af 50+ agenter (Claude Code, Cursor, Cline, Continue, Droid, Warp, Codex, Antigravity, Kiro, OpenCode, Goose, Roo, Trae, Windsurf og flere):
 
 ```bash
 npx skills add rohitg00/agentmemory -y          # auto-detects the calling agent
@@ -588,7 +568,7 @@ Dette er et **supplement** til `agentmemory connect <agent>`:
 - `agentmemory connect <agent>` skriver normalt MCP-konfigurationen. Hermes, OpenClaw, Pi og Oh My Pi installerer som standard deres native integration og medfølgende skills; MCP tilvælges med `--with-mcp`.
 - `npx skills add rohitg00/agentmemory` installerer skills til agenter uden medfølgende native skills. Spring dette trin over for Hermes, OpenClaw, Pi og Oh My Pi: deres connectorer installerer allerede disse skills.
 
-For de få agenter, som skills-CLI'en endnu ikke dækker (Zed v1.3.x og tidligere), skal du selv placere de 17 SKILL.md-filer i agentens native skill-mappe; det samme format fungerer alle steder.
+For de få agenter, som skills-CLI'en endnu ikke dækker (Zed v1.3.x og tidligere), skal du selv placere de 18 SKILL.md-filer i agentens native skill-mappe; det samme format fungerer alle steder.
 
 #### Standard MCP-blok
 
@@ -614,18 +594,18 @@ agentmemory-indgangen er den **samme MCP-serverblok** på alle hosts, der bruger
 | **Claude Desktop** | `claude_desktop_config.json` (Application Support) | Sammenføj i `mcpServers`. Genstart Claude Desktop efter redigering. |
 | **Cline / Roo Code / Kilo Code** | Cline MCP-indstillinger (Settings UI → MCP Servers → Edit) | Samme `mcpServers`-blok. |
 | **Devin CLI (MCP + hooks)** | `~/.config/devin/config.json` | `agentmemory connect devin` sammenføjer MCP-indgangen; `--with-hooks` tilføjer seks native auto-capture-hooks (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd) med Devins små bogstaver-tool-matchers. Bekræft med `devin mcp list` og `/hooks` inde i devin. |
-| **Devin CLI (fuldt plugin)** | `plugin/.devin-plugin/` | `devin plugins install ./plugin` fra en checkout registrerer alle 17 skills som `/agentmemory:<skill>`-slash-kommandoer plus MCP-serveren. Devins plugin-hooks kan ikke udløse `SessionStart`/`SessionEnd`, så kombinér det med `connect devin --with-hooks` for fuld sessionsindsamling. |
-| **Devin (cloud)** | Settings → Connections → MCP servers | Tilføj en custom MCP (STDIO): kommando `npx`, args `-y @agentmemory/mcp@latest`, env `AGENTMEMORY_URL`, der peger på en netværkstilgængelig agentmemory-deployment, plus `AGENTMEMORY_SECRET` (cloud-sessioner kan ikke nå localhost — se [`deploy/`](../deploy/)). Gem secreten i Devin Secrets, og brug derefter "Test listing tools" til at bekræfte, at alle 54 værktøjer vises. |
+| **Devin CLI (fuldt plugin)** | `plugin/.devin-plugin/` | `devin plugins install ./plugin` fra en checkout registrerer alle 18 skills som `/agentmemory:<skill>`-slash-kommandoer plus MCP-serveren. Devins plugin-hooks kan ikke udløse `SessionStart`/`SessionEnd`, så kombinér det med `connect devin --with-hooks` for fuld sessionsindsamling. |
+| **Devin (cloud)** | Settings → Connections → MCP servers | `npx -y @agentmemory/mcp@latest` · [`AGENTMEMORY_URL` (HTTPS)](../deploy/) · [`AGENTMEMORY_WORKSPACE_TOKEN`](../docs/workspaces.md) (Devin Secrets) · `workspace_search` |
 | **Gemini CLI** | `~/.gemini/settings.json` | `gemini mcp add agentmemory npx -y @agentmemory/mcp --scope user` (sammenføjer automatisk). |
 | **GitHub Copilot CLI (kun MCP)** | `~/.copilot/mcp-config.json` | `agentmemory connect copilot-cli` sammenføjer `mcpServers.agentmemory`; Copilot opdager den ved næste opstart eller `/mcp`. |
 | **GitHub Copilot CLI (fuldt plugin)** | Copilot plugin-installation | `copilot plugin install rohitg00/agentmemory:plugin` for pluginet fra GitHub-undermappen. |
-| **OpenClaw** | OpenClaw MCP-konfiguration | Samme `mcpServers`-blok. Dybere integration: `openclaw plugins install ./integrations/openclaw` tager OpenClaws memory-slot (skifter automatisk fra `memory-core`); sæt `plugins.entries.agentmemory.hooks.allowConversationAccess=true`, ellers blokeres tur-indsamlingen stille og roligt. Se [`integrations/openclaw`](../integrations/openclaw/). |
+| **OpenClaw** | [`integrations/openclaw/`](../integrations/openclaw/) | `agentmemory connect openclaw` · `openclaw config validate` |
 | **Codex CLI (kun MCP)** | `.codex/config.toml` | TOML-form: `codex mcp add agentmemory -- npx -y @agentmemory/mcp`, eller tilføj `[mcp_servers.agentmemory]` manuelt. |
-| **Codex CLI (fuldt plugin)** | Codex plugin marketplace | `codex plugin marketplace add rohitg00/agentmemory`, derefter `codex plugin add agentmemory@agentmemory`. Registrerer MCP + 6 livscyklus-hooks + 17 skills. Stol på hooks, og bekræft capture på din host; se [Codex-opsætning og validering](../docs/plugins/codex-local.md). |
+| **Codex CLI (fuldt plugin)** | Codex plugin marketplace | `codex plugin marketplace add rohitg00/agentmemory`, derefter `codex plugin add agentmemory@agentmemory`. Registrerer MCP + 6 livscyklus-hooks + 18 skills. Stol på hooks, og bekræft capture på din host; se [Codex-opsætning og validering](../docs/plugins/codex-local.md). |
 | **OpenCode (kun MCP)** | `opencode.json` | Anden form: en `mcp`-nøgle på topniveau, kommando som array: `{"mcp": {"agentmemory": {"type": "local", "command": ["npx", "-y", "@agentmemory/mcp"], "enabled": true}}}`. |
 | **OpenCode (fuldt plugin)** | `plugin/opencode/` | 22 auto-capture-hooks, der dækker sessionslivscyklus, beskeder, tools og fejl. Projekttilskrivning er pr. session, så én OpenCode-proces, der spænder over flere repositories, journalfører hver session under sit eget projekt. To slash-kommandoer (`/recall`, `/remember`). Kopiér `plugin/opencode/` ind i dit OpenCode-workspace, og tilføj plugin-indgangen til `opencode.json`. Se [`plugin/opencode/README.md`](../plugin/opencode/README.md) for den fulde hook-tabel + gap-analyse. |
 | **Pi / Oh My Pi** | `~/.pi/agent/` / `~/.omp/agent/` | native søgning + registrering + skills. [Pi](../integrations/pi/) · [Oh My Pi](../integrations/omp/). |
-| **Hermes Agent** | `~/.hermes/config.yaml` | `cp -r integrations/hermes ~/.hermes/plugins/agentmemory` + `memory.provider: agentmemory` giver den 6-hook hukommelsesprovider (prefetch, turindsamling, sessionsafslutning, pre-compress, MEMORY.md-spejling, system-prompt-blok). Validér med `hermes plugins doctor` og `hermes memory status`. Se [`integrations/hermes`](../integrations/hermes/). |
+| **Hermes Agent** | [`integrations/hermes/`](../integrations/hermes/) | `agentmemory connect hermes` · `hermes memory setup` · `hermes memory status` |
 | **Qwen Code** | `~/.qwen/settings.json` | `agentmemory connect qwen` skriver standard-`mcpServers`-blokken. Hook-payloaden er felt-kompatibel med Claude Code, så de eksisterende 12-hook-scripts fungerer uden ændringer; forbind dem via `hooks`-sektionen i samme `settings.json`. |
 | **Antigravity IDE / 2.0** | `~/.gemini/config/mcp_config.json` | `agentmemory connect antigravity --with-hooks` installerer MCP og capture-hooks i den delte tilpasningsmappe. Se [Antigravity-opsætning og begrænsninger](../docs/plugins/antigravity.md). |
 | **Antigravity CLI** (`agy`) | `~/.gemini/config/mcp_config.json` | `agentmemory connect antigravity-cli --with-hooks` bruger samme MCP- og hook-konfiguration som de nuværende IDE-versioner. Eksisterende installationer bør opdateres med `--force`; se [opgraderingsnoterne](../docs/plugins/antigravity.md). |
@@ -851,13 +831,21 @@ Den normale npm-installation inkluderer den valgfrie `@huggingface/transformers`
 
 <h2 id="mcp-server"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-mcp.svg"><img src="../assets/tags/section-mcp.svg" alt="MCP-server" height="32" /></picture></h2>
 
-54 værktøjer, 6 ressourcer, 3 prompts og 17 skills.
+54 værktøjer, 6 ressourcer, 3 prompts og 18 skills.
 
-> **MCP-shim vs. fuld server:** den publicerede `@agentmemory/mcp`-pakke er en tynd shim. Den eksponerer den fulde overflade med 54 værktøjer **kun når den kan nå en kørende agentmemory-server** via `AGENTMEMORY_URL` (proxy-tilstand). Når ingen server kan nås, falder shimmen tilbage til et lokalt sæt på 7 værktøjer (`memory_save`, `memory_recall`, `memory_smart_search`, `memory_sessions`, `memory_export`, `memory_audit`, `memory_governance_delete`). Miljøvariablen `AGENTMEMORY_TOOLS=core|all` er et flag på *serversiden*; at sætte den i shimmens `env`-blok har ingen effekt. Hvis du kun ser 7 værktøjer i Cursor / OpenCode / Gemini CLI, så start `npx -y @agentmemory/agentmemory@latest` (eller Docker-stacken), og sæt `AGENTMEMORY_URL=http://localhost:3111`.
+> [`@agentmemory/mcp`](../plugin/skills/agentmemory-mcp-tools/SKILL.md#transports) → `AGENTMEMORY_URL` → `tools/list` · [`AGENTMEMORY_FORCE_PROXY=1`](../plugin/skills/agentmemory-mcp-tools/TROUBLESHOOTING.md)
 
 ### 54 værktøjer
 
-Tre værktøjsoverflader, fra mindst til størst: `AGENTMEMORY_TOOLS=core` beskærer synligheden til 8 essentielle værktøjer (`memory_save`, `memory_recall`, `memory_consolidate`, `memory_smart_search`, `memory_sessions`, `memory_diagnose`, `memory_lesson_save`, `memory_reflect`); grundsættet nedenfor er registerets 14 fundamentale værktøjer; standarden (`AGENTMEMORY_TOOLS=all`) eksponerer alle 54.
+<!-- mcp-visibility -->
+| [MCP](../plugin/skills/agentmemory-mcp-tools/REFERENCE.md) | `tools/list` |
+| --- | ---: |
+| `AGENTMEMORY_TOOLS=all` | 48 |
+| `AGENTMEMORY_TOOLS=all` + `AGENTMEMORY_SLOTS=true` | 54 |
+| `AGENTMEMORY_TOOLS=core` | 9 |
+| [`/agentmemory/workspace/mcp`](../docs/workspaces.md#connect-an-mcp-client) | 14 |
+| [`@agentmemory/mcp`](../plugin/skills/agentmemory-mcp-tools/SKILL.md#transports) · `standalone.json` | 7 |
+<!-- /mcp-visibility -->
 
 <details>
 <summary>Grundlæggende værktøjer (14)</summary>
@@ -882,7 +870,7 @@ Tre værktøjsoverflader, fra mindst til størst: `AGENTMEMORY_TOOLS=core` besk�
 </details>
 
 <details>
-<summary>Udvidede værktøjer (54 i alt, standardoverfladen)</summary>
+<summary>Udvidede værktøjer</summary>
 
 | Værktøj | Beskrivelse |
 |------|-------------|
@@ -920,7 +908,7 @@ Tre værktøjsoverflader, fra mindst til størst: `AGENTMEMORY_TOOLS=core` besk�
 
 </details>
 
-### 6 ressourcer · 3 prompts · 17 skills
+### 6 ressourcer · 3 prompts · 18 skills
 
 | Type | Navn | Beskrivelse |
 |------|------|-------------|
@@ -938,7 +926,7 @@ Tre værktøjsoverflader, fra mindst til størst: `AGENTMEMORY_TOOLS=core` besk�
 | Skill | `/session-history` | Seneste sessionsopsummeringer |
 | Skill | `/forget` | Slet observationer/sessioner |
 
-Tabellen viser de fire centrale skills. Det fulde sæt er 9 kaldbare skills plus 8 referenceskills; se afsnittet Native skills ovenfor.
+Tabellen viser de fire centrale skills. Det fulde sæt er 9 kaldbare skills plus 9 referenceskills; se afsnittet Native skills ovenfor.
 
 ### Standalone MCP
 
@@ -1175,7 +1163,11 @@ Den fulde reference er [`.env.example`](../.env.example) med legitimationsoplysn
 **Autentificering er slået til som standard.** Hvis `AGENTMEMORY_SECRET` hverken er sat i shellen eller i `~/.agentmemory/.env`, opretter CLI’en en tilfældig hemmelighed ved første start i `~/.agentmemory/secret` og en kopi med navnet `secret` i den valgte datamappe, med filtilstanden `0600`. Alle medfølgende klienter læser den derfra, når de taler med en lokal server: CLI’en, viewer, hooks under `plugin/scripts`, MCP-serveren og `@agentmemory/mcp`-shimmen, konfigurationerne skrevet af `agentmemory connect`, og de medfølgende OpenCode-, Pi-, OpenClaw-, Hermes- og filesystem-watcher-integrationer. Den lagrede secret sendes kun til loopback-URL’er (`localhost`, `127.0.0.0/8`, `::1`). En eksplicit `AGENTMEMORY_SECRET` vinder altid, og eksterne klienter skal have den i deres miljø. Docker-self-hosting fra repositoryet og `deploy/`-entrypoints genererer og eksporterer deres egen secret. Sådan kaldes API’et manuelt:
 
 ```bash
-curl -H "Authorization: Bearer <secret-from-data-dir>" http://localhost:3111/agentmemory/health
+if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
+  read -r AGENTMEMORY_SECRET < "$HOME/.agentmemory/secret"
+fi
+curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" \
+  http://localhost:3111/agentmemory/health
 ```
 
 **Request-regler for skrivninger.** `POST`-, `PUT`-, `PATCH`- og `DELETE`-forespørgsler til REST API'et og viewer skal sende `Content-Type: application/json` (en `charset`-parameter er fint) når de bærer en body, og en `Origin`-header, når den er til stede, skal være en loopback-origin for den konfigurerede REST- eller viewer-port eller være listet i `VIEWER_ALLOWED_ORIGINS` (kommasepareret, f.eks. `https://memory.example.com`). Klienter, der ikke sender en `Origin`-header (CLI, hooks, MCP, curl, server-til-server), er ikke påvirket. Viewer accepterer også sin egen origin.
@@ -1189,7 +1181,8 @@ curl -H "Authorization: Bearer <secret-from-data-dir>" http://localhost:3111/age
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/agentmemory/health` | Health-check (altid offentlig) |
+| `GET` | `/agentmemory/livez` | `200 OK` |
+| `GET` | `/agentmemory/health` | `Authorization: Bearer $AGENTMEMORY_SECRET` |
 | `GET` | `/agentmemory/status` | Hvad der er forkert, og hvordan det fikses (HTML til browsere, JSON i øvrigt) |
 | `GET` | `/agentmemory/viewer/snapshot` | Alt det, viewer viser, i ét svar |
 | `POST` | `/agentmemory/session/start` | Start session + få kontekst |
@@ -1234,14 +1227,14 @@ Når serveren er nede, ikke svarer i tide, eller returnerer en 5xx, tilføjer ho
 For at køre den manuelt, kald `POST /agentmemory/graph/compact`. Den gennemgår navne- og edge-key-indekserne i stedet for at liste hver node og kant, og er sikker at køre igen. Når den beskærer id'er, skriver den en `graph_compact`-audit-indgang.
 
 ```bash
-curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer <secret>" -H "Content-Type: application/json" -d '{}'
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{}'
 ```
 
 På et stort lager, eller når kaldet returnerer 504, så kør den i skiver. Send `scope` (`nodes`, `edges` eller `history`), `offset` og `limit`, og kald derefter igen med den returnerede `nextOffset`, indtil den er `null`. Gør dette for `nodes`, `edges` og `history`, og afslut med ét `{"scope":"snapshot"}`-kald, fordi en skive-kørsel ikke rører det cachede snapshot.
 
 ```bash
-curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer <secret>" -H "Content-Type: application/json" -d '{"scope":"nodes","offset":0,"limit":200}'
-curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer <secret>" -H "Content-Type: application/json" -d '{"scope":"snapshot"}'
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{"scope":"nodes","offset":0,"limit":200}'
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{"scope":"snapshot"}'
 ```
 
 ---

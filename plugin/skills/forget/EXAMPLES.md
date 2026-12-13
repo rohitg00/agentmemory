@@ -4,7 +4,7 @@
 
 User: "Forget that note where I pasted the API key."
 
-```json
+```text
 memory_smart_search { "query": "api key", "targetLayer": "memory", "project": "app", "limit": 20 }
 ```
 
@@ -15,7 +15,7 @@ Show the returned memory ID and title without displaying the secret value:
 
 After explicit confirmation:
 
-```json
+```text
 memory_governance_delete { "memoryIds": "abc12345", "reason": "user privacy request" }
 ```
 
@@ -30,7 +30,11 @@ User: "Delete everything from the throwaway spike session."
 Explain that this tool deletes selected durable memories only. A relevance
 search limited to 20 results cannot enumerate all session data, and observation
 IDs are not accepted as durable-memory IDs. Do not claim complete erasure.
-Offer a review of matching durable memories with the scope clearly stated.
+For a whole-session request, verify the scope of `POST /agentmemory/forget`
+with the user first. Confirm the session and its associated observations and
+summary before using the session-wide operation. For a single observation send
+the confirmed session ID and a nonempty `observationIds` array. If no eligible
+IDs were found, stop without making a request.
 Lessons have a separate `memory_lesson_delete` operation.
 
 ## User declines

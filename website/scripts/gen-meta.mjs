@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
+import { sourceMeta, parseChangelog } from "./source-meta.mjs";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -25,25 +26,6 @@ function safeReadJson(path) {
   }
 }
 
-function safeCountMatches(path, pattern) {
-  const txt = readFileSafe(path);
-  if (!txt) return 0;
-  const m = txt.match(pattern);
-  return m ? m.length : 0;
-}
-
-function countHookTypes(typesPath) {
-  const txt = readFileSafe(typesPath);
-  if (!txt) return 0;
-  const union = txt.match(/export type HookType[\s\S]*?;/);
-  if (!union) return 0;
-  const body = union[0].replace(/export type HookType\s*=/, "").replace(/;$/, "");
-  return body
-    .split("|")
-    .map((s) => s.trim())
-    .filter((s) => /^["'`]/.test(s)).length;
-}
-
 const pkg = safeReadJson(join(repoRoot, "package.json"));
 const version = pkg?.version;
 if (!version) {
@@ -53,18 +35,8 @@ if (!version) {
   );
 }
 
-const restEndpoints =
-  safeCountMatches(join(repoRoot, "src", "triggers", "api.ts"), /api_path:\s*["`]/g) +
-  safeCountMatches(join(repoRoot, "src", "triggers", "viewer-sse.ts"), /api_path:\s*["`]/g) +
-  safeCountMatches(join(repoRoot, "src", "triggers", "viewer-streams.ts"), /api_path:\s*["`]/g);
-const mcpTools = safeCountMatches(
-  join(repoRoot, "src", "mcp", "tools-registry.ts"),
-  /name:\s*"memory_/g,
-);
-const hooks = countHookTypes(join(repoRoot, "src", "types.ts"));
 const synced = safeReadJson(join(repoRoot, "scripts/docs-sync.state.json"));
-const testCases = synced?.facts?.tests?.[0];
-if (synced?.version !== version || !testCases || !mcpTools || !hooks || !restEndpoints) {
+if (synced?.version !== version || !synced?.facts?.tests?.[0]) {
   throw new Error("gen-meta: source metadata is missing or stale; run npm run docs:sync from the repository root");
 }
 
@@ -163,11 +135,7 @@ for (const key of Object.keys(STAT_FALLBACK)) {
 }
 
 const meta = {
-  version,
-  mcpTools,
-  hooks,
-  restEndpoints,
-  testCases,
+  ...sourceMeta(synced),
   ...stats,
   generatedAt: new Date().toISOString(),
 };
@@ -185,22 +153,6 @@ for (const suite of ["longmemeval", "coding"]) {
   evaluation[suite] = summary;
 }
 writeFileSync(join(outDir, "generated-evaluation.json"), JSON.stringify(evaluation, null, 2) + "\n");
-
-function parseChangelog(text) {
-  const releases = [];
-  const re = /^## \[(\d+\.\d+\.\d+)\][^\n]*?(\d{4}-\d{2}-\d{2})?\s*$/gm;
-  const heads = [...text.matchAll(re)];
-  heads.forEach((m, i) => {
-    const start = m.index + m[0].length;
-    const end = i + 1 < heads.length ? heads[i + 1].index : text.length;
-    const body = text
-      .slice(start, end)
-      .replace(/^\[[^\]]+\]:\s*https?:\/\/\S+\s*$/gm, "")
-      .trim();
-    releases.push({ version: m[1], date: m[2] ?? "", body });
-  });
-  return releases;
-}
 
 const changelog = parseChangelog(readFileSafe(join(repoRoot, "CHANGELOG.md"))).slice(0, 12);
 writeFileSync(join(outDir, "generated-changelog.json"), JSON.stringify(changelog, null, 2) + "\n", "utf-8");

@@ -82,7 +82,7 @@ npm run skills:gen
 npm run plugin:pack:openclaw
 ```
 
-This prepares `dist/plugins/agentmemory-<version>.tgz` with plugin metadata, license and all 17 skills including their supporting files. Root `npm pack` also prepares these resources automatically. These commands create local artifacts and do not publish them.
+This prepares `dist/plugins/agentmemory-<version>.tgz` with plugin metadata, license and all 18 skills including their supporting files. Root `npm pack` also prepares these resources automatically. These commands create local artifacts and do not publish them.
 
 The native release gate accepts an installed AgentMemory package and real host binaries:
 

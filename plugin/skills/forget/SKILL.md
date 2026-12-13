@@ -1,6 +1,6 @@
 ---
 name: forget
-description: Delete selected durable memories from agentmemory after showing them and getting explicit confirmation. Use when the user says "forget this", "delete memory", "remove that note", or wants to scrub specific data for privacy.
+description: Identifies the correct store and removes only explicitly confirmed records from agentmemory. Use when the user says "forget this", "delete memory", "remove that note", or wants to scrub specific data for privacy.
 argument-hint: "[what to forget - session ID, file path, or search term]"
 user-invocable: true
 ---
@@ -9,13 +9,13 @@ The user wants to remove data from agentmemory: $ARGUMENTS
 
 ## Quick start
 
-```json
+```text
 memory_smart_search { "query": "old api key in config", "targetLayer": "memory", "limit": 20 }
 ```
 
-Show the matches, get a yes, then:
+Only after the user confirms the exact returned memory IDs, pass those IDs in place of these examples.
 
-```json
+```text
 memory_governance_delete { "memoryIds": "abc12345,def67890", "reason": "user privacy request" }
 ```
 
@@ -28,25 +28,35 @@ Found 2 matching memories. Confirmed. Deleted 2 memories.
 ## Why
 
 This is destructive and irreversible. Show exactly what will be deleted and get
-an explicit yes before calling delete. Delete by memory ID, never a bare session.
+an explicit yes before calling delete. Identify what the ID refers to first.
 
 ## Workflow
 
-1. Search with `memory_smart_search`, the user's text as `query`,
-   `targetLayer: "memory"`, `limit: 20`, and the requested project/agent scope.
-   These are selected relevance matches, not an exhaustive inventory.
-2. Show what matched: memory ids, titles, and scope. Redact secret values. Ask for explicit
-   confirmation. Do not proceed on silence or a vague "sure, whatever".
-3. On confirmation, call `memory_governance_delete` with `memoryIds` as a
-   comma-separated string and optional `reason` (default `plugin skill request`).
-4. Observation or whole-session erasure is not supported by this operation.
-   Explain that limit before proceeding; never label selected memory deletion
-   as a complete session wipe. Do not pass observation IDs or a `sessionId`.
-5. Lessons are separate: delete one with `memory_lesson_delete` and its
-   `lessonId`; `memory_governance_delete` does not touch lessons.
-6. Check `deleted`, `notFound`, and `failed` in the response. Report actual
-   deletions and unresolved IDs separately. Recheck the selected IDs before
-   retrying a failed request; an interrupted response may hide a completed write.
+1. Identify the requested store and type. For personal memories, search with
+   `memory_smart_search`, `targetLayer: "memory"` and the user's project and
+   agent filters. Relevance matches are a partial inventory. For workspace
+   batches, search within the requested team or private scope instead.
+2. Show the matching IDs, redacted titles and scope. Proceed only after the
+   user confirms the specific records and scope of deletion.
+3. For a durable personal memory, check that the match has `layer: "memory"`.
+   Pass the full `obsId` values as a comma-separated string to
+   `memory_governance_delete` in `memoryIds`. For a lesson, use
+   `memory_lesson_delete` with its `lessonId`. This soft-deletes the lesson.
+4. For a captured observation, verify the exact session and observation IDs
+   from `GET /agentmemory/observations?sessionId=<id>`. With separate approval
+   for this scope and access to personal REST, `POST /agentmemory/forget`
+   accepts `sessionId` and a **nonempty** `observationIds` array. Stop if that
+   array is missing or empty. A bare `sessionId` or an empty array can delete
+   the whole session, its observations and summary.
+5. For a workspace batch, confirm the project, team and `sourceId`. Use
+   `workspace_forget` with `id` set to that batch ID in the original scope.
+   A passage ID cannot select one message for deletion. Confirm the entire
+   batch before proceeding.
+6. Check actual results. A successful response can report `deleted: 0`.
+   Report `notFound`, `failed` and `cleanupFailed` where present. A workspace
+   deletion returns the batch ID. Check for a local fallback warning or a
+   partial failure before retrying. Never imply that backups or other copies
+   were erased.
 
 ## Anti-patterns
 
@@ -60,8 +70,8 @@ an explicit yes.
 
 - Matches were shown to the user before any delete.
 - An explicit yes was received, not assumed.
-- `memoryIds` holds real ids from the search, never a bare `sessionId`.
-- Final message states the actual count deleted.
+- The operation matches the intended store and ID type. No empty observation list was sent.
+- The report identifies confirmed deletions and any unresolved records.
 
 ## See also
 

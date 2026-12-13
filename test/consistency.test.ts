@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 
@@ -61,6 +61,18 @@ describe("Consistency checks", () => {
     expect(readme).toMatch(toolCountPattern);
     const toolResourcePattern = new RegExp(`${toolCount}\\s+tools,\\s+6\\s+resources`);
     expect(readme).toMatch(toolResourcePattern);
+  });
+
+  it("keeps translated setup guides on authenticated health and the shared tool inventory", () => {
+    const locales = readdirSync(join(ROOT, "READMEs")).filter((name) => /^README\..+\.md$/.test(name));
+    expect(locales.length).toBeGreaterThan(0);
+    for (const locale of locales) {
+      const text = readText(`READMEs/${locale}`);
+      expect(text, locale).toContain("<!-- mcp-visibility -->");
+      expect(text, locale).toContain("../plugin/skills/agentmemory-workspaces/SKILL.md");
+      expect(text, locale).toContain("curl -fsS http://localhost:3111/agentmemory/livez");
+      expect(text, locale).not.toMatch(/curl\s+(?:-fsS\s+)?http:\/\/localhost:3111\/agentmemory\/health/);
+    }
   });
 
   it("documented REST endpoint counts match registered API paths", () => {

@@ -55,7 +55,7 @@ Verified with Antigravity CLI 1.3.0. The test uses a temporary profile, a synthe
 local Gemini endpoint, and a generated sample file. It checks connector discovery,
 inherited MCP environment, recalled context reaching the model, native tool capture,
 transcript prompt backfill, and one session lifecycle. It launches the bundled MCP
-bridge from the checkout because the release-prep runtime is not yet published.
+bridge from the checkout so the test exercises the built candidate.
 No Google account credentials or paid model calls are used.
 
 The live daemon suite also exercises this bridge with the pinned iii engine,

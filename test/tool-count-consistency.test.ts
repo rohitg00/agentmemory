@@ -23,9 +23,8 @@ describe("Tool count consistency", () => {
   it("cli help derives the tool counts from the registry", () => {
     const cli = readText("src/cli.ts");
     expect(cli).toContain("const ALL_TOOLS_COUNT = getAllTools().length;");
-    expect(cli).toContain(
-      "(default: all = ${ALL_TOOLS_COUNT} tools; core = ${CORE_TOOLS_COUNT} essentials)",
-    );
+    expect(cli).toContain("all (default) lists up to ${ALL_TOOLS_COUNT} tools with AGENTMEMORY_SLOTS=true");
+    expect(cli).toContain("core lists ${CORE_TOOLS_COUNT} essentials");
     expect(cli).not.toMatch(/all\s*=\s*51 tools/);
   });
 
@@ -45,7 +44,9 @@ describe("Tool count consistency", () => {
     const skillCount = readdirSync(join(ROOT, "plugin", "skills"), {
       withFileTypes: true,
     }).filter((e) => e.isDirectory() && e.name !== "_shared").length;
-    expect(readText("src/cli/connect/index.ts")).toContain(`${skillCount} skills`);
+    const connect = readText("src/cli/connect/index.ts");
+    expect(connect).toMatch(/npx skills(?:@\S+)? add rohitg00\/agentmemory -y/);
+    expect(connect).not.toMatch(/\b\d+ skills\b/);
     expect(readText("README.md")).toContain(`${skillCount} skills`);
     expect(readText("AGENTS.md")).toContain(`12 hooks, ${skillCount} skills`);
     expect(readText("plugin/plugin.json")).toContain(`${skillCount} skills`);

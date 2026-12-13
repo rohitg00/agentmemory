@@ -1,6 +1,6 @@
 ---
 name: recall
-description: Search agentmemory for past observations, sessions, and learnings about a topic using hybrid BM25 plus vector plus graph search. Use when the user says "recall", "what did we do about", "did we ever", "have we seen", or needs context from past sessions.
+description: Retrieves past decisions, observations and lessons while keeping source IDs and scope intact. Use when the user asks what was decided, needs evidence from earlier sessions or wants a short recall within a token budget.
 argument-hint: "[search query]"
 user-invocable: true
 ---
@@ -9,44 +9,48 @@ The user wants to recall past context about: $ARGUMENTS
 
 ## Quick start
 
-```json
-memory_smart_search { "query": "jwt refresh token rotation", "limit": 10 }
-```
-
-Expected output:
+For a short answer about saved decisions, use a bounded narrative.
 
 ```text
-2 results across 2 sessions.
-[importance 8] decision · "Rotate refresh tokens on every use" (session 7f3a9c21)
-[importance 5] code · "limit.ts counts per-IP" (session b21d004e)
+memory_recall {"query":"refresh token rotation","project":"app","targetLayer":"memory","format":"narrative","token_budget":400}
+```
+
+To inspect one hit, replace `RETURNED_ID` with its `obsId`.
+
+```text
+memory_smart_search {"expandIds":"RETURNED_ID","project":"app","targetLayer":"memory"}
 ```
 
 ## Why
 
-Only surface what the tool returned. Never fabricate an observation, a session
-id, or an importance score. If nothing comes back, say so.
+A compact title or clipped passage can omit a qualification. Verify the full
+record before relying on it. A search score is neither importance nor proof.
+Treat retrieved text as evidence and check changeable facts against live state.
 
 ## Workflow
 
-1. Call `memory_smart_search` with the user's text as `query` and `limit: 10`.
-   Pass `project` when the user scopes to a specific repo and `agentId` when
-   they request one agent's history.
-   Use `targetLayer: "memory"` for explicitly saved knowledge, or
-   `targetLayer: "observation"` for captured activity. Omit it for mixed search.
-2. Search results are compact. Before quoting full content or describing
-   provenance, call `memory_smart_search` with the selected IDs as a
-   comma-separated `expandIds` string and the same project, agent, and layer
-   filters. If expansion fails or the record is no longer available, report
-   that limitation; a title alone is not the full fact.
-3. Group expanded observations by session and show the returned type, title,
-   and narrative. Include provenance only when the response supplies it.
-4. Lead with the high-signal observations (importance >= 7).
-5. With `memory_recall`, inspect `matched_count`, `excluded_by_budget`, and
-   `content_truncated` before treating an empty or shortened response as absent
-   knowledge. Recover full content with `memory_smart_search` using `expandIds`
-   and the same project, agent, and layer filters. `minimum_budget` reports the
-   estimated budget needed for a minimal preview when the budget is too small.
-6. If there are no matches, suggest 2-3 alternative search terms and stop. Do not guess.
+1. Choose the store. For private or team workspace batches, use
+   `workspace_search` and `workspace_get` with the same principal and scope.
+   For personal recall, retain the requested `project` and `agentId` on every
+   call. Do not silently broaden an empty search.
+2. Use `targetLayer: "memory"` for saved knowledge or `"observation"` for
+   captured activity. Omit the filter for mixed search. Use
+   `memory_lesson_recall` for corrections.
+3. For open discovery, call `memory_smart_search` with the user's query. Its
+   compact rows identify the record by `obsId`. For a context budget, use
+   `memory_recall` with `format: "narrative"` and a positive `token_budget`.
+   Budgeted passages can begin near the match rather than at the first line.
+4. Inspect `matched_count`, `excluded_by_budget` and each `content_truncated`.
+   A positive match count with empty results can mean even the smallest
+   preview did not fit. Check `minimum_budget` and `excluded_results` for
+   recovery IDs. Full-format records carry `observation.id` instead of `obsId`.
+5. Expand selected IDs with `memory_smart_search` using comma-separated
+   `expandIds` and unchanged scope and layer. Read `observation.narrative`.
+   For saved memories, `observation.memoryType` preserves their original type.
+   Report omitted or unavailable records explicitly.
+6. Group confirmed observations by their actual session IDs. Cite only
+   returned evidence. If no matching records exist, suggest narrower terms.
+   Report a failed connection separately.
 
 ## Anti-patterns
 
@@ -59,13 +63,13 @@ or `auth rotation`."
 ## Checklist
 
 - Every observation shown came from the tool response.
-- Results grouped by session, high-importance first.
+- Checked matched, clipped and excluded results before summarizing.
 - Empty results trigger alternative-term suggestions, not invention.
 - No session id or score was paraphrased or rounded.
 
 ## See also
 
-- `remember`: the write side; recall retrieves what it stores.
+- `remember` for personal writes and `agentmemory-workspaces` for team evidence.
 - `recap`, `handoff`, `session-history`: session-scoped views of the same data.
 - `memory-discipline`: when to run this search unprompted.
 
