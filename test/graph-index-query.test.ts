@@ -108,6 +108,30 @@ describe("bounded graph query surfaces", () => {
     expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
   });
 
+  it("resumes the edge sample past stale endpoints when the node page is isolated", async () => {
+    const { kv, calls } = await setup();
+    for (let i = 0; i < 500; i++) {
+      const left = `a${i}`, right = `b${i}`;
+      await kv.set(KV.graphNodes, left, node(left));
+      await kv.set(KV.graphNodes, right, node(right));
+      await kv.set(KV.graphEdges, `e${i}`, edge(`e${i}`, left, right));
+      if (i >= 350) {
+        await kv.set(KV.graphNodes, left, node(left, left, { stale: true }));
+        await kv.set(KV.graphNodes, right, node(right, right, { stale: true }));
+      }
+    }
+    for (let i = 0; i < 500; i++) await kv.set(KV.graphNodes, `i${i}`, node(`i${i}`));
+
+    calls.length = 0;
+    const result = await queryGraphIndex(kv, { overview: true, limit: 500 });
+    expect(result.edges.map(row => row.id)).toContain("e349");
+    expect(result.edges).toHaveLength(100);
+    const ids = new Set(result.nodes.map(row => row.id));
+    expect(result.edges.every(row => ids.has(row.sourceNodeId) && ids.has(row.targetNodeId))).toBe(true);
+    expect(ids.size).toBe(200);
+    expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
+  });
+
   it("honors zero depth, terminates cycles and omits edges with missing or historical endpoints", async () => {
     const { kv } = await setup();
     for (const id of ["a", "b", "c"]) await kv.set(KV.graphNodes, id, node(id));
