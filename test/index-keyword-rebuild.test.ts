@@ -857,6 +857,47 @@ describe("keyword rebuild background retry", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each(["boot", "retry"])("indexes independent memories during a partial memory recheck at %s", async phase => {
+    vi.useFakeTimers();
+    const kv = mockKV();
+    seed(kv, 1, 1, () => "2026-09-01T00:00:00.000Z");
+    const scope = "mem:memories";
+    const a = (await kv.get<Memory>(scope, "mem_1"))!;
+    // current -> unreadable -> intermediate -> oldest. No partial demotions.
+    const chain = ["oldest", "intermediate", "unreadable", "current"];
+    for (const [i, id] of chain.entries()) {
+      await kv.set(scope, id, { ...a, id, supersedes: i ? [chain[i - 1]] : [] });
+    }
+    const before = structuredClone(await kv.list(scope));
+    let fail = true;
+    const store = {
+      ...kv,
+      list: async <T>(group: string) => {
+        if (phase === "retry" && group === scope && !getKeywordRetryStatus().memoriesPending) throw Error("frame too large");
+        return kv.list<T>(group);
+      },
+      get: async (group: string, id: string) => {
+        if (fail && group === scope && id === "unreadable") throw Error("memory unavailable");
+        return kv.get(group, id);
+      },
+    };
+    await rebuildKeywordIndex(store as never);
+    if (phase === "retry") await vi.advanceTimersByTimeAsync(30_000);
+    expect(getSearchIndex().has(a.id)).toBe(true);
+    for (const id of chain) expect(getSearchIndex().has(id)).toBe(false);
+    expect(await kv.list(scope)).toEqual(before);
+    expect(isBm25RebuildIncomplete()).toBe(true);
+    expect(isMemoryIndexReady()).toBe(false);
+    expect(getKeywordRetryStatus().memoriesPending).toBe(true);
+    fail = false;
+    await vi.advanceTimersByTimeAsync(phase === "boot" ? 30_000 : 60_000);
+    expect(isBm25RebuildIncomplete()).toBe(false);
+    expect(isMemoryIndexReady()).toBe(true);
+    expect(getSearchIndex().has("current")).toBe(true);
+    expect(getSearchIndex().has(a.id)).toBe(true);
+    for (const id of chain.slice(0, -1)) expect(getSearchIndex().has(id)).toBe(false);
+  });
+
   it("retries healthy sessions while a single memory recheck keeps failing", async () => {
     vi.useFakeTimers();
     const kv = mockKV();

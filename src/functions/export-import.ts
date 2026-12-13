@@ -736,6 +736,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const locationFailures = new Set<string>();
       const observationIdsToIndex = new Map<string, string[]>();
       const memoryIdsToIndex: string[] = [];
+      let recheckRestoredChains = codexArchive.restored.size > 0;
       let resume: { ids: string[]; revision: string } | undefined;
       const finishResume = async () => {
         if (!resume) return;
@@ -1564,6 +1565,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const existing = await kv.get<Memory>(KV.memories, memory.id);
             if (existing) {
               stats.skipped++;
+              if (existing.supersedes?.length) recheckRestoredChains = true;
               if (existing.id === memory.id && existing.isLatest !== false && needsMemoryIndexing(memory.id)) {
                 memoryIdsToIndex.push(memory.id);
               }
@@ -1576,6 +1578,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             origin: importOrigin(memory.origin, memory.createdAt),
           });
           stats.memories++;
+          if (memory.supersedes?.length) recheckRestoredChains = true;
           if (memory.isLatest === false) unindexMemory(memory.id);
           else memoryIdsToIndex.push(memory.id);
         });
@@ -1746,7 +1749,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         await indexRecords({
           kv, idsBySession: observationIdsToIndex,
           onLocationReadFailure: id => locationFailures.add(id),
-        }, { kv, ids: memoryIdsToIndex });
+        }, {
+          kv, ids: memoryIdsToIndex,
+          recheckRestoredChains,
+        });
       } catch (err) {
         logger.warn("Import indexing failed; restart rebuild will recover", {
           error: err instanceof Error ? err.message : String(err),

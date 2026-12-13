@@ -35,6 +35,7 @@ function makeMockKV() {
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
     },
+    listKeys: async (scope: string) => Array.from(store.get(scope)?.keys() ?? []),
     list: async <T>(scope: string): Promise<T[]> => {
       const entries = store.get(scope);
       return entries ? (Array.from(entries.values()) as T[]) : [];

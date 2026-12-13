@@ -431,20 +431,58 @@ interface StoredObservationBatch {
 interface StoredMemoryBatch {
   kv: StateKV
   ids: readonly string[]
+  recheckRestoredChains?: boolean
 }
 
-async function withCurrentMemories<T>(kv: StateKV, ids: readonly string[], publish: (rows: Memory[]) => T): Promise<T> {
-  if (ids.length === 0) return publish([])
-  return withReentrantKeyedLock("mem:remember", async () => {
-    const current: Memory[] = []
-    for (let offset = 0; offset < ids.length; offset += 20) {
-      const chunk = ids.slice(offset, offset + 20)
-      const rows = await Promise.all(chunk.map(id => kv.get<Memory>(KV.memories, id)))
-      for (const [index, row] of rows.entries()) {
-        if (row && row.id === chunk[index]) current.push(row)
+function expandMemoryChains(ids: Set<string>, ...sources: Memory[][]): void {
+  const links = new Map<string, Set<string>>()
+  const connect = (from: string, to: string) => {
+    if (!links.has(from)) links.set(from, new Set())
+    links.get(from)!.add(to)
+  }
+  for (const rows of sources) {
+    for (const row of rows) {
+      if (!Array.isArray(row.supersedes)) continue
+      for (const previous of row.supersedes) {
+        connect(row.id, previous)
+        connect(previous, row.id)
       }
     }
-    return publish(current)
+  }
+  // Set iteration also visits newly reached IDs, once each.
+  for (const id of ids) {
+    for (const other of links.get(id) ?? []) ids.add(other)
+  }
+}
+
+async function withCurrentMemories<T>(
+  kv: StateKV, ids: readonly string[], publish: (rows: Memory[], complete: boolean) => T,
+  rebuildListing?: Memory[],
+): Promise<T> {
+  return withReentrantKeyedLock("mem:remember", async () => {
+    const current: Memory[] = []
+    const failed = new Set<string>()
+    for (let offset = 0; offset < ids.length; offset += 20) {
+      const chunk = ids.slice(offset, offset + 20)
+      const rows = await Promise.all(chunk.map(async id => {
+        try {
+          return await kv.get<Memory>(KV.memories, id)
+        } catch (err) {
+          if (!rebuildListing) throw err
+          failed.add(id)
+          return null
+        }
+      }))
+      for (const [index, row] of rows.entries()) {
+        if (row && row.id === chunk[index]) current.push(row)
+        else if (row) failed.add(chunk[index])
+      }
+    }
+    if (!rebuildListing || !failed.size) return publish(current, true)
+    logger.warn("Keyword rebuild will retry unreadable memories", { count: failed.size })
+    // Neither side of an unreadable chain can be classified from the partial set.
+    expandMemoryChains(failed, rebuildListing, current)
+    return publish(current.filter(row => !failed.has(row.id)), false)
   })
 }
 
@@ -497,8 +535,21 @@ export async function indexRecords(
   try {
     if (Array.isArray(memories)) {
       for (const memory of memories) addMemory(memory)
-    } else {
-      await withCurrentMemories(memories.kv, memories.ids, rows => rows.forEach(addMemory))
+    } else if (memories.ids.length || memories.recheckRestoredChains) {
+      await withCurrentMemories(memories.kv, memories.ids, async rows => {
+        // A non-latest row on a later page can connect two already indexed
+        // endpoints. Reconcile visibility without re-embedding the entire chain.
+        let hidden: Set<string> | undefined
+        if (memories.recheckRestoredChains || rows.some(row => row.supersedes?.length)) {
+          const chains = new Set(await memories.kv.listKeys(KV.restoredMemoryStates))
+          if (chains.size) {
+            const active = await collectAll<Memory>(memories.kv, KV.memories)
+            expandMemoryChains(chains, active)
+            hidden = setAsideInterruptedSupersedes(active.filter(row => chains.has(row.id))).ids
+          }
+        }
+        for (const row of rows) if (!hidden?.has(row.id)) addMemory(row)
+      })
     }
     if (Array.isArray(observations)) {
       for (const obs of observations) addObservation(obs)
@@ -722,6 +773,9 @@ async function demoteInterruptedSupersedes(kv: StateKV, pairs: Array<{ id: strin
       ])
       if (!current || current.isLatest === false) return null
       if (!successor || successor.isLatest === false) return current
+      // Search already excludes this predecessor. Its restoration digest
+      // covers the original body, so only demote an unprotected row on disk.
+      if (await kv.get(KV.restoredMemoryStates, id)) return null
       await kv.set(KV.memories, id, { ...current, isLatest: false, updatedAt: supersededAt(current.updatedAt, new Date().toISOString()) })
       demoted.push(id)
       return null
@@ -786,7 +840,7 @@ async function runKeywordRebuild(
   const sessions = await listWithRetry<Session>(kv, KV.sessions, 'rebuildKeywordIndex: sessions', listDeadline)
   if (memories !== null) {
     try {
-      const interrupted = await withCurrentMemories(kv, memories.map(memory => memory.id), active => {
+      const interrupted = await withCurrentMemories(kv, memories.map(memory => memory.id), (active, complete) => {
         const { interrupted, ids } = setAsideInterruptedSupersedes(active)
         for (const memory of active) {
           if (memory.isLatest === false || ids.has(memory.id)) continue
@@ -795,10 +849,10 @@ async function runKeywordRebuild(
           consider(memory.id, memory.sessionIds?.[0] ?? 'memory', observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }), memory.createdAt, "memory")
           documents++
         }
+        memoriesLoaded = complete
         return interrupted
-      })
+      }, memories)
       if (interrupted.length > 0) void demoteInterruptedSupersedes(kv, interrupted)
-      memoriesLoaded = true
     } catch (err) {
       logger.warn('rebuildKeywordIndex: failed to recheck current memories', {
         error: err instanceof Error ? err.message : String(err),
@@ -960,7 +1014,7 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
       const memories = await collectAll<Memory>(kv, KV.memories).catch(() => null)
       if (!current()) return
       if (memories) {
-        const interrupted = await withCurrentMemories(kv, memories.map(memory => memory.id), active => {
+        const interrupted = await withCurrentMemories(kv, memories.map(memory => memory.id), (active, complete) => {
           if (!current()) return []
           const { interrupted, ids } = setAsideInterruptedSupersedes(active)
           for (const memory of active) {
@@ -969,10 +1023,10 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
             idx.add(memoryToObservation(memory), "memory")
             added++
           }
-          keywordRetry.memories = false
-          memoryIndexReady = true
+          keywordRetry.memories = !complete
+          memoryIndexReady = complete
           return interrupted
-        }).catch(err => {
+        }, memories).catch(err => {
           if (current()) logger.warn('keyword memory recheck failed', { error: err instanceof Error ? err.message : String(err) })
           return []
         })

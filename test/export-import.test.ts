@@ -29,7 +29,7 @@ import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerCaptureFunctions } from "../src/functions/capture.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
-import { getSearchIndex, setEmbeddingProvider, setVectorIndex } from "../src/functions/search.js";
+import { getSearchIndex, rebuildKeywordIndex, registerSearchFunction, setEmbeddingProvider, setVectorIndex, stopKeywordRebuildRetry } from "../src/functions/search.js";
 import { VectorIndex } from "../src/state/vector-index.js";
 import type {
   Session,
@@ -3009,6 +3009,189 @@ describe("Export/Import Functions", () => {
       setEmbeddingProvider(null);
     }
   });
+
+  it.each(["boot", "retry", "complete", "marker", "ordinary"])("preserves restored originals during keyword repair (%s)", async mode => {
+    vi.useFakeTimers();
+    try {
+      const initial = passiveStore();
+      const primary = archivedMemory;
+      const successor = { ...primary, id: "mem_successor", version: 2, parentId: primary.id,
+        supersedes: [primary.id], createdAt: new Date(Date.parse(primary.createdAt) + 10_000).toISOString() };
+      const independent = { ...testMemory, id: "mem_other" };
+      const ordinary = { version: VERSION, exportedAt: primary.createdAt,
+        sessions: [], observations: {}, memories: [primary], summaries: [] };
+      expect(await initial.load(mode === "ordinary" ? ordinary : restoredBackup)).toMatchObject({ memories: 1 });
+      expect(await initial.load({ ...ordinary, memories: [successor, independent] })).toMatchObject({ memories: 2 });
+      const input = structuredClone(await initial.save());
+      const { kv, load, save } = passiveStore();
+      expect(await load(input)).toMatchObject({ memories: 3 });
+      const { get, set, list } = kv;
+      let writes = 0, checks = 0;
+      kv.set = async (scope, key, value) => {
+        if (scope === KV.memories && key === primary.id) writes++;
+        return set(scope, key, value);
+      };
+      kv.list = async scope => {
+        if (mode === "retry" && scope === KV.memories) {
+          kv.list = list;
+          throw Error("frame too large");
+        }
+        return list(scope);
+      };
+      kv.get = async (scope, key) => {
+        if (scope === KV.restoredMemoryStates && key === primary.id && ++checks === 1 && mode === "marker") {
+          throw Error("restoration state unavailable");
+        }
+        if ((mode === "boot" || mode === "retry") && scope === KV.memories && key === independent.id) {
+          throw Error("unrelated memory unavailable");
+        }
+        return get(scope, key);
+      };
+      await rebuildKeywordIndex(kv as never);
+      await vi.advanceTimersByTimeAsync(mode === "retry" ? 30_000 : 0);
+      kv.get = get;
+      expect(writes).toBe(mode === "ordinary" ? 1 : 0);
+      expect(checks).toBe(1);
+      expect(getSearchIndex().has(primary.id)).toBe(false);
+      expect(getSearchIndex().has(successor.id)).toBe(true);
+      if (mode === "ordinary") {
+        expect(await get(KV.memories, primary.id)).toMatchObject({ isLatest: false });
+      } else {
+        expect(await get(KV.memories, primary.id)).toEqual(primary);
+        expect(await get(KV.restoredMemoryStates, primary.id)).toEqual(restoredState);
+      }
+      const saved = await save();
+      expect(saved.memories).toHaveLength(3);
+      expect(await load(input)).toMatchObject({ success: true, memories: 0 });
+      const fresh = passiveStore();
+      expect(await fresh.load(saved)).toMatchObject({ success: true, memories: 3 });
+      expect(await fresh.load(saved)).toMatchObject({ success: true, memories: 0 });
+    } finally {
+      stopKeywordRebuildRetry();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["full", "predecessor first", "successor first", "alone"])(
+    "keeps superseded restored originals out of keyword and vector results on skip (%s)", async order => {
+      const { sdk, kv, load, save } = passiveStore();
+      registerSearchFunction(sdk as never, kv as never);
+      const vectors = new VectorIndex();
+      const embedded: string[] = [];
+      setVectorIndex(vectors);
+      setEmbeddingProvider({
+        name: "test", dimensions: 2,
+        embed: async () => new Float32Array([1, 0]),
+        embedBatch: async texts => {
+          embedded.push(...texts);
+          return texts.map(() => new Float32Array([1, 0]));
+        },
+      });
+      try {
+        const original = archivedMemory;
+        const next = { ...original, id: "mem_successor", title: "Latest", version: 2,
+          content: "CopperLoom successor", parentId: original.id, supersedes: [original.id],
+          createdAt: new Date(Date.parse(original.createdAt) + 10_000).toISOString() };
+        const successor = { version: VERSION, exportedAt: next.createdAt, sessions: [],
+          observations: {}, summaries: [], memories: [next] };
+        const full = { ...restoredBackup, memories: [original, next] };
+        const inputs = order === "alone" ? [restoredBackup] : order === "predecessor first"
+          ? [restoredBackup, successor] : order === "successor first" ? [successor, restoredBackup] : [full];
+        const expected = order === "alone" ? original.id : next.id;
+        const check = async () => {
+          const hits = await sdk.trigger("mem::search", { query: "CopperLoom", targetLayer: "memory", format: "compact" });
+          expect(hits.results.map((row: { obsId: string }) => row.obsId)).toEqual([expected]);
+          expect(getSearchIndex().has(original.id)).toBe(expected === original.id);
+          expect(vectors.has(original.id)).toBe(expected === original.id);
+          expect(vectors.has(expected)).toBe(true);
+          expect(await kv.get(KV.memories, original.id)).toEqual(original);
+          expect(await kv.get(KV.restoredMemoryStates, original.id)).toEqual(restoredState);
+        };
+        for (const input of inputs) expect(await load(input)).toMatchObject({ success: true });
+        await check();
+        await rebuildKeywordIndex(kv as never);
+        await new Promise(resolve => setImmediate(resolve));
+        await check();
+        const count = embedded.length;
+        const saved = await save();
+        expect(saved.memories).toHaveLength(order === "alone" ? 1 : 2);
+        for (const input of [saved, restoredBackup, saved]) {
+          expect(await load(input)).toMatchObject({ success: true, memories: 0 });
+          await check();
+        }
+        expect(embedded).toHaveLength(count);
+      } finally {
+        stopKeywordRebuildRetry();
+        setVectorIndex(null);
+        setEmbeddingProvider(null);
+      }
+    },
+  );
+
+  it.each(["pages", "RSM", "SRM", "RMS", "full", "interrupted"])(
+    "rechecks restored supersession chains when a missing link arrives (%s)", async order => {
+      const r = archivedMemory;
+      const m = { ...r, id: "mem_middle", parentId: r.id, version: 2, supersedes: [r.id],
+        createdAt: "2026-02-01T00:00:10Z", updatedAt: "2026-02-01T00:00:10Z", isLatest: order === "interrupted" };
+      const s = { ...m, id: "mem_latest", parentId: m.id, version: 3, supersedes: [m.id],
+        createdAt: "2026-02-01T00:00:20Z", updatedAt: "2026-02-01T00:00:20Z", isLatest: true };
+      const ordinary = (row: Memory) => ({ version: VERSION, exportedAt: s.createdAt,
+        sessions: [], observations: {}, summaries: [], memories: [row] });
+      const src = passiveStore();
+      const singles = [restoredBackup, ordinary(s), ordinary(m)];
+      for (const input of singles) expect(await src.load(input)).toMatchObject({ success: true, memories: 1 });
+      const full = await src.save();
+      const pages = [];
+      for (const collectionOffset of [0, 2]) {
+        pages.push(await src.sdk.trigger("mem::export", { collections: "memories", collectionLimit: 2, collectionOffset }));
+      }
+      expect(pages.map(page => page.memories.map((row: Memory) => row.id))).toEqual([[r.id, s.id], [m.id]]);
+      const inputs = order === "pages" ? pages : order === "full" ? [full] :
+        order === "SRM" ? [ordinary(s), restoredBackup, ordinary(m)] :
+        order === "RMS" ? [restoredBackup, ordinary(m), ordinary(s)] : singles;
+
+      getSearchIndex().clear();
+      const { sdk, kv, load, save } = passiveStore();
+      registerSearchFunction(sdk as never, kv as never);
+      const vectors = new VectorIndex();
+      const embedded: string[] = [];
+      setVectorIndex(vectors);
+      setEmbeddingProvider({
+        name: "test", dimensions: 2,
+        embed: async () => new Float32Array([1, 0]),
+        embedBatch: async texts => {
+          embedded.push(...texts);
+          return texts.map(() => new Float32Array([1, 0]));
+        },
+      });
+      try {
+        const check = async () => {
+          const result = await sdk.trigger("mem::search", { query: "CopperLoom", targetLayer: "memory", format: "compact" });
+          expect(result.results.map((row: { obsId: string }) => row.obsId)).toEqual([s.id]);
+          for (const index of [getSearchIndex(), vectors]) {
+            expect([r, m, s].map(row => index.has(row.id))).toEqual([false, false, true]);
+          }
+          expect(await kv.get(KV.memories, r.id)).toEqual(r);
+          expect(await kv.get(KV.restoredMemoryStates, r.id)).toEqual(restoredState);
+        };
+        for (const input of inputs) {
+          expect(await load(input)).toMatchObject({ success: true, memories: input.memories.length });
+        }
+        await check();
+        expect(embedded).toHaveLength(order === "full" ? 1 : 2);
+        const count = embedded.length;
+        for (const input of [...pages, full, restoredBackup, ordinary(m)]) {
+          expect(await load(input)).toMatchObject({ success: true, memories: 0 });
+          await check();
+        }
+        expect(embedded).toHaveLength(count);
+        expect((await save()).memories).toEqual(expect.arrayContaining(full.memories));
+      } finally {
+        setVectorIndex(null);
+        setEmbeddingProvider(null);
+      }
+    },
+  );
 
   function expiredRestoration() {
     const memory = { ...archivedMemory, forgetAfter: "2020-01-01T00:00:00Z" };
