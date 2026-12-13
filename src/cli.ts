@@ -109,7 +109,7 @@ import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, com
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
 import { classifyEngineProcess, describeRefusedTargets, planSignalTargets as planProcessSignals, recheckEngine, type EngineRecheck, type InspectedProcess, type ProcessIdentity, type SignalPlan, type SignalTarget } from "./cli/process-identity.js";
-import { DEFAULT_START_COMMAND, engineOnlyLines, probeWorkerConnection, shellArg, tcpPortOpen, unrecognizedServiceLines, type WorkerConnection } from "./cli/worker-connection.js";
+import { DEFAULT_START_COMMAND, engineOnlyLines, probeWorkerConnection, REDIRECT_FIX, shellArg, tcpPortOpen, unrecognizedServiceLines, type WorkerConnection } from "./cli/worker-connection.js";
 import { NO_HOOK_CAPTURE, hookCaptureMissing } from "./functions/status.js";
 import type { CaptureStatus } from "./functions/capture.js";
 
@@ -242,6 +242,8 @@ Commands:
   capture [--drain]  Show capture health: the local offline spool and the server
                      inbox (pending, retrying, dead letters). --drain sends
                      spooled observations now. --json for machine output.
+                     --from-url <old-http-url> selects a previous local spool
+                     after moving the same server to a secure AGENTMEMORY_URL.
   compression        Inspect pending or failed observation compression.
                      --session <id> or --project <name> selects the scope.
                      --agent-id <id> narrows it; --limit <N> bounds the batch.
@@ -415,6 +417,7 @@ export async function discoverViewerPort(): Promise<void> {
   if (discoveredViewerPort !== null) return;
   try {
     const res = await fetch(`${getBaseUrl()}/agentmemory/livez`, {
+      redirect: "error",
       signal: AbortSignal.timeout(1000),
     });
     if (res.ok) {
@@ -1644,6 +1647,7 @@ async function main() {
   // setups are unaffected.
   try {
     const probe = await fetch(`${getBaseUrl()}/agentmemory/livez`, {
+      redirect: "error",
       signal: AbortSignal.timeout(1500),
     });
     if (probe.ok && readEngineState()?.kind !== "compose") {
@@ -1872,6 +1876,7 @@ async function apiFetch<T = unknown>(base: string, path: string, timeoutMs = 500
   try {
     const headers: Record<string, string> = bearerHeaders(base);
     const res = await fetch(`${base}/agentmemory/${path}`, {
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
       headers,
     });
@@ -1965,6 +1970,7 @@ async function runStatus() {
   if (workerMissing && !composeExplainsMissingRoutes) {
     let lines: string[];
     if (connection === "engine-only") lines = engineOnlyLines(base, recoveryStartCommand());
+    else if (connection === "redirected") lines = ["AgentMemory refused a redirect while checking worker health.", REDIRECT_FIX];
     else if (connection === "unrecognized") lines = unrecognizedServiceLines(base);
     else lines = [`A server answers at ${base}, but /agentmemory/livez and /agentmemory/health did not respond.`, "Check the agentmemory logs, then run status again."];
     p.log.error(lines.join("\n"));
@@ -2244,7 +2250,7 @@ function buildDoctorEffects(): DoctorEffects {
     },
     workerConnection: async () => {
       const connection = await probeTargetWorker(getBaseUrl());
-      if (connection === "connected" || connection === "unreachable") return connection;
+      if (connection === "connected" || connection === "unreachable" || connection === "redirected") return connection;
       return doctorTargetsManagedCompose() ? "managed-worker-down" : connection;
     },
     viewerReachable: async (timeoutMs = 2000) => {
@@ -2718,6 +2724,7 @@ async function postJsonStrict<T = unknown>(
   timeoutMs = 5000,
 ): Promise<T | null> {
   const res = await fetch(url, {
+    redirect: "error",
     method: "POST",
     headers: { "Content-Type": "application/json", ...bearerHeaders(url) },
     body: JSON.stringify(body),
@@ -2760,6 +2767,7 @@ async function seedDemoSession(
 
     try {
       const res = await fetch(url, {
+        redirect: "error",
         method: "POST",
         headers: { "Content-Type": "application/json", ...bearerHeaders(url) },
         body: JSON.stringify(payload),
@@ -3597,6 +3605,7 @@ async function runImportJsonl(): Promise<void> {
   let probeDetail = "";
   try {
     const probe = await fetch(`${base}/agentmemory/livez`, {
+      redirect: "error",
       signal: AbortSignal.timeout(2000),
     });
     probeOk = probe.ok;
@@ -3628,6 +3637,7 @@ async function runImportJsonl(): Promise<void> {
 
   try {
     const res = await fetch(`${base}/agentmemory/replay/import-jsonl`, {
+      redirect: "error",
       method: "POST",
       headers,
       body: JSON.stringify(body),

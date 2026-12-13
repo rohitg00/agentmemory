@@ -89,6 +89,7 @@ async function main() {
     // block on it. AbortSignal.timeout caps the wait the event loop
     // gives the pending socket before exit.
     fetch(url, {
+      redirect: "error",
       ...init,
       signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
     }).catch(() => {});
@@ -97,6 +98,7 @@ async function main() {
 
   try {
     const res = await fetch(url, {
+      redirect: "error",
       ...init,
       signal: AbortSignal.timeout(INJECT_TIMEOUT_MS),
     });

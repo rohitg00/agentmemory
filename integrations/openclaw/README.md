@@ -1,4 +1,4 @@
-# agentmemory for OpenClaw
+# AgentMemory for OpenClaw
 
 The native plugin recalls relevant project memories before a turn and captures completed user/assistant conversations. It includes the shared AgentMemory skills. Start the AgentMemory backend before testing either capture or recall.
 
@@ -30,7 +30,7 @@ The connector selects `plugins.slots.memory: "agentmemory"` and grants `hooks.al
 
 ## Credentials
 
-`plugins.entries.agentmemory.config.base_url` overrides `AGENTMEMORY_URL`; the default is `http://localhost:3111`. Use HTTPS for a remote backend.
+`plugins.entries.agentmemory.config.base_url` overrides `AGENTMEMORY_URL`; the default is `http://localhost:3111`. Remote servers require HTTPS, even without a bearer token. HTTP works only on loopback (`localhost`, `127.0.0.0/8` or `::1`). For an HTTP-only backend, forward its port over SSH and point the plugin at the local end of the tunnel.
 
 For an explicitly scoped credential, set `secret_env` to the **name** of an environment variable supplied to this OpenClaw profile:
 
@@ -51,7 +51,7 @@ For an explicitly scoped credential, set `secret_env` to the **name** of an envi
 
 Keep the value in the host's environment or secret management, not in this configuration. A missing or unresolved named variable never falls back to another key. Without `secret_env`, the plugin uses `AGENTMEMORY_SECRET`, then the local `~/.agentmemory/.env` or generated `~/.agentmemory/secret` for loopback endpoints only. File lookup remains bound to the home where the plugin registered. Remote endpoints require an explicit environment credential.
 
-Same-endpoint credential rotations take effect on the next request. Endpoint or credential-variable configuration changes require a plugin reload; an old instance refuses to send a new credential to its previous endpoint. Redirects are refused. `AGENTMEMORY_REQUIRE_HTTPS=1` rejects bearer authentication to remote plaintext HTTP; otherwise that combination warns once.
+Same-endpoint credential rotations take effect on the next request. Endpoint or credential-variable configuration changes require a plugin reload; an old instance refuses to send a new credential to its previous endpoint. The plugin refuses redirects. It validates the endpoint before registering any recall or capture hooks.
 
 ## Profiles and lifecycle
 

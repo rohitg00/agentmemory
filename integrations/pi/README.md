@@ -63,7 +63,7 @@ Set these in Pi's launch environment:
 | `AGENTMEMORY_INJECT_CONTEXT` | Off | `1` adds file-related memory after read/write/edit calls |
 | `AGENTMEMORY_PRE_COMPACT_BUDGET` | `1500` | Context budget after compaction; `0` disables it |
 
-Bearer credentials are never sent over remote plaintext HTTP. Use HTTPS or an SSH tunnel to a loopback address. Redirects are rejected. Remote URLs never inherit a local daemon credential.
+Remote connections require HTTPS even without a bearer token. Use HTTPS or an SSH tunnel to a loopback address. Redirects are rejected. Remote URLs never inherit a local daemon credential.
 
 ## Verify
 

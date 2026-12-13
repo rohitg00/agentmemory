@@ -154,13 +154,25 @@ class ProviderContract(unittest.TestCase):
         for suffix in ['%3F', '%23']:
             self.assertTrue(module._validate_url('http://localhost:3111/base' + suffix))
 
-    def test_plaintext_guard_uses_same_numeric_loopback_boundary(self):
+    def test_remote_http_fails_closed_before_setup_or_dispatch(self):
         module = self.load()
-        os.environ['AGENTMEMORY_REQUIRE_HTTPS'] = '1'
-        for url in ['http://127.2.3.4', 'http://[::1]', 'http://localhost']:
-            module._check_plaintext_bearer_guard(url, 'synthetic')
-        with self.assertRaises(RuntimeError):
-            module._check_plaintext_bearer_guard('http://127.example.invalid', 'synthetic')
+        module.urlopen = lambda *a, **k: self.fail('insecure endpoint reached the network')
+        provider = module.AgentMemoryProvider()
+        for url in ['http://127.2.3.4', 'http://[::1]', 'http://localhost', 'https://memory.example']:
+            self.assertTrue(module._validate_url(url), url)
+        for url in ['http://127.example.invalid', 'http://localhost.example', 'http://192.168.0.1', 'http://[::2]']:
+            os.environ['AGENTMEMORY_URL'] = url
+            self.assertFalse(provider.is_available())
+            with self.assertRaisesRegex(ValueError, 'HTTPS'):
+                provider.save_config({'url': url}, str(self.home))
+            with self.assertRaisesRegex(ValueError, 'HTTPS'):
+                provider.initialize('test')
+            for secret in ['', 'synthetic']:
+                for setting in ['', '0', '1']:
+                    os.environ['AGENTMEMORY_REQUIRE_HTTPS'] = setting
+                    result = module._api(url, 'save', {'content': 'private'}, secret=secret)
+                    self.assertEqual(result['errorCode'], 'invalid_url')
+                    self.assertNotIn('synthetic', result['error'])
 
     def test_authentication_offline_and_invalid_responses_are_distinguishable(self):
         module = self.load()

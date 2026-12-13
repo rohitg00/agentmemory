@@ -64,7 +64,7 @@ describe("plugin bridge uses the daemon's local credential resolution", () => {
     expect(authorization()).toBe("Bearer rotated-test-secret");
   });
 
-  it.each(["https://memory.example", "http://localhost.example", "http://127.0.0.1.example"])(
+  it.each(["https://memory.example", "https://localhost.example", "https://127.0.0.1.example"])(
     "never forwards local credential files to a remote URL: %s", async (url) => {
       store("secret", "generated-test-secret\n");
       store(".env", "AGENTMEMORY_SECRET=configured-test-secret\n");

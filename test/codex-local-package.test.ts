@@ -321,7 +321,7 @@ describe("authenticated bridge URL policy", () => {
     "http://localhost.example", "http://127.0.0.1.example", "http://localhost.:3111",
   ])("rejects credentials over non-loopback HTTP before any request: %s", (base) => {
     vi.stubEnv("AGENTMEMORY_URL", base);
-    expect(() => createPluginBridge()).toThrow("Refusing to send AGENTMEMORY_SECRET over plain HTTP");
+    expect(() => createPluginBridge()).toThrow("Refusing to send memory data or credentials over plain HTTP");
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -336,10 +336,10 @@ describe("authenticated bridge URL policy", () => {
     }));
   });
 
-  it("preserves unauthenticated remote HTTP without sending an authorization header", async () => {
+  it("rejects remote HTTP even without a bearer token", async () => {
     vi.stubEnv("AGENTMEMORY_URL", "http://memory.example");
     vi.stubEnv("AGENTMEMORY_SECRET", "");
-    await createPluginBridge()("tools/list", {});
-    expect(vi.mocked(fetch).mock.calls[0][1]?.headers).not.toHaveProperty("authorization");
+    expect(() => createPluginBridge()).toThrow("https://");
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

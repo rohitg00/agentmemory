@@ -25,7 +25,7 @@ import {
   parseEnvContent,
 } from "../config.js";
 import { stateStoreFix, stateStoreLabel, type StateStoreCheck } from "./state-store-check.js";
-import { DEFAULT_START_COMMAND, ENGINE_ONLY_DOCKER_GUIDE, engineOnlyFix, UNRECOGNIZED_DOCKER_NOTE, UNRECOGNIZED_SERVICE_FIX, type WorkerConnection } from "./worker-connection.js";
+import { DEFAULT_START_COMMAND, ENGINE_ONLY_DOCKER_GUIDE, engineOnlyFix, REDIRECT_FIX, UNRECOGNIZED_DOCKER_NOTE, UNRECOGNIZED_SERVICE_FIX, type WorkerConnection } from "./worker-connection.js";
 
 export type DiagnosticStatus = {
   ok: boolean;
@@ -308,12 +308,11 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
     },
     {
       id: "worker-not-connected",
-      message: "The server answers, but the agentmemory worker routes return 404.",
+      message: "The server answers, but the agentmemory worker could not be reached directly.",
       fixPreview: engineOnlyFix(),
       moreInfo:
-        "The REST port answers, but /agentmemory/livez and /agentmemory/health return 404. " +
-        "Only the agentmemory worker registers those routes, so the engine runs alone: status shows " +
-        "no version and no health, and the viewer is not served. Old Docker images from the legacy " +
+        "A redirect requires the final server address. If /agentmemory/livez and /agentmemory/health " +
+        "return 404, the engine may be running without the agentmemory worker. Old Docker images from the legacy " +
         "CLI Docker mode ran only the engine. Migration guide: " +
         ENGINE_ONLY_DOCKER_GUIDE,
       manualOnly: true,
@@ -321,6 +320,9 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
         const connection = await effects.workerConnection();
         const startCommand = ctx.startCommand ?? DEFAULT_START_COMMAND;
         const targetArgs = ctx.targetArgs ?? "";
+        if (connection === "redirected") {
+          return { ok: false, detail: "refused a redirect while checking worker health", manualFix: REDIRECT_FIX };
+        }
         if (connection === "engine-only") {
           return {
             ok: false,
