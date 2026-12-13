@@ -857,6 +857,35 @@ describe("keyword rebuild background retry", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("retries healthy sessions while a single memory recheck keeps failing", async () => {
+    vi.useFakeTimers();
+    const kv = mockKV();
+    seed(kv, 2, 2, () => "2026-09-01T00:00:00.000Z");
+    let listing = false;
+    let readable = false;
+    const store = {
+      ...kv,
+      list: async <T>(scope: string): Promise<T[]> => {
+        if (!listing) throw new Error("frame too large");
+        return kv.list<T>(scope);
+      },
+      get: async (scope: string, key: string) => {
+        if (scope === "mem:memories" && !readable) throw new Error("single record unavailable");
+        return kv.get(scope, key);
+      },
+    };
+    await rebuildKeywordIndex(store as never);
+    listing = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(getSearchIndex().has("obs_3")).toBe(true);
+    expect(getSearchIndex().has("mem_1")).toBe(false);
+    expect(getKeywordRetryStatus()).toMatchObject({ sessionListPending: false, memoriesPending: true });
+    readable = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getSearchIndex().has("mem_1")).toBe(true);
+    expect(isBm25RebuildIncomplete()).toBe(false);
+  });
+
   it("retries the memories and session listings when they failed at boot", async () => {
     vi.useFakeTimers();
     const kv = mockKV();

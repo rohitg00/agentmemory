@@ -947,6 +947,9 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
           keywordRetry.memories = false
           memoryIndexReady = true
           return interrupted
+        }).catch(err => {
+          if (current()) logger.warn('keyword memory recheck failed', { error: err instanceof Error ? err.message : String(err) })
+          return []
         })
         if (!current()) return
         if (interrupted.length > 0) void demoteInterruptedSupersedes(kv, interrupted)
