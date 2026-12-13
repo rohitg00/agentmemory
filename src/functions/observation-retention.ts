@@ -45,25 +45,33 @@ export async function expireObservations(
   kv: StateKV, sessionId: string, candidates: CompressedObservation[],
   eligible: (row: CompressedObservation, selected: CompressedObservation) => boolean,
   dryRun: boolean, afterRemoval: (row: CompressedObservation) => Promise<void>,
+  limit = Infinity,
 ) {
+  // Only confirmed protected rows can be replaced by a later candidate.
+  // Missing, changed or unreadable rows must not increase the deletion budget.
+  const accounted = new Set<string>();
   // Release the session between bounded batches and before image cleanup and audit.
   const batchSize = 64;
-  for (let start = 0; start < candidates.length; start += batchSize) {
+  for (let start = 0; limit > 0 && start < candidates.length; start += batchSize) {
     const removed = await withKeyedLock(`obs:${sessionId}`, async () => {
       const hasSibling = captureSiblings(kv, sessionId);
       const result: CompressedObservation[] = [];
       for (const selected of candidates.slice(start, start + batchSize)) {
         try {
           const current = await kv.get<CompressedObservation>(KV.observations(sessionId), selected.id);
-          if (!current || current.id !== selected.id || current.codexSource || !eligible(current, selected)) continue;
-          if (!await expireObservation(kv, sessionId, current, dryRun, hasSibling)) continue;
-          if (!dryRun) await removeExpiredIndexes(kv, sessionId, current.id);
-          result.push(current);
+          if (current && current.id === selected.id && current.sessionId === sessionId &&
+              !current.codexSource && eligible(current, selected)) {
+            if (!await expireObservation(kv, sessionId, current, dryRun, hasSibling)) continue;
+            if (!dryRun) await removeExpiredIndexes(kv, sessionId, current.id);
+            result.push(current);
+          }
         } catch (err) {
           logger.warn("Observation retention failed", {
             sessionId, id: selected.id, error: err instanceof Error ? err.message : String(err),
           });
         }
+        accounted.add(selected.id);
+        if (--limit === 0) break;
       }
       return result;
     });
@@ -79,6 +87,7 @@ export async function expireObservations(
     }
     if (errors.length) throw errors[0];
   }
+  return accounted;
 }
 
 // Caller holds obs:<sessionId> and has rechecked the retention rule on this row.
@@ -92,7 +101,12 @@ export async function expireObservation(
   if (!session?.codexNativeCapture) {
     if (dryRun) return true;
     await markCaptureEventDeleted(kv, row);
-    await kv.delete(scope, row.id);
+    try {
+      await kv.delete(scope, row.id);
+    } catch (error) {
+      // A lost response after a committed deletion still requires cleanup.
+      if (await kv.get(scope, row.id) !== null) throw error;
+    }
     return true;
   }
   if (session.id !== sessionId || row.sessionId !== sessionId) return false;

@@ -131,17 +131,19 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
         sessionId: string, candidates: CompressedObservation[],
         eligible: (row: CompressedObservation, selected: CompressedObservation) => boolean,
         reason: "low_importance_old_observation" | "project_observation_cap",
+        limit = Infinity,
       ) => {
-        await expireObservations(kv, sessionId, candidates, eligible, false, async row => {
-          indexCleaned = true;
+        return expireObservations(kv, sessionId, candidates, eligible, dryRun, async row => {
           if (reason === "project_observation_cap") stats.capEvictions++;
           else stats.lowImportanceObs++;
+          if (dryRun) return;
+          indexCleaned = true;
           if (row.imageData) await releaseImageRef(kv, sdk, row.id, row.imageData);
           if (row.imageRef && row.imageRef !== row.imageData) await releaseImageRef(kv, sdk, row.id, row.imageRef);
           await recordAudit(kv, "delete", "mem::evict", [row.id], {
             resource: "observation", reason, sessionId, dryRun,
           });
-        });
+        }, limit);
       };
 
       const configOverride = await kv
@@ -262,38 +264,28 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
           Boolean(row.title && row.timestamp) && now - new Date(row.timestamp).getTime() > cfg.lowImportanceMaxDays * MS_PER_DAY &&
           (row.importance ?? 5) < cfg.lowImportanceThreshold;
         const victims = compressed.filter(eligible);
-        if (dryRun) stats.lowImportanceObs += victims.length;
-        else await removeObservations(session.id, victims, eligible, "low_importance_old_observation");
+        const accounted = await removeObservations(session.id, victims, eligible, "low_importance_old_observation");
 
         const project = session.project || "unknown";
         const existing = projectObs.get(project) || [];
-        existing.push(...compressed);
+        existing.push(...compressed.filter(row => !accounted.has(row.id)));
         projectObs.set(project, existing);
       }
 
-      for (const [, obs] of projectObs) {
-        if (obs.length > cfg.maxObservationsPerProject) {
-          const sorted = obs.sort(
-            (a, b) => (a.importance ?? 5) - (b.importance ?? 5),
-          );
-          const toEvict = sorted.slice(
-            0,
-            obs.length - cfg.maxObservationsPerProject,
-          );
-          if (dryRun) {
-            stats.capEvictions += toEvict.length;
-          } else {
-            const bySession = new Map<string, CompressedObservation[]>();
-            for (const row of toEvict) {
-              const victims = bySession.get(row.sessionId) ?? [];
-              victims.push(row);
-              bySession.set(row.sessionId, victims);
-            }
-            for (const [sessionId, victims] of bySession) {
-              await removeObservations(sessionId, victims, (current, selected) =>
-                JSON.stringify(current) === JSON.stringify(selected), "project_observation_cap");
-            }
-          }
+      for (const rows of projectObs.values()) {
+        let remaining = Math.floor(rows.length - cfg.maxObservationsPerProject);
+        if (remaining <= 0) continue;
+        rows.sort((a, b) => (a.importance ?? 5) - (b.importance ?? 5));
+        // Protected rows count toward the cap, but do not use up the deletion
+        // budget. Keep priority order and check consecutive rows together.
+        for (let start = 0; remaining > 0 && start < rows.length;) {
+          const sessionId = rows[start].sessionId;
+          let end = start + 1;
+          while (end < rows.length && rows[end].sessionId === sessionId) end++;
+          const accounted = await removeObservations(sessionId, rows.slice(start, end), (current, selected) =>
+            JSON.stringify(current) === JSON.stringify(selected), "project_observation_cap", remaining);
+          remaining -= accounted.size;
+          start = end;
         }
       }
 

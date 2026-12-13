@@ -1574,6 +1574,94 @@ describe("Export/Import Functions", () => {
     for (const row of rows) expect(await kv.get(KV.imageRefs, row.imageRef)).toBe(2);
   });
 
+  it.each(["overlap", "missing", "read", "ack", "low ack"])("never over-evicts a stale batch (%s)", async mode => {
+    const { sdk, kv, load } = passiveStore();
+    registerEvictFunction(sdk as never, kv as never);
+    const sessionId = testSession.id;
+    const group = KV.observations(sessionId);
+    const rows = [8, 9, 10].map(rank => ({ ...testObs, id: "obs_r" + rank, timestamp: "2020-01-01T00:00:00Z",
+      importance: mode === "low ack" && rank === 8 ? 1 : rank, imageRef: "rank-" + rank }));
+    const first = rows[0];
+    expect(await load({ version: VERSION, exportedAt: testSession.startedAt, sessions: [testSession],
+      observations: { [sessionId]: rows }, memories: [], summaries: [] })).toMatchObject({ observations: 3 });
+    await kv.set(KV.config, "eviction", { staleSessionDays: 99999, lowImportanceThreshold: 3, maxObservationsPerProject: 2 });
+    for (const row of rows) await kv.set(KV.imageRefs, row.imageRef, 3);
+    const expected = mode === "low ack" ? { lowImportanceObs: 1, capEvictions: 0 } : { lowImportanceObs: 0, capEvictions: 1 };
+    expect(await sdk.trigger("mem::evict", { dryRun: true })).toMatchObject(expected);
+    const { list, delete: remove, get, set } = kv;
+    const audits: string[] = [];
+    kv.set = async (scope, key, data) => {
+      const entry = data as { functionId?: string; targetIds: string[] };
+      if (entry?.functionId === "mem::evict") audits.push(...entry.targetIds);
+      return set(scope, key, data);
+    };
+    if (mode === "missing") kv.list = async scope => {
+      const saved = await list(scope);
+      if (scope === group) await remove(group, first.id);
+      return saved;
+    };
+    if (mode === "read") kv.get = async (scope, key) => {
+      if (scope === group && key === first.id) {
+        kv.get = get;
+        throw Error("could not read");
+      }
+      return get(scope, key);
+    };
+    if (mode.endsWith("ack")) kv.delete = async (scope, key) => {
+      await remove(scope, key);
+      if (scope === group && key === first.id) throw Error("lost acknowledgement");
+    };
+    const run = () => sdk.trigger("mem::evict", {});
+    const results = await Promise.all(mode === "overlap" ? [run(), run()] : [run()]);
+    const deleted = mode !== "missing" && mode !== "read";
+    expect(await kv.listKeys(group)).toEqual((mode === "read" ? rows : rows.slice(1)).map(row => row.id));
+    expect(results.reduce((n, stats) => n + stats.capEvictions, 0)).toBe(deleted ? expected.capEvictions : 0);
+    expect(results.reduce((n, stats) => n + stats.lowImportanceObs, 0)).toBe(deleted ? expected.lowImportanceObs : 0);
+    expect(audits).toEqual(deleted ? [first.id] : []);
+    expect(await get(KV.imageRefs, first.imageRef)).toBe(deleted ? 2 : 3);
+    if (deleted) {
+      expect(getSearchIndex().has(first.id)).toBe(false);
+      expect(await lookupObservationSession(kv as never, first.id)).toBeNull();
+    }
+    expect(await lookupObservationSession(kv as never, rows[1].id)).toBe(sessionId);
+  });
+
+  it.each(["shared", "overlap"])("matches preview to actual eligible eviction victims (%s)", async kind => {
+    const s = passiveStore();
+    registerEvictFunction(s.sdk as never, s.kv as never);
+    const group = KV.observations(legacySession.id);
+    const shared = kind === "shared";
+    if (shared) {
+      await s.load(legacyBackup);
+      for (const timestamp of ["2021-01-01T00:00:00Z", "2021-01-02T00:00:00Z"]) {
+        const event = await s.tool(legacySession, legacySession.project, "reused-tool-event", timestamp);
+        const id = event.body.observationId;
+        const { captureKey } = await s.kv.get(group, id);
+        await s.kv.delete(captureEventScope(captureKey), captureKey);
+        await s.kv.update(group, id, [{ type: "set", path: "importance", value: 1 }]);
+      }
+      expect(await s.kv.count(group)).toBe(2);
+    }
+    const ordinary = KV.observations(testSession.id);
+    await s.kv.set(KV.sessions, testSession.id, { ...testSession, project: legacySession.project });
+    for (const importance of [8, 9, 10]) {
+      const row = { ...testObs, id: "obs_rank_" + importance, importance, timestamp: "2021-01-01T00:00:00Z" };
+      await s.kv.set(ordinary, row.id, row);
+    }
+    const config = { staleSessionDays: 99999, lowImportanceThreshold: shared ? 3 : 9,
+      maxObservationsPerProject: shared ? 3 : 2 };
+    await s.kv.set(KV.config, "eviction", config);
+    const evict = (dryRun: boolean) => s.sdk.trigger("mem::evict", { dryRun });
+    const expected = { lowImportanceObs: shared ? 0 : 1, capEvictions: shared ? 2 : 0 };
+    const protectedRows = await s.kv.list(group);
+    expect(await evict(true)).toMatchObject(expected);
+    expect(await s.kv.count(ordinary)).toBe(3);
+    expect(await evict(false)).toMatchObject(expected);
+    expect(await s.kv.listKeys(ordinary)).toEqual(shared ? ["obs_rank_10"] : ["obs_rank_9", "obs_rank_10"]);
+    expect(await s.kv.list(group)).toEqual(protectedRows);
+    expect(await evict(false)).toMatchObject({ lowImportanceObs: 0, capEvictions: 0 });
+  });
+
   it.each(["auto-forget", "low importance", "project cap"])("keeps the receipt owner during %s after a partial session forget", async kind => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T08:02:00Z") });
     vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
@@ -1607,11 +1695,9 @@ describe("Export/Import Functions", () => {
       const task = kind === "auto-forget" ? "mem::auto-forget" : "mem::evict";
       const lookup = vi.spyOn(s.kv, "get");
       const dryRun = await s.sdk.trigger(task, { dryRun: true });
-      if (kind === "auto-forget") {
-        expect(lookup).toHaveBeenCalledWith(captureEventScope(key), key);
-        expect(dryRun.lowValueObs).toEqual([]);
-      }
-      else expect(dryRun[kind === "project cap" ? "capEvictions" : "lowImportanceObs"]).toBe(1);
+      expect(lookup).toHaveBeenCalledWith(captureEventScope(key), key);
+      if (kind === "auto-forget") expect(dryRun.lowValueObs).toEqual([]);
+      else expect(dryRun).toMatchObject({ lowImportanceObs: 0, capEvictions: 0 });
       lookup.mockRestore();
       const result = await s.sdk.trigger(task, {});
       if (kind === "auto-forget") expect(result.lowValueObs).toEqual([]);
