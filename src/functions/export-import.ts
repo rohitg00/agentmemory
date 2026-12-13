@@ -80,6 +80,7 @@ import { codexGraphTransferMetadata, validateCodexGraphTransfer } from "./codex-
 import { recordAudit } from "./audit.js";
 import {
   indexRecords,
+  needsMemoryIndexing,
   getSearchIndex,
   vectorIndexRemove,
   flushIndexSave,
@@ -1556,14 +1557,14 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             } else {
               stats.skipped++;
             }
-            if (memory.isLatest && !getSearchIndex().has(memory.id)) memoryIdsToIndex.push(memory.id);
+            if (memory.isLatest && needsMemoryIndexing(memory.id)) memoryIdsToIndex.push(memory.id);
             return;
           }
           if (strategy === "skip") {
             const existing = await kv.get<Memory>(KV.memories, memory.id);
             if (existing) {
               stats.skipped++;
-              if (existing.id === memory.id && existing.isLatest !== false && !getSearchIndex().has(memory.id)) {
+              if (existing.id === memory.id && existing.isLatest !== false && needsMemoryIndexing(memory.id)) {
                 memoryIdsToIndex.push(memory.id);
               }
               return;

@@ -29,7 +29,8 @@ import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerCaptureFunctions } from "../src/functions/capture.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
-import { getSearchIndex } from "../src/functions/search.js";
+import { getSearchIndex, setEmbeddingProvider, setVectorIndex } from "../src/functions/search.js";
+import { VectorIndex } from "../src/state/vector-index.js";
 import type {
   Session,
   CompressedObservation,
@@ -2962,6 +2963,51 @@ describe("Export/Import Functions", () => {
     expect(await dest.kv.get(KV.accessLog, archivedMemory.id)).toEqual(log);
     expect(await dest.kv.get(KV.accessLog, testMemory.id)).toEqual(testAccessLog);
     expect(await dest.kv.count(KV.accessLog)).toBe(2);
+  });
+
+  it.each([false, true])("repairs a missing memory vector on skip from stored content (restored=%s)", async restored => {
+    const { kv, load } = passiveStore();
+    const vectors = new VectorIndex();
+    const embedded: string[] = [];
+    setVectorIndex(vectors);
+    setEmbeddingProvider({
+      name: "test", dimensions: 2,
+      embed: async () => new Float32Array([1, 0]),
+      embedBatch: async texts => {
+        embedded.push(...texts);
+        return texts.map(() => new Float32Array([1, 0]));
+      },
+    });
+    try {
+      const memory = restored ? archivedMemory : testMemory;
+      const input = {
+        ...(restored ? restoredBackup : { version: VERSION, exportedAt: memory.createdAt }),
+        sessions: [testSession], observations: { [testSession.id]: [testObs] }, memories: [memory], summaries: [],
+      };
+      const get = kv.get;
+      kv.get = async (scope, key) => {
+        if (scope === KV.observations(testSession.id) && key === testObs.id && getSearchIndex().has(memory.id)) {
+          kv.get = get;
+          throw Error("interrupted after indexing the memory");
+        }
+        return get(scope, key);
+      };
+      expect(await load(input)).toMatchObject({ success: true, observations: 1, memories: 1 });
+      expect(getSearchIndex().has(memory.id)).toBe(true);
+      expect(getSearchIndex().has(testObs.id)).toBe(false);
+      expect(vectors.size).toBe(0);
+      const retry = restored ? input : { ...input, memories: [{ ...memory, content: "ignored skip value" }] };
+      expect(await load(retry)).toMatchObject({ success: true, observations: 0, memories: 0 });
+      expect(vectors.has(testObs.id)).toBe(true);
+      expect(vectors.has(memory.id)).toBe(true);
+      expect(embedded).toContainEqual(expect.stringContaining(memory.content));
+      expect(embedded.join(" ")).not.toContain("ignored skip value");
+      expect(await load(input)).toMatchObject({ success: true, memories: 0 });
+      expect(embedded).toHaveLength(2);
+    } finally {
+      setVectorIndex(null);
+      setEmbeddingProvider(null);
+    }
   });
 
   function expiredRestoration() {

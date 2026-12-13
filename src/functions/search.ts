@@ -119,6 +119,11 @@ export function getEmbeddingProvider(): EmbeddingProvider | null {
   return currentEmbeddingProvider
 }
 
+// A previous batch may have stopped between keyword and vector publication.
+export function needsMemoryIndexing(id: string): boolean {
+  return !getSearchIndex().has(id) || Boolean(vectorIndex && currentEmbeddingProvider && !vectorIndex.has(id))
+}
+
 const RANK_FUSION_K = 60
 
 export async function rankMemoryIds(
