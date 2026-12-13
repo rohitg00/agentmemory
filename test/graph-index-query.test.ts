@@ -149,12 +149,12 @@ describe("bounded graph query surfaces", () => {
     expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
   });
 
-  it("does not let one high-degree fallback node consume the remaining edge sample", async () => {
+  it.each(["one node", "distinct nodes"])("resumes the edge sample after dangling links from %s", async source => {
     const { kv, calls } = await setup();
     for (const id of ["left", "right"]) await kv.set(KV.graphNodes, id, node(id));
     for (let i = 0; i < 500; i++) {
       await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
-      await kv.set(KV.graphEdges, `d${i}`, edge(`d${i}`, "n499", `missing${i}`));
+      await kv.set(KV.graphEdges, `d${i}`, edge(`d${i}`, source === "one node" ? "n499" : `n${i}`, `missing${i}`));
     }
     await kv.set(KV.graphEdges, "live", edge("live", "left", "right"));
     for (let i = 0; i < 180; i++) await kv.set(KV.graphEdges, `loop${i}`, edge(`loop${i}`, `n${i}`, `n${i}`));
