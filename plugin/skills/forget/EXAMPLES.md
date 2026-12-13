@@ -40,19 +40,27 @@ Stop if either lookup is unavailable or the observation list is incomplete.
 If the response contains three observations and `total: 3`, ask for
 confirmation using the actual returned IDs and redacted titles.
 
-> Delete session `7f3a9c21` in project `app`, its summary “Spike results”
-> and all three observations across agents?
+> Session `7f3a9c21` in project `app` can still receive observations.
+> A whole-session deletion could erase new records before you review them.
+> Should I delete only these three observations?
 >
 > - Codex (1) · `obs_a` “Start spike”
 > - Claude Code (1) · `obs_b` “Run tests”
 > - Unassigned (1) · `obs_c` “Record results”
 >
-> Saved memories and lessons will remain.
+> The session, its summary “Spike results”, later observations, saved
+> memories and lessons will remain.
 
-Only after explicit confirmation of the unchanged inventory, send
-`POST /agentmemory/forget` with `{"sessionId":"7f3a9c21"}`. For a selection,
-send only the confirmed IDs in a **nonempty** `observationIds` array with
-the session ID. An empty array also triggers whole-session deletion.
+Only if the user confirms this narrower scope, send the approved IDs to
+`POST /agentmemory/forget`.
+
+```json
+{"sessionId":"7f3a9c21","observationIds":["obs_a","obs_b","obs_c"]}
+```
+
+Never omit `observationIds` or send an empty array. If a new observation
+arrives, leave it untouched. Report the actual deletion count and what
+remains. Do not report that the session was erased.
 
 ## User declines
 

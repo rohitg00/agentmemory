@@ -19,7 +19,7 @@ Only after the user confirms the exact returned memory IDs, pass those IDs in pl
 memory_governance_delete { "memoryIds": "abc12345,def67890", "reason": "user privacy request" }
 ```
 
-See [EXAMPLES.md](EXAMPLES.md) for observation and session deletion.
+See [EXAMPLES.md](EXAMPLES.md) for a session erasure request.
 
 ## Why
 
@@ -55,10 +55,11 @@ an explicit yes before calling delete. Identify what the ID refers to first.
    partial failure before retrying. Never imply that backups or other copies
    were erased.
 
-## Whole-session deletion
+## Whole-session requests
 
-A session can change owners. The delete operation ignores agent filters and
-removes the session, its summary and every observation across all agents.
+A bare session ID deletes across agents, including observations captured
+**after** confirmation. The server cannot bind that operation to a reviewed
+list. Never send a bare session ID or an empty observation list.
 
 1. Require authorization for cross-agent access to personal REST. Verify the
    full session ID, project and summary using
@@ -68,19 +69,17 @@ removes the session, its summary and every observation across all agents.
    Check that the number of distinct IDs equals `total`. Stop if access or
    coverage is incomplete.
 3. Show the session ID, project, redacted summary and all observation IDs
-   with redacted titles and counts by agent. Ask for explicit confirmation
-   of this entire scope. Recheck the inventory before deleting. If it changed,
-   show the new scope and get fresh confirmation.
-4. Only then send the confirmed `sessionId` alone to `POST /agentmemory/forget`.
-   Saved memories and lessons require separate operations.
+   with redacted titles and counts by agent. Offer to delete only the listed
+   observations. Explain that the session, summary, later captures, memories
+   and lessons will remain. Stop unless the user approves this narrower scope.
+4. Send only the confirmed IDs as in step 4 above. Recheck and report what
+   remains. Never append newly discovered IDs to an approved list.
 
 ## Anti-patterns
 
-WRONG: search returns matches, you immediately call `memory_governance_delete`
-without showing them or waiting for a yes.
+WRONG: Call `memory_governance_delete` immediately after a search.
 
-RIGHT: list the matches, ask "Delete these 2? (yes/no)", and only delete after
-an explicit yes.
+RIGHT: List the matches and delete only the IDs the user confirms.
 
 ## Checklist
 
