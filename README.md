@@ -1,13 +1,33 @@
 <p align="center">
-  <img src="assets/banner.png" alt="agentmemory: persistent memory for AI coding agents" width="720" />
+  <a href="https://www.agent-memory.dev/">
+    <img src="assets/banner.png" alt="agentmemory" width="100%" />
+  </a>
 </p>
 
 <p align="center">
-  <strong>
-    Persistent memory across coding sessions and agents.
-  </strong><br/>
-  Start in Claude Code, pick up the decision in Codex, and check the fix in Grok Build. Connect your own agent over MCP or HTTP.
+  <strong>Persistent memory across your agents.</strong><br/>
+  Save a decision in Claude Code and recall it in Codex. Your project history stays on your machine by default.
 </p>
+
+<p align="center">
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="https://www.agent-memory.dev/docs">Docs</a> ·
+  <a href="https://www.agent-memory.dev/agents">Agents</a> ·
+  <a href="https://www.agent-memory.dev/demo.mp4">Demo</a> ·
+  <a href="https://www.agent-memory.dev/benchmarks">Benchmarks</a>
+</p>
+
+---
+
+<p align="center">
+  <strong>LongMemEval-S · Local search without a model API</strong><br/>
+  AgentMemory BM25 found every required source in the top five sessions for <strong>398 of 470</strong> answerable questions (84.7%).
+  The grep baseline found 339 (72.1%).
+  <a href="docs/benchmarks/2026-10-28-retrieval-evaluation.md">View results</a>
+</p>
+
+<details>
+<summary>Read in another language</summary>
 
 <p align="center">
   <a href="README.md">🇬🇧 English</a> •
@@ -45,16 +65,27 @@
   <a href="READMEs/README.tl-PH.md">🇵🇭 Tagalog</a>
 </p>
 
+</details>
+
+<p align="center">
+  <a href="https://www.agent-memory.dev/demo.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="website/public/demo-poster.jpg" />
+      <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.gif" />
+      <img src="assets/demo.gif" alt="Search memories, inspect crystals and explore the knowledge graph in the AgentMemory viewer" width="960" />
+    </picture>
+  </a>
+</p>
+
+<details>
+<summary>Project links and stats</summary>
+
 <p align="center">
   <a href="https://trendshift.io/repositories/25123" target="_blank"><img src="https://trendshift.io/api/badge/repositories/25123" alt="rohitg00/agentmemory | Trendshift" width="250" height="55"/></a>
 </p>
 
 <p align="center">
-  <a href="https://gist.github.com/rohitg00/2067ab416f7bbe447c1977edaaa681e2"><img src="https://img.shields.io/badge/Viral%20GitHub%20Gist-1.7k%20stars%20%2F%20240%20forks-FF6B35?style=for-the-badge&logo=github&logoColor=white&labelColor=1a1a1a" alt="Design doc: 1.7k stars / 240 forks on the gist" /></a>
-</p>
-
-<p align="center">
-  <em>The gist extends Karpathy's LLM Wiki pattern with confidence scoring, lifecycle, knowledge graphs, and hybrid search: agentmemory is the implementation.</em>
+  The <a href="https://gist.github.com/rohitg00/2067ab416f7bbe447c1977edaaa681e2">original design notes</a> extend Karpathy's LLM Wiki pattern with confidence scoring, memory lifecycles, knowledge graphs and hybrid search.
 </p>
 
 <p align="center">
@@ -72,15 +103,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="5,900+ tests passing" height="38" /></picture>
 </p>
 
-<p align="center">
-  <a href="https://www.agent-memory.dev/demo.mp4">
-    <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="website/public/demo-poster.jpg" />
-      <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.gif" />
-      <img src="assets/demo.gif" alt="Search memories, inspect crystals and explore the knowledge graph in the AgentMemory viewer" width="960" />
-    </picture>
-  </a>
-</p>
+</details>
 
 <p align="center">
   <a href="#install">Install</a> &bull;
