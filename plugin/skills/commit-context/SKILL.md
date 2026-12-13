@@ -10,49 +10,47 @@ The user wants commit context for: $ARGUMENTS
 ## Quick start
 
 ```bash
-git blame -L 40,52 src/auth/refresh.ts   # -> SHA 9a1b2c3d
+git blame --porcelain -L 40,52 -- src/auth/refresh.ts
 ```
 
-```json
-memory_commit_lookup { "sha": "9a1b2c3d4e5f60718293a4b5c6d7e8f901234567" }
-```
-
-Expected output:
+Use the full SHA from the relevant committed line. For example,
 
 ```text
-9a1b2c3 on main by dev: "rotate refresh tokens"
-Linked session 7f3a9c2 "Auth refresh rework", 14 obs.
+memory_commit_lookup {"sha":"9a1b2c3d4e5f60718293a4b5c6d7e8f901234567"}
 ```
 
 ## Why
 
-Report only what git and the lookup return. When the lookup gives `commit: null`,
-the commit predates session linking; do not invent intent.
+Lookup uses the exact stored SHA. A missing record gives no evidence about
+the reason a link is absent, or who wrote the code.
 
 ## Workflow
 
-1. Find the SHA: `git blame -L <start>,<end> <file>` for a line range;
-   `git log -L :<function>:<file>` for a function; `git log -n 1 -- <file>` for a
-   bare path.
-2. Look it up: `memory_commit_lookup { "sha": "<full-sha>" }`.
-3. Present the commit (sha, short sha, branch, author, message), the linked
-   session(s) (id, project, started/ended, observation count, summary), and the
-   importance >= 7 observations via `memory_recall` when available.
+1. Resolve the SHA with `git blame --porcelain -L <start>,<end> -- <file>`,
+   `git log -L :<function>:<file>` or `git log -n 1 --format=%H -- <file>`.
+   Uncommitted lines can have an all-zero SHA. Report those separately.
+2. Request `memory_commit_lookup` with the full SHA. Read `commit` and
+   `sessions` separately. A link can exist even when the linked session no
+   longer exists. If `commit` is null, check the SHA and the intended store.
+3. Report metadata present in the returned commit, including `shortSha`,
+   branch, message and author. For each returned session, report its ID,
+   project, time and observation count where available.
+4. When the user needs the reasoning, search for the changed file with
+   `memory_recall`. Retain project and agent scope and verify each observation's
+   `sessionId` belongs to the linked sessions before citing it.
 
 ## Anti-patterns
 
-WRONG: lookup returns `{ "commit": null }`, you narrate "the agent was
-refactoring auth" from the diff alone.
+WRONG: Assume a missing record means the commit predates session linking.
 
-RIGHT: "This commit predates session linking, so there is no recorded agent
-session. From `git show`: it changed token rotation in refresh.ts."
+RIGHT: Report that the store returned no link for the SHA. Present facts
+from `git show` separately from recorded session evidence.
 
 ## Checklist
 
-- SHA came from git blame/log, not a guess.
-- `commit: null` reported as "predates linking", no fabricated session.
-- Session details quote the lookup response verbatim.
-- No intent claimed beyond what observations state.
+- The exact SHA came from Git and identifies committed work.
+- Session details and intent are supported by recorded evidence.
+- Empty links, missing sessions and transport errors are distinguished.
 
 ## See also
 

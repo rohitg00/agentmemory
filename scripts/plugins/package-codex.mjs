@@ -19,21 +19,28 @@ const FLAVORS = {
   skills: { mcp: false, hooks: false },
 };
 
+const skillCount = readdirSync(join(plugin, "skills"))
+  .filter(name => existsSync(join(plugin, "skills", name, "SKILL.md"))).length;
 const SKILLS_README = `# Agent Memory skills for Codex
 
-This package carries the 17 Agent Memory skills and no MCP server or lifecycle hooks, so it passes the public directory's skills-only upload path.
+This package contains ${skillCount} Agent Memory skills. Install the MCP server separately. Lifecycle hooks are optional.
 
-The skills call the \`memory_*\` tools of a running Agent Memory daemon. Install and wire it once:
+Start the personal memory server in one terminal.
 
 \`\`\`bash
 npm install -g @agentmemory/agentmemory
 agentmemory
+\`\`\`
+
+In a second terminal, connect Codex and restart the host.
+
+\`\`\`bash
 agentmemory connect codex
 \`\`\`
 
 \`connect codex\` registers the local MCP server in \`~/.codex/config.toml\`. Add \`--with-hooks\` for automatic capture (trust the hooks in Codex before expecting events). Basic keyword recall needs no model key; embeddings and model-based features are configured in \`~/.agentmemory/.env\`.
 
-Source and documentation: https://github.com/rohitg00/agentmemory
+For team access or scheduled jobs, see [workspace setup](https://github.com/rohitg00/agentmemory/blob/main/docs/workspaces.md). The workspace tools need a separate connection with a principal token.
 `;
 
 mkdirSync(output, { recursive: true });
@@ -59,7 +66,7 @@ for (const [flavor, { mcp, hooks }] of Object.entries(FLAVORS)) {
     cpSync(join(root, "docs/plugins/codex-local.md"), join(destination, "README.md"));
   } else {
     delete manifest.mcpServers;
-    manifest.description = manifest.description.replace("through 54 MCP tools and 17 skills.", "through 17 skills that use the MCP tools of your own Agent Memory daemon.");
+    manifest.description = `${skillCount} Agent Memory skills for Codex. Connect your own Agent Memory daemon to recall decisions, save lessons and resume sessions.`;
     manifest.interface.longDescription = manifest.interface.longDescription.replace("Automatic capture requires trusted, supported hooks.", "This package contains the skills only. Install the Agent Memory daemon and wire its MCP server with `agentmemory connect codex` so the skills can call the memory tools.");
     writeFileSync(join(destination, "README.md"), SKILLS_README);
   }

@@ -8,6 +8,7 @@ import s from "./Nav.module.css";
 
 export async function Nav() {
   const meta = await getLiveProjectMeta();
+  const stars = `${meta.stars.toLocaleString("en-US")} stars`;
   return (
     <header className={s.bar}>
       <div className={`wrap ${s.inner}`}>
@@ -22,7 +23,8 @@ export async function Nav() {
             href={REPO_URL}
             target="_blank"
             rel="noreferrer"
-            aria-label={`agentmemory on GitHub, ${compact(meta.stars)} stars`}
+            aria-label={`agentmemory on GitHub, ${stars}`}
+            title={stars}
           >
             <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
               <path

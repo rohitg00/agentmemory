@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, SKILLS_CMD, src } from "@/lib/site";
-import { getLiveProjectMeta } from "@/lib/meta";
+import { getProjectMeta } from "@/lib/meta";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
 import { Handoff } from "./Handoff";
@@ -8,8 +8,8 @@ import { AGENT_GLYPHS } from "./hero-agents";
 import { Horizon } from "./Horizon";
 import s from "./Hero.module.css";
 
-export async function Hero() {
-  const meta = await getLiveProjectMeta();
+export function Hero() {
+  const meta = getProjectMeta();
   return (
     <section className={s.hero}>
       <div className={`wrap ${s.grid}`}>

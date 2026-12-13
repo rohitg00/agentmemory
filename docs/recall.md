@@ -28,6 +28,16 @@ from `project` and `agentId`; preserve scope filters when expanding results.
 
 ## Hand off a decision to a cloud worker or scheduled bot
 
+Use [workspace tokens](workspaces.md) to grant a worker access to a team’s
+records or scheduled jobs. A team writer uses `workspace_save`, then the
+reader calls `workspace_search` with the same `team` and `project`. Follow
+a result’s `sourceId` with `workspace_get`. The workspace and personal
+stores are separate.
+
+The following example is for agents you trust with the **same personal
+daemon**. The caller selects the project and agent filters. These filters
+give a useful view of shared history but cannot enforce team permissions.
+
 Use a stable project name across machines. A checkout path can change on every
 job. Give each writer a distinct `agentId`. For example, a local coding agent
 can send this to `memory_save` or POST it to `/agentmemory/remember`.
@@ -71,8 +81,7 @@ Point the standalone MCP client at the same server with `AGENTMEMORY_URL` and
 supply `AGENTMEMORY_SECRET` through the host's secret manager. Set
 `AGENTMEMORY_FORCE_PROXY=1` if an unavailable server should fail the job
 instead of letting it write to a local fallback. Use HTTPS for remote access.
-Project and agent filters are caller-selected. Isolate mutually untrusted
-users or teams behind separate stores or an access-controlled service.
+Keep personal credentials out of clients with restricted access.
 
 Keyword and vector searches now apply known agent IDs and explicit saved
 memory projects before candidate limits. Older index entries without those
