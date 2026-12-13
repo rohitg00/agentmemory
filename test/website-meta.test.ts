@@ -60,11 +60,20 @@ describe("website metadata", () => {
       for (const name of ["gen-meta.mjs", "source-meta.mjs"]) {
         copyFileSync(join("website/scripts", name), join(scripts, name));
       }
+      const lib = join(root, "website", "lib");
+      mkdirSync(lib);
+      copyFileSync("website/lib/github-stats.mjs", join(lib, "github-stats.mjs"));
+      const saved = {
+        stars: 127, forks: 29, contributors: 24, releases: 13,
+        npmWeekly: 300, npmMonthly: 1200, npmAllTime: 7500,
+      };
+      writeFileSync(join(lib, "generated-meta.json"), JSON.stringify(saved));
       writeFileSync(join(root, "offline.mjs"), "globalThis.fetch = async () => { throw new Error('offline'); };\n");
       const run = () => execFileSync(process.execPath, ["--import", pathToFileURL(join(root, "offline.mjs")).href, join(scripts, "gen-meta.mjs")], { timeout: 10_000, stdio: "pipe" });
       run();
 
       const meta = JSON.parse(readFileSync(join(root, "website", "lib", "generated-meta.json"), "utf8"));
+      expect(meta).toMatchObject(saved);
       expect(meta.version).toBe("1.2.3");
       expect(meta.restEndpoints).toBe(6);
       expect(meta.mcpTools).toBe(10);

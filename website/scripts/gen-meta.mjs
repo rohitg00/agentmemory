@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { sourceMeta, parseChangelog } from "./source-meta.mjs";
 import { fileURLToPath } from "node:url";
+import { githubStats } from "../lib/github-stats.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const websiteDir = join(here, "..");
@@ -90,13 +91,7 @@ async function liveStats() {
   if (process.env.GITHUB_TOKEN) gh.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   const out = {};
   const tasks = [
-    getJson(`https://api.github.com/repos/${REPO}`, gh).then(({ data }) => {
-      out.stars = data.stargazers_count;
-      out.forks = data.forks_count;
-    }),
-    getJson(`https://api.github.com/repos/${REPO}/contributors?per_page=1&anon=false`, gh).then(({ res, data }) => {
-      out.contributors = lastPage(res.headers.get("link"), data.length);
-    }),
+    githubStats(REPO, process.env.GITHUB_TOKEN).then((counts) => Object.assign(out, counts)),
     getJson(`https://api.github.com/repos/${REPO}/releases?per_page=1`, gh).then(({ res, data }) => {
       out.releases = lastPage(res.headers.get("link"), data.length);
     }),
@@ -117,21 +112,18 @@ async function liveStats() {
   return out;
 }
 
-const STAT_FALLBACK = {
-  stars: 29137,
-  forks: 2552,
-  contributors: 48,
-  releases: 51,
-  npmWeekly: 6152,
-  npmMonthly: 24699,
-  npmAllTime: 452004,
-};
-
 const live = await liveStats();
 const stats = {};
-for (const key of Object.keys(STAT_FALLBACK)) {
+for (const key of ["stars", "forks", "contributors", "releases", "npmWeekly", "npmMonthly", "npmAllTime"]) {
   const value = live[key];
-  stats[key] = Number.isFinite(value) && value > 0 ? value : previous[key] ?? STAT_FALLBACK[key];
+  if (Number.isSafeInteger(value) && value > 0) {
+    stats[key] = value;
+  } else if (Number.isSafeInteger(previous[key]) && previous[key] > 0) {
+    console.warn(`[gen-meta] keeping previous ${key}`);
+    stats[key] = previous[key];
+  } else {
+    throw new Error(`gen-meta: missing ${key} and no saved value in generated-meta.json`);
+  }
 }
 
 const meta = {
