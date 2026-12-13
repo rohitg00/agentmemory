@@ -4,6 +4,7 @@ import type { HybridSearchRequest } from "../state/hybrid-search.js";
 import type { IndexPersistenceStatus } from "../state/index-persistence.js";
 import type { CaptureSessionForget, CompressedObservation, Memory, SearchResult, Session } from '../types.js'
 import { KV } from '../state/schema.js'
+import { snapshotPending } from './codex-lifecycle-import.js'
 import { lookupObservationSession, withObservationLocation } from "../state/obs-index.js"
 import { StateKV, collectAll } from '../state/kv.js'
 import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLayer, type SearchResultLayer } from "../state/search-layer.js";
@@ -530,7 +531,7 @@ async function publishRebuiltObservations(
     }
   }
   for (const row of first.values()) {
-    if (!conflicts.has(row.id) && !invalidated.has(`row:${row.id}`)) publish(row)
+    if (!conflicts.has(row.id) && !invalidated.has(`row:${row.id}`) && !invalidated.has(`session:${row.sessionId}`)) publish(row)
   }
   for (const [id, candidates] of conflicts) {
     await withObservationLocation(id, async () => {
@@ -544,7 +545,7 @@ async function publishRebuiltObservations(
         if (previous) retry?.(previous)
         for (const row of candidates) retry?.(row.sessionId)
       }
-      if (!current() || invalidated.has(`row:${id}`)) return
+      if (!current() || invalidated.has(`row:${id}`) || (owner !== null && invalidated.has(`session:${owner}`))) return
       if (idx.layerOf(id) === 'observation' && idx.sessionOf(id) !== owner) idx.remove(id)
       const vector = vectorIndex?.get(id)
       if (vector && vector.sessionId !== owner) vectorIndexRemove(id)
@@ -687,6 +688,9 @@ export async function indexRecords(
   return count
 }
 
+// Scans can outlive their session listing. Avoid a header round trip per
+// session unless a snapshot reservation was made during the scan.
+let reservationEpoch = 0
 // A session's read may finish before a sibling or a location lookup.
 // Track only writes that overtake an active scan, through publication.
 const activeScans = new Set<Set<string>>()
@@ -704,17 +708,47 @@ export function noteImportedObservation(id: string): void {
   for (const scan of activeScans) scan.add(`row:${id}`)
 }
 
+export function noteSnapshotReservation(id: string, rows: readonly CompressedObservation[]): void {
+  reservationEpoch++
+  for (const scan of activeScans) scan.add(`session:${id}`)
+  // A scan can also have published after the previous forget but before
+  // the reservation write. Invalidate those hits before writing any rows.
+  const idx = getSearchIndex()
+  for (const row of rows) {
+    if (idx.sessionOf(row.id) === id && idx.layerOf(row.id) === 'observation') idx.remove(row.id)
+    if (vectorIndex?.get(row.id)?.sessionId === id) vectorIndexRemove(row.id)
+  }
+}
+
+async function readRebuildRows(
+  kv: StateKV, id: string, epoch: number, pageSize?: number,
+): Promise<CompressedObservation[]> {
+  const scope = KV.observations(id)
+  const read = () => pageSize === undefined
+    ? kv.list<CompressedObservation>(scope) : listSessionObservations(kv, scope, pageSize)
+  if (epoch === reservationEpoch) {
+    const rows = await read()
+    if (epoch === reservationEpoch) return rows
+  }
+  return withReentrantKeyedLock(`obs:${id}`, async () => {
+    const session = await kv.get<Session>(KV.sessions, id)
+    if (!session || session.id !== id || snapshotPending(session)) return []
+    return read()
+  })
+}
+
 export async function findUnindexedObservations(
   kv: StateKV,
 ): Promise<{ sessions: number; missing: CompressedObservation[] }> {
   const idx = getSearchIndex()
-  const sessions = await kv.list<Session>(KV.sessions)
+  const epoch = reservationEpoch
+  const sessions = (await kv.list<Session>(KV.sessions)).filter(s => !snapshotPending(s))
   const indexed = idx.observationCountsBySession()
   const missing: CompressedObservation[] = []
   for (const session of sessions) {
     const known = session.observationCount ?? 0
     if (known > 0 && known <= (indexed.get(session.id) ?? 0)) continue
-    const observations = await kv.list<CompressedObservation>(KV.observations(session.id))
+    const observations = await readRebuildRows(kv, session.id, epoch)
     for (const obs of observations) {
       if (!obs.title || !obs.narrative || idx.has(obs.id)) continue
       missing.push(obs)
@@ -766,7 +800,8 @@ async function rebuildAll(kv: StateKV, invalidated: Set<string>): Promise<number
     })
   }
 
-  const sessions = await kv.list<Session>(KV.sessions)
+  const epoch = reservationEpoch
+  const sessions = (await kv.list<Session>(KV.sessions)).filter(s => !snapshotPending(s))
   const failedSessions: string[] = []
   // Index each session chunk as it loads instead of accumulating every
   // observation first, so peak memory stays bounded to one chunk.
@@ -777,7 +812,7 @@ async function rebuildAll(kv: StateKV, invalidated: Set<string>): Promise<number
     const results = await Promise.all(
       chunk.map(async (s) => {
         try {
-          return await kv.list<CompressedObservation>(KV.observations(s.id))
+          return await readRebuildRows(kv, s.id, epoch)
         } catch {
           failedSessions.push(s.id)
           return [] as CompressedObservation[]
@@ -934,7 +969,9 @@ async function runKeywordRebuild(
   let memoriesLoaded = false
   const listDeadline = performance.now() + LIST_RETRY_BUDGET_MS
   const memories = await listWithRetry<Memory>(kv, KV.memories, 'rebuildKeywordIndex: memories', listDeadline)
-  const sessions = await listWithRetry<Session>(kv, KV.sessions, 'rebuildKeywordIndex: sessions', listDeadline)
+  const epoch = reservationEpoch
+  const listed = await listWithRetry<Session>(kv, KV.sessions, 'rebuildKeywordIndex: sessions', listDeadline)
+  const sessions = listed?.filter(s => !snapshotPending(s)) ?? null
   if (memories !== null) {
     try {
       const interrupted = await withCurrentMemories(kv, memories.map(memory => memory.id), (active, complete) => {
@@ -976,7 +1013,7 @@ async function runKeywordRebuild(
     const results = await Promise.all(
       chunk.map(async (s) => {
         try {
-          return await kv.list<CompressedObservation>(KV.observations(s.id))
+          return await readRebuildRows(kv, s.id, epoch)
         } catch {
           failedSessions.push(s.id)
           return [] as CompressedObservation[]
@@ -1010,6 +1047,7 @@ type KeywordRetryState = {
   memories: boolean
   sessionList: boolean
   sessions: Set<string>
+  reservationEpoch: number
   collisions: Set<string>
   attempts: number
   nextAt: number | null
@@ -1023,6 +1061,7 @@ const keywordRetry: KeywordRetryState = {
   memories: false,
   sessionList: false,
   sessions: new Set(),
+  reservationEpoch: 0,
   collisions: new Set(),
   attempts: 0,
   nextAt: null,
@@ -1072,6 +1111,7 @@ function resetKeywordRetry(): void {
   keywordRetry.memories = false
   keywordRetry.sessionList = false
   keywordRetry.sessions.clear()
+  keywordRetry.reservationEpoch = reservationEpoch
   keywordRetry.collisions.clear()
   keywordRetry.attempts = 0
   keywordRetry.stopped = false
@@ -1143,7 +1183,7 @@ async function retryKeywordRebuild(kv: StateKV, generation: number, invalidated:
         const collisions = await observationCollisions(kv, sessions)
         if (!current()) return
         keywordRetry.collisions = collisions
-        for (const session of sessions) keywordRetry.sessions.add(session.id)
+        for (const session of sessions) if (!snapshotPending(session)) keywordRetry.sessions.add(session.id)
         keywordRetry.sessionList = false
       }
     }
@@ -1151,7 +1191,7 @@ async function retryKeywordRebuild(kv: StateKV, generation: number, invalidated:
     for (let batch = 0; batch < pending.length; batch += KEYWORD_RETRY_CONCURRENCY) {
       const chunk = pending.slice(batch, batch + KEYWORD_RETRY_CONCURRENCY)
       const results = await Promise.all(chunk.map((id) =>
-        listSessionObservations(kv, KV.observations(id), pageSize).catch(() => null)))
+        readRebuildRows(kv, id, keywordRetry.reservationEpoch, pageSize).catch(() => null)))
       if (!current()) return
       for (const [i, rows] of results.entries()) if (rows) keywordRetry.sessions.delete(chunk[i])
       await publishRebuiltObservations({ kv, invalidated, collisions: keywordRetry.collisions }, results.flatMap(rows => rows ?? []), obs => {

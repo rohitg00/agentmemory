@@ -30,7 +30,7 @@ import {
 } from "./codex-lifecycle-import.js";
 import { hasExplicitlyDeletedCapture } from "../capture/event-record.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
-import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
+import { flushIndexSave, getSearchIndex, indexRecords, noteSnapshotReservation, vectorIndexRemove } from "./search.js";
 import { CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
 import { checkCodexArchiveImport } from "./codex-archive-import.js";
 import { type StoredRestoration, updateMemoryLinks } from "../state/memory-utils.js";
@@ -333,7 +333,9 @@ export function registerSnapshotFunction(
             }
             if (archive.sessions) {
               for (const session of archive.sessions) {
-                await kv.set(KV.sessions, session.id, reservations.get(session.id) ?? session);
+                const reservation = reservations.get(session.id);
+                await kv.set(KV.sessions, session.id, reservation ?? session);
+                if (reservation) noteSnapshotReservation(session.id, archive.observations?.[session.id] ?? []);
                 const project = session.project;
                 const startedAt = session.startedAt;
                 if (typeof project === "string" && typeof startedAt === "string") {
@@ -363,13 +365,16 @@ export function registerSnapshotFunction(
               });
             }
           };
+          const queueObservation = (id: string, sessionId: string) => {
+            getSearchIndex().remove(id);
+            vectorIndexRemove(id);
+            observationSessions.set(id, sessionId);
+          };
           const restoreObservations = async () => {
             for (const [sessionId, observations] of observationGroups) {
               for (const observation of observations) {
                 await kv.set(KV.observations(sessionId), observation.id, observation);
-                getSearchIndex().remove(observation.id);
-                vectorIndexRemove(observation.id);
-                observationSessions.set(observation.id, sessionId);
+                if (!reservations.has(sessionId)) queueObservation(observation.id, sessionId);
               }
             }
           };
@@ -392,7 +397,12 @@ export function registerSnapshotFunction(
             }
             await restoreSessionsAndMemories();
             await restoreObservations();
-            for (const id of reservations.keys()) await kv.set(KV.sessions, id, incoming.get(id)!);
+            for (const id of reservations.keys()) {
+              await kv.set(KV.sessions, id, incoming.get(id)!);
+              // Failed restores still index completed sessions. Only publish
+              // this reserved group after all rows and its header committed.
+              for (const row of archive.observations?.[id] ?? []) queueObservation(row.id, id);
+            }
           }));
           if (archive.graphNodes?.length || archive.graphEdges?.length) {
             await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });

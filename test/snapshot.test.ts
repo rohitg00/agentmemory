@@ -241,6 +241,135 @@ describe("Snapshot Functions", () => {
     return { bound, row };
   }
 
+  it.each(["keyword", "full", "reconcile", "retry", "header error",
+    "late keyword", "late full", "late reconcile", "late retry", "late owner"])(
+    "hides a reservation that overtook a session scan (%s)", async mode => {
+      const search = await import("../src/functions/search.js");
+      const { VectorIndex } = await import("../src/state/vector-index.js");
+      const vectors = new VectorIndex();
+      const { bound, row } = await passiveSnapshot();
+      const id = bound.id;
+      const next = { ...row, id: "obs_next", captureKey: undefined };
+      const snapshot = JSON.stringify({ sessions: [{ ...bound, observationCount: 2 }], observations: { [id]: [row, next] } });
+      const restore = () => {
+        snapshotContent.mockReturnValueOnce(snapshot);
+        return sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+      };
+      const { list, set, get } = kv;
+      const index = getSearchIndex();
+      index.clear();
+      search.setVectorIndex(vectors);
+      search.setEmbeddingProvider({
+        name: "test", dimensions: 2, embed: async () => new Float32Array([1, 0]),
+        embedBatch: async inputs => inputs.map(() => new Float32Array([1, 0])),
+      });
+      try {
+        const interrupt = async () => {
+          await kv.delete(KV.sessions, id);
+          await kv.delete(KV.observations(id), row.id);
+          kv.set = async (scope, key, value) => {
+            if (scope === KV.observations(id) && key === next.id) { kv.set = set; throw Error("second row"); }
+            return set(scope, key, value);
+          };
+          expect(await restore()).toMatchObject({ success: false, error: "second row" });
+          expect(await get(KV.sessions, id)).toHaveProperty("codexToolImportPending");
+          expect(await list(KV.observations(id))).toHaveLength(1);
+        };
+        if (mode.startsWith("late ")) {
+          const peer = "ses_block";
+          await set(KV.sessions, peer, { id: peer, observationCount: 1 });
+          await set(KV.observations(id), row.id, { ...row, title: "olderfixture" });
+          await set(KV.observations(peer), "other", { ...row, id: "other", sessionId: peer });
+          let triggered = false;
+          if (mode === "late owner") {
+            await set(KV.observations(peer), row.id, { ...row, sessionId: peer });
+            kv.get = async <T>(scope: string, key: string) => {
+              if (scope.startsWith("mem:idx:obs:") && key === row.id) {
+                kv.get = get;
+                await interrupt();
+                triggered = true;
+                return id as T;
+              }
+              return get<T>(scope, key);
+            };
+          } else {
+            let fail = mode === "late retry";
+            kv.list = async <T>(scope: string) => {
+              if (fail && (scope === KV.observations(id) || scope === KV.observations(peer))) {
+                throw Error("retry both sessions");
+              }
+              const rows = await list<T>(scope);
+              if (scope === KV.observations(peer)) {
+                kv.list = list;
+                await new Promise<void>(resolve => setImmediate(resolve));
+                await interrupt();
+                triggered = true;
+              }
+              return rows;
+            };
+            if (fail) {
+              vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+              await search.rebuildKeywordIndex(kv as never);
+              expect(search.getKeywordRetryStatus().failedSessions).toBe(2);
+              fail = false;
+              await vi.advanceTimersByTimeAsync(30_000);
+              await vi.waitFor(() => expect(search.getKeywordRetryStatus().running).toBe(false));
+            }
+          }
+          if (mode === "late full") await search.rebuildIndex(kv as never);
+          else if (mode === "late reconcile") await search.reconcileIndex(kv as never);
+          else if (mode !== "late retry") await search.rebuildKeywordIndex(kv as never);
+          expect(triggered).toBe(true);
+          expect(index.sessionOf("other")).toBe(peer);
+        } else if (mode === "retry") {
+          vi.useFakeTimers();
+          kv.list = async <T>(scope: string) => {
+            if (scope === KV.observations(id)) { kv.list = list; throw Error("not ready"); }
+            return list<T>(scope);
+          };
+          await search.rebuildKeywordIndex(kv as never);
+          expect(search.getKeywordRetryStatus().failedSessions).toBe(1);
+          await interrupt();
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(search.getKeywordRetryStatus().failedSessions).toBe(0);
+        } else {
+          let interrupted = false;
+          kv.list = async <T>(scope: string) => {
+            const cached = structuredClone(await list<T>(scope));
+            if (scope === KV.sessions) {
+              kv.list = list;
+              await interrupt();
+              interrupted = true;
+              if (mode === "header error") kv.get = async (scope, key) => {
+                if (scope === KV.sessions && key === id) { kv.get = get; throw Error("unreadable header"); }
+                return get(scope, key);
+              };
+            }
+            return cached;
+          };
+          if (mode === "full") await search.rebuildIndex(kv as never);
+          else if (mode === "reconcile") await search.reconcileIndex(kv as never);
+          else await search.rebuildKeywordIndex(kv as never);
+          expect(interrupted).toBe(true);
+          if (mode === "header error") expect(search.getKeywordRetryStatus().failedSessions).toBe(1);
+        }
+        expect(index.has(row.id)).toBe(false);
+        expect(vectors.has(row.id)).toBe(false);
+        expect(await restore()).toMatchObject({ success: true });
+        for (const obs of [row, next]) {
+          expect(index.sessionOf(obs.id)).toBe(id);
+          expect(vectors.has(obs.id)).toBe(true);
+        }
+      } finally {
+        search.stopKeywordRebuildRetry();
+        search.setVectorIndex(null);
+        search.setEmbeddingProvider(null);
+        vi.useRealTimers();
+        index.clear();
+      }
+    },
+  );
+
   it.each(["sweep", "defer", "end", "finalize"])("preserves an interrupted snapshot during %s", async mode => {
     const { registerSessionSweepFunction } = await import("../src/functions/session-sweep.js");
     const { registerSessionFinalizeFunction, scheduleSessionFinalize } = await import("../src/functions/session-finalize.js");
@@ -292,7 +421,10 @@ describe("Snapshot Functions", () => {
       const next = { ...row, id: "obs_two", captureKey: "cap_" + "b".repeat(40) };
       const header = { ...bound, observationCount: 2 };
       const memory = (await kv.get<Memory>(KV.memories, "mem_1"))!;
-      const original = { sessions: [header], observations: { [bound.id]: [row, next] }, memories: [memory] };
+      const plain = { id: "ses_other", startedAt: bound.startedAt, status: "completed", observationCount: 1 };
+      const other = { ...row, id: "obs_other", sessionId: plain.id, captureKey: undefined };
+      const original = { sessions: [plain, header], observations: { [plain.id]: [other], [bound.id]: [row, next] }, memories: [memory] };
+      getSearchIndex().clear();
       await kv.delete(KV.sessions, bound.id);
       await kv.delete(KV.memories, memory.id);
       const restore = (input = original) => {
@@ -301,7 +433,7 @@ describe("Snapshot Functions", () => {
       };
       const set = kv.set;
       kv.set = async <T>(scope: string, key: string, value: T) => {
-        const stage = scope === KV.sessions ? (await kv.get(scope, key) ? "publish" : "header ack")
+        const stage = scope === KV.sessions && key === bound.id ? (await kv.get(scope, key) ? "publish" : "header ack")
           : scope === KV.memories ? "memory" : scope === group ? (key === row.id ? "first" : "second") : "";
         if (stage === failure || (stage === "second" && failure === "last ack")) {
           kv.set = set;
@@ -312,6 +444,18 @@ describe("Snapshot Functions", () => {
       };
       expect(await restore()).toMatchObject({ success: false, error: "interrupted" });
       expect(await kv.get(KV.sessions, bound.id)).toHaveProperty("codexToolImportPending");
+      const check = () => {
+        expect(getSearchIndex().has(row.id)).toBe(false);
+        expect(getSearchIndex().has(next.id)).toBe(false);
+        if (failure === "second" || failure === "publish") expect(getSearchIndex().sessionOf(other.id)).toBe(plain.id);
+      };
+      check();
+      const { rebuildKeywordIndex, findUnindexedObservations, rebuildIndex } = await import("../src/functions/search.js");
+      expect((await findUnindexedObservations(kv as never)).missing).toEqual([]);
+      await rebuildKeywordIndex(kv as never);
+      check();
+      await rebuildIndex(kv as never);
+      check();
       expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject({ success: false });
       expect(await restore({ ...original, memories: [{ ...memory, id: "mem_different" }] })).toMatchObject({ success: false });
       expect(await kv.get(KV.memories, "mem_different")).toBeNull();
@@ -324,6 +468,8 @@ describe("Snapshot Functions", () => {
       expect(await restore()).toMatchObject({ success: true });
       expect(await kv.get(KV.sessions, bound.id)).toEqual(header);
       expect(await kv.list(group)).toEqual([row, next]);
+      for (const record of [row, next, other]) expect(getSearchIndex().sessionOf(record.id)).toBe(record.sessionId);
+      getSearchIndex().clear();
       expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject({ success: true });
     },
   );
