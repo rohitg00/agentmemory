@@ -642,7 +642,8 @@ describe("status wiring", () => {
   });
 
   it("the viewer has a Health tab that reads the status report", () => {
-    expect(viewer).toMatch(/<button type="button" role="tab" data-tab="health"[^>]*>Health<\/button>/);
+    const healthTab = viewer.match(/<button type="button" role="tab" data-tab="health"[^>]*>(.*?)<\/button>/)?.[1];
+    expect(healthTab?.replace(/<[^>]+>/g, "")).toBe("Health");
     expect(viewer).toContain('<div id="view-health" class="view" role="tabpanel" aria-label="Health"></div>');
     expect(viewer).toMatch(/'activity', 'profile', 'health', 'audit'\];/);
     expect(viewer).toMatch(/case 'health': renderHealth\(\); break;/);

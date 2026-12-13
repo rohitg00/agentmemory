@@ -1,67 +1,42 @@
-# remember worked examples
+# Remember worked examples
 
-## 1. Saving a decision
+## Save a scoped decision
 
-User: "Remember that we decided to drop Redis and use the iii-engine state store for session caching."
+A developer wants future agents to preserve the rollout order.
 
-Invocation:
+```text
+memory_save {"project":"app","content":"Run the migration before deploying the app so older replicas can still serve requests.","type":"workflow","concepts":"staging-deploy,migration-ordering"}
+```
+
+A successful daemon response includes these fields.
 
 ```json
-memory_save {
-  "content": "We decided to drop Redis and use the iii-engine state store for session caching to remove a moving part.",
-  "concepts": "session-caching, state-worker-store, dropped-redis",
-  "files": ""
+{
+  "success": true,
+  "memory": {
+    "id": "mem_example",
+    "project": "app",
+    "type": "workflow",
+    "concepts": ["staging-deploy", "migration-ordering"],
+    "supersedes": []
+  }
 }
 ```
 
-Response:
+Confirm the ID and project. Use the original project when searching later.
 
-```json
-{ "id": "7f3a9c21", "concepts": ["session-caching", "state-worker-store", "dropped-redis"], "saved": true }
+## Save a file-specific finding
+
+```text
+memory_save {"project":"app","content":"Clients behind a shared proxy hit the same per-IP limit.","type":"bug","concepts":"rate-limiter,shared-ip","files":"middleware/limit.ts"}
 ```
 
-Present:
+Read the returned record before saying this replaced an existing bug report.
+If a previous ID is listed only in `similarTo`, the earlier note still needs
+review.
 
-> Saved. Tagged it `session-caching`, `state-worker-store`, `dropped-redis`, so a
-> later recall on caching or Redis will surface this decision.
+## A write was interrupted
 
-## 2. Saving a code-specific gotcha
-
-User: "Save this: the rate limiter in middleware/limit.ts counts per-IP, not per-user, so logged-in users on shared IPs collide."
-
-Invocation:
-
-```json
-memory_save {
-  "content": "The rate limiter in middleware/limit.ts counts per-IP, not per-user, so logged-in users on shared IPs collide.",
-  "concepts": "rate-limiter, per-ip-bug, shared-ip-collision",
-  "files": "src/middleware/limit.ts"
-}
-```
-
-Response:
-
-```json
-{ "id": "b21d004e", "concepts": ["rate-limiter", "per-ip-bug", "shared-ip-collision"], "saved": true }
-```
-
-Present:
-
-> Saved memory `b21d004e` referencing `src/middleware/limit.ts`. Concepts:
-> `rate-limiter`, `per-ip-bug`, `shared-ip-collision`.
-
-## 3. Vague request, no files
-
-User: "Remember this for later."
-
-Ask once for the substance, then save:
-
-```json
-memory_save {
-  "content": "Staging deploys must run the migration job before the app rollout, never after.",
-  "concepts": "staging-deploy, migration-ordering, rollout-sequence",
-  "files": ""
-}
-```
-
-Present the confirmation with the concepts echoed back.
+If the bridge reports local fallback, tell the user which store confirmed
+the write. Inspect the intended daemon for the decision before retrying. A
+timeout can occur after a server write has already succeeded.

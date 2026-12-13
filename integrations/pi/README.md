@@ -11,7 +11,7 @@ agentmemory
 agentmemory connect pi --with-mcp
 ```
 
-The connector installs the compiled extension and 17 skills in `~/.pi/agent/agentmemory`, registers the package in `settings.json`, and adds the full MCP toolset in `mcp.json`. It respects `PI_CODING_AGENT_DIR`, preserves other settings and existing MCP servers, and backs up replaced files. Customized extension files require `--force`. Reconnect after upgrading AgentMemory to refresh the bundled runtime paths. Omit `--with-mcp` for the three native tools only.
+The connector installs the compiled extension and 18 skills in `~/.pi/agent/agentmemory`, registers the package in `settings.json`, and adds the full MCP toolset in `mcp.json`. It respects `PI_CODING_AGENT_DIR`, preserves other settings and existing MCP servers, and backs up replaced files. Customized extension files require `--force`. Reconnect after upgrading AgentMemory to refresh the bundled runtime paths. Omit `--with-mcp` for the three native tools only.
 
 Alternatively, after the first npm publication:
 

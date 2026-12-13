@@ -40,7 +40,7 @@ function facetTargetLive(facet: Facet, liveness: TargetLiveness | undefined): bo
 export async function deleteFacetsForTargets(
   kv: StateKV,
   targetIds: Iterable<string>,
-  options?: { targetTypes?: readonly string[] },
+  options?: { targetTypes?: readonly string[]; facets?: readonly Facet[] },
 ): Promise<void> {
   const ids = new Set(targetIds);
   ids.delete("");
@@ -65,7 +65,7 @@ export async function deleteFacetsForTargets(
         }
       }),
     );
-    const all = await kv.list<Facet>(KV.facets);
+    const all = options?.facets ?? (await kv.list<Facet>(KV.facets));
     const matches = all.filter(
       (f) =>
         ids.has(f.targetId) &&

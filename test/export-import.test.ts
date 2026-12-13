@@ -4,11 +4,15 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { registerLessonsFunctions } from "../src/functions/lessons.js";
+import { registerMeshFunction } from "../src/functions/mesh.js";
 import { VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { getSearchIndex } from "../src/functions/search.js";
+import * as search from "../src/functions/search.js";
 import type {
   Session,
   CompressedObservation,
@@ -216,6 +220,108 @@ describe("Export/Import Functions", () => {
 
     const memHit = idx.search("postgres pooling");
     expect(memHit.some((r) => r.obsId === "mem_imported")).toBe(true);
+  });
+
+  it("keeps a newer mesh revision that arrives while later collections are restored", async () => {
+    registerMeshFunction(sdk as never, kv as never);
+    const backup = { ...testMemory, title: "Redis", content: "Redis configuration", project: "old" };
+    const newer = { ...backup, title: "Valkey", content: "Valkey configuration", project: "new",
+      updatedAt: "2026-04-10T00:00:00Z" };
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.lessons) {
+        const result = await sdk.trigger("mem::mesh-receive", { memories: [newer] });
+        expect(result).toMatchObject({ success: true, accepted: 1 });
+      }
+      return write(scope, key, value);
+    });
+    await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+      memories: [backup], summaries: [], lessons: [testLesson],
+    } });
+    expect(await kv.get(KV.memories, backup.id)).toMatchObject(newer);
+    const index = getSearchIndex();
+    expect(index.search("Valkey", 5, "memory", index.scopeFilter("new"))).toMatchObject([{ obsId: backup.id }]);
+    expect(index.search("Redis", 5, "memory")).toEqual([]);
+  });
+
+  it("indexes a restored memory when TTL cleanup finishes during the import", async () => {
+    registerAutoForgetFunction(sdk as never, kv as never);
+    const expired = { ...testMemory, forgetAfter: "2020-01-01T00:00:00Z" };
+    await kv.set(KV.memories, expired.id, expired);
+    await search.indexRecords([], [expired]);
+
+    let notifyAudit!: () => void;
+    let resumeAudit!: () => void;
+    const auditStarted = new Promise<void>((resolve) => { notifyAudit = resolve; });
+    const auditCanFinish = new Promise<void>((resolve) => { resumeAudit = resolve; });
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope.startsWith(`${KV.audit}:`)) {
+        notifyAudit();
+        await auditCanFinish;
+      }
+      if (scope === KV.lessons) {
+        resumeAudit();
+        await sweep;
+      }
+      return write(scope, key, value);
+    });
+    const sweep = sdk.trigger("mem::auto-forget", {});
+    await Promise.race([auditStarted, sweep]);
+    expect(await kv.get(KV.memories, expired.id)).toBeNull();
+
+    const restored = { ...testMemory, title: "Redis", content: "Redis configuration" };
+    const result = await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+      memories: [restored], summaries: [], lessons: [testLesson],
+    } });
+    expect(result).toMatchObject({ success: true, memories: 1 });
+    expect(await kv.get(KV.memories, restored.id)).toMatchObject(restored);
+    expect(getSearchIndex().search("Redis", 5, "memory")).toMatchObject([{ obsId: restored.id }]);
+  });
+
+  it("restores the remaining collections before starting potentially slow embeddings", async () => {
+    const lesson = { ...testLesson, content: "Restored lesson" };
+    let atIndex: unknown;
+    const checkAtIndex = vi.spyOn(search, "indexRecords").mockImplementationOnce(async () => {
+      atIndex = await kv.get(KV.lessons, lesson.id);
+      return 1;
+    });
+    try {
+      await sdk.trigger("mem::import", { strategy: "replace", exportData: {
+        version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+        memories: [testMemory], summaries: [], lessons: [lesson],
+      } });
+      expect(atIndex).toEqual(lesson);
+    } finally {
+      checkAtIndex.mockRestore();
+    }
+  });
+
+  it.each([KV.memories, KV.semantic])("indexes committed changes when a later %s write fails", async scope => {
+    const original = { ...testMemory, project: "old", agentId: "first" };
+    const payload = { version: VERSION, exportedAt: testMemory.createdAt,
+      sessions: [], observations: {}, memories: [original], summaries: [] };
+    const merge = (exportData: object) => sdk.trigger("mem::import", { exportData, strategy: "merge" });
+    await merge(payload);
+    const index = getSearchIndex();
+    const hits = (project: string, agent: string) =>
+      index.search("tokens", 5, "memory", index.scopeFilter(project, agent)).map(h => h.obsId);
+    expect(hits("old", "first")).toEqual([original.id]);
+    const moved = { ...original, project: "new", agentId: "second" };
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (bucket, key, value) => {
+      if (bucket === scope && key === "failed") throw new Error("write failed");
+      return write(bucket, key, value);
+    });
+    const sibling = { ...original, id: "failed" };
+    await expect(merge({ ...payload, memories: scope === KV.memories ? [moved, sibling] : [moved],
+      semanticMemories: [{ id: "failed" }] })).rejects.toThrow("write failed");
+    expect(await kv.get(KV.memories, moved.id)).toMatchObject({ project: "new", agentId: "second" });
+    expect(hits("new", "second")).toEqual([original.id]);
+    expect(hits("old", "first")).toEqual([]);
+    expect(index.has("failed")).toBe(false);
   });
 
   it("rejects an import that repeats a memory id before any write", async () => {
@@ -428,6 +534,145 @@ describe("Export/Import Functions", () => {
     expect(reExported.memories.length).toBe(exported.memories.length);
   });
 
+  it("restores logs for all three target kinds and ignores orphan rows", async () => {
+    const exported = (await sdk.trigger("mem::export", {})) as ExportData;
+    exported.accessLogs = [testMemory.id, testObs.id, testLesson.id, "obs_missing", "lsn_missing"]
+      .map((memoryId) => ({ ...testAccessLog, memoryId }));
+
+    expect(await sdk.trigger("mem::import", { exportData: exported, strategy: "replace" }))
+      .toMatchObject({ success: true });
+    const logs = await kv.list<{ memoryId: string }>(KV.accessLog);
+    expect(logs.map((log) => log.memoryId).sort()).toEqual([testLesson.id, testMemory.id, testObs.id]);
+  });
+
+  it("does not attach imported logs to targets skipped because they already exist", async () => {
+    const exported = (await sdk.trigger("mem::export", {})) as ExportData;
+    exported.accessLogs = [testMemory.id, testObs.id, testLesson.id]
+      .map((memoryId) => ({ ...testAccessLog, memoryId, count: 99 }));
+    expect(await sdk.trigger("mem::import", { exportData: exported, strategy: "skip" }))
+      .toMatchObject({ success: true });
+    expect(await kv.list(KV.accessLog)).toEqual([testAccessLog]);
+  });
+
+  function failNextWrite(bucket: string) {
+    const write = kv.set;
+    const writes = vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === bucket) {
+        writes.mockRestore();
+        throw new Error("write failed");
+      }
+      return write(scope, key, value);
+    });
+  }
+
+  it.each([
+    [KV.memories, testMemory.id],
+    [KV.observations(testSession.id), testObs.id],
+    [KV.lessons, testLesson.id],
+  ])("repairs only the failed %s access log on a skip retry", async (scope, id) => {
+    const exported = await sdk.trigger("mem::export", {}) as ExportData;
+    const log = { ...testAccessLog, memoryId: id };
+    await kv.delete(scope, id);
+    await kv.delete(KV.accessLog, id);
+    const restore = (history = log) => sdk.trigger("mem::import", {
+      strategy: "skip", exportData: { ...structuredClone(exported), accessLogs: [history] },
+    });
+
+    failNextWrite(KV.accessLog);
+    await expect(restore()).rejects.toThrow("write failed");
+    expect(await kv.get(scope, id)).toMatchObject({ id });
+
+    sdk = mockSdk();
+    registerExportImportFunction(sdk as never, kv as never);
+    await restore({ ...log, count: 99 });
+    expect(await kv.get(KV.accessLog, id)).toBeNull();
+    expect(await restore()).toMatchObject({ success: true, observations: 0, memories: 0 });
+    expect(await kv.get(KV.accessLog, id)).toEqual(log);
+
+    await kv.delete(KV.accessLog, id);
+    await restore();
+    expect(await kv.get(KV.accessLog, id)).toBeNull();
+  });
+
+  it("keeps live access history recorded between a failed skip import and retry", async () => {
+    const exported = await sdk.trigger("mem::export", {}) as ExportData;
+    await kv.delete(KV.memories, testMemory.id);
+    await kv.delete(KV.accessLog, testMemory.id);
+    const restore = () => sdk.trigger("mem::import", { strategy: "skip", exportData: structuredClone(exported) });
+    failNextWrite(KV.accessLog);
+    await expect(restore()).rejects.toThrow("write failed");
+    const live = { ...testAccessLog, count: 42 };
+    await kv.set(KV.accessLog, testMemory.id, live);
+    expect(await restore()).toMatchObject({ success: true });
+    expect(await kv.get(KV.accessLog, testMemory.id)).toEqual(live);
+  });
+
+  it("discards failed access history when replace restores the same lesson without a log", async () => {
+    const backup = await sdk.trigger("mem::export", {}) as ExportData;
+    const exportData = { ...backup, accessLogs: [{ ...testAccessLog, memoryId: testLesson.id }] };
+    await kv.delete(KV.lessons, testLesson.id);
+    failNextWrite(KV.accessLog);
+    const restore = () => sdk.trigger("mem::import", { strategy: "skip", exportData: structuredClone(exportData) });
+    await expect(restore()).rejects.toThrow("write failed");
+
+    expect(await sdk.trigger("mem::import", { strategy: "replace", exportData: backup })).toMatchObject({ success: true });
+    expect(await kv.get(KV.lessons, testLesson.id)).toEqual(testLesson);
+    expect(await restore()).toMatchObject({ success: true });
+    expect(await kv.get(KV.accessLog, testLesson.id)).toBeNull();
+  });
+
+  it.each(["merge", "replace"])("stages recovery before inserting a lesson during %s", async (strategy) => {
+    const log = { ...testAccessLog, memoryId: testLesson.id };
+    const exportData = await sdk.trigger("mem::export", {}) as ExportData;
+    exportData.accessLogs = [log];
+    await kv.delete(KV.lessons, testLesson.id);
+    failNextWrite(KV.config);
+    await expect(sdk.trigger("mem::import", { strategy, exportData: structuredClone(exportData) }))
+      .rejects.toThrow("write failed");
+    expect(await kv.get(KV.lessons, testLesson.id)).toBeNull();
+
+    expect(await sdk.trigger("mem::import", { strategy: "skip", exportData })).toMatchObject({ success: true });
+    expect(await kv.get(KV.lessons, testLesson.id)).toEqual(testLesson);
+    expect(await kv.get(KV.accessLog, testLesson.id)).toEqual(log);
+  });
+
+  it("leaves a different local lesson untouched if staging a merge fails", async () => {
+    const exportData = await sdk.trigger("mem::export", {}) as ExportData;
+    exportData.accessLogs = [{ ...testAccessLog, memoryId: testLesson.id }];
+    const local = { ...testLesson, content: "Local revision" };
+    await kv.set(KV.lessons, local.id, local);
+    failNextWrite(KV.config);
+    await expect(sdk.trigger("mem::import", { strategy: "merge", exportData })).rejects.toThrow("write failed");
+    expect(await kv.get(KV.lessons, local.id)).toEqual(local);
+    expect(await kv.get(KV.accessLog, local.id)).toBeNull();
+  });
+
+  it("does not attach history to an identical existing lesson after a rejected merge write", async () => {
+    const exportData = await sdk.trigger("mem::export", {}) as ExportData;
+    exportData.accessLogs = [{ ...testAccessLog, memoryId: testLesson.id }];
+    failNextWrite(KV.lessons);
+    await expect(sdk.trigger("mem::import", { strategy: "merge", exportData: structuredClone(exportData) }))
+      .rejects.toThrow("write failed");
+    expect(await kv.get(KV.lessons, testLesson.id)).toEqual(testLesson);
+    expect(await sdk.trigger("mem::import", { strategy: "skip", exportData })).toMatchObject({ success: true });
+    expect(await kv.get(KV.accessLog, testLesson.id)).toBeNull();
+  });
+
+  it("makes a restored lesson searchable even if its access log write fails", async () => {
+    await kv.delete(KV.lessons, testLesson.id);
+    registerLessonsFunctions(sdk as never, kv as never);
+    const { lesson } = await sdk.trigger("mem::lesson-save", { content: "Verify permissions" });
+    const recall = () => sdk.trigger("mem::lesson-recall", { query: "restored" });
+    expect(await recall()).toMatchObject({ lessons: [] });
+    failNextWrite(KV.accessLog);
+    await expect(sdk.trigger("mem::import", { exportData: {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+      memories: [], summaries: [], lessons: [{ ...lesson, content: "Restored permissions" }],
+      accessLogs: [{ ...testAccessLog, memoryId: lesson.id }],
+    } })).rejects.toThrow("write failed");
+    expect(await recall()).toMatchObject({ lessons: [{ id: lesson.id }] });
+  });
+
   it("import rejects unsupported version", async () => {
     const exportData = {
       version: "1.0.0",
@@ -598,6 +843,41 @@ describe("Export collection pages and import", () => {
     expect(seen.sort()).toEqual(logged);
   });
 
+  it("pairs access logs with their targets across mixed collection and session pages", async () => {
+    const target = mockKV();
+    const targetSdk = mockSdk();
+    registerExportImportFunction(targetSdk as never, target as never);
+    for (let i = 0; i < 2; i++) {
+      const sessionId = `ses_${i}`;
+      await kv.set(KV.sessions, sessionId, { ...testSession, id: sessionId });
+      await kv.set(KV.observations(sessionId), `obs_${i}`, { ...testObs, id: `obs_${i}`, sessionId });
+      await kv.set(KV.lessons, `lsn_${i}`, { ...testLesson, id: `lsn_${i}` });
+      for (const memoryId of [`obs_${i}`, `lsn_${i}`]) {
+        await kv.set(KV.accessLog, memoryId, { ...testAccessLog, memoryId });
+      }
+    }
+
+    for (let i = 0; i < 2; i++) {
+      const page = (await sdk.trigger("mem::export", {
+        collections: "sessions,lessons,accessLogs", maxSessions: 1, offset: i,
+        collectionLimit: 1, collectionOffset: i,
+      })) as ExportData;
+      expect(page.accessLogs?.map((log) => log.memoryId).sort()).toEqual([`lsn_${i}`, `obs_${i}`]);
+      expect(page.collectionPagination?.hasMore).toBe(i === 0);
+      expect(page.pagination?.hasMore).toBe(i === 0);
+      expect(await targetSdk.trigger("mem::import", { exportData: page, strategy: "merge" }))
+        .toMatchObject({ success: true });
+    }
+    const logs = await target.list<{ memoryId: string }>(KV.accessLog);
+    expect(logs.map((log) => log.memoryId).sort()).toEqual(["lsn_0", "lsn_1", "obs_0", "obs_1"]);
+
+    const first = (await sdk.trigger("mem::export", { maxSessions: 1 })) as ExportData;
+    expect(first.accessLogs?.map((log) => log.memoryId).sort())
+      .toEqual(["lsn_0", "lsn_1", ...logged, "obs_0"]);
+    const lessons = (await sdk.trigger("mem::export", { collections: "lessons,accessLogs" })) as ExportData;
+    expect(lessons.accessLogs?.map((log) => log.memoryId).sort()).toEqual(["lsn_0", "lsn_1"]);
+  });
+
   it("restores every access log when the pages are imported one by one", async () => {
     const target = mockKV();
     const targetSdk = mockSdk();
@@ -670,6 +950,7 @@ describe("Export collection pages and import", () => {
       collectionLimit: 3,
     })) as ExportData;
 
+    expect(page.accessLogs).toBeUndefined();
     expect(page.collectionPagination?.hasMore).toBe(false);
   });
 });

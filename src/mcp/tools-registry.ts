@@ -1,3 +1,5 @@
+import { workspaceTools } from "./workspace-tools.js";
+
 export type McpToolAnnotations = {
   readOnlyHint: boolean;
   destructiveHint: boolean;
@@ -12,6 +14,7 @@ export type McpToolDef = {
     type: "object";
     properties: Record<string, { type: string; description: string; enum?: string[]; items?: { type: string } }>;
     required?: string[];
+    additionalProperties?: boolean;
   };
   annotations?: McpToolAnnotations;
 };
@@ -311,7 +314,7 @@ export const CORE_TOOLS: McpToolDef[] = [
         collectionLimit: {
           type: "number",
           description:
-            "Rows per page for memories, summaries, graphNodes, lessons and the other top-level collections; access logs follow the memories on the page. Sessions and their observations are paged only by maxSessions and offset, so pass collections to leave them out of each page",
+            "Rows per page for memories, summaries, graphNodes, lessons and other top-level collections. Use maxSessions and offset for sessions and their observations. Access logs follow their targets on each page.",
         },
         collectionOffset: {
           type: "number",
@@ -320,7 +323,7 @@ export const CORE_TOOLS: McpToolDef[] = [
         collections: {
           type: "string",
           description:
-            "Comma-separated collections to return, e.g. memories,lessons. Sessions and their observations come back only when the list names sessions, access logs only together with memories. Unknown names are ignored. Omit for everything. A paged or selected export cannot be imported with strategy replace.",
+            "Comma-separated collections to return. Select sessions for observations. Pair accessLogs with memories, lessons or sessions to include their logs. Selecting accessLogs alone returns no rows. Unknown names are ignored. Omit for everything. A paged or selected export cannot be imported with strategy replace.",
         },
       },
     },
@@ -1088,7 +1091,8 @@ export const ESSENTIAL_TOOLS = new Set([
   "memory_reflect",
 ]);
 
-export function getAllTools(): McpToolDef[] {
+export function getAllTools(mode?: "workspace"): McpToolDef[] {
+  if (mode === "workspace") return workspaceTools();
   return [
     ...CORE_TOOLS,
     ...V040_TOOLS,

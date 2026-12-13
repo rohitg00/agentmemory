@@ -12,7 +12,8 @@ const LESSON_START = new RegExp(`^[*_"'“‘(\\[]*(?:${TRIGGER_WORDS})(?![\\p{L
 
 const BLOCK_MARKER = /^(?:[-*+•]|\d{1,3}[.)]|#{1,6}|>)\s+/;
 const HEADING_MARKER = /^#{1,6}\s/;
-const LIST_MARKER = /^(?:[-*+•]|\d{1,3}[.)])\s+/;
+const LIST_MARKER = /^(?:[-*+•]|\d{1,3}[.)])(\s+)/;
+const CODE_LIST_MARKER = /^(?:[-*+]|\d{1,3}[.)])([ \t]+)/;
 const CODE_FENCE = /^(`{3,}|~{3,})(.*)$/;
 const SENTENCE_END = new Set([".", "!", "?"]);
 const SENTENCE_CLOSERS = new Set([")", "]", "\"", "'", "”", "’", "*", "_", "`"]);
@@ -48,11 +49,20 @@ function isSpace(ch: string): boolean {
   return /\s/.test(ch);
 }
 
+function columnsOf(prefix: string): number {
+  let column = 0;
+  for (const ch of prefix) column = ch === "\t" ? column + 4 - (column % 4) : column + 1;
+  return column;
+}
+
 function splitBlocks(text: string): TextBlock[] {
   const blocks: TextBlock[] = [];
   let lines: string[] = [];
   let listItem = false;
+  const items: number[] = [];
+  const itemContent = () => items[items.length - 1] ?? 0;
   let fence = "";
+  let fenceIndent = 0;
   const flush = () => {
     if (lines.length > 0) blocks.push({ text: lines.join(" "), listItem });
     lines = [];
@@ -60,14 +70,47 @@ function splitBlocks(text: string): TextBlock[] {
   };
   for (const line of text.split(/\r\n|\r|\n/)) {
     const trimmed = line.trim();
-    const fenceMatch = CODE_FENCE.exec(trimmed) ?? CODE_FENCE.exec(trimmed.replace(LIST_MARKER, ""));
+    const leading = line.length - line.trimStart().length;
+    const indent = columnsOf(line.slice(0, leading));
+    if (fence === "indented") {
+      if (trimmed === "" || indent >= fenceIndent + 4) continue;
+      fence = "";
+    }
     if (fence) {
-      if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length && !fenceMatch[2].trim()) fence = "";
+      const outsideItem = trimmed !== "" && indent < fenceIndent;
+      if (!outsideItem) {
+        const closer = indent < fenceIndent + 4 ? CODE_FENCE.exec(trimmed) : null;
+        if (closer && closer[1][0] === fence[0] && closer[1].length >= fence.length && !closer[2].trim()) fence = "";
+        continue;
+      }
+      fence = "";
+    }
+    while (trimmed && items.length > 0 && indent < itemContent()) items.pop();
+    if (trimmed && lines.length === 0 && indent >= itemContent() + 4) {
+      fence = "indented";
+      fenceIndent = itemContent();
       continue;
     }
+    const codeMarker = CODE_LIST_MARKER.exec(trimmed);
+    if (codeMarker) {
+      const markerEnd = leading + codeMarker[0].length - codeMarker[1].length;
+      const padding = columnsOf(line.slice(0, markerEnd + codeMarker[1].length)) - columnsOf(line.slice(0, markerEnd));
+      if (padding > 4) {
+        flush();
+        items.push(columnsOf(line.slice(0, markerEnd)) + 1);
+        fence = "indented";
+        fenceIndent = itemContent();
+        continue;
+      }
+    }
+    const listMarker = LIST_MARKER.exec(trimmed);
+    const contentMarker = codeMarker ?? listMarker;
+    if (contentMarker) items.push(columnsOf(line.slice(0, leading + contentMarker[0].length)));
+    const fenceMatch = CODE_FENCE.exec(trimmed) ?? (listMarker ? CODE_FENCE.exec(trimmed.slice(listMarker[0].length)) : null);
     if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
       flush();
       fence = fenceMatch[1];
+      fenceIndent = itemContent();
       continue;
     }
     if (!trimmed) {
@@ -81,6 +124,7 @@ function splitBlocks(text: string): TextBlock[] {
       lines.push(trimmed.slice(marker[0].length));
       continue;
     }
+    if (lines.length === 0) listItem = items.length > 0;
     lines.push(trimmed);
   }
   flush();
@@ -195,10 +239,36 @@ function countOf(text: string, needle: string): number {
 
 function bracketsPaired(text: string): boolean {
   const open: string[] = [];
-  for (const ch of text) {
-    if (ch === "(" || ch === "[") open.push(ch);
-    else if (ch === ")" && open.pop() !== "(") return false;
-    else if (ch === "]" && open.pop() !== "[") return false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    const top = open[open.length - 1];
+    if (ch === "[" && text[i + 1] === "[") {
+      open.push("[[");
+      i++;
+    } else if (ch === "(" || ch === "[") {
+      open.push(ch);
+    } else if (ch === "]" && top === "[[" && text[i + 1] === "]") {
+      open.pop();
+      i++;
+    } else if (ch === "]" && top === "[[") {
+      open[open.length - 1] = "[label";
+    } else if (ch === "]" && top === "[label") {
+      if (text[i + 1] !== "(") return false;
+      open.pop();
+    } else if (ch === "]" && open.pop() !== "[") {
+      return false;
+    } else if (ch === ")" && open.pop() !== "(") {
+      return false;
+    }
   }
   return open.length === 0;
 }

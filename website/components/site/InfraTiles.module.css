@@ -25,11 +25,8 @@
   padding-right: 0;
 }
 
-.tile h3 {
-  font-size: var(--t-16);
-  font-weight: 500;
-  letter-spacing: 0;
-  color: var(--ink);
+.tile h2 {
+  font-size: var(--t-20);
 }
 
 .tile p {
