@@ -166,6 +166,24 @@ describe("bounded graph query surfaces", () => {
     expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
   });
 
+  it.each([1, 3])("finds a link behind %i newer self-loops at each endpoint", async loops => {
+    const { kv, calls } = await setup();
+    for (let i = 0; i < 500; i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
+    await kv.set(KV.graphEdges, "live", edge("live", "n499", "n498"));
+    for (let i = 100; i < 500; i++) {
+      for (let j = 0; j < loops; j++) {
+        const id = `loop-${i}-${j}`;
+        await kv.set(KV.graphEdges, id, edge(id, `n${i}`, `n${i}`));
+      }
+    }
+
+    calls.length = 0;
+    const result = await queryGraphIndex(kv, { overview: true, limit: 500 });
+    expect(result.edges.map(row => row.id)).toEqual(["live"]);
+    expect(result.nodes).toHaveLength(500);
+    expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
+  });
+
   it("finds a page link behind a hub's off-page neighbors and newer self-loops", async () => {
     const { kv, calls } = await setup();
     for (let i = 0; i < 350; i++) await kv.set(KV.graphNodes, `old${i}`, node(`old${i}`));
