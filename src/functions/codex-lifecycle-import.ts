@@ -156,7 +156,7 @@ function isNativeTextObservation(row: CompressedObservation, session: Session): 
   const user = source.kind === "user";
   return row.sessionId === session.id && row.project === session.project && row.agentId === session.agentId &&
     row.id === "obs_codex_" + key && source.key === key && row.captureKey === undefined &&
-    row.captureImportedAt === undefined && row.imageRef === undefined && row.imageData === undefined &&
+    row.captureImportedAt === undefined && row.captureAcceptedAt === undefined && row.imageRef === undefined && row.imageData === undefined &&
     (row.modality === undefined || row.modality === "text") &&
     typeof row.narrative === "string" && source.textDigest === digest(row.narrative) &&
     retained?.truncated === false &&
@@ -219,11 +219,16 @@ export function passivePromptPreview(row: Partial<CompressedObservation>): strin
 }
 
 // A shared key alone cannot distinguish captures made across a receipt expiry.
-// Both the stored origin and the ID must attest to a non-fallback hook time.
+// A fallback ID uses the original durable acceptance time, never the import
+// time, a value decoded from the ID itself, or the order of the observations.
 export function hasPassiveCaptureAddress(row: CompressedObservation, key: string): boolean {
-  return row.captureKey === key && row.codexSource === undefined && isPassiveObservation(row) &&
-    row.origin?.capturedAt === row.timestamp && row.id === observationIdFor(key, row.timestamp, 0) &&
-    row.id !== observationIdFor(key, undefined, 0);
+  if (row.captureKey !== key || row.codexSource !== undefined || !isPassiveObservation(row) ||
+      typeof row.timestamp !== "string" || row.origin?.capturedAt !== row.timestamp) return false;
+  const direct = observationIdFor(key, row.timestamp, 0);
+  const accepted = row.captureAcceptedAt;
+  if (direct !== observationIdFor(key, undefined, 0)) return accepted === undefined && row.id === direct;
+  return typeof accepted === "number" && Number.isSafeInteger(accepted) && accepted > 0 &&
+    Number.isFinite(new Date(accepted).getTime()) && row.id === observationIdFor(key, undefined, accepted);
 }
 
 function isPassiveObservation(row: Partial<CompressedObservation>): boolean {
@@ -458,6 +463,18 @@ export function checkCodexLifecycleImport(data: ExportData, strategy: string):
           ("project" in row && row.project !== session.project) ||
           (row.captureKey !== undefined && !isCaptureKey(row.captureKey)))) {
         return deny("Invalid ordinary tool observation on a passive Codex binding");
+      }
+      // The same check runs on export so an old, ambiguous pair cannot be
+      // published as a restorable backup. Single legacy captures remain valid.
+      const first = new Map<string, CompressedObservation>();
+      for (const row of rows) {
+        const key = row.captureKey;
+        const prior = key && first.get(key);
+        if ((prior || row.captureAcceptedAt !== undefined) &&
+            (!key || !hasPassiveCaptureAddress(row, key) || (prior && !hasPassiveCaptureAddress(prior, key)))) {
+          return deny("Cannot verify a reused Codex capture key");
+        }
+        if (key && !prior) first.set(key, row);
       }
     }
   }

@@ -1692,6 +1692,92 @@ describe("Export/Import Functions", () => {
     }
   });
 
+  it.each(["2019-12-31T23:59:59Z", "2026-12-12T07:00:00Z"])(
+    "keeps the original fallback address when repairing a missing capture before reuse (%s)", async next => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T08:02:00Z") });
+      vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
+      try {
+        const src = passiveStore();
+        const { id, project, cwd } = legacySession;
+        const event = "reused-tool-event";
+        const timestamp = "2019-12-31T23:59:59Z";
+        await src.load(legacyBackup);
+        const accepted = Date.now();
+        const first = (await src.tool(legacySession, project, event, timestamp)).body.observationId;
+        const scope = KV.observations(id);
+        await src.kv.delete(scope, first);
+        vi.setSystemTime(accepted + 10_000);
+        const repaired = await src.sdk.trigger("api::observe", { body: {
+          sessionId: id, cwd, project, hookType: "post_tool_use", eventId: event, timestamp,
+          captureAcceptedAt: 1, captureAddressTime: 2, observationAcceptedAt: "1999-12-31T00:00:00Z",
+          data: { tool_name: "SyntheticTool", tool_input: "input", tool_output: "result" },
+        } });
+        expect(repaired.body.observationId).toBe(first);
+        expect(await src.kv.get(scope, first)).toMatchObject({ timestamp, captureAcceptedAt: accepted });
+        vi.setSystemTime(Date.now() + 3601_000);
+        expect(await src.controller.prune()).toBe(1);
+        const last = (await src.tool(legacySession, project, event, next)).body.observationId;
+        expect(last).not.toBe(first);
+        const saved = JSON.parse(JSON.stringify(await src.save()));
+        const dest = passiveStore();
+        expect(await dest.load(saved)).toMatchObject({ success: true, observations: 2 });
+        expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+        expect(await dest.kv.get(scope, first)).toMatchObject({ timestamp, captureAcceptedAt: accepted });
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([false, true])("preserves fallback addresses after receipt expiry (reverse: %s)", async reverse => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-12T08:02:00Z") });
+    vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
+    try {
+      const src = passiveStore();
+      const { id, project } = legacySession;
+      const event = "reused-fallback-event";
+      const timestamp = "2019-12-31T23:59:59Z";
+      await src.load(legacyBackup);
+      const accepted = Date.now();
+      const first = (await src.tool(legacySession, project, event, timestamp)).body.observationId;
+      vi.setSystemTime(accepted + 3601_000);
+      expect(await src.controller.prune()).toBe(1);
+      const last = (await src.tool(legacySession, project, event, timestamp)).body.observationId;
+      expect(first).not.toBe(last);
+      const saved = JSON.parse(JSON.stringify(await src.save()));
+      const rows = saved.observations[id];
+      expect(rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: first, timestamp, captureAcceptedAt: accepted }),
+        expect.objectContaining({ id: last, timestamp, captureAcceptedAt: Date.now() }),
+      ]));
+      if (reverse) rows.reverse();
+      const dest = passiveStore();
+      for (const value of [undefined, 0, null, rows[1].captureAcceptedAt]) {
+        const invalid = structuredClone(saved);
+        invalid.observations[id][0].captureAcceptedAt = value;
+        expect(await dest.load(invalid)).toMatchObject({ success: false });
+        expect(await dest.kv.count(KV.sessions)).toBe(0);
+      }
+      expect(await dest.load(saved)).toMatchObject({ success: true, observations: 2 });
+      expect(await dest.load(saved)).toMatchObject({ success: true, observations: 0 });
+      const roundTrip = (await dest.save()).observations[id];
+      expect(roundTrip.map(({ captureImportedAt, ...row }: CompressedObservation) => row))
+        .toEqual(expect.arrayContaining(rows));
+      expect(await dest.kv.get(captureEventScope(rows[0].captureKey), rows[0].captureKey)).toBeNull();
+      expect(await dest.forget()).toMatchObject({ success: true, deleted: 3 });
+      expect(await dest.load(saved)).toMatchObject({ success: false });
+
+      const unproven = { ...rows[0] };
+      delete unproven.captureAcceptedAt;
+      await src.kv.set(KV.observations(id), unproven.id, unproven);
+      expect(await src.save()).toMatchObject({ success: false });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     "live", "interrupted", "expired again", "owner first", "owner during retry", "owner after expiry", "owner is a prompt",
   ])("forgets both rows after receipt expiry (%s)", async state => {

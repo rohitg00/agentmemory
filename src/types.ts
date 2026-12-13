@@ -177,6 +177,8 @@ export interface CompressedObservation {
   origin?: Origin;
   captureKey?: string;
   captureImportedAt?: number;
+  /** Original durable acceptance time (ms) for a bound capture with a fallback ID. */
+  captureAcceptedAt?: number;
   compressedAt?: string;
   compression?: ObservationCompression;
 }

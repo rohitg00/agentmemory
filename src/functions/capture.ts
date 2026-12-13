@@ -363,6 +363,9 @@ export function registerCaptureFunctions(
             observationId: rec.observationId,
             sessionForgetEpoch: rec.sessionForgetEpoch,
             captureAcceptedAt: Date.parse(rec.acceptedAt),
+            // Keep the inbox time for deduplication. Only a verified repair
+            // can carry an earlier acceptance time for the observation ID.
+            captureAddressTime: Date.parse(rec.observationAcceptedAt ?? rec.acceptedAt),
           },
         })) as ObserveResult | null;
       } catch (err) {

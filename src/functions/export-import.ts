@@ -64,7 +64,6 @@ import {
   codexImportRevision,
   firstCodexHistoryPrompt,
   hasCodexSummarySourceRevision,
-  hasPassiveCaptureAddress,
   isSourceBackedHistorySummary,
   isPassiveSessionSummary,
   matchesR306SummarySources,
@@ -962,13 +961,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
                 sharedTools.set(captureKey, ids);
               } else {
                 importedCaptures.set(captureKey, { sessionId, observationId, project, sessionForgetEpoch: forgotten?.epoch });
-              }
-            }
-            // A client can reuse a key after expiry. Only admit distinct addresses
-            // derivable from the same bound session's original tool or text rows.
-            for (const row of captured) {
-              if (sharedTools.has(row.captureKey) && !hasPassiveCaptureAddress(row, row.captureKey)) {
-                return { success: false, error: "Import cannot verify a reused Codex capture key" };
               }
             }
           }

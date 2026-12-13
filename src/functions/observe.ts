@@ -13,6 +13,7 @@ import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { getCaptureDedupRetentionHours, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { captureEventScope, hasExplicitlyDeletedCapture, isCaptureKey, markCaptureEventDeleted, type CompletedEvent } from "../capture/event-record.js";
+import { observationIdFor } from "../capture/event-id.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded } from "./search.js";
 import { safeAudit } from "./audit.js";
@@ -153,7 +154,7 @@ export function registerObserveFunction(
   maxObservationsPerSession?: number,
 ): void {
   sdk.registerFunction("mem::observe", 
-    async (payload: HookPayload & { captureAcceptedAt?: number }) => {
+    async (payload: HookPayload & { captureAcceptedAt?: number; captureAddressTime?: number }) => {
 
       if (
         !payload?.sessionId ||
@@ -381,6 +382,11 @@ export function registerObserveFunction(
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
         const unbudgeted = buildSyntheticCompression(raw);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
+        if (existingSession?.codexNativeCapture && replayKey && payload.captureAddressTime !== undefined &&
+            observationIdFor(replayKey, synthetic.timestamp, 0) === observationIdFor(replayKey, undefined, 0) &&
+            observationIdFor(replayKey, undefined, payload.captureAddressTime) === obsId) {
+          synthetic.captureAcceptedAt = payload.captureAddressTime;
+        }
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();
         const observationScope = KV.observations(payload.sessionId);
