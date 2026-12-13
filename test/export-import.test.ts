@@ -2444,6 +2444,43 @@ describe("Export/Import Functions", () => {
     expect(await dest.kv.get(KV.accessLog, id)).toBeNull();
   });
 
+  it.each(["access", "memory", "observation"])("reindexes ordinary skip rows after a failed %s read", async fault => {
+    const dest = passiveStore();
+    const input = {
+      ...restoredBackup, memories: [testMemory, archivedMemory],
+      sessions: [testSession], observations: { [testSession.id]: [testObs] },
+      accessLogs: [{ ...testAccessLog, memoryId: archivedMemory.id }],
+    };
+    const get = dest.kv.get;
+    let hit = false;
+    vi.spyOn(dest.kv, "get").mockImplementation(async (scope, key) => {
+      const row = await get(scope, key);
+      if (!hit && ((fault === "access" && scope === KV.accessLog && key === archivedMemory.id) ||
+          (fault === "memory" && scope === KV.memories && key === testMemory.id && row) ||
+          (fault === "observation" && scope === KV.observations(testSession.id) && key === testObs.id && row))) {
+        hit = true;
+        throw new Error("single index read failure");
+      }
+      return row;
+    });
+    getSearchIndex().clear();
+    if (fault === "access") await expect(dest.load(input)).rejects.toThrow("single index read failure");
+    else expect(await dest.load(input)).toMatchObject({ success: true });
+    expect(hit).toBe(true);
+    const idx = getSearchIndex();
+    if (fault !== "observation") expect(idx.has(testMemory.id)).toBe(false);
+    expect(idx.has(testObs.id)).toBe(false);
+    expect(await dest.load({
+      ...input, memories: [{ ...testMemory, content: "replacement" }, archivedMemory],
+      observations: { [testSession.id]: [{ ...testObs, title: "replacement" }] },
+    })).toMatchObject({ success: true, memories: 0, observations: 0 });
+    expect(idx.has(testMemory.id)).toBe(true);
+    expect(idx.has(archivedMemory.id)).toBe(true);
+    expect(idx.sessionOf(testObs.id)).toBe(testSession.id);
+    expect(await get(KV.memories, testMemory.id)).toMatchObject({ content: testMemory.content });
+    expect(await get(KV.observations(testSession.id), testObs.id)).toMatchObject({ title: testObs.title });
+  });
+
   it("imports restored and ordinary access logs once each and skips existing logs", async () => {
     const dest = passiveStore();
     const log = { ...testAccessLog, memoryId: archivedMemory.id };

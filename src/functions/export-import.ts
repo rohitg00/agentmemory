@@ -1392,7 +1392,12 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
                   if (owner === null) await saveLocation(o.id);
                   return;
                 }
-              } else if (!isCaptureKey(o.captureKey) || (!receipt && getSearchIndex().sessionOf(o.id) === sessionId)) return;
+              } else if (!isCaptureKey(o.captureKey)) {
+                // A prior import may have committed these rows without reaching indexRecords.
+                if (getSearchIndex().has(o.id)) return;
+                const owner = await lookupObservationSession(kv, o.id, { throwOnError: true });
+                if (owner !== null && owner !== sessionId) return;
+              } else if (!receipt && getSearchIndex().sessionOf(o.id) === sessionId) return;
             } else {
               await kv.set(KV.observations(sessionId), o.id, o);
               stats.observations++;
@@ -1558,6 +1563,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const existing = await kv.get<Memory>(KV.memories, memory.id);
             if (existing) {
               stats.skipped++;
+              if (existing.id === memory.id && existing.isLatest !== false && !getSearchIndex().has(memory.id)) {
+                memoryIdsToIndex.push(memory.id);
+              }
               return;
             }
           }
