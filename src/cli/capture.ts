@@ -69,7 +69,10 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
         try {
           mark = parseSentMark(JSON.parse(text));
         } catch {}
-        if (mark && retainSentOutcome(options.base, record.eventId, record.body, mark, { dir }) === "failed") return "retry";
+        if (mark) {
+          const saved = retainSentOutcome(options.base, record.eventId, record.body, mark, { dir });
+          if (saved === "failed" || (from >= 0 && saved === "skipped")) return "retry";
+        }
       }
       return outcome;
     }, { dir: target, replayRetained: from >= 0 });

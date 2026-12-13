@@ -227,6 +227,22 @@ describe("HTTP spool migration", () => {
     expect(spoolSummary(LAN, { dir: home })).toMatchObject({ records: 1, retained: 0 });
   });
 
+  it("keeps the recovery copy when a smaller limit prevents retaining the new acknowledgement", async () => {
+    vi.stubEnv("AGENTMEMORY_URL", HTTPS);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "1048576");
+    const mark = { bootId: "oldServer", durableAfterMs: 5000 };
+    expect(retainSent(LAN, "evt-large", { data: "x".repeat(20000) }, mark, { dir: home })).toBe(true);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    vi.stubGlobal("fetch", async () => Response.json({ ...mark, bootId: "newServer" }, { status: 202 }));
+    const options = { base: HTTPS, dirs: [home], args, log: vi.fn() };
+    await runCaptureCommand(options);
+    expect(spoolSummary(LAN, { dir: home }).records).toBe(1);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "1048576");
+    await runCaptureCommand(options);
+    expect(spoolSummary(LAN, { dir: home }).records).toBe(0);
+    expect(spoolSummary(HTTPS, { dir: home }).retained).toBe(1);
+  });
+
   it("requires an explicit secure destination and rejects malformed selectors without logging them", async () => {
     const calls = recordFetch();
     const log = vi.fn();

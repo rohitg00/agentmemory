@@ -77,6 +77,17 @@ describe("probeWorkerConnection", () => {
     }
   });
 
+  it.each([
+    [307, 200, "connected"],
+    [200, 308, "connected"],
+    [302, 401, "connected"],
+    [404, 301, "redirected"],
+    [307, 307, "redirected"],
+  ] as const)("handles livez %i and health %i as %s", async (livez, health, expected) => {
+    const fetchImpl = fakeFetch({ "/agentmemory/livez": livez, "/agentmemory/health": health });
+    expect(await probeWorkerConnection(base, { fetchImpl })).toBe(expected);
+  });
+
   it("reports unreachable when nothing answers", async () => {
     const fetchImpl = fakeFetch({});
     expect(await probeWorkerConnection(base, { timeoutMs: 500, fetchImpl })).toBe("unreachable");

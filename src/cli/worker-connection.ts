@@ -2,7 +2,7 @@ import { createConnection } from "node:net";
 
 export type WorkerConnection = "connected" | "engine-only" | "unrecognized" | "unreachable" | "redirected";
 
-export const REDIRECT_FIX = "Set AGENTMEMORY_URL to the final HTTPS or loopback endpoint.";
+export const REDIRECT_FIX = "Update --port to the final local port, or omit --port and set AGENTMEMORY_URL to the final HTTPS or loopback endpoint.";
 
 type FetchLike = (url: string, init: { redirect: "manual"; signal: AbortSignal; headers: Record<string, string> }) => Promise<{
   status: number;
@@ -57,9 +57,10 @@ export async function probeWorkerConnection(
     routeStatus(`${base}/agentmemory/health`, headers, timeoutMs, fetchImpl),
   ]);
   if (livez === null && health === null) return "unreachable";
-  if ([livez, health].some(status => status !== null && [301, 302, 303, 307, 308].includes(status))) return "redirected";
-  const answered = (status: number | null) => status !== null && status !== 404;
+  const redirected = (status: number | null) => status !== null && [301, 302, 303, 307, 308].includes(status);
+  const answered = (status: number | null) => status !== null && status !== 404 && !redirected(status);
   if (answered(livez) || answered(health)) return "connected";
+  if (redirected(livez) || redirected(health)) return "redirected";
   const busReachable = options.engineBusReachable
     ? await options.engineBusReachable().catch(() => false)
     : false;

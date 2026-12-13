@@ -308,12 +308,11 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
     },
     {
       id: "worker-not-connected",
-      message: "The server answers, but the agentmemory worker routes return 404.",
+      message: "The server answers, but the agentmemory worker could not be reached directly.",
       fixPreview: engineOnlyFix(),
       moreInfo:
-        "The REST port answers, but /agentmemory/livez and /agentmemory/health return 404. " +
-        "Only the agentmemory worker registers those routes, so the engine runs alone: status shows " +
-        "no version and no health, and the viewer is not served. Old Docker images from the legacy " +
+        "A redirect requires the final server address. If /agentmemory/livez and /agentmemory/health " +
+        "return 404, the engine may be running without the agentmemory worker. Old Docker images from the legacy " +
         "CLI Docker mode ran only the engine. Migration guide: " +
         ENGINE_ONLY_DOCKER_GUIDE,
       manualOnly: true,
