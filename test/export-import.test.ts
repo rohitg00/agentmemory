@@ -3197,6 +3197,86 @@ describe("Export/Import Functions", () => {
     expect(await dest.kv.count(KV.accessLog)).toBe(2);
   });
 
+  it.each(["same", "metadata", "clipped", "title", "concepts", "owner"])(
+    "keeps valid vectors across failed merge embeddings (%s)", async mode => {
+      const { sdk, kv, load, save } = passiveStore();
+      const vectors = new VectorIndex();
+      let batches = 0;
+      let unavailable = false;
+      setVectorIndex(vectors);
+      setEmbeddingProvider({
+        name: "test", dimensions: 2,
+        embed: async () => new Float32Array([1, 0]),
+        embedBatch: async texts => {
+          if (unavailable) throw Error("synthetic embedding failure");
+          batches++;
+          return texts.map(() => new Float32Array([1, 0]));
+        },
+      });
+      try {
+        const row = { ...testMemory, content: mode === "clipped" ? "x".repeat(16001) : "oldamber experiment" };
+        await load({ version: VERSION, exportedAt: row.createdAt, sessions: [], observations: {}, summaries: [], memories: [row] });
+        const input = JSON.parse(JSON.stringify(await save()));
+        const peer = input.memories[0];
+        if (mode === "metadata") peer.strength = 9;
+        if (mode === "clipped") peer.content += "outside";
+        if (mode === "title") peer.title = "another heading";
+        if (mode === "concepts") peer.concepts = ["different"];
+        if (mode === "owner") peer.sessionIds = ["ses_new"];
+        unavailable = true;
+        expect(await sdk.trigger("mem::import", { strategy: "merge", exportData: input })).toMatchObject({ memories: 1 });
+        unavailable = false;
+        const keep = ["same", "metadata", "clipped"].includes(mode);
+        expect(vectors.has(row.id)).toBe(keep);
+        const { rankMemoryIds } = await import("../src/functions/search.js");
+        expect((await rankMemoryIds("semanticfixturezz", 5)).ids).toEqual(keep ? [row.id] : []);
+        expect(await kv.get(KV.memories, row.id)).toMatchObject(peer);
+        for (let i = 0; i < 2; i++) expect(await load(input)).toMatchObject({ memories: 0 });
+        expect(vectors.get(row.id)?.sessionId).toBe(peer.sessionIds?.[0] ?? "memory");
+        expect(batches).toBe(keep ? 1 : 2);
+      } finally {
+        setVectorIndex(null);
+        setEmbeddingProvider(null);
+      }
+    },
+  );
+
+  it("repairs a failed vector refresh after merging a memory", async () => {
+    const { sdk, kv, load } = passiveStore();
+    const vectors = new VectorIndex();
+    const seen: string[] = [];
+    let fail = false;
+    setVectorIndex(vectors);
+    setEmbeddingProvider({
+      name: "test", dimensions: 2,
+      embed: async () => new Float32Array([1, 0]),
+      embedBatch: async texts => {
+        if (fail) throw Error("embedding temporarily unavailable");
+        seen.push(...texts);
+        return texts.map(t => new Float32Array(t.includes("new body") ? [0, 1] : [1, 0]));
+      },
+    });
+    try {
+      const input = { version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+        memories: [testMemory], summaries: [] };
+      expect(await load(input)).toMatchObject({ memories: 1 });
+      expect(vectors.get(testMemory.id)?.embedding).toEqual(new Float32Array([1, 0]));
+      fail = true;
+      const changed = { ...input, memories: [{ ...testMemory, content: "new body" }] };
+      expect(await sdk.trigger("mem::import", { strategy: "merge", exportData: changed })).toMatchObject({ memories: 1 });
+      expect(await kv.get(KV.memories, testMemory.id)).toMatchObject({ content: "new body" });
+      expect(vectors.has(testMemory.id)).toBe(false);
+      fail = false;
+      expect(await load(input)).toMatchObject({ memories: 0 });
+      expect(vectors.get(testMemory.id)?.embedding).toEqual(new Float32Array([0, 1]));
+      expect(await load(changed)).toMatchObject({ memories: 0 });
+      expect(seen).toEqual([expect.stringContaining(testMemory.content), expect.stringContaining("new body")]);
+    } finally {
+      setVectorIndex(null);
+      setEmbeddingProvider(null);
+    }
+  });
+
   it.each([false, true])("repairs a missing memory vector on skip from stored content (restored=%s)", async restored => {
     const { kv, load } = passiveStore();
     const vectors = new VectorIndex();

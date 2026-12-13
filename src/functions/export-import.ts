@@ -49,7 +49,7 @@ import {
   withObservationLocation,
   unindexObservationSession,
 } from "../state/obs-index.js";
-import { type StoredRestoration, updateMemoryLinks } from "../state/memory-utils.js";
+import { type StoredRestoration, observationEmbedText, updateMemoryLinks } from "../state/memory-utils.js";
 import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { CODEX_LIFECYCLE_V1, CODEX_LIFECYCLE_V2, VERSION } from "../version.js";
 import { isDeepStrictEqual } from "node:util";
@@ -81,6 +81,8 @@ import { recordAudit } from "./audit.js";
 import {
   indexRecords,
   needsMemoryIndexing,
+  clipEmbedInput,
+  getVectorIndex,
   getSearchIndex,
   vectorIndexRemove,
   flushIndexSave,
@@ -1575,6 +1577,16 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               return;
             }
           }
+          // Preserve an existing vector if merge only changes metadata. Compare
+          // the same clipped input and session used by deferred publication.
+          const vector = strategy === "merge" ? getVectorIndex()?.get(memory.id) : undefined;
+          const prior = vector ? await kv.get<Memory>(KV.memories, memory.id) : null;
+          const embedText = (row: Memory) => clipEmbedInput(observationEmbedText({
+            title: row.title, concepts: row.concepts, narrative: row.content,
+          }));
+          const sessionId = Array.isArray(memory.sessionIds) ? memory.sessionIds[0] ?? "memory" : "memory";
+          const keepVector = vector && prior && prior.id === memory.id &&
+            vector.sessionId === sessionId && embedText(prior) === embedText(memory);
           // Older exports + hand-edited dumps can omit this field.
           await kv.set(KV.memories, memory.id, {
             ...memory, sessionIds: Array.isArray(memory.sessionIds) ? memory.sessionIds : [],
@@ -1584,7 +1596,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           updateMemoryLinks(state, memory);
           if (memory.supersedes?.length) recheckRestoredChains = true;
           if (memory.isLatest === false) unindexMemory(memory.id);
-          else memoryIdsToIndex.push(memory.id);
+          else {
+            if (strategy === "merge" && !keepVector) vectorIndexRemove(memory.id);
+            memoryIdsToIndex.push(memory.id);
+          }
         });
         // A forget must not finish before the restored memory's last access-log write.
         await runChunked(restoredLogs, importAccessLog);
