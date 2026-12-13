@@ -44,15 +44,6 @@ export function setHybridRanker(fn: HybridRanker | null): void {
   hybridRanker = fn
 }
 
-// Dedupes the lazy cold-start rebuild kicked off from the mem::search
-// request path. A full rebuildIndex walks every observation across every
-// session, so N concurrent queries against an empty index would each
-// launch their own rebuild and saturate the engine invocation pool. The
-// first query with an empty index starts one rebuild and shares its
-// promise; concurrent queries await the same rebuild instead of spawning
-// duplicates. The boot-time rebuild in index.ts is unaffected.
-let rebuildPromise: Promise<number> | null = null
-
 let memoryIndexReady = false
 export function isMemoryIndexReady(): boolean {
   return memoryIndexReady
@@ -74,6 +65,27 @@ export function markKeywordRebuildPending(): void {
 }
 export function isKeywordRebuildInProgress(): boolean {
   return keywordRebuildPending || keywordRebuildsRunning > 0
+}
+
+// REST is live before boot has restored the keyword index. Share one bounded
+// wait across readers so a stuck startup cannot accumulate abandoned queries.
+let keywordReaders: { ready: Promise<void>; release: () => void } | undefined
+
+export function pendingKeywordRebuild(): Promise<void> | undefined {
+  if (!isKeywordRebuildInProgress()) return
+  if (!keywordReaders) {
+    let release!: () => void
+    const ready = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        keywordReaders = undefined
+        reject(new Error('Search index is still rebuilding. Retry the query shortly.'))
+      }, 10_000)
+      timer.unref?.()
+      release = () => { clearTimeout(timer); resolve() }
+    })
+    keywordReaders = { ready, release }
+  }
+  return keywordReaders.ready
 }
 
 let pendingVectorBackfill = 0
@@ -620,6 +632,10 @@ export async function rebuildKeywordIndex(
     keywordRebuildsRunning--
     keywordRebuildPending = false
     keywordRebuildEpoch++
+    if (keywordRebuildsRunning === 0) {
+      keywordReaders?.release()
+      keywordReaders = undefined
+    }
   }
 }
 
@@ -1085,26 +1101,19 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         tokenBudget = data.token_budget
       }
 
-      if (idx.size === 0) {
-        // Share one rebuild across concurrent cold-start queries so they
-        // don't each walk the whole corpus and saturate the pool.
-        if (!rebuildPromise) {
-          rebuildPromise = rebuildKeywordIndex(kv)
-            .then((result) => {
-              logger.info('Search index rebuilt', { entries: result.documents })
-              return result.documents
-            })
-            .catch((err) => {
-              logger.warn('Index rebuild failed', {
-                error: err instanceof Error ? err.message : String(err),
-              })
-              return 0
-            })
-            .finally(() => {
-              rebuildPromise = null
-            })
+      const pending = pendingKeywordRebuild()
+      if (pending) {
+        await pending
+      } else if (idx.size === 0) {
+        // Starting the scan marks it running before any other reader can enter.
+        try {
+          const result = await rebuildKeywordIndex(kv)
+          logger.info('Search index rebuilt', { entries: result.documents })
+        } catch (err) {
+          logger.warn('Index rebuild failed', {
+            error: err instanceof Error ? err.message : String(err),
+          })
         }
-        await rebuildPromise
       }
 
       // Legacy entries and session-derived scopes still need post-ranking checks.

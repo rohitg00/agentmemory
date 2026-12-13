@@ -27,7 +27,7 @@ import { logger } from "../logger.js";
 import { withoutObservationSource } from "./observation-source.js";
 import { getCounters } from "../telemetry/setup.js";
 import { memoryToObservation } from "../state/memory-utils.js";
-import { getSearchIndex } from "./search.js";
+import { getSearchIndex, pendingKeywordRebuild } from "./search.js";
 
 export interface RecentSearch {
   sessionId: string;
@@ -211,6 +211,8 @@ export function registerSmartSearchFunction(
         if ("content" in record && record.project !== undefined) return record.project === project;
         return (await read<{ project?: string }>(KV.sessions, sessionId))?.project === project;
       };
+      const pending = pendingKeywordRebuild();
+      if (pending) await pending;
       const hybridRequest: HybridSearchRequest = { accepts: getSearchIndex().scopeFilter(project, filterAgentId) };
       const [hybridResults, lessons] = await Promise.all([
         searchFn(data.query, overFetchLimit, targetLayer, authorizeGraph, hybridRequest),
