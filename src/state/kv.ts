@@ -165,6 +165,10 @@ export class StateKV {
     const orderedWrite = () => {
       if (allowDelete || (scope !== KV.memories && scope !== KV.archivedMemories)) return backendWrite()
       return withReentrantKeyedLock('mem:remember', async () => {
+        // A restored body can be absent while forget is still removing its access log and facets.
+        if ((await this.get<{ state: string }>(KV.restoredMemoryStates, key))?.state === 'deleting') {
+          throw new Error('Codex memory deletion is incomplete; retry the forget')
+        }
         const conflictScope = scope === KV.memories ? KV.archivedMemories : KV.memories
         if (await this.get(conflictScope, key)) throw new Error('Cannot write a memory in both active and archived state')
         return backendWrite()

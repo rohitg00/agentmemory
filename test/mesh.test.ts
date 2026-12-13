@@ -410,6 +410,33 @@ describe("Mesh Functions", () => {
   });
 
   describe("mesh-receive", () => {
+    it("blocks mesh resurrection while restored memory cleanup is pending", async () => {
+      const { StateKV } = await import("../src/state/kv.js");
+      const { getSearchIndex } = await import("../src/functions/search.js");
+      const id = "mem_mesh_pending";
+      const memory = {
+        id, createdAt: "2026-03-01T00:00:00Z", updatedAt: "2026-03-02T00:00:00Z",
+        type: "pattern", title: "Mesh retry", content: "original", concepts: [], files: [],
+        sessionIds: [], strength: 5, version: 1, isLatest: true,
+      };
+      sdk.registerFunction("state::get", ({ scope, key }: { scope: string; key: string }) => kv.get(scope, key));
+      sdk.registerFunction("state::set", ({ scope, key, value }: { scope: string; key: string; value: unknown }) =>
+        kv.set(scope, key, value));
+      sdk.registerFunction("state::delete", ({ scope, key }: { scope: string; key: string }) => kv.delete(scope, key));
+      const state = new StateKV(sdk as never);
+      registerMeshFunction(sdk as never, state);
+      await kv.set(KV.restoredMemoryStates, id, { state: "deleting", id });
+      const receive = () => sdk.trigger("mem::mesh-receive", { memories: [memory] });
+      await expect(receive()).rejects.toThrow(/deletion is incomplete/);
+      expect(await kv.get(KV.memories, id)).toBeNull();
+      expect(getSearchIndex().has(id)).toBe(false);
+      await state.delete(KV.memories, id);
+      await kv.delete(KV.restoredMemoryStates, id);
+      expect(await receive()).toMatchObject({ success: true, accepted: 1 });
+      expect(await kv.get(KV.memories, id)).toEqual(memory);
+      expect(getSearchIndex().has(id)).toBe(true);
+    });
+
     it("accepts new memories", async () => {
       const mem: Memory = {
         id: "mem_1",
