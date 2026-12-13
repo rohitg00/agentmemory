@@ -17,36 +17,43 @@ async function readPageEdges(
   resumeSample?: () => Promise<void>,
 ) {
   const deferred = new Map<string, string>();
-  async function readPage(nodeId: string, cursor: string | undefined, limit: number) {
-    const page = await reader.posting("adjacency", nodeId, { cursor, limit });
-    for (const id of page.ids) {
+  async function readEdges(edgeIds: Iterable<string>) {
+    for (const id of edgeIds) {
       if (edges.has(id)) continue;
       if (resumeSample && reader.remainingReads <= ids.size) return;
       const edge = await reader.getEdge(id);
       if (!edge || edge.stale || edge.isLatest === false || (resumeSample && edge.sourceNodeId === edge.targetNodeId)) continue;
       if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) edges.set(id, edge);
     }
-    return page.cursor ?? undefined;
   }
 
   if (resumeSample) {
-    // Probe each node before a hub's neighbors can crowd out the rest of the page.
+    // A link seen at both ends is on the page. Defer single hits until the sample resumes.
+    const probes = new Set<string>();
     for (const nodeId of ids) {
-      if (reader.exhausted || reader.remainingReads <= ids.size + 1) return;
-      const cursor = await readPage(nodeId, undefined, 1);
-      if (cursor) deferred.set(nodeId, cursor);
+      if (reader.exhausted || reader.remainingReads <= ids.size + 1) break;
+      const page = await reader.posting("adjacency", nodeId, { limit: 1 });
+      const [id] = page.ids;
+      if (id) {
+        if (probes.has(id)) await readEdges(page.ids);
+        else probes.add(id);
+      }
+      if (page.cursor) deferred.set(nodeId, page.cursor);
     }
     if (!edges.size) {
       await resumeSample();
       if (edges.size) return;
     }
+    await readEdges(probes);
   }
   for (const nodeId of resumeSample ? deferred.keys() : ids) {
     let cursor = deferred.get(nodeId);
     do {
       const limit = resumeSample ? Math.min(64, reader.remainingReads - ids.size - 1) : 64;
       if (limit < 1 || reader.exhausted) return;
-      cursor = await readPage(nodeId, cursor, limit);
+      const page = await reader.posting("adjacency", nodeId, { cursor, limit });
+      await readEdges(page.ids);
+      cursor = page.cursor ?? undefined;
     } while (cursor);
   }
 }
