@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- [Terminal plugins and extensions](https://github.com/rohitg00/agentmemory/blob/main/docs/plugins/terminal.md) let you save a project decision in Grok Build TUI, Kimi Code CLI, Qwen Code or legacy Gemini CLI and recall it in another client. Installation leaves background capture off (#1974).
 - Local agents, cloud workers and scheduled bots can share project records over HTTP or MCP, with private and team scopes, leased jobs and separate workspace permissions (#1956, #1957, #1958).
 - In the [cross-language handoff](https://github.com/rohitg00/agentmemory/tree/main/examples/workers), Python saves a decision, Go finds it after a restart and Rust reads it by ID (#1959).
 - Workspace search can combine lexical and vector results and return supporting passages. Personal recall previews keep matching paths, commands and quoted phrases in view (#1955, #1959).
@@ -32,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Documentation
 
+- Each client in the [agent directory](https://www.agent-memory.dev/agents) now has a shareable setup guide. Tools can read the same instructions in [Markdown](https://www.agent-memory.dev/agents.md) or [JSON](https://www.agent-memory.dev/agents.json) (#1974).
 - Added [agent workflows](https://github.com/rohitg00/agentmemory/blob/main/INSTALL_FOR_AGENTS.md), the [workspace skill](https://github.com/rohitg00/agentmemory/blob/main/plugin/skills/agentmemory-workspaces/SKILL.md), Docker Sandbox instructions, research articles and an interactive benchmark explorer (#1933, #1918, #1963, #1972).
 
 ## [0.9.35] — 2026-12-06
