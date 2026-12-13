@@ -142,20 +142,40 @@ describe("Compose control client output", () => {
     }
   });
 
-  it("bounds the whole call by a short timeout while Compose is busy with another operation", async () => {
-    const register = ((_url: string) => ({
-      getConnectionState: () => "connected",
-      getFatalError: () => null,
-      trigger: ({ timeoutMs }: { timeoutMs: number }) =>
-        new Promise((_resolve, reject) => setTimeout(() => reject(new Error("TIMEOUT")), timeoutMs)),
-      shutdown: async () => {},
-    })) as unknown as Parameters<typeof composeCall>[1];
-    const startedAt = Date.now();
-    await expect(composeCall(
-      { engineUrl: "ws://127.0.0.1:1", namespace: "n", functionId: "compose::status", file: "/tmp/f.yaml", timeoutMs: 200 },
-      register,
-    )).rejects.toThrow("TIMEOUT");
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  it.each([
+    { connectAt: Infinity, attempts: [], error: "Could not connect" },
+    { connectAt: 100, attempts: [125], error: "busy" },
+    { connectAt: 0, attempts: [225, 75], error: "TIMEOUT" },
+  ])("shares one deadline across connection and retries (connect at $connectAt ms)", async ({ connectAt, attempts, error }) => {
+    vi.useFakeTimers();
+    try {
+      const start = performance.now();
+      const budgets: number[] = [];
+      const shutdown = vi.fn(async () => {});
+      const register = (() => ({
+        getConnectionState: () => performance.now() - start >= connectAt ? "connected" : "connecting",
+        getFatalError: () => null,
+        trigger: async ({ timeoutMs }: { timeoutMs: number }) => {
+          budgets.push(timeoutMs);
+          if (budgets.length === 1) throw new Error("busy");
+          await new Promise((resolve) => setTimeout(resolve, timeoutMs));
+          throw new Error("TIMEOUT");
+        },
+        shutdown,
+      })) as unknown as Parameters<typeof composeCall>[1];
+      const call = composeCall(
+        { engineUrl: "ws://127.0.0.1:1", namespace: "n", functionId: "compose::status", file: "/tmp/f.yaml", timeoutMs: 225 },
+        register,
+      );
+      const failure = expect(call).rejects.toThrow(error);
+      await vi.runAllTimersAsync();
+      await failure;
+      expect(budgets).toEqual(attempts);
+      expect(performance.now() - start).toBe(225);
+      expect(shutdown).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("restores console.debug after overlapping calls finish in any order", async () => {
