@@ -77,6 +77,21 @@ describe("SearchIndex", () => {
     expect(index.search("src/middleware/auth.ts")).toEqual([]);
   });
 
+  it("ranks an exact basename ahead of a shorter dotted completion without hiding it", () => {
+    const common = { title: "", subtitle: "", concepts: [], facts: [], files: [] };
+    index.add(makeObs({ ...common, id: "prefix", narrative: "auth.tsx" }), "memory", "ui");
+    index.add(makeObs({
+      ...common, id: "path", narrative: "Detailed change notes ".repeat(80), files: ["src/auth.ts"],
+    }), "memory", "api");
+    const hits = index.search("auth.ts");
+    expect(hits.map(h => h.obsId)).toEqual(["path", "prefix"]);
+    expect(hits[0].score).toBeGreaterThan(hits[1].score);
+    expect(index.search("auth.ts", 1)[0].obsId).toBe("path");
+    expect(index.search("auth.ts", 1, "memory", index.scopeFilter("ui"))[0].obsId).toBe("prefix");
+    expect(index.search("other/auth.ts")).toEqual([]);
+    expect(SearchIndex.deserialize(index.serialize()).search("auth.ts")).toEqual(hits);
+  });
+
   it("keeps bare dotted prefixes searchable when a different project has a matching filename", () => {
     const queries = ["api.users", "express.j", ".env", "foo.ba"];
     index.add(makeObs({ narrative: "api.users.get express.js .env.local foo.bar", files: [] }), "memory", "app");
@@ -167,6 +182,28 @@ describe("SearchIndex", () => {
     }
     index.remove("obs_1");
     expect(index.search("worker.ts")).toEqual([]);
+  });
+
+  it("finds a Windows path ending in a period in a v3 snapshot without matching other directories", () => {
+    const rows = [
+      ["jobs", "src\\jobs\\worker.ts."],
+      ["other", "src\\otherjobs\\worker.ts."],
+      ["extension", "src\\jobs\\worker.tsx."],
+    ];
+    index.restoreFrom(SearchIndex.deserialize(JSON.stringify({
+      v: 3,
+      entries: rows.map(([id]) => [id, { obsId: id, sessionId: "ses", termCount: 1 }]),
+      inverted: rows.map(([id, term]) => [term, [id]]),
+      docTerms: rows.map(([id, term]) => [id, [[term, 1]]]),
+      totalDocLength: rows.length,
+    })));
+    for (const query of ["src\\jobs\\worker.ts.", "src/jobs/worker.ts", "jobs/worker.ts"]) {
+      expect(index.search(query).map(hit => hit.obsId), query).toEqual(["jobs"]);
+    }
+    expect(index.search("worker.ts").map(hit => hit.obsId).sort()).toEqual(["jobs", "other"]);
+    index.remove("jobs");
+    expect(index.search("jobs/worker.ts")).toEqual([]);
+    expect(SearchIndex.deserialize(index.serialize()).search("worker.ts").map(hit => hit.obsId)).toEqual(["other"]);
   });
 
   it("ignores trailing periods on single terms and keeps interior dots", () => {

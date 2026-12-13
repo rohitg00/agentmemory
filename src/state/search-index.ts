@@ -24,15 +24,19 @@ function fileName(term: string): string {
   return term.slice(Math.max(term.lastIndexOf("/"), term.lastIndexOf("\\")) + 1);
 }
 
+function stripTrailingPeriods(raw: string): string {
+  let end = raw.length;
+  while (end && raw[end - 1] === ".") end--;
+  return raw.slice(0, end);
+}
+
 function splitTokens(text: string, query: boolean): string[] {
   const cleaned = text.replace(TOKEN_SEPARATORS, " ");
   if (!cleaned.includes(".")) return cleaned.split(/[\s-]+/);
   const tokens = cleaned.split(/\s+/);
   const out: string[] = [];
   for (const raw of tokens) {
-    let end = raw.length;
-    while (end && raw[end - 1] === ".") end--;
-    const word = raw.slice(0, end);
+    const word = stripTrailingPeriods(raw);
     if (FILE_TERM.test(word)) {
       const normalized = word.replaceAll("\\", "/").replace(/^-+/, "");
       out.push(query && normalized.startsWith("./") ? normalized.slice(2) : normalized);
@@ -234,7 +238,7 @@ export class SearchIndex {
           postingList.delete(id);
           if (postingList.size === 0) {
             this.invertedIndex.delete(term);
-            const name = fileName(term);
+            const name = fileName(this.pathKey(term));
             const paths = this.pathsByName.get(name);
             if (paths === term || (paths instanceof Set && paths.delete(term) && !paths.size)) {
               this.pathsByName.delete(name);
@@ -304,28 +308,36 @@ export class SearchIndex {
     const scores = new Map<string, number>();
 
     const idf = (df: number) => Math.log((N - df + 0.5) / (df + 0.5) + 1);
-    const scoreMatch = (obsId: string, tf: number, termWeight: number): void => {
+    const scoreMatch = (obsId: string, tf: number, termWeight: number, literalFile = false): void => {
       const entry = this.entries.get(obsId)!;
       if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, entry.layer)) return;
       const denominator = tf + this.k1 * (1 - this.b + this.b * (entry.termCount / avgDocLen));
       const normalized = tf * (this.k1 + 1) / denominator;
-      scores.set(obsId, (scores.get(obsId) ?? 0) + termWeight * normalized);
+      // BM25's term frequency factor is bounded by k1 + 1. For a filename
+      // lookup, one literal hit must beat even a much shorter completion.
+      const relevance = literalFile ? this.k1 + 1 + normalized : normalized;
+      scores.set(obsId, (scores.get(obsId) ?? 0) + termWeight * relevance);
     };
 
     for (const { term, weight } of queryTerms) {
+      const bareFile = queryTerms.length === 1 && FILE_TERM.test(term) && !term.includes("/");
       const matchingDocs = this.invertedIndex.get(term);
       if (matchingDocs) {
         const termWeight = idf(matchingDocs.size) * weight;
         for (const obsId of matchingDocs) {
-          scoreMatch(obsId, this.docTermCounts.get(obsId)?.get(term) ?? 0, termWeight);
+          scoreMatch(obsId, this.docTermCounts.get(obsId)?.get(term) ?? 0, termWeight, bareFile);
         }
       }
 
       const partialFrequencies = new Map<string, number>();
+      const basenameHits = bareFile ? new Set<string>() : undefined;
       for (const indexTerm of this.relatedTerms(term)) {
+        const basename = bareFile && fileName(this.pathKey(indexTerm)) === term;
         const obsIds = this.invertedIndex.get(indexTerm)!;
         for (const obsId of obsIds) {
           if (matchingDocs?.has(obsId)) continue;
+          if (basename) basenameHits!.add(obsId);
+          else if (basenameHits?.has(obsId)) continue;
           const tf = this.docTermCounts.get(obsId)?.get(indexTerm) ?? 0;
           partialFrequencies.set(obsId, Math.max(partialFrequencies.get(obsId) ?? 0, tf));
         }
@@ -335,7 +347,7 @@ export class SearchIndex {
       const partialDf = (matchingDocs?.size ?? 0) + partialFrequencies.size;
       const partialWeight = idf(partialDf) * 0.5 * weight;
       for (const [obsId, tf] of partialFrequencies) {
-        scoreMatch(obsId, tf, partialWeight);
+        scoreMatch(obsId, tf, partialWeight, basenameHits?.has(obsId));
       }
     }
 
@@ -491,9 +503,19 @@ export class SearchIndex {
     return out;
   }
 
+  private pathKey(term: string): string {
+    if (!this.legacyFileStems) return term;
+    const path = term.replaceAll("\\", "/");
+    // In v3 a trailing period prevented the extension from being stemmed.
+    if (!path.endsWith(".")) return path;
+    const literal = stripTrailingPeriods(path);
+    return FILE_TERM.test(literal) ? stem(literal) : path;
+  }
+
   private addPath(term: string): void {
-    const name = fileName(term);
-    if (name === term || !FILE_TERM.test(name)) return;
+    const path = this.pathKey(term);
+    const name = fileName(path);
+    if (name === path || !FILE_TERM.test(name)) return;
     const paths = this.pathsByName.get(name);
     if (!paths) this.pathsByName.set(name, term);
     else if (typeof paths === "string") this.pathsByName.set(name, new Set([paths, term]));
@@ -508,13 +530,12 @@ export class SearchIndex {
         const suffix = "/" + term;
         for (const path of typeof paths === "string" ? [paths] : paths) {
           if (path === term) continue;
-          const normalized = this.legacyFileStems ? path.replaceAll("\\", "/") : path;
+          const normalized = this.pathKey(path);
           if (normalized === term || normalized.endsWith(suffix)) yield path;
         }
       }
       // A matching path elsewhere must not suppress bare namespace prefixes.
-      // Legacy paths still need prefix lookup for sentence-final periods.
-      if (!this.legacyFileStems && term.includes("/")) return;
+      if (term.includes("/")) return;
     }
     const sorted = this.getSortedTerms();
     for (let i = this.lowerBound(sorted, term); i < sorted.length; i++) {
