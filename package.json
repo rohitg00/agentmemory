@@ -1,6 +1,6 @@
 {
   "name": "@agentmemory/agentmemory",
-  "version": "0.9.35",
+  "version": "0.9.36",
   "description": "Persistent memory for AI coding agents. Capture sessions, store searchable memories and lessons, and recall them through native integrations, MCP, REST, or hooks.",
   "type": "module",
   "main": "dist/index.mjs",
