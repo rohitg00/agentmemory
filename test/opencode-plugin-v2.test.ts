@@ -262,6 +262,61 @@ describe("OpenCode V2 capture — hooks", () => {
     expect(h.posts.filter((p) => p === "context").length).toBeLessThanOrEqual(1);
     await h.cleanup();
   });
+  it("mantem o prefixo do sistema estavel e injeta enriquecimento na mensagem", async () => {
+    const h = await harness();
+    h.push({ type: "session.execution.started", data: { sessionID: SID }, id: "e", location: {}, created: 1 });
+    await h.drain();
+
+    const call = () => ({
+      sessionID: SID,
+      agent: "build",
+      model: { id: "m", providerID: "p" },
+      options: {},
+      system: [{ type: "text", text: "sys" }],
+      messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+      tools: {},
+    });
+
+    const warmup = call();
+    await h.fire("context", warmup);
+    const baseline = call();
+    await h.fire("context", baseline);
+    const prefix = baseline.system.map((part: any) => part.text);
+
+    await h.fireTool("execute.before", { tool: "read", sessionID: SID, input: { filePath: "C:/repos/a.ts" } });
+    const after = call();
+    await h.fire("context", after);
+
+    expect(after.system.map((part: any) => part.text)).toEqual(prefix);
+    const text = after.messages[0].content.map((part: any) => part.text ?? "").join("\n");
+    expect(text).toContain("<agentmemory-file-context>");
+    await h.cleanup();
+  });
+  it("nao refaz /context a cada prompt", async () => {
+    const h = await harness();
+    h.push({ type: "session.execution.started", data: { sessionID: SID }, id: "e", location: {}, created: 1 });
+    await h.drain();
+
+    const modelCall = () => ({
+      sessionID: SID,
+      agent: "build",
+      model: { id: "m", providerID: "p" },
+      options: {},
+      system: [{ type: "text", text: "sys" }],
+      messages: [],
+      tools: {},
+    });
+
+    await h.fire("prompt", { sessionID: SID, prompt: { text: "one", files: [] }, messageID: "p1" });
+    await h.fire("context", modelCall());
+    const first = h.posts.filter((p) => p === "context").length;
+
+    await h.fire("prompt", { sessionID: SID, prompt: { text: "two", files: [] }, messageID: "p2" });
+    await h.fire("context", modelCall());
+
+    expect(h.posts.filter((p) => p === "context").length).toBe(first);
+    await h.cleanup();
+  });
   it("registra o hook compaction e injeta memoria quando invocado", async () => {
     const h = await harness();
     expect(h.hooksOf["compaction"]).toBeDefined();
@@ -450,7 +505,7 @@ describe("plugin/opencode — forma do export", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
-  it("o caminho V1 continua devolvendo os 7 hooks", async () => {
+  it("o caminho V1 continua devolvendo os 8 hooks", async () => {
     const mod: any = await import(PLUGIN);
     const hooks = await mod.default.server({} as any);
     expect(Object.keys(hooks).sort()).toEqual(
@@ -459,6 +514,7 @@ describe("plugin/opencode — forma do export", () => {
         "chat.params",
         "config",
         "event",
+        "experimental.chat.messages.transform",
         "experimental.chat.system.transform",
         "experimental.session.compacting",
         "tool.execute.before",

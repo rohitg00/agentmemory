@@ -30,6 +30,16 @@ describe("OpenCode plugin auto-context injection", () => {
     expect(plugin).toMatch(/startContextCache\.delete\(sid\)/);
   });
 
+  it("injeta enriquecimento no stream de mensagens, nao no system prompt", () => {
+    expect(plugin).toMatch(/experimental\.chat\.messages\.transform/);
+    expect(plugin).toMatch(/agentmemory-file-context/);
+    const systemHook = plugin.slice(
+      plugin.indexOf('"experimental.chat.system.transform"'),
+      plugin.indexOf('"experimental.chat.messages.transform"'),
+    );
+    expect(systemHook).not.toMatch(/enrich_inject/);
+  });
+
   it("session.deleted clears the cache to avoid stale entries", () => {
     const deletedBlock = plugin.slice(plugin.indexOf("session.deleted"));
     expect(deletedBlock).toMatch(/startContextCache\.delete\(sid\)/);
