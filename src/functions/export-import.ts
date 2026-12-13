@@ -59,6 +59,7 @@ import {
   CODEX_TOOL_IMPORT_PENDING,
   codexHistoryCaptureKey,
   codexHistoryPreviewRevision,
+  codexHistoryReservations,
   codexToolImportDigest,
   codexImportRevision,
   firstCodexHistoryPrompt,
@@ -973,7 +974,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
           if (nativeHistory && rows.length > existing.length) {
-            historyImports.set(sessionId, Object.fromEntries(rows.map(row => [row.id, codexToolImportDigest([row])])));
+            historyImports.set(sessionId, codexHistoryReservations(rows,
+              retainedGraphResults.get(sessionId) ?? graphResultsToStore.get(sessionId) ?? []));
           }
           if (passive && rows.length) {
             const stored = storedSessions.get(sessionId);
@@ -1148,8 +1150,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             for (const marker of await kv.get<CodexSourceExclusion[]>(KV.codexSourceExclusions, id) ?? []) {
               delete reserved[marker.observationId];
             }
-            if (Object.keys(reserved).length !== rows.length ||
-                rows.some(row => reserved[row.id] !== codexToolImportDigest([row]))) {
+            const expected = codexHistoryReservations(rows, retainedGraphResults.get(id) ?? graphResultsToStore.get(id) ?? []);
+            if (!isDeepStrictEqual(reserved, expected)) {
               return { success: false, error: "Retry the incomplete Codex history with its original sources" };
             }
             historyImports.set(id, reserved);
@@ -1324,10 +1326,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         await runChunked([...sourceExclusionsToStore], ([id, rows]) => kv.set(KV.codexSourceExclusions, id, rows));
 
-        // Reserve the complete historical result set before exposing its session.
-        // An incomplete set of original rows cannot be exported with these results.
-        await runChunked([...graphResultsToStore], ([id, rows]) => kv.set(KV.codexGraphResults, id, rows));
-
         await runChunked(importData.sessions, async (session) => {
           const pending = historyImports.get(session.id);
           if (strategy === "skip" && storedSessions.has(session.id)) {
@@ -1360,6 +1358,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             ...(session.agentId ? { agentId: session.agentId } : {}),
           }).catch(() => {});
         });
+
+        // The header reserves the complete source set and its graph evidence before either is stored.
+        await runChunked([...graphResultsToStore], ([id, rows]) => kv.set(KV.codexGraphResults, id, rows));
 
         for (const [sessionId, obs] of plannedObservations) {
           const passive = importedSessions.get(sessionId)?.codexNativeCapture && !codexLifecycle.historySessions.has(sessionId);

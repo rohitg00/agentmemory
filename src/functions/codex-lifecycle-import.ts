@@ -267,6 +267,17 @@ export function codexToolImportDigest(rows: readonly CompressedObservation[], pr
   return digest(preview !== undefined ? hashes + ":" + preview : hashes);
 }
 
+export function codexHistoryReservations(
+  rows: readonly CompressedObservation[], progress: readonly CodexGraphObservationResult[],
+): Record<string, string> {
+  const results = new Map(progress.map(result => [result.id, result]));
+  return Object.fromEntries(rows.map(row => {
+    const graph = results.get(row.id);
+    const source = codexToolImportDigest([row]);
+    return [row.id, graph ? source + ":" + digest(stableStringify(graph)) : source];
+  }));
+}
+
 export function codexImportRevision(data: ExportData): string {
   // Source order is immaterial to the pending row set. Keep the companion
   // records and every original field in the proof.

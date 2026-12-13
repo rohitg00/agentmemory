@@ -4436,6 +4436,45 @@ describe("Codex native text history", () => {
     graphObservationResults: { [sessionId]: [graphResult] },
   };
 
+  it.each([KV.sessions, KV.codexGraphResults])("reserves native rows and progress together before writing %s", async failed => {
+    const s = sessionForgetStore();
+    const pair = { ...graphBackup, sessions: [{ ...graphBackup.sessions[0], observationCount: 2 }],
+      observations: { [sessionId]: [original, kept] } };
+    const set = s.kv.set;
+    const write = vi.spyOn(s.kv, "set").mockImplementation(async (scope, id, data) => {
+      if (scope === failed && id === sessionId) throw Error("interrupted history");
+      return set(scope, id, data);
+    });
+    try { await expect(s.load(pair)).rejects.toThrow("interrupted history"); }
+    finally { write.mockRestore(); }
+    expect(await s.kv.get(KV.codexGraphResults, sessionId)).toBeNull();
+    const header = await s.kv.get(KV.sessions, sessionId);
+    const retry = sessionForgetStore(s.kv);
+    if (failed === KV.sessions) {
+      expect(header).toBeNull();
+    } else {
+      expect(header).toMatchObject({ codexHistoryImportPending: { [original.id]: expect.any(String), [kept.id]: expect.any(String) } });
+      expect(await retry.save()).toMatchObject({ success: false });
+      for (const input of [
+        { ...pair, observations: { [sessionId]: [original, { ...kept, title: "changed" }] } },
+        { ...pair, graphObservationResults: { [sessionId]: [{ ...graphResult, completedAt: "2026-11-03T05:03:02Z" }] } },
+        { ...backup, sessions: [{ ...session, observationCount: 2 }], observations: pair.observations },
+      ]) {
+        expect(await retry.load({ ...input, memories: [decoy] })).toMatchObject({ success: false });
+        expect(await s.kv.get(KV.sessions, sessionId)).toEqual(header);
+        expect(await s.kv.get(KV.codexGraphResults, sessionId)).toBeNull();
+        expect(await s.kv.get(KV.memories, decoy.id)).toBeNull();
+      }
+    }
+    expect(await s.kv.count(KV.observations(sessionId))).toBe(0);
+    expect(await retry.load(pair)).toMatchObject({ success: true, observations: 2 });
+    expect(await retry.load(pair)).toMatchObject({ success: true, observations: 0 });
+    const saved = await retry.save();
+    expect(saved.observations).toEqual(pair.observations);
+    expect(saved.graphObservationResults[sessionId]).toEqual([{ ...graphResult, importedGraphVerified: false }]);
+    expect(await sessionForgetStore().load(saved)).toMatchObject({ success: true, observations: 2 });
+  });
+
   it.each([original.id, undefined])("preserves a historical graph result and forgets it (cursor %s)", async (cursor) => {
     const narrowed = {
       ...graphBackup,
