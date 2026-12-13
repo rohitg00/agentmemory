@@ -88,35 +88,46 @@ describe("bounded graph query surfaces", () => {
   });
 
   it.each([
-    { nodes: 252, loops: 250 },
-    { nodes: 500, loops: 350 },
-    { nodes: 512, loops: 200 },
-  ])("finds the oldest link among $nodes nodes and $loops newer self-loops", async ({ nodes, loops }) => {
+    { nodes: 252, loops: 250, missing: false },
+    { nodes: 500, loops: 350, missing: false },
+    { nodes: 501, loops: 350, missing: true },
+    { nodes: 512, loops: 200, missing: false },
+  ])("finds the oldest link among $nodes nodes and $loops newer self-loops", async ({ nodes, loops, missing }) => {
     const { kv, calls } = await setup();
-    for (let i = 0; i < nodes; i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
+    if (missing) await kv.set(KV.graphNodes, "outside", node("outside"));
+    for (let i = 0; i < nodes - Number(missing); i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
     await kv.set(KV.graphEdges, "live", edge("live", "n0", "n1"));
     for (let i = 0; i < loops; i++) {
       const id = `n${i + 2}`;
       await kv.set(KV.graphEdges, `loop-${i}`, edge(`loop-${i}`, id, id));
     }
+    if (missing) await kv.set(KV.graphEdges, "missing", edge("missing", "gone-a", "gone-b"));
 
     calls.length = 0;
     const result = await queryGraphIndex(kv, { overview: true, limit: 500 });
-    expect(result).toMatchObject({ totalNodes: nodes, totalEdges: loops + 1, truncated: true });
+    expect(result).toMatchObject({ totalNodes: nodes, totalEdges: loops + 1 + Number(missing), truncated: true });
     expect(result.nodes).toHaveLength(Math.min(500, nodes));
     expect(result.edges.map(row => row.id)).toEqual(["live"]);
     expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
   });
 
-  it("resumes the edge sample past stale endpoints when the node page is isolated", async () => {
+  it.each([
+    { staleEdges: 150, staleSource: true, dangling: 0 },
+    { staleEdges: 150, staleSource: false, dangling: 0 },
+    { staleEdges: 150, staleSource: true, dangling: 500 },
+    { staleEdges: 250, staleSource: true, dangling: 0 },
+  ])("previews $staleEdges stale targets, $dangling dangling edges, stale sources: $staleSource", async ({ staleEdges, staleSource, dangling }) => {
     const { kv, calls } = await setup();
+    for (let i = 0; i < dangling; i++) {
+      await kv.set(KV.graphEdges, `d${i}`, edge(`d${i}`, "i499", `missing${i}`));
+    }
     for (let i = 0; i < 500; i++) {
       const left = `a${i}`, right = `b${i}`;
       await kv.set(KV.graphNodes, left, node(left));
       await kv.set(KV.graphNodes, right, node(right));
       await kv.set(KV.graphEdges, `e${i}`, edge(`e${i}`, left, right));
-      if (i >= 350) {
-        await kv.set(KV.graphNodes, left, node(left, left, { stale: true }));
+      if (i >= 500 - staleEdges) {
+        if (staleSource) await kv.set(KV.graphNodes, left, node(left, left, { stale: true }));
         await kv.set(KV.graphNodes, right, node(right, right, { stale: true }));
       }
     }
@@ -124,11 +135,34 @@ describe("bounded graph query surfaces", () => {
 
     calls.length = 0;
     const result = await queryGraphIndex(kv, { overview: true, limit: 500 });
-    expect(result.edges.map(row => row.id)).toContain("e349");
-    expect(result.edges).toHaveLength(100);
     const ids = new Set(result.nodes.map(row => row.id));
-    expect(result.edges.every(row => ids.has(row.sourceNodeId) && ids.has(row.targetNodeId))).toBe(true);
-    expect(ids.size).toBe(200);
+    if (staleEdges === 250) {
+      expect(result.edges).toEqual([]);
+      expect(ids.size).toBe(500);
+      expect(result.nodes.every(row => row.id.startsWith("i"))).toBe(true);
+    } else {
+      expect(result.edges).toHaveLength(100);
+      expect(result.edges.map(row => row.id)).toContain("e349");
+      expect(ids.size).toBe(200);
+      expect(result.edges.every(row => ids.has(row.sourceNodeId) && ids.has(row.targetNodeId))).toBe(true);
+    }
+    expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
+  });
+
+  it("does not let one high-degree fallback node consume the remaining edge sample", async () => {
+    const { kv, calls } = await setup();
+    for (const id of ["left", "right"]) await kv.set(KV.graphNodes, id, node(id));
+    for (let i = 0; i < 500; i++) {
+      await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
+      await kv.set(KV.graphEdges, `d${i}`, edge(`d${i}`, "n499", `missing${i}`));
+    }
+    await kv.set(KV.graphEdges, "live", edge("live", "left", "right"));
+    for (let i = 0; i < 180; i++) await kv.set(KV.graphEdges, `loop${i}`, edge(`loop${i}`, `n${i}`, `n${i}`));
+
+    calls.length = 0;
+    const result = await queryGraphIndex(kv, { overview: true });
+    expect(result.edges.map(row => row.id)).toEqual(["live"]);
+    expect(result.nodes.map(row => row.id).sort()).toEqual(["left", "right"]);
     expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
   });
 

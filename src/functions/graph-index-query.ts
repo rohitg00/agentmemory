@@ -12,7 +12,10 @@ export interface IndexedGraphQuery {
   overview?: boolean;
 }
 
-async function readPageEdges(reader: GraphIndexReader, ids: Set<string>, edges: Map<string, GraphEdge>, overview: boolean) {
+async function readPageEdges(
+  reader: GraphIndexReader, ids: Set<string>, edges: Map<string, GraphEdge>,
+  overview: boolean, resumeSample?: () => Promise<void>,
+) {
   for (const nodeId of ids) {
     let cursor: string | undefined;
     do {
@@ -27,6 +30,11 @@ async function readPageEdges(reader: GraphIndexReader, ids: Set<string>, edges: 
         if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) edges.set(id, edge);
       }
       cursor = page.cursor ?? undefined;
+      if (cursor && !edges.size && resumeSample) {
+        await resumeSample();
+        if (edges.size) return;
+        resumeSample = undefined;
+      }
     } while (cursor && !reader.exhausted);
     if (reader.exhausted) break;
   }
@@ -38,12 +46,15 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
   let edgeCursor: string | undefined;
   const candidateLimit = Math.min(250, Math.max(64, limit));
   let candidatesLeft = candidateLimit;
+  const pageNodes = Math.min(limit, reader.status.nodes);
+  const nodePageReads = 1 + 2 * pageNodes;
+  const readsPerCandidate = 4;
 
   async function sampleEdges(fallbackReads: number) {
     do {
       // One inventory root, then at most a posting, edge and two endpoints per candidate.
       const sampleReads = reader.remainingReads - fallbackReads - 1;
-      const batch = Math.min(64, candidatesLeft, Math.floor(sampleReads / 4));
+      const batch = Math.min(64, candidatesLeft, Math.floor(sampleReads / readsPerCandidate));
       if (batch < 1) break;
       const page = await reader.posting("edges", "", { cursor: edgeCursor, limit: batch });
       candidatesLeft -= page.ids.length;
@@ -57,7 +68,14 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
           source ?? reader.getNode(edge.sourceNodeId),
           target ?? reader.getNode(edge.targetNodeId),
         ]);
-        if (!sourceNode || sourceNode.stale || !targetNode || targetNode.stale) continue;
+        if (!sourceNode || sourceNode.stale || !targetNode || targetNode.stale) {
+          // A missing pair earns one replacement candidate from the adjacency
+          // allowance. The node page must still fit if every candidate fails.
+          if (reader.status.nodes > limit && fallbackReads > nodePageReads) {
+            fallbackReads = Math.max(nodePageReads, fallbackReads - readsPerCandidate);
+          }
+          continue;
+        }
         nodes.set(sourceNode.id, sourceNode);
         nodes.set(targetNode.id, targetNode);
         edges.set(edge.id, edge);
@@ -68,10 +86,8 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
   }
 
   if (limit > 1 && reader.status.edges > 0) {
-    const pageNodes = Math.min(limit, reader.status.nodes);
-    // A sparse fallback needs the inventory root, a posting, record and adjacency
-    // root per node, plus room for one edge per node.
-    await sampleEdges(1 + 3 * pageNodes + Math.min(pageNodes, reader.status.edges));
+    const adjacencyReads = pageNodes + Math.min(pageNodes, reader.status.edges);
+    await sampleEdges(nodePageReads + adjacencyReads);
   }
 
   const pageIds = new Set<string>();
@@ -84,12 +100,13 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
   }
 
   if (!edges.size && pageIds.size > 1 && reader.status.edges > 0) {
-    await readPageEdges(reader, pageIds, edges, true);
-    if (!edges.size && edgeCursor && candidatesLeft > 0 && !reader.exhausted) {
-      // A full page of isolated records would displace endpoints from the remaining sample.
-      await sampleEdges(0);
-      if (edges.size && edgeCursor) return { nodes: [...nodes.values()], edges };
-    }
+    // Give the remaining sample a turn before following a long adjacency list.
+    const resumeSample = async () => {
+      if (edgeCursor && candidatesLeft > 0 && !reader.exhausted) await sampleEdges(pageIds.size);
+    };
+    await readPageEdges(reader, pageIds, edges, true, resumeSample);
+    if (!edges.size) await resumeSample();
+    if (nodes.size && edgeCursor) return { nodes: [...nodes.values()], edges };
   }
   for (const id of pageIds) {
     if (nodes.size >= limit || reader.exhausted) break;
