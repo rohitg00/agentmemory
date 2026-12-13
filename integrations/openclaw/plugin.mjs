@@ -238,7 +238,7 @@ function createClient(cfg, api) {
 
 const plugin = {
   id: "agentmemory",
-  name: "agentmemory",
+  name: "AgentMemory",
   description: "Shared cross-session memory via the local agentmemory server.",
   configSchema,
   register(api) {

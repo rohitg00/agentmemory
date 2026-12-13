@@ -29,6 +29,7 @@
   ],
   "files": [
     "plugin.mjs",
+    "assets/icon.png",
     "openclaw.plugin.json",
     "plugin.yaml",
     "README.md",

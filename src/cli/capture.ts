@@ -1,4 +1,5 @@
 import { drainSpool, parseSentMark, retainSentOutcome, sendOutcome, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
+import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
 import { CURL_AUTH_HEADER } from "../functions/status.js";
 
 interface CaptureCommandOptions {
@@ -34,10 +35,26 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   const json = options.args.includes("--json");
   const drain = options.args.includes("--drain");
   const output: Record<string, unknown> = {};
+  const from = options.args.indexOf("--from-url");
+  let spoolUrl = options.base;
+  if (from >= 0) {
+    const value = options.args[from + 1] ?? "";
+    let source: URL | undefined;
+    try { source = new URL(value); } catch {}
+    // The old HTTP address identifies a file only. Never use it as a request destination.
+    if (!source || !/^http:\/\//i.test(value) || source.username || source.password || /[?#\s]/.test(value) ||
+        isLoopbackUrl(value) || source.hostname === "0.0.0.0" || options.args.lastIndexOf("--from-url") !== from ||
+        !secretTransportAllowed(options.base) || process.env.AGENTMEMORY_URL?.replace(/\/+$/, "") !== options.base) {
+      const error = "Set AGENTMEMORY_URL to the new HTTPS or loopback endpoint and pass --from-url once with the old remote HTTP address, without credentials, query or fragment.";
+      log(json ? JSON.stringify({ error }) : error);
+      return 1;
+    }
+    spoolUrl = value;
+  }
   const [dir, ...earlierDirs] = options.dirs?.length ? options.dirs : [undefined];
 
   const drainDir = (target?: string): Promise<DrainResult> =>
-    drainSpool(options.base, async (record: SpoolRecord) => {
+    drainSpool(spoolUrl, async (record: SpoolRecord) => {
       const res = await fetch(`${options.base}/agentmemory/observe`, {
         redirect: "error",
         method: "POST",
@@ -61,9 +78,9 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   if (drain) output["drain"] = await drainDir(dir);
   for (const target of earlierDirs) {
     const drained = drain ? await drainDir(target) : undefined;
-    earlier.push({ drain: drained, spool: spoolSummary(options.base, { dir: target }) });
+    earlier.push({ drain: drained, spool: spoolSummary(spoolUrl, { dir: target }) });
   }
-  output["spool"] = spoolSummary(options.base, { dir });
+  output["spool"] = spoolSummary(spoolUrl, { dir });
   if (earlier.length > 0) output["earlierSpools"] = earlier;
   output["server"] = await serverCapture(options.base, options.secret);
 

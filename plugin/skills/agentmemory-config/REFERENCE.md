@@ -192,6 +192,8 @@ Commands:
   capture [--drain]  Show capture health: the local offline spool and the server
                      inbox (pending, retrying, dead letters). --drain sends
                      spooled observations now. --json for machine output.
+                     --from-url <old-http-url> selects a previous local spool
+                     after moving the same server to a secure AGENTMEMORY_URL.
   compression        Inspect pending or failed observation compression.
                      --session <id> or --project <name> selects the scope.
                      --agent-id <id> narrows it; --limit <N> bounds the batch.

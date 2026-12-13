@@ -12,6 +12,8 @@ import {
 } from "../src/secret-store.js";
 import { hookAuthHeaders, resolveHookEndpoint } from "../src/hooks/_endpoint.js";
 import { resetHandleForTests, resolveHandle } from "../src/mcp/rest-proxy.js";
+import { appendSpool, spoolSummary } from "../src/capture/spool.js";
+import { runCaptureCommand } from "../src/cli/capture.js";
 import { createPluginBridge } from "../src/mcp/plugin-bridge.js";
 import { FilesystemWatcher, secretTransportAllowed as watcherTransportAllowed } from "../integrations/filesystem-watcher/watcher.mjs";
 
@@ -168,14 +170,58 @@ describe("plugin bridge", () => {
   });
 });
 
+describe("HTTP spool migration", () => {
+  const args = ["--drain", "--from-url", LAN, "--json"];
+
+  it.each([HTTPS, LOOPBACK])("replays only the selected queue to %s", async base => {
+    vi.stubEnv("AGENTMEMORY_URL", base);
+    const other = "http://other.example:3111";
+    for (const url of [LAN, other]) {
+      appendSpool(url, "evt-00000001", { sessionId: "s", data: { id: "fixture" } }, "unreachable", { dir: home });
+    }
+    const calls = recordFetch();
+    const options = { base, secret: BEARER, dirs: [home], log: vi.fn() };
+    expect(await runCaptureCommand({ ...options, args: ["--from-url", LAN] })).toBe(0);
+    expect(spoolSummary(LAN, { dir: home }).records).toBe(1);
+    expect(await runCaptureCommand({ ...options, args })).toBe(0);
+    expect(calls.map(c => c.url)).toEqual([
+      base + "/agentmemory/capture?limit=20", base + "/agentmemory/observe", base + "/agentmemory/capture?limit=20",
+    ]);
+    expect(calls.every(c => c.auth === "Bearer " + BEARER)).toBe(true);
+    expect(spoolSummary(LAN, { dir: home }).records).toBe(0);
+    expect(spoolSummary(other, { dir: home }).records).toBe(1);
+  });
+
+  it("requires an explicit secure destination and rejects malformed selectors without logging them", async () => {
+    const calls = recordFetch();
+    const log = vi.fn();
+    for (const [base, configured, source] of [
+      [HTTPS, "", LAN], [LAN, LAN, LAN], [HTTPS, HTTPS, "http://private-value@example.test"],
+      [HTTPS, HTTPS, ""], [HTTPS, HTTPS, "http://localhost:3111"],
+    ]) {
+      vi.stubEnv("AGENTMEMORY_URL", configured);
+      expect(await runCaptureCommand({ base, args: ["--drain", "--from-url", source], log })).toBe(1);
+    }
+    expect(calls).toEqual([]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-value");
+  });
+});
+
 describe("filesystem watcher", () => {
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const event = { hookType: "post_tool_use", sessionId: "s", data: {} };
 
+  it.each(["", BEARER])("redacts malformed watcher URLs (secret %s)", secret => {
+    const bad = "http://user:private-value@[bad";
+    const create = () => new FilesystemWatcher({ baseUrl: bad, secret, logger });
+    expect(create).toThrow("invalid or insecure URL");
+    expect(create).not.toThrow("private-value");
+  });
+
   it("refuses to start with a secret and a plain-HTTP LAN URL", () => {
     const calls = recordFetch();
     expect(() => new FilesystemWatcher({ roots: [home], baseUrl: LAN, secret: BEARER, logger })).toThrow(
-      /Refusing to send memory data or credentials over plain HTTP to http:\/\/192\.168\.1\.231:47311/,
+      "invalid or insecure URL",
     );
     expect(calls).toEqual([]);
   });

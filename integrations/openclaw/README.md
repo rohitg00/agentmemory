@@ -1,4 +1,4 @@
-# agentmemory for OpenClaw
+# AgentMemory for OpenClaw
 
 The native plugin recalls relevant project memories before a turn and captures completed user/assistant conversations. It includes the shared AgentMemory skills. Start the AgentMemory backend before testing either capture or recall.
 

@@ -214,7 +214,7 @@ export class FilesystemWatcher {
     this.secret = resolveSecret(this.baseUrl, config.secret);
     if (!secretTransportAllowed(this.baseUrl)) {
       throw new Error(
-        `Refusing to send memory data or credentials over plain HTTP to ${new URL(this.baseUrl).origin}. ` +
+        "Refusing to send memory data or credentials to an invalid or insecure URL. " +
           "Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address " +
           "(for example an SSH tunnel to http://localhost:3111).",
       );
