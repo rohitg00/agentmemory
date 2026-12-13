@@ -75,7 +75,6 @@
 <p align="center">
   <a href="https://www.agent-memory.dev/demo.mp4">
     <picture>
-      <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="../website/public/demo-light-poster.jpg" />
       <source media="(prefers-reduced-motion: reduce)" srcset="../website/public/demo-poster.jpg" />
       <source media="(prefers-color-scheme: light)" srcset="../assets/demo-light.gif" />
       <img src="../assets/demo.gif" alt="demonstração do agentmemory" width="960" />

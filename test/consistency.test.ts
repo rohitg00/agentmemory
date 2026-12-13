@@ -63,6 +63,17 @@ describe("Consistency checks", () => {
     expect(readme).toMatch(toolResourcePattern);
   });
 
+  it("keeps motion and theme selection separate in every GitHub viewer preview", () => {
+    const guides = readdirSync(join(ROOT, "READMEs")).filter((name) => /^README\..+\.md$/.test(name));
+    for (const path of ["README.md", ...guides.map((name) => "READMEs/" + name)]) {
+      const pictures = readText(path).match(/<picture>[\s\S]*?<\/picture>/g) ?? [];
+      const tour = pictures.find((picture) => picture.includes("assets/demo.gif"));
+      // GitHub rewrites the entire query on sources that specify a color scheme.
+      const queries = Array.from(tour?.matchAll(/<source\b[^>]*\bmedia="([^"]+)"/g) ?? [], (m) => m[1]);
+      expect(queries, path).toEqual(["(prefers-reduced-motion: reduce)", "(prefers-color-scheme: light)"]);
+    }
+  });
+
   it("keeps translated setup guides on authenticated health and the shared tool inventory", () => {
     const locales = readdirSync(join(ROOT, "READMEs")).filter((name) => /^README\..+\.md$/.test(name));
     expect(locales.length).toBeGreaterThan(0);
