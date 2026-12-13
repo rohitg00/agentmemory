@@ -184,6 +184,25 @@ describe("bounded graph query surfaces", () => {
     expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
   });
 
+  it("preserves first-page hits when other nodes have long adjacency lists", async () => {
+    const { kv, calls } = await setup();
+    for (let i = 0; i < 500; i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
+    await kv.set(KV.graphEdges, "live", edge("live", "n498", "n0"));
+    const loop = (id: string, n: number) => kv.set(KV.graphEdges, id, edge(id, `n${n}`, `n${n}`));
+    await loop("first", 499);
+    await loop("other", 0);
+    for (let i = 458; i < 498; i++) {
+      for (let j = 0; j < 34; j++) await loop(`hub-${i}-${j}`, i);
+    }
+    for (let i = 1; i <= 250; i++) await loop(`loop-${i}`, i);
+
+    calls.length = 0;
+    const result = await queryGraphIndex(kv, { overview: true, limit: 500 });
+    expect(result.edges.map(row => row.id)).toEqual(["live"]);
+    expect(result.nodes).toHaveLength(500);
+    expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
+  });
+
   it("finds a page link behind a hub's off-page neighbors and newer self-loops", async () => {
     const { kv, calls } = await setup();
     for (let i = 0; i < 350; i++) await kv.set(KV.graphNodes, `old${i}`, node(`old${i}`));

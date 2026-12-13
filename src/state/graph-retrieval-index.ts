@@ -593,7 +593,7 @@ export class GraphIndexReader {
   async getNode(id: string): Promise<GraphNodeProjection | null> { return (await this.record("node", id))?.row as GraphNodeProjection | null ?? null; }
   async getEdge(id: string): Promise<GraphEdgeProjection | null> { return (await this.record("edge", id))?.row as GraphEdgeProjection | null ?? null; }
   async getHistoryEdge(id: string): Promise<GraphEdgeProjection | null> { return (await this.record("history", id))?.row as GraphEdgeProjection | null ?? null; }
-  async posting(kind: GraphPostingKind, key = "", options: { cursor?: string | null; limit?: number } = {}): Promise<{ ids: string[]; cursor: string | null; total: number }> {
+  async posting(kind: GraphPostingKind, key = "", options: { cursor?: string | null; limit?: number; maxLinkedEntries?: number } = {}): Promise<{ ids: string[]; cursor: string | null; total: number }> {
     const schema = this.status.schema, digest = digestPattern(schema);
     const posting = token(schema, kind, key), root = await this.read<PostingRoot>(KV.graphRetrievalData, rootKey(this.status, posting));
     const inventoryCount = key === "" && (kind === "nodes" || kind === "edges" || kind === "historyEdges") ? this.status[kind] : undefined;
@@ -616,7 +616,8 @@ export class GraphIndexReader {
     }
     const limit = boundedOption(options.limit, 64, 128), ids: string[] = [], seen = new Set<string>();
     let current = inlineOffset !== null ? null : position ?? root.head;
-    while (current && ids.length < limit) {
+    const linkedLimit = boundedOption(options.maxLinkedEntries, limit, limit);
+    while (current && ids.length < linkedLimit) {
       if (seen.has(current)) throw new GraphIndexError("Cyclic graph posting entry");
       seen.add(current);
       const value = await this.read<PostingEntry>(KV.graphRetrievalData, entryKey(this.status, posting, current));

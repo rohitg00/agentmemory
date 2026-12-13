@@ -30,12 +30,14 @@ async function readPageEdges(
   if (resumeSample) {
     // A link seen at both ends is on the page. Defer single hits until the sample resumes.
     const probes = new Set<string>();
+    const inline: string[] = [];
     for (const nodeId of ids) {
       if (reader.exhausted || reader.remainingReads <= ids.size + 1) break;
-      const page = await reader.posting("adjacency", nodeId, { limit: 1 });
-      const [id] = page.ids;
+      const page = await reader.posting("adjacency", nodeId, { maxLinkedEntries: 1 });
+      const [id, ...rest] = page.ids;
+      inline.push(...rest);
       if (id) {
-        if (probes.has(id)) await readEdges(page.ids);
+        if (probes.has(id)) await readEdges([id]);
         else probes.add(id);
       }
       if (page.cursor) deferred.set(nodeId, page.cursor);
@@ -43,6 +45,11 @@ async function readPageEdges(
     if (!edges.size) {
       await resumeSample();
       if (edges.size) return;
+    }
+    // Match IDs already in the posting roots before fetching single hits.
+    for (const id of inline) {
+      if (probes.has(id)) await readEdges([id]);
+      else probes.add(id);
     }
     await readEdges(probes);
   }
