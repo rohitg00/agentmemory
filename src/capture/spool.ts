@@ -91,6 +91,7 @@ export interface SpoolSummary {
 }
 
 export type SendOutcome = "delivered" | "duplicate" | "rejected" | "retry";
+type DrainOutcome = SendOutcome | "deferred";
 
 function rejectionBody(body: unknown): boolean {
   let value = body;
@@ -641,7 +642,7 @@ export function drainInProgress(url: string, dir?: string): boolean {
 
 export async function drainSpool(
   url: string,
-  send: (record: SpoolRecord) => Promise<SendOutcome>,
+  send: (record: SpoolRecord) => Promise<DrainOutcome>,
   options: { policy?: SpoolPolicy; dir?: string; maxRecords?: number; deadlineMs?: number; replayRetained?: boolean } = {},
 ): Promise<DrainResult> {
   const policy = options.policy ?? spoolPolicy();
@@ -693,7 +694,7 @@ export async function drainSpool(
         continue;
       }
       processed++;
-      let outcome: SendOutcome;
+      let outcome: DrainOutcome;
       try {
         outcome = await send(rec);
       } catch (err) {
@@ -703,7 +704,10 @@ export async function drainSpool(
       if (outcome === "delivered") result.delivered++;
       else if (outcome === "duplicate") result.duplicates++;
       else if (outcome === "rejected") result.rejected++;
-      else {
+      else if (outcome === "deferred") {
+        result.error ??= "Recovery copy could not be retained. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES before retrying.";
+        leftover.push(rec);
+      } else {
         stopped = true;
         leftover.push({ ...rec, attempts: (rec.attempts ?? 0) + 1 });
       }

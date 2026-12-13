@@ -227,20 +227,38 @@ describe("HTTP spool migration", () => {
     expect(spoolSummary(LAN, { dir: home })).toMatchObject({ records: 1, retained: 0 });
   });
 
-  it("keeps the recovery copy when a smaller limit prevents retaining the new acknowledgement", async () => {
+  it("leaves the old queue untouched while recovery storage is disabled", async () => {
+    vi.stubEnv("AGENTMEMORY_URL", HTTPS);
+    const calls = recordFetch();
+    appendSpool(LAN, "evt-old", {}, "unreachable", { dir: home });
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL", "false");
+    expect(await runCaptureCommand({ base: HTTPS, args, dirs: [home], log: vi.fn() })).toBe(1);
+    expect(calls).toEqual([]);
+    expect(spoolSummary(LAN, { dir: home }).records).toBe(1);
+  });
+
+  it("defers oversized recovery copies without blocking the rest of a migration", async () => {
     vi.stubEnv("AGENTMEMORY_URL", HTTPS);
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "1048576");
     const mark = { bootId: "oldServer", durableAfterMs: 5000 };
     expect(retainSent(LAN, "evt-large", { data: "x".repeat(20000) }, mark, { dir: home })).toBe(true);
+    expect(retainSent(LAN, "evt-small", {}, mark, { dir: home })).toBe(true);
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
-    vi.stubGlobal("fetch", async () => Response.json({ ...mark, bootId: "newServer" }, { status: 202 }));
+    const ids: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      if (init.body) ids.push(JSON.parse(String(init.body)).eventId);
+      return Response.json({ ...mark, bootId: "newServer" }, { status: 202 });
+    });
     const options = { base: HTTPS, dirs: [home], args, log: vi.fn() };
     await runCaptureCommand(options);
     expect(spoolSummary(LAN, { dir: home }).records).toBe(1);
+    expect(ids).toEqual(["evt-small"]);
+    expect(JSON.parse(options.log.mock.calls[0][0]).drain.error).toContain("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES");
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "1048576");
     await runCaptureCommand(options);
     expect(spoolSummary(LAN, { dir: home }).records).toBe(0);
-    expect(spoolSummary(HTTPS, { dir: home }).retained).toBe(1);
+    expect(ids).toEqual(["evt-small", "evt-large"]);
+    expect(spoolSummary(HTTPS, { dir: home }).retained).toBe(2);
   });
 
   it("requires an explicit secure destination and rejects malformed selectors without logging them", async () => {

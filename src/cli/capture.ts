@@ -1,4 +1,4 @@
-import { drainSpool, parseSentMark, retainSentOutcome, sendOutcome, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
+import { drainSpool, parseSentMark, retainSentOutcome, sendOutcome, spoolPolicy, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
 import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
 import { CURL_AUTH_HEADER } from "../functions/status.js";
 
@@ -52,9 +52,16 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
     spoolUrl = value;
   }
   const [dir, ...earlierDirs] = options.dirs?.length ? options.dirs : [undefined];
+  const policy = spoolPolicy();
+  if (from >= 0 && drain && !policy.enabled) {
+    const error = "Enable AGENTMEMORY_CAPTURE_SPOOL before moving recovery copies.";
+    log(json ? JSON.stringify({ error }) : error);
+    return 1;
+  }
 
   const drainDir = (target?: string): Promise<DrainResult> =>
     drainSpool(spoolUrl, async (record: SpoolRecord) => {
+      if (from >= 0 && Buffer.byteLength(JSON.stringify(record)) + 1 > policy.maxRecordBytes) return "deferred";
       const res = await fetch(`${options.base}/agentmemory/observe`, {
         redirect: "error",
         method: "POST",
@@ -70,12 +77,13 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
           mark = parseSentMark(JSON.parse(text));
         } catch {}
         if (mark) {
-          const saved = retainSentOutcome(options.base, record.eventId, record.body, mark, { dir });
-          if (saved === "failed" || (from >= 0 && saved === "skipped")) return "retry";
+          const saved = retainSentOutcome(options.base, record.eventId, record.body, mark, { dir, policy });
+          if (from >= 0 && saved !== "retained") return "deferred";
+          if (saved === "failed") return "retry";
         }
       }
       return outcome;
-    }, { dir: target, replayRetained: from >= 0 });
+    }, { dir: target, policy, replayRetained: from >= 0 });
 
   const earlier: Array<{ drain?: DrainResult; spool: SpoolSummary }> = [];
   if (drain) output["drain"] = await drainDir(dir);

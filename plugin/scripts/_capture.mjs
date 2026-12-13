@@ -1000,7 +1000,10 @@ async function drainSpool(url, send, options = {}) {
 			if (outcome === "delivered") result.delivered++;
 			else if (outcome === "duplicate") result.duplicates++;
 			else if (outcome === "rejected") result.rejected++;
-			else {
+			else if (outcome === "deferred") {
+				result.error ??= "Recovery copy could not be retained. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES before retrying.";
+				leftover.push(rec);
+			} else {
 				stopped = true;
 				leftover.push({
 					...rec,
