@@ -3,6 +3,7 @@ import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type { Memory, CompressedObservation, Session } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
+import { scanSessionObservations } from "../state/observation-scan.js";
 import { sharesMemoryScope, supersededAt } from "../state/memory-utils.js";
 import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -174,20 +175,8 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const sessions = await kv.list<Session>(KV.sessions);
-      const obsPerSession: CompressedObservation[][] = [];
-      for (let batch = 0; batch < sessions.length; batch += 10) {
-        const chunk = sessions.slice(batch, batch + 10);
-        const results = await Promise.all(
-          chunk.map((s) =>
-            kv
-              .list<CompressedObservation>(KV.observations(s.id))
-              .catch(() => [] as CompressedObservation[]),
-          ),
-        );
-        obsPerSession.push(...results);
-      }
-      for (let i = 0; i < sessions.length; i++) {
-        for (const obs of obsPerSession[i]) {
+      for await (const { sessionId, observations } of scanSessionObservations(kv, sessions)) {
+        for (const obs of observations) {
           if (!obs.timestamp) continue;
           const age = now - new Date(obs.timestamp).getTime();
           if (age > 180 * MS_PER_DAY && (obs.importance ?? 5) <= 2) {
@@ -195,13 +184,13 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
             if (!dryRun) {
               let removed: CompressedObservation | null = null;
               try {
-                removed = await withKeyedLock(`obs:${sessions[i].id}`, async () => {
-                  const current = await kv.get<CompressedObservation>(KV.observations(sessions[i].id), obs.id);
+                removed = await withKeyedLock(`obs:${sessionId}`, async () => {
+                  const current = await kv.get<CompressedObservation>(KV.observations(sessionId), obs.id);
                   if (!current?.timestamp) return null;
                   const currentAge = now - new Date(current.timestamp).getTime();
                   if (!(currentAge > 180 * MS_PER_DAY && (current.importance ?? 5) <= 2)) return null;
                   await markCaptureEventDeleted(kv, current);
-                  await kv.delete(KV.observations(sessions[i].id), obs.id);
+                  await kv.delete(KV.observations(sessionId), obs.id);
                   getSearchIndex().remove(obs.id);
                   vectorIndexRemove(obs.id);
                   return current;
@@ -218,7 +207,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
                 await recordAudit(kv, "delete", "mem::auto-forget", [obs.id], {
                   resource: "observation",
                   reason: "auto-forget low-value observation",
-                  sessionId: sessions[i].id,
+                  sessionId,
                   timestamp: obs.timestamp,
                 });
               }

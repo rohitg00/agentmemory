@@ -26,7 +26,7 @@ function fixture() {
   const sdk = { registerFunction: (id: string, handler: (data: unknown) => Promise<unknown>) => functions.set(id, handler) };
   const compress = vi.fn(async (_system: string, _prompt: string) => xml("Shared title"));
   registerConsolidateFunction(sdk as never, kv as never, { compress } as unknown as MemoryProvider);
-  const run = (project = "app") => functions.get("mem::consolidate")!({ project, minObservations: 1 });
+  const run = (project = "app", minObservations = 1) => functions.get("mem::consolidate")!({ project, minObservations });
   const memories = () => kv.list<Memory>(KV.memories);
   return { kv, compress, run, memories };
 }
@@ -59,6 +59,34 @@ function memory(id: string, extra: Partial<Memory> = {}): Memory {
 afterEach(() => vi.useRealTimers());
 
 describe("consolidation publication", () => {
+  it("counts legacy observations with unusable concepts without creating a group", async () => {
+    const f = fixture();
+    await seed(f);
+    for (const [id, concepts] of [["legacy", undefined], ["mixed", [null, "new"]]] as const) {
+      await f.kv.set(KV.observations("session-a"), id, { id, title: "Old entry", importance: 5, concepts });
+    }
+    expect(await f.run("app", 6)).toMatchObject({ reason: "insufficient_observations" });
+    expect(f.compress).not.toHaveBeenCalled();
+    expect(await f.run("app", 5)).toMatchObject({ consolidated: 1, totalObservations: 5 });
+  });
+
+  it("ranks groups by full counts and keeps the best eight sources across session batches", async () => {
+    const f = fixture();
+    for (let i = 0; i < 4; i++) await seed(f, "a" + i, "smaller");
+    for (let i = 0; i < 7; i++) await seed(f, "b" + i, "larger");
+    const lastScope = KV.observations("b6");
+    const last = await f.kv.get<CompressedObservation>(lastScope, "b6-larger-2");
+    await f.kv.set(lastScope, last!.id, { ...last, importance: 10 });
+
+    expect(await f.run()).toMatchObject({ consolidated: 2, totalObservations: 33 });
+    expect(f.compress.mock.calls[0][1]).toContain('Concept: "larger"');
+    const first = (await f.memories()).find((m) => m.version === 1);
+    expect(first?.sourceObservationIds).toEqual([
+      "b6-larger-2", "b0-larger-0", "b0-larger-1", "b0-larger-2",
+      "b1-larger-0", "b1-larger-1", "b1-larger-2", "b2-larger-0",
+    ]);
+  });
+
   it("publishes overlapping concurrent runs once even when model titles differ", async () => {
     const f = fixture();
     await seed(f);
