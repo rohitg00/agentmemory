@@ -4,7 +4,7 @@ import type { Memory, CompressedObservation } from "../types.js";
 import type { SessionWithCodexBinding } from "./codex-lifecycle-import.js";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
-import { deleteMemoryUnderLock, sharesMemoryScope, supersededAt, type StoredRestoration } from "../state/memory-utils.js";
+import { deleteMemoryUnderLock, sharesMemoryScope, supersededAt, type MemoryExpiry, type StoredRestoration } from "../state/memory-utils.js";
 import { withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
@@ -26,6 +26,45 @@ interface AutoForgetResult {
   dryRun: boolean;
 }
 
+// Resume only maintenance work identified by the deletion marker. An
+// interrupted import or explicit forget must be left for its own retry.
+export async function memoryExpiryCandidates(kv: StateKV, memories: Memory[], deleting?: Set<string>) {
+  type Candidate = Pick<Memory, "id" | "forgetAfter"> & Partial<Pick<Memory, "createdAt" | "isLatest">>;
+  const entries = new Map<string, Candidate>(memories.map(m => [m.id, m]));
+  for (const receipt of await collectAll<StoredRestoration>(kv, KV.restoredMemoryStates)) {
+    if (receipt.state !== "deleting") continue;
+    // Resume the original reason even if a TTL has since elapsed. The locked
+    // delete verifies the marker and body again before removing anything.
+    const { id, expiredAt, nonLatestCreatedAt } = receipt;
+    // A pending forget cannot supersede another memory, even when only
+    // the original caller can finish the deletion.
+    deleting?.add(id);
+    const current = entries.get(id);
+    entries.delete(id);
+    if (expiredAt && (!current || current.forgetAfter === expiredAt)) {
+      entries.set(id, { id, forgetAfter: expiredAt });
+    } else if (nonLatestCreatedAt && (!current ||
+        (current.isLatest === false && current.createdAt === nonLatestCreatedAt))) {
+      entries.set(id, { id, createdAt: nonLatestCreatedAt, isLatest: false });
+    }
+  }
+  return entries.values();
+}
+
+export async function expireMemory(kv: StateKV, id: string, expiry: MemoryExpiry) {
+  let cleaned = false;
+  const deleted = await deleteMemoryUnderLock(kv, KV.memories, id, async () => {
+    // Never defer these writes past release of a restored ID. The audit can
+    // overlap a new import with its own access log, facets and search state.
+    getSearchIndex().remove(id);
+    vectorIndexRemove(id);
+    await deleteAccessLog(kv, id, { required: true });
+    await deleteFacetsForTargets(kv, [id], { required: true });
+    cleaned = true;
+  }, expiry);
+  return { deleted, cleaned };
+}
+
 export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::auto-forget", 
     async (data: { dryRun?: boolean }): Promise<AutoForgetResult> => {
@@ -41,32 +80,19 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
       };
 
       const memories = await collectAll<Memory>(kv, KV.memories);
-      // A failed expiry can outlive the body. Leave imports and explicit forgets to their own retries.
-      const expirations: Pick<Memory, "id" | "forgetAfter">[] = [...memories];
-      const live = new Set(memories.map(m => m.id));
-      for (const receipt of await collectAll<StoredRestoration>(kv, KV.restoredMemoryStates)) {
-        if (receipt.state === "deleting" && receipt.expiredAt && !live.has(receipt.id)) {
-          expirations.push({ id: receipt.id, forgetAfter: receipt.expiredAt });
-        }
-      }
-      const deletedIds = new Set<string>();
+      const excludedFromComparison = new Set<string>();
+      const expirations = await memoryExpiryCandidates(kv, memories, excludedFromComparison);
       const facetIds = new Set<string>();
       try {
         for (const mem of expirations) {
           if (mem.forgetAfter) {
             const expiry = new Date(mem.forgetAfter).getTime();
             if (now > expiry) {
-              result.ttlExpired.push(mem.id);
-              deletedIds.add(mem.id);
+              // A changed or removed TTL candidate is stale for contradiction
+              // detection even when it wasn't actually deleted.
+              excludedFromComparison.add(mem.id);
               if (!dryRun) {
-                let cleaned = false;
-                const removed = await deleteMemoryUnderLock(kv, KV.memories, mem.id, async () => {
-                  getSearchIndex().remove(mem.id);
-                  vectorIndexRemove(mem.id);
-                  await deleteAccessLog(kv, mem.id, { required: true });
-                  await deleteFacetsForTargets(kv, [mem.id], { required: true });
-                  cleaned = true;
-                }, mem.forgetAfter);
+                const { deleted: removed, cleaned } = await expireMemory(kv, mem.id, { expiredAt: mem.forgetAfter });
                 if (!removed) continue;
                 if (removed.imageRef) await releaseImageRef(kv, sdk, mem.id, removed.imageRef);
                 if (!cleaned) facetIds.add(mem.id);
@@ -81,6 +107,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
                   vectorIndexRemove(mem.id);
                 }
               }
+              result.ttlExpired.push(mem.id);
             }
           }
         }
@@ -89,7 +116,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const latestMemories = memories
-        .filter((m) => m.isLatest !== false && !deletedIds.has(m.id))
+        .filter((m) => m.isLatest !== false && !excludedFromComparison.has(m.id))
         .sort(
           (a, b) =>
             new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),

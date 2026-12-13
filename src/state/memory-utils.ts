@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { stableStringify } from "../capture/event-id.js";
 import type { CodexRestoredMemoryState, CompressedObservation, Lesson, Memory } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
@@ -7,20 +9,32 @@ const MAX_DATE_MS = 8.64e15;
 
 // A missing body alone cannot distinguish a resumable import from an interrupted forget.
 // Replace the receipt before deleting. Never retain the body in the deletion marker.
-export type StoredRestoration = CodexRestoredMemoryState | { state: "deleting"; id: string; expiredAt?: string };
+export type StoredRestoration = CodexRestoredMemoryState | {
+  state: "deleting"; id: string; expiredAt?: string; nonLatestCreatedAt?: string; targetDigest?: string;
+};
+export type MemoryExpiry = { expiredAt: string } | { nonLatestCreatedAt: string };
 
 export function deleteMemoryUnderLock(
   kv: StateKV,
   scope: string,
   id: string,
   cleanupRestored?: () => Promise<void>,
-  expiredAt?: string,
+  expiry?: MemoryExpiry,
 ): Promise<Pick<Memory, "id" | "imageRef"> | null> {
   return withReentrantKeyedLock("mem:remember", async () => {
     const current = await kv.get<Memory>(scope, id);
     const receipt = scope === KV.memories ? await kv.get<StoredRestoration>(KV.restoredMemoryStates, id) : null;
-    if (expiredAt && (current ? current.forgetAfter !== expiredAt :
-        receipt?.state !== "deleting" || receipt.expiredAt !== expiredAt)) return null;
+    if (expiry) {
+      // Never take over an explicit forget or another kind of unfinished cleanup.
+      if (receipt?.state === "deleting") {
+        if ("expiredAt" in expiry ? receipt.expiredAt !== expiry.expiredAt :
+            receipt.nonLatestCreatedAt !== expiry.nonLatestCreatedAt) return null;
+      } else if (!current) return null;
+      if (current && receipt?.targetDigest &&
+          createHash("sha256").update(stableStringify(current)).digest("hex") !== receipt.targetDigest) return null;
+      if (current && ("expiredAt" in expiry ? current.forgetAfter !== expiry.expiredAt :
+          current.isLatest !== false || current.createdAt !== expiry.nonLatestCreatedAt)) return null;
+    }
     if (!receipt) {
       if (current) await kv.delete(scope, id);
       return current;
@@ -29,7 +43,9 @@ export function deleteMemoryUnderLock(
     if (!current && !cleanupRestored) return null;
     if (current && receipt.state === "restored") {
       try {
-        await kv.set(KV.restoredMemoryStates, id, { state: "deleting", id, ...(expiredAt ? { expiredAt } : {}) });
+        await kv.set(KV.restoredMemoryStates, id, {
+          state: "deleting", id, ...(expiry && { ...expiry, targetDigest: receipt.targetDigest }),
+        });
       } catch (err) {
         const stored = await kv.get<StoredRestoration>(KV.restoredMemoryStates, id);
         if (stored?.state !== "deleting" || stored.id !== id) throw err;
@@ -48,7 +64,7 @@ export function deleteMemoryUnderLock(
     } catch (err) {
       if (await kv.get(KV.restoredMemoryStates, id)) {
         // Maintenance retries a transient release failure immediately.
-        if (cleanupRestored && !expiredAt) throw err;
+        if (cleanupRestored && !expiry) throw err;
         await kv.delete(KV.restoredMemoryStates, id);
       }
     }

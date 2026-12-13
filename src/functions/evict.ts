@@ -11,7 +11,7 @@ import type {
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import { deleteMemoryUnderLock } from "../state/memory-utils.js";
+import { expireMemory, memoryExpiryCandidates } from "./auto-forget.js";
 import { removeSessionFromProjectIndex } from "../state/session-index.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { isConsolidationEnabled } from "../config.js";
@@ -298,85 +298,42 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const memories = await collectAll<Memory>(kv, KV.memories).catch(() => []);
-      const evictedMemIds = new Set<string>();
       const deletedMemIds = new Set<string>();
       try {
-        for (const mem of memories) {
-          if (mem.forgetAfter) {
-            const expiry = new Date(mem.forgetAfter).getTime();
-            if (now > expiry) {
-              if (dryRun) {
-                stats.expiredMemories++;
-                evictedMemIds.add(mem.id);
-              } else {
-                let deleted: Pick<Memory, "id" | "imageRef"> | null;
-                try {
-                  deleted = await deleteMemoryUnderLock(kv, KV.memories, mem.id);
-                  if (!deleted) continue;
-                  deletedMemIds.add(mem.id);
-                  stats.expiredMemories++;
-                  evictedMemIds.add(mem.id);
-                } catch (err) {
-                  logger.warn("Eviction delete failed", {
-                    resource: "memory",
-                    id: mem.id,
-                    reason: "expired_memory",
-                    error: err instanceof Error ? err.message : String(err),
-                  });
-                  continue;
-                }
-                getSearchIndex().remove(mem.id);
-                vectorIndexRemove(mem.id);
-                indexCleaned = true;
-                if (deleted.imageRef) await releaseImageRef(kv, sdk, mem.id, deleted.imageRef);
-                await recordAudit(kv, "delete", "mem::evict", [mem.id], {
-                  resource: "memory",
-                  reason: "expired_memory",
-                  dryRun,
-                });
-                await deleteAccessLog(kv, mem.id);
-              }
-            }
+        for (const mem of await memoryExpiryCandidates(kv, memories)) {
+          const expiry = mem.forgetAfter && now > Date.parse(mem.forgetAfter)
+            ? { expiredAt: mem.forgetAfter }
+            : mem.isLatest === false && mem.createdAt && now - Date.parse(mem.createdAt) > cfg.lowImportanceMaxDays * MS_PER_DAY
+              ? { nonLatestCreatedAt: mem.createdAt } : null;
+          if (!expiry) continue;
+          const counter = expiry.expiredAt ? "expiredMemories" : "nonLatestMemories";
+          const reason = expiry.expiredAt ? "expired_memory" : "old_non_latest_memory";
+          if (dryRun) {
+            stats[counter]++;
+            continue;
           }
-
-          if (
-            !evictedMemIds.has(mem.id) &&
-            mem.isLatest === false &&
-            mem.createdAt
-          ) {
-            const age = now - new Date(mem.createdAt).getTime();
-            if (age > cfg.lowImportanceMaxDays * MS_PER_DAY) {
-              if (dryRun) {
-                stats.nonLatestMemories++;
-              } else {
-                let deleted: Pick<Memory, "id" | "imageRef"> | null;
-                try {
-                  deleted = await deleteMemoryUnderLock(kv, KV.memories, mem.id);
-                  if (!deleted) continue;
-                  deletedMemIds.add(mem.id);
-                  stats.nonLatestMemories++;
-                } catch (err) {
-                  logger.warn("Eviction delete failed", {
-                    resource: "memory",
-                    id: mem.id,
-                    reason: "old_non_latest_memory",
-                    error: err instanceof Error ? err.message : String(err),
-                  });
-                  continue;
-                }
-                getSearchIndex().remove(mem.id);
-                vectorIndexRemove(mem.id);
-                indexCleaned = true;
-                if (deleted.imageRef) await releaseImageRef(kv, sdk, mem.id, deleted.imageRef);
-                await recordAudit(kv, "delete", "mem::evict", [mem.id], {
-                  resource: "memory",
-                  reason: "old_non_latest_memory",
-                  dryRun,
-                });
-                await deleteAccessLog(kv, mem.id);
-              }
-            }
+          let removed: Awaited<ReturnType<typeof expireMemory>>;
+          try {
+            removed = await expireMemory(kv, mem.id, expiry);
+          } catch (err) {
+            logger.warn("Eviction delete failed", {
+              resource: "memory", id: mem.id, reason,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            continue;
           }
+          const { deleted, cleaned } = removed;
+          if (!deleted) continue;
+          stats[counter]++;
+          if (!cleaned) {
+            deletedMemIds.add(mem.id);
+            getSearchIndex().remove(mem.id);
+            vectorIndexRemove(mem.id);
+          }
+          indexCleaned = true;
+          if (deleted.imageRef) await releaseImageRef(kv, sdk, mem.id, deleted.imageRef);
+          await recordAudit(kv, "delete", "mem::evict", [mem.id], { resource: "memory", reason, dryRun });
+          if (!cleaned) await deleteAccessLog(kv, mem.id);
         }
       } finally {
         await deleteFacetsForTargets(kv, deletedMemIds);

@@ -2749,16 +2749,209 @@ describe("Export/Import Functions", () => {
     };
   }
 
-  it("does not clean a new restored memory while recording the previous expiry audit", async () => {
+  it.each(["02", "04"])("excludes a stale TTL candidate from contradictions (month %s)", async month => {
+    const { sdk, kv, load } = passiveStore();
+    registerAutoForgetFunction(sdk as never, kv as never);
+    const a = { ...testMemory, createdAt: `2026-${month}-10T00:00:00Z`, forgetAfter: "2020-01-01T00:00:00Z" };
+    const b = { ...testMemory, id: "mem_peer", createdAt: "2026-03-10T00:00:00Z" };
+    const data = { version: VERSION, exportedAt: a.createdAt, sessions: [], observations: {}, summaries: [], memories: [a, b] };
+    expect(await load(data)).toMatchObject({ success: true, memories: 2 });
+    const current = { ...a, title: "New", content: "Unrelated", concepts: ["different"], forgetAfter: "2099-01-01T00:00:00Z" };
+    const list = kv.list;
+    kv.list = async scope => {
+      const rows = await list(scope);
+      if (scope === KV.memories) {
+        kv.list = list;
+        expect(await sdk.trigger("mem::import", { strategy: "merge", exportData: { ...data, memories: [current] } }))
+          .toMatchObject({ success: true });
+      }
+      return rows;
+    };
+    expect(await sdk.trigger("mem::auto-forget", {})).toMatchObject({ ttlExpired: [], contradictions: [] });
+    for (const row of [current, b]) {
+      expect(await kv.get(KV.memories, row.id)).toMatchObject({ isLatest: true, title: row.title });
+      expect(getSearchIndex().has(row.id)).toBe(true);
+    }
+  });
+
+  it.each(["2026-04-01", "2099-01-01"])("excludes a pending explicit forget from contradictions (TTL %s)", async date => {
+    const { sdk, kv, load } = passiveStore();
+    registerAutoForgetFunction(sdk as never, kv as never);
+    const common = { ...archivedMemory, concepts: ["fixture"], isLatest: true };
+    const a = { ...common, createdAt: "2026-03-10T00:00:00Z", forgetAfter: date + "T00:00:00Z" };
+    const b = { ...common, id: "mem_other_ordinary", createdAt: "2026-02-10T00:00:00Z" };
+    const targetDigest = createHash("sha256").update(stableStringify(a)).digest("hex");
+    expect(await load({ ...restoredBackup, memories: [a, b], archiveStates: [{ ...restoredState, targetDigest }] }))
+      .toMatchObject({ success: true, memories: 2 });
+    const stored = structuredClone(await kv.get(KV.memories, b.id));
+    expect(stored).toMatchObject(b);
+    const remove = kv.delete;
+    kv.delete = async (scope, key) => {
+      if (scope === KV.memories && key === a.id) {
+        kv.delete = remove;
+        throw Error("before explicit deletion");
+      }
+      return remove(scope, key);
+    };
+    const forget = () => sdk.trigger("mem::forget", { memoryId: a.id });
+    expect(await forget()).toMatchObject({ deleted: 0, failed: 1 });
+    const marker = await kv.get(KV.restoredMemoryStates, a.id);
+    expect(marker).toMatchObject({ state: "deleting" });
+    for (const dryRun of [true, false]) {
+      expect(await sdk.trigger("mem::auto-forget", { dryRun })).toMatchObject({ ttlExpired: [], contradictions: [] });
+      expect(await kv.get(KV.restoredMemoryStates, a.id)).toEqual(marker);
+      expect(await kv.get(KV.memories, a.id)).toEqual(a);
+      expect(await kv.get(KV.memories, b.id)).toEqual(stored);
+      expect(getSearchIndex().has(b.id)).toBe(true);
+    }
+    expect(await forget()).toMatchObject({ deleted: 1, failed: 0 });
+    expect(await kv.get(KV.memories, b.id)).toEqual(stored);
+    expect(getSearchIndex().has(b.id)).toBe(true);
+  });
+
+  it.each([1, 61])("resumes non-latest cleanup with its original reason after %i seconds", async seconds => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-13T00:00:00Z") });
+    try {
+      const { sdk, kv, load, save } = passiveStore();
+      registerEvictFunction(sdk as never, kv as never);
+      registerAutoForgetFunction(sdk as never, kv as never);
+      const original = { ...archivedMemory, isLatest: false, createdAt: "2017-05-06T12:00:00Z",
+        forgetAfter: "2026-12-13T00:01:00Z" };
+      const id = original.id;
+      const targetDigest = createHash("sha256").update(stableStringify(original)).digest("hex");
+      const input = { ...restoredBackup, memories: [original], archiveStates: [{ ...restoredState, targetDigest }],
+        accessLogs: [{ ...testAccessLog, memoryId: id, count: 3 }] };
+      expect(await load(input)).toMatchObject({ success: true, memories: 1 });
+      const remove = kv.delete;
+      kv.delete = async (scope, key) => {
+        if (scope === KV.memories && key === id) {
+          kv.delete = remove;
+          throw Error("before body delete");
+        }
+        return remove(scope, key);
+      };
+      const evict = (dryRun = false) => sdk.trigger("mem::evict", { dryRun });
+      const none = { nonLatestMemories: 0, expiredMemories: 0 };
+      const one = { nonLatestMemories: 1, expiredMemories: 0 };
+      expect(await evict()).toMatchObject(none);
+      const pending = await kv.get(KV.restoredMemoryStates, id);
+      expect(pending).toMatchObject({ state: "deleting", nonLatestCreatedAt: original.createdAt });
+      vi.setSystemTime(Date.now() + seconds * 1000);
+      expect(await sdk.trigger("mem::auto-forget", {})).toMatchObject({ ttlExpired: [] });
+      expect(await evict(true)).toMatchObject(one);
+      expect(await kv.get(KV.restoredMemoryStates, id)).toEqual(pending);
+      expect(await kv.get(KV.memories, id)).toEqual(original);
+      expect(await load(input)).toMatchObject({ success: false });
+      await kv.set(KV.memories, id, { ...original, title: "Different memory" });
+      expect(await evict()).toMatchObject(none);
+      expect(await kv.get(KV.accessLog, id)).toMatchObject({ count: 3 });
+      await kv.set(KV.memories, id, original);
+      expect(await evict()).toMatchObject(one);
+      expect(await evict()).toMatchObject(none);
+      for (const scope of [KV.memories, KV.restoredMemoryStates, KV.accessLog]) expect(await kv.get(scope, id)).toBeNull();
+      expect(await save()).toMatchObject({ memories: [] });
+      expect(await load(input)).toMatchObject({ success: true, memories: 1 });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["audit", "cleanup"])("protects a non-latest restoration across %s", async phase => {
+    const dest = passiveStore();
+    const { kv, sdk } = dest;
+    registerEvictFunction(sdk as never, kv as never);
+    const original = { ...archivedMemory, createdAt: "2017-05-06T12:00:00Z", isLatest: false };
+    const id = original.id;
+    const targetDigest = createHash("sha256").update(stableStringify(original)).digest("hex");
+    const input = { ...restoredBackup, memories: [original], archiveStates: [{ ...restoredState, targetDigest }],
+      accessLogs: [{ ...testAccessLog, memoryId: id, count: 3 }] };
+    expect(await dest.load(input)).toMatchObject({ success: true, memories: 1 });
+    const evict = () => sdk.trigger("mem::evict", {});
+    const again = () => dest.load({ ...input, accessLogs: [{ ...input.accessLogs[0], count: 42 }] });
+    if (phase === "cleanup") {
+      const remove = kv.delete;
+      kv.delete = async (scope, key) => {
+        if (scope === KV.accessLog) {
+          kv.delete = remove;
+          throw Error("interrupted cleanup");
+        }
+        return remove(scope, key);
+      };
+      expect(await evict()).toMatchObject({ nonLatestMemories: 0 });
+      expect(await again()).toMatchObject({ success: false });
+      expect(await evict()).toMatchObject({ nonLatestMemories: 1 });
+      expect(await evict()).toMatchObject({ nonLatestMemories: 0 });
+      expect(await again()).toMatchObject({ success: true, memories: 1 });
+    } else {
+      const set = kv.set;
+      kv.set = async (scope, key, data) => {
+        if ((data as { functionId?: string })?.functionId === "mem::evict") {
+          kv.set = set;
+          expect(await again()).toMatchObject({ success: true, memories: 1 });
+        }
+        return set(scope, key, data);
+      };
+      expect(await evict()).toMatchObject({ nonLatestMemories: 1 });
+    }
+    expect(await kv.get(KV.accessLog, id)).toMatchObject({ count: 42 });
+    expect(await kv.get(KV.memories, id)).toEqual(original);
+    expect(await kv.get(KV.restoredMemoryStates, id)).toEqual(input.archiveStates[0]);
+  });
+
+  it.each(["mem::evict", "mem::auto-forget"])("reports only committed TTL removals in %s", async fn => {
+    const dest = passiveStore();
+    const memory = { ...testMemory, forgetAfter: "2020-01-01T00:00:00Z" };
+    await dest.kv.set(KV.memories, memory.id, memory);
+    registerEvictFunction(dest.sdk as never, dest.kv as never);
+    registerAutoForgetFunction(dest.sdk as never, dest.kv as never);
+    const current = { ...memory, forgetAfter: "2099-01-01T00:00:00Z" };
+    const get = dest.kv.get;
+    let extended = false;
+    dest.kv.get = async (scope, key) => {
+      if (!extended && scope === KV.memories && key === memory.id) {
+        await dest.kv.set(scope, key, current);
+        extended = true;
+      }
+      return get(scope, key);
+    };
+    expect(await dest.sdk.trigger(fn, {})).toMatchObject(fn === "mem::evict" ? { expiredMemories: 0 } : { ttlExpired: [] });
+    expect(extended).toBe(true);
+    expect(await get(KV.memories, memory.id)).toEqual(current);
+  });
+
+  it("keeps restored TTL cleanup retryable in eviction", async () => {
+    const dest = passiveStore();
+    const input = expiredRestoration();
+    const id = archivedMemory.id;
+    await dest.load(input);
+    registerEvictFunction(dest.sdk as never, dest.kv as never);
+    const remove = dest.kv.delete;
+    dest.kv.delete = async (scope, key) => {
+      if (scope === KV.accessLog && key === id) {
+        dest.kv.delete = remove;
+        throw Error("access cleanup interrupted");
+      }
+      return remove(scope, key);
+    };
+    const evict = () => dest.sdk.trigger("mem::evict", {});
+    expect(await evict()).toMatchObject({ expiredMemories: 0 });
+    expect(await dest.kv.get(KV.restoredMemoryStates, id)).toMatchObject({ state: "deleting" });
+    expect(await dest.load(input)).toMatchObject({ success: false });
+    expect(await evict()).toMatchObject({ expiredMemories: 1 });
+    expect(await dest.kv.get(KV.accessLog, id)).toBeNull();
+    expect(await dest.kv.get(KV.restoredMemoryStates, id)).toBeNull();
+    expect(await evict()).toMatchObject({ expiredMemories: 0 });
+  });
+
+  it.each(["mem::evict", "mem::auto-forget"])("does not clean a new restored memory during the previous expiry audit in %s", async fn => {
     const dest = passiveStore();
     const input = expiredRestoration();
     const id = archivedMemory.id;
     await dest.load(input);
     registerAutoForgetFunction(dest.sdk as never, dest.kv as never);
+    registerEvictFunction(dest.sdk as never, dest.kv as never);
     const set = dest.kv.set;
     let reapplied = false;
     vi.spyOn(dest.kv, "set").mockImplementation(async (scope, key, data) => {
-      if (!reapplied && (data as { functionId?: string })?.functionId === "mem::auto-forget") {
+      if (!reapplied && (data as { functionId?: string })?.functionId === fn) {
         reapplied = true;
         expect(await dest.load({ ...input, accessLogs: [{ ...input.accessLogs[0], count: 42 }] }))
           .toMatchObject({ success: true, memories: 1 });
@@ -2766,7 +2959,7 @@ describe("Export/Import Functions", () => {
       }
       return set(scope, key, data);
     });
-    expect(await dest.sdk.trigger("mem::auto-forget", {})).toMatchObject({ ttlExpired: [id] });
+    expect(await dest.sdk.trigger(fn, {})).toMatchObject(fn === "mem::evict" ? { expiredMemories: 1 } : { ttlExpired: [id] });
     expect(reapplied).toBe(true);
     expect(await dest.kv.get(KV.accessLog, id)).toMatchObject({ count: 42 });
     expect(await dest.kv.get(KV.facets, "facet_fresh")).not.toBeNull();
