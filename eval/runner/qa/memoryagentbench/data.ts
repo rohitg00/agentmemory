@@ -1,5 +1,6 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -81,26 +82,45 @@ function fixtureFile(file: string) {
     pinned: false, downloaded: false };
 }
 
+// NLTK rejects group-writable data. Only the extractor should change its umask.
+export async function withPunktData<T>(python: string, archive: string, load: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "agentmemory-punkt-"));
+  try {
+    await run(python, ["-I", "-c", `
+import os, sys, zipfile
+os.umask(0o077)
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    archive.extractall(sys.argv[2])
+`, archive, join(dir, "tokenizers")]);
+    return await load(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export async function loadMab(python: string, options: { fixture: boolean; offline: boolean; stratify?: number; limit?: number }) {
   const get = (spec: DatasetSpec) => ensureDataset(spec, spec.defaultPath, { download: !options.offline, allowUnpinned: false });
   const downloads = options.fixture ? [fixtureFile("fixture.json")] : await Promise.all(SHARDS.map(get));
   const movies = options.fixture ? fixtureFile("fixture-movies.json") : await get(MOVIES);
-  const nltkData = join(cache, "nltk", punktRevision);
   const extras = options.fixture ? [] : [await get(PUNKT)];
-  if (extras.length && !existsSync(join(nltkData, "tokenizers", "punkt_tab", "english", "ortho_context.tab"))) {
-    execFileSync(python, ["-m", "zipfile", "-e", extras[0].path, join(nltkData, "tokenizers")]);
-  }
   const env: NodeJS.ProcessEnv = { ...process.env, PYTHONHASHSEED: "0", PYTHONDONTWRITEBYTECODE: "1",
-    NLTK_DATA: nltkData, MAB_MOVIES: movies.path, TIKTOKEN_CACHE_DIR: join(cache, "tiktoken") };
+    MAB_MOVIES: movies.path, TIKTOKEN_CACHE_DIR: join(cache, "tiktoken") };
   delete env.OPENAI_API_KEY;
-  const items: QaItem[] = [];
-  for (const [index, data] of downloads.entries()) {
-    if (options.limit && items.length >= options.limit) break;
-    const { stdout } = await run(python, [join(here, "worker.py"), "load", data.path,
-      options.fixture ? "fixture" : SPLITS[index][0], String(options.stratify ?? 0),
-      String(options.limit ? options.limit - items.length : 0)], { env, maxBuffer: 280 * 1024 ** 2 });
-    items.push(...itemsFromGroups(JSON.parse(stdout) as Group[]));
-  }
+  delete env.NLTK_DATA;
+  const load = async (workerEnv: NodeJS.ProcessEnv) => {
+    const items: QaItem[] = [];
+    for (const [index, data] of downloads.entries()) {
+      if (options.limit && items.length >= options.limit) break;
+      const { stdout } = await run(python, [join(here, "worker.py"), "load", data.path,
+        options.fixture ? "fixture" : SPLITS[index][0], String(options.stratify ?? 0),
+        String(options.limit ? options.limit - items.length : 0)], { env: workerEnv, maxBuffer: 280 * 1024 ** 2 });
+      items.push(...itemsFromGroups(JSON.parse(stdout) as Group[]));
+    }
+    return items;
+  };
+  const items = extras.length
+    ? await withPunktData(python, extras[0].path, (dir) => load({ ...env, NLTK_DATA: dir }))
+    : await load(env);
   const files = [...downloads, movies, ...extras].map(({ path: _, ...receipt }): DatasetReceipt => receipt);
   return { items, env, dataset: { name: "MemoryAgentBench", files, pinned: files.every((f) => f.pinned),
     revision: options.fixture ? "agentmemory/fixture-v1" : HF_REVISION } };
