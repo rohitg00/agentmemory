@@ -121,6 +121,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const compared = new Set<string>();
+      const previewed = new Set<string>();
       for (const [, memIds] of conceptIndex) {
         for (let i = 0; i < memIds.length; i++) {
           for (let j = i + 1; j < memIds.length; j++) {
@@ -158,7 +159,12 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
                 if (!current || current.isLatest === false) return false;
                 // A restored original is bound to the digest in its archive receipt.
                 if (await kv.get(KV.restoredMemoryStates, older.id)) return false;
-                if (dryRun) return true;
+                if (dryRun) {
+                  // Simulate the isLatest change later pairs would observe.
+                  if (previewed.has(older.id)) return false;
+                  previewed.add(older.id);
+                  return true;
+                }
                 current.isLatest = false;
                 current.updatedAt = supersededAt(current.updatedAt, new Date().toISOString());
                 await kv.set(KV.memories, older.id, current);

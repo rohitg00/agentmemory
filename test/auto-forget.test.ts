@@ -129,6 +129,27 @@ describe("Auto-Forget Function", () => {
     expect(remaining.map((f) => f.id)).toEqual(["fct_2"]);
   });
 
+  it("previews each superseded memory once without changing storage", async () => {
+    const rows = [3, 2, 1].map(day => makeMemory({
+      id: "mem_" + day,
+      createdAt: `2026-01-0${day}T00:00:00Z`,
+    }));
+    for (const row of rows) await kv.set("mem:memories", row.id, structuredClone(row));
+    const set = vi.spyOn(kv, "set");
+    const remove = vi.spyOn(kv, "delete");
+    const scan = async (dryRun: boolean) => (await sdk.trigger("mem::auto-forget", { dryRun }) as {
+      contradictions: { memoryA: string; memoryB: string }[];
+    }).contradictions;
+    const preview = await scan(true);
+    expect(await scan(true)).toEqual(preview);
+    expect(set).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(await kv.list("mem:memories")).toEqual(rows);
+    expect(await scan(false)).toEqual(preview);
+    expect(preview.map(pair => pair.memoryB)).toEqual(["mem_2", "mem_1"]);
+    expect(await scan(true)).toEqual([]);
+  });
+
   it("detects contradiction between very similar memories", async () => {
     const mem1 = makeMemory({
       id: "mem_1",
