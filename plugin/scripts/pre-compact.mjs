@@ -137,6 +137,10 @@ function hookSetting(name, env = process.env) {
 	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
 	return filled(env[name]);
 }
+function contextInjectionEnabled() {
+	const name = "AGENTMEMORY_INJECT_CONTEXT";
+	return (process.env[name] ?? readEnvFileValue(name)) === "true";
+}
 function resolveSettingSecret(url, env = process.env) {
 	const secretEnv = { ...env };
 	const explicit = hookSetting("AGENTMEMORY_SECRET", env);
@@ -211,7 +215,6 @@ function isSdkChildContext(payload) {
 	if (!payload || typeof payload !== "object") return false;
 	return payload.entrypoint === "sdk-ts";
 }
-const INJECT_CONTEXT = process.env["AGENTMEMORY_INJECT_CONTEXT"] === "true";
 const ENDPOINT = resolveHookEndpoint();
 const REST_URL = ENDPOINT.url;
 function authHeaders() {
@@ -239,7 +242,7 @@ async function main() {
 			signal: AbortSignal.timeout(5e3)
 		});
 	} catch {}
-	if (!INJECT_CONTEXT) return;
+	if (!contextInjectionEnabled()) return;
 	const budget = preCompactBudget();
 	if (budget === 0) return;
 	try {
