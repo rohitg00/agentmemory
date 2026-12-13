@@ -46,12 +46,19 @@ async function readPageEdges(
       await resumeSample();
       if (edges.size) return;
     }
-    // Match IDs already in the posting roots before fetching single hits.
+    const matches = new Set<string>();
     for (const id of inline) {
-      if (probes.has(id)) await readEdges([id]);
+      if (probes.has(id)) matches.add(id);
       else probes.add(id);
     }
-    await readEdges(probes);
+    // A match can be historical, and a single hit's other endpoint can be behind a cursor.
+    const singles = [...probes].filter(id => !matches.has(id)).values();
+    for (const id of probes) {
+      if (!matches.has(id)) continue;
+      const single = deferred.size ? singles.next().value : undefined;
+      await readEdges(single ? [id, single] : [id]);
+    }
+    await readEdges(singles);
   }
   for (const nodeId of resumeSample ? deferred.keys() : ids) {
     let cursor = deferred.get(nodeId);
