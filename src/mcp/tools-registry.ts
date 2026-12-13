@@ -1,3 +1,4 @@
+import { MEMORY_TYPES } from "./remember-arguments.js";
 import { workspaceTools } from "./workspace-tools.js";
 
 export type McpToolAnnotations = {
@@ -141,8 +142,8 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
         type: {
           type: "string",
-          description:
-            "Memory type: pattern, preference, architecture, bug, workflow, or fact",
+          enum: [...MEMORY_TYPES],
+          description: "Choose the closest category for the decision or omit this field to save a fact.",
         },
         concepts: {
           type: "string",
@@ -154,7 +155,7 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
         ttlDays: {
           type: "number",
-          description: "Forget this memory after this many days. Omit to keep it until it is removed.",
+          description: "Number of days until expiry. For a permanent memory, omit this field instead of sending null.",
         },
         sourceObservationIds: {
           type: "array",

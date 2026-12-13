@@ -25,6 +25,12 @@ Launch the host with `AGENTMEMORY_URL` for a custom daemon endpoint and
 inherits the process environment. Local clients also read the daemon-generated
 credential. Do not paste secrets into committed configuration.
 
+## Verify a save and recall
+
+Use the [two-session check](terminal.md#verify-a-handoff). In headless mode inspect
+`denied_actions` and the MCP result. A successful CLI exit can still mean the host
+denied a tool. Approve only the required save and recall tools for this check.
+
 ## Capture behavior
 
 - The first model invocation opens the session. With

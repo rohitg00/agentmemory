@@ -1,6 +1,6 @@
 {
   "name": "agentmemory",
-  "version": "0.9.35",
+  "version": "0.9.36",
   "description": "Save and recall project decisions in Cursor through MCP. Hooks capture session activity. Keyword search runs locally by default. Embeddings and external models are optional.",
   "author": {
     "name": "Rohit Ghumare",

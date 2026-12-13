@@ -1,3 +1,4 @@
+import { AGENTS, agentPath } from "./site";
 import { COMPETITORS } from "./compare";
 import { FEED_PATH, POSTS, postPath, researchPaths } from "./research";
 
@@ -13,6 +14,7 @@ export const PAGES: SitePage[] = [
   { path: "/how-it-works", priority: 0.8, changeFrequency: "monthly" },
   { path: "/use-cases", priority: 0.8, changeFrequency: "monthly" },
   { path: "/agents", priority: 0.8, changeFrequency: "monthly" },
+  ...AGENTS.map((agent) => ({ path: agentPath(agent), priority: 0.6, changeFrequency: "monthly" as const })),
   { path: "/security", priority: 0.7, changeFrequency: "monthly" },
   { path: "/privacy", priority: 0.5, changeFrequency: "monthly" },
   { path: "/about", priority: 0.5, changeFrequency: "monthly" },
@@ -34,6 +36,7 @@ const NON_PAGE_ROUTES = [
   "/og/docs",
   "/.well-known/api-catalog",
   "/openapi.json",
+  "/agents.json",
   "/benchmark-runs.json",
   "/comparison-runs.json",
   "/locomo-overlap-2026-12-12.json",

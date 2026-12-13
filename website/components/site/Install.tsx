@@ -2,8 +2,9 @@
 
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { AGENTS, AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, SKILLS_CMD, agentCommand, agentId, type Agent } from "@/lib/site";
-import { MCP_JSON, MCP_SETUP } from "@/lib/rest";
+import { AGENTS, AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, agentCommand, agentPath, type Agent } from "@/lib/site";
+import { skillCommand } from "@/lib/agent-guides";
+import { MCP_JSON, MCP_SETUP, REST_CURL } from "@/lib/rest";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
 import { AgentPicker } from "./AgentPicker";
@@ -18,11 +19,6 @@ const HTTP_JSON = `{
     }
   }
 }`;
-
-export const REST_CURL = `curl http://localhost:3111/agentmemory/smart-search \\
-  -H "Authorization: Bearer <secret>" \\
-  -H "Content-Type: application/json" \\
-  -d '{"query": "auth refresh"}'`;
 
 const OTHER = [
   {
@@ -94,18 +90,18 @@ export function ClientExamples() {
   );
 }
 
-export function MemorySkills({ agent }: { agent: Agent }) {
-  const bundled = ["hermes", "openclaw", "pi", "omp"].includes(agent.connect ?? "");
-  const command = agent.skill ? `${SKILLS_CMD} -a ${agent.skill}` : SKILLS_CMD;
+export function MemorySkills({ agent, heading: Heading = "h3" }: { agent: Agent; heading?: "h2" | "h3" }) {
+  const command = skillCommand(agent);
+  const bundled = !command;
   return (
     <>
-      <h3>{bundled ? "Memory skills included" : "Add memory skills"}</h3>
+      <Heading>{bundled ? "Memory skills included" : "Add memory skills"}</Heading>
       <p>{bundled
         ? "This connector installs the skills for you. Add --with-mcp to the connection command for the full toolset."
         : "Teach your agent when to save decisions, recall context and hand off work. Skip this if your plugin includes skills."}
         {" "}<a href={REPO_URL + "/tree/main/plugin/skills"}>Browse skills <span aria-hidden="true">↗</span></a>
       </p>
-      {!bundled && <ShellCommand command={command} />}
+      {command && <ShellCommand command={command} />}
     </>
   );
 }
@@ -113,7 +109,7 @@ export function MemorySkills({ agent }: { agent: Agent }) {
 export function Install() {
   const [pick, setPick] = useState(AGENTS[0]);
   const command = agentCommand(pick);
-  const guide = "/agents#agent/" + agentId(pick);
+  const guide = agentPath(pick);
   return (
     <section id="install" className={`section ${s.install}`} aria-labelledby="install-title">
       <div className="wrap">
@@ -140,7 +136,12 @@ export function Install() {
             </div>
             <AgentPicker selected={pick} onSelect={setPick} />
           </div>
-          {command ? (
+          {pick.plugin ? (
+            <div className={s.instructions}>
+              <p>{pick.plugin.note} <a href={pick.href}>Review installation ↗</a></p>
+              <ShellCommand command={pick.plugin.install} />
+            </div>
+          ) : command ? (
             <div className={s.instructions}>
               <ShellCommand command={command} />
               {(pick.command || pick.connect === "cursor" || pick.connect?.includes("--with-hooks")) && <p>{pick.detail}</p>}
@@ -152,7 +153,7 @@ export function Install() {
             </div>
           )}
         </div>
-        {(pick.connect || pick.skill) && (
+        {!pick.plugin && (pick.connect || pick.skill) && (
           <div id="skills" className={`${s.row} ${s.skills}`}>
             <MemorySkills agent={pick} />
           </div>

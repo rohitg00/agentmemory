@@ -115,7 +115,9 @@ The first embedding request downloads `Xenova/all-MiniLM-L6-v2`; wait for that d
 
 ## 5. Connect the requested host
 
-Choose the exact connector name from the [generated adapter list](plugin/skills/agentmemory-agents/REFERENCE.md). If the target host is unclear, ask which to configure. Run `connect` inside WSL only for agents installed in that same WSL environment.
+Look up the requested client in the [JSON catalog](https://www.agent-memory.dev/agents.json) or [Markdown directory](https://www.agent-memory.dev/agents.md). Match the client and interface before acting. A plugin install, an in-app slash command and a configuration snippet require different steps. Review the source and obtain the user's approval before granting plugin trust. Never install both a plugin and its MCP alternative.
+
+For a built-in connector, choose the exact connector name from the [generated adapter list](plugin/skills/agentmemory-agents/REFERENCE.md). If the target host is unclear, ask which to configure. Run `connect` inside WSL only for agents installed in that same WSL environment.
 
 For example, to preview and then configure a Codex MCP client, use the following commands. Omit the second command if an installed plugin already supplies the same MCP connection. Use `--no-guidelines` to skip edits to supported host instructions.
 
@@ -127,7 +129,8 @@ npx -y @agentmemory/agentmemory@latest connect codex
 | Host | Connection and verification |
 | --- | --- |
 | Claude Code, Codex, Devin CLI, Droid or DeepSeek Harness | The MCP connection exposes tools. For optional capture, install the supported plugin or use `--with-hooks` with a stable package path. Trust required hooks in the host and verify a supported event in the viewer. Avoid duplicate hooks. |
-| Grok Build desktop / Cursor | Use `connect cursor` for MCP. The [desktop plugin](integrations/cursor/) provides capture. The [terminal app](README.md#cursor) has separate MCP settings. |
+| Grok Build desktop / Cursor | Use `connect cursor` for MCP. The [desktop plugin](integrations/cursor/) provides capture. The terminal app has separate settings. |
+| [Grok Build TUI, Kimi Code CLI, Qwen Code or legacy Gemini CLI](docs/plugins/terminal.md) | Use the terminal plugin guide. Run Kimi slash commands in Kimi. Verify the MCP tools after reloading the client. These plugins do not capture sessions automatically. |
 | Antigravity CLI or IDE | Choose `connect antigravity-cli --with-hooks` for `agy` or `connect antigravity --with-hooks` for the editor. They share [configuration](docs/plugins/antigravity.md). The older `gemini-cli` connector writes a different settings file. |
 | [Pi](integrations/pi/) or [Oh My Pi](integrations/omp/) | `connect pi` and `connect omp` install native recall, capture and skills. Reload Pi or restart OMP, then check `/agentmemory-status`. Add `--with-mcp` for MCP tools. |
 | [Hermes](integrations/hermes/) or [OpenClaw](integrations/openclaw/) | Native connectors install the provider or plugin and skills. Use `--with-mcp` only when the wider personal tool set is appropriate. Native profile filters do not apply to that separate MCP connection. |

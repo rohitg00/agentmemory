@@ -381,10 +381,16 @@ function main(): void {
     report.push(`engine: ${previousEngineVersion} -> ${engineVersion}`);
   }
   nextState.engineVersion = engineVersion;
-  const ompPath = "integrations/omp/package.json";
-  const ompManifest = files.get(ompPath);
-  if (ompManifest) {
-    files.set(ompPath, ompManifest.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`));
+  // Plugins can land after the release version has already been synced.
+  for (const path of [
+    "integrations/omp/package.json",
+    "integrations/grok/plugin.json",
+    ".kimi-plugin/plugin.json",
+    "gemini-extension.json",
+    "qwen-extension.json",
+  ]) {
+    const pluginManifest = files.get(path);
+    if (pluginManifest) files.set(path, pluginManifest.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`));
   }
   for (const path of ["integrations/hermes/plugin.yaml", "integrations/openclaw/plugin.yaml"]) {
     const pluginManifest = files.get(path);

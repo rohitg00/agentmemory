@@ -13,7 +13,7 @@ import { recordAudit } from "./audit.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { getAgentId, isAgentScopeIsolated, isGraphExtractionEnabled } from "../config.js";
 import { logger } from "../logger.js";
-import { TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
+import { MEMORY_TYPES, TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
 import { getBindings } from "../runtime/bindings.js";
 
 // Slicing by UTF-16 code unit can cut an astral character (emoji, some CJK
@@ -61,17 +61,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       if (typeof data.ttlDays === "number" && data.ttlDays > 0 && ttlExpiry(data.ttlDays) === null) {
         return { success: false, error: TTL_TOO_LARGE };
       }
-      const validTypes = new Set([
-        "pattern",
-        "preference",
-        "architecture",
-        "bug",
-        "workflow",
-        "fact",
-      ]);
-      const memType = validTypes.has(data.type || "")
-        ? (data.type as Memory["type"])
-        : "fact";
+      const memType = MEMORY_TYPES.find((type) => type === data.type) ?? "fact";
 
       const now = new Date().toISOString();
       // Normalize project early so every subsequent comparison and storage

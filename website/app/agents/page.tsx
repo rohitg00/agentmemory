@@ -3,14 +3,15 @@ import { Nav } from "@/components/site/Nav";
 import { GuideHeader } from "@/components/site/GuideHeader";
 import { Agents } from "@/components/site/Agents";
 import { Footer } from "@/components/site/Footer";
-import { AGENTS } from "@/lib/site";
+import { jsonLdScript } from "@/lib/jsonld";
+import { AGENTS, SITE_URL, agentPath } from "@/lib/site";
 import { pageMetadata } from "@/lib/seo";
 
 export const revalidate = 3600;
 
 export const metadata: Metadata = pageMetadata({
   path: "/agents",
-  title: "Supported agents",
+  title: "Agent plugins and MCP setup guides",
   description: "Find a native integration, copy a connection command or configure AgentMemory over MCP or REST.",
 });
 
@@ -19,13 +20,19 @@ export default function Page() {
     <>
       <Nav />
       <main id="top">
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdScript({
+          "@context": "https://schema.org", "@type": "ItemList",
+          itemListElement: AGENTS.map((agent, i) => ({
+            "@type": "ListItem", position: i + 1, name: agent.name, url: SITE_URL + agentPath(agent),
+          })),
+        }) }} />
         <GuideHeader
           eyebrow="Integrations"
           title="Connect your agent"
-          lede={<>Find setup instructions for {AGENTS.length} agents and clients. Native integrations can capture work automatically. With MCP or REST, your agent calls memory tools directly.</>}
+          lede={<>Find setup instructions for {AGENTS.length} agents and clients. Use memory tools on request or add supported hooks for automatic capture.</>}
         >
           <a href="/use-cases">Example sessions <span aria-hidden="true">→</span></a>
-          <a href="/docs">Read the docs <span aria-hidden="true">→</span></a>
+          <a href="/agents.json">JSON catalog <span aria-hidden="true">→</span></a>
         </GuideHeader>
         <Agents />
       </main>
