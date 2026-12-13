@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { homeMarkdown } from "@/lib/llms";
+import { benchmarkMarkdown, homeMarkdown } from "@/lib/llms";
 import { PROBLEM_CONTENT_TYPE, notFoundMarkdown, notFoundProblem } from "@/lib/agent-responses";
 import { preferredRepresentation, type Representation } from "@/lib/negotiate";
 import { KNOWN_PATHS } from "@/lib/routes";
@@ -8,6 +8,7 @@ import { POSTS, pageCount, parsePage, postMarkdown, postPath, researchIndexMarkd
 
 const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
   "/": homeMarkdown,
+  "/benchmarks": benchmarkMarkdown,
   [ABOUT.path]: () => trustPageMarkdown(ABOUT),
   [CONTACT.path]: () => trustPageMarkdown(CONTACT),
   "/research": researchIndexMarkdown,

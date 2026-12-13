@@ -25,8 +25,9 @@ npm run build
 npm start
 ```
 
-The `/docs` paths proxy to Mintlify through `vercel.json` in production. A plain
-Next.js local preview does not apply those Vercel rewrites.
+In production, `/docs` paths proxy to Mintlify through `vercel.json`. On
+`localhost` and `127.0.0.1`, the preview redirects those links to the same
+path on the public documentation site.
 
 ## Content
 
@@ -43,10 +44,41 @@ bundled engine console. Keep website descriptions aligned with the runtime and
 [upgrade guide](../docs/upgrades/iii-0.25.md). Historical changelog entries retain
 the behavior of their release.
 
+## Benchmark explorer
+
+Open `/benchmarks` to compare local runs. The URL records the selected suite
+and question group, for example `/benchmarks#atmbench/list`. The homepage,
+explorer and JSON download use `public/benchmark-runs.json`.
+
+When updating a run, keep its runner revision, metric, sample size and method
+together. Record mean recall as a fraction and aggregate counts as integers.
+Use `mode: "check"` for runs with simulated answers. The three examples in
+`app/benchmarks/SearchExample.tsx` show the ranks of matching results for
+specific ATM-Bench questions. Recheck those ranks against the run before
+changing them. Keep individual result logs outside the public directory.
+
+## Cross-tool comparisons
+
+`/vs` uses `public/comparison-runs.json`. It reports source text coverage by question
+type and how many hits overlap on the same questions. Its LoCoMo cohort requires
+valid turn IDs. Three additional questions have valid sessions only, so the
+session results in the benchmark explorer use a different denominator.
+
+To rebuild the download, run `node scripts/compare-runs.mjs <run-directory>`.
+Keep the original scoring files outside the website. The directory contains
+`provider-live.json` with the AgentMemory revision and workload digest, plus
+`locomo.json` and `hotpot.json` keyed by question ID. Each record has a `group`
+and requires all seven keys `hybrid`, `lexical`, `mem`, `sm`, `h`, `langgraph` and
+`fts`. Each method supplies binary scores at keys `400`, `1200` and `5` under
+`raw` and `shared`. The latter uses a common BGE reranking step after retrieval.
+Update the pinned inputs and the regression checks together when replacing a
+run. Dated external results have their own sources in `app/vs/PublishedRun.tsx`.
+
 ## Agent-facing responses
 
-- `proxy.ts` negotiates on `Accept`: `text/markdown` gets Markdown for `/`, `/about`
-  and `/contact`, and a Markdown 404 for unknown paths. `/api/*`, and unknown paths
+- `proxy.ts` uses the `Accept` header to select a format. A `text/markdown`
+  request gets Markdown for `/`, `/about`, `/benchmarks` and `/contact`, and
+  a Markdown 404 for unknown paths. `/api/*`, and unknown paths
   requested with `Accept: application/json`, get a JSON 404. Every answer from the
   proxy sends `Vary: Accept`. Known paths live in `lib/routes.ts`, which also feeds
   the sitemap.

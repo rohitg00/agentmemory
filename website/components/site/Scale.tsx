@@ -19,15 +19,15 @@ const AFTER = [
 const GAINS = [
   {
     version: "0.9.33",
-    title: "Recall keeps every strong match",
+    title: "More search candidates",
     text: "Saved memories are no longer capped at three per search, and keyword and vector search each pass at least 40 candidates into fusion.",
     href: pr(1696),
     ref: "#1696",
   },
   {
     version: "0.9.33",
-    title: "Long calls finish",
-    text: "The MCP shim no longer cuts proxied calls off at 15 s. It waits 190 s, past the 180 s server limit, so consolidate and reflect complete on large stores.",
+    title: "Longer MCP timeouts",
+    text: "The MCP shim no longer cuts proxied calls off at 15 s. Its 190 s timeout leaves room for the server’s 180 s limit.",
     href: pr(1691),
     ref: "#1691",
   },
@@ -54,7 +54,7 @@ const GAINS = [
   },
   {
     version: "0.9.31",
-    title: "Graph never stalls a search",
+    title: "Graph search timeout",
     text: "Graph enrichment gets 500 ms. When it runs out, keyword and vector results return without it.",
     href: `${REPO_URL}/blob/main/docs/reliability/graph-search-budget.md`,
     ref: "search budget",
@@ -87,16 +87,15 @@ export function Scale() {
       <div className="wrap">
         <div className="section-head">
           <span className="eyebrow">Performance</span>
-          <h2 id="performance-title">Built to keep years of sessions searchable.</h2>
+          <h2 id="performance-title">Reading large memory stores</h2>
           <p>
-            Your agent returns the top results, not the whole history. Under that, every read that could grow with your store
-            now pages, so a large memory stays fast to boot, search and export.
+            AgentMemory reads keys first and loads records in pages. This keeps a large collection from exceeding a worker’s message limit.
           </p>
         </div>
 
         <Reveal className={s.figure}>
           <div className={s.figHead}>
-            <span className="mono">reading a large memory scope</span>
+            <span className="mono">Worker messages</span>
             <a className="src" href={pr(1636)} target="_blank" rel="noreferrer">
               #1634, #1636
             </a>

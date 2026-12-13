@@ -25,6 +25,7 @@ const COLUMNS = [
       { label: "How it works", href: "/how-it-works" },
       { label: "Benchmarks", href: "/benchmarks" },
       { label: "Research", href: "/research" },
+      { label: "Agent integrations", href: "/agents" },
       { label: "Install", href: "/#install" },
       { label: "Changelog", href: "/changelog" },
     ],
@@ -52,8 +53,8 @@ const COLUMNS = [
   {
     head: "Compare",
     links: [
-      ...COMPETITORS.map((c) => ({ label: `vs ${c.name}`, href: `/vs/${c.slug}` })),
-      { label: "All comparisons", href: "/vs" },
+      ...COMPETITORS.slice(0, 6).map((c) => ({ label: `vs ${c.name}`, href: `/vs/${c.slug}` })),
+      { label: `All ${COMPETITORS.length} comparisons`, href: "/vs#features" },
     ],
   },
   {

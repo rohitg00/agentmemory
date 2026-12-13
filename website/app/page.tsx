@@ -4,7 +4,7 @@ import { AgentMarquee } from "@/components/site/AgentMarquee";
 import { Proof } from "@/components/site/Proof";
 import { Featured } from "@/components/site/InTheWild";
 import { InfraTiles } from "@/components/site/InfraTiles";
-import { MemoryScroll } from "@/components/site/MemoryScroll";
+import { MemoryWalkthrough } from "@/components/site/MemoryWalkthrough";
 import { Benchmarks } from "@/components/site/Benchmarks";
 import { LocalFirst } from "@/components/site/LocalFirst";
 import { Faq } from "@/components/site/Faq";
@@ -27,12 +27,12 @@ export default function Page() {
         <Proof />
         <Featured />
         <InfraTiles />
-        <MemoryScroll />
+        <MemoryWalkthrough />
         <Layers />
         <Benchmarks />
         <LocalFirst />
-        <Faq />
         <Install />
+        <Faq />
       </main>
       <Footer />
       <script

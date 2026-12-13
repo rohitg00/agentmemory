@@ -1,6 +1,7 @@
 import { MAINTAINER, RESEARCH, SITE_URL, type Paper } from "./site";
 import { LLM_WIKI_V2 } from "./posts/llm-wiki-v2";
 import { BEAT_GREP_FIRST } from "./posts/beat-grep-first";
+import { LOCOMO_RETRIEVAL } from "./posts/locomo-retrieval";
 
 export const CATEGORIES = [
   { slug: "research", label: "Research" },
@@ -65,8 +66,9 @@ export type Block =
   | { kind: "h3"; text: string }
   | { kind: "list"; items: string[]; ordered?: boolean }
   | { kind: "bars"; chart: BarChart }
+  | { kind: "barViews"; label: string; views: { label: string; chart: BarChart }[] }
   | { kind: "scatter"; chart: ScatterChart }
-  | { kind: "table"; caption: string; head: string[]; rows: string[][] }
+  | { kind: "table"; caption: string; compact?: boolean; head: string[]; rows: string[][] }
   | { kind: "code"; text: string; lang?: string }
   | { kind: "quote"; text: string; cite: string }
   | { kind: "papers"; cites: Paper["cites"] };
@@ -95,7 +97,7 @@ export interface Post {
   ps?: string;
 }
 
-export const POSTS: Post[] = [LLM_WIKI_V2, BEAT_GREP_FIRST].sort(
+export const POSTS: Post[] = [LLM_WIKI_V2, BEAT_GREP_FIRST, LOCOMO_RETRIEVAL].sort(
   (a, b) => b.date.localeCompare(a.date) || b.order - a.order,
 );
 
@@ -223,6 +225,8 @@ function blockText(b: Block): string {
   switch (b.kind) {
     case "list":
       return b.items.join(" ");
+    case "barViews":
+      return b.views.map(({ label, chart }) => `${label} ${chart.caption}`).join(" ");
     case "bars":
     case "scatter":
       return `${b.chart.title} ${b.chart.caption}`;
@@ -281,6 +285,10 @@ function blockMarkdown(b: Block): string {
       return ["```" + (b.lang ?? ""), b.text, "```"].join("\n");
     case "quote":
       return `> ${mdText(b.text)}\n>\n> ${b.cite}`;
+    case "barViews":
+      return b.views.map(({ label, chart }) =>
+        blockMarkdown({ kind: "bars", chart: { ...chart, title: `${chart.title} (${label})` } }),
+      ).join("\n\n");
     case "bars":
       return [
         `**${b.chart.title}**`,

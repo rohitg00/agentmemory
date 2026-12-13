@@ -4168,7 +4168,12 @@ export function registerApiTriggers(
         body: { error: "invalid numeric parameter: limit" },
       };
     }
-    const result = await sdk.trigger({ function_id: "mem::crystal-list", payload: { project: params.project, sessionId: params.sessionId, limit } });
+    const crystalId = params.crystalId === undefined ? undefined : asNonEmptyString(params.crystalId);
+    if (crystalId === null) return { status_code: 400, body: { error: "crystalId must be a nonempty string" } };
+    const result = await sdk.trigger({
+      function_id: "mem::crystal-list",
+      payload: { crystalId, project: params.project, sessionId: params.sessionId, limit },
+    });
     return { status_code: 200, body: result };
   });
   sdk.registerTrigger({ type: "http", function_id: "api::crystal-list", config: { api_path: "/agentmemory/crystals", http_method: "GET" } });
