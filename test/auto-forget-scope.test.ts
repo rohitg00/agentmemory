@@ -307,4 +307,42 @@ describe("image refs are released only after the memory delete succeeds", () => 
       expect.objectContaining({ ownerId: memoryImageOwner("mem_img") }),
     );
   });
+
+  it("excludes concurrently deleted expired memories from contradiction superseding", async () => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerAutoForgetFunction(sdk as never, kv as never);
+    const older = makeMemory({
+      id: "mem_older_live",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      content: "shared database connection pool sizing rule",
+    });
+    const expired = makeMemory({
+      id: "mem_expired_gone",
+      createdAt: "2026-02-01T00:00:00Z",
+      updatedAt: "2026-02-01T00:00:00Z",
+      forgetAfter: "2020-01-01T00:00:00Z",
+      content: "shared database connection pool sizing rule",
+    });
+    await kv.set("mem:memories", older.id, older);
+    await kv.set("mem:memories", expired.id, expired);
+
+    const baseGet = kv.get;
+    kv.get = async (scope, key) => {
+      if (scope === "mem:memories" && key === expired.id) {
+        await kv.delete("mem:memories", expired.id);
+        return null;
+      }
+      return baseGet(scope, key);
+    };
+
+    const result = (await sdk.trigger("mem::auto-forget", {})) as {
+      ttlExpired: string[];
+      contradictions: unknown[];
+    };
+    expect(result.ttlExpired).toEqual([]);
+    expect(result.contradictions).toEqual([]);
+    expect(await baseGet<Memory>("mem:memories", older.id)).toMatchObject({ isLatest: true });
+  });
 });

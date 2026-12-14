@@ -61,15 +61,21 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
                 result.ttlExpired.push(mem.id);
                 continue;
               }
-              const removed = await withKeyedLocks(["mem:remember", `mem:memory:${mem.id}`], async () => {
+              const outcome = await withKeyedLocks(["mem:remember", `mem:memory:${mem.id}`], async () => {
                 const current = await kv.get<Memory>(KV.memories, mem.id);
-                if (!current?.forgetAfter || !(now > Date.parse(current.forgetAfter))) return null;
+                if (!current) return { status: "missing" as const };
+                if (!current.forgetAfter || !(now > Date.parse(current.forgetAfter))) return { status: "live" as const };
                 await kv.delete(KV.memories, mem.id);
                 getSearchIndex().remove(mem.id);
                 vectorIndexRemove(mem.id);
-                return current;
+                return { status: "deleted" as const, removed: current };
               });
-              if (!removed) continue;
+              if (outcome.status === "missing") {
+                deletedIds.add(mem.id);
+                continue;
+              }
+              if (outcome.status !== "deleted") continue;
+              const removed = outcome.removed;
               deletedIds.add(mem.id);
               result.ttlExpired.push(mem.id);
               for (const imagePath of imageReferencePaths(removed)) {

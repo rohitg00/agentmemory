@@ -863,7 +863,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           if (indexObs.length || indexMems.length) {
             try {
               const prepared = await indexRecordKeywords(indexObs, indexMems);
-              vectorJobs.push(...prepared.vectorJobs);
+              for (const job of prepared.vectorJobs) vectorJobs.push(job);
             } catch (err) {
               logger.warn("Import keyword indexing failed; restart rebuild will recover", {
                 error: err instanceof Error ? err.message : String(err),
