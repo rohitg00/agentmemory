@@ -125,6 +125,8 @@ describe("multi-hop evidence", () => {
     ["Ask Dr.\r\nLi for help.", ["Ask Dr.\r\nLi for help."]],
     ["Ask Dr.\r\n\r\nLi arrived.", ["Ask Dr.", "Li arrived."]],
     ["She met J. Smith in Paris.", ["She met J. Smith in Paris."]],
+    ["Her final grade was B. Dana signed.", ["Her final grade was B.", "Dana signed."]],
+    ["She got a grade of A. Dana signed.", ["She got a grade of A.", "Dana signed."]],
     ["They used vitamin C.\nDana signed.", ["They used vitamin C.", "Dana signed."]],
     ["She lived in the U.S.\nDana signed.", ["She lived in the U.S.", "Dana signed."]],
     ["We chose Plan A. Beta launched.", ["We chose Plan A.", "Beta launched."]],
@@ -176,6 +178,15 @@ describe("reader evidence", () => {
     const pack = packForReader(candidates, 100, count);
     expect(pack.text).toBe("Li wrote 𝄞.\nDana signed.");
     expect(pack.spans.map(s => content.slice(s.start, s.end))).toEqual(["Li wrote 𝄞.", "Dana signed."]);
+  });
+
+  it.each([
+    ["C++", "It is an extension of C.", "[C++]\nIt is an extension of C."],
+    ["C++", "It is written in C++.", "It is written in C++."],
+    ["Rust", "It is trusted.", "[Rust]\nIt is trusted."],
+  ])("keeps punctuation and word boundaries for %s in %s", async (title, content, expected) => {
+    const rows = rank([{ id: "a", title, content }]);
+    expect(packForReader(await scoreSentences("?", rows, equal), 100, count).text).toBe(expected);
   });
 
   it("omits an oversized title and returns empty text when no sentence fits", async () => {

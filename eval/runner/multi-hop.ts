@@ -96,7 +96,9 @@ function shouldJoin(prevText: string, nextText: string, gap: string) {
   if (breaks && !/\p{Sentence_Terminal}[\p{Pe}\p{Pf}"']*$/u.test(prevText)) return true;
   if (/\b(?:Dr|Prof|Mr|Mrs|Ms|St|Mt|Gen|Rev|Sr|Jr|Lt|Rep|Gov|Sen|Capt|Col)\.$/.test(prevText)) return true;
   if (!/(?:^|\s)[A-Z]\.$/.test(prevText)) return false;
-  if (/\b(?:plan|option|step|phase|part|group|section|appendix|case|grade|class|type|team|route|vitamin)\s+[a-z]\.$/i.test(prevText)) return false;
+  const label = /\b(?:plan|option|step|phase|part|group|section|appendix|case|grade|class|type|team|route|vitamin)$/i;
+  const prefix = prevText.slice(0, -2).trimEnd().replace(/\s+(?:is|was|of)(?:\s+an?)?$/i, "");
+  if (label.test(prefix)) return false;
   if (/^[A-Z]\./.test(nextText)) return true;
   if (!/^[A-Z](?:['’][A-Z])?\p{Ll}/u.test(nextText)) return false;
   const nextWord = nextText.match(/^[A-Z]\p{Ll}+/u)?.[0]?.toLowerCase() ?? "";
@@ -188,7 +190,9 @@ function select(candidates: Candidate[], budget: number, count: CountTokens, gro
       if (tokens === budget) break;
       if (selected[i - 1]?.id === item.id || !item.title || item.title.length > 160) continue;
       const title = item.title.trim().replace(/\s+/g, " ");
-      if (!title || phrase(item.text).includes(phrase(title))) continue;
+      if (!title) continue;
+      const excerpt = item.text.replace(/\s+/g, " ").toLowerCase();
+      if (excerpt.includes(title.toLowerCase()) && phrase(excerpt).includes(phrase(title))) continue;
       headings.set(item.id, "[" + title + "]\n");
       const cost = measured(render(selected, headings), count);
       if (cost <= budget) tokens = cost;
