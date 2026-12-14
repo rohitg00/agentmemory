@@ -18,7 +18,7 @@ import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
-import { lessonLockKey, reinforceLesson, resetLessonIndex } from "./lessons.js";
+import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
@@ -134,14 +134,9 @@ async function deriveCrystalAndLessons(
   const lessonEntries = Array.from(lessonMatches.values()).slice(0, 20);
   const lessonIds: string[] = [];
   for (const content of lessonEntries) {
-    // Content-addressed ID so re-importing the same JSONL does not
-    // duplicate lessons. fingerprintId hashes the normalized content,
-    // giving a stable lesson_xxx for identical text.
-    const lessonId = fingerprintId("lesson", content.trim().toLowerCase());
     try {
-      const live = await withKeyedLock(lessonLockKey(lessonId), async () => {
-        const existing = await kv.get<Lesson>(KV.lessons, lessonId);
-        if (existing?.deleted) return false;
+      const liveId = await withProjectLesson(kv, { replaySessionId: sessionId }, project, content, async (lessonId, existing) => {
+        if (existing?.deleted) return null;
         if (existing) {
           const existingSources = existing.sourceIds || [];
           const existingTags = existing.tags || [];
@@ -174,9 +169,9 @@ async function deriveCrystalAndLessons(
           };
           await kv.set(KV.lessons, lessonId, lesson);
         }
-        return true;
+        return lessonId;
       });
-      if (live) lessonIds.push(lessonId);
+      if (liveId) lessonIds.push(liveId);
     } catch {}
   }
   if (lessonIds.length > 0) resetLessonIndex();
@@ -507,7 +502,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         await deriveCrystalAndLessons(
           kv,
           parsed.sessionId,
-          parsed.project,
+          sessionRow.project || parsed.project,
           parsed.observations,
           compressed,
           firstPrompt,

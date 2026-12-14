@@ -9,7 +9,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { validateHeaderValue } from "node:http";
-import { guardPlaintextBearerAuth, resolveSecret } from "./security.js";
+import { assertSecureTransport, resolveSecret } from "./security.js";
 
 function repositoryRoot(dir: string, top: string, gitDir?: string, commonDir?: string): string {
   if (!gitDir || !commonDir) return top;
@@ -119,7 +119,7 @@ async function requestAgentMemory(pathname: string, options: {
   const baseUrl = options.probe?.baseUrl ?? getBaseUrl();
   const secret = options.probe?.secret ?? resolveSecret(baseUrl, process.env.AGENTMEMORY_SECRET);
   try {
-    guardPlaintextBearerAuth(baseUrl, secret);
+    assertSecureTransport(baseUrl);
     const response = await fetch(`${baseUrl}/agentmemory/${pathname}`, {
       method: options.method || "POST",
       redirect: options.probe ? "manual" : "error",
@@ -314,7 +314,7 @@ async function recallForPrompt(query: string, project: string, limit: number, le
 }
 
 export default function agentmemoryExtension(pi: ExtensionAPI) {
-  guardPlaintextBearerAuth(getBaseUrl(), resolveSecret(getBaseUrl(), process.env.AGENTMEMORY_SECRET));
+  assertSecureTransport(getBaseUrl());
   let sessionId = generateId("pi");
   // Canonical project scope, matching the hooks' resolveProject order (env
   // override, git repository basename, cwd basename) so Pi sessions share a

@@ -16,7 +16,7 @@ Search existing issues first:
 - [open issues](https://github.com/rohitg00/agentmemory/issues?q=is%3Aissue+is%3Aopen)
 - [closed issues](https://github.com/rohitg00/agentmemory/issues?q=is%3Aissue+is%3Aclosed)
 
-If it's a bug: provide the repro steps, your Node version, OS, agentmemory version (`npm view @agentmemory/agentmemory version`), and what you expected vs. what you saw.
+If it's a bug: provide the repro steps, your Node version, OS, installed agentmemory version (`agentmemory --version`), and what you expected vs. what you saw.
 
 If it's a feature: describe the user problem before the implementation. "I couldn't X because Y" beats "please add X."
 
@@ -26,12 +26,30 @@ If it's a feature: describe the user problem before the implementation. "I could
    - `feat/<short-name>` for features
    - `fix/<issue-number>-<short-name>` for bug fixes
    - `docs/<topic>`, `refactor/<topic>`, `chore/<topic>` for the rest
-2. `npm install` — you need Node >=20.
-3. `npm run build` — TypeScript must compile clean.
-4. `npm test` — the full test suite must pass. The one integration test under `test/integration.test.ts` needs a live server on `:3111` and is fine to skip locally.
-5. Commit with sign-off. Rebase over tiny fixup commits so the history stays readable.
+2. Use Node.js 20 or later and the same install flags as CI.
+3. Build the checkout, run the checks below and commit with sign-off.
 
-Run `npm run build` before focused DSH connector tests too: `npm test -- test/connect-dsh.test.ts` loads the generated `dist/integrations/dsh.mjs` bundle.
+```bash
+npm install --legacy-peer-deps --no-audit --no-fund
+npm run build
+npm run skills:check
+npm run docs:check
+npm run typecheck:hooks
+npm test
+```
+
+`npm test` builds before running Vitest. For example, `npm test -- test/connect-dsh.test.ts` loads the generated `dist/integrations/dsh.mjs` bundle. The default suite excludes `test/integration.test.ts`. To exercise the live API, start a disposable daemon and run `npm run test:integration` in another terminal with `AGENTMEMORY_URL` and `AGENTMEMORY_SECRET` set for that daemon. The suite writes records.
+
+For evaluation changes, run `npm run eval:check` and follow the [benchmark guide](docs/benchmarks/README.md) for the affected suites.
+
+### Keep guides and skills in sync
+
+CI and Release gate skip changes limited to Markdown, `website/` and other ignored paths. Check documentation locally even when those jobs don't run.
+
+- Edit skill instructions in `plugin/skills/<name>/SKILL.md`. Follow the [skill authoring guide](plugin/skills/write-agentmemory-skill/SKILL.md) when adding one. Edit shared troubleshooting in `plugin/skills/_shared/TROUBLESHOOTING.md`.
+- After changing tools, routes, configuration, CLI help, adapters, hook events or shared troubleshooting, run `npm run skills:gen`. Keep edits outside generated blocks in the reference files.
+- Run `npm run docs:sync` after changing the catalog or counts. Review the generated diff and commit it with the source. Check both with `npm run skills:check` and `npm run docs:check`.
+- For changes to the installed skills, follow the [native integration guide](docs/native-integration-tests.md) for the package, engine, installer and output paths required by `npm run test:skills:packaged`.
 
 ## Pull request flow
 
@@ -66,32 +84,31 @@ PRs with commits lacking sign-off will not merge.
 
 | Directory | What lives here |
 |-|-|
-| `src/triggers/api.ts` | Every HTTP endpoint under `/agentmemory/*`. Adding an MCP tool? Add the REST twin here too. |
-| `src/mcp/` | Standalone MCP server (`@agentmemory/mcp`), tools registry, transport, in-memory KV. |
-| `src/functions/` | Core memory operations — observe, compress, consolidate, retention, forget, graph, smart-search, export-import, governance. |
-| `src/hooks/` | The 12 auto-hooks that capture sessions in agents. |
-| `src/cli/` | The `agentmemory` CLI, including `connect/` adapters for 18 agents and the guideline writer for hook-less agents. |
-| `src/health/` | Liveness + readiness + alert thresholds. |
-| `src/state/` | KV schema, keyed mutex, access log. |
-| `integrations/` | First-party plugins: `hermes/`, `openclaw/`, `pi/`, `filesystem-watcher/`. |
-| `plugin/` | Agent plugin bundle: Claude Code plugin, hook manifests for Codex/Copilot/Droid, the OpenCode capture plugin, and the skills. Hook manifests and skill REFERENCE files are partly generated; run `npm run skills:gen` after touching registered endpoints or env vars. |
+| `src/triggers/` | REST endpoints, viewer events and background triggers. |
+| `src/mcp/` | Personal and workspace tools, daemon dispatch, Streamable HTTP, plugin bridge and standalone shim. |
+| `src/functions/` | Capture, consolidation, recall, graph, governance, workspace records and scheduled jobs. |
+| `src/hooks/` | Agent event handlers and shared capture helpers. |
+| `src/cli.ts` and `src/cli/` | Startup, diagnostics, [connection adapters](plugin/skills/agentmemory-agents/REFERENCE.md) and agent guidelines. |
+| `src/health/` | Health monitoring and alert thresholds. |
+| `src/state/` | KV storage, indexes, schema and locking. |
+| `integrations/` | Native plugins and connectors, including Hermes, OpenClaw, Pi, Oh My Pi and the filesystem watcher. |
+| `plugin/` | Host manifests, hook scripts and shared skills. |
+| `eval/` | Benchmark adapters, runners and scoring. |
 | `website/` | Marketing site (Next.js 16). |
 | `test/` | Vitest test suite. |
 
 ## Adding an MCP tool
 
-1. Register the function in `src/functions/<area>.ts`.
-2. Register the HTTP trigger in `src/triggers/api.ts` with a matching `api_path`.
-3. Add the tool entry in `src/mcp/tools-registry.ts`.
-4. Implement in `src/mcp/standalone.ts` if the standalone MCP package should also expose it.
-5. Write a test under `test/`.
-6. No CHANGELOG touch in the PR itself — release PRs are the only place CHANGELOG changes.
+1. For a personal tool, implement the operation in `src/functions/` and wire new registrations into `src/index.ts`. Define its schema and annotations in `src/mcp/tools-registry.ts` and handle the call in `src/mcp/server.ts`.
+2. Add the REST equivalent in `src/triggers/api.ts` when applicable. The stdio shim can proxy to the daemon. Add a local implementation in `src/mcp/standalone.ts` only if the operation should work in the separate fallback store.
+3. For a [workspace operation](docs/workspaces.md), use `src/functions/workspace-schema.ts`, enforce grants in the workspace handler, and update `src/mcp/workspace-tools.ts`. The workspace REST and MCP routes share the operation schema.
+4. Test discovery, calls, invalid inputs and denied access under `test/`. [Refresh the generated references](#keep-guides-and-skills-in-sync). Leave CHANGELOG changes for release PRs.
 
 ## Adding an auto-hook
 
-1. Add the new `HookType` string to the union in `src/types.ts`.
-2. Wire the handler in `src/hooks/<hook-name>.ts`.
-3. Add a Vitest case that fires the hook and asserts the observation gets written.
+1. For a new event type, extend `HookType` in `src/types.ts`.
+2. Add the handler under `src/hooks/`, its build entry in `tsdown.config.ts` and the appropriate host manifest or connector wiring.
+3. Test a representative host payload, then verify the built hook writes the expected observation. Regenerate the hook reference if the Claude Code manifest changed.
 
 ## Release process
 
@@ -105,7 +122,7 @@ Before publishing, run the release gate on the release commit:
 npm run release:gate
 ```
 
-It builds, packs `@agentmemory/agentmemory` and `@agentmemory/mcp`, installs both tarballs into a fresh prefix with a clean `HOME`, starts the installed CLI on random free ports with a deterministic local embedding server (no API keys), and checks capture through the bundled hooks, offline capture and spool recovery, replay dedup after a force kill, dead letters across a restart, vector survival before the first checkpoint, `agentmemory stop` then start, export and import into a fresh home, the MCP entrypoints, and the viewer plus `/agentmemory/status`. It prints a pass or fail line per scenario and a JSON summary, writes logs and `summary.json` to the output directory it prints, and stops only the processes it started. To gate the exact file you will publish, pass it in: `npm pack` then `npm run release:gate -- --tarball agentmemory-agentmemory-<version>.tgz`, and publish that tarball. Do not publish when a scenario fails. The `Release gate` workflow runs the same script on Ubuntu and macOS for pull requests and pushes to main.
+It builds, packs `@agentmemory/agentmemory` and `@agentmemory/mcp`, installs both tarballs into a fresh prefix with a clean `HOME`, starts the installed CLI on random free ports with a deterministic local embedding server (no API keys), and checks capture through the bundled hooks, offline capture and spool recovery, replay dedup after a force kill, dead letters across a restart, vector survival before the first checkpoint, `agentmemory stop` then start, export and import into a fresh home, the MCP entrypoints, and the viewer plus `/agentmemory/status`. It prints a pass or fail line per scenario and a JSON summary, writes logs and `summary.json` to the output directory it prints, and stops only the processes it started. To gate the exact file you will publish, pass it in: `npm pack` then `npm run release:gate -- --tarball agentmemory-agentmemory-<version>.tgz`, and publish that tarball. Do not publish when a scenario fails. The `Release gate` workflow runs this script on Ubuntu and macOS for eligible pull requests and pushes to main. Windows runs a separate packaged smoke test.
 
 For startup changes, also run `npm run test:startup:packaged`. It installs the packed CLI in isolated homes and tests delayed and externally managed Worker Compose runtimes, `--no-engine` joining, worker and readiness failures, timeout cleanup, environment-file precedence, doctor, observability storage, and demo. It does not test adoption of an arbitrary already-running engine or Docker-specific CLI startup scenarios. The default slow-worker case waits 48 seconds before importing the installed worker. Pass `--tarball <file.tgz>` to test an existing artifact. Run the standard release gate first to cache the pinned engine, or set `AGENTMEMORY_GATE_ENGINE` to that engine binary.
 

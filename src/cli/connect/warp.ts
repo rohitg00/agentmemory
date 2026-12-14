@@ -4,9 +4,6 @@ import { createJsonMcpAdapter } from "./json-mcp-adapter.js";
 
 // Warp stores MCP server config at ~/.warp/.mcp.json with the
 // canonical `mcpServers` wrapper — identical schema to Claude Code.
-// Warp also auto-discovers skills from .claude/skills/ so the
-// agentmemory plugin's 8 skills are surfaced natively once the
-// Claude Code plugin is installed.
 // Source: docs.warp.dev/agent-platform/capabilities/mcp/
 export const adapter = createJsonMcpAdapter({
   name: "warp",

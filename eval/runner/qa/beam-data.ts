@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { asyncBufferFromFile, parquetMetadataAsync, parquetReadObjects } from "hyparquet";
 import { repositoryRoot } from "../fingerprint.js";
-import type { Session } from "../types.js";
+import type { Session, Turn } from "../types.js";
 import { ensureDataset, type DatasetBundleReceipt, type DatasetSpec } from "./datasets.js";
 import type { QaItem } from "./pipeline.js";
 
@@ -55,10 +55,12 @@ export function beamHaystack(chat: unknown, groupKey: string, tier: BeamTier): S
     for (const batch of batches) {
       const messages = tier === "10M" ? list(object(batch, "batch").turns, "turns").flatMap((turn) => list(turn, "turn")) : list(batch, "batch");
       let chunk = "";
+      let turns: Turn[] = [];
       const flush = () => {
         if (!chunk) return;
-        sessions.push({ id: groupKey + "/chunk-" + (sessions.length + 1), content: chunk });
+        sessions.push({ id: groupKey + "/chunk-" + (sessions.length + 1), content: chunk, turns });
         chunk = "";
+        turns = [];
       };
       for (const raw of messages) {
         const message = object(raw, "message");
@@ -67,13 +69,18 @@ export function beamHaystack(chat: unknown, groupKey: string, tier: BeamTier): S
         const line = role + ": " + message.content;
         if (chunk.length + line.length + 1 > BEAM_CHUNK_CHARS) flush();
         let remaining = line;
+        // Exclude the rendered role label once, even when the message spans several chunks.
+        let prefix = role.length + 2;
         while (remaining.length > BEAM_CHUNK_CHARS) {
           const end = /[\uD800-\uDBFF]/.test(remaining[BEAM_CHUNK_CHARS - 1]) ? BEAM_CHUNK_CHARS - 1 : BEAM_CHUNK_CHARS;
           chunk = remaining.slice(0, end);
+          turns.push({ role, content: chunk.slice(prefix) });
+          prefix = Math.max(0, prefix - end);
           flush();
           remaining = remaining.slice(end);
         }
         chunk += (chunk ? "\n" : "") + remaining;
+        turns.push({ role, content: remaining.slice(prefix) });
       }
       flush();
     }

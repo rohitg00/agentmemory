@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { DocPage, Prose } from "@/components/site/Doc";
+import { Article, DocPage } from "@/components/site/Doc";
 import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
@@ -11,13 +11,14 @@ export const metadata: Metadata = pageMetadata({
 export default function PrivacyPage() {
   return (
     <DocPage
-      eyebrow="Privacy"
+      eyebrow="Project"
       title="Privacy"
+      actions={<a href="/security">Security model <span aria-hidden>→</span></a>}
       lede="agentmemory is open-source software that runs on your computer. There is no account, no hosted service and no analytics. The project never receives your data."
     >
-      <Prose>
+      <Article>
         <p>
-          <em>Last updated: 3 November 2026.</em> This policy covers the agentmemory server, its plugins for coding
+          <em>Last updated: 13 December 2026.</em> This policy covers the agentmemory server, its plugins for coding
           agents such as the Claude Code plugin, and its MCP server.
         </p>
 
@@ -109,6 +110,11 @@ export default function PrivacyPage() {
             hooks send what they record to that server. The plugins send the server secret only over HTTPS or to a
             loopback address.
           </li>
+          <li>
+            <strong>A remote workspace.</strong> The workspace server receives the messages you save and the
+            queries you send. If you specify a team, members with read access can retrieve those records.
+            Omit the team to keep records private to your workspace identity.
+          </li>
         </ul>
         <p>
           Each of these services handles the content it receives under its own privacy policy. Installation, updates
@@ -121,13 +127,18 @@ export default function PrivacyPage() {
             View records in the viewer at <code>http://localhost:3113</code>, or run <code>agentmemory status</code>.
           </li>
           <li>
-            Export everything with the <code>memory_export</code> tool or <code>GET /agentmemory/export</code>.
+            Export personal records with the <code>memory_export</code> tool or <code>GET /agentmemory/export</code>.
           </li>
           <li>
-            Delete single records with the <code>forget</code> skill or the <code>memory_governance_delete</code> tool.
+            Delete individual personal records with the <code>forget</code> skill or the <code>memory_governance_delete</code> tool.
           </li>
           <li>
-            Delete everything by stopping the server with <code>agentmemory stop</code> and deleting the data folder,
+            Use <code>workspace_export</code> to download workspace records for a project. Correcting a record
+            leaves the earlier version available by ID. Use <code>workspace_forget</code> for each version you
+            want to remove. Manage backups separately.
+          </li>
+          <li>
+            To remove local data, stop the server with <code>agentmemory stop</code> and delete the data folder,
             the capture spool inside it, and <code>~/.agentmemory</code>. With a Redis state backend, also delete
             agentmemory&apos;s records from that Redis server, for example by flushing the Redis database you gave
             agentmemory.
@@ -146,7 +157,7 @@ export default function PrivacyPage() {
         <p>
           <a href="https://github.com/rohitg00/agentmemory/issues">github.com/rohitg00/agentmemory/issues</a>
         </p>
-      </Prose>
+      </Article>
     </DocPage>
   );
 }

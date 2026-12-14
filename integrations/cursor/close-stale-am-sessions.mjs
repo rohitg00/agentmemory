@@ -48,7 +48,7 @@ async function main() {
     'Content-Type': 'application/json'
   };
 
-  const listRes = await fetch(`${restUrl}/agentmemory/sessions`, { headers });
+  const listRes = await fetch(`${restUrl}/agentmemory/sessions`, { headers, redirect: 'error' });
   if (!listRes.ok) {
     console.error('Failed to list sessions:', listRes.status, await listRes.text());
     process.exit(1);
@@ -96,6 +96,7 @@ async function main() {
     const res = await fetch(`${restUrl}/agentmemory/session/end`, {
       method: 'POST',
       headers,
+      redirect: 'error',
       body: JSON.stringify({ sessionId: s.id })
     });
     if (res.ok) {
@@ -108,7 +109,7 @@ async function main() {
 
   console.log(`Closed ${closed} session(s), ${failed} failed.`);
 
-  const verify = await fetch(`${restUrl}/agentmemory/sessions`, { headers }).then((r) =>
+  const verify = await fetch(`${restUrl}/agentmemory/sessions`, { headers, redirect: 'error' }).then((r) =>
     r.json()
   );
   const stillActive = verify.sessions.filter(

@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
+function installedSkills(dir: string): string[] {
+  return readdirSync(dir).filter(name => existsSync(join(dir, name, "SKILL.md"))).sort();
+}
+
 const options = { dryRun: false, force: false };
 describe("connect: pi", () => {
   let home: string;
@@ -28,7 +32,7 @@ describe("connect: pi", () => {
     const { adapter } = await import("../src/cli/connect/pi.js"); expect((await adapter.install(options)).kind).toBe("installed");
     expect(json(join(dir(), "settings.json"))).toEqual({ theme: "light", packages: ["npm:another-package", target()] });
     expect(readFileSync(join(target(), "dist/index.mjs"), "utf8")).toBe(readFileSync("integrations/pi/dist/index.mjs", "utf8"));
-    expect(readdirSync(join(target(), "skills")).filter(name => existsSync(join(target(), "skills", name, "SKILL.md")))).toHaveLength(17);
+    expect(installedSkills(join(target(), "skills"))).toEqual(installedSkills("plugin/skills"));
     expect((await adapter.install(options)).kind).toBe("already-wired");
   });
   it("preserves customized files unless forced, then backs them up", async () => {
@@ -130,7 +134,8 @@ describe("Pi package archive", () => {
       expect(pkg.pi).toEqual({ extensions: ["./dist/index.mjs"], skills: ["./skills"] });
       expect(pkg.peerDependencies).toEqual({ "@earendil-works/pi-coding-agent": "*", typebox: "*" });
       expect(pkg.dependencies).toBeUndefined(); expect(readdirSync(root).sort()).toEqual(["LICENSE", "README.md", "dist", "package.json", "skills"]);
-      expect(readdirSync(join(root, "skills"))).toHaveLength(17);
+      expect(installedSkills(join(root, "skills"))).toEqual(installedSkills("plugin/skills"));
+      expect(existsSync(join(root, "skills/agentmemory-workspaces/REFERENCE.md"))).toBe(true);
       expect(readFileSync(join(root, "dist/index.mjs"), "utf8")).not.toMatch(/from ["']\.\.\//);
       expect(readFileSync(join(root, "LICENSE"), "utf8")).toBe(readFileSync("LICENSE", "utf8"));
       expect(JSON.parse(readFileSync("package.json", "utf8")).files).toContain("integrations/pi/");

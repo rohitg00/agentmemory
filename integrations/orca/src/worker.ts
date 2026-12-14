@@ -91,7 +91,7 @@ async function readStatus(orca: OrcaWorkerApi, signal?: AbortSignal): Promise<Se
   }
   const state: 'refused' | 'unauthorized' | 'unreachable' =
     reply.status === -1 ? 'refused' : reply.status === 401 || reply.status === 403 ? 'unauthorized' : 'unreachable'
-  return { state, url, viewerUrl, project, message: failureText(reply) }
+  return { state, url: state === 'refused' && url.includes('@') ? new URL(url).origin : url, viewerUrl, project, message: failureText(reply) }
 }
 
 async function showStatus(orca: OrcaWorkerApi, status: ServerStatus): Promise<void> {

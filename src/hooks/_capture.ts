@@ -62,6 +62,7 @@ export function withEventId(
 async function post(body: Record<string, unknown>, timeoutMs: number): Promise<{ outcome: SendOutcome; mark: SentMark | null; status: number }> {
   if (transportBlocked()) throw new Error("insecure transport");
   const res = await fetch(`${REST_URL}/agentmemory/observe`, {
+    redirect: "error",
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify(body),

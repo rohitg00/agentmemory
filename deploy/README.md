@@ -26,6 +26,8 @@ Open `http://127.0.0.1:3613`, use the persisted secret in `docker compose exec a
 
 ## Prebuilt image
 
+For agentmemory inside Docker Sandboxes, use the [`sbx/agentmemory` kit](../README.md#docker-sandboxes) with `sbx run --kit`. The kit is separate from the standalone self-hosting image below.
+
 Each published release is also available as a prebuilt image on Docker Hub, built from this Dockerfile at the release tag for `linux/amd64` and `linux/arm64`:
 
 ```bash

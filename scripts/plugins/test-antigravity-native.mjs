@@ -28,6 +28,7 @@ writeFileSync(
   join(root, ".gemini/antigravity-cli/settings.json"),
   JSON.stringify({ modelProvider: "gemini" }),
 );
+const prompt = "Read sample.txt.";
 const requests = [],
   models = [];
 const server = createServer(async (req, res) => {
@@ -47,18 +48,21 @@ const server = createServer(async (req, res) => {
   }
   models.push({ path: req.url, body });
   const done = !body.tools || models.filter((m) => m.body.tools).length > 1;
-  const part = done
-    ? { text: "Synthetic test completed." }
+  const hasReadFile = body.tools?.some((tool) =>
+    tool.functionDeclarations?.some((fn) => fn.name === "read_file"),
+  );
+  const file = join(work, "sample.txt");
+  const functionCall = hasReadFile
+    ? { name: "read_file", args: { Path: file } }
     : {
-        functionCall: {
-          name: "view_file",
-          args: {
-            AbsolutePath: join(work, "sample.txt"),
-            toolSummary: "Synthetic file check",
-            toolAction: "Reading test file",
-          },
+        name: "view_file",
+        args: {
+          AbsolutePath: file,
+          toolSummary: "Synthetic file check",
+          toolAction: "Reading test file",
         },
       };
+  const part = done ? { text: "Synthetic test completed." } : { functionCall };
   const response = {
     candidates: [
       {
@@ -140,7 +144,7 @@ try {
     cli,
     [
       "--print",
-      "Read sample.txt using view_file.",
+      prompt,
       "--output-format",
       "json",
       "--print-timeout",
@@ -190,7 +194,7 @@ try {
   const prompts = requests.filter((r) => r.body.hookType === "prompt_submit");
   assert.deepEqual(
     prompts.map((r) => r.body.data.prompt),
-    ["Read sample.txt using view_file."],
+    [prompt],
   );
   const captures = requests.filter((r) => r.body.hookType === "post_tool_use");
   assert.equal(captures.length, 1);

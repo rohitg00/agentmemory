@@ -110,10 +110,17 @@ export function registerCrystallizeFunction(
     async (data: {
       project?: string;
       sessionId?: string;
+      crystalId?: string;
       limit?: number;
     }) => {
       const limit = data.limit ?? 20;
-      let crystals = await kv.list<Crystal>(KV.crystals);
+      let crystals: Crystal[];
+      if (data.crystalId !== undefined) {
+        const crystal = await kv.get<Crystal>(KV.crystals, data.crystalId);
+        crystals = crystal ? [crystal] : [];
+      } else {
+        crystals = await kv.list<Crystal>(KV.crystals);
+      }
 
       if (data.project) {
         crystals = crystals.filter((c) => c.project === data.project);

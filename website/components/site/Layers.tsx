@@ -7,15 +7,15 @@ const LAYERS: { n: string; shape: DitherShape; title: string; body: string; tag:
     n: "01",
     shape: "stack",
     title: "Observations",
-    body: "Every prompt and tool call, with a bounded copy of the output. Written to disk as it happens.",
-    tag: "always on",
+    body: "Capture hooks record prompts, tool calls and a limited amount of each result.",
+    tag: "with capture enabled",
   },
   {
     n: "02",
     shape: "block",
     title: "Memories and lessons",
-    body: "Related observations collapse into one memory that keeps links back to its sources.",
-    tag: "with a model provider",
+    body: "Save a project decision directly, or use a model to summarize related observations with links to their sources.",
+    tag: "model optional",
   },
   {
     n: "03",
@@ -32,7 +32,7 @@ export function Layers() {
       <div className="wrap">
         <div className={s.head}>
           <span className={`mono ${s.eyebrow}`}>What it keeps</span>
-          <h2 id="layers-title">Raw history at the bottom. Meaning on top.</h2>
+          <h2 className="section-title" id="layers-title">What carries over to the next session?</h2>
         </div>
         <ol className={s.grid}>
           {LAYERS.map((layer) => (

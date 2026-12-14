@@ -1,54 +1,33 @@
-# <YYYY-MM-DD> — <benchmark-name>
+# <date> · <workload and metric>
 
-**Commit:** `<sha>`
-**Bench:** LongMemEval `_s` / coding-agent-life-v1 / ...
-**N:** 500 / 15 / ...
-**K:** 5
-**Hardware:** macos-15 / ubuntu-22.04 / ...
-**OpenAI model:** text-embedding-3-small
-**Anthropic model:** N/A (no LLM in retrieval loop)
+Report what was measured, the result with its denominator, and the most important limitation. Identify any settings chosen after looking at the evaluation questions.
 
-## Headline
+## Run record
 
-agentmemory-hybrid: **R@5 = XX.XX%**, P@5 = XX.XX%, p50 latency = XXms
+| Field | Value |
+| --- | --- |
+| Code | Commit, working tree state, runner and adapter |
+| Environment | OS, hardware, Node, engine, Python and dependency versions as applicable |
+| Input | Dataset, pinned revision, SHA256, split, selection rule, sample size and exclusions |
+| Storage | Session or passage boundaries, ingestion method, scope, persistent state and restart policy |
+| Retrieval | Ranking, embedding model and revision, reranking, distinct result unit and cutoff |
+| Context | Tokenizer, budget, truncation and ordering |
+| Generation | Real or simulated reader, note model, judge, prompt versions, retries and token caps |
+| Metric | Scorer revision, numerator, denominator and error policy |
 
-Beats grep baseline by +X.Xpt R@5, vector by +X.Xpt R@5.
+## Results
 
-## Per-adapter
+| Configuration | Attempted | Completed | Failed | Eligible for metric | Result and unit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| <baseline> | | | | | |
+| <candidate> | | | | | |
 
-| Adapter | P@5 | R@5 | Hit rate | p50 latency |
-|---|---|---|---|---|
-| grep | | | | |
-| vector | | | | |
-| agentmemory-hybrid | | | | |
-
-## Per-question-type
-
-| Type | grep R@5 | vector R@5 | agentmemory R@5 |
-|---|---|---|---|
-| single-session-bug | | | |
-| single-session-refactor | | | |
-| preference | | | |
-| multi-session-causal | | | |
-| temporal | | | |
-
-## Methodology
-
-- Sessions ingested via `POST /agentmemory/remember` with `type=eval-session`
-- Queries hit `POST /agentmemory/smart-search` with `limit=k*4`
-- No LLM in retrieval loop. Direct rank from hybrid scoring.
-- Ranks dedup by sessionId before truncating to K
-- Latency measured as init+query for LongMemEval (per-question fresh state), query-only for coding-life (shared state)
+List unanswerable and unresolved cases separately. Give results by question type or split where useful. For paired runs report wins, losses, shared hits and misses on the same inputs. For timing, distinguish indexing, querying and generation, and report warm-up, repetition and latency percentiles. Describe any real spend separately from estimated costs.
 
 ## Reproduce
 
-```sh
-git checkout <sha>
-npm install --legacy-peer-deps
-OPENAI_API_KEY=sk-... AGENTMEMORY_BASE_URL=http://localhost:3111 \
-  npm run eval:longmemeval -- --stratify 10
-```
+Record the exact commands from a fresh checkout, including required data preparation. Use environment variable names only for credentials. Link the runner, manifest, summary and any shareable per-case evidence. Keep sensitive transcripts and private receipts out of the repository.
 
-## Notes
+## Interpretation
 
-<what surprised, what regressed, what's load-bearing>
+State whether this is a fixture check, retrieval measurement, cost estimate, answer evaluation or action score. For scored runs include the runner's comparability flags and reasons, plus any additional limits on comparisons. Identify the question groups where performance declined.

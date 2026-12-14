@@ -73,10 +73,8 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     const finalizing = path === "/session/end";
     if (shutdown.signal.aborted && !finalizing) return { status: 0, body: {} as Record<string, unknown> };
     try {
-      const target = new URL(url);
+      if (!secretTransportAllowed(url)) throw new Error("Invalid daemon URL");
       const secret = config.secret || resolveClientSecret(url);
-      if (!["http:", "https:"].includes(target.protocol) || target.username || target.password ||
-        (secret && !secretTransportAllowed(url))) throw new Error("Invalid daemon URL");
       const response = await fetch(`${url}/agentmemory${path}`, {
         method: "POST", redirect: "error",
         headers: { "Content-Type": "application/json", ...(secret ? { Authorization: `Bearer ${secret}` } : {}) },

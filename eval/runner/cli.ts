@@ -1,12 +1,17 @@
 import { parseArgs } from "node:util";
 import { agentmemoryAdapter } from "./adapters/agentmemory.js";
 import { bm25Adapter } from "./adapters/bm25.js";
+import { evidenceAdapter } from "./adapters/evidence.js";
+import { evidenceLocalAdapter } from "./adapters/evidence-local.js";
 import { grepAdapter } from "./adapters/grep.js";
 import { vectorAdapter } from "./adapters/vector.js";
+import { WorkspaceAdapter, workspaceModes } from "./adapters/workspace.js";
 import type { Adapter } from "./types.js";
 
 export const adapters: Record<string, Adapter<any>> = {
-  grep: grepAdapter, bm25: bm25Adapter, vector: vectorAdapter, agentmemory: agentmemoryAdapter,
+  ...Object.fromEntries(workspaceModes.map(key => [key, new WorkspaceAdapter(key)])),
+  grep: grepAdapter, bm25: bm25Adapter, evidence: evidenceAdapter, "evidence-local": evidenceLocalAdapter,
+  vector: vectorAdapter, agentmemory: agentmemoryAdapter,
 };
 
 export function parseCli(benchmark: string, defaultData: string) {
