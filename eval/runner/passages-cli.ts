@@ -2,7 +2,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 import { evidenceModel, pairModel } from "./adapters/evidence-model.js";
 import { indexConversation } from "./conversation.js";
-import { packEvidence, rankBridges, scoreSentences } from "./multi-hop.js";
+import { packEvidence, packForReader, rankBridges, readerInstruction, scoreSentences } from "./multi-hop.js";
 import { articleScores, indexTurns, rankArticles } from "./passages.js";
 import { budgetTokenizer, loadTokenCounter } from "./token-budget.js";
 
@@ -13,7 +13,10 @@ const input = z.union([
   z.object({ sessions: z.array(z.array(passage)).min(1), questions }).strict(),
   z.object({ dialogue: z.array(z.array(passage.extend({ speaker: z.string() }))).min(1), questions }).strict(),
   z.object({ articles, questions }).strict(),
-  z.object({ multiHop: articles, questions, budgets: z.array(z.number().int().positive()).min(1).max(8) }).strict(),
+  z.object({
+    multiHop: articles, questions, budgets: z.array(z.number().int().positive()).min(1).max(8),
+    reader: z.boolean().optional(),
+  }).strict(),
 ]);
 
 let line = 0;
@@ -31,9 +34,10 @@ try {
         const { cosine, logits } = await articleScores(question, data.multiHop);
         const rows = rankBridges(question, data.multiHop, cosine, logits);
         const candidates = await scoreSentences(question, rows);
-        const packs = data.budgets.map(budget => packEvidence(candidates, budget, count!));
+        const pack = data.reader ? packForReader : packEvidence;
+        const packs = data.budgets.map(budget => pack(candidates, budget, count!));
         console.log(JSON.stringify({ ...receipt, mode: "multi-hop", tokenizer: budgetTokenizer, sentenceMaxTokens: 192,
-          ranked: rows.map(({ id, score }) => ({ id, score })), packs }));
+          ...(data.reader ? { readerInstruction } : {}), ranked: rows.map(({ id, score }) => ({ id, score })), packs }));
       } else {
         const ranked = "articles" in data ? await rankArticles(question, data.articles) : await turns!(question);
         const mode = "articles" in data ? "articles" : "dialogue" in data ? "dialogue" : "turns";

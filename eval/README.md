@@ -227,7 +227,9 @@ The `vector` adapter sends input to the OpenAI embeddings API using `OPENAI_API_
 
 ## Local evidence experiments
 
-Both rankers run in the evaluation process. Neither changes the daemon's search defaults.
+Like the BM25 baseline, these rankers run in the evaluation process on an
+isolated collection. They measure retrieval independently of iii storage,
+access control and network latency. Use the HTTP adapter to test the daemon.
 Use `evidence` for a model-free run. It weights human statements separately in a
 mixed conversation and scores every word in the full session, including assistant
 replies. A history with only user messages gets no second weight.
@@ -302,7 +304,7 @@ JSONL
 
 The budget flag downloads only the pinned Qwen3-0.6B tokenizer files in
 addition to the ranking models. Each multi-hop result includes ranked IDs
-and one `pack` per budget in `packs`. To recreate its exact text, take each
+and one `pack` per budget in `packs`. By default, to recreate the text, take each
 span's source by ID, call `content.slice(start, end)` in JavaScript and join
 the slices with a newline. The offsets count UTF-16 code units. The recorded
 token count includes separators and excludes special tokens, the question,
@@ -315,6 +317,28 @@ A sentence that cannot fit is skipped. The result can be empty. Each of
 up to eight positive integer budgets is packed independently, so a smaller
 pack can contain different sentences. Compare full supporting text at each
 budget separately from passage recall or answer correctness.
+
+### Prepare evidence for a short-answer reader
+
+Set `reader` to `true` on a multi-hop request to include source text in stdout.
+Only enable this when the output can contain the original passages.
+
+```sh
+npm run --silent eval:passages <<'JSONL'
+{"questions":["Who approved the Oak rollout?"],"multiHop":[{"id":"a","title":"Oak","content":"The rollout followed the River Review."},{"id":"b","title":"River Review","content":"Dana approved the change."}],"budgets":[200],"reader":true}
+JSONL
+```
+
+Use the response's `readerInstruction` as the system instruction. In the user
+message, send `Evidence`, a newline, `pack.text` verbatim, a blank line,
+`Question`, a newline and the question. The CLI makes no reader request.
+
+The packer removes duplicates within each source and keeps identical facts
+from different sources. A blank line separates sources. If the first excerpt
+does not mention its source title, the packer adds a heading when space
+remains. The token count includes these headings and separators. The spans
+still point to the original sentences, so joining them loses the formatting.
+The question and system instruction need their own budget.
 
 ## LongMemEval
 

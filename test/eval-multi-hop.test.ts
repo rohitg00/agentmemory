@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { packEvidence, rankBridges, scoreSentences } from "../eval/runner/multi-hop.js";
+import { packEvidence, packForReader, rankBridges, scoreSentences } from "../eval/runner/multi-hop.js";
 import type { Article } from "../eval/runner/passages.js";
 
 const equal = async (_: string, inputs: string[]) => inputs.map(() => 0);
@@ -121,6 +121,21 @@ describe("multi-hop evidence", () => {
     ]);
   });
 
+  it.each([
+    ["Ask Dr.\r\nLi for help.", ["Ask Dr.\r\nLi for help."]],
+    ["Ask Dr.\r\n\r\nLi arrived.", ["Ask Dr.", "Li arrived."]],
+    ["She met J. Smith in Paris.", ["She met J. Smith in Paris."]],
+    ["They used vitamin C.\nDana signed.", ["They used vitamin C.", "Dana signed."]],
+    ["She lived in the U.S.\nDana signed.", ["She lived in the U.S.", "Dana signed."]],
+    ["We chose Plan A. Beta launched.", ["We chose Plan A.", "Beta launched."]],
+    ["The office closed.\n2019 brought a new launch.", ["The office closed.", "2019 brought a new launch."]],
+    ["First line\r\ncontinues.\nthe vote closed.", ["First line\r\ncontinues.", "the vote closed."]],
+  ] as const)("preserves source boundaries in %j", async (content, expected) => {
+    const candidates = await scoreSentences("?", rank([{ id: "a", content }]), equal);
+    const pack = packForReader(candidates, 100, s => s.length);
+    expect(pack.spans.map(({ start, end }) => content.slice(start, end))).toEqual(expected);
+  });
+
   it("bounds the number of sentence comparisons even for many long articles", async () => {
     const rows = rank(Array.from({ length: 30 }, (_, i) => ({
       id: String(i), content: "One sentence. ".repeat(100),
@@ -129,5 +144,64 @@ describe("multi-hop evidence", () => {
     await scoreSentences("?", rows, score);
     expect(score.mock.calls[0][1]).toHaveLength(144);
     expect(score).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("reader evidence", () => {
+  const count = (text: string) => text.length;
+
+  it("attributes the same sentence to each distinct title without spending evidence space on labels", async () => {
+    const sentence = "It opened in May.";
+    const docs = ["East Hall", "West Hall"].map((title, i) => ({
+      id: `opaque-${i}`, title, content: `${title}\n${sentence}`,
+    }));
+    const question = "When did East Hall and West Hall open?";
+    const candidates = await scoreSentences(question, rank(docs, question), equal);
+    const full = packForReader(candidates, 100, count);
+    expect(full.spans.map(s => s.id).sort()).toEqual(docs.map(d => d.id));
+    expect(full.text.split("\n\n").sort()).toEqual(docs.map(d => `[${d.title}]\n${sentence}`));
+    expect(full.tokens).toBe(count(full.text));
+
+    const bare = `${sentence}\n\n${sentence}`;
+    const tight = packForReader(candidates, count(bare), count);
+    expect(tight.text).toBe(bare);
+    expect(tight.spans).toHaveLength(2);
+    expect(tight.tokens).toBe(count(bare));
+  });
+
+  it("keeps original UTF-16 offsets and sentence order without labeling an untitled source by ID", async () => {
+    const content = "  Li wrote 𝄞.   Dana signed.";
+    const rows = rank([{ id: "opaque-31", content }]);
+    const candidates = await scoreSentences("?", rows, async () => [-10, 5]);
+    const pack = packForReader(candidates, 100, count);
+    expect(pack.text).toBe("Li wrote 𝄞.\nDana signed.");
+    expect(pack.spans.map(s => content.slice(s.start, s.end))).toEqual(["Li wrote 𝄞.", "Dana signed."]);
+  });
+
+  it("omits an oversized title and returns empty text when no sentence fits", async () => {
+    const title = "Oak Review ".repeat(20).trim();
+    const sentence = "Dana signed.";
+    const content = `${title}\n${sentence}`;
+    const candidates = await scoreSentences("?", rank([{ id: "x", title, content }]), equal);
+    expect(packForReader([], 20, count)).toEqual({ budget: 20, tokens: 0, spans: [], text: "" });
+    expect(packForReader(candidates, 1, count)).toEqual({ budget: 1, tokens: 0, spans: [], text: "" });
+    expect(packForReader(candidates, 20, count)).toEqual({
+      budget: 20, tokens: count(sentence), text: sentence,
+      spans: [{ id: "x", start: title.length + 1, end: content.length }],
+    });
+  });
+
+  it("charges the complete reader text even when token costs depend on neighboring text", async () => {
+    const rows = rank([
+      { id: "a", title: "Oak", content: "It passed." },
+      { id: "b", title: "River", content: "They signed." },
+    ]);
+    const candidates = await scoreSentences("?", rows, equal);
+    const cost = (text: string) => text.length + (text.includes("\n\n") ? 7 : 0) + (text.includes("]\n") ? 5 : 0);
+    for (let budget = 1; budget <= 60; budget++) {
+      const pack = packForReader(candidates, budget, cost);
+      expect(pack.tokens).toBe(cost(pack.text));
+      expect(pack.tokens).toBeLessThanOrEqual(budget);
+    }
   });
 });
