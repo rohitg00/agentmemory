@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync, openSync, closeSync, statSync, fstatSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 type Store = Map<string, Map<string, unknown>>;
 type Mutation = { kind: "set"; value: unknown } | { kind: "delete" };
@@ -116,9 +116,16 @@ function writeStoreAtomic(path: string, store: Store): void {
   const dir = dirname(path);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   const data = Object.fromEntries([...store].map(([scope, entries]) => [scope, Object.fromEntries(entries)]));
-  const tmpPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const tmpPath = join(dir, `.agentmemory.${process.pid}.${randomUUID()}.tmp`);
   try {
-    writeFileSync(tmpPath, JSON.stringify(data), { encoding: "utf-8", mode: 0o600 });
+    writeFileSync(tmpPath, JSON.stringify(data), { encoding: "utf-8", mode: 0o600, flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+      try { rmSync(tmpPath, { force: true }); } catch {}
+    }
+    throw err;
+  }
+  try {
     renameSync(tmpPath, path);
   } catch (err) {
     try { rmSync(tmpPath, { force: true }); } catch {}

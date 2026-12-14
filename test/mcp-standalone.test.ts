@@ -49,6 +49,7 @@ import {
   setLivezProbe,
 } from "../src/mcp/rest-proxy.js";
 import { existsSync, fstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 const instantLocalFallbackProbe = vi.fn(async () => ({
   ok: false,
@@ -123,6 +124,9 @@ describe("InMemoryKV", () => {
   let kv: InMemoryKV;
 
   beforeEach(() => {
+    vi.mocked(writeFileSync).mockClear();
+    vi.mocked(renameSync).mockClear();
+    vi.mocked(rmSync).mockClear();
     kv = new InMemoryKV();
   });
 
@@ -149,14 +153,16 @@ describe("InMemoryKV", () => {
     await kvWithPersist.set("scope1", "key1", { data: "test" });
     kvWithPersist.persist();
 
-    expect(writeFileSync).toHaveBeenCalledWith(
-      expect.stringMatching(new RegExp(`^/tmp/test-kv\\.json\\.${process.pid}\\.[^.]+\\.tmp$`)),
-      expect.any(String),
-      { encoding: "utf-8", mode: 0o600 },
+    const tmpWrite = vi.mocked(writeFileSync).mock.calls.find(
+      ([target]) => typeof target === "string" && target.endsWith(".tmp"),
     );
-    expect(renameSync).toHaveBeenCalledWith(expect.stringContaining(`/tmp/test-kv.json.${process.pid}.`), "/tmp/test-kv.json");
-    const written = vi.mocked(writeFileSync).mock.calls.find(([target]) => typeof target === "string" && target.endsWith(".tmp"))![1] as string;
-    const parsed = JSON.parse(written);
+    expect(tmpWrite).toBeDefined();
+    const [tmpPath, written, options] = tmpWrite!;
+    expect(dirname(tmpPath as string)).toBe(join("/tmp"));
+    expect(basename(tmpPath as string)).toMatch(new RegExp(`^\\.agentmemory\\.${process.pid}\\.[^.]+\\.tmp$`));
+    expect(options).toEqual({ encoding: "utf-8", mode: 0o600, flag: "wx" });
+    expect(renameSync).toHaveBeenCalledWith(tmpPath, "/tmp/test-kv.json");
+    const parsed = JSON.parse(written as string);
     expect(parsed.scope1.key1).toEqual({ data: "test" });
   });
 
@@ -226,6 +232,7 @@ describe("handleToolCall", () => {
   beforeEach(() => {
     vi.mocked(writeFileSync).mockClear();
     vi.mocked(renameSync).mockClear();
+    vi.mocked(rmSync).mockClear();
     instantLocalFallbackProbe.mockClear();
     fetchTrap.mockClear();
     // Order matters: resetHandleForTests() restores the default probe and
@@ -259,12 +266,15 @@ describe("handleToolCall", () => {
     );
     const parsed = JSON.parse(result.content[0].text);
     expect(parsed.saved).toMatch(/^mem_/);
-    expect(writeFileSync).toHaveBeenCalledWith(
-      expect.stringContaining(`/tmp/test-handle.json.${process.pid}.`),
-      expect.any(String),
-      { encoding: "utf-8", mode: 0o600 },
+    const tmpWrite = vi.mocked(writeFileSync).mock.calls.find(
+      ([target]) => typeof target === "string" && target.endsWith(".tmp"),
     );
-    expect(renameSync).toHaveBeenCalledWith(expect.stringContaining(`/tmp/test-handle.json.${process.pid}.`), "/tmp/test-handle.json");
+    expect(tmpWrite).toBeDefined();
+    const [tmpPath, , options] = tmpWrite!;
+    expect(dirname(tmpPath as string)).toBe(join("/tmp"));
+    expect(basename(tmpPath as string)).toMatch(new RegExp(`^\\.agentmemory\\.${process.pid}\\.[^.]+\\.tmp$`));
+    expect(options).toEqual({ encoding: "utf-8", mode: 0o600, flag: "wx" });
+    expect(renameSync).toHaveBeenCalledWith(tmpPath, "/tmp/test-handle.json");
   });
 
   it("memory_save without persist path does not call writeFileSync", async () => {
@@ -581,7 +591,10 @@ describe("handleToolCall", () => {
 
     it("memory_save says the memory is lost on exit when writing the local file failed", async () => {
       const isSnapshotTemp = (target: unknown) =>
-        typeof target === "string" && target.startsWith("/tmp/test-fallback.json.") && target.endsWith(".tmp");
+        typeof target === "string"
+        && dirname(target) === join("/tmp")
+        && basename(target).startsWith(`.agentmemory.${process.pid}.`)
+        && target.endsWith(".tmp");
       vi.mocked(writeFileSync).mockImplementation(((target: unknown) => {
         if (isSnapshotTemp(target)) throw new Error("EACCES");
       }) as never);
@@ -611,9 +624,11 @@ describe("handleToolCall", () => {
       );
       expect(parsed.storage).toBe("local");
       expect(parsed.warning).toContain("lost when");
-      expect(
-        vi.mocked(rmSync).mock.calls.some(([target]) => String(target).includes(".tmp")),
-      ).toBe(true);
+      expect(renameSync).toHaveBeenCalledTimes(1);
+      const [tmpPath, destination] = vi.mocked(renameSync).mock.calls[0];
+      expect(tmpPath).toEqual(expect.any(String));
+      expect(destination).toBe("/tmp/test-fallback.json");
+      expect(rmSync).toHaveBeenCalledWith(tmpPath, { force: true });
     });
 
     it("retries expired cleanup when a later save succeeds after a rename failure", async () => {

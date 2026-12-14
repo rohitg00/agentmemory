@@ -1,10 +1,22 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryKV, type SyncTransactionKV } from "../src/mcp/in-memory-kv.js";
-import { handleToolCall } from "../src/mcp/standalone.js";
 import { resetHandleForTests, setLivezProbe } from "../src/mcp/rest-proxy.js";
+
+const originalWorkspaceToken = process.env["AGENTMEMORY_WORKSPACE_TOKEN"];
+let handleToolCall!: typeof import("../src/mcp/standalone.js").handleToolCall;
+
+beforeAll(async () => {
+  delete process.env["AGENTMEMORY_WORKSPACE_TOKEN"];
+  ({ handleToolCall } = await import("../src/mcp/standalone.js"));
+});
+
+afterAll(() => {
+  if (originalWorkspaceToken === undefined) delete process.env["AGENTMEMORY_WORKSPACE_TOKEN"];
+  else process.env["AGENTMEMORY_WORKSPACE_TOKEN"] = originalWorkspaceToken;
+});
 
 const dirs: string[] = [];
 
@@ -53,6 +65,28 @@ describe("MCP local fallback concurrency", () => {
 
     const reopened = new InMemoryKV(storePath);
     expect(await reopened.get("mem:memories", "mem_saved")).toEqual({ id: "mem_saved" });
+  });
+
+  it("persists and transacts snapshots with a 220-byte basename", async () => {
+    const dir = tempDir();
+    const basename = `${"a".repeat(215)}.json`;
+    expect(Buffer.byteLength(basename)).toBe(220);
+    const storePath = join(dir, basename);
+    const kv = new InMemoryKV(storePath);
+
+    await kv.set("mem:memories", "mem_long_persist", { id: "mem_long_persist" });
+    expect(kv.persist()).toBe(true);
+
+    const txResult = await kv.transact(async (tx) => {
+      await tx.set("mem:memories", "mem_long_tx", { id: "mem_long_tx" });
+      return true;
+    });
+    expect(txResult).toEqual({ committed: true, result: true });
+
+    const reopened = new InMemoryKV(storePath);
+    expect(await reopened.get("mem:memories", "mem_long_persist")).toEqual({ id: "mem_long_persist" });
+    expect(await reopened.get("mem:memories", "mem_long_tx")).toEqual({ id: "mem_long_tx" });
+    expect(readdirSync(dir)).toEqual([basename]);
   });
 
   it("does not rewrite the snapshot when a transaction makes no changes", async () => {
