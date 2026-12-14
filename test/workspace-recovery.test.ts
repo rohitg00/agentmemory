@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerWorkspaceFunction, workspaceRequest } from "../src/functions/workspace.js";
 import type { StateBackend, StateKV } from "../src/state/kv.js";
+import type { JobCheckpoint, WorkspaceRecord } from "../src/types.js";
 
 const token = randomBytes(32).toString("hex");
 const auth = "Bearer " + token;
@@ -13,8 +14,26 @@ const save = { op: "save", eventId: "decision", messages: [{ role: "user", conte
 const claim = { op: "claim", leaseSeconds: 5 };
 let dir: string;
 let root: string;
-let disk: Map<string, Map<string, any>>;
-let call: (data: object, project?: string) => Promise<{status_code: number; body: any}>;
+let disk: Map<string, Map<string, unknown>>;
+let call: (data: object, project?: string) => Promise<{ status_code: number; body: WorkspaceReply }>;
+
+type WorkspaceReply = {
+  id?: string;
+  job?: { id: string; receipt?: string; attempt: number; step: number; leaseUntil: number; checkpoint?: JobCheckpoint } | null;
+  results?: { sourceId: string }[];
+  records?: WorkspaceRecord[];
+  state?: string;
+  step?: number;
+  replay?: boolean;
+  error?: string;
+};
+
+async function claimJob(project?: string) {
+  const { status_code, body: { job } } = await call(claim, project);
+  expect(status_code).toBe(200);
+  if (!job?.receipt) throw new Error("Expected a job with a lease receipt");
+  return { ...job, receipt: job.receipt };
+}
 
 function start(backend: StateBackend = "file") {
   const kv = {
@@ -75,7 +94,7 @@ describe("workspace recovery after a lost state snapshot", () => {
   it("repairs a live rollback of a renewed lease, steering and checkpoint before a takeover", async () => {
     await call(schedule);
     const stale = structuredClone(disk);
-    const { id, receipt } = (await call(claim)).body.job;
+    const { id, receipt } = await claimJob();
     const lease = { id, receipt, revision: 1 };
     await call({ ...lease, op: "renew", leaseSeconds: 10 });
     await call({ op: "steer", id, revision: 1, content: "Verify again" });
@@ -88,7 +107,7 @@ describe("workspace recovery after a lost state snapshot", () => {
       revision: 2, leaseUntil: 11_000, content: "Verify again", checkpoint: { step: 1 },
     });
     vi.mocked(Date.now).mockReturnValue(11_001);
-    const next = (await call(claim)).body.job;
+    const next = await claimJob();
     expect(next).toMatchObject({ attempt: 2, checkpoint: { step: 1 } });
     expect(next.receipt).not.toEqual(receipt);
     disk.clear();
@@ -98,7 +117,7 @@ describe("workspace recovery after a lost state snapshot", () => {
   it.each(["ack", "cancel"])("keeps %s final across restart and discards instruction and evidence", async op => {
     await call(schedule);
     const stale = structuredClone(disk);
-    const { id, receipt } = (await call(claim)).body.job;
+    const { id, receipt } = await claimJob();
     const lease = { id, receipt, revision: 1 };
     await call({ ...lease, op: "checkpoint", step: 0, progress: "sensitive", next: "Report", checks: [] });
     const finish = op === "ack" ? { op, ...lease, step: 1 } : { op, id };
@@ -120,7 +139,7 @@ describe("workspace recovery after a lost state snapshot", () => {
     const stale = structuredClone(disk);
     disk.clear();
     start();
-    expect((await call({ op: "search", query: "Quartz" })).body.results[0].sourceId).toBe(id);
+    expect((await call({ op: "search", query: "Quartz" })).body.results?.[0]?.sourceId).toBe(id);
     expect((await call({ op: "forget", id })).status_code).toBe(200);
     expect(await readFile((await entryFiles())[0], "utf8")).not.toContain("Quartz");
     disk = stale;
@@ -153,7 +172,7 @@ describe("workspace recovery after a lost state snapshot", () => {
     const pending = join(dirname(file), ".pending");
     await writeFile(pending, '{"partial":');
     disk.clear();
-    expect((await call(claim)).body.job.id).toBe(id);
+    expect((await claimJob()).id).toBe(id);
     await expect(stat(pending)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
@@ -170,7 +189,7 @@ describe("workspace recovery after a lost state snapshot", () => {
 
   it("preserves the last synced lease across short headers, partial UTF-8 and a missing commit marker", async () => {
     await call(schedule);
-    const { id, receipt } = (await call(claim)).body.job;
+    const { id, receipt } = await claimJob();
     const [path] = await entryFiles();
     const leased = await readFile(path);
     const request = { op: "checkpoint", id, receipt, revision: 1, step: 0,
@@ -184,17 +203,17 @@ describe("workspace recovery after a lost state snapshot", () => {
       await writeFile(path, completed.subarray(0, end));
       disk.clear();
       start();
-      expect((await call({ op: "check", id, receipt })).body.job.step).toBe(0);
+      expect((await call({ op: "check", id, receipt })).body.job?.step).toBe(0);
       expect((await call(claim)).body.job).toBeNull();
       expect((await call(request)).body.step).toBe(1);
       disk.clear();
-      expect((await call({ op: "check", id, receipt })).body.job.checkpoint.progress).toBe("Reviewed 東京");
+      expect((await call({ op: "check", id, receipt })).body.job?.checkpoint?.progress).toBe("Reviewed 東京");
     }
   });
 
   it("rejects damaged complete frames instead of falling back to an older lease", async () => {
     await call(schedule);
-    const { id, receipt } = (await call(claim)).body.job;
+    const { id, receipt } = await claimJob();
     const [path] = await entryFiles();
     const data = await readFile(path, "utf8");
     for (const broken of [data.replace(receipt, "X".repeat(receipt.length)), data.replace(/\n[0-9a-f]{8}/, "\n00000010")]) {
@@ -217,15 +236,17 @@ describe("workspace recovery after a lost state snapshot", () => {
     const sync = vi.spyOn(prototype, "sync").mockRejectedValueOnce(new Error("sync failed"));
     expect((await call(claim)).status_code).toBe(503);
     expect(await readFile(path)).toEqual(before);
-    expect([...disk.values()][0].values().next().value.lease).toBeUndefined();
+    const stored = [...disk.values()][0].values().next().value;
+    expect(stored).toMatchObject({ attempts: 0 });
+    expect(stored).not.toHaveProperty("lease");
     sync.mockRestore();
     disk.clear();
-    expect((await call(claim)).body.job.attempt).toBe(1);
+    expect((await claimJob()).attempt).toBe(1);
   });
 
   it("bounds renewals and replaces the entire log on steering, new evidence and closure", async () => {
     await call(schedule);
-    const { id, receipt } = (await call(claim)).body.job;
+    const { id, receipt } = await claimJob();
     const [path] = await entryFiles();
     const lease = { id, receipt, revision: 1 };
     for (let i = 0; i < 12; i++) {
@@ -233,7 +254,7 @@ describe("workspace recovery after a lost state snapshot", () => {
       expect((await readFile(path, "utf8")).trimEnd().split("\n").length).toBeLessThanOrEqual(8);
     }
     disk.clear();
-    expect((await call({ op: "check", id, receipt })).body.job.leaseUntil).toBe(22_000);
+    expect((await call({ op: "check", id, receipt })).body.job?.leaseUntil).toBe(22_000);
     await call({ op: "steer", id, revision: 1, content: "Changed instructions" });
     expect(await readFile(path, "utf8")).not.toContain("Check [REDACTED]");
     const checkpoint = { op: "checkpoint", id, receipt, revision: 2, step: 0,
@@ -254,17 +275,16 @@ describe("workspace recovery after a lost state snapshot", () => {
       seen.add(path);
       if (project === "old") await writeFile(path, (await readFile(path, "utf8")).trimEnd());
       else await rm(path);
-      const { id, receipt } = (await call(claim, project)).body.job;
+      const { id, receipt } = await claimJob(project);
       disk.clear();
-      expect((await call({ op: "check", id, receipt }, project)).body.job.attempt).toBe(1);
+      expect((await call({ op: "check", id, receipt }, project)).body.job?.attempt).toBe(1);
     }
   });
-
 
   it("leaves Redis on its configured persistence path", async () => {
     start("redis");
     const { id } = (await call(schedule)).body;
-    expect((await call(claim)).body.job.id).toBe(id);
+    expect((await claimJob()).id).toBe(id);
     await expect(stat(root)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
