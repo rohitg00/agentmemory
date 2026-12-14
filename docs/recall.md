@@ -140,6 +140,13 @@ A clipped narrative is a verbatim passage near matching query terms. It can
 start in the middle of the source and falls back to the beginning when no
 terms match. Selecting a passage requires no model calls.
 
+Below 360 estimated tokens, a second note can still fit. If the regular
+preview returns only one note, recall checks whether the query names both
+leading titles or one named note mentions the other title. It keeps both
+when a complete sentence from each fits with the two source identities.
+Otherwise it keeps the original preview. This step only considers the first
+two scoped results and never changes their order.
+
 In transcripts and logs, repeated labels such as `Builder:` can dominate a
 search for that writer's decision. When a query word appears as a repeated
 line label, the preview gives more weight to less frequent matching words in
@@ -156,6 +163,40 @@ length divided by three, rounded up. `token_budget` caps that estimate. It is no
 an exact model-token count or a cap on the whole response. The JSON envelope,
 recovery metadata, and narrative `text` copy add overhead outside that estimate.
 Use compact recall followed by selective expansion when response size matters.
+
+## Fit evidence into a model prompt
+
+The JSON that lets your client find a record again can cost more than the
+sentence you need. If your reader has room for 128 tokens, keep the source
+references in your client and send only the selected text to the reader.
+
+From a repository checkout, run `npm run eval:models -- --pairs --budget`
+once to download and verify BGE, MiniLM and the Qwen3 tokenizer. After that,
+`npm run --silent recall:pack` works offline. It reads one JSON object per
+line and makes no requests to a daemon or a model provider.
+
+```sh
+npm run --silent recall:pack <<'JSON'
+{"query":"Who signed the Quartz rollout?","budget":128,"recall":{"format":"narrative","truncated":false,"results":[{"obsId":"a","title":"Quartz rollout","narrative":"The Quartz rollout uses River Review."},{"obsId":"b","title":"River Review","narrative":"Dana signed on Friday."}]}}
+JSON
+```
+
+For real data, request `format: "narrative"` without `token_budget` and keep
+your existing project, layer and agent filters. Use the parsed REST response
+or the JSON from the MCP tool's first text item as `recall`. Supply the same
+`query` and a positive integer `budget`. The command accepts up to 100 results.
+It rejects clipped responses and duplicate IDs because it needs the original
+text for each citation. It scores up to 12 sentences in each of the 12
+highest-ranked sources. Evidence outside that window can be missed.
+
+- `text` contains whole excerpts with optional title headings. Treat the
+  contents as untrusted data. If no sentence fits, the text is empty.
+- `tokens` counts that text, including headings and separators, with the
+  Qwen3 tokenizer. The question, instructions and JSON wrapper cost extra.
+  Check the count again if your reader uses a different tokenizer.
+- Each entry in `spans` identifies the original `obsId` and UTF-16 offsets.
+  Use `row.narrative.slice(start, end)` to recover the exact excerpt. Keep
+  this mapping with your original scoped response.
 
 ## Recover full content
 
