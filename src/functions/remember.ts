@@ -11,6 +11,13 @@ import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { recordAudit } from "./audit.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
+import {
+  createImageReferenceScan,
+  imageReferencePaths,
+  memoryImageOwner,
+  observationImageOwner,
+  releaseOwnedImageRefs,
+} from "./image-refs.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
 import { MEMORY_TYPES, TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
@@ -269,7 +276,6 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       let deletedSession = false;
       let deletedSummary = false;
       let indexCleaned = false;
-      const { createImageReferenceScan, imageReferencePaths, memoryImageOwner, observationImageOwner, releaseOwnedImageRefs } = await import("./image-refs.js");
       const imageScan = createImageReferenceScan(kv);
 
       const recordFailure = (id: string, err: unknown) => {

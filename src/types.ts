@@ -150,6 +150,10 @@ export interface ImageRefRelease {
   imageRef: string;
   createdAt: string;
   pin?: boolean;
+  adopted?: boolean;
+  ownerRemoved?: boolean;
+  unlinkUnused?: boolean;
+  attemptId?: string;
 }
 
 export interface Memory {

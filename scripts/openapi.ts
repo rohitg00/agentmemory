@@ -10,6 +10,7 @@ type JsonType = "string" | "number" | "integer" | "boolean" | "array" | "object"
 interface Field {
   guarded: Set<JsonType>;
   used: Set<JsonType>;
+  enumValues?: string[];
   required: boolean;
 }
 
@@ -158,11 +159,12 @@ function emptyAnalysis(fallback: "body" | "query"): Analysis {
   return { fallback, body: new Map(), query: new Map(), forwardsBody: false, readsBody: false, statuses: new Set(), statusTypes: new Map(), plainStatuses: new Set(), contentTypes: new Set(), calls: new Set(), checksAuth: false, alternatives: [] };
 }
 
-function addField(analysis: Analysis, role: Role, name: string, types: JsonType[] = [], guarded = false): Field | undefined {
+function addField(analysis: Analysis, role: Role, name: string, types: JsonType[] = [], guarded = false, enumValues?: string[]): Field | undefined {
   if (!name || name === "length") return undefined;
   const fields = analysis[role === "either" ? analysis.fallback : role];
   const field = fields.get(name) ?? { guarded: new Set<JsonType>(), used: new Set<JsonType>(), required: false };
   for (const type of types) (guarded ? field.guarded : field.used).add(type);
+  if (enumValues && enumValues.length > 0 && !field.enumValues) field.enumValues = enumValues;
   fields.set(name, field);
   return field;
 }
@@ -200,11 +202,43 @@ function parameterTypes(fn: ts.FunctionLikeDeclaration, position: number): JsonT
   return [...found];
 }
 
-function isGuardCondition(node: ts.Node): boolean {
+function enclosingGuardIf(node: ts.Node): ts.IfStatement | undefined {
   for (let child = node, parent = node.parent; parent && !isFunctionLike(parent); child = parent, parent = parent.parent) {
-    if (ts.isIfStatement(parent) && parent.expression === child) return true;
+    if (ts.isIfStatement(parent) && parent.expression === child) return parent;
   }
-  return false;
+  return undefined;
+}
+
+function isGuardCondition(node: ts.Node): boolean {
+  return enclosingGuardIf(node) !== undefined;
+}
+
+function isRejectionIf(statement: ts.IfStatement | undefined): boolean {
+  return Boolean(statement && numericLiterals(statement.thenStatement).some((status) => status >= 400 && status < 500));
+}
+
+function isNegated(node: ts.Node): boolean {
+  let current = node;
+  while (ts.isParenthesizedExpression(current.parent)) current = current.parent;
+  return ts.isPrefixUnaryExpression(current.parent) && current.parent.operator === ts.SyntaxKind.ExclamationToken;
+}
+
+function inferEnum(index: SourceIndex, access: ts.Node): string[] | undefined {
+  let node: ts.Node = access;
+  while (ts.isParenthesizedExpression(node.parent) || ts.isNonNullExpression(node.parent) || ts.isAsExpression(node.parent)) node = node.parent;
+  const parent = node.parent;
+  if (
+    ts.isCallExpression(parent) &&
+    parent.arguments[0] === node &&
+    ts.isPropertyAccessExpression(parent.expression) &&
+    parent.expression.name.text === "includes" &&
+    isNegated(parent) &&
+    isRejectionIf(enclosingGuardIf(parent))
+  ) {
+    const values = index.stringList(parent.expression.expression);
+    if (values.length > 0) return values;
+  }
+  return undefined;
 }
 
 function inferType(index: SourceIndex, access: ts.Node, role: Role): JsonType[] {
@@ -216,7 +250,10 @@ function inferType(index: SourceIndex, access: ts.Node, role: Role): JsonType[] 
     return type ? [type] : [];
   }
   if (ts.isCallExpression(parent) && parent.arguments[0] === node) {
-    if (isArrayCheck(parent)) return ["array"];
+    if (isArrayCheck(parent)) {
+      if (!isNegated(parent) && isRejectionIf(enclosingGuardIf(parent))) return [];
+      return ["array"];
+    }
     const callee = parent.expression;
     const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
     if (INTEGER_PARSERS.has(name)) return ["integer"];
@@ -318,7 +355,10 @@ function analyze(
   };
 
   const recordField = (node: ts.Node, role: Role, name: string): void => {
-    addField(analysis, role, name, inferType(index, node, role), isGuardCondition(node));
+    const enumValues = inferEnum(index, node);
+    const types = inferType(index, node, role);
+    if (enumValues && types.length === 0) types.push("string");
+    addField(analysis, role, name, types, isGuardCondition(node), enumValues);
   };
 
   const missingField = (term: ts.Expression): { role: Role; name: string; schema: Record<string, unknown> } | undefined => {
@@ -611,9 +651,12 @@ function fieldTypes(field: Field): Set<JsonType> {
 
 function fieldSchema(field: Field): Record<string, unknown> {
   const types = [...fieldTypes(field)].sort();
-  if (types.length === 0) return {};
-  if (types.length === 1) return types[0] === "array" ? { type: "array", items: {} } : { type: types[0] };
-  return { type: types };
+  const base: Record<string, unknown> = types.length === 0
+    ? {}
+    : types.length === 1
+      ? types[0] === "array" ? { type: "array", items: {} } : { type: types[0] }
+      : { type: types };
+  return field.enumValues ? { ...base, enum: field.enumValues } : base;
 }
 
 function queryType(field: Field): JsonType {

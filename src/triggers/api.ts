@@ -2195,11 +2195,11 @@ export function registerApiTriggers(
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.exportData || typeof req.body.exportData !== "object") {
+      if (!req.body?.exportData || typeof req.body.exportData !== "object" || Array.isArray(req.body.exportData)) {
         return { status_code: 400, body: { error: "exportData is required" } };
       }
       const strategy = req.body.strategy;
-      if (strategy !== undefined && !["merge", "replace", "skip"].includes(strategy)) {
+      if (strategy !== undefined && (typeof strategy !== "string" || !["merge", "replace", "skip"].includes(strategy))) {
         return { status_code: 400, body: { error: "strategy must be merge, replace, or skip" } };
       }
       const result = await sdk.trigger({

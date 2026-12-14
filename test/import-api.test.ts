@@ -37,4 +37,10 @@ describe("POST /agentmemory/import", () => {
     expect(await call(undefined)).toMatchObject({ status_code: 400 });
     expect(importing).not.toHaveBeenCalled();
   });
+
+  it.each([null, "", 123, []])("rejects a non-object exportData before dispatch: %j", async (badExport) => {
+    const { call, importing } = setup();
+    expect(await call({ exportData: badExport })).toMatchObject({ status_code: 400 });
+    expect(importing).not.toHaveBeenCalled();
+  });
 });

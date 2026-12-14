@@ -5231,7 +5231,14 @@
                   "exportData": {
                     "type": "object"
                   },
-                  "strategy": {}
+                  "strategy": {
+                    "type": "string",
+                    "enum": [
+                      "merge",
+                      "replace",
+                      "skip"
+                    ]
+                  }
                 },
                 "required": [
                   "exportData"

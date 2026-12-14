@@ -8,18 +8,20 @@ vi.mock("../src/state/keyed-mutex.js", () => ({
   withKeyedLock: <T>(_key: string, fn: () => Promise<T>) => fn(),
 }));
 
-const decrementImageRef = vi.fn(async () => {});
-vi.mock("../src/functions/image-refs.js", () => ({
-  observationImageOwner: (sessionId: string, id: string) => JSON.stringify(["observation", sessionId, id]),
-  memoryImageOwner: (id: string) => JSON.stringify(["memory", id]),
-  createImageReferenceScan: () => ({ rowOwners: async () => [], drop: () => {} }),
-  decrementImageRef,
-  releaseOwnedImageRefs: async (kv: unknown, sdk: unknown, _ownerId: string, paths: string[]) => {
-    for (const path of paths) await decrementImageRef(kv, sdk, path);
-  },
-  imageReferencePaths: (row: { imageData?: string; imageRef?: string }) =>
-    [...new Set([row.imageData, row.imageRef].filter((path): path is string => typeof path === "string" && path.length > 0))],
+const { decrementImageRef } = vi.hoisted(() => ({
+  decrementImageRef: vi.fn(async () => {}),
 }));
+vi.mock("../src/functions/image-refs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/functions/image-refs.js")>();
+  return {
+    ...actual,
+    createImageReferenceScan: () => ({ rowOwners: async () => [], drop: () => {} }),
+    decrementImageRef,
+    releaseOwnedImageRefs: async (kv: unknown, sdk: unknown, _ownerId: string, paths: string[]) => {
+      for (const path of paths) await decrementImageRef(kv, sdk, path);
+    },
+  };
+});
 
 import { registerRememberFunction } from "../src/functions/remember.js";
 import {

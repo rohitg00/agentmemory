@@ -4,15 +4,15 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock("../src/functions/image-refs.js", () => ({
-  observationImageOwner: (sessionId: string, id: string) => JSON.stringify(["observation", sessionId, id]),
-  memoryImageOwner: (id: string) => JSON.stringify(["memory", id]),
-  createImageReferenceScan: () => ({ rowOwners: async () => [], drop: () => {} }),
-  decrementImageRef: vi.fn(async () => {}),
-  releaseOwnedImageRefs: vi.fn(async () => {}),
-  imageReferencePaths: (row: { imageData?: string; imageRef?: string }) =>
-    [...new Set([row.imageData, row.imageRef].filter((path): path is string => typeof path === "string" && path.length > 0))],
-}));
+vi.mock("../src/functions/image-refs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/functions/image-refs.js")>();
+  return {
+    ...actual,
+    createImageReferenceScan: () => ({ rowOwners: async () => [], drop: () => {} }),
+    decrementImageRef: vi.fn(async () => {}),
+    releaseOwnedImageRefs: vi.fn(async () => {}),
+  };
+});
 
 import {
   deleteFacetsForTargets,

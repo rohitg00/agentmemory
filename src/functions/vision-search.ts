@@ -104,11 +104,12 @@ export function registerVisionSearchFunctions(
           if (!isManagedImagePath(data.queryImageRef)) {
             return { success: false, error: "queryImageRef must point to a file under the managed image store" };
           }
-          const refCount = await kv.get<number>(KV.imageRefs, imageRefKey(data.queryImageRef));
+          const queryRef = imageRefKey(data.queryImageRef);
+          const refCount = await kv.get<number>(KV.imageRefs, queryRef);
           if (!refCount || Number(refCount) < 1) {
             return { success: false, error: "queryImageRef not registered in mem:image-refs" };
           }
-          queryVec = await imageProvider.embedImage(data.queryImageRef);
+          queryVec = await imageProvider.embedImage(queryRef);
         } else {
           return { success: false, error: "queryText, queryImageRef, or queryImageBase64 required" };
         }

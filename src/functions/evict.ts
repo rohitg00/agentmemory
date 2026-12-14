@@ -18,6 +18,13 @@ import { recordAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
+import {
+  createImageReferenceScan,
+  imageReferencePaths,
+  memoryImageOwner,
+  observationImageOwner,
+  releaseImageRef,
+} from "./image-refs.js";
 import { logger } from "../logger.js";
 
 interface EvictionConfig {
@@ -116,7 +123,6 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::evict", 
     async (data: { dryRun?: boolean }): Promise<EvictionStats> => {
       const dryRun = data?.dryRun ?? false;
-      const { createImageReferenceScan, imageReferencePaths, memoryImageOwner, observationImageOwner, releaseImageRef } = await import("./image-refs.js");
       const imageScan = createImageReferenceScan(kv);
       let indexCleaned = false;
       const removeObservation = (

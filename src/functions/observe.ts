@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
 
@@ -20,6 +21,15 @@ import { safeAudit } from "./audit.js";
 import { getAgentId } from "../config.js";
 import { logger } from "../logger.js";
 import { saveImageToDisk } from "../utils/image-store.js";
+import {
+  acquireImageRef,
+  createImageReferenceScan,
+  imageReferencePaths,
+  observationImageOwner,
+  recordPendingRelease,
+  releaseImageRef,
+  releaseOwnedImageRef,
+} from "./image-refs.js";
 import { withoutObservationSource } from "./observation-source.js";
 import { budgetLiveObservationSource } from "./observation-source-budget.js";
 import { observationEmbedText } from "../state/memory-utils.js";
@@ -71,12 +81,10 @@ async function evictForSessionCap(
   if (evicted.length === 0) return { evicted, needed };
 
   scheduleIndexSave();
-  const { createImageReferenceScan, observationImageOwner, releaseImageRef } = await import("./image-refs.js");
   const imageScan = createImageReferenceScan(kv);
   for (const victim of evicted) {
     await unindexObservationSession(kv, victim.id).catch(() => {});
-    const refs = new Set([victim.imageData, victim.imageRef].filter((r): r is string => typeof r === "string" && r.length > 0));
-    for (const ref of refs) {
+    for (const ref of imageReferencePaths(victim)) {
       await releaseImageRef(kv, sdk, observationImageOwner(sessionId, victim.id), ref, imageScan);
     }
   }
@@ -301,11 +309,21 @@ export function registerObserveFunction(
           raw.agentId = inheritedAgentId;
         }
 
+        let acquiredImageRef: string | undefined;
         if (pendingImageData && (pendingImageData.startsWith("data:image/") || pendingImageData.startsWith("iVBORw0KGgo") || pendingImageData.startsWith("/9j/"))) {
-          const { filePath, bytesWritten } = await saveImageToDisk(pendingImageData);
+          let bytesWritten = 0;
+          const initial = await saveImageToDisk(pendingImageData);
+          const filePath = initial.filePath;
+          bytesWritten += initial.bytesWritten;
           raw.imageData = filePath;
-          const { acquireImageRef, observationImageOwner } = await import("./image-refs.js");
-          await acquireImageRef(kv, observationImageOwner(payload.sessionId, obsId), filePath);
+          await acquireImageRef(kv, observationImageOwner(payload.sessionId, obsId), filePath, {
+            ensurePresent: async () => {
+              if (existsSync(filePath)) return;
+              const saved = await saveImageToDisk(pendingImageData);
+              bytesWritten += saved.bytesWritten;
+            },
+          });
+          acquiredImageRef = filePath;
           sdk.trigger({
             function_id: "mem::disk-size-delta",
             payload: { deltaBytes: bytesWritten },
@@ -325,21 +343,25 @@ export function registerObserveFunction(
         }
 
         const finalizeIdleMs = getFinalizeIdleMs();
-        if (existingSession && existingSession.status !== "active") {
-          const dueAt = Date.now() + finalizeIdleMs;
-          await requestSummaryRefresh(kv, payload.sessionId, dueAt);
-          if (finalizeIdleMs > 0) await scheduleSessionFinalize(kv, payload.sessionId, dueAt);
-        }
         const cap = maxObservationsPerSession && maxObservationsPerSession > 0 ? maxObservationsPerSession : 0;
-        const plannedVictims = cap > 0 && existing.length >= cap
-          ? evictionCandidates(existing, obsId).slice(0, existing.length - cap + 1)
-          : [];
-        const plannedIds = new Set(plannedVictims.map((o) => o.id));
-        const unbudgeted = buildSyntheticCompression(raw);
-        const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
-        let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
-        if (autoCompress) synthetic.compression = pendingCompression();
+        let plannedVictims: CompressedObservation[] = [];
+        let unbudgeted!: CompressedObservation;
+        let synthetic!: CompressedObservation;
+        let autoCompress = false;
         try {
+          if (existingSession && existingSession.status !== "active") {
+            const dueAt = Date.now() + finalizeIdleMs;
+            await requestSummaryRefresh(kv, payload.sessionId, dueAt);
+            if (finalizeIdleMs > 0) await scheduleSessionFinalize(kv, payload.sessionId, dueAt);
+          }
+          plannedVictims = cap > 0 && existing.length >= cap
+            ? evictionCandidates(existing, obsId).slice(0, existing.length - cap + 1)
+            : [];
+          const plannedIds = new Set(plannedVictims.map((o) => o.id));
+          unbudgeted = buildSyntheticCompression(raw);
+          synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
+          autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
+          if (autoCompress) synthetic.compression = pendingCompression();
           await kv.set(KV.observations(payload.sessionId), obsId, synthetic);
           await indexObservationSession(kv, obsId, payload.sessionId).catch(
             (err) => {
@@ -350,22 +372,28 @@ export function registerObserveFunction(
               });
             },
           );
-
         } catch (error) {
-          if (raw.imageData) {
-            // Roll back the ref taken above. decrementImageRef deletes the file
-            // only when no other observation still references it (deduped images
-            // survive) and emits the disk-size delta itself — deleting the file
-            // directly here would orphan shared images and leave a stale ref.
-            // If the rollback itself fails, log it but still surface the
-            // original write error (the more useful failure to diagnose).
+          if (acquiredImageRef) {
+            // Roll back the ref taken above. releaseOwnedImageRef deletes the
+            // file only when no other observation still references it (deduped
+            // images survive) and emits the disk-size delta itself. Deleting
+            // the file directly here would orphan shared images and leave a
+            // stale ref. If rollback fails, record a pending release for retry
+            // and still surface the original write error.
+            const ownerId = observationImageOwner(payload.sessionId, obsId);
             try {
-              const { observationImageOwner, releaseOwnedImageRef } = await import("./image-refs.js");
-              await releaseOwnedImageRef(kv, sdk, observationImageOwner(payload.sessionId, obsId), raw.imageData);
+              await releaseOwnedImageRef(kv, sdk, ownerId, acquiredImageRef, { preserveLiveRow: true });
             } catch (rollbackError) {
               logger.error("Failed to roll back image ref after observation write failure", {
-                imageRef: raw.imageData,
+                imageRef: acquiredImageRef,
                 error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+              });
+              await recordPendingRelease(kv, ownerId, acquiredImageRef).catch((recordError) => {
+                logger.warn("Could not record image reference rollback for retry", {
+                  ownerId,
+                  imageRef: acquiredImageRef,
+                  error: recordError instanceof Error ? recordError.message : String(recordError),
+                });
               });
             }
           }

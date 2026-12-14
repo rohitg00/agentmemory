@@ -18,6 +18,12 @@ import {
 import { recordAudit, runAuditRetentionSweep } from "./audit.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
+import {
+  createImageReferenceScan,
+  imageReferencePaths,
+  memoryImageOwner,
+  releaseImageRef,
+} from "./image-refs.js";
 import { logger } from "../logger.js";
 import { getAuditRetentionMonths } from "../config.js";
 const DEFAULT_DECAY: DecayConfig = {
@@ -307,7 +313,6 @@ export function registerRetentionFunctions(
           ? data.maxEvict
           : 50;
       const maxEvict = Math.min(1000, Math.max(0, maxEvictRaw));
-      const { createImageReferenceScan, imageReferencePaths, memoryImageOwner, releaseImageRef } = await import("./image-refs.js");
       const imageScan = createImageReferenceScan(kv);
 
       const allScores = await kv.list<RetentionScore>(KV.retentionScores);

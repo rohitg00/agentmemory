@@ -442,7 +442,7 @@ export async function indexRecordKeywords(
       vectorJobs.push({
         id: memory.id,
         revision: idx.watchRevision(memory.id),
-        sessionId: memory.sessionIds?.[0] ?? 'memory',
+        sessionId: memory.sessionIds?.[0] ?? "memory",
         text: observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }),
         context: { kind: "memory", logId: memory.id },
       })
@@ -476,7 +476,7 @@ export async function indexVectorJobs(vectorJobs: VectorBackfillJob[]): Promise<
   }
   try {
     for (const job of vectorJobs) {
-      if (!job.revision?.isCurrent()) continue
+      if (job.revision && !job.revision.isCurrent()) continue
       pending.push(job)
       if (pending.length >= batchSize) await flush()
     }

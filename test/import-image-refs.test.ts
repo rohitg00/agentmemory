@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import type { CompressedObservation, ExportData, Memory } from "../src/types.js";
@@ -760,7 +760,6 @@ it("keeps a restored memory's image when cleanup releases its deleted row before
   f.kv.set = async (scope, key, row) => {
     if (scope === KV.memories && key === "mem_restored") {
       staleRelease = releaseImageRef(f.kv as never, f.sdk as never, memoryImageOwner("mem_restored"), f.path, scan);
-      await new Promise((resolve) => setTimeout(resolve, 15));
     }
     return set(scope, key, row);
   };
@@ -789,4 +788,259 @@ it("releases an old low-value observation image during auto-forget", async () =>
   expect(result.lowValueObs).toEqual([f.data.observations[SESSION][0].id]);
   expect(await f.count()).toBe(0);
   expect(existsSync(f.path)).toBe(false);
+});
+
+it("keeps a shared image alive when a sessionless legacy observation bucket still references it", async () => {
+  const f = await fixture();
+  const memory: Memory = {
+    id: "mem_counted_only", type: "fact", title: "Counted", content: "Counted",
+    concepts: [], files: [], sessionIds: [], strength: 5, version: 1, isLatest: true,
+    createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+    imageRef: f.path,
+  };
+  await f.import({ ...structuredClone(f.data), sessions: [], observations: {}, summaries: [], memories: [memory] });
+  await f.kv.set(KV.observations("orphan_session"), "obs_orphan", {
+    ...f.data.observations[SESSION][0], id: "obs_orphan", sessionId: "orphan_session", imageData: f.path,
+  });
+  const forget = await forgetter(f);
+  await forget({ memoryId: memory.id });
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+});
+
+it("queues a pending release when reconciliation fails during an owned release and succeeds on retry", async () => {
+  const f = await fixture();
+  await f.import();
+  const forget = await forgetter(f);
+  const list = f.kv.list;
+  f.kv.list = async (scope) => {
+    if (scope === KV.sessions) throw new Error("scan down");
+    return list(scope);
+  };
+  const id = f.data.observations[SESSION][0].id;
+  expect(await forget({ sessionId: SESSION, observationIds: [id] })).toMatchObject({ cleanupFailed: 1 });
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+  expect(await list(KV.imageRefReleases)).toHaveLength(1);
+  f.kv.list = list;
+  await f.cleanup();
+  expect(await f.count()).toBe(0);
+  expect(existsSync(f.path)).toBe(false);
+  expect(await list(KV.imageRefReleases)).toEqual([]);
+});
+
+it("unlinks an uncounted legacy image when its last owner is deleted at count zero", async () => {
+  const f = await fixture();
+  const row = f.data.observations[SESSION][0];
+  await f.kv.set(KV.sessions, SESSION, f.data.sessions[0]);
+  await f.kv.set(KV.observations(SESSION), row.id, row);
+  expect(await f.count()).toBe(0);
+  const forget = await forgetter(f);
+  await forget({ sessionId: SESSION, observationIds: [row.id] });
+  expect(await f.count()).toBe(0);
+  expect(existsSync(f.path)).toBe(false);
+});
+
+it("finishes releasing a pin count on retry if decrement failed after the pin owner was removed", async () => {
+  const f = await fixture();
+  const { endImagePins, pinImageRef, retryImageRefReleases, unpinImageRef } = await import("../src/functions/image-refs.js");
+  const pinOwner = "import_pin_partial";
+  await pinImageRef(f.kv as never, pinOwner, f.path);
+  expect(await f.count()).toBe(1);
+
+  const remove = f.kv.delete;
+  f.kv.delete = async (scope, key) => {
+    if (scope === KV.imageRefs) throw new Error("count delete failed");
+    return remove(scope, key);
+  };
+  await expect(unpinImageRef(f.kv as never, f.sdk as never, pinOwner, f.path)).rejects.toThrow("count delete failed");
+  f.kv.delete = remove;
+  endImagePins(pinOwner);
+
+  expect(await f.count()).toBe(1);
+  expect(await f.kv.list(KV.imageRefOwners(f.path))).toEqual([]);
+  expect(await f.kv.list(KV.imageRefReleases)).toHaveLength(1);
+
+  await retryImageRefReleases(f.kv as never, f.sdk as never, Date.now() + 20 * 60 * 1000);
+  expect(await f.count()).toBe(0);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+  expect(existsSync(f.path)).toBe(true);
+});
+
+it("does not clear a newer pending release recorded while an older retry is finishing", async () => {
+  const f = await fixture();
+  const { observationImageOwner, recordPendingRelease, retryImageRefReleases } = await import("../src/functions/image-refs.js");
+  const ownerId = observationImageOwner(SESSION, f.data.observations[SESSION][0].id);
+  await recordPendingRelease(f.kv as never, ownerId, f.path);
+
+  const baseGet = f.kv.get;
+  let reRecorded = false;
+  f.kv.get = async (scope, key) => {
+    const value = await baseGet(scope, key);
+    if (!reRecorded && scope === KV.imageRefReleases) {
+      reRecorded = true;
+      const newer = { ...(value as Record<string, unknown>), attemptId: "newer-attempt" };
+      await f.kv.set(scope, key, newer);
+      return newer as never;
+    }
+    return value;
+  };
+  await retryImageRefReleases(f.kv as never, f.sdk as never);
+  f.kv.get = baseGet;
+  const remaining = await f.kv.list<{ attemptId?: string }>(KV.imageRefReleases);
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0].attemptId).toBe("newer-attempt");
+});
+
+it("records a pending release when import rollback fails and clears it on retry", async () => {
+  const f = await fixture();
+  const baseSet = f.kv.set;
+  const baseDelete = f.kv.delete;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.observations(SESSION)) throw new Error("obs write failed");
+    return baseSet(scope, key, value);
+  };
+  f.kv.delete = async (scope, key) => {
+    if (scope === KV.imageRefOwners(f.path) && (await f.kv.get<{ ownerId?: string }>(scope, key))?.ownerId?.startsWith('["observation"')) {
+      throw new Error("rollback owner delete failed");
+    }
+    return baseDelete(scope, key);
+  };
+  await expect(f.import()).rejects.toThrow("obs write failed");
+  f.kv.set = baseSet;
+  f.kv.delete = baseDelete;
+
+  expect(await f.kv.list(KV.imageRefReleases)).toHaveLength(1);
+  await f.cleanup();
+  expect(await f.count()).toBe(0);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});
+
+it("does not run pending release retries when replace preflight reads fail", async () => {
+  const f = await fixture();
+  const { observationImageOwner, recordPendingRelease } = await import("../src/functions/image-refs.js");
+  await recordPendingRelease(f.kv as never, observationImageOwner(SESSION, "stale_obs"), f.path);
+  const empty: ExportData = { ...structuredClone(f.data), sessions: [], observations: {}, memories: [], summaries: [] };
+  const baseList = f.kv.list;
+  f.kv.list = async (scope) => {
+    if (scope === KV.summaries) throw new Error("preflight read failed");
+    return baseList(scope);
+  };
+  await expect(f.import(empty, "replace")).rejects.toThrow("preflight read failed");
+  f.kv.list = baseList;
+  expect(await f.kv.list(KV.imageRefReleases)).toHaveLength(1);
+  expect(existsSync(f.path)).toBe(true);
+});
+
+it("keeps count and queues retry when unlinking an unused image fails with a filesystem error", async () => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const f = await fixture();
+  await f.import();
+  const dir = dirname(f.path);
+  const forget = await forgetter(f);
+  chmodSync(dir, 0o555);
+  try {
+    const id = f.data.observations[SESSION][0].id;
+    expect(await forget({ sessionId: SESSION, observationIds: [id] })).toMatchObject({ cleanupFailed: 1 });
+    expect(await f.count()).toBe(1);
+    expect(existsSync(f.path)).toBe(true);
+    expect(await f.kv.list(KV.imageRefReleases)).toHaveLength(1);
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  await f.cleanup();
+  expect(await f.count()).toBe(0);
+  expect(existsSync(f.path)).toBe(false);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});
+
+it("releases memory images on governance delete and governance bulk delete", async () => {
+  const f = await fixture();
+  const second = await f.replacement();
+  const { registerGovernanceFunction } = await import("../src/functions/governance.js");
+  registerGovernanceFunction(f.sdk as never, f.kv as never);
+  const makeMem = (id: string, imageRef: string): Memory => ({
+    id, type: "fact", title: id, content: id, concepts: [], files: [], sessionIds: [],
+    strength: 2, version: 1, isLatest: true, project: "gov-proj",
+    createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", imageRef,
+  });
+  await f.import({
+    ...structuredClone(f.data), sessions: [], observations: {}, summaries: [],
+    memories: [makeMem("mem_gov_single", f.path), makeMem("mem_gov_bulk", second)],
+  });
+  expect(await f.count(f.path)).toBe(1);
+  expect(await f.count(second)).toBe(1);
+
+  await f.sdk.trigger("mem::governance-delete", { memoryIds: ["mem_gov_single"] });
+  expect(await f.count(f.path)).toBe(0);
+  expect(existsSync(f.path)).toBe(false);
+
+  await f.sdk.trigger("mem::governance-bulk", { project: "gov-proj" });
+  expect(await f.count(second)).toBe(0);
+  expect(existsSync(second)).toBe(false);
+});
+
+it("publishes imported observation keywords inside locks and prevents stale vector resurrection", async () => {
+  const f = await fixture();
+  const { getSearchIndex, setEmbeddingProvider, setVectorIndex, vectorIndexRemove } = await import("../src/functions/search.js");
+  const { VectorIndex } = await import("../src/state/vector-index.js");
+  getSearchIndex().clear();
+  const vectors = new VectorIndex();
+  setVectorIndex(vectors);
+  const obs = f.data.observations[SESSION][0];
+  obs.title = "uniquerainbowtoken";
+  obs.narrative = "uniquerainbowtoken narrative";
+
+  let releaseEmbed!: (vecs: Float32Array[]) => void;
+  let enteredEmbed!: () => void;
+  const entered = new Promise<void>((r) => { enteredEmbed = r; });
+  setEmbeddingProvider({
+    name: "test",
+    dimensions: 2,
+    embed: async () => new Float32Array([1, 0]),
+    embedBatch: async () => {
+      enteredEmbed();
+      return new Promise<Float32Array[]>((r) => { releaseEmbed = r; });
+    },
+  });
+
+  try {
+    const importing = f.import();
+    await entered;
+    expect(getSearchIndex().search("uniquerainbowtoken").map((r) => r.obsId)).toEqual([obs.id]);
+    getSearchIndex().remove(obs.id);
+    vectorIndexRemove(obs.id);
+    releaseEmbed([new Float32Array([1, 0])]);
+    await importing;
+    expect(getSearchIndex().has(obs.id)).toBe(false);
+    expect(vectors.has(obs.id)).toBe(false);
+  } finally {
+    getSearchIndex().clear();
+    setVectorIndex(null);
+    setEmbeddingProvider(null);
+  }
+});
+
+it("re-creates a deduped image file if a concurrent release unlinks it before observe acquires its ref", async () => {
+  const f = await fixture();
+  await f.import();
+  const { registerObserveFunction } = await import("../src/functions/observe.js");
+  const { observationImageOwner, releaseImageRef } = await import("../src/functions/image-refs.js");
+  registerObserveFunction(f.sdk as never, f.kv as never);
+
+  const oldObs = f.data.observations[SESSION][0];
+  await f.kv.delete(KV.observations(SESSION), oldObs.id);
+
+  // Release the old owner while a new observe with the same image bytes runs concurrently.
+  await Promise.all([
+    releaseImageRef(f.kv as never, f.sdk as never, observationImageOwner(SESSION, oldObs.id), f.path),
+    f.sdk.trigger("mem::observe", {
+      sessionId: "ses_new_owner", project: "image-import", cwd: "/work/image-import",
+      hookType: "post_tool_use", timestamp: new Date().toISOString(),
+      data: { tool_name: "Screenshot", tool_input: { index: 99 }, image_data: `data:image/png;base64,${PNG}` },
+    }),
+  ]);
+
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
 });

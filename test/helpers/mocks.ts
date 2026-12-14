@@ -40,6 +40,9 @@ export function mockKV() {
     listKeys: async (scope: string): Promise<string[]> => {
       return Array.from(store.get(scope)?.keys() ?? []);
     },
+    listGroups: async (): Promise<string[]> => {
+      return Array.from(store.keys());
+    },
   };
 }
 

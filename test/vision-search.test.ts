@@ -140,6 +140,19 @@ describe("vision-search", () => {
     expect(res.results[0].score).toBeGreaterThan(0.9);
   });
 
+  it("normalizes dotted queryImageRef paths before lookup and embedding", async () => {
+    await seedRef(LOGIN_REF);
+    await visionEmbed({ imageRef: LOGIN_REF });
+
+    const res = (await visionSearch({ queryImageRef: `${IMAGES_DIR}/./login.png`, topK: 1 })) as {
+      success: boolean;
+      results: Array<{ imageRef: string; score: number }>;
+    };
+    expect(res.success).toBe(true);
+    expect(res.results[0].imageRef).toBe(LOGIN_REF);
+    expect(res.results[0].score).toBeGreaterThan(0.9);
+  });
+
   it("queryImageRef outside managed store is rejected", async () => {
     const res = (await visionSearch({ queryImageRef: "/etc/passwd" })) as { success: boolean; error: string };
     expect(res.success).toBe(false);
