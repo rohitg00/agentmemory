@@ -158,13 +158,16 @@ export async function scoreSentences(question: string, ranked: RankedArticle[], 
   const query = phrase(question);
   const titles = sources.map(row => row.name).filter(name => name.length >= 5);
   const mentioned = titles.filter(name => {
-    if (!query.includes(name)) return false;
-    // "York Hall" can also occur on its own after "New York Hall".
-    let rest = query;
-    for (const other of titles) {
-      if (other !== name && other.includes(name)) rest = rest.replaceAll(other, " / ");
+    const longer = titles.filter(title => title.length > name.length && title.includes(name));
+    // Adjacent names share a boundary space. Test each occurrence in the original query.
+    for (let at = query.indexOf(name); at !== -1; at = query.indexOf(name, at + 1)) {
+      const nested = longer.some(title => {
+        const first = Math.max(0, at + name.length - title.length);
+        return query.slice(first, at + title.length).includes(title);
+      });
+      if (!nested) return true;
     }
-    return rest.includes(name);
+    return false;
   });
   const identities = sources.map(row => row.article.title?.trim().replace(/\s+/g, " ").toLowerCase());
   // A third matching title may name the property itself (e.g. rainfall).

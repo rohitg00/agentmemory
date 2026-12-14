@@ -236,6 +236,21 @@ describe("multi-hop evidence", () => {
     },
   );
 
+  it("does not turn a repeated title into a comparison when a shorter title ranks first", async () => {
+    const question = "Who directed New York, New York?";
+    const rows = rank([
+      { id: "city", title: "New York", content: "A city." },
+      { id: "film", title: "New York, New York", content: "A film. Directed by Martin Scorsese." },
+      { id: "other", title: "York", content: "In England." },
+    ], question);
+    const [city, film, other] = rows;
+    const scores = async (order: typeof rows) => {
+      const candidates = await scoreSentences(question, order, equal);
+      return Object.fromEntries(candidates.map(c => [c.text, c.score]));
+    };
+    expect(await scores([city, film, other])).toEqual(await scores([film, city, other]));
+  });
+
   it("discounts repeated titles without collapsing qualified names", async () => {
     const docs = ["Mercury (planet)", "Sun", "Mercury (element)", "Mercury (planet)"]
       .map((title, i) => ({ id: String(i), title, content: "An observation." }));
