@@ -507,4 +507,46 @@ describe("MCP local fallback concurrency", () => {
       });
     expect(auditEntries).toHaveLength(1);
   });
+
+  it("retains pending writes queued during a deferred mutation callback in persist()", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    const kv = new InMemoryKV(storePath);
+    await kv.set("scope", "target", { v: 1 });
+    expect(kv.persist()).toBe(true);
+
+    kv.deferMutation({
+      scope: "scope",
+      key: "target",
+      condition: (value) => (value as { v?: number } | null)?.v === 1,
+      apply: (tx) => {
+        tx.set("scope", "target", { v: 2 });
+        void kv.set("scope", "reentrant", { v: 3 });
+      },
+    });
+
+    expect(kv.persist()).toBe(true);
+    expect(kv.persist()).toBe(true);
+
+    const saved = readStore(storePath);
+    expect(saved.scope?.target).toEqual({ v: 2 });
+    expect(saved.scope?.reentrant).toEqual({ v: 3 });
+  });
+
+  it("logs unreadable fallback snapshots once on refresh without spamming repeated reads", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    writeFileSync(storePath, "{broken", "utf8");
+
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const kv = new InMemoryKV(storePath);
+      expect(await kv.get("scope", "missing")).toBeNull();
+      expect(await kv.get("scope", "missing")).toBeNull();
+      const messages = stderrSpy.mock.calls.map(([chunk]) => String(chunk));
+      expect(messages.filter((line) => line.includes("Refresh failed:"))).toHaveLength(1);
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
 });

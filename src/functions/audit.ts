@@ -231,17 +231,17 @@ export function prepareAuditEntry(
 }
 
 export function notifyAuditRecorded(entry: AuditEntry): void {
-  notifyAuditListeners(entry);
-}
-
-function notifyAuditListeners(entry: AuditEntry): void {
   if (notifiedAuditEntries.has(entry)) return;
   notifiedAuditEntries.add(entry);
   const listeners = auditRecordedListener ? [auditRecordedListener, ...auditListeners] : [...auditListeners];
   for (const listener of listeners) {
     try {
-      void Promise.resolve(listener(entry)).catch(reportListenerFailure);
+      void Promise.resolve(listener(entry)).catch((err) => {
+        notifiedAuditEntries.delete(entry);
+        reportListenerFailure(err);
+      });
     } catch (err) {
+      notifiedAuditEntries.delete(entry);
       reportListenerFailure(err);
     }
   }
@@ -264,7 +264,7 @@ export async function recordPreparedAudit(
   const month = auditMonthOf(entry.timestamp);
   await kv.set(KV.auditMonth(month), entry.id, entry);
   await markAuditMonth(kv, month);
-  if (options.notify !== false) notifyAuditListeners(entry);
+  if (options.notify !== false) notifyAuditRecorded(entry);
   return entry;
 }
 

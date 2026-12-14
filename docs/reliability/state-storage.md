@@ -12,11 +12,11 @@ For a managed engine, `agentmemory status` prints `State store: <path>` for a co
 
 ## MCP local fallback
 
-The standalone MCP shim uses `~/.agentmemory/standalone.json` when it cannot reach the server. `STANDALONE_PERSIST_PATH` selects another file. This store is separate from the server's state.
+The standalone MCP shim uses `~/.agentmemory/standalone.json` when it cannot reach the server. `STANDALONE_PERSIST_PATH` selects another file. Workspace mode (`AGENTMEMORY_WORKSPACE_TOKEN` set) never uses the local fallback file. This store is separate from the server's state.
 
-Fallback processes serialize persistence with a sibling `.lock` file and apply only their pending changes to the latest saved state. Restart all MCP hosts after upgrading so they use this protocol. Reads refresh from that file without dropping pending local changes. An unreadable store or a lock still held after about 250 milliseconds makes persistence fail; pending changes stay in the running process for a later retry.
+Fallback processes serialize persistence with a sibling `.lock` file and apply only their pending changes to the latest saved state. Restart all MCP hosts after upgrading so they use this protocol. When the file is readable, reads refresh from it without dropping pending local changes; when it is not readable, reads keep the last loaded state plus pending changes. An unreadable store or a lock still held after about 250 milliseconds makes persistence fail; pending changes stay in the running process for a later retry.
 
-Locks are never removed automatically based on age. If a hard kill leaves a lock behind, stop every MCP host using that fallback file, confirm no writer remains, and remove only the sibling `.lock` file before restarting. Keep `standalone.json`. Removing a live writer's lock can cause data loss. Changes that never reached disk still require the original process to retry.
+Locks are never removed automatically based on age. If a hard kill leaves a lock behind, stop every MCP host using that fallback file, confirm no writer remains, and remove only the sibling `.lock` file before restarting. Keep the fallback file (`standalone.json` by default or the `STANDALONE_PERSIST_PATH` file). Removing a live writer's lock can cause data loss. Changes that never reached disk are lost when their process ends; surviving processes keep pending changes in memory and retry on a later persist.
 
 ## Redis
 

@@ -345,19 +345,23 @@ function localFallbackNotice(persisted: boolean) {
   };
 }
 
-type ExpiryDeferredMutation = DeferredMutation & {
-  expiryRevision: {
-    forgetAfter?: string;
-    updatedAt?: string;
-  };
-};
+interface ExpiryRevision {
+  forgetAfter?: string;
+  updatedAt?: string;
+}
+
+function isExpiryRevision(value: unknown): value is ExpiryRevision {
+  return typeof value === "object" && value !== null;
+}
 
 function isUnchangedExpiredMemory(value: unknown, memory: Memory, now: number): boolean {
-  const current = value as Memory | null;
-  return current?.id === memory.id
+  if (typeof value !== "object" || value === null) return false;
+  const current = value as Record<string, unknown>;
+  return current.id === memory.id
     && current.forgetAfter === memory.forgetAfter
     && current.updatedAt === memory.updatedAt
-    && Date.parse(current.forgetAfter ?? "") <= now;
+    && typeof current.forgetAfter === "string"
+    && Date.parse(current.forgetAfter) <= now;
 }
 
 async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Promise<Memory[]> {
@@ -378,31 +382,36 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
   const transaction = await kvInstance.transact(async (tx) => {
     renewed.clear();
     for (const memory of expired) {
-      const current = (await tx.get("mem:memories", memory.id)) as Memory | null;
+      const current = await tx.get<Memory>("mem:memories", memory.id);
       if (!isUnchangedExpiredMemory(current, memory, now)) {
         if (current && !(current.forgetAfter && Date.parse(current.forgetAfter) <= now)) renewed.set(memory.id, current);
         continue;
       }
       await tx.delete("mem:memories", memory.id);
-      await recordPreparedAudit(tx, auditEntries.get(memory.id)!, { notify: false });
+      const auditEntry = auditEntries.get(memory.id);
+      if (auditEntry) await recordPreparedAudit(tx, auditEntry, { notify: false });
       processed.push(memory);
     }
   });
   if (transaction.committed) {
-    for (const memory of processed) notifyAuditRecorded(auditEntries.get(memory.id)!);
+    for (const memory of processed) {
+      const auditEntry = auditEntries.get(memory.id);
+      if (auditEntry) notifyAuditRecorded(auditEntry);
+    }
   } else {
     for (const memory of expired) {
       const auditEntry = auditEntries.get(memory.id);
-      const mutation: ExpiryDeferredMutation = {
+      const mutation: DeferredMutation = {
         scope: "mem:memories",
         key: memory.id,
-        expiryRevision: {
+        revision: {
           forgetAfter: memory.forgetAfter,
           updatedAt: memory.updatedAt,
-        },
+        } satisfies ExpiryRevision,
         isEquivalentTo: (existing) => {
-          const revision = (existing as Partial<ExpiryDeferredMutation>).expiryRevision;
-          return revision?.forgetAfter === memory.forgetAfter && revision?.updatedAt === memory.updatedAt;
+          if (!isExpiryRevision(existing.revision)) return false;
+          return existing.revision.forgetAfter === memory.forgetAfter
+            && existing.revision.updatedAt === memory.updatedAt;
         },
         condition: (value) => isUnchangedExpiredMemory(value, memory, Date.now()),
         apply: (tx) => {
@@ -416,7 +425,6 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
       kvInstance.deferMutation(mutation);
     }
   }
-  if (!transaction.committed) renewed.clear();
   const expiredIds = new Set(expired.map((memory) => memory.id));
   return memories.flatMap((memory) => {
     if (!expiredIds.has(memory.id)) return [memory];

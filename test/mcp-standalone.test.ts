@@ -238,6 +238,7 @@ describe("handleToolCall", () => {
   });
 
   afterEach(() => {
+    vi.mocked(renameSync).mockReset();
     (globalThis as { fetch: typeof fetch }).fetch = originalFetch;
     resetHandleForTests();
   });

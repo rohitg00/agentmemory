@@ -24,6 +24,7 @@ export type SyncTransactionKV = {
 export type DeferredMutation = {
   scope: string;
   key: string;
+  revision?: unknown;
   condition: (value: unknown) => boolean;
   apply: (tx: SyncTransactionKV) => void;
   onCommitted?: () => void;
@@ -230,6 +231,7 @@ export class InMemoryKV {
   private pending: Pending = new Map();
   private deferredMutations = new Map<string, DeferredMutation>();
   private memoryTransactionTail: Promise<void> = Promise.resolve();
+  private lastRefreshError: string | null = null;
 
   constructor(private persistPath?: string) {
     this.refresh();
@@ -248,7 +250,14 @@ export class InMemoryKV {
       this.diskStore = latest.store;
       this.diskStamp = latest.stamp;
       this.diskLoaded = true;
-    } catch {}
+      this.lastRefreshError = null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg !== this.lastRefreshError) {
+        this.lastRefreshError = msg;
+        process.stderr.write(`[@agentmemory/mcp] Refresh failed: ${msg}\n`);
+      }
+    }
   }
 
   private record(scope: string, key: string, change: Mutation): void {
@@ -334,8 +343,11 @@ export class InMemoryKV {
         outcome.changed = true;
         outcome.retainOnFailure.push(mutation);
         if (mutation.onCommitted) outcome.postCommit.push(mutation.onCommitted);
-      } catch {
+      } catch (err) {
         isolated?.rollback();
+        process.stderr.write(
+          `[@agentmemory/mcp] Deferred mutation failed (${mutation.scope}/${mutation.key}): ${err instanceof Error ? err.message : String(err)}\n`,
+        );
         outcome.retainOnFailure.push(mutation);
         outcome.retainOnSuccess.push(mutation);
       }
@@ -422,7 +434,16 @@ export class InMemoryKV {
   }
 
   private releaseLock(lockPath: string, lockFd: number): void {
+    let sameFile = true;
+    try {
+      const fdStat = fstatSync(lockFd);
+      const pathStat = statSync(lockPath);
+      sameFile = fdStat.dev === pathStat.dev && fdStat.ino === pathStat.ino;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") sameFile = false;
+    }
     try { closeSync(lockFd); } catch {}
+    if (!sameFile) return;
     try { rmSync(lockPath, { force: true }); } catch (err) {
       process.stderr.write(`[@agentmemory/mcp] Could not release fallback lock: ${err instanceof Error ? err.message : String(err)}\n`);
     }
@@ -450,11 +471,12 @@ export class InMemoryKV {
     let deferredOutcome: DeferredOutcome | undefined;
     try {
       lockFd = this.acquireLock(lockPath);
-      const latest = cloneStore(readStoreSnapshot(this.persistPath).store);
+      const latest = readStoreSnapshot(this.persistPath).store;
+      const committedPending = clonePending(this.pending);
       this.applyPending(latest);
       deferredOutcome = this.applyDeferredMutations(latest);
       writeStoreAtomic(this.persistPath, latest);
-      this.noteWrittenSnapshot(latest);
+      this.noteWrittenSnapshot(latest, committedPending);
       this.reconcileDeferredMutations(deferredOutcome, deferredOutcome.retainOnSuccess);
       this.runDeferredCommitHooks(deferredOutcome);
       return true;
@@ -513,7 +535,7 @@ export class InMemoryKV {
     try {
       lockFd = await this.acquireLockAsync(lockPath);
       const snapshot = readStoreSnapshot(this.persistPath);
-      const latest = cloneStore(snapshot.store);
+      const latest = snapshot.store;
       const committedPending = clonePending(this.pending);
       this.applyPending(latest);
       deferredOutcome = this.applyDeferredMutations(latest);
