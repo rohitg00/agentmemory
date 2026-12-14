@@ -71,10 +71,11 @@
     "eval:workers": "node --import tsx eval/runner/workers.ts",
     "eval:recall": "node --import tsx eval/runner/recall-quality.ts",
     "eval:models": "node --import tsx eval/runner/prepare-evidence.ts",
+    "recall:pack": "node --import tsx eval/runner/recall-pack-cli.ts",
     "eval:passages": "node --import tsx eval/runner/passages-cli.ts",
     "eval:compare": "node --import tsx eval/runner/compare-cli.ts",
     "eval:skills": "node plugin/skills/write-agentmemory-skill/evaluate.mjs",
-    "eval:check": "tsc --noEmit --project tsconfig.eval.json && vitest run test/eval-compare.test.ts test/eval-evidence.test.ts test/eval-multi-hop.test.ts test/eval-conversation.test.ts test/eval-evidence-runners.test.ts test/eval-skills.test.ts test/eval-adapters.test.ts test/eval-integrity.test.ts test/eval-qa.test.ts test/eval-personamem.test.ts test/eval-memoryagentbench.test.ts test/eval-dolphinbench.test.ts test/eval-atmbench.test.ts test/eval-enterpriseragbench.test.ts test/eval-workspace.test.ts",
+    "eval:check": "tsc --noEmit --project tsconfig.eval.json && vitest run test/eval-compare.test.ts test/eval-evidence.test.ts test/eval-multi-hop.test.ts test/eval-recall-pack.test.ts test/eval-conversation.test.ts test/eval-evidence-runners.test.ts test/eval-skills.test.ts test/eval-adapters.test.ts test/eval-integrity.test.ts test/eval-qa.test.ts test/eval-personamem.test.ts test/eval-memoryagentbench.test.ts test/eval-dolphinbench.test.ts test/eval-atmbench.test.ts test/eval-enterpriseragbench.test.ts test/eval-workspace.test.ts",
     "prepack": "node scripts/plugins/prepare-native.mjs",
     "plugin:pack:openclaw": "node scripts/plugins/prepare-native.mjs && node -e \"require('node:fs').mkdirSync('dist/plugins', { recursive: true })\" && npm pack ./integrations/openclaw --pack-destination dist/plugins"
   },

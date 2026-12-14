@@ -279,6 +279,43 @@ function clipResult(
   };
 }
 
+const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+
+function linkedNarratives(results: SearchResult[], query: string, budget: number) {
+  const pair = results.slice(0, 2).map(row => formatResult(row, "narrative") as NarrativeResult);
+  const titles = pair.map(row => row.title.trim());
+  if (titles.some(title => title.length < 4 || title.length > 120 || /[\r\n]/.test(title))) return;
+  if (titles.some((title, i) => literalCenter(title, [titles[1 - i]], 120) !== undefined)) return;
+  const named = titles.map(title => literalCenter(query, [title], 120) !== undefined);
+  if (!named[0] && !named[1]) return;
+
+  const costs = pair.map(row => row.narrative.length > budget * 3 ? Infinity : estimateTokens(row));
+  const previews: NarrativeResult[] = [];
+  let cost = 0;
+  for (const [i, row] of pair.entries()) {
+    // When the question names only one source, its excerpt must explain the link to the other.
+    const bridge = named[1 - i] ? undefined : titles[1 - i];
+    const center = bridge ? literalCenter(row.narrative, [bridge], 120) : excerptCenter(row.narrative, query, 180);
+    if (center === undefined) return;
+    const narrative = sentences.segment(row.narrative).containing(center)?.segment.trim();
+    if (!narrative || (bridge && literalCenter(narrative, [bridge], 120) === undefined)) return;
+    const excerpt = { ...row, narrative, content_truncated: true as const };
+    const size = estimateTokens(excerpt);
+    previews.push(costs[i] <= size ? row : excerpt);
+    cost += Math.min(costs[i], size);
+    if (cost > budget) return;
+  }
+
+  // Restore complete notes in rank order when their metadata and text fit.
+  for (const [i, row] of pair.entries()) {
+    const extra = costs[i] - estimateTokens(previews[i]);
+    if (cost + extra > budget) continue;
+    previews[i] = row;
+    cost += extra;
+  }
+  return { previews, cost };
+}
+
 export function buildRecallResponse(
   results: SearchResult[],
   format: RecallFormat,
@@ -318,6 +355,15 @@ export function buildRecallResponse(
     selected.push(preview.result);
     used += estimateTokens(preview.result);
     clipped = true;
+  }
+
+  if (packPassages && selected.length === 1 && results.length > 1 && tokenBudget < 2 * MIN_PASSAGE_BUDGET) {
+    const linked = linkedNarratives(results, query, tokenBudget);
+    if (linked) {
+      selected.splice(0, 1, ...linked.previews);
+      used = linked.cost;
+      clipped = true;
+    }
   }
 
   const excluded = results.slice(selected.length);

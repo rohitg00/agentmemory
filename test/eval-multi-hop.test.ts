@@ -24,6 +24,33 @@ describe("multi-hop evidence", () => {
     }
   });
 
+  it("recognizes a surname as a weak link without matching inside a word", () => {
+    const docs = [
+      { id: "a", title: "Oak", content: "Ask Rivera." },
+      { id: "b", title: "Renata Long", content: "Long worked here." },
+      { id: "c", title: "Dana Rivera", content: "Dana signed." },
+    ];
+    const query = "Who owns Oak?";
+    expect(rank(docs, query).slice(0, 2).map(r => r.id)).toContain("c");
+    const unrelated = rank([{ ...docs[0], content: "Ask Riveras." }, ...docs.slice(1)], query);
+    expect(unrelated[1].score).toBe(unrelated[2].score);
+  });
+
+  it("keeps the connector and the only requested fact ahead of both introductions", async () => {
+    const docs = [
+      { id: "a", title: "Oak", content: "Oak launched. Ask River Review." },
+      { id: "b", title: "River Review", content: "Staff met. Dana signed." },
+    ];
+    const query = "Who signed Oak?";
+    const expected = "Ask River Review.\n\nDana signed.";
+    for (const input of [docs, [...docs].reverse()]) {
+      const candidates = await scoreSentences(query, rank(input, query), equal);
+      const pack = packForReader(candidates, expected.length, s => s.length);
+      expect(pack.text).toBe(expected);
+      expect(pack.spans.map(s => s.id)).toEqual(["a", "b"]);
+    }
+  });
+
   it("prefers two distinct subjects over repeated references to the same subject", () => {
     const docs = [
       { id: "a", title: "Mill", content: "Mill opened in June." },
