@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getSearchIndex, registerSearchFunction, setHybridRanker } from "../src/functions/search.js";
 import { LINK_WINDOW, memoryQuestion, rankLinkedMemories } from "../src/functions/linked-memories.js";
 import { recordAccessBatch } from "../src/functions/access-tracker.js";
+import { GraphQuery } from "../src/functions/graph-retrieval.js";
+import { HybridSearch } from "../src/state/hybrid-search.js";
+import { queryKeywords } from "../src/state/search-index.js";
 import { KV } from "../src/state/schema.js";
 import type { SearchResult } from "../src/types.js";
 
@@ -28,6 +31,7 @@ const question = memoryQuestion(query)!;
 describe("linked saved memories", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     setHybridRanker(null);
     getSearchIndex().clear();
@@ -46,6 +50,47 @@ describe("linked saved memories", () => {
     const after = memory("mem_e", "Birch project", "The work ended in May.");
     const compare = memoryQuestion("Which project ended earlier, Cedar project or Birch project?")!;
     expect(rankLinkedMemories(compare, [before, other, root, after])).toEqual([before, after, other, root]);
+  });
+
+  it("accepts short questions with two distinct content terms only for linking", () => {
+    const short = "Who approved Quartz?";
+    expect(queryKeywords(short)).toEqual([]);
+    expect(memoryQuestion("Who approved?")).toBeUndefined();
+    expect(memoryQuestion("Quartz quartz?")).toBeUndefined();
+    expect(rankLinkedMemories(memoryQuestion(short)!, [root, other, answer])).toEqual([root, answer, other]);
+  });
+
+  it("keeps the original graph depth and leader while linking a source beyond the requested limit", async () => {
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "shared");
+    vi.stubEnv("RERANK_ENABLED", "false");
+    const index = getSearchIndex();
+    const filler = (prefix: string) => Array.from({ length: 10 }, (_, i) =>
+      memory(`mem_${prefix}_${i}`, `Archive ${prefix} ${i}`, "Release notes."));
+    const keywords = [root, other, ...filler("keyword"), answer];
+    const graph = [...filler("graph"), other];
+    const records = new Map([...keywords, ...graph].map(({ observation: obs }) => {
+      index.add(obs, "memory");
+      return [obs.id, { ...obs, content: obs.narrative, createdAt: obs.timestamp, strength: obs.importance }];
+    }));
+    const kv = { get: async (scope: string, id: string) => scope === KV.memories ? records.get(id) : null };
+    const hit = (row: SearchResult) => ({ obsId: row.observation.id, sessionId: "memory", score: 1 });
+    vi.spyOn(index, "search").mockReturnValue(keywords.map(hit));
+    const entities = vi.spyOn(GraphQuery.prototype, "searchByEntities").mockImplementation(async (_terms, _depth, limit) =>
+      graph.slice(0, limit).map(row => ({ ...hit(row), graphContext: "", pathLength: 1 })));
+
+    const hybrid = new HybridSearch(index, null, null, kv as never);
+    const baseline = await hybrid.search(query, 10, "memory");
+    expect(baseline[0].observation.id).toBe("mem_a");
+    expect(baseline.map(r => r.observation.id)).not.toContain("mem_c");
+    expect((await hybrid.search(query, 20, "memory"))[0].observation.id).toBe("mem_b");
+
+    setHybridRanker(hybrid.search.bind(hybrid));
+    let search!: (args: Record<string, unknown>) => Promise<{ results: { obsId: string }[] }>;
+    registerSearchFunction({ registerFunction: (_id: string, fn: typeof search) => { search = fn; } } as never, kv as never);
+    const response = await search({ query, limit: 10, targetLayer: "memory", format: "narrative" });
+    expect(entities.mock.calls.map(call => call[2])).toEqual([10, 20, 10]);
+    expect(response.results).toHaveLength(10);
+    expect(response.results.slice(0, 2).map(r => r.obsId)).toEqual(["mem_a", "mem_c"]);
   });
 
   it("ignores nested names, substrings, non-questions and material outside the bounded window", () => {

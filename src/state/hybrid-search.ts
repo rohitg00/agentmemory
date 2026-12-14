@@ -38,6 +38,7 @@ export interface HybridSearchRequest {
   literalFallback?: boolean | "bm25";
   accepts?: (obsId: string) => boolean;
   candidateCount?: number;
+  candidateWindow?: number;
   graphSkipped?: boolean;
   graphSpentMs?: number;
 }
@@ -283,7 +284,9 @@ export class HybridSearch {
     const diversified = this.diversifyBySession(combined, combined.length);
     const enriched = await this.enrichResults(diversified, retrievalDepth);
 
-    return applyReranking ? this.rerankResults(query, enriched, limit) : enriched.slice(0, limit);
+    // Linked recall can inspect the already enriched tail without widening graph search or fusion.
+    const outputLimit = Math.max(limit, request?.candidateWindow ?? 0);
+    return applyReranking ? this.rerankResults(query, enriched, outputLimit) : enriched.slice(0, limit);
   }
 
   private async graphResults(

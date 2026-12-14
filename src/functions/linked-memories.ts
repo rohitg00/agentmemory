@@ -10,7 +10,7 @@ function phrase(value: string): string {
 export function memoryQuestion(query: string) {
   if (query.length > 1024 || !/[?？]$/.test(query)) return;
   const text = phrase(query);
-  const terms = [...new Set(queryKeywords(text))].slice(0, 32).map(term => " " + term + " ");
+  const terms = [...new Set(queryKeywords(text, 2))].slice(0, 32).map(term => " " + term + " ");
   if (terms.length >= 2) return { text, terms };
 }
 

@@ -68,10 +68,10 @@ const QUESTION_FILLERS = new Set(
     "there here with about many much").split(" "),
 );
 
-export function queryKeywords(query: string): string[] {
+export function queryKeywords(query: string, minimumTokens = 4): string[] {
   const tokens = splitTokens(query, true)
     .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
-  if (tokens.length <= 3) return [];
+  if (tokens.length < minimumTokens) return [];
   return tokens.flatMap((token) => {
     if (/^[A-Z]{2,}$/.test(token)) return [token];
     return QUERY_STOP_WORDS.has(token.toLowerCase()) ? [] : [token];

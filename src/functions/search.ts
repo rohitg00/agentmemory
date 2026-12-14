@@ -1116,7 +1116,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         ? memoryQuestion(query)
         : undefined
       const window = question ? Math.max(effectiveLimit, LINK_WINDOW) : effectiveLimit
-      let hybridLimit = filtering ? fetchLimit : window
+      let hybridLimit = filtering ? fetchLimit : effectiveLimit
       // Hybrid results carry the observation the ranker already loaded,
       // so the load pass below doesn't refetch every record it just
       // enriched.
@@ -1162,6 +1162,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         layer: SearchResultLayer
       } | null>>()
       const hybridRequest: HybridSearchRequest = { accepts }
+      if (window > hybridLimit) hybridRequest.candidateWindow = window
       let enriched: SearchResult[] = []
       let useHybridRanker = hybridRanker !== null
       const searchKeyword = () => hybridRequest.literalFallback
