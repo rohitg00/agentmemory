@@ -2,7 +2,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 import { evidenceModel, pairModel } from "./adapters/evidence-model.js";
 import { indexConversation } from "./conversation.js";
-import { packEvidence, packForReader, rankBridges, readerInstruction, scoreSentences } from "./multi-hop.js";
+import { instructionForQuestion, packEvidence, packForReader, rankBridges, scoreSentences } from "./multi-hop.js";
 import { articleScores, indexTurns, rankArticles } from "./passages.js";
 import { budgetTokenizer, loadTokenCounter } from "./token-budget.js";
 
@@ -37,7 +37,7 @@ try {
         const pack = data.reader ? packForReader : packEvidence;
         const packs = data.budgets.map(budget => pack(candidates, budget, count!));
         console.log(JSON.stringify({ ...receipt, mode: "multi-hop", tokenizer: budgetTokenizer, sentenceMaxTokens: 192,
-          ...(data.reader ? { readerInstruction } : {}), ranked: rows.map(({ id, score }) => ({ id, score })), packs }));
+          ...(data.reader ? { readerInstruction: instructionForQuestion(question) } : {}), ranked: rows.map(({ id, score }) => ({ id, score })), packs }));
       } else {
         const ranked = "articles" in data ? await rankArticles(question, data.articles) : await turns!(question);
         const mode = "articles" in data ? "articles" : "dialogue" in data ? "dialogue" : "turns";

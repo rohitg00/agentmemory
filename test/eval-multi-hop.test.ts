@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { packEvidence, packForReader, rankBridges, scoreSentences } from "../eval/runner/multi-hop.js";
+import { instructionForQuestion, packEvidence, packForReader, rankBridges, readerInstruction, scoreSentences } from "../eval/runner/multi-hop.js";
 import type { Article } from "../eval/runner/passages.js";
 
 const equal = async (_: string, inputs: string[]) => inputs.map(() => 0);
@@ -122,6 +122,8 @@ describe("multi-hop evidence", () => {
   });
 
   it.each([
+    ["A relic (c. 1800) survived.", ["A relic (c. 1800) survived."]],
+    ["Dana (S.C.) (1910–1992) taught.", ["Dana (S.C.) (1910–1992) taught."]],
     ["Ask Dr.\r\nLi for help.", ["Ask Dr.\r\nLi for help."]],
     ["Ask Dr.\r\n\r\nLi arrived.", ["Ask Dr.", "Li arrived."]],
     ["She met J. Smith in Paris.", ["She met J. Smith in Paris."]],
@@ -141,6 +143,71 @@ describe("multi-hop evidence", () => {
     expect(pack.spans.map(({ start, end }) => content.slice(start, end))).toEqual(expected);
   });
 
+  it("keeps a repeated title intact inside its own passage and a linking source", async () => {
+    const title = "Go! Go! West";
+    const docs = [
+      { id: "a", title, content: title + "\nGo! Go! West opened in 2001. It closed in May." },
+      { id: "b", title: "Credits", content: "Dana wrote Go! Go! West. Lee edited it." },
+    ];
+    const candidates = await scoreSentences("?", rank(docs), equal);
+    const pack = packForReader(candidates, 200, text => text.length);
+    expect(pack.text.match(/Go! Go! West/g)).toHaveLength(2);
+    expect(candidates.map(s => s.text)).toEqual(expect.arrayContaining([
+      "Go! Go! West opened in 2001.", "Dana wrote Go! Go! West.", "Lee edited it.",
+    ]));
+    expect(pack.tokens).toBe(pack.text.length);
+  });
+
+  it("distinguishes a full title from a prefix or suffix of a different word", async () => {
+    const docs = [
+      { id: "a", title: "Go! West", content: "Go! Western teams won. Cargo! West won." },
+      { id: "b", title: "Journey (Go! South)", content: "Journey (Go! South) opened." },
+    ];
+    const candidates = await scoreSentences("?", rank(docs), equal);
+    expect(candidates.map(s => s.text).sort()).toEqual([
+      "Go!", "Western teams won.", "Cargo!", "West won.", "Journey (Go! South) opened.",
+    ].sort());
+  });
+
+  it("never joins paragraphs because of a multiline title", async () => {
+    const content = "First.\n\nSecond.";
+    const docs = [{ id: "a", content }, { id: "b", title: content, content: "Unrelated." }];
+    const candidates = await scoreSentences("?", rank(docs), equal);
+    expect(candidates.filter(s => s.id === "a").map(s => s.text)).toEqual(["First.", "Second."]);
+  });
+
+  it("allows a distinct third source to beat filler from the first pair", async () => {
+    const docs = ["Alpha. Extra.", "Bravo.", "Gamma."].map((content, i) => ({ id: String(i), content }));
+    const candidates = await scoreSentences("?", rank(docs, "?"), equal);
+    const pack = packForReader(candidates, 22, text => text.length);
+    expect(pack.text).toBe("Alpha.\n\nBravo.\n\nGamma.");
+    expect(pack.tokens).toBe(22);
+  });
+
+  it.each([false, true])("prioritizes both properties over background (repeated partner: %s)", async repeated => {
+    const question = "Alpha or Bravo: rainfall?";
+    const docs = [
+      { id: "a", title: "Alpha", content: "Alpha. " + (repeated ? "Bravo" : "News") + ". Rainfall grew." },
+      { id: "b", title: "Bravo", content: "Bravo. " + (repeated ? "Alpha" : "News") + ". Rainfall fell." },
+    ];
+    const ranked = rank(docs, question);
+    const candidates = await scoreSentences(question, ranked, async () => [0, 0, -3, 0, 0, -3]);
+    const pack = packForReader(candidates, 44, text => text.length);
+    expect(pack.text).toBe("Alpha.\nRainfall grew.\n\nBravo.\nRainfall fell.");
+  });
+
+  it("keeps the comparison property if it also names a lower-ranked source", async () => {
+    const question = "Alpha or Bravo: rainfall?";
+    const docs = [
+      { id: "a", title: "Alpha", content: "Alpha. News. Rainfall grew." },
+      { id: "b", title: "Bravo", content: "Bravo. News. Rainfall fell." },
+      { id: "c", title: "Rainfall", content: "Rainfall is precipitation in the form of water droplets." },
+    ];
+    const ranked = rankBridges(question, docs, [1, 1, 0], [1, 1, 0]);
+    const candidates = await scoreSentences(question, ranked, equal);
+    expect(packForReader(candidates, 44, text => text.length).text).toBe("Alpha.\nRainfall grew.\n\nBravo.\nRainfall fell.");
+  });
+
   it("bounds the number of sentence comparisons even for many long articles", async () => {
     const rows = rank(Array.from({ length: 30 }, (_, i) => ({
       id: String(i), content: "One sentence. ".repeat(100),
@@ -154,6 +221,14 @@ describe("multi-hop evidence", () => {
 
 describe("reader evidence", () => {
   const count = (text: string) => text.length;
+
+  it("selects the answer instruction per question without copying user input into it", () => {
+    const choice = instructionForQuestion("Which opened earlier, Alpha OR Bravo?");
+    expect(choice).toContain("each option");
+    expect(choice).not.toContain("Alpha");
+    expect(choice).toContain("unknown");
+    expect(instructionForQuestion("Who ordered the rollout?")).toBe(readerInstruction);
+  });
 
   it("attributes the same sentence to each distinct title without spending evidence space on labels", async () => {
     const sentence = "It opened in May.";

@@ -313,6 +313,12 @@ prompt formatting and metadata. Reserve room for these separately.
 The packer considers up to 12 sentences from each of the first 12 passages.
 It scores each sentence with the local cross-encoder at 192 input tokens
 and keeps whole, nonduplicate sentences in source order within a passage.
+When the question names two distinct subjects, the packer favors their
+introductions and sentences about the requested property. It also favors
+links from a named subject to a new source and discounts repeated titles
+outside the leading pair. Punctuation within a known single-line title
+of up to 160 UTF-16 code units does not split the title across excerpts.
+
 A sentence that cannot fit is skipped. The result can be empty. Each of
 up to eight positive integer budgets is packed independently, so a smaller
 pack can contain different sentences. Compare full supporting text at each
@@ -329,7 +335,10 @@ npm run --silent eval:passages <<'JSONL'
 JSONL
 ```
 
-Use the response's `readerInstruction` as the system instruction. In the user
+Use each result's `readerInstruction` as the system instruction. An English
+question containing the word “or” gets guidance for comparing options and
+preserving complete names and titles. Other questions use the general
+short-answer instruction. Read the field for each question. In the user
 message, send `Evidence`, a newline, `pack.text` verbatim, a blank line,
 `Question`, a newline and the question. The CLI makes no reader request.
 
