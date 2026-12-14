@@ -8,6 +8,14 @@ The default store holds records in memory and periodically writes them to `state
 
 An accepted write is not necessarily on disk yet. Capture clients retain acknowledged events for the configured save interval plus a safety margin and replay them after a restart when needed. This does not establish power-loss durability for every API write. Stop AgentMemory cleanly before taking a filesystem backup, and preserve the entire data directory.
 
+### Workspace recovery
+
+File-backed [workspaces](../workspaces.md) also keep one private recovery file per written record or job in `state_store.db/.workspace-recovery/`. AgentMemory syncs and atomically replaces this file for saves, forgets and job transitions. An authorized read or claim repairs the state worker if its last snapshot is missing a write. A forget replaces the recovery content with a tombstone. Completion and cancellation remove the instruction and checkpoint from the recovery file. Include the hidden directory in backups and restore it together with its matching store.
+
+Budget additional disk space for the latest copy of each workspace row and a disk sync on each write. Use one AgentMemory writer per data directory. This protects against state worker crashes with the same disk intact. It does not cover disk failure, external side effects, a rollback to an older program that ignores the recovery files, or unrelated personal memory writes. Redis uses its own persistence settings.
+
+### Checking the managed store
+
 For a managed engine, `agentmemory status` prints `State store: <path>` for a configured file store (or `State store: redis` for Redis), prints `State store: unverified (...)` without failing if the Worker Compose file cannot be read, and logs an error and exits 1 when the Compose config is not persistent (an adapter other than `redis` or file-backed `kv`, a missing or relative `file_path`, or no store file on disk after the worker runs past the flush window). When the managed server's health endpoint answers, `agentmemory doctor` runs the same check and reports a non-persistent store as `state-store-not-persistent`; if the health endpoint does not answer, `doctor` skips the Compose file inspection and leaves the check unverified.
 
 ## Redis
