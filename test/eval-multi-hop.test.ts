@@ -130,6 +130,12 @@ describe("multi-hop evidence", () => {
     ["She was part of J. Smith’s team.", ["She was part of J. Smith’s team."]],
     ["We used e.g.\nsmall samples.", ["We used e.g.\nsmall samples."]],
     ["We used e.g.\n\nsmall samples.", ["We used e.g.", "small samples."]],
+    ["The best option is A. Dana signed.", ["The best option is A.", "Dana signed."]],
+    ["The plan was A. Dana signed.", ["The plan was A.", "Dana signed."]],
+    ["The route is B. Dana signed.", ["The route is B.", "Dana signed."]],
+    ["Our team is J. Smith and Dana.", ["Our team is J. Smith and Dana."]],
+    ["It launched in the U.S.\niOS followed.", ["It launched in the U.S.", "iOS followed."]],
+    ["They sell in the U.S.\r\neBay lists it.", ["They sell in the U.S.", "eBay lists it."]],
     ["Her final grade was B. Dana signed.", ["Her final grade was B.", "Dana signed."]],
     ["She got a grade of A. Dana signed.", ["She got a grade of A.", "Dana signed."]],
     ["They used vitamin C.\nDana signed.", ["They used vitamin C.", "Dana signed."]],
@@ -141,6 +147,14 @@ describe("multi-hop evidence", () => {
     const candidates = await scoreSentences("?", rank([{ id: "a", content }]), equal);
     const pack = packForReader(candidates, 100, s => s.length);
     expect(pack.spans.map(({ start, end }) => content.slice(start, end))).toEqual(expected);
+  });
+
+  it("can still select an isolated short sentence after a lettered choice", async () => {
+    const docs = [{ id: "a", content: "The best option is A. Dana signed." }];
+    const candidates = await scoreSentences("?", rank(docs), equal);
+    const pack = packForReader(candidates, 12, text => text.length);
+    expect(pack.text).toBe("Dana signed.");
+    expect(pack.spans).toEqual([{ id: "a", start: 22, end: 34 }]);
   });
 
   it("keeps a repeated title intact inside its own passage and a linking source", async () => {
@@ -208,6 +222,28 @@ describe("multi-hop evidence", () => {
     expect(packForReader(candidates, 44, text => text.length).text).toBe("Alpha.\nRainfall grew.\n\nBravo.\nRainfall fell.");
   });
 
+  it.each(["New York Hall or York Hall", "York Hall or New York Hall"])(
+    "recognizes distinct mentions of overlapping titles in %s", async subjects => {
+      const question = subjects + ": rainfall?";
+      const docs = [
+        { id: "a", title: "New York Hall", content: "New York Hall. News. Rainfall grew." },
+        { id: "b", title: "York Hall", content: "York Hall. News. Rainfall fell." },
+      ];
+      const candidates = await scoreSentences(question, rank(docs, question), async () => [0, 0, -3, 0, 0, -3]);
+      const text = "New York Hall.\nRainfall grew.\n\nYork Hall.\nRainfall fell.";
+      expect(packForReader(candidates, text.length, s => s.length).text).toBe(text);
+    },
+  );
+
+  it("discounts repeated titles without collapsing qualified names", async () => {
+    const docs = ["Mercury (planet)", "Sun", "Mercury (element)", "Mercury (planet)"]
+      .map((title, i) => ({ id: String(i), title, content: "An observation." }));
+    const rows = rank(docs, "?").sort((a, b) => a.id.localeCompare(b.id));
+    const candidates = await scoreSentences("?", rows, equal);
+    const scores = new Map(candidates.map(s => [s.id, s.score]));
+    expect(scores.get("2")).toBeGreaterThan(scores.get("3")!);
+  });
+
   it("bounds the number of sentence comparisons even for many long articles", async () => {
     const rows = rank(Array.from({ length: 30 }, (_, i) => ({
       id: String(i), content: "One sentence. ".repeat(100),
@@ -228,6 +264,8 @@ describe("reader evidence", () => {
     expect(choice).not.toContain("Alpha");
     expect(choice).toContain("unknown");
     expect(instructionForQuestion("Who ordered the rollout?")).toBe(readerInstruction);
+    expect(instructionForQuestion("When was Orșova founded?")).toBe(readerInstruction);
+    expect(instructionForQuestion("What is the origin of Þór?")).toBe(readerInstruction);
   });
 
   it("attributes the same sentence to each distinct title without spending evidence space on labels", async () => {

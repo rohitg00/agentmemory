@@ -99,11 +99,15 @@ function shouldJoin(prevText: string, nextText: string, gap: string) {
   if (/\b(?:Dr|Prof|Mr|Mrs|Ms|St|Mt|Gen|Rev|Sr|Jr|Lt|Rep|Gov|Sen|Capt|Col)\.$/.test(prevText)) return true;
   if (/\(c\.$/.test(prevText) && /^\d{3,4}\b/.test(nextText)) return true;
   if (/(?:[A-Z]\.){2,}\)$/.test(prevText) && /^\(\d{3,4}\b/.test(nextText)) return true;
-  if (breaks && /(?:^|\s)(?:\p{L}\.){2,}$/u.test(prevText) && /^\p{Ll}/u.test(nextText)) return true;
+  if (breaks && /(?:^|\s)(?:\p{L}\.){2,}$/u.test(prevText) && /^\p{Ll}/u.test(nextText)) {
+    // A mixed-case name such as iOS can start a new sentence after a country abbreviation.
+    return !/^\p{Ll}[\p{Ll}\p{M}]*\p{Lu}/u.test(nextText);
+  }
   if (!/(?:^|\s)[A-Z]\.$/.test(prevText)) return false;
   const prefix = prevText.slice(0, -2).trimEnd();
   if (/\bgrade(?:\s+(?:is|was|of)(?:\s+an?)?)?$/i.test(prefix)) return false;
-  if (/\b(?:plan|option|step|phase|part|group|section|appendix|case|class|type|team|route|vitamin)$/i.test(prefix)) return false;
+  if (/\b(?:plan|option|choice|step|phase|route)(?:\s+(?:is|was))?$/i.test(prefix)) return false;
+  if (/\b(?:part|group|section|appendix|case|class|type|team|vitamin)$/i.test(prefix)) return false;
   if (/^[A-Z]\./.test(nextText)) return true;
   if (!/^[A-Z](?:['’][A-Z])?\p{Ll}/u.test(nextText)) return false;
   const nextWord = nextText.match(/^[A-Z]\p{Ll}+/u)?.[0]?.toLowerCase() ?? "";
@@ -153,8 +157,16 @@ export async function scoreSentences(question: string, ranked: RankedArticle[], 
   }));
   const query = phrase(question);
   const titles = sources.map(row => row.name).filter(name => name.length >= 5);
-  const mentioned = titles.filter(name => query.includes(name))
-    .filter((name, _, all) => !all.some(other => other !== name && other.includes(name)));
+  const mentioned = titles.filter(name => {
+    if (!query.includes(name)) return false;
+    // "York Hall" can also occur on its own after "New York Hall".
+    let rest = query;
+    for (const other of titles) {
+      if (other !== name && other.includes(name)) rest = rest.replaceAll(other, " / ");
+    }
+    return rest.includes(name);
+  });
+  const identities = sources.map(row => row.article.title?.trim().replace(/\s+/g, " ").toLowerCase());
   // A third matching title may name the property itself (e.g. rainfall).
   const pair = [...new Set(mentioned)].slice(0, 2);
   const exclude = pair.join("");
@@ -178,7 +190,8 @@ export async function scoreSentences(question: string, ranked: RankedArticle[], 
       && !(compare && query.includes(row.partner));
     const reverse = index === 0 && row.inbound;
     const bridge = mentioned.includes(row.name) && unmentioned.some(n => line.includes(n));
-    const duplicate = rank >= 2 && row.name.trim() !== "" && (row.name === ranked[0].name || row.name === ranked[1].name);
+    const title = identities[rank];
+    const duplicate = rank >= 2 && !!title && (title === identities[0] || title === identities[1]);
     const lead = Number(index === 0);
     // For two named subjects the distinguishing property matters more than repeating either name.
     const detail = row.coverage(line, "", row.name, compare ? exclude : "");
@@ -273,5 +286,5 @@ const choiceInstruction = [
 ].join(" ");
 
 export function instructionForQuestion(question: string) {
-  return /\bor\b/i.test(question) ? choiceInstruction : readerInstruction;
+  return /(?<![\p{L}\p{M}\p{N}_])or(?![\p{L}\p{M}\p{N}_])/iu.test(question) ? choiceInstruction : readerInstruction;
 }
