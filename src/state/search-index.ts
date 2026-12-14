@@ -63,6 +63,11 @@ const QUERY_STOP_WORDS = new Set(
     "have has had this that these those it its they them their we us our my me you your").split(" "),
 );
 
+const QUESTION_FILLERS = new Set(
+  ("he she him his her hers himself herself themselves theirs ours yours " +
+    "there here with about many much").split(" "),
+);
+
 export function queryKeywords(query: string): string[] {
   const tokens = splitTokens(query, true)
     .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
@@ -260,7 +265,12 @@ export class SearchIndex {
     targetLayer: SearchLayer = "all",
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    const keywords = queryKeywords(query);
+    let keywords = queryKeywords(query);
+    // Restrict this to plain questions so quoted literals, paths and code retain their original terms.
+    if (keywords.length >= 3 && /^[\p{L}\p{M}\p{N}\s,]+[?？]$/u.test(query)) {
+      const focused = keywords.filter((term) => /^[A-Z]{2,}$/.test(term) || !QUESTION_FILLERS.has(term.toLowerCase()));
+      if (focused.length >= 2) keywords = focused;
+    }
     const terms = this.tokenize(keywords.length ? keywords.join(" ") : query);
     const results = this.searchTerms(terms, limit, targetLayer, accepts);
     return keywords.length === 1 && results.length === 0 && limit > 0

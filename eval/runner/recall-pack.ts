@@ -20,7 +20,7 @@ const request = z.object({
 
 let counter: ReturnType<typeof loadTokenCounter> | undefined;
 
-export async function packRecall(input: unknown) {
+export async function packRecall(input: unknown, mode: "neural" | "lexical" = "neural") {
   const { query, budget, recall } = request.parse(input);
   const offsets = new Map<string, number>();
   const articles = recall.results.filter(row => row.narrative.trim()).map(({ obsId, title, narrative }) => {
@@ -32,9 +32,15 @@ export async function packRecall(input: unknown) {
   if (!articles.length) return { budget, tokens: 0, spans: [], text: "" };
 
   const count = await (counter ??= loadTokenCounter());
-  const { cosine, logits } = await articleScores(query, articles);
+  // Constant model signals leave only lexical coverage, links and source order.
+  const lexical = mode === "lexical";
+  const { cosine, logits } = lexical
+    ? { cosine: articles.map(() => 0), logits: articles.map(() => 0) }
+    : await articleScores(query, articles);
   const rows = rankBridges(query, articles, cosine, logits);
-  const packed = packForReader(await scoreSentences(query, rows), budget, count);
+  const candidates = await scoreSentences(query, rows,
+    lexical ? async (_query, texts) => texts.map(() => 0) : undefined);
+  const packed = packForReader(candidates, budget, count);
   const spans = packed.spans.map(({ id, start, end }) => {
     const offset = offsets.get(id)!;
     return { obsId: id, start: start - offset, end: end - offset };

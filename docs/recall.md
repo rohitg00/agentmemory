@@ -88,6 +88,14 @@ memory projects before candidate limits. Older index entries without those
 fields and session-derived projects still rely on stored-record checks after
 ranking. Those checks also run for entries with known scope.
 
+For a question such as `Who approved the Quartz rollout?`, the daemon can
+follow a reference from the rollout note to another note titled `River Review`.
+With `targetLayer: "memory"` and no embedding provider or reranker, it compares
+up to 20 scoped matches before returning the requested number. It looks for
+questions ending in a question mark with multiple keywords. Linked titles or
+two titles named in the question can move a supporting note up. The leading
+match and the original scores stay intact, so use the returned order.
+
 ## Original memory types
 
 Saved memories have their own `type`, such as `fact`, `preference`, or
@@ -170,16 +178,21 @@ The JSON that lets your client find a record again can cost more than the
 sentence you need. If your reader has room for 128 tokens, keep the source
 references in your client and send only the selected text to the reader.
 
-From a repository checkout, run `npm run eval:models -- --pairs --budget`
-once to download and verify BGE, MiniLM and the Qwen3 tokenizer. After that,
-`npm run --silent recall:pack` works offline. It reads one JSON object per
-line and makes no requests to a daemon or a model provider.
+From a repository checkout, use `--lexical` to select sentences using titles,
+links and query terms. Setup downloads and verifies just the Qwen3 tokenizer
+once. The command then runs offline with no embedding or reranking model.
 
 ```sh
-npm run --silent recall:pack <<'JSON'
+npm run eval:models -- --tokenizer-only
+npm run --silent recall:pack -- --lexical <<'JSON'
 {"query":"Who signed the Quartz rollout?","budget":128,"recall":{"format":"narrative","truncated":false,"results":[{"obsId":"a","title":"Quartz rollout","narrative":"The Quartz rollout uses River Review."},{"obsId":"b","title":"River Review","narrative":"Dana signed on Friday."}]}}
 JSON
 ```
+
+For the default neural scorer, run `npm run eval:models -- --pairs --budget`
+once to prepare BGE, MiniLM and the tokenizer, then use
+`npm run --silent recall:pack`. Both modes accept one JSON object per line
+and return the same fields.
 
 For real data, request `format: "narrative"` without `token_budget` and keep
 your existing project, layer and agent filters. Use the parsed REST response

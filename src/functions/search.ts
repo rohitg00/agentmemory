@@ -10,6 +10,7 @@ import { SearchIndex, type SearchIndexRevision } from '../state/search-index.js'
 import { VectorIndex } from '../state/vector-index.js'
 import type { EmbeddingProvider } from '../types.js'
 import { memoryToObservation, observationEmbedText, supersededAt, supersededButLatest } from '../state/memory-utils.js'
+import { LINK_WINDOW, memoryQuestion, rankLinkedMemories } from "./linked-memories.js";
 import { buildRecallResponse, type RecallFormat } from "./recall-response.js";
 import { recordAccessBatch } from './access-tracker.js'
 import { logger } from "../logger.js";
@@ -1111,7 +1112,11 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       const accepts = idx.scopeFilter(projectFilter, filterAgentId)
       const filtering = !!(projectFilter || cwdFilter || filterAgentId)
       let fetchLimit = filtering ? Math.max(effectiveLimit * 10, 100) : Math.max(effectiveLimit * 4, effectiveLimit + 20)
-      let hybridLimit = filtering ? fetchLimit : effectiveLimit
+      const question = targetLayer === "memory" && effectiveLimit > 1 && !currentEmbeddingProvider && process.env.RERANK_ENABLED !== "true"
+        ? memoryQuestion(query)
+        : undefined
+      const window = question ? Math.max(effectiveLimit, LINK_WINDOW) : effectiveLimit
+      let hybridLimit = filtering ? fetchLimit : window
       // Hybrid results carry the observation the ranker already loaded,
       // so the load pass below doesn't refetch every record it just
       // enriched.
@@ -1188,8 +1193,8 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         }
 
         enriched = []
-        let batchSize = Math.min(10, effectiveLimit)
-        for (let offset = 0; offset < Math.min(results.length, fetchLimit) && enriched.length < effectiveLimit;) {
+        let batchSize = Math.min(10, window)
+        for (let offset = 0; offset < Math.min(results.length, fetchLimit) && enriched.length < window;) {
           const batch = results.slice(offset, Math.min(offset + batchSize, fetchLimit))
           offset += batch.length
           const obsResults = await Promise.all(
@@ -1237,7 +1242,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
             const obs = resolved.observation
             if (!matchesSearchLayer(obs.id, obs.sessionId, targetLayer, resolved.layer)) continue
             if (filterAgentId !== undefined && obs.agentId !== filterAgentId) continue
-            if (enriched.length >= effectiveLimit) break
+            if (enriched.length >= window) break
             enriched.push({
               observation: withoutObservationSource(obs),
               layer: resolved.layer,
@@ -1245,7 +1250,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
               sessionId: batch[i].sessionId,
             })
           }
-          batchSize = Math.min(10, Math.max(effectiveLimit - enriched.length, batchSize * 2))
+          batchSize = Math.min(10, Math.max(window - enriched.length, batchSize * 2))
         }
         const candidateLimit = useHybridRanker ? hybridLimit : fetchLimit
         if (enriched.length >= effectiveLimit || (hybridRequest.candidateCount ?? results.length) < candidateLimit || fetchLimit >= MAX_CANDIDATES) {
@@ -1262,6 +1267,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         hybridLimit = fetchLimit
       }
 
+      if (question) enriched = rankLinkedMemories(question, enriched).slice(0, effectiveLimit)
       const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget, query)
       void recordAccessBatch(
         kv,

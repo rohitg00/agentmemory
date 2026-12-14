@@ -30,14 +30,100 @@ function snapshot(job: WorkspaceJob) {
     attempt: job.attempts, leaseUntil: job.lease?.until, expiresAt: job.expiresAt };
 }
 
+// A hint never grants a lease. The single file-store writer updates these
+// timestamps under the scope lock. Rebuild after eviction, rollback of the
+// clock, or an uncertain write. Redis can have other writers.
+type Timing = { id: string; runAt: number; readyAt: number; expiresAt: number };
+const queues = new WeakMap<StateKV, Map<string, Schedule>>();
+const MAX_SCOPES = 16;
+const MAX_PENDING = 4096;
+
+function earlier(a: Pick<WorkspaceJob, "runAt" | "id">, b: Pick<WorkspaceJob, "runAt" | "id">) {
+  return a.runAt < b.runAt || (a.runAt === b.runAt && a.id.localeCompare(b.id) < 0);
+}
+
+class Schedule {
+  private pending = new Map<string, Timing>();
+  private wake = Infinity;
+  private overflow = Infinity;
+
+  constructor(private checkedAt: number) {}
+
+  update(job: WorkspaceJob) {
+    const { id, runAt, expiresAt } = job;
+    const readyAt = Math.max(runAt, job.lease?.until ?? runAt);
+    if (job.completedAt !== undefined || job.cancelledAt !== undefined || expiresAt <= this.checkedAt || readyAt >= expiresAt) {
+      this.pending.delete(id);
+    } else if (this.pending.size >= MAX_PENDING && !this.pending.has(id)) {
+      // Once an omitted job could be due, only a full scan can establish order.
+      this.overflow = Math.min(this.overflow, readyAt);
+    } else {
+      this.pending.set(id, { id, runAt, readyAt, expiresAt });
+      this.wake = Math.min(this.wake, readyAt);
+    }
+  }
+
+  next(now: number): string | null | undefined {
+    if (now < this.checkedAt || now >= this.overflow) return undefined;
+    this.checkedAt = now;
+    if (now < this.wake) return null;
+    this.wake = Infinity;
+    let first: Timing | undefined;
+    for (const timing of this.pending.values()) {
+      if (timing.expiresAt <= now) this.pending.delete(timing.id);
+      else if (timing.readyAt > now) this.wake = Math.min(this.wake, timing.readyAt);
+      else if (!first || earlier(timing, first)) first = timing;
+    }
+    if (first) this.wake = now;
+    return first?.id ?? null;
+  }
+}
+
+async function selectJob(kv: StateKV, scope: string) {
+  const cached = queues.get(kv)?.get(scope);
+  const id = cached?.next(Date.now());
+  if (id === null) return;
+  if (id !== undefined) {
+    const job = await getWorkspaceRow<WorkspaceJob>(kv, scope, id);
+    if (job && state(job, Date.now()) === "due") return job;
+  }
+
+  const jobs = await listWorkspaceRows<WorkspaceJob>(kv, scope);
+  const now = Date.now();
+  const schedule = kv.backend === "file" ? new Schedule(now) : undefined;
+  let first: WorkspaceJob | undefined;
+  for (const job of jobs) {
+    schedule?.update(job);
+    if (state(job, now) === "due" && (!first || earlier(job, first))) first = job;
+  }
+  if (schedule) {
+    const scopes = queues.get(kv) ?? new Map<string, Schedule>();
+    if (scopes.size >= MAX_SCOPES && !scopes.has(scope)) scopes.delete(scopes.keys().next().value!);
+    scopes.set(scope, schedule);
+    queues.set(kv, scopes);
+  }
+  return first;
+}
+
 // The workspace holds its queue lock across authorization, selection and
 // persistence. A transition replaces one record, including its current lease.
 export async function runJob(kv: StateKV, scope: string, actor: string, request: JobRequest) {
+  try {
+    return await transition(kv, scope, actor, request);
+  } catch (error) {
+    // Reconcile after a failed read or a durable write that iii did not confirm.
+    queues.get(kv)?.delete(scope);
+    throw error;
+  }
+}
+
+async function transition(kv: StateKV, scope: string, actor: string, request: JobRequest) {
   const persist = async (job: WorkspaceJob) => {
     // Never retain superseded instructions, evidence or another worker's receipt.
     const append = (request.op === "claim" && job.attempts === 1) || request.op === "renew" ||
       (request.op === "checkpoint" && request.step === 0);
     await writeWorkspaceRow(kv, scope, job, append);
+    queues.get(kv)?.get(scope)?.update(job);
     const operation = request.op === "schedule" ? "action_create" : "action_update";
     await safeAudit(kv, operation, "mem::workspace", [job.id], { transition: request.op }, undefined, actor);
   };
@@ -60,10 +146,8 @@ export async function runJob(kv: StateKV, scope: string, actor: string, request:
   }
 
   if (request.op === "claim") {
-    const jobs = await listWorkspaceRows<WorkspaceJob>(kv, scope);
+    const due = await selectJob(kv, scope);
     const now = Date.now();
-    const due = jobs.filter(job => state(job, now) === "due")
-      .sort((a, b) => a.runAt - b.runAt || a.id.localeCompare(b.id))[0];
     if (!due) return { status_code: 200, body: { job: null } };
     const until = Math.min(due.expiresAt, now + request.leaseSeconds * 1000);
     const lease = { worker: actor, receipt: randomUUID(), until };

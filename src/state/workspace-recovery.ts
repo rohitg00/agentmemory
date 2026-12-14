@@ -13,9 +13,8 @@ function hash(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-// A warm claim already lists every job through iii. Remember only digests so
-// it need not open every recovery file again. A changed or missing KV row
-// always goes back to disk. Workspace scopes have one writer.
+// Reuse verified images on a full rebuild only when the iii row still
+// matches. Workspace scopes have one writer.
 const verified = new Map<string, string>();
 
 function remember(path: string, row: Row) {
@@ -163,8 +162,13 @@ function validate<T extends Row>(scope: string, key: string, data: string): T {
 }
 
 async function read<T extends Row>(scope: string, key: string) {
-  const data = await readFile(join(directory(scope), key), "utf8");
-  return decode<T>(scope, key, data).value;
+  const path = join(directory(scope), key);
+  try {
+    return decode<T>(scope, key, await readFile(path, "utf8")).value;
+  } catch (error) {
+    verified.delete(path);
+    throw error;
+  }
 }
 
 export class WorkspaceStorageError extends Error {
@@ -234,12 +238,16 @@ export async function listWorkspaceRows<T extends Row>(kv: StateKV, scope: strin
       const name = keyFile(row.id);
       if (pending.has(name) && verified.get(join(dir, name)) === hash(JSON.stringify(row))) pending.delete(name);
     }
-    for (const name of pending) {
-      const row = await read<T>(scope, name);
-      const current = records.get(row.id) ?? null;
-      const restored = await restore(kv, scope, row, current);
-      records.set(row.id, restored);
-      remember(join(dir, name), restored);
+    // Bound open files on cold start. Repairs still run in order under the
+    // scope lock, including when an earlier restore fails.
+    const keys = [...pending];
+    for (let i = 0; i < keys.length; i += 16) {
+      const batch = await Promise.all(keys.slice(i, i + 16).map(key => read<T>(scope, key)));
+      for (const row of batch) {
+        const restored = await restore(kv, scope, row, records.get(row.id) ?? null);
+        records.set(row.id, restored);
+        remember(join(dir, keyFile(row.id)), restored);
+      }
     }
     return [...records.values()];
   });
