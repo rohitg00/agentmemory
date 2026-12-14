@@ -112,6 +112,9 @@ export function normalizePayload(event: string, raw: Json): Json {
       args["toolName"],
     );
     if (rawName) {
+      if (rawName === "read_file" && args["file_path"] === undefined && typeof args["Path"] === "string") {
+        args["file_path"] = args["Path"];
+      }
       out["tool_name"] = TOOL_NAME_MAP[rawName] ?? rawName;
       // Keep the host-native name so captured observations stay traceable
       // back to the tool Antigravity actually ran.

@@ -8,18 +8,12 @@ The user wants an overview of recent sessions on this project.
 
 ## Quick start
 
-```json
-memory_sessions { "project": "<current-project-id>", "limit": 20 }
-```
-
-Expected output:
-
 ```text
-7f3a9c2 · app · 2026-06-07 09:00 · completed · 14 obs
-  - decision: Rotate refresh tokens on every use
-b21d004 · app · 2026-06-05 14:00 · completed · 9 obs
-  - code: limit.ts counts per-IP
+memory_sessions {"project":"app","limit":20}
 ```
+
+When `nextCursor` is present, request another page with `cursor` set to the
+exact returned value. Preserve `project` and any selected `agentId`.
 
 ## Why
 
@@ -36,9 +30,17 @@ real answer, never a cue to invent past work.
    `nextCursor`. State when the displayed history is a partial page. Present in
    reverse chronological order: session id (first 8), project, start
    time, status.
-3. For sessions with observations, show the key highlights (type plus title).
-4. Note the total observation count per session.
-5. When a session summary exists, surface its title and the key decisions.
+3. Use `observationCount` as the recorded count. Each session can include
+   `firstPrompt` and an optional `summary`. A structured summary can carry
+   `title`, `keyDecisions` and `filesModified`. Handle missing summaries.
+4. For highlights, prefer `GET /agentmemory/observations?sessionId=<id>`
+   with authorized personal REST access. Use the full session ID, keep any
+   requested `agentId` filter and encode all query values.
+5. If exact lookup is unavailable, use `memory_recall` with the same project,
+   agent filter and `targetLayer: "observation"`. Keep only hits matching the
+   full session ID. Disclose that highlights may be incomplete. Recall has no
+   session filter, so other sessions can fill the result limit even when the
+   selected session has matching observations.
 
 ## Anti-patterns
 

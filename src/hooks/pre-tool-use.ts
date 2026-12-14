@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { hookAuthHeaders, hookSetting, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { contextInjectionEnabled, hookAuthHeaders, hookSetting, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
 
 function isSdkChildContext(payload: unknown): boolean {
@@ -7,8 +7,6 @@ function isSdkChildContext(payload: unknown): boolean {
   if (!payload || typeof payload !== "object") return false;
   return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
 }
-
-const INJECT_CONTEXT = process.env["AGENTMEMORY_INJECT_CONTEXT"] === "true";
 
 const ENDPOINT = resolveHookEndpoint();
 const REST_URL = ENDPOINT.url;
@@ -41,7 +39,7 @@ function contextPayload(data: Record<string, unknown>, context: string): string 
 async function main() {
   // Default off: exit immediately so we don't even open stdin. This keeps
   // Claude Code's tool-call hot path as cheap as possible.
-  if (!INJECT_CONTEXT) return;
+  if (!contextInjectionEnabled()) return;
   if (reportBlockedTransport(ENDPOINT)) return;
 
   let input = "";
@@ -123,6 +121,7 @@ async function main() {
 
   try {
     const res = await fetch(`${REST_URL}/agentmemory/enrich`, {
+      redirect: "error",
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({

@@ -19,7 +19,7 @@ import threading
 import subprocess
 import time
 from pathlib import Path, PurePath
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.error import HTTPError, URLError
@@ -94,12 +94,10 @@ except ImportError:
 
 DEFAULT_BASE_URL = "http://localhost:3111"
 TIMEOUT = 5
-_plaintext_bearer_warned = False
+URL_ERROR = "Use HTTPS for a remote AgentMemory server or HTTP on loopback. Omit credentials, query and fragment."
 
-def _is_loopback(base: str) -> bool:
-    if not _validate_url(base):
-        return False
-    host = (urlparse(base).hostname or "").lower()
+
+def _is_loopback(host: str) -> bool:
     if host == "localhost":
         return True
     try:
@@ -117,45 +115,9 @@ def _validate_url(base: str) -> bool:
         _ = parsed.port
     except ValueError:
         return False
-    if parsed.scheme not in ("http", "https"):
+    if not parsed.hostname or "@" in parsed.netloc or "\\" in parsed.netloc:
         return False
-    return bool(parsed.hostname) and not (parsed.username or parsed.password or parsed.query or parsed.fragment)
-
-
-def _uses_plaintext_bearer_auth(base: str, secret: str = "") -> bool:
-    if not secret:
-        return False
-    parsed = urlparse(base)
-    return parsed.scheme == "http" and not _is_loopback(base)
-
-
-def _plaintext_bearer_auth_message(base: str) -> str:
-    return f"agentmemory: AGENTMEMORY_SECRET is configured for plaintext HTTP to {base}. Bearer tokens and memory payloads can be observed on the network; use HTTPS or an SSH tunnel."
-
-
-def _warn_plaintext_bearer_auth(message: str) -> None:
-    print(message, file=sys.stderr)
-
-
-def _check_plaintext_bearer_guard(
-    base: str,
-    secret: str = "",
-    warn: Callable[[str], None] | None = None,
-) -> None:
-    global _plaintext_bearer_warned
-    if not _uses_plaintext_bearer_auth(base, secret):
-        return
-    message = _plaintext_bearer_auth_message(base)
-    if os.environ.get("AGENTMEMORY_REQUIRE_HTTPS") == "1":
-        raise RuntimeError(message)
-    if not _plaintext_bearer_warned:
-        _plaintext_bearer_warned = True
-        (warn or _warn_plaintext_bearer_auth)(message)
-
-
-def _reset_plaintext_bearer_guard_for_tests() -> None:
-    global _plaintext_bearer_warned
-    _plaintext_bearer_warned = False
+    return parsed.scheme == "https" or (parsed.scheme == "http" and _is_loopback(parsed.hostname))
 
 
 def _usable_secret(value: str | None) -> str:
@@ -222,10 +184,9 @@ urlopen = build_opener(_NoRedirect()).open
 
 def _api(base: str, path: str, body: dict | None = None, method: str = "POST", secret: str | None = None) -> dict:
     if not _validate_url(base):
-        return {"success": False, "errorCode": "invalid_url", "error": "Configure AGENTMEMORY_URL with an HTTP or HTTPS endpoint without credentials, query or fragment."}
+        return {"success": False, "errorCode": "invalid_url", "error": URL_ERROR}
     headers = {"Content-Type": "application/json"}
     auth = _usable_secret(_environment_value("AGENTMEMORY_SECRET")) if secret is None else _usable_secret(secret)
-    _check_plaintext_bearer_guard(base, auth)
     if auth:
         headers["Authorization"] = f"Bearer {auth}"
     data = json.dumps(body).encode() if body is not None else None
@@ -264,13 +225,15 @@ class AgentMemoryProvider(MemoryProvider):
             _configuration()
         except RuntimeError as error:
             return str(error)
-        return "Set a valid AGENTMEMORY_URL or run hermes memory setup."
+        return URL_ERROR
 
     def initialize(self, session_id: str, **kwargs: Any) -> None:
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("AgentMemory requires a non-empty Hermes session ID.")
         self._hermes_home = _profile_home()
-        self._base, secret = _configuration(kwargs.get("hermes_home"))
+        self._base, _ = _configuration(kwargs.get("hermes_home"))
+        if not _validate_url(self._base):
+            raise ValueError(URL_ERROR)
         self._session_id = session_id.strip()
         self._platform = kwargs.get("platform") or "cli"
         self._local = self._platform in ("cli", "oneshot", "tui", "desktop", "acp")
@@ -294,7 +257,6 @@ class AgentMemoryProvider(MemoryProvider):
         self._ended: set[str] = set()
         self._stopped = False
         self._prefetched: tuple[str, str, str, str] | None = None
-        _check_plaintext_bearer_guard(self._base, secret)
         if self._agent_id and self._writes_enabled:
             self._start_session()
 
@@ -381,7 +343,7 @@ class AgentMemoryProvider(MemoryProvider):
     def save_config(self, values: dict, hermes_home: str) -> None:
         saved = {"url": values["url"].rstrip("/")} if isinstance(values.get("url"), str) else {}
         if "url" in saved and not _validate_url(saved["url"]):
-            raise ValueError("AgentMemory requires an HTTP or HTTPS URL without credentials, query or fragment.")
+            raise ValueError(URL_ERROR)
         config_path = Path(hermes_home) / "agentmemory.json"
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(json.dumps(saved, indent=2))

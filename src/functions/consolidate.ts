@@ -7,6 +7,7 @@ import type {
 } from "../types.js";
 import { KV, fingerprintId, generateId } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
+import { scanSessionObservations } from "../state/observation-scan.js";
 import { safeAudit } from "./audit.js";
 import { withKeyedLocks } from "../state/keyed-mutex.js";
 import { stableStringify } from "../capture/event-id.js";
@@ -71,9 +72,12 @@ function evidence(o: CompressedObservation) {
   return { id: o.id, type: o.type, title: o.title, narrative: o.narrative, files: o.files, importance: o.importance, concepts: o.concepts };
 }
 
-function consolidationKey(sources: Array<CompressedObservation & { sid: string }>): string {
+type Source = ReturnType<typeof evidence> & { sid: string };
+const MAX_SOURCES_PER_CONCEPT = 8;
+
+function consolidationKey(sources: Source[]): string {
   const rows = sources
-    .map((o) => ({ sid: o.sid, ...evidence(o) }))
+    .slice()
     .sort((a, b) => (a.sid === b.sid ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) : a.sid < b.sid ? -1 : 1));
   return fingerprintId("cons", stableStringify(rows));
 }
@@ -97,38 +101,33 @@ export function registerConsolidateFunction(
         ? sessions.filter((s) => s.project === data.project)
         : sessions;
 
-      const allObs: Array<CompressedObservation & { sid: string }> = [];
-      const obsPerSession: CompressedObservation[][] = [];
-      for (let batch = 0; batch < filtered.length; batch += 10) {
-        const chunk = filtered.slice(batch, batch + 10);
-        const results = await Promise.all(
-          chunk.map((s) =>
-            kv
-              .list<CompressedObservation>(KV.observations(s.id))
-              .catch(() => [] as CompressedObservation[]),
-          ),
-        );
-        obsPerSession.push(...results);
-      }
-      for (let i = 0; i < filtered.length; i++) {
-        for (const obs of obsPerSession[i]) {
-          if (obs.title && obs.importance >= 5) {
-            allObs.push({ ...obs, sid: filtered[i].id });
+      let totalObservations = 0;
+      const conceptGroups = new Map<string, { count: number; top: Source[] }>();
+      for await (const { sessionId, observations } of scanSessionObservations(kv, filtered)) {
+        for (const obs of observations) {
+          if (!obs.title || !(obs.importance >= 5)) continue;
+          totalObservations++;
+          if (!Array.isArray(obs.concepts)) continue;
+          const source = { sid: sessionId, ...evidence(obs) };
+          for (const concept of obs.concepts) {
+            if (typeof concept !== "string") continue;
+            const key = concept.toLowerCase();
+            let group = conceptGroups.get(key);
+            if (!group) {
+              group = { count: 0, top: [] };
+              conceptGroups.set(key, group);
+            }
+            // Rank by all matches, but keep only the evidence the prompt will use.
+            group.count++;
+            group.top.push(source);
+            group.top.sort((a, b) => b.importance - a.importance);
+            if (group.top.length > MAX_SOURCES_PER_CONCEPT) group.top.pop();
           }
         }
       }
 
-      if (allObs.length < minObs) {
+      if (totalObservations < minObs) {
         return { consolidated: 0, reason: "insufficient_observations" };
-      }
-
-      const conceptGroups = new Map<string, typeof allObs>();
-      for (const obs of allObs) {
-        for (const concept of obs.concepts) {
-          const key = concept.toLowerCase();
-          if (!conceptGroups.has(key)) conceptGroups.set(key, []);
-          conceptGroups.get(key)!.push(obs);
-        }
       }
 
       let consolidated = 0;
@@ -137,15 +136,12 @@ export function registerConsolidateFunction(
       let llmCallCount = 0;
 
       const sortedGroups = [...conceptGroups.entries()]
-        .filter(([, g]) => g.length >= 3)
-        .sort((a, b) => b[1].length - a[1].length);
+        .filter(([, g]) => g.count >= 3)
+        .sort((a, b) => b[1].count - a[1].count);
 
-      for (const [concept, obsGroup] of sortedGroups) {
+      for (const [concept, { top }] of sortedGroups) {
         if (llmCallCount >= MAX_LLM_CALLS) break;
 
-        const top = obsGroup
-          .sort((a, b) => b.importance - a.importance)
-          .slice(0, 8);
         const sessionIds = [...new Set(top.map((o) => o.sid))];
 
         const prompt = top
@@ -190,7 +186,7 @@ export function registerConsolidateFunction(
             }
             for (const { sid, ...original } of top) {
               const current = await kv.get<CompressedObservation>(KV.observations(sid), original.id);
-              if (!current || stableStringify(evidence(current)) !== stableStringify(evidence(original))) return false;
+              if (!current || stableStringify(evidence(current)) !== stableStringify(original)) return false;
             }
             const memories = await collectAll<Memory>(kv, KV.memories);
             const candidates = memories.filter((memory) =>
@@ -298,9 +294,9 @@ export function registerConsolidateFunction(
       if (consolidated > 0) await flushIndexSave().catch(() => {});
       logger.info("Consolidation complete", {
         consolidated,
-        totalObs: allObs.length,
+        totalObs: totalObservations,
       });
-      return { consolidated, totalObservations: allObs.length };
+      return { consolidated, totalObservations };
     },
   );
 }

@@ -1,11 +1,29 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { localHybridAdapter } from "../eval/runner/adapters/local-hybrid.js";
 import { atmFixture, loadAtmBench } from "../eval/runner/qa/atmbench/data.js";
 import { retrieveAtmBench, scoreAtmRetrieval, type RetrievalDetail } from "../eval/runner/qa/atmbench/retrieval.js";
 
 const hasPython = spawnSync("python3", ["-c", "import sys; sys.exit(sys.version_info < (3, 8))"]).status === 0;
 
 describe("ATM-Bench retrieval", () => {
+  it("retrieves semantic evidence without a BM25 overlap using local hybrid ranking", async () => {
+    const { sessions, questions } = atmFixture();
+    const adapter = localHybridAdapter(true, {
+      name: "fixture",
+      dimensions: 2,
+      async embed() { return Float32Array.of(1, 0); },
+      async embedBatch(texts) {
+        return texts.map((text) => text.includes("Caption: orchid") ? Float32Array.of(1, 0) : Float32Array.of(0, 1));
+      },
+    });
+    const query = { ...questions[0], question: "purple bloom", evidenceIds: ["photo"] };
+    const [bm25] = await retrieveAtmBench(sessions, [query]);
+    const [hybrid] = await retrieveAtmBench(sessions, [query], adapter);
+    expect(bm25.retrieval_ids).not.toContain("photo");
+    expect(hybrid.retrieval_ids[0]).toBe("photo");
+  });
+
   it("indexes each released item shape once under its upstream ID", async () => {
     const { sessions, questions } = atmFixture();
     expect(sessions.map((s) => s.id)).toEqual(["email1", "photo", "video"]);

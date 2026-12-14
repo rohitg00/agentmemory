@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createChatClient } from "../eval/runner/qa/llm.js";
 import { LONGMEM_JUDGE, SUMMARY_JUDGE, mabMockReply, memoryAgentBench, primaryMetric } from "../eval/runner/qa/memoryagentbench/benchmark.js";
-import { HF_REVISION, SHARDS, itemsFromGroups } from "../eval/runner/qa/memoryagentbench/data.js";
+import { HF_REVISION, SHARDS, itemsFromGroups, withPunktData } from "../eval/runner/qa/memoryagentbench/data.js";
 import { prepareMabEngine } from "../eval/runner/qa/memoryagentbench/engine.js";
 import { startMockServer } from "../eval/runner/qa/mock-server.js";
 import { runQa } from "../eval/runner/qa/pipeline.js";
@@ -13,6 +14,8 @@ import { installIiiArchive } from "../src/cli/engine-install.js";
 import { III_PINNED_VERSION } from "../src/version.js";
 
 vi.mock("../src/cli/engine-install.js", () => ({ installIiiArchive: vi.fn() }));
+
+const hasPython = spawnSync("python3", ["-I", "--version"], { timeout: 15_000 }).status === 0;
 
 const group = (source: string, split: string, index = 0) => ({
   split, source, index, chunks: ["Smoke answer: France", "Another source"],
@@ -52,6 +55,38 @@ describe("MemoryAgentBench", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(!hasPython)("isolates tokenizer files and removes them after successful and failed loads", async () => {
+    const root = mkdtempSync(join(tmpdir(), "eval-mab-archive-"));
+    const archive = join(root, "punkt.zip");
+    const file = join("punkt_tab", "english", "ortho_context.tab");
+    try {
+      mkdirSync(join(root, "punkt_tab", "english"), { recursive: true });
+      writeFileSync(join(root, file), "pinned data");
+      execFileSync("python3", ["-I", "-m", "zipfile", "-c", archive, "punkt_tab"], { cwd: root, timeout: 15_000 });
+      const first = await withPunktData("python3", archive, async (dir) => {
+        const model = join(dir, "tokenizers", file);
+        expect(readFileSync(model, "utf8")).toBe("pinned data");
+        if (process.platform !== "win32") {
+          for (const path of [dir, join(dir, "tokenizers"), model]) {
+            expect(statSync(path).mode & 0o077).toBe(0);
+          }
+        }
+        return dir;
+      });
+      expect(existsSync(first)).toBe(false);
+      let second = "";
+      await expect(withPunktData("python3", archive, async (dir) => {
+        second = dir;
+        throw new Error("load failed");
+      })).rejects.toThrow("load failed");
+      expect(second).not.toBe(first);
+      expect(existsSync(second)).toBe(false);
+      expect(existsSync(archive)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 45_000);
 
   it("pins all four published shards and namespaces repeated upstream IDs without duplicating chunks", () => {
     expect(SHARDS).toHaveLength(4);

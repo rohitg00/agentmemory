@@ -556,6 +556,16 @@ describe("doctor v2 diagnostic catalog", () => {
     expect(status.manualFix).toContain("start again with: npx -y @agentmemory/agentmemory@latest --instance 1.");
   });
 
+  it("reports refused redirects without claiming a 404 and accounts for --port", async () => {
+    const diagnostics = buildDiagnostics(stubEffects({ workerConnection: async () => "redirected" }));
+    const check = diagnostics.find((d) => d.id === "worker-not-connected")!;
+    const report = failureReport(check, await check.check({ ...stubCtx(), targetArgs: " --port 4111" }));
+    expect(report.problem).toContain("refused a redirect");
+    expect(report.problem).not.toContain("404");
+    expect(report.fix).toContain("--port");
+    expect(report.fix).toContain("AGENTMEMORY_URL");
+  });
+
   it("worker-not-connected does not call an unrecognized service an engine", async () => {
     const diagnostics = buildDiagnostics(stubEffects({ workerConnection: async () => "unrecognized" }));
     const check = diagnostics.find((d) => d.id === "worker-not-connected")!;

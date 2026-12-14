@@ -36,6 +36,7 @@ export async function runCompressionCommand(options: {
     if (options.secret) headers.Authorization = `Bearer ${options.secret}`;
     const query = new URLSearchParams(Object.entries(scope).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]));
     const response = await fetch(`${options.base}/agentmemory/compression${retry ? "/retry" : `?${query}`}`, {
+      redirect: "error",
       method: retry ? "POST" : "GET", headers, ...(retry ? { body: JSON.stringify(scope) } : {}),
       signal: AbortSignal.timeout(retry ? 120_000 : 10_000),
     });

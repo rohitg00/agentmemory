@@ -1,5 +1,7 @@
+import { AGENTS, agentPath } from "@/lib/site";
+import { directoryMarkdown, guideMarkdown } from "@/lib/agent-guides";
 import { NextResponse, type NextRequest } from "next/server";
-import { homeMarkdown } from "@/lib/llms";
+import { benchmarkMarkdown, homeMarkdown } from "@/lib/llms";
 import { PROBLEM_CONTENT_TYPE, notFoundMarkdown, notFoundProblem } from "@/lib/agent-responses";
 import { preferredRepresentation, type Representation } from "@/lib/negotiate";
 import { KNOWN_PATHS } from "@/lib/routes";
@@ -8,6 +10,9 @@ import { POSTS, pageCount, parsePage, postMarkdown, postPath, researchIndexMarkd
 
 const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
   "/": homeMarkdown,
+  "/agents": directoryMarkdown,
+  ...Object.fromEntries(AGENTS.map((agent) => [agentPath(agent), () => guideMarkdown(agent)])),
+  "/benchmarks": benchmarkMarkdown,
   [ABOUT.path]: () => trustPageMarkdown(ABOUT),
   [CONTACT.path]: () => trustPageMarkdown(CONTACT),
   "/research": researchIndexMarkdown,
@@ -35,11 +40,13 @@ function markdownResponse(body: string, status: number, headers: Record<string, 
 
 export function proxy(request: NextRequest): NextResponse {
   const path = normalize(request.nextUrl.pathname);
-  const known = KNOWN_PATHS.has(path);
+  const guide = path === "/agents.md" || (path.startsWith("/agents/") && path.endsWith(".md"));
+  const canonical = guide ? path.slice(0, -3) : path;
+  const known = KNOWN_PATHS.has(canonical);
   const isApi = path === "/api" || path.startsWith("/api/");
-  const page = MARKDOWN_PAGES[path];
+  const page = MARKDOWN_PAGES[canonical];
   const available: Representation[] = known ? (page ? ["html", "markdown"] : ["html"]) : ["html", "markdown", "json"];
-  const wants = preferredRepresentation(request.headers.get("accept"), available);
+  const wants = guide ? "markdown" : preferredRepresentation(request.headers.get("accept"), available);
 
   if (!known && (isApi || wants === "json")) {
     return new NextResponse(JSON.stringify(notFoundProblem(path)), {
@@ -60,6 +67,7 @@ export function proxy(request: NextRequest): NextResponse {
     return markdownResponse(page(), 200, {
       "cache-control": "public, max-age=3600",
       ...(path === "/" ? { link: HOME_LINKS } : {}),
+      ...(guide ? { link: `<${canonical}>; rel="canonical"` } : {}),
     });
   }
 

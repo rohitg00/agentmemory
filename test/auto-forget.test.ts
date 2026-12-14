@@ -10,6 +10,7 @@ import {
   setIndexPersistence,
 } from "../src/functions/search.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
+import { KV } from "../src/state/schema.js";
 import type { Memory, CompressedObservation, Session, Facet } from "../src/types.js";
 
 function mockKV() {
@@ -93,6 +94,21 @@ describe("Auto-Forget Function", () => {
     expect(result.ttlExpired).toContain("mem_expired");
     const deleted = await kv.get("mem:memories", "mem_expired");
     expect(deleted).toBeNull();
+  });
+
+  it("does not delete a memory whose TTL changed after the sweep listed it", async () => {
+    const expired = makeMemory({ forgetAfter: "2020-01-01T00:00:00Z" });
+    const renewed = { ...expired, forgetAfter: "9999-01-01T00:00:00Z" };
+    await kv.set(KV.memories, expired.id, expired);
+    const list = kv.list;
+    vi.spyOn(kv, "list").mockImplementation(async <T>(scope: string) => {
+      const snapshot = await list<T>(scope);
+      if (scope === KV.memories) await kv.set(KV.memories, renewed.id, renewed);
+      return snapshot;
+    });
+
+    expect(await sdk.trigger("mem::auto-forget", {})).toMatchObject({ ttlExpired: [] });
+    expect(await kv.get(KV.memories, renewed.id)).toEqual(renewed);
   });
 
   it("removes facets pointing at a TTL-expired memory", async () => {
@@ -188,6 +204,33 @@ describe("Auto-Forget Function", () => {
     };
 
     expect(result.lowValueObs).toContain("obs_old");
+  });
+
+  it("finishes each observation batch before reading the next, even with an unreadable session", async () => {
+    for (let i = 0; i < 21; i++) {
+      const sessionId = "s" + i;
+      await kv.set(KV.sessions, sessionId, { id: sessionId });
+      await kv.set(KV.observations(sessionId), "o" + i, {
+        id: "o" + i, sessionId, timestamp: "2020-01-01T00:00:00Z", importance: 1,
+      });
+    }
+    const list = kv.list;
+    const previousRows: unknown[] = [];
+    vi.spyOn(kv, "list").mockImplementation(async <T>(scope: string) => {
+      if (scope === KV.observations("s1")) throw new Error("unreadable");
+      if (scope === KV.observations("s10")) previousRows.push(await kv.get(KV.observations("s9"), "o9"));
+      if (scope === KV.observations("s20")) previousRows.push(await kv.get(KV.observations("s19"), "o19"));
+      return list<T>(scope);
+    });
+
+    const lowValueObs = Array.from({ length: 21 }, (_, i) => "o" + i).filter((id) => id !== "o1");
+    expect(await sdk.trigger("mem::auto-forget", { dryRun: true })).toMatchObject({ lowValueObs });
+    expect(previousRows).toMatchObject([{ id: "o9" }, { id: "o19" }]);
+    previousRows.length = 0;
+    expect(await sdk.trigger("mem::auto-forget", {})).toMatchObject({ lowValueObs });
+    expect(previousRows).toEqual([null, null]);
+    expect(await kv.get(KV.observations("s1"), "o1")).not.toBeNull();
+    expect(await kv.get(KV.observations("s20"), "o20")).toBeNull();
   });
 
   it("dryRun mode identifies but does not delete anything", async () => {

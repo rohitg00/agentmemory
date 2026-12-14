@@ -26,10 +26,7 @@
 }
 
 .tile h2 {
-  font-size: var(--t-16);
-  font-weight: 500;
-  letter-spacing: 0;
-  color: var(--ink);
+  font-size: var(--t-20);
 }
 
 .tile p {

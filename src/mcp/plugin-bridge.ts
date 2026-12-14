@@ -112,7 +112,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   try {
     createStdioTransport(createPluginBridge()).start();
   } catch {
-    process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL; authenticated non-loopback URLs require HTTPS.\n");
+    process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL; non-loopback URLs require HTTPS.\n");
     process.exitCode = 1;
   }
 }

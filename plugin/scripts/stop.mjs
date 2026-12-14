@@ -96,6 +96,7 @@ async function main() {
 	setTimeout(() => process.exit(0), END_CAP_MS).unref();
 	if (transportBlocked()) return;
 	fetch(`${REST_URL}/agentmemory/session/end`, {
+		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
 		body: JSON.stringify({

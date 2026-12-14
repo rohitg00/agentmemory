@@ -91,6 +91,7 @@ export interface SpoolSummary {
 }
 
 export type SendOutcome = "delivered" | "duplicate" | "rejected" | "retry";
+type DrainOutcome = SendOutcome | "deferred";
 
 function rejectionBody(body: unknown): boolean {
   let value = body;
@@ -554,7 +555,7 @@ export function retainSent(
 
 export function reconcileSent(
   url: string,
-  bootId: string,
+  bootId: string | null,
   options: { policy?: SpoolPolicy; dir?: string; now?: number } = {},
 ): SentReconcile {
   const result: SentReconcile = { released: 0, requeued: 0 };
@@ -641,8 +642,8 @@ export function drainInProgress(url: string, dir?: string): boolean {
 
 export async function drainSpool(
   url: string,
-  send: (record: SpoolRecord) => Promise<SendOutcome>,
-  options: { policy?: SpoolPolicy; dir?: string; maxRecords?: number; deadlineMs?: number } = {},
+  send: (record: SpoolRecord) => Promise<DrainOutcome>,
+  options: { policy?: SpoolPolicy; dir?: string; maxRecords?: number; deadlineMs?: number; replayRetained?: boolean } = {},
 ): Promise<DrainResult> {
   const policy = options.policy ?? spoolPolicy();
   const result: DrainResult = { claimed: 0, delivered: 0, duplicates: 0, rejected: 0, expired: 0, corrupt: 0, unreadable: 0, remaining: 0 };
@@ -653,6 +654,8 @@ export async function drainSpool(
   } catch {}
   if (!tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return { ...result, skipped: "locked" };
   try {
+    // A new endpoint cannot confirm the previous server's writes. Replay with the original event IDs.
+    if (options.replayRetained) reconcileSent(url, null, { dir: paths.dir, policy });
     const files = claimFiles(paths);
     if (files.length === 0) return { ...result, skipped: "empty" };
     const records: SpoolRecord[] = [];
@@ -691,7 +694,7 @@ export async function drainSpool(
         continue;
       }
       processed++;
-      let outcome: SendOutcome;
+      let outcome: DrainOutcome;
       try {
         outcome = await send(rec);
       } catch (err) {
@@ -701,7 +704,10 @@ export async function drainSpool(
       if (outcome === "delivered") result.delivered++;
       else if (outcome === "duplicate") result.duplicates++;
       else if (outcome === "rejected") result.rejected++;
-      else {
+      else if (outcome === "deferred") {
+        result.error ??= "Recovery copy could not be retained. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES before retrying.";
+        leftover.push(rec);
+      } else {
         stopped = true;
         leftover.push({ ...rec, attempts: (rec.attempts ?? 0) + 1 });
       }

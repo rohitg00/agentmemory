@@ -250,6 +250,10 @@ export async function removeImageRefOwner(kv: StateKV, ownerId: string, filePath
   });
 }
 
+export function withImageOwnerLock<T>(ownerId: string, fn: () => Promise<T>): Promise<T> {
+  return withKeyedLock(`imgOwner:${ownerId}`, fn);
+}
+
 export async function releaseOwnedImageRef(
   kv: StateKV,
   sdk: IIIClient,
@@ -259,7 +263,7 @@ export async function releaseOwnedImageRef(
 ): Promise<void> {
   const path = imageRefKey(filePath);
   const scan = options?.scan ?? createImageReferenceScan(kv);
-  return withKeyedLock(`imgRef:${path}`, async () => {
+  const release = () => withKeyedLock(`imgRef:${path}`, async () => {
     // A release for a deleted row can run after an import has put the row back
     // with the same image; that owner is live again, so the release is stale.
     if (options?.rowRemoved && (await ownerRowReferences(kv, ownerId, path))) return;
@@ -271,6 +275,7 @@ export async function releaseOwnedImageRef(
     else if (options?.ownedOnly || !(await legacyReleaseContributed(kv, path, scan))) return;
     await decrementImageRefLocked(kv, sdk, path, scan, { unlinkUnused: options?.unlinkUnused, ownerReleased: owned });
   });
+  return options?.rowRemoved ? withImageOwnerLock(ownerId, release) : release();
 }
 
 async function recordPendingRelease(kv: StateKV, ownerId: string, filePath: string, pin = false): Promise<void> {

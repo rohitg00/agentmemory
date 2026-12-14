@@ -1,23 +1,18 @@
+export const REST_CURL = `curl http://localhost:3111/agentmemory/smart-search \\
+  -H "Authorization: Bearer <secret>" \\
+  -H "Content-Type: application/json" \\
+  -d '{"query": "auth refresh"}'`;
+
+export const MCP_SETUP = "Merge this JSON at the root of your client’s configuration file. If mcpServers already exists, add only its agentmemory entry.";
+
 export const MCP_JSON = `{
   "mcpServers": {
     "agentmemory": {
       "command": "npx",
-      "args": ["-y", "@agentmemory/mcp"],
-      "env": {
-        "AGENTMEMORY_URL": "\${AGENTMEMORY_URL}",
-        "AGENTMEMORY_SECRET": "\${AGENTMEMORY_SECRET}"
-      }
+      "args": ["-y", "@agentmemory/mcp"]
     }
   }
 }`;
-
-export const LOGO_OVERRIDES: Record<string, string> = {
-  "Copilot CLI": "https://svgl.app/library/github_light.svg",
-  Cursor: "https://svgl.app/library/cursor_light.svg",
-  Zed: "https://svgl.app/library/zed-logo.svg",
-  "Qwen Code": "https://svgl.app/library/qwen_light.svg",
-  OpenHuman: "https://github.com/tinyhumansai.png",
-};
 
 export const FEATURED_LOGOS: Record<string, { src: string; wide?: boolean }> = {
   OpenUK: { src: "/featured/openuk-logo.png", wide: true },
@@ -28,9 +23,11 @@ export const FEATURED_LOGOS: Record<string, { src: string; wide?: boolean }> = {
 };
 
 export const VIEWER = {
-  features: ["Memories", "Session replay", "Lessons", "Knowledge graph", "Health"],
-  video: "/demo.mp4",
-  poster: "/demo-poster.jpg",
+  features: ["Overview", "Memory search", "Crystals", "Knowledge graph"],
+  recordings: {
+    light: { video: "/demo-light.mp4", poster: "/demo-light-poster.jpg" },
+    dark: { video: "/demo.mp4", poster: "/demo-poster.jpg" },
+  },
   width: 1080,
   height: 610,
   alt: "Recorded tour of the AgentMemory viewer with sample project data",

@@ -84,19 +84,22 @@ describe("capture spool", () => {
   });
 
   it("stops at the byte limit and reports the overflow", () => {
-    let spooled = 0;
-    let dropped = 0;
-    for (let i = 0; i < 400; i++) {
-      const r = appendSpool(URL, `evc_${String(i).padStart(12, "0")}`, body(`m${i}`), "unreachable", { dir, policy });
-      if (r.spooled) spooled++;
-      else dropped++;
+    const append = (id: string, limits: SpoolPolicy) =>
+      appendSpool(URL, id, body("café"), "unreachable", { dir, policy: limits });
+
+    expect(append("evc_000000000001", policy).spooled).toBe(true);
+    const recordBytes = statSync(spoolPaths(URL, dir).file).size;
+    const limits = { ...policy, maxBytes: 2 * recordBytes, maxRecordBytes: recordBytes };
+    expect(append("evc_000000000002", limits).spooled).toBe(true);
+    for (const id of ["evc_000000000003", "evc_000000000004"]) {
+      expect(append(id, limits)).toEqual({ spooled: false, dropped: "full" });
     }
-    const summary = spoolSummary(URL, { dir, policy });
-    expect(summary.bytes).toBeLessThanOrEqual(policy.maxBytes);
-    expect(summary.records).toBe(spooled);
-    expect(dropped).toBeGreaterThan(0);
-    expect(summary.stats.dropped).toBe(dropped);
-    expect(summary.stats.lastDropReason).toBe("full");
+
+    expect(spoolSummary(URL, { dir, policy: limits })).toMatchObject({
+      bytes: limits.maxBytes,
+      records: 2,
+      stats: { spooled: 2, dropped: 2, droppedBytes: 2 * recordBytes, lastDropReason: "full" },
+    });
   });
 
   it("flags a spool it cannot read instead of reporting it empty", () => {

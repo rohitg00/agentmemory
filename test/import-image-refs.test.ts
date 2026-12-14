@@ -729,3 +729,64 @@ it("does not keep an image for a row deleted without a release after the scan", 
   await f.kv.delete(KV.observations(SESSION), f.data.observations[SESSION][0].id);
   expect(await hasRemainingImageReference(f.kv as never, f.path, scan)).toBe(false);
 });
+
+it("keeps a restored memory's image when cleanup releases its deleted row before kv.set finishes", async () => {
+  const f = await fixture();
+  const { createImageReferenceScan, memoryImageOwner, releaseImageRef } = await import("../src/functions/image-refs.js");
+  const makeMem = (id: string, forgetAfter?: string): Memory => ({
+    id, type: "fact", title: id, content: id, concepts: [], files: [], sessionIds: [],
+    strength: 5, version: 1, isLatest: true,
+    createdAt: "2020-01-01T00:00:00.000Z", updatedAt: "2020-01-01T00:00:00.000Z",
+    imageRef: f.path, ...(forgetAfter ? { forgetAfter } : {}),
+  });
+  const seed: ExportData = {
+    ...structuredClone(f.data), sessions: [], observations: {}, summaries: [],
+    memories: [makeMem("mem_restored", "2020-01-01T00:00:00.000Z"), makeMem("mem_other", "2020-01-01T00:00:00.000Z")],
+  };
+  await f.import(seed);
+  expect(await f.count()).toBe(2);
+
+  // Shared scan loaded before the delete, matching a single cleanup run.
+  const scan = createImageReferenceScan(f.kv as never);
+  expect(await scan.rowOwners(f.path)).toHaveLength(2);
+
+  // Delete mem_restored as cleanup does before releasing its image outside the remember lock.
+  await f.kv.delete(KV.memories, "mem_restored");
+
+  // Restore mem_restored while pausing right after acquireImageRef returns "existing" and before kv.set writes.
+  let staleRelease!: Promise<void>;
+  const restore: ExportData = { ...seed, memories: [makeMem("mem_restored")] };
+  const set = f.kv.set;
+  f.kv.set = async (scope, key, row) => {
+    if (scope === KV.memories && key === "mem_restored") {
+      staleRelease = releaseImageRef(f.kv as never, f.sdk as never, memoryImageOwner("mem_restored"), f.path, scan);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    return set(scope, key, row);
+  };
+  await f.import(restore, "merge");
+  f.kv.set = set;
+  await staleRelease;
+
+  // Releasing the other owner in the same run must keep the image alive for mem_restored.
+  await f.kv.delete(KV.memories, "mem_other");
+  await releaseImageRef(f.kv as never, f.sdk as never, memoryImageOwner("mem_other"), f.path, scan);
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+  expect(await f.kv.get<Memory>(KV.memories, "mem_restored")).toMatchObject({ imageRef: f.path });
+});
+
+it("releases an old low-value observation image during auto-forget", async () => {
+  const f = await fixture();
+  const { registerAutoForgetFunction } = await import("../src/functions/auto-forget.js");
+  registerAutoForgetFunction(f.sdk as never, f.kv as never);
+  f.data.observations[SESSION][0].timestamp = "2020-01-01T00:00:00.000Z";
+  f.data.observations[SESSION][0].importance = 1;
+  await f.import();
+  expect(await f.count()).toBe(1);
+
+  const result = await f.sdk.trigger("mem::auto-forget", {}) as { lowValueObs: string[] };
+  expect(result.lowValueObs).toEqual([f.data.observations[SESSION][0].id]);
+  expect(await f.count()).toBe(0);
+  expect(existsSync(f.path)).toBe(false);
+});

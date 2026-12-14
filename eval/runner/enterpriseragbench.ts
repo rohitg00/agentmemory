@@ -6,10 +6,13 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { VERSION } from "../../src/version.js";
+import { evidenceAdapter } from "./adapters/evidence.js";
+import { WorkspaceAdapter, workspaceMode, workspaceReceipt, type WorkspaceCorpus } from "./adapters/workspace.js";
 import { fingerprint, repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
 import { ensureEngine } from "./qa/dolphinbench/release.js";
 import { startSandbox, type Sandbox } from "./sandbox.js";
+import type { Session } from "./types.js";
 
 const cache = join(repositoryRoot, "eval/data/enterpriseragbench");
 const worker = fileURLToPath(new URL("./qa/enterpriseragbench/run.py", import.meta.url));
@@ -31,7 +34,40 @@ interface Document {
 type Request = { action: "import"; documents: Document[] } | { action: "search"; question: string } |
   { action: "verify-index"; documents: number };
 
-export async function retrieve(sandbox: Sandbox, message: Request): Promise<number | string[]> {
+// The worker can replace canonical IDs across batches. Build once after the final import.
+export class EvidenceCorpus {
+  private readonly documents = new Map<string, Session>();
+  private index?: Awaited<ReturnType<typeof evidenceAdapter.init>>;
+
+  async add(sessions: Session[]) {
+    if (this.index) throw new Error("EnterpriseRAG-Bench import after verification");
+    for (const session of sessions) this.documents.set(session.id, session);
+  }
+
+  async verify(expected: number) {
+    if (!expected || expected !== this.documents.size) throw new Error("Unexpected evidence import count");
+    this.index ??= await evidenceAdapter.init([...this.documents.values()]);
+    return expected;
+  }
+
+  async query(question: string, k: number) {
+    if (!this.index) throw new Error("EnterpriseRAG-Bench index is not verified");
+    const hits = await evidenceAdapter.query(question, this.index, k);
+    if (hits.length > k || new Set(hits.map(hit => hit.sessionId)).size !== hits.length ||
+        hits.some(hit => !this.documents.has(hit.sessionId) || !Number.isFinite(hit.score))) {
+      throw new Error("Invalid EnterpriseRAG-Bench evidence ranking");
+    }
+    return hits;
+  }
+
+  async close() {
+    if (this.index) await evidenceAdapter.teardown?.(this.index);
+    this.index = undefined;
+    this.documents.clear();
+  }
+}
+
+export async function retrieve(sandbox: Sandbox | WorkspaceCorpus | EvidenceCorpus, message: Request): Promise<number | string[]> {
   if (message.action === "import") {
     const memories = message.documents.map(({ id, title, content }) => {
       if (!validId.test(id)) throw new Error("Invalid EnterpriseRAG-Bench document ID");
@@ -41,6 +77,12 @@ export async function retrieve(sandbox: Sandbox, message: Request): Promise<numb
         createdAt: epoch, updatedAt: epoch, strength: 7, project: scope, concepts: [], files: [], sessionIds: [],
       };
     });
+    if ("add" in sandbox) {
+      await sandbox.add(memories.map(m => ({
+        id: m.id.slice(memoryPrefix.length), content: m.title + "\n" + m.content,
+      })), true);
+      return memories.length;
+    }
     const result = await sandbox.request<{ memories: number }>("/import", {
       exportData: { version: VERSION, exportedAt: epoch, observations: {}, sessions: [], summaries: [], memories },
       strategy: "merge",
@@ -49,6 +91,7 @@ export async function retrieve(sandbox: Sandbox, message: Request): Promise<numb
     return result.memories;
   }
   if (message.action === "verify-index") {
+    if ("verify" in sandbox) return sandbox.verify(message.documents);
     const { index } = await sandbox.request<{ index: { memoriesIndexed: number; bm25Incomplete: boolean } }>("/status");
     if (index.bm25Incomplete || index.memoriesIndexed !== message.documents) {
       throw new Error(`AgentMemory BM25 index is incomplete: ${index.memoriesIndexed} of ${message.documents} memories`);
@@ -56,6 +99,7 @@ export async function retrieve(sandbox: Sandbox, message: Request): Promise<numb
     return index.memoriesIndexed;
   }
   if (message.action !== "search") throw new Error("Unexpected EnterpriseRAG-Bench worker action");
+  if ("query" in sandbox) return (await sandbox.query(message.question, retrievedDepth)).map(hit => hit.sessionId);
   const result = await sandbox.request<{ results: { obsId: string }[] }>("/search", {
     query: message.question, project: scope, targetLayer: "memory", format: "compact", limit: retrievedDepth,
   });
@@ -83,6 +127,7 @@ function ensurePython(): string {
 
 export function selectMode(args: string[], env: NodeJS.ProcessEnv) {
   const { values } = parseArgs({ args, options: {
+    adapter: { type: "string" },
     smoke: { type: "boolean" }, estimate: { type: "boolean" },
     "allow-paid": { type: "boolean" }, out: { type: "string" }, "reader-cache": { type: "string" },
   } });
@@ -98,11 +143,15 @@ export function selectMode(args: string[], env: NodeJS.ProcessEnv) {
     throw new Error("Full runs require explicit budget approval: set OPENAI_API_KEY and pass --allow-paid");
   }
   const mode = values.smoke ? "smoke" : values.estimate ? "estimate" : "full";
-  return { mode, out: values.out, key, readerCache: values["reader-cache"] } as const;
+  const adapter = values.adapter === "evidence" ? "evidence" as const : workspaceMode(values.adapter);
+  if (mode === "full" && adapter === "evidence") {
+    throw new Error("The in-process evidence index supports --smoke or --estimate only. Full runs need a server adapter.");
+  }
+  return { mode, out: values.out, key, readerCache: values["reader-cache"], ...(adapter && { adapter }) } as const;
 }
 
 async function run(args: string[]) {
-  const { mode, out: requestedOut, key, readerCache } = selectMode(args, process.env);
+  const { mode, out: requestedOut, key, readerCache, adapter } = selectMode(args, process.env);
   const cacheArgs = readerCache === undefined ? [] : [resolve(readerCache)];
   if (cacheArgs.length && !statSync(cacheArgs[0], { throwIfNoEntry: false })?.isFile()) {
     throw new Error("--reader-cache must point to an existing reader-responses.ndjson file");
@@ -112,19 +161,23 @@ async function run(args: string[]) {
   mkdirSync(cache, { recursive: true });
   mkdirSync(dirname(out), { recursive: true });
   mkdirSync(out);
-  ensureEngine(cache);
+  if (adapter !== "evidence") ensureEngine(cache);
   const python = ensurePython();
-  const source = fingerprint(true);
+  const source = fingerprint(adapter !== "evidence");
   const invokedArgs = process.env.npm_lifecycle_event === "eval:enterpriseragbench:smoke" ? args.slice(1) : args;
   const heapMiB = mode === "full" ? fullHeapMiB : undefined;
-  writeFileSync(join(out, "runner.json"), JSON.stringify({ mode, command: commandText(args, invokedArgs), source,
-    retrieval: { adapter: "agentmemory-http-bm25-import", indexChars, titleChars, retrievedDepth, heapMiB } }, null, 2) + "\n");
   const controller = new AbortController();
+  const start = () => startSandbox(controller.signal, heapMiB);
+  const live = adapter && adapter !== "evidence" ? new WorkspaceAdapter(adapter, start) : undefined;
+  const name = adapter === "evidence" ? evidenceAdapter.name : live?.name ?? "agentmemory-http-bm25-import";
+  writeFileSync(join(out, "runner.json"), JSON.stringify({ mode, command: commandText(args, invokedArgs), source,
+    retrieval: { adapter: name, ...(live && workspaceReceipt(live)),
+      indexChars, titleChars, retrievedDepth, heapMiB } }, null, 2) + "\n");
   const interrupt = () => controller.abort(new Error("EnterpriseRAG-Bench interrupted"));
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", interrupt);
   try {
-    const sandbox = await startSandbox(controller.signal, heapMiB);
+    const sandbox = adapter === "evidence" ? new EvidenceCorpus() : live ? await live.init([]) : await start();
     try {
       const child = spawn(python, [worker, mode, cache, out, String(titleChars), String(indexChars), ...cacheArgs], {
         cwd: out, stdio: ["pipe", "pipe", "inherit"], signal: controller.signal,
@@ -147,7 +200,8 @@ async function run(args: string[]) {
         await exited.catch(() => {});
       }
     } finally {
-      await sandbox.close();
+      if ("close" in sandbox) await sandbox.close();
+      else await live!.close();
     }
   } finally {
     process.removeListener("SIGINT", interrupt);

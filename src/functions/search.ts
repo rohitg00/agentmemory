@@ -226,7 +226,7 @@ export async function indexMemory(kv: StateKV, memory: Memory): Promise<void> {
       return null
     }
     try {
-      getSearchIndex().add(memoryToObservation(current), "memory")
+      getSearchIndex().add(memoryToObservation(current), "memory", current.project)
       scheduleIndexSave()
     } catch (err) {
       logger.warn("Failed to index memory into BM25", {
@@ -417,6 +417,15 @@ function getRebuildEmbedBatchSize(): number {
 // first; importers add. When no embedding provider is configured it skips
 // the vector enqueue entirely, so a keyless install never allocates embed
 // jobs it would immediately discard.
+export async function indexRecords(
+  observations: CompressedObservation[],
+  memories: Memory[],
+): Promise<number> {
+  const prepared = await indexRecordKeywords(observations, memories)
+  await indexVectorJobs(prepared.vectorJobs)
+  return prepared.count
+}
+
 export async function indexRecordKeywords(
   observations: CompressedObservation[],
   memories: Memory[],
@@ -427,7 +436,7 @@ export async function indexRecordKeywords(
   const vectorJobs: VectorBackfillJob[] = []
   for (const memory of memories) {
     if (memory.isLatest === false || !memory.title || !memory.content) continue
-    idx.add(memoryToObservation(memory), "memory")
+    idx.add(memoryToObservation(memory), "memory", memory.project)
     count++
     if (vectorEnabled) {
       vectorJobs.push({
@@ -476,22 +485,6 @@ export async function indexVectorJobs(vectorJobs: VectorBackfillJob[]): Promise<
   } finally {
     for (const job of vectorJobs) job.revision?.release()
   }
-}
-
-// Shared BM25 + batched-vector indexing for a set of records. The full
-// rebuild and every import path (export-import, jsonl replay) funnel
-// through this so they index identically and none can silently skip the
-// vector side. It does NOT clear the index — callers that rebuild clear
-// first; importers add. When no embedding provider is configured it skips
-// the vector enqueue entirely, so a keyless install never allocates embed
-// jobs it would immediately discard.
-export async function indexRecords(
-  observations: CompressedObservation[],
-  memories: Memory[],
-): Promise<number> {
-  const prepared = await indexRecordKeywords(observations, memories)
-  await indexVectorJobs(prepared.vectorJobs)
-  return prepared.count
 }
 
 export async function findUnindexedObservations(
@@ -722,7 +715,7 @@ async function runKeywordRebuild(
     for (const memory of memories) {
       if (memory.isLatest === false || interruptedIds.has(memory.id)) continue
       if (!memory.title || !memory.content) continue
-      idx.add(memoryToObservation(memory), "memory")
+      idx.add(memoryToObservation(memory), "memory", memory.project)
       consider(memory.id, memory.sessionIds?.[0] ?? 'memory', observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }), memory.createdAt, "memory")
       documents++
     }
@@ -882,7 +875,7 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
         for (const memory of memories) {
           if (memory.isLatest === false || interruptedIds.has(memory.id)) continue
           if (!memory.title || !memory.content || idx.has(memory.id)) continue
-          idx.add(memoryToObservation(memory), "memory")
+          idx.add(memoryToObservation(memory), "memory", memory.project)
           added++
         }
         keywordRetry.memories = false
@@ -1124,13 +1117,8 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         await rebuildPromise
       }
 
-      // When filtering by project/cwd, over-fetch from the index so the
-      // post-filter still has a chance of returning `effectiveLimit` results.
-      // Over-fetch whenever ANY post-index filter is active. agentId
-      // is dropped after the observation/memory is loaded (BM25 index
-      // doesn't carry it), so without the over-fetch isolated-mode
-      // queries return underfilled pages when same-agent matches
-      // rank lower than cross-agent ones in the hybrid score.
+      // Legacy entries and session-derived scopes still need post-ranking checks.
+      const accepts = idx.scopeFilter(projectFilter, filterAgentId)
       const filtering = !!(projectFilter || cwdFilter || filterAgentId)
       let fetchLimit = filtering ? Math.max(effectiveLimit * 10, 100) : Math.max(effectiveLimit * 4, effectiveLimit + 20)
       let hybridLimit = filtering ? fetchLimit : effectiveLimit
@@ -1178,9 +1166,12 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         observation: CompressedObservation
         layer: SearchResultLayer
       } | null>>()
-      const hybridRequest: HybridSearchRequest = {}
+      const hybridRequest: HybridSearchRequest = { accepts }
       let enriched: SearchResult[] = []
       let useHybridRanker = hybridRanker !== null
+      const searchKeyword = () => hybridRequest.literalFallback
+        ? idx.searchLiteralFallback(query, fetchLimit, targetLayer, accepts)
+        : idx.search(query, fetchLimit, targetLayer, accepts)
       while (true) {
         hybridRequest.candidateCount = undefined
         if (useHybridRanker && hybridRanker) {
@@ -1200,10 +1191,10 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
             })
             if (enriched.length > 0) break
             useHybridRanker = false
-            results = idx.search(query, fetchLimit, targetLayer)
+            results = searchKeyword()
           }
         } else {
-          results = idx.search(query, fetchLimit, targetLayer)
+          results = searchKeyword()
         }
 
         enriched = []
@@ -1267,12 +1258,21 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
           batchSize = Math.min(10, Math.max(effectiveLimit - enriched.length, batchSize * 2))
         }
         const candidateLimit = useHybridRanker ? hybridLimit : fetchLimit
-        if (enriched.length >= effectiveLimit || (hybridRequest.candidateCount ?? results.length) < candidateLimit || fetchLimit >= MAX_CANDIDATES) break
+        if (enriched.length >= effectiveLimit || (hybridRequest.candidateCount ?? results.length) < candidateLimit || fetchLimit >= MAX_CANDIDATES) {
+          if (!filtering || enriched.length > 0 || !idx.canSearchLiteralFallback(query)) break
+          if (!hybridRequest.literalFallback) {
+            hybridRequest.literalFallback = true
+          } else if (useHybridRanker && (hybridRequest.candidateCount ?? results.length) >= candidateLimit) {
+            // Vector-only matches can displace a local literal result before scope checks.
+            useHybridRanker = false
+          } else break
+          continue
+        }
         fetchLimit = Math.min(fetchLimit * 2, MAX_CANDIDATES)
         hybridLimit = fetchLimit
       }
 
-      const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget)
+      const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget, query)
       void recordAccessBatch(
         kv,
         enriched.slice(0, response.results.length).map((result) => result.observation.id),
@@ -1281,7 +1281,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       if (hybridRequest.graphSkipped) response.graph_skipped = true
 
       logger.info('Search completed', {
-        query,
+        queryLength: query.length,
         results: response.results.length,
         ...(hybridRequest.graphSkipped && { graphSkipped: true }),
         hasProjectFilter: !!projectFilter,

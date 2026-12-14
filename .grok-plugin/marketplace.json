@@ -1,0 +1,16 @@
+{
+  "name": "agentmemory",
+  "owner": {
+    "name": "Rohit Ghumare"
+  },
+  "plugins": [
+    {
+      "name": "agentmemory",
+      "description": "Save project decisions and recall them in another session through your local AgentMemory server.",
+      "source": {
+        "type": "local",
+        "path": "./integrations/grok"
+      }
+    }
+  ]
+}

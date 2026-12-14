@@ -61,7 +61,7 @@ describe("openclaw plugin — memory capability registration", () => {
   it("promptBuilder returns lines that mention the configured base_url", async () => {
     const mod = await import("../integrations/openclaw/plugin.mjs");
     const plugin = (mod as unknown as { default: { register(api: FakeApi): void } }).default;
-    const api = makeApi({ pluginConfig: { base_url: "http://memory.internal:9999" } });
+    const api = makeApi({ pluginConfig: { base_url: "https://memory.internal:9999" } });
     plugin.register(api);
     const capability = (api.registerMemoryCapability as ReturnType<typeof vi.fn>).mock.calls[0][0] as Capability;
     const lines = capability.promptBuilder?.({ availableTools: new Set() }) ?? [];
