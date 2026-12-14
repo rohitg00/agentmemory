@@ -34,7 +34,10 @@ function snapshot(job: WorkspaceJob) {
 // persistence. A transition replaces one record, including its current lease.
 export async function runJob(kv: StateKV, scope: string, actor: string, request: JobRequest) {
   const persist = async (job: WorkspaceJob) => {
-    await writeWorkspaceRow(kv, scope, job);
+    // Never retain superseded instructions, evidence or another worker's receipt.
+    const append = (request.op === "claim" && job.attempts === 1) || request.op === "renew" ||
+      (request.op === "checkpoint" && request.step === 0);
+    await writeWorkspaceRow(kv, scope, job, append);
     const operation = request.op === "schedule" ? "action_create" : "action_update";
     await safeAudit(kv, operation, "mem::workspace", [job.id], { transition: request.op }, undefined, actor);
   };

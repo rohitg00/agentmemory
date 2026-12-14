@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -167,6 +167,99 @@ describe("workspace recovery after a lost state snapshot", () => {
     disk.clear();
     expect((await call(claim)).body.job).toBeNull();
   });
+
+  it("preserves the last synced lease across short headers, partial UTF-8 and a missing commit marker", async () => {
+    await call(schedule);
+    const { id, receipt } = (await call(claim)).body.job;
+    const [path] = await entryFiles();
+    const leased = await readFile(path);
+    const request = { op: "checkpoint", id, receipt, revision: 1, step: 0,
+      progress: "Reviewed 東京", next: "Report", checks: [] };
+    expect((await call(request)).body.step).toBe(1);
+    const completed = await readFile(path);
+    expect(completed.subarray(0, leased.length)).toEqual(leased);
+    const firstByte = completed.indexOf("東京");
+    expect(firstByte).toBeGreaterThan(leased.length);
+    for (const end of [leased.length + 1, leased.length + 8, firstByte + 1, completed.length - 1]) {
+      await writeFile(path, completed.subarray(0, end));
+      disk.clear();
+      start();
+      expect((await call({ op: "check", id, receipt })).body.job.step).toBe(0);
+      expect((await call(claim)).body.job).toBeNull();
+      expect((await call(request)).body.step).toBe(1);
+      disk.clear();
+      expect((await call({ op: "check", id, receipt })).body.job.checkpoint.progress).toBe("Reviewed 東京");
+    }
+  });
+
+  it("rejects damaged complete frames instead of falling back to an older lease", async () => {
+    await call(schedule);
+    const { id, receipt } = (await call(claim)).body.job;
+    const [path] = await entryFiles();
+    const data = await readFile(path, "utf8");
+    for (const broken of [data.replace(receipt, "X".repeat(receipt.length)), data.replace(/\n[0-9a-f]{8}/, "\n00000010")]) {
+      expect(broken).not.toBe(data);
+      await writeFile(path, broken);
+      disk.clear();
+      expect((await call({ op: "status", id })).status_code).toBe(503);
+      expect((await call(claim)).status_code).toBe(503);
+      expect(disk.size).toBe(0);
+    }
+  });
+
+  it("does not publish a lease when the append sync fails", async () => {
+    await call(schedule);
+    const [path] = await entryFiles();
+    const before = await readFile(path);
+    const handle = await open(path, "r");
+    const prototype = Object.getPrototypeOf(handle);
+    await handle.close();
+    const sync = vi.spyOn(prototype, "sync").mockRejectedValueOnce(new Error("sync failed"));
+    expect((await call(claim)).status_code).toBe(503);
+    expect(await readFile(path)).toEqual(before);
+    expect([...disk.values()][0].values().next().value.lease).toBeUndefined();
+    sync.mockRestore();
+    disk.clear();
+    expect((await call(claim)).body.job.attempt).toBe(1);
+  });
+
+  it("bounds renewals and replaces the entire log on steering, new evidence and closure", async () => {
+    await call(schedule);
+    const { id, receipt } = (await call(claim)).body.job;
+    const [path] = await entryFiles();
+    const lease = { id, receipt, revision: 1 };
+    for (let i = 0; i < 12; i++) {
+      expect((await call({ op: "renew", ...lease, leaseSeconds: 10 + i })).status_code).toBe(200);
+      expect((await readFile(path, "utf8")).trimEnd().split("\n").length).toBeLessThanOrEqual(8);
+    }
+    disk.clear();
+    expect((await call({ op: "check", id, receipt })).body.job.leaseUntil).toBe(22_000);
+    await call({ op: "steer", id, revision: 1, content: "Changed instructions" });
+    expect(await readFile(path, "utf8")).not.toContain("Check [REDACTED]");
+    const checkpoint = { op: "checkpoint", id, receipt, revision: 2, step: 0,
+      progress: "Private note", next: "Report", checks: [] };
+    await call(checkpoint);
+    await call({ ...checkpoint, step: 1, progress: "Verified" });
+    expect(await readFile(path, "utf8")).not.toContain("Private note");
+    await call({ op: "cancel", id });
+    expect(await readFile(path, "utf8")).not.toMatch(/Changed instructions|Verified|Report/);
+  });
+
+  it("upgrades an old single-image file and creates a missing file for a legacy job", async () => {
+    const seen = new Set<string>();
+    for (const project of ["old", "missing"]) {
+      await call(schedule, project);
+      const files = await entryFiles();
+      const path = files.find(file => !seen.has(file))!;
+      seen.add(path);
+      if (project === "old") await writeFile(path, (await readFile(path, "utf8")).trimEnd());
+      else await rm(path);
+      const { id, receipt } = (await call(claim, project)).body.job;
+      disk.clear();
+      expect((await call({ op: "check", id, receipt }, project)).body.job.attempt).toBe(1);
+    }
+  });
+
 
   it("leaves Redis on its configured persistence path", async () => {
     start("redis");
