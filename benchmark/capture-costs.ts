@@ -954,9 +954,11 @@ export class Harness {
   }
 
   env(): NodeJS.ProcessEnv {
-    const keep = ["PATH", "TMPDIR", "LANG", "TERM", "SHELL", "USER", "LOGNAME", "AGENTMEMORY_WORKER_BIN_DIR"];
+    const keep = ["PATH", "TMPDIR", "LANG", "TERM", "SHELL", "USER", "LOGNAME"];
     const env: NodeJS.ProcessEnv = {};
     for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
+    const workerBinDir = process.env["AGENTMEMORY_WORKER_BIN_DIR"]?.trim();
+    if (workerBinDir) env["AGENTMEMORY_WORKER_BIN_DIR"] = resolve(workerBinDir);
     env["PATH"] = `${join(this.home, ".agentmemory", "bin")}:${process.env["PATH"] ?? ""}`;
     Object.assign(env, {
       HOME: this.home,

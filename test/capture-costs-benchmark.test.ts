@@ -84,6 +84,13 @@ describe("capture cost benchmark", () => {
     }
   });
 
+  it("resolves relative worker paths before starting the CLI in a temporary directory", () => {
+    vi.stubEnv("AGENTMEMORY_WORKER_BIN_DIR", "./local-workers/bin");
+    const h = fixture();
+    expect(h.cwd).not.toBe(process.cwd());
+    expect(h.env().AGENTMEMORY_WORKER_BIN_DIR).toBe(join(process.cwd(), "local-workers", "bin"));
+  });
+
   it("tracks only the verified detached Compose tree after launcher exit", async () => {
     const h = fixture();
     await h.start("cold");
