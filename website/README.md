@@ -55,7 +55,16 @@ the behavior of their release.
 
 Open `/benchmarks` to compare local runs. The URL records the selected suite
 and question group, for example `/benchmarks#atmbench/list`. The homepage,
-explorer and JSON download use `public/benchmark-runs.json`.
+explorer and JSON download use `public/benchmark-runs.json` for these eight suites.
+
+The separate [HotpotQA study](../docs/benchmarks/2026-12-14-multi-hop-evidence.md)
+at `/benchmarks#multi-hop` uses `public/multi-hop-evidence.json`. Keep the
+primary sample separate from the overlapping comparison sample. The token
+switch changes evidence coverage and the local and earlier reader results.
+Astra and Fable appear only at 200 tokens. Keep prompt lengths, answer counts
+and cost estimates together. Exclude all individual answers and usage logs.
+Update the homepage, research article, agent-facing Markdown and site tests
+together when replacing that snapshot.
 
 When updating a run, keep its runner revision, metric, sample size and method
 together. Record mean recall as a fraction and aggregate counts as integers.

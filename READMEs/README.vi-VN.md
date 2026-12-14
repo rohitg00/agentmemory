@@ -339,7 +339,7 @@ Ghi chú phát hành mới nhất: [CHANGELOG.md](../CHANGELOG.md).
 
 Kết quả truy xuất hiện tại, định nghĩa chỉ số và các bước tái lập:
 
-[0.9.31 · 2026-10-28 · strict recall-all@5](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) · [eval/README.md](../eval/README.md).
+[HotpotQA · 2026-12-14](../docs/benchmarks/2026-12-14-multi-hop-evidence.md) · [0.9.31 · 2026-10-28 · strict recall-all@5](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) · [eval/README.md](../eval/README.md).
 
 ---
 

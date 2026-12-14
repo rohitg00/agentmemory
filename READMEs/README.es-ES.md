@@ -339,7 +339,7 @@ Notas de la última release: [CHANGELOG.md](../CHANGELOG.md).
 
 Resultados actuales de recuperación, definiciones de métricas y pasos para reproducirlos:
 
-[0.9.31 · 2026-10-28 · strict recall-all@5](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) · [eval/README.md](../eval/README.md).
+[HotpotQA · 2026-12-14](../docs/benchmarks/2026-12-14-multi-hop-evidence.md) · [0.9.31 · 2026-10-28 · strict recall-all@5](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) · [eval/README.md](../eval/README.md).
 
 ---
 

@@ -287,6 +287,11 @@ reader's token limit. A source hit alone cannot establish answer accuracy.
 
 ### Fit multiple sources into a context budget
 
+The [HotpotQA report](../docs/benchmarks/2026-12-14-multi-hop-evidence.md)
+compares complete evidence at 128, 200 and 400 tokens with exact answers at
+200 tokens. [Explore the results](https://www.agent-memory.dev/benchmarks#multi-hop)
+or inspect the [aggregate data](../website/public/multi-hop-evidence.json).
+
 Use `multiHop` for a shortlist of up to 100 passages. The ranker scores pairs
 that cover different parts of the question and rewards title links that
 introduce another subject. Each passage keeps its strongest pair score.

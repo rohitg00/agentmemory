@@ -9,6 +9,7 @@ import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
 import { pageMetadata } from "@/lib/seo";
 import runs from "@/public/benchmark-runs.json";
+import { MultiHop } from "./MultiHop";
 import { Explorer } from "./Explorer";
 import { SearchExample } from "./SearchExample";
 import s from "./page.module.css";
@@ -16,7 +17,7 @@ import s from "./page.module.css";
 export const metadata: Metadata = pageMetadata({
   path: "/benchmarks",
   title: "Memory benchmarks",
-  description: "Explore eight local AgentMemory benchmarks, compare retrieval methods and inspect the sources behind individual searches.",
+  description: "Compare HotpotQA evidence coverage, exact answers and reader costs at 128, 200 and 400 tokens. Explore eight local AgentMemory benchmarks.",
 });
 
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
@@ -30,9 +31,10 @@ export default function BenchmarksPage() {
           <Horizon className={s.horizon} />
           <span className="eyebrow">Evaluation</span>
           <h1>Memory benchmarks</h1>
-          <p>See what AgentMemory finds, what it misses and how search methods compare across eight local evaluations.</p>
+          <p>Check what fits in 200 tokens or <a href="#suites" style={{ textDecoration: "underline", textUnderlineOffset: "3px" }}>explore eight local benchmarks</a>.</p>
         </header>
-        <div className={s.toolbar}>
+        <MultiHop />
+        <div id="suites" className={s.toolbar}>
           <span>Local development builds <span>·</span> <time dateTime={runs.date}>
             {new Date(runs.date).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}
           </time></span>
@@ -45,6 +47,8 @@ export default function BenchmarksPage() {
             Download JSON
           </a>
         </div>
+        {runs.suites.flatMap((suite) => [suite.id, ...suite.views.map((view) => suite.id + "/" + view.id)])
+          .map((id) => <div id={id} key={id} aria-hidden="true" />)}
         <Explorer />
         <SearchExample />
         <section className={s.notes} aria-labelledby="methods">

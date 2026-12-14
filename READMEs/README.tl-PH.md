@@ -339,7 +339,7 @@ Pinakabagong release notes: [CHANGELOG.md](../CHANGELOG.md).
 
 Kasalukuyang resulta ng paghahanap, kahulugan ng mga sukatan, at mga hakbang sa pag-ulit ng pagsubok:
 
-[0.9.31 · 2026-10-28 · strict recall-all@5](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) · [eval/README.md](../eval/README.md).
+[HotpotQA · 2026-12-14](../docs/benchmarks/2026-12-14-multi-hop-evidence.md) · [0.9.31 · 2026-10-28 · strict recall-all@5](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) · [eval/README.md](../eval/README.md).
 
 ---
 

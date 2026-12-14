@@ -1,6 +1,7 @@
 import { MAINTAINER, RESEARCH, SITE_URL, type Paper } from "./site";
 import { LLM_WIKI_V2 } from "./posts/llm-wiki-v2";
 import { BEAT_GREP_FIRST } from "./posts/beat-grep-first";
+import { MULTI_HOP_EVIDENCE } from "./posts/multi-hop-evidence";
 import { LOCOMO_RETRIEVAL } from "./posts/locomo-retrieval";
 
 export const CATEGORIES = [
@@ -97,7 +98,7 @@ export interface Post {
   ps?: string;
 }
 
-export const POSTS: Post[] = [LLM_WIKI_V2, BEAT_GREP_FIRST, LOCOMO_RETRIEVAL].sort(
+export const POSTS: Post[] = [LLM_WIKI_V2, BEAT_GREP_FIRST, LOCOMO_RETRIEVAL, MULTI_HOP_EVIDENCE].sort(
   (a, b) => b.date.localeCompare(a.date) || b.order - a.order,
 );
 

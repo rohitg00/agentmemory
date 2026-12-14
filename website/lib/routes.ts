@@ -38,6 +38,7 @@ const NON_PAGE_ROUTES = [
   "/openapi.json",
   "/agents.json",
   "/benchmark-runs.json",
+  "/multi-hop-evidence.json",
   "/comparison-runs.json",
   "/locomo-overlap-2026-12-12.json",
   "/llms.txt",

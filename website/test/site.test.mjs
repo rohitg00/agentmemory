@@ -360,6 +360,86 @@ describe("benchmark explorer", () => {
     }
   });
 
+  test("multi-hop results link to the study and preserve the paired counts", async () => {
+    const dataPath = "/multi-hop-evidence.json";
+    const [home, vs, page, md, full, data] = await Promise.all([
+      accept("/", "text/html"), accept("/vs", "text/html"), accept("/benchmarks", "text/html"),
+      accept("/benchmarks", "text/markdown"), get("/llms-full.txt"), accept(dataPath, "application/json"),
+    ]);
+    for (const res of [home, vs, page, md, full, data]) assert.equal(res.status, 200, res.url);
+    for (const res of [home, vs]) assert.ok((await res.text()).includes('href="/benchmarks#multi-hop"'), res.url);
+    const html = await page.text();
+    assert.ok(html.includes('id="multi-hop"'));
+    assert.ok(html.includes('href="/research/multi-hop-evidence"'));
+    for (const res of [md, full]) assert.ok((await res.text()).includes(dataPath), res.url);
+
+    assert.match(data.headers.get("content-type"), /^application\/json/);
+    const { primary, earlier } = await data.json();
+    const { n, budgets, readers, localReaders } = primary;
+    assert.equal(n, 450);
+    assert.deepEqual(Object.fromEntries(budgets.map(({ tokens, before, after }) => [tokens, [before, after]])), {
+      128: [279, 277], 200: [363, 369], 400: [418, 420],
+    });
+    for (const { tokens, before, after, gained, lost } of budgets) {
+      assert.equal(after - before, gained - lost, String(tokens));
+    }
+    assert.deepEqual(Object.fromEntries(readers.map(({ name, before, after }) => [name, [before, after]])), {
+      "GPT-6.3 Astra": [277, 278], "Claude Fable 5.2": [286, 292],
+    });
+
+    const rates = { "GPT-4.1 mini": [0.4, 1.6], "Claude Haiku 4.5": [1, 5] };
+    const names = (rows) => rows.map((r) => r.name).sort();
+    assert.deepEqual(names(localReaders), ["Qwen3 0.6B", "Qwen3 1.7B"]);
+    assert.equal(earlier.n, 200);
+    assert.deepEqual(names(earlier.readers), Object.keys(rates).sort());
+    const tables = html.replace(/<!--[\s\S]*?-->/g, "").match(/<table\b[\s\S]*?<\/table>/g) ?? [];
+    function checkTable(count, expected) {
+      const table = tables.find((t) => text(t).includes(`${count} questions`));
+      assert.ok(table, `reader table for ${count} questions`);
+      const rows = [...table.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)]
+        .filter(([row]) => row.includes("<td")).map(([row]) => text(row).trim());
+      assert.deepEqual(rows.sort(), expected.map(({ name, correct, inputTokens, usdPerThousand }) => {
+        const exact = `${correct} (${(100 * correct / count).toFixed(1)}%)`;
+        const cost = usdPerThousand === undefined ? "Local" : "$" + usdPerThousand.toFixed(2);
+        return `${name} ${exact} ${Math.round(inputTokens / count)} ${cost}`;
+      }).sort());
+    }
+    const at200 = (rows) => rows.find((r) => r.tokens === 200);
+    checkTable(n, [
+      ...localReaders.map(({ name, compact }) => ({ name, ...at200(compact) })),
+      ...readers.map((r) => ({ ...r, correct: r.after })),
+    ]);
+    checkTable(earlier.n, earlier.readers.map(({ name, budgets }) => ({ name, ...at200(budgets) })));
+
+    function checkBudgets(rows, count) {
+      assert.deepEqual(rows.map((r) => r.tokens).sort((a, b) => a - b), [128, 200, 400]);
+      for (const { correct, incomplete, inputTokens, outputTokens } of rows) {
+        assert.ok([correct, incomplete, inputTokens, outputTokens].every((v) => Number.isInteger(v) && v >= 0));
+        assert.ok(correct + incomplete <= count);
+      }
+    }
+    for (const { name, standard, compact } of localReaders) {
+      checkBudgets(standard, n);
+      checkBudgets(compact, n);
+      for (const { inputTokens, maxInputTokens, f1 } of [...standard, ...compact]) {
+        assert.ok(Number.isInteger(maxInputTokens) && maxInputTokens >= inputTokens / n);
+        assert.ok(Number.isFinite(f1) && f1 >= 0 && f1 <= 1);
+      }
+      for (const row of compact) {
+        assert.ok(row.inputTokens < standard.find((r) => r.tokens === row.tokens).inputTokens, name);
+      }
+    }
+    function checkCost(name, { inputTokens, outputTokens, usdPerThousand }, count, [inputRate, outputRate]) {
+      const expected = (inputTokens * inputRate + outputTokens * outputRate) / 1_000_000 * 1_000 / count;
+      assert.ok(Math.abs(usdPerThousand - expected) <= 1e-6, name);
+    }
+    for (const reader of readers) checkCost(reader.name, reader, n, [8, 40]);
+    for (const { name, budgets } of earlier.readers) {
+      checkBudgets(budgets, earlier.n);
+      for (const row of budgets) checkCost(name, row, earlier.n, rates[name]);
+    }
+  });
+
   test("HTML, Markdown and homepage agree on the headline and the open-ended regression", async () => {
     const [page, agent, home] = await Promise.all([
       accept("/benchmarks", "text/html"), accept("/benchmarks", "text/markdown"), accept("/", "text/html"),
