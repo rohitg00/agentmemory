@@ -336,16 +336,28 @@ Only enable this when the output can contain the original passages.
 
 ```sh
 npm run --silent eval:passages <<'JSONL'
-{"questions":["Who approved the Oak rollout?"],"multiHop":[{"id":"a","title":"Oak","content":"The rollout followed the River Review."},{"id":"b","title":"River Review","content":"Dana approved the change."}],"budgets":[200],"reader":true}
+{"questions":["Who approved the Oak rollout?"],"multiHop":[{"id":"a","title":"Oak","content":"The rollout followed the River Review."},{"id":"b","title":"River Review","content":"Dana approved the change."}],"budgets":[200],"reader":true,"readerPrompt":"compact"}
 JSONL
 ```
 
-Use each result's `readerInstruction` as the system instruction. An English
-question containing the word “or” gets guidance for comparing options and
-preserving complete names and titles. Other questions use the general
-short-answer instruction. Read the field for each question. In the user
+Set `readerPrompt` only with `"reader": true`. Switching prompts leaves the
+evidence and its token count unchanged.
+
+- `"compact"` uses the exact [short instruction from the local reader study](../docs/benchmarks/2026-12-14-multi-hop-evidence.md#small-local-readers)
+  for every question.
+- `"prefill"` returns the same compact instruction plus `assistantPrefix` set
+  to `Answer:` with no trailing space. Append its token IDs after the native
+  assistant generation prompt. Count them as extra input. Keep the prefix out
+  of the evidence and user message. If your client cannot prefill an assistant
+  reply, use `"compact"`.
+- `"standard"` (the default when you omit `readerPrompt`) selects an instruction
+  for each question. The English word “or” triggers guidance on comparing
+  options and preserving complete names and titles. Other questions get the
+  general short-answer instruction.
+
+Use each result's `readerInstruction` as the system instruction. In the user
 message, send `Evidence`, a newline, `pack.text` verbatim, a blank line,
-`Question`, a newline and the question. The CLI makes no reader request.
+`Question`, a newline and the question. The CLI makes no model API calls.
 
 The packer removes duplicates within each source and keeps identical facts
 from different sources. A blank line separates sources. If the first excerpt
@@ -353,6 +365,44 @@ does not mention its source title, the packer adds a heading when space
 remains. The token count includes these headings and separators. The spans
 still point to the original sentences, so joining them loses the formatting.
 The question and system instruction need their own budget.
+
+To try `"prefill"`, change `readerPrompt` in the example above and parse one
+output line as `receipt`. With a local [Qwen3](https://huggingface.co/Qwen/Qwen3-0.6B#enable_thinkingfalse)
+`model` and `tokenizer` already loaded in [Transformers 4.57.3](https://huggingface.co/docs/transformers/v4.57.3/en/main_classes/text_generation),
+use the matching question and the first evidence pack.
+
+```python
+import torch
+from transformers import GenerationConfig
+
+question = "Who approved the Oak rollout?"
+pack = receipt["packs"][0]
+messages = [
+    {"role": "system", "content": receipt["readerInstruction"]},
+    {"role": "user", "content": f"Evidence\n{pack['text']}\n\nQuestion\n{question}"},
+]
+ids = tokenizer.apply_chat_template(
+    messages, tokenize=True, add_generation_prompt=True, enable_thinking=False,
+)
+if "assistantPrefix" in receipt:
+    ids += tokenizer.encode(receipt["assistantPrefix"], add_special_tokens=False)
+inputs = torch.tensor([ids], device=model.device)
+eos = model.generation_config.eos_token_id
+output = model.generate(
+    input_ids=inputs, attention_mask=torch.ones_like(inputs),
+    generation_config=GenerationConfig(
+        do_sample=False, max_new_tokens=64,
+        pad_token_id=tokenizer.pad_token_id, eos_token_id=eos,
+    ),
+    do_sample=False, use_model_defaults=False,
+)
+continuation = output[0, len(ids):].tolist()
+complete = bool(continuation) and continuation[-1] in (eos if isinstance(eos, list) else [eos])
+answer = tokenizer.decode(continuation, skip_special_tokens=True).strip() if complete else ""
+```
+
+Score only the generated continuation. Count empty replies and replies
+truncated before an end token as misses.
 
 ## LongMemEval
 

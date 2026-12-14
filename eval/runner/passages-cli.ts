@@ -2,7 +2,7 @@ import { createInterface } from "node:readline";
 import { z } from "zod";
 import { evidenceModel, pairModel } from "./adapters/evidence-model.js";
 import { indexConversation } from "./conversation.js";
-import { instructionForQuestion, packEvidence, packForReader, rankBridges, scoreSentences } from "./multi-hop.js";
+import { packEvidence, packForReader, rankBridges, readerPrompts, readerSettings, scoreSentences } from "./multi-hop.js";
 import { articleScores, indexTurns, rankArticles } from "./passages.js";
 import { budgetTokenizer, loadTokenCounter } from "./token-budget.js";
 
@@ -16,7 +16,8 @@ const input = z.union([
   z.object({
     multiHop: articles, questions, budgets: z.array(z.number().int().positive()).min(1).max(8),
     reader: z.boolean().optional(),
-  }).strict(),
+    readerPrompt: z.enum(readerPrompts).optional(),
+  }).strict().refine(data => data.readerPrompt === undefined || data.reader === true),
 ]);
 
 let line = 0;
@@ -37,7 +38,8 @@ try {
         const pack = data.reader ? packForReader : packEvidence;
         const packs = data.budgets.map(budget => pack(candidates, budget, count!));
         console.log(JSON.stringify({ ...receipt, mode: "multi-hop", tokenizer: budgetTokenizer, sentenceMaxTokens: 192,
-          ...(data.reader ? { readerInstruction: instructionForQuestion(question) } : {}), ranked: rows.map(({ id, score }) => ({ id, score })), packs }));
+          ...(data.reader ? readerSettings(question, data.readerPrompt) : {}),
+          ranked: rows.map(({ id, score }) => ({ id, score })), packs }));
       } else {
         const ranked = "articles" in data ? await rankArticles(question, data.articles) : await turns!(question);
         const mode = "articles" in data ? "articles" : "dialogue" in data ? "dialogue" : "turns";
@@ -46,9 +48,13 @@ try {
       }
     }
   }
-} catch {
+} catch (error) {
   // Never log a malformed input line. It may contain private transcripts.
-  console.error("Passage ranking failed on input line " + line +
-    ". Check the input and run npm run eval:models -- --pairs --budget.");
+  if (error instanceof z.ZodError) {
+    console.error("Invalid passage request on input line " + line + ".");
+  } else {
+    console.error("Passage ranking failed on input line " + line +
+      ". Check the input and run npm run eval:models -- --pairs --budget.");
+  }
   process.exitCode = 1;
 }
