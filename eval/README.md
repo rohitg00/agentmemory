@@ -283,6 +283,39 @@ weight for titles in the question and the strongest explicit link between
 passages. Use the original text to measure coverage after applying your
 reader's token limit. A source hit alone cannot establish answer accuracy.
 
+### Fit multiple sources into a context budget
+
+Use `multiHop` for a shortlist of up to 100 passages. The ranker scores pairs
+that cover different parts of the question and rewards title links that
+introduce another subject. Each passage keeps its strongest pair score.
+Use `dialogue` for ordered turns with explicit speaker metadata. A single
+named speaker gets priority, and each reply can inherit support from the
+question immediately before it in the same session.
+
+```sh
+npm run eval:models -- --pairs --budget
+npm run --silent eval:passages <<'JSONL'
+{"questions":["Who approved the Oak rollout?"],"multiHop":[{"id":"a","title":"Oak","content":"The rollout followed the River Review."},{"id":"b","title":"River Review","content":"Dana approved the change."}],"budgets":[128,200,400]}
+{"questions":["Where did Dana move?"],"dialogue":[[{"id":"a","speaker":"Rae","content":"Where did you move?"},{"id":"b","speaker":"Dana","content":"I moved to Oslo."}]]}
+JSONL
+```
+
+The budget flag downloads only the pinned Qwen3-0.6B tokenizer files in
+addition to the ranking models. Each multi-hop result includes ranked IDs
+and one `pack` per budget in `packs`. To recreate its exact text, take each
+span's source by ID, call `content.slice(start, end)` in JavaScript and join
+the slices with a newline. The offsets count UTF-16 code units. The recorded
+token count includes separators and excludes special tokens, the question,
+prompt formatting and metadata. Reserve room for these separately.
+
+The packer considers up to 12 sentences from each of the first 12 passages.
+It scores each sentence with the local cross-encoder at 192 input tokens
+and keeps whole, nonduplicate sentences in source order within a passage.
+A sentence that cannot fit is skipped. The result can be empty. Each of
+up to eight positive integer budgets is packed independently, so a smaller
+pack can contain different sentences. Compare full supporting text at each
+budget separately from passage recall or answer correctness.
+
 ## LongMemEval
 
 Use the pinned **cleaned S dataset**, not the oracle subset that removes distractors:

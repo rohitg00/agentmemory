@@ -1,31 +1,50 @@
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { evidenceModel, pairModel } from "./adapters/evidence-model.js";
-import { indexTurns, rankArticles } from "./passages.js";
+import { indexConversation } from "./conversation.js";
+import { packEvidence, rankBridges, scoreSentences } from "./multi-hop.js";
+import { articleScores, indexTurns, rankArticles } from "./passages.js";
+import { budgetTokenizer, loadTokenCounter } from "./token-budget.js";
 
 const passage = z.object({ id: z.string().min(1), content: z.string().min(1) }).strict();
+const articles = z.array(passage.extend({ title: z.string().optional() })).min(1).max(100);
 const questions = z.array(z.string().trim().min(1)).min(1);
 const input = z.union([
   z.object({ sessions: z.array(z.array(passage)).min(1), questions }).strict(),
-  z.object({ articles: z.array(passage.extend({ title: z.string().optional() })).min(1).max(100), questions }).strict(),
+  z.object({ dialogue: z.array(z.array(passage.extend({ speaker: z.string() }))).min(1), questions }).strict(),
+  z.object({ articles, questions }).strict(),
+  z.object({ multiHop: articles, questions, budgets: z.array(z.number().int().positive()).min(1).max(8) }).strict(),
 ]);
 
 let line = 0;
+let count: Awaited<ReturnType<typeof loadTokenCounter>> | undefined;
 try {
   for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     line++;
     const data = input.parse(JSON.parse(raw));
-    const turns = "sessions" in data;
-    const search = turns ? await indexTurns(data.sessions) : (q: string) => rankArticles(q, data.articles);
+    const turns = "sessions" in data ? await indexTurns(data.sessions)
+      : "dialogue" in data ? await indexConversation(data.dialogue) : undefined;
     for (const [index, question] of data.questions.entries()) {
-      const ranked = await search(question);
-      console.log(JSON.stringify({ line, index, mode: turns ? "turns" : "articles",
-        embedding: evidenceModel, reranker: { ...pairModel, maxTokens: turns ? 192 : 384 },
-        ranked: ranked.map(({ sessionId, score }) => ({ id: sessionId, score })) }));
+      const receipt = { line, index, embedding: evidenceModel, reranker: { ...pairModel, maxTokens: turns ? 192 : 384 } };
+      if ("multiHop" in data) {
+        count ??= await loadTokenCounter();
+        const { cosine, logits } = await articleScores(question, data.multiHop);
+        const rows = rankBridges(question, data.multiHop, cosine, logits);
+        const candidates = await scoreSentences(question, rows);
+        const packs = data.budgets.map(budget => packEvidence(candidates, budget, count!));
+        console.log(JSON.stringify({ ...receipt, mode: "multi-hop", tokenizer: budgetTokenizer, sentenceMaxTokens: 192,
+          ranked: rows.map(({ id, score }) => ({ id, score })), packs }));
+      } else {
+        const ranked = "articles" in data ? await rankArticles(question, data.articles) : await turns!(question);
+        const mode = "articles" in data ? "articles" : "dialogue" in data ? "dialogue" : "turns";
+        console.log(JSON.stringify({ ...receipt, mode,
+          ranked: ranked.map(({ sessionId, score }) => ({ id: sessionId, score })) }));
+      }
     }
   }
 } catch {
-  // Inputs may contain private transcripts, including malformed JSON.
-  console.error("Passage ranking failed on input line " + line + ". Check the input and run npm run eval:models -- --pairs.");
+  // Never log a malformed input line. It may contain private transcripts.
+  console.error("Passage ranking failed on input line " + line +
+    ". Check the input and run npm run eval:models -- --pairs --budget.");
   process.exitCode = 1;
 }

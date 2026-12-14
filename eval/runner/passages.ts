@@ -102,10 +102,10 @@ export function rankLinked(question: string, articles: Article[], cosine: number
   }).sort(byScore);
 }
 
-export async function rankArticles(question: string, articles: Article[]) {
+export async function articleScores(question: string, articles: Article[]) {
   if (articles.length > 100) throw new Error("Shortlist at most 100 passages before linking");
   validate(articles);
-  if (!question.trim() || !articles.length) return [];
+  if (!question.trim() || !articles.length) return { cosine: [], logits: [] };
   const [query] = await encodeEvidence([question]);
   const texts = articles.map(a => a.content);
   const cosine: number[] = [];
@@ -113,5 +113,10 @@ export async function rankArticles(question: string, articles: Article[]) {
     const vectors = await encodeEvidence(texts.slice(i, i + 16));
     cosine.push(...vectors.map(v => dot(query, v)));
   }
-  return rankLinked(question, articles, cosine, await scorePairs(question, texts, 384));
+  return { cosine, logits: await scorePairs(question, texts, 384) };
+}
+
+export async function rankArticles(question: string, articles: Article[]) {
+  const { cosine, logits } = await articleScores(question, articles);
+  return cosine.length ? rankLinked(question, articles, cosine, logits) : [];
 }
