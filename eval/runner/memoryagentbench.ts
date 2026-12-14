@@ -39,8 +39,8 @@ const limit = integer("limit");
 const stratify = integer("stratify");
 if (values.smoke && (limit || stratify)) throw new Error("--smoke always runs the full synthetic fixture");
 const mock = Boolean(values.smoke || values.mock);
-if (mock && !["agentmemory", "bm25", "grep", ...workspaceModes].includes(values.adapter)) {
-  throw new Error("The keyless run requires --adapter agentmemory, bm25, grep or a workspace adapter");
+if (mock && !["agentmemory", "bm25", "evidence", "evidence-local", "grep", ...workspaceModes].includes(values.adapter)) {
+  throw new Error("The keyless run requires --adapter agentmemory, bm25, evidence, evidence-local, grep or a workspace adapter");
 }
 const adapter = adapters[values.adapter];
 if (!adapter) throw new Error("Unknown adapter: " + values.adapter);

@@ -221,6 +221,22 @@
 
 .links { display: flex; gap: 8px 20px; align-items: center; flex-wrap: wrap; font-size: var(--t-14); }
 .links span { color: var(--accent-ink); }
+.study {
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 1.5vw, 22px);
+  margin-top: var(--s-6);
+  border-top: 1px solid var(--line);
+  padding-top: var(--s-5);
+  font-size: var(--t-14);
+  line-height: 1.5;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.study b { display: block; font-weight: 550; color: var(--ink); }
+.study strong { color: var(--ink); font-size: clamp(2rem, 3.4vw, 3rem); font-weight: 550; letter-spacing: var(--track-display); }
+.study span:last-child { font-size: var(--t-20); color: var(--accent-ink); }
+.study:hover b { color: var(--accent-ink); }
 .preview .note { font-size: .8125rem; line-height: 1.55; margin: 14px 0 0; text-wrap: pretty; }
 .preview .featured { font-size: var(--t-16); }
 .featured thead a { color: var(--ink); }

@@ -54,6 +54,10 @@ export default function Page() {
       </GuideHeader>
       <div className="wrap">
         <Coverage />
+        <aside className={s.related}>
+          <strong>AgentMemory only</strong>
+          <a href="/benchmarks#multi-hop">HotpotQA · Answer accuracy and cost&nbsp;<span aria-hidden="true">→</span></a>
+        </aside>
         <PublishedRun />
       </div>
       <Directory />

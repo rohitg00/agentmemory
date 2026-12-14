@@ -2,6 +2,10 @@
 
 Pick the question you need to answer. [Compare retrieval methods](https://www.agent-memory.dev/benchmarks) within AgentMemory, [compare local tools](https://www.agent-memory.dev/vs) on the same questions, or run the checks below from a checkout.
 
+## Multi-hop evidence in 200 tokens
+
+On 450 HotpotQA questions, the revised selector fit all supporting sentences into 200 tokens for **369 questions (82.0%)**. GPT-6.3 Astra matched the reference answer on 278 questions and Claude Fable 5.2 on 292. [Explore the results](https://www.agent-memory.dev/benchmarks#multi-hop) or [check the methods, comparison questions and regressions](2026-12-14-multi-hop-evidence.md). This passage experiment runs separately from the eight workspace suites below.
+
 ## Run without model keys
 
 Use Node.js 22, Git, curl and Python 3.12 available as `python3` with `venv` on Linux or macOS. Run from the repository root. Start with the small fixture, then use the workspace suite to exercise the built server.

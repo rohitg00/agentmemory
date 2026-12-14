@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { featured, hashFor, labels, percent, result } from "@/app/vs/scores";
+import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
 import s from "./Benchmarks.module.css";
 
 export function Benchmarks() {
+  const coverage = study.primary.budgets.find((b) => b.tokens === study.readerTokens)!;
   const atm = runs.suites.find((suite) => suite.id === "atmbench")!;
   const runsByDataset = [featured.locomo, featured.hotpot].map((run) => ({ ...result(run), hash: hashFor(run) }));
   const [locomo, hotpot] = runsByDataset;
@@ -21,8 +23,16 @@ export function Benchmarks() {
           </p>
           <div className={s.links}>
             <Link className="btn btn-ghost" href="/vs">Compare tools <span aria-hidden="true">→</span></Link>
-            <Link href="/benchmarks">All {runs.suites.length} benchmarks <span aria-hidden="true">→</span></Link>
+            <Link href="/benchmarks#suites">All {runs.suites.length} benchmarks <span aria-hidden="true">→</span></Link>
           </div>
+          <Link href="/benchmarks#multi-hop" className={s.study}>
+            <strong>{100 * coverage.after / study.primary.n}%</strong>
+            <span>
+              <b>HotpotQA · {coverage.tokens} tokens</b>
+              Complete evidence for {coverage.after} of {study.primary.n} questions. Compare local models and API costs.
+            </span>
+            <span aria-hidden="true">→</span>
+          </Link>
         </div>
         <div>
           <table className={`${s.comparison} ${s.featured}`}>

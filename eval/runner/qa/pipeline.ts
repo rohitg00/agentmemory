@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { evidenceReceipt } from "../adapters/evidence-local.js";
 import { WorkspaceAdapter, withWorkspaceRun, workspaceReceipt } from "../adapters/workspace.js";
 import { fingerprint } from "../fingerprint.js";
 import type { Adapter, RankedDoc, Session, Turn } from "../types.js";
@@ -343,7 +344,7 @@ async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
     source,
     dataset: options.dataset,
     selection: { ...options.selection, questions: items.length, selectedQuestionIds: items.map((q) => q.id) },
-    adapter: { key: options.adapterKey, name: adapter.name, k, ...workspaceReceipt(adapter),
+    adapter: { key: options.adapterKey, name: adapter.name, k, ...workspaceReceipt(adapter), ...evidenceReceipt(adapter),
       retrievalUnit: scored?.retrievalUnit ?? "top k distinct source sessions",
       contextSource: scored?.contextSource ?? benchmark.contextSource ?? (benchmark.name === "beam" ? "retrieved role/content chunks in conversation order" :
         localScoring ? "retrieved conversation chunks in source order" :

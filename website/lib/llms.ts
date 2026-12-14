@@ -1,4 +1,5 @@
 import "server-only";
+import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
 import { COMPETITORS } from "./compare";
 import {
@@ -31,9 +32,25 @@ const WORKSPACE = `For [private and team workspaces](${REPO_URL}/blob/main/docs/
 const SUMMARY =
   "agentmemory is open-source persistent memory for AI agents. Save project decisions and recall them across sessions over MCP or HTTP. The server runs locally by default without an account or a model key. You can also host it on your infrastructure for cloud agents. It is licensed Apache-2.0.";
 
+const { primary, readerTokens } = study;
+const coverage = primary.budgets.find((b) => b.tokens === readerTokens)!;
+const multiHop = [
+  `[HotpotQA at ${readerTokens} tokens](${SITE_URL}/benchmarks#multi-hop) · ${study.date}. AgentMemory’s opt-in passage evaluator included every supporting sentence for ${coverage.after} of ${primary.n} questions (${100 * coverage.after / primary.n}%), up from ${coverage.before}. Default search is unchanged.`,
+  "",
+  "We also measured exact answers on the same questions after updating the selector and reader instructions.",
+  "",
+  ...primary.readers.map((r) => `- ${r.name} went from ${r.before} to ${r.after} of ${primary.n}.`),
+  "",
+  "The [interactive tables](" + SITE_URL + "/benchmarks#multi-hop) show exact answers, full input sizes and estimated API costs at 128, 200 and 400 evidence tokens. Qwen3 0.6B and 1.7B ran locally with two prompts. GPT-4.1 mini and Claude Haiku 4.5 used a different 200-question sample.",
+  "",
+  `[Read the study](${SITE_URL}/research/multi-hop-evidence) or [download paired results and revisions](${SITE_URL}/multi-hop-evidence.json).`,
+].join("\n");
+
 export function benchmarkMarkdown(): string {
   return [
     "# AgentMemory benchmarks",
+    "",
+    multiHop,
     "",
     "Local development builds measured on " + runs.date + ". " + runs.scope,
     "Compare methods only within the same question set. Execution checks use simulated answers.",
@@ -93,6 +110,7 @@ export function llmsTxt(): string {
     `- [Integration catalog](${SITE_URL}/agents.json) for exact setup commands, configuration and plugin alternatives. [Markdown directory](${SITE_URL}/agents.md).`,
     `- [Agent setup guides](${SITE_URL}/agents) for ${AGENTS.length} agents and clients, including Grok Build and Antigravity CLI`,
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
+    `- [HotpotQA evidence and exact answers](${SITE_URL}/benchmarks#multi-hop) with [paired results](${SITE_URL}/multi-hop-evidence.json)`,
     `- [Benchmarks](${SITE_URL}/benchmarks) with local results and [source revisions](${SITE_URL}/benchmark-runs.json)`,
     `- [Research](${SITE_URL}/research): engineering notes, methods and measurements, each number linked to its source`,
     ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}): ${p.dek}`),
@@ -209,6 +227,8 @@ export function llmsFullTxt(): string {
     "- Summaries are incremental, and graph enrichment has a 500 ms budget before keyword and vector results return without it (0.9.31).",
     "",
     "## Benchmarks",
+    "",
+    multiHop,
     "",
     `See the [local development runs](${SITE_URL}/benchmarks) and [aggregate results](${SITE_URL}/benchmark-runs.json). Compare [local memory tools](${SITE_URL}/vs) using [evidence coverage](${SITE_URL}/comparison-runs.json).`,
     "",

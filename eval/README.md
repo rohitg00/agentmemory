@@ -214,6 +214,8 @@ These are the shared adapter names for `eval:coding-life` and `eval:longmemeval`
 
 | CLI name | Measured path | Limitations |
 |---|---|---|
+| `evidence` | Lexical retrieval with structured turn weights | Experimental component, no model required |
+| `evidence-local` | Lexical and local passage retrieval | Requires verified local weights |
 | `grep` | Token substring overlap over complete supplied sessions | Lexical baseline with input-order tie breaking |
 | `bm25` | Production `SearchIndex`, one document per supplied session | Component only; no persistence, compression, embeddings, graph, or reader |
 | `agentmemory` | Built CLI + iii, `/remember` then full `/search` | Retrieval-only ingestion of whole sessions; normal deduplication/supersession remains active |
@@ -222,6 +224,185 @@ These are the shared adapter names for `eval:coding-life` and `eval:longmemeval`
 The HTTP adapter maps returned memory IDs to source sessions outside the searchable content. It fails on unknown sources or unsuccessful writes. It uses full search results rather than silently replacing failed smart-search expansion with the source fixture. The lifecycle suite separately exercises smart search.
 
 The `vector` adapter sends input to the OpenAI embeddings API using `OPENAI_API_KEY` even if a separate endpoint was configured for the reader. It was excluded from the published local runs. Set a spending budget before using it.
+
+## Local evidence experiments
+
+Like the BM25 baseline, these rankers run in the evaluation process on an
+isolated collection. They measure retrieval independently of iii storage,
+access control and network latency. Use the HTTP adapter to test the daemon.
+Use `evidence` for a model-free run. It weights human statements separately in a
+mixed conversation and scores every word in the full session, including assistant
+replies. A history with only user messages gets no second weight.
+
+`evidence-local` adds cosine similarity from BGE-small-en-v1.5. It takes the
+best human turn per session, falling back to speaker lines or the whole text.
+The encoder sees up to 256 tokens per passage. Lexical and cosine scores are
+each scaled to the candidate range and added with equal weight. These scores
+are relative to one query and corpus. Both adapters return original sessions.
+
+```sh
+npm run eval:models
+npm run eval:coding-life -- --adapters bm25,evidence,evidence-local --k 10 --out eval/reports/trial
+npm run --silent eval:compare -- --baseline eval/reports/trial \
+  --baseline-adapter agentmemory-bm25-component --candidate-adapter agentmemory-evidence-local --at 5
+```
+
+Model preparation requires the optional Transformers.js dependency and downloads
+a pinned ONNX model and tokenizer to `eval/reports/models`. Inference verifies
+SHA-256 hashes and loads only local files. The optional `--pairs` flag also
+fetches the MiniLM cross-encoder. Allow about 230 MB for both sets of files.
+
+For LongMemEval retrieval, use the same `--adapters` list with the cleaned data
+below. The QA runners for LongMemEval, LoCoMo, BEAM, MemoryAgentBench and
+PersonaMem, plus ATM-Bench and DolphinBench, accept `--adapter evidence`
+or `--adapter evidence-local`. A local retriever does not make a remote
+reader or judge free. Use the documented mock or smoke flags for QA wiring,
+and `--retrieval-only` for DolphinBench. EnterpriseRAG-Bench accepts
+`evidence` only for smoke and cost estimation. Use a server for the full run.
+
+### Rank individual turns or linked passages
+
+Pass one authorized collection per JSON line. Group consecutive turns by
+session and supply unique IDs. The command outputs ranked IDs and scores.
+It never reads your running memory store.
+
+```sh
+npm run eval:models -- --pairs
+npm run --silent eval:passages <<'JSONL'
+{"questions":["What did we adopt?"],"sessions":[[{"id":"a","content":"We adopted a parrot."},{"id":"b","content":"We named it Kiwi."}]]}
+{"questions":["Where do jaguars live?"],"articles":[{"id":"a","title":"Jaguar","content":"The jaguar lives in the Pantanal."},{"id":"b","title":"Pantanal","content":"The Pantanal is a wetland."}]}
+JSONL
+```
+
+In turn mode, the ranker retrieves up to 100 turns, then scores the first
+30 alone and with their immediate neighbors inside the same session. Each
+pair uses up to 192 tokens. Once the first ten turns are fixed, a strong
+match can bring its previous or next turn into the remaining results.
+This expansion stops after one step. Every returned ID names a single
+original turn. In article mode, pass at most 100 shortlisted passages.
+The ranker combines cosine similarity and 384-token pair scores, then adds
+weight for titles in the question and the strongest explicit link between
+passages. Use the original text to measure coverage after applying your
+reader's token limit. A source hit alone cannot establish answer accuracy.
+
+### Fit multiple sources into a context budget
+
+The [HotpotQA report](../docs/benchmarks/2026-12-14-multi-hop-evidence.md)
+compares complete evidence at 128, 200 and 400 tokens with exact answers at
+200 tokens. [Explore the results](https://www.agent-memory.dev/benchmarks#multi-hop)
+or inspect the [aggregate data](../website/public/multi-hop-evidence.json).
+
+Use `multiHop` for a shortlist of up to 100 passages. The ranker scores pairs
+that cover different parts of the question and rewards title links that
+introduce another subject. Each passage keeps its strongest pair score.
+Use `dialogue` for ordered turns with explicit speaker metadata. A single
+named speaker gets priority, and each reply can inherit support from the
+question immediately before it in the same session.
+
+```sh
+npm run eval:models -- --pairs --budget
+npm run --silent eval:passages <<'JSONL'
+{"questions":["Who approved the Oak rollout?"],"multiHop":[{"id":"a","title":"Oak","content":"The rollout followed the River Review."},{"id":"b","title":"River Review","content":"Dana approved the change."}],"budgets":[128,200,400]}
+{"questions":["Where did Dana move?"],"dialogue":[[{"id":"a","speaker":"Rae","content":"Where did you move?"},{"id":"b","speaker":"Dana","content":"I moved to Oslo."}]]}
+JSONL
+```
+
+The budget flag downloads only the pinned Qwen3-0.6B tokenizer files in
+addition to the ranking models. Each multi-hop result includes ranked IDs
+and one `pack` per budget in `packs`. By default, to recreate the text, take each
+span's source by ID, call `content.slice(start, end)` in JavaScript and join
+the slices with a newline. The offsets count UTF-16 code units. The recorded
+token count includes separators and excludes special tokens, the question,
+prompt formatting and metadata. Reserve room for these separately.
+
+The packer considers up to 12 sentences from each of the first 12 passages.
+It scores each sentence with the local cross-encoder at 192 input tokens
+and keeps whole, nonduplicate sentences in source order within a passage.
+When the question names two distinct subjects, the packer favors their
+introductions and sentences about the requested property. It also favors
+links from a named subject to a new source and discounts repeated titles
+outside the leading pair. Punctuation within a known single-line title
+of up to 160 UTF-16 code units does not split the title across excerpts.
+
+A sentence that cannot fit is skipped. The result can be empty. Each of
+up to eight positive integer budgets is packed independently, so a smaller
+pack can contain different sentences. Compare full supporting text at each
+budget separately from passage recall or answer correctness.
+
+### Prepare evidence for a short-answer reader
+
+Set `reader` to `true` on a multi-hop request to include source text in stdout.
+Only enable this when the output can contain the original passages.
+
+```sh
+npm run --silent eval:passages <<'JSONL'
+{"questions":["Who approved the Oak rollout?"],"multiHop":[{"id":"a","title":"Oak","content":"The rollout followed the River Review."},{"id":"b","title":"River Review","content":"Dana approved the change."}],"budgets":[200],"reader":true,"readerPrompt":"compact"}
+JSONL
+```
+
+Set `readerPrompt` only with `"reader": true`. Switching prompts leaves the
+evidence and its token count unchanged.
+
+- `"compact"` uses the exact [short instruction from the local reader study](../docs/benchmarks/2026-12-14-multi-hop-evidence.md#small-local-readers)
+  for every question.
+- `"prefill"` returns the same compact instruction plus `assistantPrefix` set
+  to `Answer:` with no trailing space. Append its token IDs after the native
+  assistant generation prompt. Count them as extra input. Keep the prefix out
+  of the evidence and user message. If your client cannot prefill an assistant
+  reply, use `"compact"`.
+- `"standard"` (the default when you omit `readerPrompt`) selects an instruction
+  for each question. The English word “or” triggers guidance on comparing
+  options and preserving complete names and titles. Other questions get the
+  general short-answer instruction.
+
+Use each result's `readerInstruction` as the system instruction. In the user
+message, send `Evidence`, a newline, `pack.text` verbatim, a blank line,
+`Question`, a newline and the question. The CLI makes no model API calls.
+
+The packer removes duplicates within each source and keeps identical facts
+from different sources. A blank line separates sources. If the first excerpt
+does not mention its source title, the packer adds a heading when space
+remains. The token count includes these headings and separators. The spans
+still point to the original sentences, so joining them loses the formatting.
+The question and system instruction need their own budget.
+
+To try `"prefill"`, change `readerPrompt` in the example above and parse one
+output line as `receipt`. With a local [Qwen3](https://huggingface.co/Qwen/Qwen3-0.6B#enable_thinkingfalse)
+`model` and `tokenizer` already loaded in [Transformers 4.57.3](https://huggingface.co/docs/transformers/v4.57.3/en/main_classes/text_generation),
+use the matching question and the first evidence pack.
+
+```python
+import torch
+from transformers import GenerationConfig
+
+question = "Who approved the Oak rollout?"
+pack = receipt["packs"][0]
+messages = [
+    {"role": "system", "content": receipt["readerInstruction"]},
+    {"role": "user", "content": f"Evidence\n{pack['text']}\n\nQuestion\n{question}"},
+]
+ids = tokenizer.apply_chat_template(
+    messages, tokenize=True, add_generation_prompt=True, enable_thinking=False,
+)
+if "assistantPrefix" in receipt:
+    ids += tokenizer.encode(receipt["assistantPrefix"], add_special_tokens=False)
+inputs = torch.tensor([ids], device=model.device)
+eos = model.generation_config.eos_token_id
+output = model.generate(
+    input_ids=inputs, attention_mask=torch.ones_like(inputs),
+    generation_config=GenerationConfig(
+        do_sample=False, max_new_tokens=64,
+        pad_token_id=tokenizer.pad_token_id, eos_token_id=eos,
+    ),
+    do_sample=False, use_model_defaults=False,
+)
+continuation = output[0, len(ids):].tolist()
+complete = bool(continuation) and continuation[-1] in (eos if isinstance(eos, list) else [eos])
+answer = tokenizer.decode(continuation, skip_special_tokens=True).strip() if complete else ""
+```
+
+Score only the generated continuation. Count empty replies and replies
+truncated before an end token as misses.
 
 ## LongMemEval
 
@@ -444,6 +625,12 @@ It checks that both runs finished, match on data hashes, transformation,
 retrieval unit, depth, questions, types and gold IDs, then recomputes
 the selected adapters' scores from distinct returned sessions. Review
 source fingerprints and adapter settings in each manifest separately.
+
+Use `--at K` for a shorter prefix of a recorded ranking. Both runs must
+have the same original depth. The CLI first verifies the full receipts,
+then deduplicates source IDs before applying the smaller cutoff. For strict
+coverage, `maxPossible` counts questions with at most K required sources.
+Questions above that limit still count as misses.
 
 The default metric requires all evidence. Use `--metric hit` for any
 evidence. Output includes gains, regressions and shared misses by ID, with

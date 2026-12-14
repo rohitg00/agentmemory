@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { evidenceReceipt } from "./adapters/evidence-local.js";
 import { WorkspaceAdapter, withWorkspaceRun, workspaceReceipt } from "./adapters/workspace.js";
 import { aggregate, scoreQuestion } from "./score.js";
 import { fingerprint, fileDigest } from "./fingerprint.js";
@@ -50,6 +51,10 @@ async function evaluateQuestions(options: RunOptions): Promise<ScoreRow[]> {
     selectedQuestionIds: questions.map((q) => q.id),
     coalescedRepeatedSources: questions.reduce((count, q) => count + (q.coalescedSources ?? 0), 0),
     adapters: adapters.map((a) => a.name),
+    evidenceAdapters: adapters.flatMap(adapter => {
+      const receipt = evidenceReceipt(adapter);
+      return "lexical" in receipt ? [{ name: adapter.name, ...receipt }] : [];
+    }),
     workspaces: adapters.filter(a => a instanceof WorkspaceAdapter).map(a => ({ name: a.name, ...workspaceReceipt(a) })),
     k,
     retrievalUnit: "top k distinct source sessions",
