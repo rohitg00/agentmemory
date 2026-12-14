@@ -95,10 +95,11 @@ function shouldJoin(prevText: string, nextText: string, gap: string) {
   // Segment the original text so a year after a full stop can start a new sentence.
   if (breaks && !/\p{Sentence_Terminal}[\p{Pe}\p{Pf}"']*$/u.test(prevText)) return true;
   if (/\b(?:Dr|Prof|Mr|Mrs|Ms|St|Mt|Gen|Rev|Sr|Jr|Lt|Rep|Gov|Sen|Capt|Col)\.$/.test(prevText)) return true;
+  if (breaks && /(?:^|\s)(?:\p{L}\.){2,}$/u.test(prevText) && /^\p{Ll}/u.test(nextText)) return true;
   if (!/(?:^|\s)[A-Z]\.$/.test(prevText)) return false;
-  const label = /\b(?:plan|option|step|phase|part|group|section|appendix|case|grade|class|type|team|route|vitamin)$/i;
-  const prefix = prevText.slice(0, -2).trimEnd().replace(/\s+(?:is|was|of)(?:\s+an?)?$/i, "");
-  if (label.test(prefix)) return false;
+  const prefix = prevText.slice(0, -2).trimEnd();
+  if (/\bgrade(?:\s+(?:is|was|of)(?:\s+an?)?)?$/i.test(prefix)) return false;
+  if (/\b(?:plan|option|step|phase|part|group|section|appendix|case|class|type|team|route|vitamin)$/i.test(prefix)) return false;
   if (/^[A-Z]\./.test(nextText)) return true;
   if (!/^[A-Z](?:['’][A-Z])?\p{Ll}/u.test(nextText)) return false;
   const nextWord = nextText.match(/^[A-Z]\p{Ll}+/u)?.[0]?.toLowerCase() ?? "";
