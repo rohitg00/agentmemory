@@ -8,6 +8,8 @@ The default store holds records in memory and periodically writes them to `state
 
 An accepted write is not necessarily on disk yet. Capture clients retain acknowledged events for the configured save interval plus a safety margin and replay them after a restart when needed. This does not establish power-loss durability for every API write. Stop AgentMemory cleanly before taking a filesystem backup, and preserve the entire data directory.
 
+For a managed engine, `agentmemory status` prints `State store: <path>` for a configured file store (or `State store: redis` for Redis), prints `State store: unverified (...)` without failing if the Worker Compose file cannot be read, and logs an error and exits 1 when the Compose config is not persistent (an adapter other than `redis` or file-backed `kv`, a missing or relative `file_path`, or no store file on disk after the worker runs past the flush window). When the managed server's health endpoint answers, `agentmemory doctor` runs the same check and reports a non-persistent store as `state-store-not-persistent`; if the health endpoint does not answer, `doctor` skips the Compose file inspection and leaves the check unverified.
+
 ## Redis
 
 For a CLI installation, add these settings to `~/.agentmemory/.env`, then restart AgentMemory:
@@ -80,3 +82,5 @@ Continue only after that block exits successfully. Stop AgentMemory, update the 
 Check `import-result.json`, confirm representative old memories are recalled, and allow the configured persistence window before testing a restart. Keep the export private: it contains memory contents. Once verified, resume capture and writes.
 
 For larger stores, `/agentmemory/export` accepts `maxSessions` and `offset` for sessions; `collectionLimit` and `collectionOffset` for other collections; and `collections` for a named subset. Collect every page before switching backends and import each with `merge`. The single-export validation above deliberately rejects paginated or selected exports. Import also supports `skip` and `replace`; `replace` requires a complete export and deletes destination records.
+
+Access logs follow each exported memory, lesson or observation. Selecting `accessLogs` alone returns no rows. For large backups, page `collections=memories,lessons,accessLogs` with `collectionLimit` and `collectionOffset`, then page `collections=sessions,accessLogs` with `maxSessions` and `offset` to include observation logs. Export other collections separately. The `accessLogs` total counts all stored logs. Continue until the target collections report no more pages. With `skip`, existing targets keep their local access history. If an import saves a target but fails to save its log, retry the same backup page with `skip`. The importer can finish the interrupted pair without rewriting the target or replacing any local history recorded since the failure.

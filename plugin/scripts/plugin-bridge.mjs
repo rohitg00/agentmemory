@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 //#region src/version.ts
-const VERSION = "0.9.33";
+const VERSION = "0.9.36";
 //#endregion
 //#region src/secret-store.ts
 const SECRET_KEY = "AGENTMEMORY_SECRET";
@@ -84,7 +84,26 @@ function isLoopbackUrl(url) {
 	const bare = hostname.replace(/^\[|\]$/g, "");
 	return bare === "localhost" || bare === "::1" || /^127(?:\.\d{1,3}){3}$/.test(bare);
 }
+function secretTransportAllowed(url) {
+	try {
+		const parsed = new URL(url);
+		return !parsed.username && !parsed.password && (parsed.protocol === "https:" || parsed.protocol === "http:" && isLoopbackUrl(url));
+	} catch {
+		return false;
+	}
+}
+var InsecureSecretTransportError = class extends Error {
+	constructor(url) {
+		let target = "AGENTMEMORY_URL";
+		try {
+			target = new URL(url).origin;
+		} catch {}
+		super(`Refusing to send memory data or credentials over plain HTTP to ${target}. Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address (for example an SSH tunnel to http://localhost:3111).`);
+		this.name = "InsecureSecretTransportError";
+	}
+};
 function resolveClientSecret(baseUrl, env = process.env) {
+	if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
 	const fromEnv = usable(env[SECRET_KEY]);
 	if (fromEnv) return fromEnv;
 	if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
@@ -353,19 +372,9 @@ const SETUP = "Start Agent Memory, check `agentmemory status`, and verify AGENTM
 function createPluginBridge() {
 	const base = new URL(resolveEnvOrEmpty("AGENTMEMORY_URL") || "http://localhost:3111");
 	if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error("AGENTMEMORY_URL must be an HTTP(S) base URL without credentials, query, or fragment.");
-	const loopback = [
-		"localhost",
-		"localhost.",
-		"[::1]"
-	].includes(base.hostname) || /^127(?:\.\d{1,3}){3}$/.test(base.hostname);
-	function resolveSecret() {
-		const secret = resolveSettingSecret(base.href);
-		if (secret && base.protocol !== "https:" && !loopback) throw new Error("AGENTMEMORY_URL requires HTTPS when AGENTMEMORY_SECRET is set, except for loopback URLs.");
-		return secret;
-	}
-	resolveSecret();
+	resolveSettingSecret(base.href);
 	async function call(path, body) {
-		const secret = resolveSecret();
+		const secret = resolveSettingSecret(base.href);
 		let response;
 		try {
 			response = await fetch(`${base.href.replace(/\/$/, "")}/agentmemory/mcp/${path}`, {
@@ -454,7 +463,7 @@ function createPluginBridge() {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) try {
 	createStdioTransport(createPluginBridge()).start();
 } catch {
-	process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL; authenticated non-loopback URLs require HTTPS.\n");
+	process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL; non-loopback URLs require HTTPS.\n");
 	process.exitCode = 1;
 }
 //#endregion

@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const HOOKS_DIR = join(import.meta.dirname, "..", "plugin", "scripts");
@@ -26,9 +29,9 @@ function runHook(
       [join(HOOKS_DIR, scriptName)],
       {
         env: {
-          // Start from a clean slate — don't leak test-runner env into
-          // the hook. Only pass PATH and anything explicitly set by the
-          // test case.
+          // Keep the test runner's isolated home even when the host has a real .env.
+          HOME: process.env.HOME,
+          USERPROFILE: process.env.USERPROFILE,
           PATH: process.env["PATH"] ?? "",
           ...env,
         },
@@ -124,5 +127,61 @@ describe("session-start hook — context injection gate", () => {
     });
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe("");
+  });
+});
+
+describe("hook context opt-in from the installer", () => {
+  it.each([
+    ["session-start.mjs", "SessionStart", "/agentmemory/session/start"],
+    ["pre-tool-use.mjs", "PreToolUse", "/agentmemory/enrich"],
+    ["pre-compact.mjs", "PreCompact", "/agentmemory/context"],
+  ])("resolves process and file settings for %s", async (script, event, path) => {
+    const home = mkdtempSync(join(tmpdir(), "am-inject-"));
+    const context = "<agentmemory-context>test memory</agentmemory-context>";
+    const paths: string[] = [];
+    const server = createServer((req, res) => {
+      paths.push(req.url ?? "");
+      req.resume();
+      res.end(JSON.stringify({ context }));
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("missing TCP port");
+      const env = {
+        HOME: home,
+        USERPROFILE: home,
+        AGENTMEMORY_URL: `http://127.0.0.1:${address.port}`,
+      };
+      const payload = JSON.stringify({
+        hook_event_name: event, session_id: "ses_test", cwd: home,
+        tool_name: "Read", tool_input: { file_path: "src/foo.ts" },
+      });
+      mkdirSync(join(home, ".agentmemory"));
+      const settings = join(home, ".agentmemory", ".env");
+      writeFileSync(settings, "AGENTMEMORY_INJECT_CONTEXT=true\n");
+      const enabled = await runHook(script, payload, env);
+      expect(enabled.exitCode).toBe(0);
+      if (event === "PreCompact") expect(enabled.stdout).toBe(context);
+      else expect(JSON.parse(enabled.stdout).hookSpecificOutput).toEqual({
+        hookEventName: event, additionalContext: context,
+      });
+      expect(paths).toEqual([path]);
+
+      paths.length = 0;
+      const disabled = await runHook(script, payload, { ...env, AGENTMEMORY_INJECT_CONTEXT: "false" });
+      expect(disabled.exitCode).toBe(0);
+      expect(disabled.stdout).toBe("");
+      expect(paths).toEqual(event === "SessionStart" ? [path] : []);
+
+      writeFileSync(settings, "AGENTMEMORY_INJECT_CONTEXT=false\n");
+      const custom = join(home, "custom.env");
+      writeFileSync(custom, 'export AGENTMEMORY_INJECT_CONTEXT="true"\n');
+      const override = await runHook(script, payload, { ...env, AGENTMEMORY_ENV_FILE: custom });
+      expect(override.stdout).toBe(enabled.stdout);
+    } finally {
+      server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

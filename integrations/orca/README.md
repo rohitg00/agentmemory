@@ -53,7 +53,7 @@ The plugin uses the `trusted-worker` execution profile. Its worker runs in Node.
 - `terminal:send`: type a memory into the prompt of the agent you pick. The plugin never presses Enter, and it types only when you press Send to agent.
 - `notifications:show`: report errors of the palette commands.
 
-The worker sends requests only to the Server URL. It reads the bearer secret from `AGENTMEMORY_SECRET`, then `~/.agentmemory/.env`, then `~/.agentmemory/secret`. It reads the local files only when the Server URL is a loopback address, and it refuses to send a secret over plain HTTP to a remote host. Set `AGENTMEMORY_CREDENTIAL_MODE=explicit` to turn off the local file lookup. The editor opens only paths inside the focused workspace.
+The worker sends requests only to the Server URL. It reads the bearer secret from `AGENTMEMORY_SECRET`, then `~/.agentmemory/.env`, then `~/.agentmemory/secret`. It reads the local files only when the Server URL is a loopback address. Remote connections require HTTPS even without a secret. Set `AGENTMEMORY_CREDENTIAL_MODE=explicit` to turn off the local file lookup. The editor opens only paths inside the focused workspace.
 
 ## Project scope
 

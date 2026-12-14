@@ -107,15 +107,14 @@ export function registerQueryExpansionFunction(
         parsed.reformulations = parsed.reformulations.slice(0, maxR);
 
         logger.info("Query expanded", {
-          original: query,
+          queryLength: query.length,
           reformulations: parsed.reformulations.length,
           entities: parsed.entityExtractions.length,
         });
 
         return { success: true, expansion: parsed };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        logger.error("Query expansion failed", { error: msg });
+      } catch {
+        logger.error("Query expansion failed", { queryLength: query.length });
         return {
           success: true,
           expansion: {

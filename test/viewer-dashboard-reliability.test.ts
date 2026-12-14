@@ -232,6 +232,19 @@ describe("viewer navigation and shared components", () => {
     expect(viewer).not.toMatch(/localhost:3111/);
   });
 
+  it("quotes the entire URL and JSON body in terminal examples", () => {
+    const { curlGet, curlPost } = new Function("REST", [
+      extractFunction("apiBase"), extractFunction("shellArg"), extractFunction("curlGet"),
+      extractFunction("curlPost"), "return { curlGet, curlPost };",
+    ].join("\n"))("http://127.0.0.1:7513");
+    expect(curlGet("memories?limit=20&q=some%20text")).toBe(
+      "curl 'http://127.0.0.1:7513/agentmemory/memories?limit=20&q=some%20text'",
+    );
+    expect(curlPost("remember", { content: "team's plan" })).toContain(
+      "-d '{\"content\":\"team'\\''s plan\"}'",
+    );
+  });
+
   it("offers keyboard shortcuts for search, help and jumping between pages", () => {
     expect(viewer).toMatch(/if \(e\.key === '\/'\) \{\s*if \(focusPageSearch\(\)\) e\.preventDefault\(\);/);
     expect(viewer).toMatch(/if \(e\.key === '\?'\) \{\s*e\.preventDefault\(\);\s*openHelpOverlay\(\);/);

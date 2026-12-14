@@ -50,18 +50,11 @@ export function resolveSecret(url: string, explicit?: string): string {
   return envFileSecret() || usableSecret(readAgentmemoryFile("secret"));
 }
 
-export function usesPlaintextBearerAuth(baseUrl: string, secret?: string): boolean {
-  if (!secret) return false;
-  try {
-    const parsed = new URL(baseUrl);
-    return parsed.protocol === "http:" && !isLoopbackUrl(baseUrl);
-  } catch {
-    return false;
-  }
-}
-
-export function guardPlaintextBearerAuth(baseUrl: string, secret?: string): void {
-  if (usesPlaintextBearerAuth(baseUrl, secret)) {
-    throw new Error("agentmemory: refusing to send AGENTMEMORY_SECRET over remote HTTP. Use HTTPS or an SSH tunnel to a loopback address.");
+export function assertSecureTransport(baseUrl: string): void {
+  let parsed: URL | undefined;
+  try { parsed = new URL(baseUrl); } catch {}
+  if (!parsed || parsed.username || parsed.password || /[?#\s]/.test(baseUrl) ||
+      (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackUrl(baseUrl)))) {
+    throw new Error("agentmemory: invalid or insecure server URL. Use HTTPS or an SSH tunnel to a loopback address.");
   }
 }

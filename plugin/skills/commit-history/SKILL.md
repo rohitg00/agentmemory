@@ -9,16 +9,12 @@ The user wants a list of agent-linked commits. Filter args: $ARGUMENTS
 
 ## Quick start
 
-```json
-memory_commits { "branch": "main", "limit": 20 }
-```
-
-Expected output:
-
 ```text
-9a1b2c3 main 2026-06-07 "rotate refresh tokens" · session 7f3a9c2 (14 obs)
-b21d004 main 2026-06-05 "rate limiter audit"    · session b21d004 (9 obs)
+memory_commits {"branch":"main","limit":20}
 ```
+
+Display `shortSha`, `linkedAt`, the first line of `message` and `sessionIds`
+when present. The listing does not include session observation counts.
 
 ## Why
 
@@ -27,15 +23,16 @@ the filter matched nothing, not that work is missing.
 
 ## Workflow
 
-1. Parse `$ARGUMENTS` for `branch=<name>`, `repo=<url-or-fragment>`,
-   `limit=<n>`. A bare numeric token is the limit. Defaults: no branch, no repo,
-   limit 100, max 500.
-2. Call `memory_commits` with the parsed filters.
-3. Render reverse-chronologically: short sha, branch, authored timestamp, first
-   line of the message, linked session id(s) (first 8) with observation counts,
-   and file count when `files` is present.
-4. Empty result: tell the user the filter matched nothing and suggest dropping
-   the branch or repo filter.
+1. Parse `$ARGUMENTS` for `branch=<name>`, `repo=<recorded-repo>` and
+   `limit=<n>`. A bare number is the limit. The default is 100, capped at 500.
+   Branch and repository filters require exact matches.
+2. Call `memory_commits` with the parsed filters. Keep the returned order,
+   newest `linkedAt` first. Label `authoredAt` separately if needed.
+3. For each commit, count the entries in `files` only if the array is
+   present. To include observation counts, pass the full `sha` to
+   `memory_commit_lookup` and read `sessions[].observationCount`.
+4. Report an empty result as no matches for the selected filters. A missing
+   link tells you nothing about whether the commit shipped.
 
 ## Anti-patterns
 
@@ -49,7 +46,7 @@ appending to `GET /agentmemory/commits`.
 
 - Filters parsed; bare number treated as limit; limit capped at 500.
 - Output is reverse-chronological.
-- Session ids and observation counts come straight from the response.
+- Session IDs come from the links. Observation counts come from per-commit lookup.
 - REST fallback URL-encodes branch, repo, and limit.
 
 ## See also

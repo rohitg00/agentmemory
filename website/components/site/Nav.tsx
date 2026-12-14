@@ -1,28 +1,31 @@
 import Link from "next/link";
 import { NAV, REPO_URL } from "@/lib/site";
 import { compact, getLiveProjectMeta } from "@/lib/meta";
-import { ThemeToggle } from "./client";
+import { HomeLink, ThemeToggle } from "./client";
 import { Logo } from "./Logo";
+import { PrimaryNav } from "./PrimaryNav";
 import s from "./Nav.module.css";
 
 export async function Nav() {
   const meta = await getLiveProjectMeta();
+  const stars = `${meta.stars.toLocaleString("en-US")} stars`;
   return (
     <header className={s.bar}>
       <div className={`wrap ${s.inner}`}>
-        <Link href="/" className={s.brand} aria-label="agentmemory home">
+        <HomeLink className={s.brand} label="agentmemory home">
           <Logo />
           <span>agentmemory</span>
-        </Link>
-        <nav className={s.links} aria-label="Primary">
-          {NAV.map((n) => (
-            <Link key={n.href} href={n.href}>
-              {n.label}
-            </Link>
-          ))}
-        </nav>
+        </HomeLink>
+        <PrimaryNav links={NAV} />
         <div className={s.actions}>
-          <a className={s.star} href={REPO_URL} target="_blank" rel="noreferrer">
+          <a
+            className={s.star}
+            href={REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`agentmemory on GitHub, ${stars}`}
+            title={stars}
+          >
             <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
               <path
                 fill="currentColor"

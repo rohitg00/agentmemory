@@ -1,5 +1,5 @@
 import { hookSetting, resolveSettingSecret } from "../hooks/_endpoint.js";
-import { readEnvFileValue } from "../secret-store.js";
+import { InsecureSecretTransportError, readEnvFileValue } from "../secret-store.js";
 const DEFAULT_URL = "http://localhost:3111";
 const DEFAULT_HEALTH_PROBE_TIMEOUT_MS = 2_000;
 const DEFAULT_CALL_TIMEOUT_MS = 190_000;
@@ -123,6 +123,7 @@ async function probe(url: string): Promise<boolean> {
     }
     return res.ok;
   } catch (err) {
+    if (err instanceof InsecureSecretTransportError) throw err;
     process.stderr.write(
       `[@agentmemory/mcp] livez probe ${url}/agentmemory/livez failed in ${timeout}ms: ${err instanceof Error ? err.message : String(err)}; falling back to local InMemoryKV (set AGENTMEMORY_FORCE_PROXY=1 to skip the probe, or raise AGENTMEMORY_PROBE_TIMEOUT_MS)\n`,
     );

@@ -1,0 +1,4 @@
+question_id,question_type,user_question_or_message,correct_answer,all_options,shared_context_id,end_index_in_shared_context
+smoke-bike,recall,What is my bike named?,(b),"(a) Larch, (b) Aspen, (c) Juniper, (d) Hemlock",fixture-bike,5
+smoke-kayak,recall,"What name did I give my kayak,
+and what is its ""call sign""?",(d),"(a) Heron, (b) Loon, (c) Tern, (d) Osprey",fixture-kayak,-1

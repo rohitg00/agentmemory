@@ -47,6 +47,7 @@ export async function runGraphIndexCommand(options: GraphIndexCommandOptions): P
     if (options.secret) headers.Authorization = `Bearer ${options.secret}`;
     if (command !== "status") headers["Content-Type"] = "application/json";
     const response = await fetch(`${options.base}/agentmemory/graph/index${command === "status" ? "" : `/${command}`}`, {
+      redirect: "error",
       method: command === "status" ? "GET" : "POST",
       headers,
       ...(command === "status" ? {} : { body: JSON.stringify({ allowLegacyScan }) }),

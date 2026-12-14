@@ -27,6 +27,7 @@ function redactPrivateBlocks(input) {
 	if (depth > 0) return `${out}[REDACTED]`;
 	return out + input.slice(cursor);
 }
+const JSON_CREDENTIAL_RE = /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
 const SECRET_PATTERN_SOURCES = [
 	/(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi,
 	/Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
@@ -51,6 +52,7 @@ function stripPrivateData(input) {
 function stripSecrets(input) {
 	let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), "[REDACTED_SECRET]");
 	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "$1[REDACTED_SECRET]@");
+	result = result.replace(JSON_CREDENTIAL_RE, "$1[REDACTED_SECRET]\"");
 	for (const source of SECRET_PATTERN_SOURCES) {
 		const pattern = new RegExp(source.source, source.flags);
 		result = result.replace(pattern, "[REDACTED_SECRET]");
@@ -244,6 +246,10 @@ async function main() {
 	const toolName = data.tool_name ?? data.toolName;
 	if (!shouldCaptureTool(toolName)) return;
 	const toolInput = data.tool_input ?? data.toolArgs;
+	const agent = {
+		...typeof data.agent_id === "string" && data.agent_id ? { agent_id: data.agent_id } : {},
+		...typeof data.agent_type === "string" && data.agent_type ? { agent_type: data.agent_type } : {}
+	};
 	const { imageData, cleanOutput } = extractImageData(toolOutput(data));
 	const cwd = hookCwd(data) || process.cwd();
 	const toolOutputText = truncateCaptureOutput(cleanOutput, captureOutputMax());
@@ -254,12 +260,14 @@ async function main() {
 		cwd,
 		timestamp: (/* @__PURE__ */ new Date()).toISOString(),
 		data: {
+			...agent,
 			tool_name: toolName,
 			tool_input: toolInput,
 			tool_output: toolOutputText,
 			...imageData ? { image_data: imageData } : {}
 		}
 	}, data, {
+		...agent,
 		tool_name: toolName,
 		tool_input: toolInput,
 		tool_output: toolOutputText,

@@ -1,0 +1,4 @@
+/rust/target/
+/rust/Cargo.lock
+/python/__pycache__/
+/go/agentmemory-handoff

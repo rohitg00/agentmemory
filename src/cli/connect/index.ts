@@ -234,7 +234,7 @@ function summarize(
   );
   if (wiredAny) {
     p.log.info(
-      "Next: install agentmemory's 17 skills into the same agent(s) so they know when to call the tools:\n  npx skills@1.7.1 add rohitg00/agentmemory -y",
+      "Install the memory skills for your connected agents\n  npx skills@1.7.1 add rohitg00/agentmemory -y",
     );
   }
 

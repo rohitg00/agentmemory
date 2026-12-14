@@ -9,21 +9,17 @@ The user wants a recap. Time window args: $ARGUMENTS
 
 ## Quick start
 
-```json
-memory_sessions { "project": "<current-project-id>", "limit": 30 }
+```text
+memory_sessions {"project":"app","limit":30}
 ```
 
-Then per surviving session: `memory_recall { "query": "<top concepts>", "project": "<current-project-id>", "limit": 3 }`.
-When an agent is requested, pass the same `agentId` to both calls.
-
-Expected output:
+For a session about refresh rotation, retrieve candidate highlights.
 
 ```text
-2026-06-07
-  7f3a9c2 · "Auth refresh rework" · 14 obs · completed
-    - [8] Rotate refresh tokens on every use
-3 sessions across 2 days, 41 observations.
+memory_recall {"query":"refresh rotation","project":"app","targetLayer":"observation","limit":3}
 ```
+
+Keep the same `agentId` when requested. Verify each returned `sessionId`.
 
 ## Why
 
@@ -40,10 +36,15 @@ a real answer, not a prompt to invent activity.
    unknown, match normalized `cwd` by directory boundary across pages before
    applying the time/count window. Sort by `startedAt` descending.
 3. Group survivors by local calendar date (YYYY-MM-DD).
-4. Per session list id (first 8), title or first prompt, observation count,
-   status. Obtain highlights with `memory_recall`, retaining project/agent scope,
-   and verify each result belongs to that session before including it.
-5. End with "N sessions across M days, K observations."
+4. Per session, include its short ID, time, status and `observationCount`.
+   Prefer `summary.title` when a structured summary exists. Report
+   `summary.keyDecisions` if available. Otherwise use a short, safe excerpt of
+   `firstPrompt` to identify the task. A prompt alone does not prove completion.
+5. Use `memory_recall` under the original project and agent filters for
+   highlights. Only attribute a hit to its returned session. Skip unrelated
+   results and disclose gaps when the selected window is incomplete.
+6. Total the sessions, local dates and observation counts for the covered
+   window only. Keep counts separate from the number of highlights shown.
 
 ## Anti-patterns
 
@@ -56,7 +57,7 @@ RIGHT: "No sessions in the last 7 days for this project."
 
 - Window parsed correctly from the argument.
 - Sessions filtered to the current project's cwd.
-- Highlights come from `memory_recall`, not paraphrase.
+- Highlights are supported by the session summary or a session-matched result.
 - Totals line reflects the actual counts shown.
 
 ## See also

@@ -24,7 +24,8 @@ import {
   llmOptInHint,
   parseEnvContent,
 } from "../config.js";
-import { DEFAULT_START_COMMAND, ENGINE_ONLY_DOCKER_GUIDE, engineOnlyFix, UNRECOGNIZED_DOCKER_NOTE, UNRECOGNIZED_SERVICE_FIX, type WorkerConnection } from "./worker-connection.js";
+import { stateStoreFix, stateStoreLabel, type StateStoreCheck } from "./state-store-check.js";
+import { DEFAULT_START_COMMAND, ENGINE_ONLY_DOCKER_GUIDE, engineOnlyFix, REDIRECT_FIX, UNRECOGNIZED_DOCKER_NOTE, UNRECOGNIZED_SERVICE_FIX, type WorkerConnection } from "./worker-connection.js";
 
 export type DiagnosticStatus = {
   ok: boolean;
@@ -100,6 +101,7 @@ export const DIAGNOSTIC_IDS = [
   "embedding-provider-not-chosen",
   "engine-version-mismatch",
   "worker-not-connected",
+  "state-store-not-persistent",
   "viewer-unreachable",
   "stale-pidfile",
   "env-placeholder-keys",
@@ -157,6 +159,7 @@ export type DoctorEffects = {
   iiiBinaryVersion: (binPath: string) => string | null;
   externalEngineRunning: () => Promise<boolean>;
   workerConnection: () => Promise<DoctorWorkerConnection>;
+  stateStore: () => Promise<StateStoreCheck | null>;
   /** Probe the viewer URL; true if it returns OK within timeoutMs. */
   viewerReachable: (timeoutMs?: number) => Promise<boolean>;
   /** Run init logic (copies .env.example). */
@@ -298,19 +301,18 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
         }
         const r = await effects.runIiiInstaller();
         if (!r.ok) return r;
-        // Best-effort restart: stop then start.
-        await effects.runStop();
+        const stopped = await effects.runStop();
+        if (!stopped.ok) return stopped;
         return effects.runStart();
       },
     },
     {
       id: "worker-not-connected",
-      message: "The server answers, but the agentmemory worker routes return 404.",
+      message: "The server answers, but the agentmemory worker could not be reached directly.",
       fixPreview: engineOnlyFix(),
       moreInfo:
-        "The REST port answers, but /agentmemory/livez and /agentmemory/health return 404. " +
-        "Only the agentmemory worker registers those routes, so the engine runs alone: status shows " +
-        "no version and no health, and the viewer is not served. Old Docker images from the legacy " +
+        "A redirect requires the final server address. If /agentmemory/livez and /agentmemory/health " +
+        "return 404, the engine may be running without the agentmemory worker. Old Docker images from the legacy " +
         "CLI Docker mode ran only the engine. Migration guide: " +
         ENGINE_ONLY_DOCKER_GUIDE,
       manualOnly: true,
@@ -318,6 +320,9 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
         const connection = await effects.workerConnection();
         const startCommand = ctx.startCommand ?? DEFAULT_START_COMMAND;
         const targetArgs = ctx.targetArgs ?? "";
+        if (connection === "redirected") {
+          return { ok: false, detail: "refused a redirect while checking worker health", manualFix: REDIRECT_FIX };
+        }
         if (connection === "engine-only") {
           return {
             ok: false,
@@ -343,6 +348,32 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
         return { ok: true };
       },
       fix: async (ctx) => ({ ok: false, message: engineOnlyFix(ctx.startCommand) }),
+    },
+    {
+      id: "state-store-not-persistent",
+      message: "The engine state store is not on disk, so memories will be lost on restart.",
+      fixPreview: "Export the memories, make the data directory writable, then stop and start agentmemory.",
+      moreInfo:
+        "agentmemory hands the iii state worker an absolute file_path under the data directory. " +
+        "If that path is missing from the Worker Compose file, is relative, or never appears on disk " +
+        "after the engine has had time to flush, the engine is keeping memories in RAM only and a " +
+        "restart loses them (issue #913).",
+      manualOnly: true,
+      check: async (ctx) => {
+        const store = await effects.stateStore();
+        if (!store) return { ok: true, detail: "not a managed local engine" };
+        if (store.ok) return { ok: true, detail: stateStoreLabel(store) };
+        return {
+          ok: false,
+          detail: store.problem,
+          manualFix: stateStoreFix(store, {
+            baseUrl: ctx.baseUrl,
+            targetArgs: ctx.targetArgs ?? "",
+            startCommand: ctx.startCommand ?? DEFAULT_START_COMMAND,
+          }),
+        };
+      },
+      fix: async () => ({ ok: false, message: "Follow the manual steps above." }),
     },
     {
       id: "viewer-unreachable",

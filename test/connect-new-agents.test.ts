@@ -7,6 +7,8 @@ import { join } from "node:path";
 // the canonical MCP block (npx @agentmemory/mcp + env defaults) into
 // the agent's documented config path.
 
+const EXPECTED_MCP_COMMAND = process.platform === "win32" ? "cmd" : "npx";
+
 function freshHome(): string {
   return mkdtempSync(join(tmpdir(), "am-connect-"));
 }
@@ -45,7 +47,7 @@ describe("connect: Qwen Code", () => {
     const cfg = JSON.parse(
       readFileSync(join(home, ".qwen", "settings.json"), "utf-8"),
     );
-    expect(cfg.mcpServers.agentmemory.command).toBe("npx");
+    expect(cfg.mcpServers.agentmemory.command).toBe(EXPECTED_MCP_COMMAND);
     expect(cfg.mcpServers.agentmemory.args).toContain("@agentmemory/mcp");
     expect(cfg.mcpServers.agentmemory.env.AGENTMEMORY_URL).toMatch(
       /\$\{AGENTMEMORY_URL:-/,
@@ -60,6 +62,7 @@ describe("connect: Antigravity", () => {
   let home: string;
   const ORIG = process.env["HOME"];
   const ORIG_USERPROFILE = process.env["USERPROFILE"];
+  const ORIG_APPDATA = process.env["APPDATA"];
   beforeEach(() => {
     home = freshHome();
     vi.resetModules();
@@ -68,18 +71,23 @@ describe("connect: Antigravity", () => {
     // adapter.detect()/install() resolve the real user's home directory
     // instead of the isolated temp one.
     process.env["USERPROFILE"] = home;
+    process.env["APPDATA"] = join(home, "AppData", "Roaming");
   });
   afterEach(() => {
     process.env["HOME"] = ORIG;
     if (ORIG_USERPROFILE === undefined) delete process.env["USERPROFILE"];
     else process.env["USERPROFILE"] = ORIG_USERPROFILE;
+    if (ORIG_APPDATA === undefined) delete process.env["APPDATA"];
+    else process.env["APPDATA"] = ORIG_APPDATA;
     rmSync(home, { recursive: true, force: true });
   });
 
   it.each(["antigravity", "antigravity-ide", "legacy"])("detects %s and writes the shared config while preserving other servers", async (surface) => {
     const legacyDir = platform() === "darwin"
       ? join(home, "Library", "Application Support", "Antigravity", "User")
-      : join(home, ".config", "Antigravity", "User");
+      : platform() === "win32"
+        ? join(home, "AppData", "Roaming", "Antigravity", "User")
+        : join(home, ".config", "Antigravity", "User");
     mkdirSync(surface === "legacy" ? legacyDir : join(home, ".gemini", surface), { recursive: true });
     const configDir = join(home, ".gemini", "config");
     mkdirSync(configDir, { recursive: true });
@@ -91,7 +99,7 @@ describe("connect: Antigravity", () => {
     const cfg = JSON.parse(
       readFileSync(join(configDir, "mcp_config.json"), "utf-8"),
     );
-    expect(cfg.mcpServers.agentmemory.command).toBe("npx");
+    expect(cfg.mcpServers.agentmemory.command).toBe(EXPECTED_MCP_COMMAND);
     expect(cfg.mcpServers.existing).toEqual({ command: "custom" });
     expect(existsSync(join(legacyDir, "mcp_config.json"))).toBe(false);
     expect(JSON.parse(readFileSync(join(configDir, "hooks.json"), "utf8")).agentmemory.enabled).toBe(true);
@@ -133,7 +141,7 @@ describe("connect: Kiro", () => {
     const cfgPath = join(home, ".kiro", "settings", "mcp.json");
     expect(existsSync(cfgPath)).toBe(true);
     const cfg = JSON.parse(readFileSync(cfgPath, "utf-8"));
-    expect(cfg.mcpServers.agentmemory.command).toBe("npx");
+    expect(cfg.mcpServers.agentmemory.command).toBe(EXPECTED_MCP_COMMAND);
     expect(cfg.mcpServers.agentmemory.args).toContain("@agentmemory/mcp");
   });
 });
@@ -172,7 +180,7 @@ describe("connect: Warp", () => {
     const cfgPath = join(home, ".warp", ".mcp.json");
     expect(existsSync(cfgPath)).toBe(true);
     const cfg = JSON.parse(readFileSync(cfgPath, "utf-8"));
-    expect(cfg.mcpServers.agentmemory.command).toBe("npx");
+    expect(cfg.mcpServers.agentmemory.command).toBe(EXPECTED_MCP_COMMAND);
     expect(cfg.mcpServers.agentmemory.args).toContain("@agentmemory/mcp");
     expect(cfg.mcpServers.agentmemory.env.AGENTMEMORY_URL).toMatch(
       /\$\{AGENTMEMORY_URL:-/,
@@ -216,7 +224,7 @@ describe("connect: Cline", () => {
     const cfg = JSON.parse(
       readFileSync(join(home, ".cline", "data", "settings", "cline_mcp_settings.json"), "utf-8"),
     );
-    expect(cfg.mcpServers.agentmemory.command).toBe("npx");
+    expect(cfg.mcpServers.agentmemory.command).toBe(EXPECTED_MCP_COMMAND);
     expect(cfg.mcpServers.agentmemory.args).toContain("@agentmemory/mcp");
     expect(existsSync(join(home, ".cline", "mcp.json"))).toBe(false);
   });
@@ -306,7 +314,7 @@ describe("connect: Droid (Factory.ai)", () => {
     const cfg = JSON.parse(
       readFileSync(join(home, ".factory", "mcp.json"), "utf-8"),
     );
-    expect(cfg.mcpServers.agentmemory.command).toBe("npx");
+    expect(cfg.mcpServers.agentmemory.command).toBe(EXPECTED_MCP_COMMAND);
     expect(cfg.mcpServers.agentmemory.args).toContain("@agentmemory/mcp");
     // Droid requires `type` per its documented schema
     expect(cfg.mcpServers.agentmemory.type).toBe("stdio");
@@ -360,6 +368,7 @@ describe("connect: Zed", () => {
   let home: string;
   const ORIG = process.env["HOME"];
   const ORIG_USERPROFILE = process.env["USERPROFILE"];
+  const ORIG_APPDATA = process.env["APPDATA"];
   beforeEach(() => {
     home = freshHome();
     vi.resetModules();
@@ -368,13 +377,22 @@ describe("connect: Zed", () => {
     // adapter.detect()/install() resolve the real user's home directory
     // instead of the isolated temp one.
     process.env["USERPROFILE"] = home;
+    process.env["APPDATA"] = join(home, "AppData", "Roaming");
   });
   afterEach(() => {
     process.env["HOME"] = ORIG;
     if (ORIG_USERPROFILE === undefined) delete process.env["USERPROFILE"];
     else process.env["USERPROFILE"] = ORIG_USERPROFILE;
+    if (ORIG_APPDATA === undefined) delete process.env["APPDATA"];
+    else process.env["APPDATA"] = ORIG_APPDATA;
     rmSync(home, { recursive: true, force: true });
   });
+
+  function zedDir(): string {
+    return platform() === "win32"
+      ? join(home, "AppData", "Roaming", "Zed")
+      : join(home, ".config", "zed");
+  }
 
   it("does not detect when ~/.config/zed/ is absent", async () => {
     const { adapter } = await import("../src/cli/connect/zed.js");
@@ -382,15 +400,15 @@ describe("connect: Zed", () => {
   });
 
   it("writes context_servers.agentmemory to ~/.config/zed/settings.json", async () => {
-    mkdirSync(join(home, ".config", "zed"), { recursive: true });
+    mkdirSync(zedDir(), { recursive: true });
     const { adapter } = await import("../src/cli/connect/zed.js");
     expect(adapter.detect()).toBe(true);
     const result = await adapter.install({ dryRun: false, force: false });
     expect(result.kind).toBe("installed");
     const cfg = JSON.parse(
-      readFileSync(join(home, ".config", "zed", "settings.json"), "utf-8"),
+      readFileSync(join(zedDir(), "settings.json"), "utf-8"),
     );
-    expect(cfg.context_servers.agentmemory.command).toBe("npx");
+    expect(cfg.context_servers.agentmemory.command).toBe(EXPECTED_MCP_COMMAND);
     expect(cfg.context_servers.agentmemory.args).toContain("@agentmemory/mcp");
     expect(cfg.mcpServers).toBeUndefined();
   });
@@ -454,7 +472,7 @@ describe("connect: Continue.dev", () => {
     const entry = cfg.mcpServers.find(
       (s: { name: string }) => s.name === "agentmemory",
     );
-    expect(entry.command).toBe("npx");
+    expect(entry.command).toBe(EXPECTED_MCP_COMMAND);
     expect(entry.args).toContain("@agentmemory/mcp");
   });
 

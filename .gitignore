@@ -29,6 +29,17 @@ integrations/hermes/__pycache__/
 eval/reports/
 # LongMemEval download is 278MB; fetched on demand
 eval/data/longmemeval/
+# LoCoMo download is fetched on demand at its pinned revision
+eval/data/locomo/
+# MemoryAgentBench files and evaluator runtime are fetched on demand
+eval/data/memoryagentbench/
+# BEAM parquet downloads are fetched on demand at pinned revisions
+eval/data/beam/
+# PersonaMem downloads are verified against per-split pins
+eval/data/personamem/
+eval/data/dolphinbench/
+eval/data/enterpriseragbench/
+eval/data/atmbench/
 
 benchmark/results/capture-costs-*
 

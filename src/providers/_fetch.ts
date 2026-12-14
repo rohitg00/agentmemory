@@ -1,4 +1,26 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { getEnvVar } from "../config.js";
+
+const callerDeadline = new AsyncLocalStorage<number>();
+
+export function withLlmDeadline<T>(deadline: number, work: () => Promise<T>): Promise<T> {
+  const outer = callerDeadline.getStore();
+  return callerDeadline.run(outer === undefined ? deadline : Math.min(outer, deadline), work);
+}
+
+export function llmCallerDeadline(): number | undefined {
+  return callerDeadline.getStore();
+}
+
+const fallbackPending = new AsyncLocalStorage<boolean>();
+
+export function withFallbackPending<T>(pending: boolean, work: () => Promise<T>): Promise<T> {
+  return fallbackPending.run(pending, work);
+}
+
+export function llmFallbackPending(): boolean {
+  return fallbackPending.getStore() === true;
+}
 
 // Bounded retry for transient rate-limit / unavailable responses. Attempts is
 // total tries (initial + retries). Retries are bounded by a TOTAL elapsed
@@ -54,19 +76,22 @@ function parseRetryAfter(header: string | null): number | undefined {
   return undefined;
 }
 
+export function llmTimeoutBudgetMs(timeoutMs?: number): number {
+  const parsed =
+    timeoutMs ??
+    Number.parseInt(getEnvVar("AGENTMEMORY_LLM_TIMEOUT_MS") ?? "60000", 10);
+  const ms = Number.isFinite(parsed) && parsed > 0 ? parsed : 60000;
+  return Math.min(ms, HARD_BUDGET_CAP_MS);
+}
+
 export async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs?: number,
 ): Promise<Response> {
-  const parsed =
-    timeoutMs ??
-    Number.parseInt(getEnvVar("AGENTMEMORY_LLM_TIMEOUT_MS") ?? "60000", 10);
-  const ms = Number.isFinite(parsed) && parsed > 0 ? parsed : 60000;
-
   // The caller's timeout is the TOTAL budget for all attempts + sleeps, hard
   // capped so we never approach the iii invocation timeout.
-  const budgetMs = Math.min(ms, HARD_BUDGET_CAP_MS);
+  const budgetMs = llmTimeoutBudgetMs(timeoutMs);
   const start = Date.now();
   // Fetch resolves at headers. Keep this same signal alive through retries
   // and the caller's response-body reads, including non-success responses.

@@ -1,7 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import { SITE_URL } from "@/lib/site";
+import { SITE_ICON, SITE_URL } from "@/lib/site";
+import { SITE_DESCRIPTION as description, homeOpenGraph } from "@/lib/seo";
 
 const sans = Geist({
   subsets: ["latin"],
@@ -15,9 +16,6 @@ const mono = Geist_Mono({
   display: "swap",
 });
 
-const description =
-  "Persistent memory for AI coding agents. agentmemory captures what your agent did, keeps it on your machine, and hands the right context back in the next session. Open source, Apache-2.0.";
-
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
@@ -27,16 +25,10 @@ export const metadata: Metadata = {
   description,
   alternates: { canonical: "/" },
   icons: {
-    icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
-    apple: "/icon.svg",
+    icon: [{ url: SITE_ICON, type: "image/svg+xml" }],
+    apple: SITE_ICON,
   },
-  openGraph: {
-    title: "agentmemory",
-    description,
-    type: "website",
-    url: "/",
-    siteName: "agentmemory",
-  },
+  openGraph: homeOpenGraph(),
   twitter: {
     card: "summary_large_image",
     title: "agentmemory",
@@ -46,8 +38,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#fafafa" },
-    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
+    { media: "(prefers-color-scheme: light)", color: "#faf9f6" },
+    { media: "(prefers-color-scheme: dark)", color: "#181917" },
   ],
   width: "device-width",
   initialScale: 1,
@@ -61,6 +53,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
         <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />
+        <link rel="api-catalog" href="/.well-known/api-catalog" />
       </head>
       <body>{children}</body>
     </html>

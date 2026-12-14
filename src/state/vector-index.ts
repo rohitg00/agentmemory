@@ -101,6 +101,7 @@ export class VectorIndex {
     limit = 20,
     targetLayer: SearchLayer = "all",
     resolveLayer?: SearchLayerResolver,
+    accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
     const results: Array<{
       obsId: string;
@@ -110,6 +111,7 @@ export class VectorIndex {
     let minScore = -Infinity;
 
     for (const [obsId, entry] of this.vectors) {
+      if (accepts && !accepts(obsId)) continue;
       if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, resolveLayer?.(obsId, entry.sessionId))) continue;
       const score = cosineSimilarity(query, entry.embedding);
       if (results.length < limit) {

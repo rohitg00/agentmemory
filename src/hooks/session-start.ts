@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { contextInjectionEnabled, hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
 
 // Inlined from ./sdk-guard so each hook bundles to a single self-contained
@@ -9,8 +9,6 @@ function isSdkChildContext(payload: unknown): boolean {
   if (!payload || typeof payload !== "object") return false;
   return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
 }
-
-const INJECT_CONTEXT = process.env["AGENTMEMORY_INJECT_CONTEXT"] === "true";
 
 const ENDPOINT = resolveHookEndpoint();
 const REST_URL = ENDPOINT.url;
@@ -86,11 +84,12 @@ async function main() {
     body: JSON.stringify({ sessionId, project, cwd }),
   };
 
-  if (!INJECT_CONTEXT) {
+  if (!contextInjectionEnabled()) {
     // Pure telemetry path: caller never reads the response, so don't
     // block on it. AbortSignal.timeout caps the wait the event loop
     // gives the pending socket before exit.
     fetch(url, {
+      redirect: "error",
       ...init,
       signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
     }).catch(() => {});
@@ -99,6 +98,7 @@ async function main() {
 
   try {
     const res = await fetch(url, {
+      redirect: "error",
       ...init,
       signal: AbortSignal.timeout(INJECT_TIMEOUT_MS),
     });

@@ -4,6 +4,7 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerCrystallizeFunction } from "../src/functions/crystallize.js";
 import type { Action, Crystal, MemoryProvider } from "../src/types.js";
 
@@ -297,6 +298,21 @@ describe("Crystallize Functions", () => {
       expect(result.success).toBe(true);
       expect(result.crystals.length).toBe(1);
       expect(result.crystals[0].id).toBe("crys_2");
+    });
+
+    it("looks up a linked crystal directly and keeps the project and session filters", async () => {
+      registerApiTriggers(sdk as never, kv as never, "test-bearer");
+      const list = vi.spyOn(kv, "list");
+      const lookup = (query_params: Record<string, string>, bearer = "test-bearer") =>
+        sdk.trigger("api::crystal-list", { headers: { authorization: "Bearer " + bearer }, query_params });
+      const query = { crystalId: "crys_1", limit: "1", project: "alpha", sessionId: "sess_a" };
+      expect(await lookup(query)).toMatchObject({ status_code: 200, body: { crystals: [{ id: "crys_1" }] } });
+      for (const change of [{ crystalId: "missing" }, { project: "beta" }, { sessionId: "sess_b" }]) {
+        expect(await lookup({ ...query, ...change })).toMatchObject({ status_code: 200, body: { crystals: [] } });
+      }
+      expect(await lookup({ crystalId: " " })).toMatchObject({ status_code: 400 });
+      expect(await lookup(query, "wrong")).toMatchObject({ status_code: 401 });
+      expect(list).not.toHaveBeenCalled();
     });
 
     it("respects limit", async () => {

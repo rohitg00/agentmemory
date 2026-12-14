@@ -61,8 +61,10 @@ describe("MCP shim crash diagnostics", () => {
     const dataDir = tempDir();
     const result = await runFixture(`setTimeout(() => { throw new Error("boom-sync"); }, 0);`, dataDir);
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("fatal");
-    expect(result.stderr).toContain("boom-sync");
+    if (!stderrWriteMayBlock(process.platform, false)) {
+      expect(result.stderr).toContain("fatal");
+      expect(result.stderr).toContain("boom-sync");
+    }
     const log = readFileSync(join(dataDir, "mcp-crash.log"), "utf8");
     expect(log).toContain("uncaughtException: Error: boom-sync");
   }, 90_000);
@@ -87,7 +89,7 @@ describe("MCP shim crash diagnostics", () => {
         `installCrashHandlers({ persist: () => kv.persist() });`,
     );
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("boom-after-save");
+    if (!stderrWriteMayBlock(process.platform, false)) expect(result.stderr).toContain("boom-after-save");
     const saved = JSON.parse(readFileSync(storePath, "utf8"));
     expect(saved["mem:memories"]["m1"].content).toBe("kept across the crash");
   }, 90_000);

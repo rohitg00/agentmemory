@@ -32,7 +32,18 @@ describe("viewer lists sort newest first", () => {
   });
 
   it("memories fall back from updatedAt to createdAt and sessions sort on startedAt", () => {
-    expect(extractFunction("memoryRows")).toMatch(/sortByTimeDesc\([\s\S]*?\['updatedAt', 'createdAt'\]\)/);
+    const memories = new Function("entityList", "state", "memoryMatchesFilters", `
+      ${extractFunction("sortByTimeDesc")}
+      ${extractFunction("latestMemories")}
+      ${extractFunction("memoryRows")}
+      return memoryRows().map(row => row.id);
+    `);
+    const rows = [
+      { id: "first", createdAt: "2026-01-01" },
+      { id: "edited", createdAt: "2025-11-01", updatedAt: "2026-03-01" },
+      { id: "old-version", createdAt: "2026-04-01", isLatest: false },
+    ];
+    expect(memories(() => rows, { memories: {} }, () => true)).toEqual(["edited", "first"]);
     expect(extractFunction("sessionRows")).toMatch(/sortByTimeDesc\(entityList\('session'\)[\s\S]*?\['startedAt'\]\)/);
   });
 });

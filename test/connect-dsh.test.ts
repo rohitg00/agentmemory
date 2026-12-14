@@ -19,6 +19,8 @@ function freshHome(): string {
   return mkdtempSync(join(tmpdir(), "am-dsh-"));
 }
 
+const EXPECTED_MCP_COMMAND = process.platform === "win32" ? "cmd" : "npx";
+
 describe("connect: DeepSeek Harness", () => {
   let home: string;
   const ORIG_HOME = process.env["HOME"];
@@ -267,7 +269,7 @@ describe("connect: DeepSeek Harness", () => {
     expect(rows[0]).toEqual(emptyOperation);
     expect(rows[1].before).toBe("assistant");
     expect(rows[1].insert).toHaveLength(1);
-    expect(rows[1].insert[0].config.command).toBe("npx");
+    expect(rows[1].insert[0].config.command).toBe(EXPECTED_MCP_COMMAND);
   });
 
   it("dry-run mutates nothing", async () => {

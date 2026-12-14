@@ -5,8 +5,9 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { arch, homedir, platform, tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const options = { out: null, tarball: null, keep: false };
@@ -130,9 +131,9 @@ const getJson = (path) => new Promise((resolvePromise, reject) => {
   }).on("error", reject).on("timeout", function () { this.destroy(new Error("timeout")); });
 });
 
-async function startWorker() {
+async function startWorker(cwd = root) {
   worker = spawn(nodeBase, [artifactCli, "--port", "3911", "--data-dir", dataDir], {
-    env: baseEnv(), cwd: root, detached: !isWindows, stdio: ["ignore", "pipe", "pipe"],
+    env: baseEnv(), cwd, detached: !isWindows, stdio: ["ignore", "pipe", "pipe"],
   });
   children.add(worker);
   worker.text = "";
@@ -149,6 +150,25 @@ async function startWorker() {
     await sleep(2000);
   }
 }
+
+async function api(method, path, body) {
+  const secret = readFileSync(join(dataDir, "secret"), "utf8").trim();
+  const res = await fetch(`http://127.0.0.1:3911/agentmemory${path}`, {
+    method,
+    headers: { authorization: `Bearer ${secret}`, ...(body ? { "content-type": "application/json" } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  return { status: res.status, text, json };
+}
+
+const stateStorePath = join(dataDir, "state_store.db");
+const foreignCwd = isWindows && process.env.SystemRoot ? join(process.env.SystemRoot, "System32") : join(root, "foreign-cwd");
+const foreignDataBefore = existsSync(join(foreignCwd, "data"));
+let savedMemory = null;
 
 function cli(...args) {
   return run(nodeBase, [artifactCli, ...args], { env: baseEnv(), cwd: root });
@@ -264,6 +284,32 @@ await step("status lists workers", async () => {
   }
   return { cliStatus: res.status };
 });
+await step("state store is absolute and written to disk", async () => {
+  const compose = parse(readFileSync(join(dataDir, "compose", "worker-compose.yaml"), "utf8"));
+  const adapter = compose?.containers?.state?.config_override?.adapter;
+  assert.equal(adapter?.name, "kv", `state adapter is ${JSON.stringify(adapter)}`);
+  assert.equal(adapter.config?.store_method, "file_based", `state store_method is ${adapter.config?.store_method}`);
+  const filePath = adapter.config?.file_path;
+  assert(isWindows ? win32.isAbsolute(filePath) : isAbsolute(filePath), `state file_path is not absolute: ${filePath}`);
+  assert.equal(resolve(filePath), resolve(stateStorePath), `state file_path ${filePath} is outside the data dir`);
+  const marker = `windows-smoke-persistence-${Date.now()}`;
+  const saved = await api("POST", "/remember", { content: `Release gate persistence marker ${marker}`, type: "fact" });
+  assert.equal(saved.status, 201, `remember returned ${saved.status}: ${saved.text.slice(0, 400)}`);
+  savedMemory = { id: saved.json?.memory?.id, marker };
+  assert(savedMemory.id, `remember returned no memory id: ${saved.text.slice(0, 400)}`);
+  const t0 = Date.now();
+  while (!existsSync(stateStorePath)) {
+    if (Date.now() - t0 > 30_000) throw new Error(`state store never appeared at ${stateStorePath}; the engine is not persisting to disk`);
+    await sleep(500);
+  }
+  const res = cli("status", "--port", "3911");
+  const listing = res.stdout + res.stderr;
+  writeFileSync(join(out, "status-state-store.txt"), listing);
+  assert.equal(res.status, 0, `status exited ${res.status}:\n${listing.slice(-1200)}`);
+  assert(!listing.includes("State store is not persistent"), `status flagged the state store:\n${listing.slice(-1200)}`);
+  assert(listing.replace(/[│\s]/g, "").includes(`Statestore:${filePath.replace(/\s/g, "")}`), `status does not report the state store path:\n${listing.slice(-1200)}`);
+  return { filePath, memoryId: savedMemory.id, flushedMs: Date.now() - t0 };
+});
 await step("second start does not lose project ownership", async () => {
   const res = spawnSync(nodeBase, [artifactCli, "--port", "3911", "--data-dir", dataDir], {
     encoding: "utf8", env: baseEnv(), cwd: root, timeout: 60_000,
@@ -295,7 +341,18 @@ await step("demo stops its Compose runtime", () => {
   assert.equal(leftovers.length, 0, `demo left processes: ${leftovers.join(",")}`);
   return { leftovers: leftovers.length };
 });
-await step("restart reaches livez", async () => startWorker());
+await step("restart from a foreign working directory reaches livez", async () => {
+  mkdirSync(foreignCwd, { recursive: true });
+  return { cwd: foreignCwd, ...(await startWorker(foreignCwd)) };
+});
+await step("memory survives the restart", async () => {
+  assert(savedMemory, "no memory was saved before the restart");
+  const res = await api("GET", `/memories/${encodeURIComponent(savedMemory.id)}`);
+  assert.equal(res.status, 200, `memory ${savedMemory.id} is gone after restart (${res.status}): ${res.text.slice(0, 400)}`);
+  assert(res.text.includes(savedMemory.marker), `restored memory lost its content: ${res.text.slice(0, 400)}`);
+  if (!foreignDataBefore) assert(!existsSync(join(foreignCwd, "data")), `the engine created a relative data directory in ${foreignCwd}`);
+  return { memoryId: savedMemory.id };
+});
 await step("final stop", async () => {
   const stop = cli("stop", "--port", "3911");
   assert.equal(stop.status, 0, `final stop failed: ${(stop.stdout + stop.stderr).slice(-400)}`);

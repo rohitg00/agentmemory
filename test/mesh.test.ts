@@ -4,6 +4,14 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock("node:dns/promises", () => ({
+  lookup: async (host: string, options?: { all?: boolean }) => {
+    const addresses = [{ address: "203.0.113.10", family: 4 }];
+    if (host === "mixed.example.com") addresses.push({ address: "10.0.0.1", family: 4 });
+    return options?.all ? addresses : addresses[0];
+  },
+}));
+
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { KV } from "../src/state/schema.js";
 import type {
@@ -84,6 +92,16 @@ describe("Mesh Functions", () => {
 
       const peers = await kv.list<MeshPeer>("mem:mesh");
       expect(peers.length).toBe(1);
+    });
+
+    it("rejects a peer when any resolved address is private", async () => {
+      const result = await sdk.trigger("mem::mesh-register", {
+        url: "https://mixed.example.com",
+        name: "mixed-peer",
+      });
+
+      expect(result).toMatchObject({ success: false, error: expect.stringContaining("private/local address") });
+      expect(await kv.list(KV.mesh)).toEqual([]);
     });
 
     it("uses expanded default sharedScopes when not provided", async () => {

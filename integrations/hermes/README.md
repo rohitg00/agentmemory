@@ -47,11 +47,10 @@ URL precedence is the active Hermes scope's `AGENTMEMORY_URL`, the active home's
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AGENTMEMORY_URL` | `http://localhost:3111` | HTTP or HTTPS backend endpoint |
+| `AGENTMEMORY_URL` | `http://localhost:3111` | HTTPS backend endpoint or HTTP on loopback |
 | `AGENTMEMORY_SECRET` | Unset | Bearer credential resolved by Hermes |
 | `AGENTMEMORY_PROJECT_NAME` | Active workspace's repository or directory name | Explicit project scope |
 | `AGENTMEMORY_AGENT_ID` | Derived from the Hermes home and author | Deliberate shared identity override |
-| `AGENTMEMORY_REQUIRE_HTTPS` | Off | Process policy: refuse bearer authentication over remote plaintext HTTP |
 
 The default `agentId` is a deterministic hash of the canonical Hermes home and the local or gateway-author identity. Backend session IDs also include that identity, so equal Hermes session IDs in separate profiles or gateway authors do not collide. New sessions and restarts under the same profile retain the same default identity. Moving a profile to another directory creates a new default scope.
 
@@ -59,7 +58,7 @@ Hermes supplies the active workspace as `cwd` when available. The provider other
 
 Native `memory_save`, `memory_recall`, and `memory_search` default to the current project and identity. They accept explicit `project` and `agentId` arguments for a deliberately selected scope; wildcard identities are rejected. `AGENTMEMORY_AGENT_ID` can deliberately share an identity across profiles. These filters are application-level scope, not separate server credentials or a replacement for access control. Legacy unscoped records are not automatically included in native recall.
 
-Remote plaintext HTTP emits a warning unless HTTPS is required. Redirects are refused. Authentication failures and unavailable servers return errors, never an empty successful recall result or a save into a fallback store.
+Hermes requires HTTPS for remote connections, even without a token. Use HTTP only on loopback (`localhost`, `127.0.0.0/8` or `::1`). The provider refuses redirects. Authentication failures and unavailable servers return errors, never an empty successful recall result or a save into a fallback store.
 
 ## Lifecycle and limits
 
@@ -73,7 +72,7 @@ The names below are Hermes memory provider methods, not plugin hooks. The provid
 - `on_pre_compress` returns bounded, scoped recall without changing the transcript.
 - `on_memory_write` mirrors native add and replacement content.
 
-Capture retains up to 500 user characters and 2,000 assistant characters per turn. It does not capture individual tool executions. Automatic recall and compression context exclude project-wide lessons because those records do not carry the provider's author scope.
+Capture retains up to 500 user characters and 2,000 assistant characters per turn. It does not capture individual tool executions. Automatic recall, compression context, and the native `memory_recall` and `memory_search` tools exclude project-wide lessons because those records do not carry the provider's author scope. Lesson recall needs the MCP connection described below.
 
 Native replacement evolves a record only when Hermes supplies its full `previous_content` and the provider has the exact backend ID from its own earlier write. A profile-local ownership file, keyed by endpoint, project, and identity, preserves that mapping across restarts. If another client has already evolved the record, the server rejects the conflict. Older notifications without previous-content identity save the replacement and report that the earlier record could not be superseded. Removing a native Hermes entry does not delete AgentMemory records; use an explicit AgentMemory deletion tool with verified record IDs.
 

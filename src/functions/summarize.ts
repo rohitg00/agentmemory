@@ -19,6 +19,7 @@ import { SummaryOutputSchema } from "../eval/schemas.js";
 import { validateOutput } from "../eval/validator.js";
 import { scoreSummary } from "../eval/quality.js";
 import { isNoopProvider } from "../providers/noop.js";
+import { withLlmDeadline } from "../providers/_fetch.js";
 import type { MetricsStore } from "../eval/metrics-store.js";
 import { safeAudit } from "./audit.js";
 import { logger } from "../logger.js";
@@ -324,7 +325,7 @@ export function registerSummarizeFunction(
           if (remaining <= 0) throw new Error("summary_timeout");
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            return await Promise.race([provider.summarize(system, prompt), new Promise<never>((_, reject) => {
+            return await Promise.race([withLlmDeadline(startMs + timeoutMs, () => provider.summarize(system, prompt)), new Promise<never>((_, reject) => {
               timer = setTimeout(() => reject(new Error("summary_timeout")), remaining);
             })]);
           } finally { clearTimeout(timer); }

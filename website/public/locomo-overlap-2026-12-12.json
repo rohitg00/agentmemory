@@ -1,0 +1,315 @@
+{
+  "date": "2026-12-12",
+  "revision": "b1bf403b4a255fe4e617e3639e28fa17106edd61",
+  "scoresSha256": "8e1548702055b3e18c4001ba381fb9bbc6a7c922c5eaede9a00f92218f719c0c",
+  "questions": 1531,
+  "description": "For each cutoff, the count is the number of LoCoMo questions where exactly the listed systems retrieved all annotated turns. An empty list means no system did. Original order, AgentMemory hybrid, local configurations only.",
+  "cutoffs": {
+    "short": "First 400 tokens",
+    "long": "First 1200 tokens",
+    "five": "First five results"
+  },
+  "systems": [
+    "AgentMemory",
+    "Mem0",
+    "LangGraph",
+    "Supermemory",
+    "Hindsight"
+  ],
+  "patterns": [
+    {
+      "covered": [
+        "AgentMemory",
+        "Mem0",
+        "LangGraph",
+        "Supermemory",
+        "Hindsight"
+      ],
+      "long": 719,
+      "short": 395,
+      "five": 217
+    },
+    {
+      "covered": [],
+      "long": 255,
+      "short": 393,
+      "five": 509
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "Mem0",
+        "LangGraph",
+        "Supermemory"
+      ],
+      "long": 105,
+      "short": 234,
+      "five": 281
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "LangGraph",
+        "Supermemory"
+      ],
+      "long": 62,
+      "short": 80,
+      "five": 49
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "Mem0",
+        "Hindsight"
+      ],
+      "long": 58,
+      "short": 36,
+      "five": 27
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "Mem0",
+        "LangGraph",
+        "Hindsight"
+      ],
+      "long": 50,
+      "short": 20,
+      "five": 12
+    },
+    {
+      "covered": [
+        "AgentMemory"
+      ],
+      "long": 42,
+      "short": 47,
+      "five": 64
+    },
+    {
+      "covered": [
+        "Mem0",
+        "LangGraph",
+        "Supermemory",
+        "Hindsight"
+      ],
+      "long": 30,
+      "short": 12,
+      "five": 18
+    },
+    {
+      "covered": [
+        "Mem0"
+      ],
+      "long": 25,
+      "short": 61,
+      "five": 87
+    },
+    {
+      "covered": [
+        "LangGraph",
+        "Supermemory"
+      ],
+      "long": 24,
+      "short": 30,
+      "five": 34
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "Mem0"
+      ],
+      "long": 24,
+      "short": 61,
+      "five": 83
+    },
+    {
+      "covered": [
+        "Mem0",
+        "LangGraph",
+        "Supermemory"
+      ],
+      "long": 24,
+      "short": 32,
+      "five": 35
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "LangGraph",
+        "Supermemory",
+        "Hindsight"
+      ],
+      "long": 22,
+      "short": 7,
+      "five": 3
+    },
+    {
+      "covered": [
+        "Mem0",
+        "Hindsight"
+      ],
+      "long": 19,
+      "short": 20,
+      "five": 25
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "Mem0",
+        "Supermemory",
+        "Hindsight"
+      ],
+      "long": 11,
+      "short": 11,
+      "five": 4
+    },
+    {
+      "covered": [
+        "Hindsight"
+      ],
+      "long": 8,
+      "short": 19,
+      "five": 19
+    },
+    {
+      "covered": [
+        "Supermemory",
+        "Hindsight"
+      ],
+      "long": 8,
+      "short": 15,
+      "five": 9
+    },
+    {
+      "covered": [
+        "Supermemory"
+      ],
+      "long": 8,
+      "short": 13,
+      "five": 9
+    },
+    {
+      "covered": [
+        "Mem0",
+        "Supermemory",
+        "Hindsight"
+      ],
+      "long": 7,
+      "short": 11,
+      "five": 6
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "Supermemory",
+        "Hindsight"
+      ],
+      "long": 7,
+      "short": 3,
+      "five": 4
+    },
+    {
+      "covered": [
+        "LangGraph",
+        "Supermemory",
+        "Hindsight"
+      ],
+      "long": 6,
+      "short": 2,
+      "five": 1
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "Mem0",
+        "LangGraph"
+      ],
+      "long": 4,
+      "short": 14,
+      "five": 15
+    },
+    {
+      "covered": [
+        "Mem0",
+        "LangGraph",
+        "Hindsight"
+      ],
+      "long": 4,
+      "short": 1,
+      "five": 1
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "LangGraph"
+      ],
+      "long": 2,
+      "short": 2,
+      "five": 1
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "Hindsight"
+      ],
+      "long": 2,
+      "short": 3,
+      "five": 4
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "Supermemory"
+      ],
+      "long": 2,
+      "short": 1,
+      "five": 1
+    },
+    {
+      "covered": [
+        "LangGraph"
+      ],
+      "long": 1,
+      "short": 2,
+      "five": 2
+    },
+    {
+      "covered": [
+        "Mem0",
+        "LangGraph"
+      ],
+      "long": 1,
+      "short": 2,
+      "five": 2
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "LangGraph",
+        "Hindsight"
+      ],
+      "long": 1,
+      "short": 0,
+      "five": 0
+    },
+    {
+      "covered": [
+        "AgentMemory",
+        "Mem0",
+        "Supermemory"
+      ],
+      "long": 0,
+      "short": 3,
+      "five": 5
+    },
+    {
+      "covered": [
+        "Mem0",
+        "Supermemory"
+      ],
+      "long": 0,
+      "short": 1,
+      "five": 4
+    }
+  ]
+}

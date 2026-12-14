@@ -180,7 +180,7 @@ describe("viewer session rendering", () => {
   it("attaches the saved viewer bearer to API calls", async () => {
     const { sandbox } = loadViewerSandbox();
     const requests: Array<{ url: string; opts: { headers?: Record<string, string> } }> = [];
-    sandbox.sessionStorage.setItem("agentmemory-viewer-token", "viewer-secret");
+    sandbox.sessionStorage.setItem("agentmemory-viewer-token:http://localhost:3113", "viewer-secret");
     sandbox.fetch = async (url: string, opts: { headers?: Record<string, string> }) => {
       requests.push({ url, opts });
       return { ok: true, json: async () => ({ ok: true }) };
@@ -190,6 +190,23 @@ describe("viewer session rendering", () => {
 
     expect(requests).toHaveLength(1);
     expect(requests[0].opts.headers?.Authorization).toBe("Bearer viewer-secret");
+  });
+
+  it("does not send a secret stored for a different API base", async () => {
+    const { sandbox } = loadViewerSandbox();
+    const requests: Array<{ url: string; opts: { headers?: Record<string, string> } }> = [];
+    sandbox.sessionStorage.setItem("agentmemory-viewer-token:http://localhost:4444", "other-secret");
+    sandbox.sessionStorage.setItem("agentmemory-viewer-token", "legacy-secret");
+    sandbox.fetch = async (url: string, opts: { headers?: Record<string, string> }) => {
+      requests.push({ url, opts });
+      return { ok: true, json: async () => ({ ok: true }) };
+    };
+
+    await sandbox.apiGet("health");
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url.startsWith("http://localhost:3113/")).toBe(true);
+    expect(requests[0].opts.headers?.Authorization).toBeUndefined();
   });
 
   it("shows where to find AGENTMEMORY_SECRET after a viewer auth failure", async () => {
@@ -204,6 +221,138 @@ describe("viewer session rendering", () => {
     expect(prompt.innerHTML).toContain("unlock viewer API access");
     expect(prompt.innerHTML).not.toContain("fly logs");
     expect(prompt.innerHTML).not.toContain("/data/.hmac");
+  });
+
+  it("guides an empty workspace through the actual agent-specific setup options", () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    sandbox.store.snapshot = { version: "1", restPort: 7531 };
+    sandbox.store.counts = { sessions: 0, memories: 0, observations: 0 };
+    sandbox.renderDashboard();
+    const dashboard = getElement("view-dashboard");
+    expect(dashboard.innerHTML).toContain("Connect your first agent");
+    expect(dashboard.innerHTML).toContain("connect claude-code --with-hooks");
+    expect(dashboard.innerHTML).toContain("http://localhost:7531");
+    expect(dashboard.innerHTML).toContain("Runtime health");
+    expect(dashboard.innerHTML).not.toContain("Across all projects");
+
+    for (const [name, cmd] of [
+      ["Codex", "connect codex --with-hooks"],
+      ["Cursor", "connect cursor"],
+      ["HTTP API", "/agentmemory/remember"],
+      ["Demo", "demo --port 7531"],
+    ]) {
+      const choice = sandbox.setupOptions.findIndex((option: { label: string }) => option.label === name);
+      sandbox.state.dashboard.setup = choice;
+      sandbox.renderDashboard();
+      expect(dashboard.innerHTML).toContain(cmd);
+      if (name === "Cursor") expect(dashboard.innerHTML).not.toContain("--with-hooks");
+    }
+  });
+
+  it("uses a shell variable instead of exposing the viewer token in HTTP setup", () => {
+    const { sandbox } = loadViewerSandbox();
+    const option = sandbox.setupOptions.find((item: { label: string }) => item.label === "HTTP API");
+    expect(sandbox.setupInstructions(option)).not.toContain("Authorization");
+    sandbox.setViewerToken("viewer-test-credential", false);
+    const example = sandbox.setupInstructions(option);
+    expect(example).toContain("Authorization: Bearer $AGENTMEMORY_SECRET");
+    expect(example).not.toContain("viewer-test-credential");
+  });
+
+  it("opens a linked crystal outside the newest 100 without fetching the whole collection", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const latest = Array.from({ length: 100 }, (_, i) => ({ id: "recent_" + i }));
+    sandbox.store.loaded.crystal = sandbox.store.loaded.lesson = true;
+    sandbox.replaceBucket("crystal", latest);
+    const paths: string[] = [];
+    sandbox.apiGet = async (path: string) => {
+      paths.push(path);
+      return { crystals: [{ id: "old / 1", narrative: "Earlier work" }] };
+    };
+    await sandbox.switchTab("crystals", { id: "old / 1" });
+    const view = getElement("view-crystals");
+    expect(paths).toEqual(["crystals?crystalId=old%20%2F%201"]);
+    expect(view.innerHTML).toContain('data-crystal-id="old / 1"');
+    expect(view.innerHTML).toContain("Earlier work");
+    await sandbox.switchTab("crystals", { id: "missing" });
+    expect(view.innerHTML).toContain("Crystal not found");
+    expect(view.innerHTML).not.toContain("data-crystal-id");
+    expect(view.innerHTML).not.toContain("crystal-retry");
+  });
+
+  it("retries a failed linked crystal without leaving its route or reloading the collection", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    sandbox.store.loaded.crystal = sandbox.store.loaded.lesson = true;
+    const paths: string[] = [];
+    const retry = pendingResponse();
+    sandbox.fetch = async (url: string) => {
+      paths.push(url);
+      return paths.length === 1 ? { ok: false, status: 503 } : retry.promise;
+    };
+    const id = "old / 1";
+    await sandbox.switchTab("crystals", { id });
+    await new Promise(resolve => setImmediate(resolve));
+    const view = getElement("view-crystals");
+    expect(view.innerHTML).toContain("Could not load this crystal");
+    expect(view.innerHTML).toContain('data-action="crystal-retry"');
+    expect(view.innerHTML).toContain('href="#crystals"');
+    sandbox.renderCrystals();
+    expect(paths).toHaveLength(1);
+    sandbox.handlePageAction("crystal-retry", getElement("retry"));
+    expect(view.innerHTML).toContain("Loading crystal");
+    expect(view.innerHTML).not.toContain("crystal-retry");
+    sandbox.renderCrystals();
+    retry.resolve({ ok: true, json: async () => ({ crystals: [{ id, narrative: "Recovered" }] }) });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(paths).toEqual([expect.stringContaining("crystals?crystalId=old%20%2F%201"), paths[0]]);
+    expect(sandbox.state.crystals.selectedId).toBe(id);
+    expect(view.innerHTML).toContain("Recovered");
+    expect(view.innerHTML).not.toContain("crystal-retry");
+  });
+
+  it("ignores a late crystal lookup after following a different link", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    sandbox.store.loaded.crystal = sandbox.store.loaded.lesson = true;
+    const pending = pendingResponse();
+    sandbox.apiGet = () => pending.promise;
+    await sandbox.switchTab("crystals", { id: "first" });
+    sandbox.apiGet = async () => ({ crystals: [{ id: "second" }] });
+    await sandbox.switchTab("crystals", { id: "second" });
+    pending.resolve({ crystals: [{ id: "first" }] });
+    await pending.promise;
+    expect(getElement("view-crystals").innerHTML).toContain('data-crystal-id="second"');
+    expect(sandbox.store.entities.crystal.first).toBeUndefined();
+  });
+
+  it("copies the current API endpoint with hook setup on an empty Sessions page", () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const command = "npx @agentmemory/agentmemory connect claude-code --with-hooks";
+    sandbox.store.loaded.session = true;
+    sandbox.store.snapshot = { restPort: 7531 };
+    sandbox.renderSessions();
+    expect(getElement("session-list").innerHTML).toContain(
+      `data-copy="${sandbox.esc("export AGENTMEMORY_URL='http://localhost:7531'")}\n${command}"`,
+    );
+    sandbox.store.snapshot.restPort = 3111;
+    sandbox.renderSessions();
+    expect(getElement("session-list").innerHTML).toContain(`data-copy="${command}"`);
+  });
+
+  it("opens recent memories from the overview, omitting past versions and escaping project data", () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    sandbox.store.snapshot = { version: "1" };
+    sandbox.store.counts = { memories: 0, sessions: 0 };
+    sandbox.replaceBucket("memory", [
+      { id: "old", content: "outdated", isLatest: false },
+      { id: "fresh", content: "Use <pnpm> in this project", project: "/work/<app>", isLatest: true },
+    ]);
+    sandbox.renderDashboard();
+    const html = getElement("view-dashboard").innerHTML;
+    expect(html).toContain('href="#memories/fresh"');
+    expect(html).toContain("Use &lt;pnpm&gt;");
+    expect(html).toContain("&lt;app&gt;");
+    expect(html).not.toContain("outdated");
+    expect(html).not.toContain("Connect your first agent");
   });
 
   it("drops sessions without an id instead of throwing, and renders the rest", () => {
@@ -234,5 +383,268 @@ describe("viewer session rendering", () => {
     expect(tabButtons.length).toBeGreaterThan(0);
     expect(() => sandbox.switchTab("sessions")).not.toThrow();
     expect(tabButtons.some((button: any) => button.classList.contains("active"))).toBe(true);
+  });
+});
+
+function pendingResponse() {
+  let resolve!: (result: unknown) => void;
+  const promise = new Promise((accept) => { resolve = accept; });
+  return { promise, resolve };
+}
+
+function memoryViewer() {
+  const viewer = loadViewerSandbox();
+  const { sandbox, getElement } = viewer;
+  sandbox.store.loaded.memory = true;
+  sandbox.state.activeTab = "memories";
+  getElement("view-memories").querySelector = (selector: string) =>
+    selector === ".memories-layout" ? getElement("memories-layout") : null;
+  return viewer;
+}
+
+describe("viewer memory creation", () => {
+  function openCreator() {
+    const viewer = memoryViewer();
+    const { sandbox, getElement } = viewer;
+    const m = sandbox.state.memories;
+    m.projectFilter = '/work/site & "docs"';
+    m.typeFilter = "preference";
+    m.agentFilter = "another-agent";
+    for (const id of ["mem-new", "mem-create-content", "memory-detail"]) {
+      getElement(id).focus = () => { sandbox.document.activeElement = getElement(id); };
+    }
+    sandbox.handleMemoryAction("mem-new", getElement("mem-new"));
+    const form = getElement("mem-create-form");
+    const text = getElement("mem-create-content");
+    const project = getElement("mem-create-project");
+    getElement("mem-create-type").value = m.typeFilter;
+    project.value = m.projectFilter;
+    return { ...viewer, m, text, project, submit: () => form.onsubmit({ preventDefault() {} }) };
+  }
+
+  it("saves once with the selected project and reveals the returned memory without waiting for live updates", async () => {
+    const { sandbox, getElement, m, text, submit } = openCreator();
+    expect(sandbox.document.activeElement).toBe(text);
+    const html = getElement("memory-create").innerHTML;
+    expect(html).toContain('value="/work/site &amp; &quot;docs&quot;"');
+    expect(html).toContain('value="preference" selected');
+    const request = pendingResponse();
+    const sent: unknown[] = [];
+    sandbox.fetch = async (url: string, opts: { method: string; body: string }) => {
+      sent.push([url, opts.method, JSON.parse(opts.body)]);
+      return request.promise;
+    };
+    const body = { content: "Use pnpm here.", type: "preference", project: m.projectFilter };
+    text.value = "  Use pnpm here.  ";
+    m.checked = { stale: true };
+    m.searchIds = [];
+    const saving = submit();
+    await submit();
+    sandbox.handleMemoryAction("mem-cancel-new", getElement("mem-create-cancel"));
+    expect(m.creating).toBe(true);
+    expect(getElement("mem-create-submit").disabled).toBe(true);
+    expect(sent).toEqual([["http://localhost:3113/agentmemory/remember", "POST", body]]);
+    const memory = { ...body, id: "mem_saved", version: 1 };
+    request.resolve({ ok: true, status: 201, json: async () => ({ success: true, memory }) });
+    await saving;
+    expect(m.selectedId).toBe(memory.id);
+    expect(m.checked).toEqual({});
+    expect(m.searchIds).toBeNull();
+    expect(sandbox.memoryRows()).toEqual([memory]);
+    expect(getElement("memory-detail").innerHTML).toContain(body.content);
+    expect(getElement("memory-create").innerHTML).toBe("");
+    expect(sandbox.document.activeElement).toBe(getElement("memory-detail"));
+  });
+
+  it("validates whitespace, omits an empty project and retains the draft through authorization and save errors", async () => {
+    const { sandbox, getElement, text, project, submit } = openCreator();
+    const error = getElement("mem-create-error");
+    const sent: unknown[] = [];
+    const replies = [
+      { ok: false, status: 401, json: async () => ({}) },
+      { ok: false, status: 400, json: async () => ({ error: "Invalid project" }) },
+      { ok: true, status: 201, json: async () => ({ success: false, error: "Save rejected" }) },
+    ];
+    sandbox.fetch = async (_url: string, opts: { body: string }) => {
+      sent.push(JSON.parse(opts.body));
+      return replies.shift();
+    };
+    text.value = "   ";
+    await submit();
+    expect(sent).toHaveLength(0);
+    expect(text.getAttribute("aria-invalid")).toBe("true");
+    text.value = "Keep this text";
+    project.value = "  ";
+    await submit();
+    expect(sent).toEqual([{ content: text.value, type: "preference" }]);
+    expect(error.textContent).toContain("Unlock");
+    expect(getElement("viewer-auth").classList.contains("open")).toBe(true);
+    sandbox.hideViewerAuthPrompt();
+    sandbox.renderMemories();
+    await submit();
+    expect(error.textContent).toBe("Invalid project");
+    await submit();
+    expect(error.textContent).toBe("Save rejected");
+    expect(text.value).toBe("Keep this text");
+    expect(getElement("mem-create-submit").disabled).toBe(false);
+    sandbox.handleMemoryAction("mem-cancel-new", getElement("mem-create-cancel"));
+    expect(getElement("memory-create").innerHTML).toBe("");
+    expect(sandbox.document.activeElement).toBe(getElement("mem-new"));
+  });
+
+  it("preserves a newer live revision when the original save response arrives late", async () => {
+    const { sandbox, m, text, submit } = openCreator();
+    const response = pendingResponse();
+    sandbox.api = () => response.promise;
+    m.facets = { types: [] };
+    const original = { id: "mem_a", type: "preference", content: "Use pnpm", isLatest: true, updatedAt: "2026-12-12T08:00:00Z" };
+    text.value = original.content;
+    const saving = submit();
+    const successor = { ...original, id: "mem_b", parentId: original.id, content: "Use pnpm here" };
+    const older = { ...original, isLatest: false, updatedAt: "2026-12-12T08:00:01Z" };
+    sandbox.handleLiveEvent("memory.created", { memory: original });
+    sandbox.handleLiveEvent("memory.created", { memory: successor });
+    sandbox.handleLiveEvent("memory.updated", { memory: older });
+    response.resolve({ success: true, memory: original });
+    await saving;
+    expect(sandbox.memoryRows()).toEqual([successor]);
+    expect(sandbox.memoryChain(successor).older).toEqual([older]);
+    expect(m.facets.types).toEqual([{ value: "preference", count: 1 }]);
+  });
+
+  it("keeps the old version in history without counting a live update twice", async () => {
+    const { sandbox, m, text, submit } = openCreator();
+    const previous = { id: "mem_old", content: "Use pnpm", type: "fact", isLatest: true };
+    const memory = { ...previous, id: "mem_new", content: "Use pnpm here", parentId: previous.id, version: 2 };
+    sandbox.replaceBucket("memory", [previous]);
+    m.facets = { types: [{ value: "fact", count: 1 }] };
+    text.value = memory.content;
+    sandbox.api = async () => ({ success: true, memory });
+    await submit();
+    expect(sandbox.memoryRows()).toEqual([memory]);
+    expect(sandbox.memoryChain(memory).older).toEqual([{ ...previous, isLatest: false }]);
+    sandbox.handleLiveEvent("memory.created", { memory });
+    expect(m.facets.types).toEqual([{ value: "fact", count: 1 }]);
+  });
+});
+
+describe("viewer collection requests", () => {
+  it("clears bulk selection and hides stale rows while a new memory search is running", async () => {
+    const { sandbox, getElement } = memoryViewer();
+    sandbox.replaceBucket("memory", [{ id: "old", content: "Old memory" }]);
+    const m = sandbox.state.memories;
+    m.checked.old = true;
+    m.selectedId = "old";
+    const request = pendingResponse();
+    sandbox.apiGet = () => request.promise;
+    const pending = sandbox.runMemorySearch("new");
+
+    expect(m.checked).toEqual({});
+    expect(m.selectedId).toBeNull();
+    expect(getElement("memory-detail").innerHTML).toBe("");
+    expect(getElement("memory-list").innerHTML).not.toContain("Old memory");
+    request.resolve({ memories: [{ id: "new", content: "New memory" }] });
+    await pending;
+    m.checked = { old: true, new: true };
+    sandbox.renderMemories();
+    expect(sandbox.checkedMemoryIds()).toEqual(["new"]);
+    expect(getElement("memory-list").innerHTML).toContain("1 selected");
+  });
+
+  it("keeps the query and rank order when paging, including after a failed page", async () => {
+    const { sandbox, getElement } = memoryViewer();
+    const paths: string[] = [];
+    sandbox.state.memories.projectFilter = "api";
+    const first = { id: "one", content: "Request retry", project: "api" };
+    const second = { id: "two", content: "Request logs", project: "api" };
+    const pages = [{ memories: [first], total: 2, nextCursor: "a+b" }, null, { memories: [first, second] }];
+    sandbox.apiGet = async (path: string) => {
+      paths.push(path);
+      return pages.shift();
+    };
+    await sandbox.runMemorySearch("request logs");
+    expect(getElement("memory-list").innerHTML).toContain("Showing 1 of 2");
+    await sandbox.loadMoreMemories();
+    expect(getElement("memory-list").innerHTML).toContain("Retry");
+    await sandbox.loadMoreMemories();
+    const base = "memories?latest=true&limit=100&project=api&q=request%20logs";
+    expect(paths).toEqual([base, base + "&cursor=a%2Bb", base + "&cursor=a%2Bb"]);
+    expect(sandbox.state.memories.searchIds).toEqual(["one", "two"]);
+    expect(getElement("memory-list").innerHTML).not.toContain("memories-load-more");
+  });
+
+  it("ignores a late page and late search after changing the filters", async () => {
+    const { sandbox } = memoryViewer();
+    const page = pendingResponse();
+    const search = pendingResponse();
+    const m = sandbox.state.memories;
+    m.nextCursor = "base";
+    sandbox.apiGet = () => page.promise;
+    const oldPage = sandbox.loadMoreMemories();
+    sandbox.apiGet = () => search.promise;
+    const oldSearch = sandbox.runMemorySearch("old");
+    m.projectFilter = "current";
+    sandbox.apiGet = async () => ({ memories: [], nextCursor: "current" });
+    await sandbox.runMemorySearch("new");
+
+    page.resolve({ memories: [{ id: "stalePage" }], nextCursor: "oldPage" });
+    search.resolve({ memories: [{ id: "staleSearch" }], nextCursor: "oldSearch" });
+    await Promise.all([oldPage, oldSearch]);
+    expect(m.query.nextCursor).toBe("current");
+    expect(m.nextCursor).toBe("base");
+    expect(m.searchIds).toEqual([]);
+    expect(sandbox.store.entities.memory).toEqual({});
+  });
+
+  it("distinguishes failed requests from genuine empty results and retries the same query", async () => {
+    const { sandbox, getElement } = memoryViewer();
+    const list = getElement("memory-list");
+    const paths: string[] = [];
+    sandbox.apiGet = async (path: string) => {
+      paths.push(path);
+      return paths.length === 1 ? null : { memories: [] };
+    };
+    await sandbox.runMemorySearch("cache");
+    expect(list.innerHTML).toContain('data-action="mem-retry"');
+    expect(list.innerHTML).not.toContain("No memories match");
+    await sandbox.handleMemoryAction("mem-retry", getElement("retry"));
+    expect(paths).toEqual([expect.stringContaining("q=cache"), paths[0]]);
+    expect(list.innerHTML).toContain("No memories match");
+  });
+
+  it("can retry a failed session filter without reporting a false empty state", async () => {
+    const { sandbox, getElement } = memoryViewer();
+    sandbox.store.loaded.session = true;
+    sandbox.state.activeTab = "sessions";
+    sandbox.state.sessions.filters.project = "tools";
+    const paths: string[] = [];
+    sandbox.apiGet = async (path: string) => {
+      paths.push(path);
+      return paths.length === 1 ? null : { sessions: [] };
+    };
+    await sandbox.applySessionFilters();
+    const list = getElement("session-list");
+    expect(list.innerHTML).toContain("Retry");
+    expect(list.innerHTML).not.toContain("No sessions match");
+    await getElement("retry-session-filter").onclick();
+    expect(paths).toEqual(["sessions?limit=50&project=tools", "sessions?limit=50&project=tools"]);
+    expect(list.innerHTML).toContain("No sessions match");
+  });
+
+  it.each([["memory", "memories"], ["session", "sessions"]])("retries a failed first %s load", async (kind, tab) => {
+    const { sandbox, getElement } = memoryViewer();
+    sandbox.openBootGate();
+    await Promise.all(Object.values(sandbox.store.loading));
+    sandbox.store.loaded[kind] = false;
+    sandbox.state.activeTab = tab;
+    sandbox.apiGet = async () => null;
+    await sandbox.showTab(tab);
+    const list = getElement(kind + "-list");
+    expect(list.innerHTML).toContain("Could not load " + tab);
+    expect(list.innerHTML).not.toContain("skeleton");
+    sandbox.apiGet = async () => ({ [tab]: [] });
+    await getElement("retry-" + tab).onclick();
+    expect(sandbox.store.loaded[kind]).toBe(true);
+    expect(list.innerHTML).toContain("No " + tab + " yet");
   });
 });

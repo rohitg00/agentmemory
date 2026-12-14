@@ -21,8 +21,26 @@ export function isBackfillPrompt(data: unknown): boolean {
   return typeof data === "object" && data !== null && (data as Record<string, unknown>)["backfill"] === true;
 }
 
+const MIN_CUT_PREFIX_CHARS = 1000;
+
+function normalizePrompt(prompt: string): string {
+  return prompt.replace(/\s+/g, " ").trim();
+}
+
+export function sameSubmittedPrompt(
+  backfill: string,
+  stored: string,
+  truncated: { backfill: boolean; stored: boolean },
+): boolean {
+  const x = normalizePrompt(backfill);
+  const y = normalizePrompt(stored);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  return (truncated.backfill && y.startsWith(x)) || (truncated.stored && y.length >= MIN_CUT_PREFIX_CHARS && x.startsWith(y));
+}
+
 export function promptContentKey(prompt: string): string | null {
-  const normalized = prompt.replace(/\s+/g, " ").trim();
+  const normalized = normalizePrompt(prompt);
   if (!normalized) return null;
   return createHash("sha256").update(normalized).digest("hex").slice(0, 32);
 }

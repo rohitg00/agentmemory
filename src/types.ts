@@ -66,6 +66,9 @@ export interface RawObservation {
   modality?: "text" | "image" | "mixed";
   imageData?: string;
   agentId?: string;
+  // Hook execution identity is independent of the memory isolation scope above.
+  executionAgentId?: string;
+  executionAgentType?: string;
   origin?: Origin;
   eventId?: string;
   captureKey?: string;
@@ -75,6 +78,8 @@ export interface ObservationSource {
   hookType: HookType;
   originalBytes: number;
   truncated: boolean;
+  executionAgentId?: string;
+  executionAgentType?: string;
   toolName?: string;
   toolInput?: unknown;
   toolOutput?: unknown;
@@ -88,7 +93,7 @@ export interface ObservationCompression {
   revision: string;
   attempts: number;
   lastAttemptAt?: string;
-  error?: "dispatch_failed" | "compression_failed" | "parse_failed" | "validation_failed" | "source_unavailable";
+  error?: "dispatch_failed" | "compression_failed" | "compression_timeout" | "parse_failed" | "validation_failed" | "source_unavailable";
 }
 
 export interface CompressedObservation {
@@ -268,6 +273,7 @@ export interface FunctionMetrics {
   failureCount: number;
   avgLatencyMs: number;
   avgQualityScore: number;
+  recent?: string;
 }
 
 export interface HealthSnapshot {
@@ -346,6 +352,7 @@ export interface HybridSearchResult {
 
 export interface CompactSearchResult {
   obsId: string;
+  agentId?: string;
   sessionId: string;
   title: string;
   type: ObservationType;
@@ -400,7 +407,7 @@ export interface ExportCollectionPagination {
 }
 
 export interface ExportData {
-  version: "0.3.0" | "0.4.0" | "0.5.0" | "0.6.0" | "0.6.1" | "0.7.0" | "0.7.2" | "0.7.3" | "0.7.4" | "0.7.5" | "0.7.6" | "0.7.7" | "0.7.9" | "0.8.0" | "0.8.1" | "0.8.2" | "0.8.3" | "0.8.4" | "0.8.5" | "0.8.6" | "0.8.7" | "0.8.8" | "0.8.9" | "0.8.10" | "0.8.11" | "0.8.12" | "0.8.13" | "0.9.0" | "0.9.1" | "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10" | "0.9.11" | "0.9.12" | "0.9.13" | "0.9.14" | "0.9.15" | "0.9.16" | "0.9.17" | "0.9.18" | "0.9.19" | "0.9.20" | "0.9.21" | "0.9.22" | "0.9.23" | "0.9.24" | "0.9.25" | "0.9.26" | "0.9.27" | "0.9.28" | "0.9.29" | "0.9.30" | "0.9.31" | "0.9.32" | "0.9.33";
+  version: "0.3.0" | "0.4.0" | "0.5.0" | "0.6.0" | "0.6.1" | "0.7.0" | "0.7.2" | "0.7.3" | "0.7.4" | "0.7.5" | "0.7.6" | "0.7.7" | "0.7.9" | "0.8.0" | "0.8.1" | "0.8.2" | "0.8.3" | "0.8.4" | "0.8.5" | "0.8.6" | "0.8.7" | "0.8.8" | "0.8.9" | "0.8.10" | "0.8.11" | "0.8.12" | "0.8.13" | "0.9.0" | "0.9.1" | "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10" | "0.9.11" | "0.9.12" | "0.9.13" | "0.9.14" | "0.9.15" | "0.9.16" | "0.9.17" | "0.9.18" | "0.9.19" | "0.9.20" | "0.9.21" | "0.9.22" | "0.9.23" | "0.9.24" | "0.9.25" | "0.9.26" | "0.9.27" | "0.9.28" | "0.9.29" | "0.9.30" | "0.9.31" | "0.9.32" | "0.9.33" | "0.9.34" | "0.9.35" | "0.9.36";
   exportedAt: string;
   sessions: Session[];
   observations: Record<string, CompressedObservation[]>;
@@ -549,7 +556,7 @@ export interface GraphIndexMembership {
 }
 
 export interface GraphRetrievalIndexControl {
-  schema: 2;
+  schema: 2 | 3 | 4 | 5;
   buildId: string;
   status: "building" | "ready" | "paused";
   revision: number;
@@ -568,7 +575,7 @@ export interface GraphRetrievalIndexControl {
 
 export interface GraphRetrievalIndexRecord {
   row: (GraphNode | GraphEdge) & { indexIncomplete?: boolean } | null;
-  postings: string[];
+  postings?: string[];
   incomplete: boolean;
 }
 
@@ -579,6 +586,7 @@ export interface GraphCascadeProgress {
   offset: number;
   reason: string;
   updatedAt: string;
+  supersededMemoryId?: string;
 }
 
 export type { GraphIndexMigration, GraphIndexManifestPage } from "./state/graph-index-migration.js";
@@ -654,6 +662,52 @@ export interface ProceduralMemory {
   lastDecayedAt?: string;
 }
 
+export interface JobCheckpoint {
+  revision: number;
+  step: number;
+  worker: string;
+  savedAt: number;
+  progress: string;
+  next: string;
+  checks: Array<{ name: string; passed: boolean; evidence: string }>;
+}
+
+export interface WorkspaceJob {
+  id: string;
+  author: string;
+  createdAt: string;
+  fingerprint: string;
+  content?: string;
+  requirements: string[];
+  revision: number;
+  checkpoint?: JobCheckpoint;
+  finalStep?: number;
+  runAt: number;
+  expiresAt: number;
+  attempts: number;
+  lease?: { worker: string; receipt: string; until: number };
+  completedAt?: number;
+  cancelledAt?: number;
+}
+
+export interface WorkspaceMessage {
+  content: string;
+  role: string;
+  timestamp?: number;
+}
+
+export interface WorkspaceRecord {
+  id: string;
+  author: string;
+  session: string;
+  createdAt: string;
+  fingerprint: string;
+  messages: WorkspaceMessage[];
+  summary?: string;
+  supersedes?: string;
+  forgottenAt?: string;
+}
+
 export interface TeamConfig {
   teamId: string;
   userId: string;
@@ -720,6 +774,7 @@ export interface AuditEntry {
     | "diagnose"
     | "heal"
     | "index_persist"
+    | "metrics_reset"
     | "facet_tag"
     | "lesson_save"
     | "lesson_recall"
@@ -988,6 +1043,14 @@ export interface Insight {
   lastDecayedAt?: string;
   decayRate: number;
   deleted?: boolean;
+}
+
+export interface ReflectedCluster {
+  id: string;
+  project: string | null;
+  concepts: string[];
+  evidence: string;
+  reflectedAt: string;
 }
 
 export interface DiagnosticCheck {

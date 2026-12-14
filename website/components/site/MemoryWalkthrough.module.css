@@ -1,0 +1,204 @@
+.demo {
+  --inset: clamp(20px, 3.2vw, 48px);
+  --gap: clamp(24px, 5vw, 72px);
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+}
+
+.steps button {
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: var(--t-14);
+  font-weight: 500;
+  transition: background-color var(--dur-1) ease-out;
+}
+
+.steps button span {
+  font-size: var(--t-12);
+}
+
+.steps button + button {
+  border-left: 1px solid var(--line);
+}
+
+.steps button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+.steps button:focus-visible {
+  outline-offset: -4px;
+}
+
+.content {
+  position: relative;
+  padding: var(--inset) var(--inset) 24px;
+}
+
+.panels {
+  display: grid;
+  gap: 24px;
+}
+
+.panel {
+  display: grid;
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+  gap: var(--gap);
+}
+
+:global(.js) .panel {
+  grid-area: 1 / 1;
+}
+
+:global(.js) .panel[data-active="false"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :global(.js) .panel[data-active="true"] {
+    animation: enter 190ms var(--ease-out);
+  }
+}
+
+@keyframes enter {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+.description {
+  padding-bottom: 110px;
+}
+
+.description h3 {
+  font-size: var(--t-25);
+  letter-spacing: var(--track-head);
+  line-height: var(--lh-snug);
+  margin-bottom: 12px;
+}
+
+.description p {
+  color: var(--muted);
+  line-height: var(--lh-body);
+}
+
+.field {
+  position: absolute;
+  bottom: 24px;
+  left: var(--inset);
+  height: 84px;
+  width: calc((100% - 2 * var(--inset) - var(--gap)) * .41);
+  color: var(--accent);
+  mask-image: linear-gradient(to right, transparent, black 12%, black 88%, transparent);
+}
+
+.log {
+  padding: 0 22px 12px;
+  background: var(--bg);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  margin: 0;
+}
+
+.log figcaption,
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--t-14);
+  font-weight: 500;
+}
+
+.log figcaption {
+  padding: 16px 0;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line-2);
+}
+
+.log figcaption span, .controls > span {
+  color: var(--muted);
+  font-size: var(--t-12);
+  font-weight: 400;
+}
+
+.log dl {
+  margin: 0;
+  font: 400 13px/1.6 var(--font-mono), monospace;
+}
+
+.log dl > div {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 8px;
+  padding: 9px 0;
+}
+
+.log dt { color: var(--muted); }
+.log dd { margin: 0; overflow-wrap: anywhere; }
+.memory dd, .memory dt { color: var(--accent-ink); }
+
+.controls {
+  padding: 0 var(--inset) 20px;
+}
+
+.controls button {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.controls button span { color: var(--accent-ink); font-size: 18px; }
+
+@media (hover: hover) {
+  .steps button[aria-pressed="false"]:hover { background: var(--sunk); }
+  .controls button:hover { color: var(--accent-ink); }
+}
+
+@media (max-width: 850px) {
+  .panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 18px; }
+  .field { display: none; }
+  .description { padding-bottom: 0; }
+  .description h3 { font-size: var(--t-20); }
+  .description p { font-size: var(--t-14); }
+  .steps button { flex-direction: column; min-height: 64px; gap: 3px; }
+  .content { padding-bottom: 12px; }
+  .controls { padding-bottom: 12px; }
+}
+
+@media (max-width: 540px) {
+  .demo { --inset: 14px; }
+  .steps { grid-template-columns: 1fr .82fr .85fr 1.42fr .9fr; }
+  .steps button { font-size: clamp(10px, 3vw, 13px); min-height: 58px; }
+  .steps button span { font-size: 11px; }
+  .log { padding: 0 12px 8px; }
+  .log dl { font-size: 12px; }
+  .log dl > div { grid-template-columns: 55px minmax(0, 1fr); padding-block: 6px; }
+  .log figcaption { padding-block: 12px; font-size: 13px; }
+  .log figcaption span { font-size: 11px; }
+}
+
+:global(html:not(.js)) .steps,
+:global(html:not(.js)) .controls,
+:global(html:not(.js)) .field {
+  display: none;
+}
+
+:global(html:not(.js)) .description { padding-bottom: 0; }

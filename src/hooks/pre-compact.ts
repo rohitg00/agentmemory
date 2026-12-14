@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { preCompactBudget } from "./_capture-filter.js";
-import { hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { contextInjectionEnabled, hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
 
 function isSdkChildContext(payload: unknown): boolean {
@@ -9,7 +9,6 @@ function isSdkChildContext(payload: unknown): boolean {
   return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
 }
 
-const INJECT_CONTEXT = process.env["AGENTMEMORY_INJECT_CONTEXT"] === "true";
 const ENDPOINT = resolveHookEndpoint();
 const REST_URL = ENDPOINT.url;
 
@@ -40,6 +39,7 @@ async function main() {
   if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") {
     try {
       await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+        redirect: "error",
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({}),
@@ -50,12 +50,13 @@ async function main() {
     }
   }
 
-  if (!INJECT_CONTEXT) return;
+  if (!contextInjectionEnabled()) return;
   const budget = preCompactBudget();
   if (budget === 0) return;
 
   try {
     const res = await fetch(`${REST_URL}/agentmemory/context`, {
+      redirect: "error",
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({ sessionId, project, budget }),

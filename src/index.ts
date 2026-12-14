@@ -62,6 +62,7 @@ import {
   setHybridRanker,
   setPendingVectorBackfillCount,
   setVectorBackfillState,
+  vectorBacklogPauseReason,
 } from "./functions/search.js";
 import { registerContextFunction } from "./functions/context.js";
 import { registerSessionIndexMaintenanceFunction } from "./functions/session-index-maintenance.js";
@@ -89,6 +90,7 @@ import { registerGraphIndexMigrationFunctions } from "./state/graph-index-migrat
 import { GRAPH_COMPACT_BOOT_DELAY_MS, runGraphCompactOnBoot, setGraphCompactBootDisabled } from "./functions/graph-compact-boot.js";
 import { registerGraphImportFunction } from "./functions/graph-import.js";
 import { registerConsolidationPipelineFunction } from "./functions/consolidation-pipeline.js";
+import { registerWorkspaceFunction } from "./functions/workspace.js";
 import { registerTeamFunction } from "./functions/team.js";
 import { registerGovernanceFunction } from "./functions/governance.js";
 import { registerSnapshotFunction } from "./functions/snapshot.js";
@@ -108,7 +110,7 @@ import { registerCrystallizeFunction } from "./functions/crystallize.js";
 import { registerDiagnosticsFunction } from "./functions/diagnostics.js";
 import { registerFacetsFunction } from "./functions/facets.js";
 import { registerVerifyFunction } from "./functions/verify.js";
-import { registerCascadeFunction } from "./functions/cascade.js";
+import { registerCascadeFunction, replayDeferredCascades } from "./functions/cascade.js";
 import { registerLessonsFunctions } from "./functions/lessons.js";
 import { registerObsidianExportFunction } from "./functions/obsidian-export.js";
 import { registerReflectFunctions } from "./functions/reflect.js";
@@ -125,7 +127,7 @@ import { registerApiTriggers } from "./triggers/api.js";
 import { registerEventTriggers } from "./triggers/events.js";
 import { registerViewerStreamTriggers } from "./triggers/viewer-streams.js";
 import { registerViewerSse } from "./triggers/viewer-sse.js";
-import { registerMcpEndpoints } from "./mcp/server.js";
+import { registerMcpEndpoints, registerWorkspaceMcp } from "./mcp/server.js";
 import { getAllTools } from "./mcp/tools-registry.js";
 import { startViewerServer } from "./viewer/server.js";
 import { MetricsStore } from "./eval/metrics-store.js";
@@ -375,6 +377,7 @@ async function main() {
     );
   }
 
+  registerWorkspaceFunction(sdk, kv);
   const teamConfig = loadTeamConfig();
   if (teamConfig) {
     registerTeamFunction(sdk, kv, teamConfig);
@@ -472,6 +475,7 @@ async function main() {
   registerViewerStreamTriggers(sdk, kv, { secret, metricsStore, provider });
   registerViewerSse(sdk);
   registerMcpEndpoints(sdk, kv, secret);
+  registerWorkspaceMcp(sdk, secret);
 
   const healthMonitor = registerHealthMonitor(sdk, kv);
 
@@ -587,24 +591,30 @@ async function main() {
     const hasVector = (id: string) => Boolean(vectorIndex?.has(id));
     const countRemaining = () => bm25Index.countMissingDocuments(hasVector, vectorBackfillSince, activeIds);
     setPendingVectorBackfillCount(indexPersistence.isRecoveryPaused() || supersededReleaseFailed ? countRemaining() : pending);
+    const scanIncomplete = "The keyword index rebuild did not finish, so the list of documents that need vectors is incomplete.";
     if (supersededReleaseFailed || indexPersistence.isRecoveryPaused()) {
-      setVectorBackfillState("paused");
+      setVectorBackfillState("paused", supersededReleaseFailed
+        ? "A superseded vector revision could not be released."
+        : indexPersistence.recoveryPauseReason() ?? undefined);
     } else if (vectorBackfillSince !== undefined) {
-      setVectorBackfillState(!backlogScanComplete ? "paused" : keyword.fullBackfillPending > 0 && !optedIn ? "waiting-for-opt-in" : "idle");
+      if (!backlogScanComplete) setVectorBackfillState("paused", scanIncomplete);
+      else setVectorBackfillState(keyword.fullBackfillPending > 0 && !optedIn ? "waiting-for-opt-in" : "idle");
     }
     if (keyword.fullBackfillPending > 0) {
       bootLog(optedIn
-        ? `Vector backfill has ${keyword.fullBackfillPending} additional documents beyond this start's limit; restart to resume.`
+        ? `Vector backfill has ${keyword.fullBackfillPending} additional documents beyond this start's limit; run agentmemory stop, then start it again, to resume.`
         : `Vector backfill needs ${keyword.fullBackfillPending} embeddings (set AGENTMEMORY_VECTOR_BACKFILL=all to opt in). See /agentmemory/status.`);
     }
     if (!supersededReleaseFailed && vectorBackfillSince !== undefined && backlogScanComplete && pending === 0) {
       if (!(await indexPersistence.completeBackfill(() => countRemaining() === 0))) {
         setPendingVectorBackfillCount(countRemaining());
-        setVectorBackfillState("paused");
+        setVectorBackfillState("paused", indexPersistence.recoveryPauseReason() ?? "The finished backfill could not be saved to the vector checkpoint.");
       }
     }
     if (keyword.vectorJobs.length > 0 && (!backlogScanComplete || !(await indexPersistence.beginBackfill()))) {
-      setVectorBackfillState("paused");
+      setVectorBackfillState("paused", !backlogScanComplete
+        ? scanIncomplete
+        : indexPersistence.recoveryPauseReason() ?? "The backfill could not be marked as started.");
       activeIds.clear();
       for (const job of keyword.vectorJobs) job.revision?.release();
     } else if (keyword.vectorJobs.length > 0) {
@@ -618,12 +628,17 @@ async function main() {
           const complete = result.complete && backlogScanComplete && await indexPersistence.completeBackfill(() => countRemaining() === 0);
           const remaining = countRemaining();
           setPendingVectorBackfillCount(remaining);
-          setVectorBackfillState(complete ? "idle" : "paused");
           if (result.added > 0) bootLog(`Vector index backfilled: ${result.added} entries`);
-          if (!complete) bootWarn(`Vector recovery remains incomplete (${remaining} documents pending); it resumes on the next start.`);
+          if (complete) {
+            setVectorBackfillState("idle");
+            return;
+          }
+          const reason = indexPersistence.recoveryPauseReason() ?? vectorBacklogPauseReason({ ...result, remaining }, keyword.fullBackfillPending);
+          setVectorBackfillState("paused", reason);
+          bootWarn(`Vector recovery remains incomplete (${remaining} documents pending). ${reason}`);
         })
         .catch((err) => {
-          setVectorBackfillState("paused");
+          setVectorBackfillState("paused", `The backfill run failed: ${err instanceof Error ? err.message : String(err)}`);
           console.warn(`[agentmemory] Failed to backfill vectors:`, err);
         })
         .finally(() => {
@@ -632,7 +647,7 @@ async function main() {
         });
     }
   } catch (err) {
-    setVectorBackfillState("paused");
+    setVectorBackfillState("paused", `The keyword index rebuild failed: ${err instanceof Error ? err.message : String(err)}`);
     console.warn(`[agentmemory] Failed to rebuild the BM25 index:`, err);
   }
 
@@ -644,7 +659,7 @@ async function main() {
     `Ready. ${embeddingProvider ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
   );
   bootLog(
-    `REST API: 147 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
+    `REST API: 149 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
   );
   bootLog(
     `MCP surface (opt-in via \`npx @agentmemory/mcp\`): ${getAllTools().length} tools · 6 resources · 3 prompts`,
@@ -680,6 +695,8 @@ async function main() {
 
   void graphIndexMigration.resumeOnBoot().catch(() => {
     bootWarn("Graph index migration could not resume. Run agentmemory graph-index status for recovery instructions.");
+  }).then(() => replayDeferredCascades(sdk, kv)).catch(() => {
+    bootWarn("Deferred graph cascades could not run. They are retried at the next start.");
   });
 
   if (isGraphCompactOnBootEnabled()) {

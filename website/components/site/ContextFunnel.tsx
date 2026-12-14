@@ -1,162 +1,147 @@
 "use client";
 
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useState } from "react";
 import { src } from "@/lib/site";
 import s from "./ContextFunnel.module.css";
 
-const COLS = 15;
-const AGENTS = [
-  { name: "claude-code", rows: 5, tone: "a" },
-  { name: "cursor", rows: 4, tone: "b" },
-  { name: "codex", rows: 4, tone: "c" },
+const TOTAL = 195;
+const MATCHES = [
+  { index: 41, tokens: 128, title: "Set the theme before first paint" },
+  { index: 101, tokens: 96, title: "Read the saved preference first" },
+  { index: 163, tokens: 160, title: "Reproduce the flash on a slow reload" },
+  { index: 17, tokens: 128, title: "Skip color transitions during startup" },
+  { index: 126, tokens: 128, title: "Use the system theme as a fallback" },
+  { index: 188, tokens: 96, title: "Check the browser toolbar color" },
+  { index: 66, tokens: 160, title: "Sync theme changes across tabs" },
+  { index: 151, tokens: 128, title: "Add a dark mode screenshot test" },
+  { index: 88, tokens: 160, title: "Test with storage disabled" },
+  { index: 3, tokens: 96, title: "Document theme defaults" },
 ];
-const TOTAL = COLS * AGENTS.reduce((n, a) => n + a.rows, 0);
-const SELECTED = new Set([3, 17, 29, 41, 52, 66, 79, 88, 101, 114, 126, 139, 151, 163, 176, 188]);
-const STEPS = ["capture", "dedupe", "rank", "budget"];
-
-function tone(index: number) {
-  const row = Math.floor(index / COLS);
-  let acc = 0;
-  for (const a of AGENTS) {
-    acc += a.rows;
-    if (row < acc) return a.tone;
-  }
-  return "c";
-}
-
-function v(name: string, value: number | string): CSSProperties {
-  return { [name]: value } as CSSProperties;
+const RANKS = new Map(MATCHES.map((match, i) => [match.index, i]));
+const THRESHOLDS: number[] = [];
+for (const { tokens } of MATCHES) {
+  THRESHOLDS.push((THRESHOLDS.at(-1) ?? 0) + tokens);
 }
 
 export function ContextFunnel() {
-  const ref = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const io = new IntersectionObserver(
-      ([e]) => {
-        if (e.isIntersecting) {
-          el.classList.add(s.play);
-          timer = setTimeout(() => el.classList.add(s.focus), 1400);
-          io.disconnect();
-        }
-      },
-      { threshold: 0.3 },
-    );
-    io.observe(el);
-    return () => {
-      io.disconnect();
-      if (timer) clearTimeout(timer);
-    };
-  }, []);
-
+  const [budget, setBudget] = useState(512);
+  const [highlight, setHighlight] = useState<number>();
+  const count = THRESHOLDS.filter((cost) => cost <= budget).length;
+  const used = THRESHOLDS[count - 1];
+  const next = THRESHOLDS[count];
+  const summary = `${count} of ${MATCHES.length} matches fit, using ${used} estimated tokens.`;
 
   return (
     <section id="value" className="section" aria-labelledby="value-h">
       <div className="wrap">
         <div className="section-head">
-          <span className="eyebrow">What your agent gets</span>
-          <h2 id="value-h">Relevant context, within a budget you control.</h2>
+          <span className="eyebrow">Recall</span>
+          <h2 id="value-h">What fits in the next session?</h2>
           <p>
-            Recall by project and agent, select saved memories, and expand a source when you need more detail.
-            The diagram illustrates selection from shared history; the amount returned depends on the query and budget.
+            A search finds {MATCHES.length} matches across {TOTAL} records. Adjust the budget to see which
+            previews reach the agent, in order of relevance.
           </p>
         </div>
 
-        <div ref={ref} className={s.figure}>
-          <div className={`${s.col} ${s.history}`}>
-            <div className={s.colHead}>
-              <span className="mono">your history</span>
-              <span className={`mono ${s.count}`}>shared history</span>
+        <div className={s.figure}>
+          <div className={s.controls}>
+            <div>
+              <span className={s.label}>Example task</span>
+              <h3>Fix the white flash when dark mode loads.</h3>
             </div>
-            <div className={s.grid} role="img" aria-label={`${TOTAL} illustrative history items from three agents. ${SELECTED.size} of them are selected as relevant.`}>
-              {Array.from({ length: TOTAL }, (_, i) => (
-                <span
-                  key={i}
-                  className={`${s.sq} ${s[tone(i)]} ${SELECTED.has(i) ? s.sel : ""}`}
-                  style={v("--r", Math.floor(i / COLS))}
-                />
-              ))}
+            <div className={s.slider}>
+              <div className={s.row}>
+                <label htmlFor="recall-budget">Recall budget</label>
+                <span className="mono">{budget} tokens</span>
+              </div>
+              <input
+                id="recall-budget"
+                type="range"
+                min={THRESHOLDS[0]}
+                max={THRESHOLDS[THRESHOLDS.length - 1]}
+                step={32}
+                value={budget}
+                aria-valuetext={`${budget} tokens. ${summary}`}
+                onChange={(event) => setBudget(event.currentTarget.valueAsNumber)}
+              />
+              <p>{next ? `${next - budget} more tokens to fit the next preview.` : "All matching previews fit."}</p>
             </div>
-            <ul className={s.legend}>
-              {AGENTS.map((a) => (
-                <li key={a.name}>
-                  <span className={`${s.swatch} ${s[a.tone]}`} />
-                  <span className="mono">{a.name}</span>
-                </li>
-              ))}
-              <li className={s.legendNote}>
-                <span className="mono">illustrative history items</span>
-              </li>
-            </ul>
           </div>
-
-          <div className={s.flow} aria-hidden="true">
-            <span className="flow-arrow" />
-          </div>
-
-          <div className={`${s.col} ${s.engine}`}>
-            <div className={s.engineCard}>
-              <span className={`mono ${s.engineHead}`}>agentmemory</span>
-              <span className={`mono ${s.engineSub}`}>127.0.0.1 · on your machine</span>
-              <ol className={s.steps}>
-                {STEPS.map((step, i) => (
-                  <li key={step} style={v("--i", i)}>
-                    <span className={s.tick} />
-                    <span className="mono">{step}</span>
+          <div className={s.diagram}>
+            <div className={s.history}>
+              <div className={s.row}>
+                <span>History</span>
+                <span className="mono">{TOTAL} records</span>
+              </div>
+              <div className={s.grid} role="img" aria-label={`History from three agents. ${summary}`}>
+                {Array.from({ length: TOTAL }, (_, index) => {
+                  const rank = RANKS.get(index);
+                  return (
+                    <span
+                      key={index}
+                      className={rank === undefined ? undefined : rank < count ? s.included : s.waiting}
+                      data-active={rank !== undefined && rank === highlight ? true : undefined}
+                    />
+                  );
+                })}
+              </div>
+              <div className={s.legend}>
+                <span>{count} included</span>
+                <span>{MATCHES.length - count} over budget</span>
+                <span>{TOTAL - MATCHES.length} unrelated</span>
+              </div>
+            </div>
+            <div className={s.results}>
+              <div className={s.row}>
+                <span>Next session</span>
+                <output htmlFor="recall-budget" className="mono">{used} / {budget} tokens</output>
+              </div>
+              <ol onMouseLeave={() => setHighlight(undefined)}>
+                {MATCHES.map((item, rank) => (
+                  <li key={item.index}>
+                    <button
+                      type="button"
+                      data-fits={rank < count}
+                      aria-label={`${item.title}. ${item.tokens} tokens. ${rank < count ? "Included" : "Over budget"}. Set budget to ${THRESHOLDS[rank]} tokens.`}
+                      onClick={() => setBudget(THRESHOLDS[rank])}
+                      onMouseEnter={() => setHighlight(rank)}
+                      onFocus={() => setHighlight(rank)}
+                      onBlur={() => setHighlight(undefined)}
+                    >
+                      <span>{item.title}</span>
+                      <span className="mono">{item.tokens}</span>
+                    </button>
                   </li>
                 ))}
               </ol>
+              <p>Select a row to fit every preview through that rank.</p>
             </div>
           </div>
-
-          <div className={s.flow} aria-hidden="true">
-            <span className="flow-arrow" />
-          </div>
-
-          <div className={`${s.col} ${s.window}`}>
-            <div className={s.colHead}>
-              <span className="mono">next session · context window</span>
-            </div>
-            <div className={s.ctx}>
-              <div className={s.injected}>
-                <span className={`mono ${s.injHead}`}>
-                  relevant context
-                </span>
-                <div className={s.slots}>
-                  {Array.from({ length: SELECTED.size }, (_, i) => (
-                    <span key={i} className={s.slot} style={v("--i", i)} />
-                  ))}
-                </div>
-              </div>
-              <div className={s.free}>
-                <span className={`mono ${s.prompt}`}>› your prompt</span>
-                <span className={`mono ${s.freeLabel}`}>free for your task</span>
-              </div>
-            </div>
-          </div>
+          <p className={s.note}>
+            Illustrative token estimates for previews from Claude Code, Grok Build and Codex.
+            The full records stay in memory.
+          </p>
         </div>
 
         <ul className={s.outcomes}>
           <li>
-            <span className={s.big}>Scoped</span>
-            <span className={s.what}>filter recall by project and agent</span>
+            <span className={s.big}>Scope</span>
+            <span className={s.what}>Filter by project and agent, then choose saved memories or tool activity.</span>
             <a className="src" href={src.recall} target="_blank" rel="noreferrer">
               recall guide
             </a>
           </li>
           <li>
-            <span className={s.big}>Budgeted</span>
-            <span className={s.what}>choose how much context to retrieve</span>
-            <a className="src" href={src.recall} target="_blank" rel="noreferrer">
+            <span className={s.big}>Budget</span>
+            <span className={s.what}>Set a token budget for result previews. The estimate excludes response metadata.</span>
+            <a className="src" href={src.recall + "#budgeted-recall"} target="_blank" rel="noreferrer">
               context budgets
             </a>
           </li>
           <li>
-            <span className={s.big}>Expandable</span>
-            <span className={s.what}>follow a result back to its full source</span>
-            <a className="src" href={src.recall} target="_blank" rel="noreferrer">
+            <span className={s.big}>Sources</span>
+            <span className={s.what}>Use a result ID to retrieve the full record behind a shortened preview.</span>
+            <a className="src" href={src.recall + "#recover-full-content"} target="_blank" rel="noreferrer">
               source expansion
             </a>
           </li>

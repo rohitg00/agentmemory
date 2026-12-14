@@ -31,9 +31,9 @@ def main() -> None:
     )
     try:
         observations = [
-            ("PreToolUse", {"tool": "Bash", "command": "cargo test"}),
-            ("PostToolUse", {"tool": "Bash", "exit_code": 0}),
-            ("UserPromptSubmit", {"prompt": "refactor auth middleware to use HMAC"}),
+            ("prompt_submit", {"prompt": "refactor auth middleware to use HMAC"}),
+            ("pre_tool_use", {"tool_name": "Bash", "tool_input": {"command": "cargo test"}}),
+            ("post_tool_use", {"tool_name": "Bash", "tool_output": "All tests passed"}),
         ]
 
         for hook_type, data in observations:
@@ -55,15 +55,16 @@ def main() -> None:
             {
                 "function_id": "mem::context",
                 "payload": {
-                    "sessionId": SESSION_ID,
+                    # Context includes earlier sessions and excludes the caller.
+                    "sessionId": "py-example-session-002",
                     "project": PROJECT,
                     "budget": 2000,
                 },
             }
         )
 
-        print(f"Rendered context ({context.get('token_count', 0)} tokens):\n")
-        print(context.get("text", ""))
+        print(f"Rendered context ({context['tokens']} tokens):\n")
+        print(context["context"])
     finally:
         iii.shutdown()
 

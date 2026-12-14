@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FilesystemWatcher } from "../integrations/filesystem-watcher/watcher.mjs";
+import { resolveSecret as watcherSecret } from "../integrations/filesystem-watcher/watcher.mjs";
 import { resolveSecret as openclawSecret } from "../integrations/openclaw/plugin.mjs";
 import { resolveSecret as piSecret } from "../integrations/pi/security.ts";
 
@@ -13,7 +13,7 @@ const LOCAL = "http://127.0.0.1:3111";
 type Resolver = (url: string, explicit?: string) => string;
 
 const resolvers: Array<[string, Resolver]> = [
-  ["filesystem watcher", (url, explicit) => new FilesystemWatcher({ baseUrl: url, secret: explicit }).secret],
+  ["filesystem watcher", watcherSecret as Resolver],
   ["openclaw", openclawSecret as Resolver],
   ["pi", piSecret],
 ];

@@ -10,6 +10,7 @@ import {
   logAlreadyWired,
   logBackup,
   logInstalled,
+  readJsonForUpdate,
   readJsonSafe,
   writeJsonAtomic,
 } from "./util.js";
@@ -57,7 +58,7 @@ export const adapter: ConnectAdapter = {
   },
 
   async install(opts: ConnectOptions): Promise<ConnectResult> {
-    const existing = readJsonSafe<OpencodeConfig>(CONFIG_PATH);
+    const existing = readJsonForUpdate<OpencodeConfig>(CONFIG_PATH);
     const next: OpencodeConfig = existing ? { ...existing } : {};
     const existingMcp = next["mcp"];
     const mcp: Record<string, McpEntry> =

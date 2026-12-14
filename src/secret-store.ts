@@ -105,10 +105,36 @@ export function isLoopbackUrl(url: string): boolean {
   return bare === "localhost" || bare === "::1" || /^127(?:\.\d{1,3}){3}$/.test(bare);
 }
 
+export function secretTransportAllowed(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return !parsed.username && !parsed.password &&
+      (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopbackUrl(url)));
+  } catch {
+    return false;
+  }
+}
+
+export class InsecureSecretTransportError extends Error {
+  constructor(url: string) {
+    let target = "AGENTMEMORY_URL";
+    try {
+      target = new URL(url).origin;
+    } catch {}
+    super(
+      `Refusing to send memory data or credentials over plain HTTP to ${target}. ` +
+        "Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address " +
+        "(for example an SSH tunnel to http://localhost:3111).",
+    );
+    this.name = "InsecureSecretTransportError";
+  }
+}
+
 export function resolveClientSecret(
   baseUrl: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
+  if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
   const fromEnv = usable(env[SECRET_KEY]);
   if (fromEnv) return fromEnv;
   if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
