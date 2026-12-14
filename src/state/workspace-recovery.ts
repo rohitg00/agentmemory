@@ -77,9 +77,10 @@ function prefix(image: string) {
 }
 
 async function appendImage(scope: string, key: string, path: string, image: string) {
-  // O_APPEND without O_CREAT cannot silently recreate a missing recovery
-  // file. First writes and compactions must also sync the directory.
-  const flags = constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
+  // Windows append-only handles cannot truncate a failed write. Under the
+  // scope lock, readFile leaves the writable handle at EOF for writeFile.
+  const append = process.platform === "win32" ? 0 : constants.O_APPEND;
+  const flags = constants.O_RDWR | append | (constants.O_NOFOLLOW ?? 0);
   const file = await open(path, flags).catch(error => {
     if (absent(error)) return null;
     throw error;

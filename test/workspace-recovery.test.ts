@@ -208,7 +208,7 @@ describe("workspace recovery after a lost state snapshot", () => {
   });
 
   it("does not publish a lease when the append sync fails", async () => {
-    await call(schedule);
+    await call({ ...schedule, content: "Check 東京" });
     const [path] = await entryFiles();
     const before = await readFile(path);
     const handle = await open(path, "r");
