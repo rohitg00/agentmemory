@@ -583,4 +583,28 @@ describe("MCP local fallback concurrency", () => {
       stderrSpy.mockRestore();
     }
   });
+
+  it("stages atomic temp files in the real parent directory when persistPath has .. after a symlink", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const root = tempDir();
+    const realParent = join(root, "real-parent");
+    const releases = join(realParent, "releases");
+    const linkParent = join(root, "link-parent");
+    mkdirSync(releases, { recursive: true });
+    mkdirSync(linkParent, { recursive: true });
+    const link = join(linkParent, "current");
+    symlinkSync(releases, link);
+
+    // Make the lexical parent read-only so staging into linkParent instead of realParent fails EACCES.
+    chmodSync(linkParent, 0o555);
+    try {
+      const storePath = `${link}/../standalone.json`;
+      const kv = new InMemoryKV(storePath);
+      await kv.set("scope", "k", { ok: true });
+      expect(kv.persist()).toBe(true);
+      expect(readStore(join(realParent, "standalone.json"))).toEqual({ scope: { k: { ok: true } } });
+    } finally {
+      chmodSync(linkParent, 0o755);
+    }
+  });
 });

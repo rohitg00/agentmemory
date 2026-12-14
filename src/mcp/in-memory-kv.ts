@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync, openSync, closeSync, statSync, fstatSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
 type Store = Map<string, Map<string, unknown>>;
 type Mutation = { kind: "set"; value: unknown } | { kind: "delete" };
@@ -112,11 +112,17 @@ function clearCommittedPending(pending: Pending, committed: Pending): void {
   }
 }
 
+function siblingTempPath(path: string): string {
+  const name = `.agentmemory.${process.pid}.${randomUUID()}.tmp`;
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return slash >= 0 ? `${path.slice(0, slash + 1)}${name}` : name;
+}
+
 function writeStoreAtomic(path: string, store: Store): void {
   const dir = dirname(path);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   const data = Object.fromEntries([...store].map(([scope, entries]) => [scope, Object.fromEntries(entries)]));
-  const tmpPath = join(dir, `.agentmemory.${process.pid}.${randomUUID()}.tmp`);
+  const tmpPath = siblingTempPath(path);
   try {
     writeFileSync(tmpPath, JSON.stringify(data), { encoding: "utf-8", mode: 0o600, flag: "wx" });
   } catch (err) {
