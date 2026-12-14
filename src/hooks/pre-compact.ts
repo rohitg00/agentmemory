@@ -39,6 +39,7 @@ async function main() {
   if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") {
     try {
       await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+        redirect: "error",
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({}),
@@ -55,6 +56,7 @@ async function main() {
 
   try {
     const res = await fetch(`${REST_URL}/agentmemory/context`, {
+      redirect: "error",
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({ sessionId, project, budget }),

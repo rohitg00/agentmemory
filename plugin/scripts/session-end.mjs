@@ -275,6 +275,7 @@ async function main() {
 		return;
 	}
 	fetch(`${REST_URL}/agentmemory/session/end`, {
+		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
 		body: JSON.stringify({
@@ -284,6 +285,7 @@ async function main() {
 		signal: AbortSignal.timeout(3e4)
 	}).catch(() => {});
 	if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
 		signal: AbortSignal.timeout(3e4)

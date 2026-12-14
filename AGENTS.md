@@ -115,5 +115,5 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 - 149 REST endpoints
 - 6 MCP resources, 3 MCP prompts
 - 12 hooks, 18 skills
-- 324 iii functions
+- 328 iii functions
 - 6,100+ tests

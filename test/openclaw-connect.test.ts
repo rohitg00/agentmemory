@@ -30,7 +30,19 @@ describe("OpenClaw connector", () => {
     expect(config.mcp.servers.agentmemory.args[0]).toMatch(/dist[/\\]standalone\.mjs$/);
     expect(config.plugins.slots.memory).toBe("agentmemory");
     expect(config.plugins.entries.agentmemory.hooks.allowConversationAccess).toBe(true);
-    expect(existsSync(join(home, ".openclaw/extensions/agentmemory/plugin.mjs"))).toBe(true);
+    const installed = join(home, ".openclaw/extensions/agentmemory");
+    expect(existsSync(join(installed, "plugin.mjs"))).toBe(true);
+    expect(readFileSync(join(installed, "assets/icon.png"))).toEqual(readFileSync("assets/icon-400.png"));
+    const pkg = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"));
+    expect(pkg.files).toContain("assets/icon.png");
+    const manifest = JSON.parse(readFileSync(join(installed, "openclaw.plugin.json"), "utf8"));
+    expect(manifest).toMatchObject({ id: "agentmemory", name: "AgentMemory" });
+    expect(manifest.recommendedPrompts.length).toBeGreaterThan(0);
+    expect(manifest.recommendedPrompts.length).toBeLessThanOrEqual(3);
+    for (const prompt of manifest.recommendedPrompts) {
+      expect(prompt.trim()).not.toBe("");
+      expect([...prompt].length).toBeLessThanOrEqual(128);
+    }
     expect(existsSync(join(home, ".openclaw/extensions/agentmemory/skills/remember/SKILL.md"))).toBe(true);
     expect(config.mcpServers).toBeUndefined();
     expect((await adapter.install({ dryRun: false, force: false })).kind).toBe("already-wired");

@@ -139,33 +139,6 @@ function boundedContext(block, budget) {
   return result;
 }
 
-function usesPlaintextBearerAuth(baseUrl, secret) {
-  if (!secret) return false;
-  try {
-    const parsed = new URL(baseUrl);
-    return parsed.protocol === "http:" && !isLoopbackUrl(baseUrl);
-  } catch {
-    return false;
-  }
-}
-
-function plaintextBearerAuthMessage(baseUrl) {
-  return `agentmemory: AGENTMEMORY_SECRET is configured for plaintext HTTP to ${baseUrl}. Bearer tokens and memory payloads can be observed on the network; use HTTPS or an SSH tunnel.`;
-}
-
-export function createPlaintextBearerAuthGuard(warn, env) {
-  let warned = false;
-  return function guardPlaintextBearerAuth(baseUrl, secret) {
-    if (!usesPlaintextBearerAuth(baseUrl, secret)) return;
-    const message = plaintextBearerAuthMessage(baseUrl);
-    if ((env || process.env).AGENTMEMORY_REQUIRE_HTTPS === "1") throw new Error(message);
-    if (!warned) {
-      warned = true;
-      warn(message);
-    }
-  };
-}
-
 function usableSecret(value) {
   const trimmed = typeof value === "string" ? value.trim() : "";
   if (!trimmed || (trimmed.startsWith("${") && trimmed.endsWith("}"))) return "";
@@ -218,8 +191,11 @@ function createClient(cfg, api) {
   const baseUrl = String(cfg.base_url || DEFAULT_BASE_URL).replace(/\/+$/, "");
   let parsed;
   try { parsed = new URL(baseUrl); } catch {}
-  if (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || /[?#]/.test(baseUrl)) {
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || /[?#\s]/.test(baseUrl)) {
     throw new Error("agentmemory: base_url must be an HTTP(S) URL without credentials, query, or fragment");
+  }
+  if (parsed.protocol !== "https:" && !isLoopbackUrl(baseUrl)) {
+    throw new Error("agentmemory: remote connections require HTTPS, even without a secret. Use HTTPS or an SSH tunnel to a loopback address.");
   }
   const timeoutMs = Number(cfg.timeout_ms || DEFAULT_TIMEOUT_MS);
   const fallbackOnError = cfg.fallback_on_error !== false;
@@ -231,16 +207,9 @@ function createClient(cfg, api) {
     }
     return cfg.secret_env ? usableSecret(process.env[cfg.secret_env]) : resolveSecret(baseUrl, process.env.AGENTMEMORY_SECRET, credentialHome);
   };
-  const guardPlaintextBearerAuth = createPlaintextBearerAuthGuard(
-    (message) => api.logger.warn?.(message),
-  );
-  if (process.env.AGENTMEMORY_REQUIRE_HTTPS === "1") {
-    guardPlaintextBearerAuth(baseUrl, secret());
-  }
 
   async function postJson(path, payload) {
     const token = secret();
-    guardPlaintextBearerAuth(baseUrl, token);
     const headers = { "Content-Type": "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
     let failure = `agentmemory ${path} failed: network or invalid response`;
@@ -269,7 +238,7 @@ function createClient(cfg, api) {
 
 const plugin = {
   id: "agentmemory",
-  name: "agentmemory",
+  name: "AgentMemory",
   description: "Shared cross-session memory via the local agentmemory server.",
   configSchema,
   register(api) {

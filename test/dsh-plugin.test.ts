@@ -210,8 +210,8 @@ describe("bundled DSH plugin", () => {
     expect(fetch).toHaveBeenCalledWith("https://memory.example.test/agentmemory/session/start", expect.objectContaining({ redirect: "error" }));
   });
 
-  it("never sends credentials over remote HTTP or includes them in warnings", async () => {
-    const h = harness({ url: "http://memory.example.test", secret: "remote-test-secret" });
+  it.each(["", "remote-test-secret"])("blocks remote HTTP and redacts warnings (secret %s)", async secret => {
+    const h = harness({ url: "http://memory.example.test", secret });
     await h.step();
     await h.stop();
     expect(fetch).not.toHaveBeenCalled();

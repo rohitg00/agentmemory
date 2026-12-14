@@ -55,6 +55,164 @@ describe("SearchIndex", () => {
     expect(index.search("database")).toEqual([]);
   });
 
+  it("finds a file by basename or a whole path suffix, including Windows queries", () => {
+    index.add(makeObs());
+    index.add(makeObs({ id: "obs_other", files: ["src/notmiddleware/auth.ts"] }));
+    index.add(makeObs({ id: "obs_prefix", files: ["src/middleware/auth.tsx", "src/middleware/auth.txt"] }));
+    expect(index.search("auth.ts").map(hit => hit.obsId)).toEqual(["obs_1", "obs_other"]);
+    for (const query of ["middleware/auth.ts", "middleware\\auth.ts", "src/middleware/auth.ts.", "./src/middleware/auth.ts"]) {
+      expect(index.search(query).map(hit => hit.obsId)).toEqual(["obs_1"]);
+    }
+    expect(index.search("uth.ts")).toEqual([]);
+  });
+
+  it("keeps dotted prefixes searchable without completing file extensions in paths", () => {
+    index.add(makeObs({ narrative: "express.js foo.bar.baz api.users.get .env.local" }));
+    for (const query of ["express.j", "express.js", "foo.ba", "foo.bar", "api.users", ".env"]) {
+      expect(index.search(query), query).toHaveLength(1);
+    }
+    expect(index.search("src/middleware/auth.t")).toEqual([]);
+    index.add(makeObs({ id: "obs_other", files: ["src/middleware/auth.tsx"] }));
+    index.remove("obs_1");
+    expect(index.search("src/middleware/auth.ts")).toEqual([]);
+  });
+
+  it("ranks an exact basename ahead of a shorter dotted completion without hiding it", () => {
+    const common = { title: "", subtitle: "", concepts: [], facts: [], files: [] };
+    index.add(makeObs({ ...common, id: "prefix", narrative: "auth.tsx" }), "memory", "ui");
+    index.add(makeObs({
+      ...common, id: "path", narrative: "Detailed change notes ".repeat(80), files: ["src/auth.ts"],
+    }), "memory", "api");
+    const hits = index.search("auth.ts");
+    expect(hits.map(h => h.obsId)).toEqual(["path", "prefix"]);
+    expect(hits[0].score).toBeGreaterThan(hits[1].score);
+    expect(index.search("auth.ts", 1)[0].obsId).toBe("path");
+    expect(index.search("auth.ts", 1, "memory", index.scopeFilter("ui"))[0].obsId).toBe("prefix");
+    expect(index.search("other/auth.ts")).toEqual([]);
+    expect(SearchIndex.deserialize(index.serialize()).search("auth.ts")).toEqual(hits);
+  });
+
+  it("keeps bare dotted prefixes searchable when a different project has a matching filename", () => {
+    const queries = ["api.users", "express.j", ".env", "foo.ba"];
+    index.add(makeObs({ narrative: "api.users.get express.js .env.local foo.bar", files: [] }), "memory", "app");
+    const matches = (query: string) => index.search(query, 1, "memory", index.scopeFilter("app")).map(hit => hit.obsId);
+    for (const query of queries) expect(matches(query), query).toEqual(["obs_1"]);
+
+    index.add(makeObs({ id: "other", files: queries.map(query => "src/" + query) }), "memory", "other");
+    for (const query of queries) expect(matches(query), query).toEqual(["obs_1"]);
+    expect(index.search("api.users").map(hit => hit.obsId).sort()).toEqual(["obs_1", "other"]);
+    expect(index.search("src/api.users").map(hit => hit.obsId)).toEqual(["other"]);
+  });
+
+  it("keeps keywords inside hyphenated filenames without inventing shorter filenames", () => {
+    index.add(makeObs({ files: ["docker-compose.yml", "src\\build-tools\\action-runner.ts"] }));
+    for (const query of ["compose", "runner", "tools", "docker-compose.yml", "action-runner.ts"]) {
+      expect(index.search(query), query).toHaveLength(1);
+    }
+    expect(index.search("compose.yml")).toEqual([]);
+    expect(index.search("runner.ts")).toEqual([]);
+    const restored = SearchIndex.deserialize(index.serialize());
+    expect(restored.search("compose")).toEqual(index.search("compose"));
+    restored.remove("obs_1");
+    expect(restored.search("compose")).toEqual([]);
+  });
+
+  it("separates hyphenated prose after a dotted name", () => {
+    index.add(makeObs({ narrative: "Node.js-powered services" }));
+    expect(index.search("node.js")).toHaveLength(1);
+    expect(index.search("powered")).toHaveLength(1);
+  });
+
+  it("keeps mixed-script words searchable alongside literal filenames", () => {
+    index.add(makeObs({ files: ["src/应用.ts"], narrative: "cache.메모리 프로젝트Node.js" }));
+    index.add(makeObs({ id: "obs_other", files: ["src/应用.tsx"] }));
+    expect(index.search("应用")).toHaveLength(2);
+    expect(index.search("应用.ts").map(hit => hit.obsId)).toEqual(["obs_1"]);
+    expect(index.search("메모리")).toHaveLength(1);
+    expect(index.search("node.js")).toHaveLength(1);
+  });
+
+  it("preserves literal filename extensions and hyphens in prose", () => {
+    index.add(makeObs({ narrative: "Edit C:\\src\\auth-gateway.cs.", files: [] }));
+    index.add(makeObs({ id: "obs_other", narrative: "Edit src/auth-gateway.c and src/gateway.cs.", files: [] }));
+    expect(index.search("auth-gateway.cs").map(hit => hit.obsId)).toEqual(["obs_1"]);
+    expect(index.search("src/auth-gateway.c").map(hit => hit.obsId)).toEqual(["obs_other"]);
+    expect(index.search("gateway.cs").map(hit => hit.obsId)).toEqual(["obs_other"]);
+  });
+
+  it("ranks the complete path first without leaking out-of-scope hits", () => {
+    index.add(makeObs({ id: "obs_old", files: ["vendor/src/auth.ts"] }), "observation", "other");
+    index.add(makeObs({ id: "mem_new", files: ["server/src/auth.ts"] }), "memory", "current");
+    index.add(makeObs({ id: "obs_full", files: ["src/auth.ts"] }), "observation", "current");
+    expect(index.search("src/auth.ts", 1)[0]?.obsId).toBe("obs_full");
+    const accepts = index.scopeFilter("current");
+    expect(index.search("auth.ts", 1, "memory", accepts).map(hit => hit.obsId)).toEqual(["mem_new"]);
+    expect(index.search("auth.ts", 1, "observation", accepts).map(hit => hit.obsId)).toEqual(["obs_full"]);
+  });
+
+  it("keeps path lookups current on replacement, restoration, removal and clear", () => {
+    index.add(makeObs());
+    index.add(makeObs({ id: "obs_copy" }));
+    index.add(makeObs({ files: ["src/next.ts"] }));
+    expect(index.search("auth.ts").map(hit => hit.obsId)).toEqual(["obs_copy"]);
+    const restored = SearchIndex.deserialize(index.serialize());
+    expect(restored.search("next.ts")).toEqual(index.search("next.ts"));
+    restored.remove("obs_copy");
+    index.restoreFrom(restored);
+    expect(index.search("auth.ts")).toEqual([]);
+    expect(index.search("next.ts")).toHaveLength(1);
+    index.clear();
+    index.add(makeObs());
+    expect(index.search("next.ts")).toEqual([]);
+    expect(index.search("auth.ts")).toHaveLength(1);
+  });
+
+  it("keeps v3 snapshots searchable with their original stemmed extensions", () => {
+    const terms = ["src/middleware/auth.t", "src\\jobs\\worker.t", "src/blob", "hash.t", "src/tool.ts.", "express.js."];
+    const snapshot = SearchIndex.deserialize(JSON.stringify({
+      v: 3,
+      entries: [["obs_1", { obsId: "obs_1", sessionId: "ses_1", termCount: terms.length }]],
+      inverted: terms.map(term => [term, ["obs_1"]]),
+      docTerms: [["obs_1", terms.map(term => [term, 1])]],
+      totalDocLength: terms.length,
+    }));
+    index.restoreFrom(SearchIndex.deserialize(snapshot.serialize()));
+    for (const query of ["src/middleware/auth.ts", "auth.ts", "src\\jobs\\worker.ts", "jobs/worker.ts", "src/blob-hash.ts", "src/tool.ts.", "express.js"]) {
+      expect(index.search(query).map(hit => hit.obsId)).toEqual(["obs_1"]);
+    }
+    index.remove("obs_1");
+    expect(index.search("worker.ts")).toEqual([]);
+  });
+
+  it("finds a Windows path ending in a period in a v3 snapshot without matching other directories", () => {
+    const rows = [
+      ["jobs", "src\\jobs\\worker.ts."],
+      ["other", "src\\otherjobs\\worker.ts."],
+      ["extension", "src\\jobs\\worker.tsx."],
+    ];
+    index.restoreFrom(SearchIndex.deserialize(JSON.stringify({
+      v: 3,
+      entries: rows.map(([id]) => [id, { obsId: id, sessionId: "ses", termCount: 1 }]),
+      inverted: rows.map(([id, term]) => [term, [id]]),
+      docTerms: rows.map(([id, term]) => [id, [[term, 1]]]),
+      totalDocLength: rows.length,
+    })));
+    for (const query of ["src\\jobs\\worker.ts.", "src/jobs/worker.ts", "jobs/worker.ts"]) {
+      expect(index.search(query).map(hit => hit.obsId), query).toEqual(["jobs"]);
+    }
+    expect(index.search("worker.ts").map(hit => hit.obsId).sort()).toEqual(["jobs", "other"]);
+    index.remove("jobs");
+    expect(index.search("jobs/worker.ts")).toEqual([]);
+    expect(SearchIndex.deserialize(index.serialize()).search("worker.ts").map(hit => hit.obsId)).toEqual(["other"]);
+  });
+
+  it("ignores trailing periods on single terms and keeps interior dots", () => {
+    index.add(makeObs({ narrative: "Pinned v1.2" }));
+    expect(index.search("JWT.")).toEqual(index.search("JWT"));
+    expect(index.search("v1.2...")).toEqual(index.search("v1.2"));
+    expect(index.search("v1.2...")).toHaveLength(1);
+  });
+
   it("scores exact matches higher than prefix matches", () => {
     index.add(
       makeObs({
