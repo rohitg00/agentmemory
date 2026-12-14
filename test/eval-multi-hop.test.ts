@@ -89,6 +89,38 @@ describe("multi-hop evidence", () => {
     expect(() => packEvidence(candidates, 1, () => NaN)).toThrow("count");
   });
 
+  it("keeps soft-wrapped sentences intact while preserving paragraph breaks", async () => {
+    const content = "Oak\nThe city council\napproved the rollout.\n\nDana signed.";
+    const rows = rank([{ id: "a", title: "Oak", content }]);
+    const candidates = await scoreSentences("?", rows, equal);
+    expect(candidates.map(c => c.text)).toEqual([
+      "The city council\napproved the rollout.",
+      "Dana signed.",
+    ]);
+    const cost = (s: string) => s.length;
+    const tight = packEvidence(candidates, 20, cost);
+    expect(tight.spans.map(s => content.slice(s.start, s.end))).toEqual(["Dana signed."]);
+    const full = packEvidence(candidates, 60, cost);
+    const joined = full.spans.map(s => content.slice(s.start, s.end)).join("\n");
+    expect(joined).toBe("The city council\napproved the rollout.\nDana signed.");
+    expect(full.tokens).toBe(joined.length);
+  });
+
+  it("splits lettered sentence endings while keeping initials in names intact", async () => {
+    const optionDoc = { id: "a", content: "They chose plan A. Dana signed." };
+    const optionCandidates = await scoreSentences("?", rank([optionDoc]), equal);
+    expect(optionCandidates.map(c => c.text)).toEqual(["They chose plan A.", "Dana signed."]);
+    const tight = packEvidence(optionCandidates, 15, s => s.length);
+    expect(tight.spans.map(s => optionDoc.content.slice(s.start, s.end))).toEqual(["Dana signed."]);
+
+    const nameDoc = { id: "b", content: "John F. Kennedy spoke. J. K. Rowling wrote it." };
+    const nameCandidates = await scoreSentences("?", rank([nameDoc]), equal);
+    expect(nameCandidates.map(c => c.text)).toEqual([
+      "John F. Kennedy spoke.",
+      "J. K. Rowling wrote it.",
+    ]);
+  });
+
   it("bounds the number of sentence comparisons even for many long articles", async () => {
     const rows = rank(Array.from({ length: 30 }, (_, i) => ({
       id: String(i), content: "One sentence. ".repeat(100),

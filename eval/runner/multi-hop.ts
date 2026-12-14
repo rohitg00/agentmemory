@@ -89,16 +89,30 @@ type Span = { id: string; start: number; end: number };
 type Candidate = Span & { text: string; rank: number; score: number };
 const segmenter = new Intl.Segmenter("en", { granularity: "sentence" });
 
+function shouldJoin(prevText: string, nextText: string, gap: string) {
+  if (/(?:\r\n|\r|\n)[ \t]*(?:\r\n|\r|\n)/.test(gap)) return false;
+  if (/\b(?:Dr|Prof|Mr|Mrs|Ms|St|Mt|Gen|Rev|Sr|Jr|Lt|Rep|Gov|Sen|Capt|Col)\.$/.test(prevText)) return true;
+  if (!/\b[A-Z]\.$/.test(prevText)) return false;
+  if (/^[A-Z]\./.test(nextText)) return true;
+  if (!/^[A-Z](?:['’][A-Z])?\p{Ll}/u.test(nextText)) return false;
+  const nextWord = nextText.match(/^[A-Z]\p{Ll}+/u)?.[0]?.toLowerCase() ?? "";
+  if (stop.has(nextWord)) return false;
+  return /^[A-Z]\.$|(?:^|\s)(?:[A-Z]\.|[A-Z][\p{L}'’-]*\p{Ll}[\p{L}'’-]*\.?)\s+[A-Z]\.$/u.test(prevText);
+}
+
 function sentences({ content, title }: Article) {
   const offset = title && content.startsWith(title + "\n") ? title.length + 1 : 0;
+  const body = content.slice(offset);
+  const normalized = body.replace(/(?:\r\n|\r|\n)(?:[ \t]*(?:\r\n|\r|\n))*/g, m =>
+    /(?:\r\n|\r|\n)/.test(m.slice(m.startsWith("\r\n") ? 2 : 1)) ? m : " ".repeat(m.length),
+  );
   const spans: Array<{ start: number; end: number }> = [];
-  for (const { segment, index } of segmenter.segment(content.slice(offset))) {
+  for (const { segment, index } of segmenter.segment(normalized)) {
     if (!segment.trim()) continue;
     const start = offset + index + segment.length - segment.trimStart().length;
     const end = offset + index + segment.trimEnd().length;
     const prev = spans.at(-1);
-    if (prev && /(?:\b(?:Dr|Prof|Mr|Mrs|Ms|St|Mt|Gen|Rev|Sr|Jr|Lt|Rep|Gov|Sen|Capt|Col)|\b[A-Z])\.$/.test(
-      content.slice(prev.start, prev.end))) {
+    if (prev && shouldJoin(content.slice(prev.start, prev.end), content.slice(start, end), content.slice(prev.end, start))) {
       prev.end = end;
     } else {
       if (spans.length >= 12) break;

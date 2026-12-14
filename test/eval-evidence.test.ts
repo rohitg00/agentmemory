@@ -33,6 +33,17 @@ describe("evidence retrieval", () => {
     expect(other.search("hazel", 3).map(r => r.content)).toEqual(index.search("hazel", 3).map(r => r.content));
   });
 
+  it("matches accented keywords across precomposed and decomposed Unicode forms", () => {
+    const nfc = "caf\u00e9";
+    const nfd = "cafe\u0301";
+    const index = new EvidenceIndex([
+      { id: "a", content: `Met at the ${nfc}` },
+      { id: "b", content: `Ordered ${nfd} beans` },
+    ]);
+    expect(index.search(nfd, 2).map(r => r.id).sort()).toEqual(["a", "b"]);
+    expect(index.search(nfc, 2).map(r => r.id).sort()).toEqual(["a", "b"]);
+  });
+
   it("keeps rare subjects above time modifiers, supports CJK and rejects bad inputs", () => {
     const docs = [{ id: "a", content: "last week" }, { id: "b", content: "tulip bulb" }, { id: "c", content: "東京" }];
     const index = new EvidenceIndex(docs);
