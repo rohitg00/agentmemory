@@ -11,6 +11,7 @@ interface Field {
   guarded: Set<JsonType>;
   used: Set<JsonType>;
   enumValues?: string[];
+  defaultValue?: string;
   required: boolean;
 }
 
@@ -159,12 +160,13 @@ function emptyAnalysis(fallback: "body" | "query"): Analysis {
   return { fallback, body: new Map(), query: new Map(), forwardsBody: false, readsBody: false, statuses: new Set(), statusTypes: new Map(), plainStatuses: new Set(), contentTypes: new Set(), calls: new Set(), checksAuth: false, alternatives: [] };
 }
 
-function addField(analysis: Analysis, role: Role, name: string, types: JsonType[] = [], guarded = false, enumValues?: string[]): Field | undefined {
+function addField(analysis: Analysis, role: Role, name: string, types: JsonType[] = [], guarded = false, enumValues?: string[], defaultValue?: string): Field | undefined {
   if (!name || name === "length") return undefined;
   const fields = analysis[role === "either" ? analysis.fallback : role];
   const field = fields.get(name) ?? { guarded: new Set<JsonType>(), used: new Set<JsonType>(), required: false };
   for (const type of types) (guarded ? field.guarded : field.used).add(type);
   if (enumValues && enumValues.length > 0 && !field.enumValues) field.enumValues = enumValues;
+  if (defaultValue !== undefined && field.defaultValue === undefined) field.defaultValue = defaultValue;
   fields.set(name, field);
   return field;
 }
@@ -221,6 +223,35 @@ function isNegated(node: ts.Node): boolean {
   let current = node;
   while (ts.isParenthesizedExpression(current.parent)) current = current.parent;
   return ts.isPrefixUnaryExpression(current.parent) && current.parent.operator === ts.SyntaxKind.ExclamationToken;
+}
+
+function inferDefault(access: ts.Node): string | undefined {
+  let node: ts.Node = access;
+  while (ts.isParenthesizedExpression(node.parent) || ts.isNonNullExpression(node.parent) || ts.isAsExpression(node.parent)) node = node.parent;
+  const parent = node.parent;
+  if (
+    ts.isBinaryExpression(parent) &&
+    parent.left === node &&
+    (parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || parent.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+  ) {
+    return literal(parent.right);
+  }
+  return undefined;
+}
+
+function targetFieldDefaults(fn: ts.FunctionLikeDeclaration): Map<string, string> {
+  const defaults = new Map<string, string>();
+  const parameter = fn.parameters[0]?.name;
+  if (!parameter || !ts.isIdentifier(parameter) || !fn.body) return defaults;
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(unwrap(node.expression)) && (unwrap(node.expression) as ts.Identifier).text === parameter.text) {
+      const fallback = inferDefault(node);
+      if (fallback !== undefined && !defaults.has(node.name.text)) defaults.set(node.name.text, fallback);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(fn.body);
+  return defaults;
 }
 
 function inferEnum(index: SourceIndex, access: ts.Node): string[] | undefined {
@@ -358,7 +389,7 @@ function analyze(
     const enumValues = inferEnum(index, node);
     const types = inferType(index, node, role);
     if (enumValues && types.length === 0) types.push("string");
-    addField(analysis, role, name, types, isGuardCondition(node), enumValues);
+    addField(analysis, role, name, types, isGuardCondition(node), enumValues, inferDefault(node));
   };
 
   const missingField = (term: ts.Expression): { role: Role; name: string; schema: Record<string, unknown> } | undefined => {
@@ -521,6 +552,24 @@ function analyze(
           analyze(index, fn, analysis, new Map([[parameter.text, "body" as Role]]), depth + 1, seen);
           analysis.calls = calls;
         }
+      } else if (node.name.text === "payload" && ts.isObjectLiteralExpression(unwrap(node.initializer))) {
+        const id = ts.isObjectLiteralExpression(node.parent) ? index.stringConstant(property(node.parent, "function_id")) : undefined;
+        const target = id ? index.registered.get(id) : undefined;
+        const fn = target ? unwrap(target) : undefined;
+        if (fn && isFunctionLike(fn)) {
+          const defaults = targetFieldDefaults(fn);
+          for (const item of (unwrap(node.initializer) as ts.ObjectLiteralExpression).properties) {
+            if (ts.isShorthandPropertyAssignment(item)) {
+              const source = fieldOf(item.name);
+              const fallback = defaults.get(item.name.text);
+              if (source && fallback !== undefined) addField(analysis, source.role, source.name, [], false, undefined, fallback);
+            } else if (ts.isPropertyAssignment(item) && (ts.isIdentifier(item.name) || ts.isStringLiteralLike(item.name))) {
+              const source = fieldOf(item.initializer);
+              const fallback = defaults.get(item.name.text);
+              if (source && fallback !== undefined) addField(analysis, source.role, source.name, [], false, undefined, fallback);
+            }
+          }
+        }
       }
     }
     if (ts.isStringLiteralLike(node)) {
@@ -656,7 +705,12 @@ function fieldSchema(field: Field): Record<string, unknown> {
     : types.length === 1
       ? types[0] === "array" ? { type: "array", items: {} } : { type: types[0] }
       : { type: types };
-  return field.enumValues ? { ...base, enum: field.enumValues } : base;
+  if (!field.enumValues) return base;
+  return {
+    ...base,
+    enum: field.enumValues,
+    ...(field.defaultValue !== undefined && field.enumValues.includes(field.defaultValue) ? { default: field.defaultValue } : {}),
+  };
 }
 
 function queryType(field: Field): JsonType {

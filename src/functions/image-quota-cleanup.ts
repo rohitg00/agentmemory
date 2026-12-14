@@ -99,7 +99,14 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
               return;
             }
             if (stillReferenced) {
-              await kv.set(KV.imageRefs, fileRef, 1);
+              try {
+                await kv.set(KV.imageRefs, fileRef, 1);
+              } catch (err) {
+                logger.warn("Failed to repair image refCount; skipping eviction", {
+                  filePath: fileRef,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              }
               return;
             }
 

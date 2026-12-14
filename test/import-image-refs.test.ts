@@ -249,10 +249,10 @@ it.each([false, true])("preserves retained files and counts on a failed write (e
 
 it("does not persist a count when quota reconciliation fails", async () => {
   const f = await fixture();
-  const list = f.kv.list;
-  f.kv.list = async (scope) => {
+  const listKeys = f.kv.listKeys;
+  f.kv.listKeys = async (scope) => {
     if (scope === KV.imageRefOwners(f.path)) throw new Error("owner scan failed");
-    return list(scope);
+    return listKeys(scope);
   };
   age(f.path);
   expect(await f.cleanup()).toMatchObject({ evicted: 0 });
@@ -1031,16 +1031,297 @@ it("re-creates a deduped image file if a concurrent release unlinks it before ob
   const oldObs = f.data.observations[SESSION][0];
   await f.kv.delete(KV.observations(SESSION), oldObs.id);
 
-  // Release the old owner while a new observe with the same image bytes runs concurrently.
-  await Promise.all([
-    releaseImageRef(f.kv as never, f.sdk as never, observationImageOwner(SESSION, oldObs.id), f.path),
-    f.sdk.trigger("mem::observe", {
-      sessionId: "ses_new_owner", project: "image-import", cwd: "/work/image-import",
-      hookType: "post_tool_use", timestamp: new Date().toISOString(),
-      data: { tool_name: "Screenshot", tool_input: { index: 99 }, image_data: `data:image/png;base64,${PNG}` },
-    }),
-  ]);
+  const deltaBytes: number[] = [];
+  const origTrigger = f.sdk.trigger.bind(f.sdk);
+  f.sdk.trigger = (async (idOrInput: unknown, payload?: unknown) => {
+    if (typeof idOrInput === "object" && idOrInput && (idOrInput as { function_id?: string }).function_id === "mem::disk-size-delta") {
+      deltaBytes.push((idOrInput as { payload?: { deltaBytes?: number } }).payload?.deltaBytes ?? 0);
+      return {};
+    }
+    return origTrigger(idOrInput as never, payload);
+  }) as typeof f.sdk.trigger;
 
+  // Pause the old release inside the image lock so observe performs its initial
+  // deduplicating save (seeing the file present, bytesWritten=0) and then waits
+  // on the image lock while the old release unlinks the file.
+  let releaseEnteredLock!: () => void;
+  let resumeRelease!: () => void;
+  const lockEntered = new Promise<void>((r) => { releaseEnteredLock = r; });
+  const canResume = new Promise<void>((r) => { resumeRelease = r; });
+  let observeReadyForLock!: () => void;
+  const observeQueued = new Promise<void>((r) => { observeReadyForLock = r; });
+  const baseGet = f.kv.get;
+  const baseList = f.kv.list;
+  const baseDelete = f.kv.delete;
+  let paused = false;
+  let unlinkedWhileObserveWaited = false;
+
+  f.kv.get = async (scope, key) => {
+    if (!paused && scope === KV.imageRefOwners(f.path)) {
+      paused = true;
+      releaseEnteredLock();
+      await canResume;
+    }
+    return baseGet(scope, key);
+  };
+  f.kv.list = async (scope) => {
+    const out = await baseList(scope);
+    if (scope === KV.observations("ses_new_owner")) observeReadyForLock();
+    return out;
+  };
+  f.kv.delete = async (scope, key) => {
+    if (scope === KV.imageRefs && key === f.path) unlinkedWhileObserveWaited = !existsSync(f.path);
+    return baseDelete(scope, key);
+  };
+
+  const releasing = releaseImageRef(f.kv as never, f.sdk as never, observationImageOwner(SESSION, oldObs.id), f.path);
+  await lockEntered;
+  expect(existsSync(f.path)).toBe(true);
+
+  const observing = f.sdk.trigger("mem::observe", {
+    sessionId: "ses_new_owner", project: "image-import", cwd: "/work/image-import",
+    hookType: "post_tool_use", timestamp: new Date().toISOString(),
+    data: { tool_name: "Screenshot", tool_input: { index: 99 }, image_data: `data:image/png;base64,${PNG}` },
+  });
+  await observeQueued;
+  // Let observe run saveImageToDisk (dedup hit -> 0 bytes) and queue on imgRef lock.
+  await new Promise((r) => setTimeout(r, 10));
+  resumeRelease();
+
+  await Promise.all([releasing, observing]);
+  f.kv.get = baseGet;
+  f.kv.list = baseList;
+  f.kv.delete = baseDelete;
+
+  expect(unlinkedWhileObserveWaited).toBe(true);
   expect(await f.count()).toBe(1);
   expect(existsSync(f.path)).toBe(true);
+  expect(deltaBytes.some((d) => d > 0)).toBe(true);
+});
+
+it("retries a failed adopted-owner rollback without decrementing legacy count and preserves a later successful import", async () => {
+  const f = await fixture();
+  const row = f.data.observations[SESSION][0];
+  await f.kv.set(KV.sessions, SESSION, f.data.sessions[0]);
+  await f.kv.set(KV.observations(SESSION), row.id, row);
+  await f.kv.set(KV.imageRefs, f.path, 1);
+
+  const baseSet = f.kv.set;
+  const baseDelete = f.kv.delete;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.observations(SESSION)) throw new Error("obs overwrite failed");
+    return baseSet(scope, key, value);
+  };
+  f.kv.delete = async (scope, key) => {
+    if (scope === KV.imageRefOwners(f.path) && (await f.kv.get<{ ownerId?: string }>(scope, key))?.ownerId?.startsWith('["observation"')) {
+      throw new Error("adopted owner delete failed");
+    }
+    return baseDelete(scope, key);
+  };
+  await expect(f.import()).rejects.toThrow("obs overwrite failed");
+  f.kv.set = baseSet;
+  f.kv.delete = baseDelete;
+
+  expect(await f.count()).toBe(1);
+  expect(await f.kv.list(KV.imageRefOwners(f.path))).toHaveLength(1);
+  expect(await f.kv.list(KV.imageRefReleases)).toHaveLength(1);
+
+  // Retry before any later import removes adopted owner while keeping legacy count at 1.
+  await f.cleanup();
+  expect(await f.count()).toBe(1);
+  expect(await f.kv.list(KV.imageRefOwners(f.path))).toEqual([]);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+  expect(existsSync(f.path)).toBe(true);
+
+  // Fail again, then succeed in a later import before retry runs; owner must stay recorded.
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.observations(SESSION)) throw new Error("obs overwrite failed again");
+    return baseSet(scope, key, value);
+  };
+  f.kv.delete = async (scope, key) => {
+    if (scope === KV.imageRefOwners(f.path) && (await f.kv.get<{ ownerId?: string }>(scope, key))?.ownerId?.startsWith('["observation"')) {
+      throw new Error("adopted owner delete failed again");
+    }
+    return baseDelete(scope, key);
+  };
+  await expect(f.import()).rejects.toThrow("obs overwrite failed again");
+  f.kv.set = baseSet;
+  f.kv.delete = baseDelete;
+
+  await f.import();
+  await f.cleanup();
+  expect(await f.count()).toBe(1);
+  expect(await f.kv.list(KV.imageRefOwners(f.path))).toHaveLength(1);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});
+
+it("continues quota cleanup to later unreferenced images when repairing count for a live image fails", async () => {
+  const f = await fixture();
+  const unreferenced = await f.replacement();
+  // Seed a live legacy row with count 0 for f.path (oldest), plus unreferenced image (newer).
+  await f.kv.set(KV.sessions, SESSION, f.data.sessions[0]);
+  await f.kv.set(KV.observations(SESSION), f.data.observations[SESSION][0].id, f.data.observations[SESSION][0]);
+  age(f.path, 120_000);
+  age(unreferenced, 60_000);
+
+  const baseSet = f.kv.set;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.imageRefs && key === f.path) throw new Error("repair write failed");
+    return baseSet(scope, key, value);
+  };
+  const res = await f.cleanup();
+  f.kv.set = baseSet;
+
+  expect(res).toMatchObject({ evicted: 1 });
+  expect(existsSync(f.path)).toBe(true);
+  expect(existsSync(unreferenced)).toBe(false);
+});
+
+it("skips a stale retry attempt whose pending release was already completed so it cannot unlink an unowned file", async () => {
+  const f = await fixture();
+  const { observationImageOwner, recordPendingRelease, retryImageRefReleases } = await import("../src/functions/image-refs.js");
+  const ownerId = observationImageOwner(SESSION, "obs_stale");
+  await recordPendingRelease(f.kv as never, ownerId, f.path);
+
+  const baseList = f.kv.list;
+  let clearedAfterList = false;
+  f.kv.list = async (scope) => {
+    const out = await baseList(scope);
+    if (!clearedAfterList && scope === KV.imageRefReleases) {
+      clearedAfterList = true;
+      for (const key of await f.kv.listKeys(KV.imageRefReleases)) {
+        await f.kv.delete(KV.imageRefReleases, key);
+      }
+    }
+    return out;
+  };
+  await retryImageRefReleases(f.kv as never, f.sdk as never);
+  f.kv.list = baseList;
+
+  expect(existsSync(f.path)).toBe(true);
+});
+
+it("distinguishes an incomplete pin from a counted pin during age-based reclaim", async () => {
+  const f = await fixture();
+  const { endImagePins, pinImageRef, retryImageRefReleases } = await import("../src/functions/image-refs.js");
+  const row1 = f.data.observations[SESSION][0];
+  const row2 = { ...row1, id: "obs_2" };
+  await f.kv.set(KV.sessions, SESSION, f.data.sessions[0]);
+  await f.kv.set(KV.observations(SESSION), row1.id, row1);
+  await f.kv.set(KV.observations(SESSION), row2.id, row2);
+  await f.kv.set(KV.imageRefs, f.path, 2);
+
+  // Case 1: pin owner written with pendingCount=true, crash BEFORE count increment (count stays 2).
+  const incompletePin = "import_pin_incomplete";
+  const baseSet = f.kv.set;
+  const baseDelete = f.kv.delete;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.imageRefs && key === f.path) throw new Error("crash before increment");
+    return baseSet(scope, key, value);
+  };
+  f.kv.delete = async (scope, key) => {
+    if (scope === KV.imageRefOwners(f.path)) throw new Error("crash skips cleanup");
+    return baseDelete(scope, key);
+  };
+  await expect(pinImageRef(f.kv as never, incompletePin, f.path)).rejects.toThrow("crash before increment");
+  f.kv.set = baseSet;
+  f.kv.delete = baseDelete;
+  endImagePins(incompletePin);
+
+  await retryImageRefReleases(f.kv as never, f.sdk as never, Date.now() + 20 * 60 * 1000);
+  expect(await f.count()).toBe(2);
+  expect(await f.kv.list(KV.imageRefOwners(f.path))).toEqual([]);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+
+  // Case 2: pin owner written with pendingCount=true AND count incremented to 3, crash before clearing pendingCount.
+  const countedPin = "import_pin_counted_pending";
+  let ownerWrites = 0;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.imageRefOwners(f.path)) {
+      ownerWrites++;
+      if (ownerWrites === 2) throw new Error("crash before clearing pendingCount");
+    }
+    return baseSet(scope, key, value);
+  };
+  await pinImageRef(f.kv as never, countedPin, f.path);
+  f.kv.set = baseSet;
+  endImagePins(countedPin);
+  expect(await f.count()).toBe(3);
+
+  await retryImageRefReleases(f.kv as never, f.sdk as never, Date.now() + 20 * 60 * 1000);
+  expect(await f.count()).toBe(2);
+  expect(await f.kv.list(KV.imageRefOwners(f.path))).toEqual([]);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});
+
+it("emits disk-size-delta when observe writes an image even if owner registration fails, without double counting on retry", async () => {
+  const f = await fixture();
+  rmSync(f.path, { force: true });
+  const { registerObserveFunction } = await import("../src/functions/observe.js");
+  registerObserveFunction(f.sdk as never, f.kv as never);
+
+  const deltas: number[] = [];
+  const origTrigger = f.sdk.trigger.bind(f.sdk);
+  f.sdk.trigger = (async (idOrInput: unknown, payload?: unknown) => {
+    if (typeof idOrInput === "object" && idOrInput && (idOrInput as { function_id?: string }).function_id === "mem::disk-size-delta") {
+      deltas.push((idOrInput as { payload?: { deltaBytes?: number } }).payload?.deltaBytes ?? 0);
+      return {};
+    }
+    return origTrigger(idOrInput as never, payload);
+  }) as typeof f.sdk.trigger;
+
+  const baseSet = f.kv.set;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.imageRefOwners(f.path)) throw new Error("owner write failed");
+    return baseSet(scope, key, value);
+  };
+  const payload = {
+    sessionId: "ses_delta", project: "image-import", cwd: "/work/image-import",
+    hookType: "post_tool_use", timestamp: new Date().toISOString(),
+    data: { tool_name: "Screenshot", tool_input: { index: 1 }, image_data: `data:image/png;base64,${PNG}` },
+  };
+  await expect(f.sdk.trigger("mem::observe", payload)).rejects.toThrow("owner write failed");
+  f.kv.set = baseSet;
+
+  expect(deltas).toHaveLength(1);
+  expect(deltas[0]).toBeGreaterThan(0);
+
+  await f.sdk.trigger("mem::observe", payload);
+  expect(deltas).toHaveLength(1);
+  expect(await f.count()).toBe(1);
+});
+
+it("avoids quadratic owner and legacy-row point reads when forgetting many observations sharing an image", async () => {
+  const f = await fixture();
+  const baseObs = f.data.observations[SESSION][0];
+  const count = 40;
+  await f.kv.set(KV.sessions, SESSION, f.data.sessions[0]);
+  for (let i = 0; i < count; i++) {
+    await f.kv.set(KV.observations(SESSION), `obs_legacy_${i}`, { ...baseObs, id: `obs_legacy_${i}` });
+  }
+  await f.kv.set(KV.imageRefs, f.path, count);
+
+  let obsPointReads = 0;
+  let ownerListCalls = 0;
+  const baseGet = f.kv.get;
+  const baseList = f.kv.list;
+  f.kv.get = async (scope, key) => {
+    if (scope === KV.observations(SESSION)) obsPointReads++;
+    return baseGet(scope, key);
+  };
+  f.kv.list = async (scope) => {
+    if (scope === KV.imageRefOwners(f.path)) ownerListCalls++;
+    return baseList(scope);
+  };
+
+  const forget = await forgetter(f);
+  await forget({ sessionId: SESSION });
+  f.kv.get = baseGet;
+  f.kv.list = baseList;
+
+  expect(await f.count()).toBe(0);
+  expect(existsSync(f.path)).toBe(false);
+  expect(ownerListCalls).toBe(0);
+  // Each forgetObservation reads its own row (or uses known) + ownerRowReferences once per release = O(N), not O(N^2).
+  expect(obsPointReads).toBeLessThanOrEqual(count * 2);
 });

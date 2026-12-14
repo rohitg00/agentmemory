@@ -56,27 +56,20 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
           if (mem.forgetAfter) {
             const expiry = new Date(mem.forgetAfter).getTime();
             if (now > expiry) {
+              deletedIds.add(mem.id);
               if (dryRun) {
-                deletedIds.add(mem.id);
                 result.ttlExpired.push(mem.id);
                 continue;
               }
-              const outcome = await withKeyedLocks(["mem:remember", `mem:memory:${mem.id}`], async () => {
+              const removed = await withKeyedLocks(["mem:remember", `mem:memory:${mem.id}`], async () => {
                 const current = await kv.get<Memory>(KV.memories, mem.id);
-                if (!current) return { status: "missing" as const };
-                if (!current.forgetAfter || !(now > Date.parse(current.forgetAfter))) return { status: "live" as const };
+                if (!current?.forgetAfter || !(now > Date.parse(current.forgetAfter))) return null;
                 await kv.delete(KV.memories, mem.id);
                 getSearchIndex().remove(mem.id);
                 vectorIndexRemove(mem.id);
-                return { status: "deleted" as const, removed: current };
+                return current;
               });
-              if (outcome.status === "missing") {
-                deletedIds.add(mem.id);
-                continue;
-              }
-              if (outcome.status !== "deleted") continue;
-              const removed = outcome.removed;
-              deletedIds.add(mem.id);
+              if (!removed) continue;
               result.ttlExpired.push(mem.id);
               for (const imagePath of imageReferencePaths(removed)) {
                 await releaseImageRef(kv, sdk, memoryImageOwner(mem.id), imagePath, imageScan);

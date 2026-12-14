@@ -113,6 +113,12 @@ describe("website OpenAPI description", () => {
     expect(spec.paths["/agentmemory/memories/{id}"].get.parameters).toEqual(
       expect.arrayContaining([{ name: "id", in: "path", required: true, schema: { type: "string" } }]),
     );
+    const importBody = spec.paths["/agentmemory/import"].post.requestBody?.content["application/json"].schema;
+    expect(importBody?.required).toEqual(["exportData"]);
+    expect(importBody?.properties).toEqual({
+      exportData: { type: "object" },
+      strategy: { type: "string", enum: ["merge", "replace", "skip"], default: "merge" },
+    });
   });
 
   it("derives a typed operation from a synthetic handler", () => {

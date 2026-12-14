@@ -5237,7 +5237,8 @@
                       "merge",
                       "replace",
                       "skip"
-                    ]
+                    ],
+                    "default": "merge"
                   }
                 },
                 "required": [

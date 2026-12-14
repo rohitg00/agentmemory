@@ -316,19 +316,24 @@ export function registerObserveFunction(
           const filePath = initial.filePath;
           bytesWritten += initial.bytesWritten;
           raw.imageData = filePath;
-          await acquireImageRef(kv, observationImageOwner(payload.sessionId, obsId), filePath, {
-            ensurePresent: async () => {
-              if (existsSync(filePath)) return;
-              const saved = await saveImageToDisk(pendingImageData);
-              bytesWritten += saved.bytesWritten;
-            },
-          });
-          acquiredImageRef = filePath;
-          sdk.trigger({
-            function_id: "mem::disk-size-delta",
-            payload: { deltaBytes: bytesWritten },
-            action: TriggerAction.Void(),
-          });
+          try {
+            await acquireImageRef(kv, observationImageOwner(payload.sessionId, obsId), filePath, {
+              ensurePresent: async () => {
+                if (existsSync(filePath)) return;
+                const saved = await saveImageToDisk(pendingImageData);
+                bytesWritten += saved.bytesWritten;
+              },
+            });
+            acquiredImageRef = filePath;
+          } finally {
+            if (bytesWritten > 0) {
+              sdk.trigger({
+                function_id: "mem::disk-size-delta",
+                payload: { deltaBytes: bytesWritten },
+                action: TriggerAction.Void(),
+              });
+            }
+          }
           if (process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
             sdk.trigger({
               function_id: "mem::vision-embed",

@@ -55,6 +55,7 @@ import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import {
   acquireImageRef,
+  confirmImageRefOwner,
   createImageReferenceScan,
   endImagePins,
   imageReferencePaths,
@@ -105,10 +106,12 @@ async function writeImportedImageOwner<T extends { id: string; imageData?: strin
     const before = imageReferencePaths(previous);
     const after = imageReferencePaths(row);
     const added: Array<{ path: string; acquisition: ImageRefAcquisition }> = [];
+    const existingOwners: string[] = [];
     try {
       for (const path of after) {
         const acquisition = await acquireImageRef(kv, ownerId, path, { adoptLegacy: before.includes(path) });
         if (acquisition !== "existing" || !before.includes(path)) added.push({ path, acquisition });
+        if (acquisition === "existing") existingOwners.push(path);
       }
       await kv.set(scope, id, row);
     } catch (error) {
@@ -135,6 +138,9 @@ async function writeImportedImageOwner<T extends { id: string; imageData?: strin
         }
       }
       throw error;
+    }
+    for (const path of existingOwners) {
+      await confirmImageRefOwner(kv, ownerId, path).catch(() => {});
     }
     return before.filter((path) => !after.includes(path));
   });
@@ -669,7 +675,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         // file this import is about to restore or mutate state on preflight error.
         const runPendingReleaseRetries = async () => {
           try {
-            await retryImageRefReleases(kv, sdk);
+            await retryImageRefReleases(kv, sdk, Date.now(), imageScan);
           } catch (err) {
             logger.warn("Image reference release retries failed before import", {
               error: err instanceof Error ? err.message : String(err),
