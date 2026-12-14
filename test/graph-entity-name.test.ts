@@ -1,0 +1,73 @@
+import { describe, it, expect } from "vitest";
+import { rejectedEntityReason } from "../src/functions/graph-entity-name.js";
+
+function classify(names: string[]): Record<string, string | null> {
+  return Object.fromEntries(names.map((name) => [name, rejectedEntityReason(name)]));
+}
+
+describe("rejectedEntityReason", () => {
+  it("rejects identifiers, sentinels, bare numbers and flags", () => {
+    const expected: Record<string, string> = {
+      "t_544d1c28": "identifier",
+      "mem_mu1x3tmb": "identifier",
+      "obs_mxnu1q7n_0f3a9c2b7d1e": "identifier",
+      "obs_mwgyxxpk_abcdefabcdef": "identifier",
+      "import_access_mxnu1q7n_0f3a9c2b7d1e": "identifier",
+      "mwgyxxpksuva7a": "identifier",
+      "mvz0jfb6mpx8du": "identifier",
+      "d79e92bf-1c2d-4e5f-8a9b-0c1d2e3f4a5b": "identifier",
+      "5d41402abc4b2a76b9719d911017c592": "identifier",
+      "Kanban task t_544d1c28": "identifier",
+      "  t_544d1c28  ": "identifier",
+      "SILENT": "sentinel",
+      "[SILENT]": "sentinel",
+      "[none]": "sentinel",
+      "n/a": "sentinel",
+      "0.9.8": "number",
+      "26.13.0": "number",
+      "42": "number",
+      "v1.2.3": "number",
+      "v1.2.3-rc.1": "number",
+      "1.2.3+build.7": "number",
+      "--no-spinner": "flag",
+      "--no-spinner=true": "flag",
+      "XFER_RC=0": "flag",
+    };
+    expect(classify(Object.keys(expected))).toEqual(expected);
+  });
+
+  it("keeps names of real libraries, files, concepts and people", () => {
+    const names = [
+      "microservices",
+      "postgresql16",
+      "web3provider",
+      "max_tokens",
+      "get_messages",
+      "exit_code",
+      "nf_resnet50",
+      "opencv_python3",
+      "use_kernel32",
+      "cuda_12",
+      "x86_64",
+      "python3",
+      "kiseen1",
+      "null",
+      "None",
+      "noop",
+      "C",
+      "R",
+      "JWT",
+      "GPT-4o",
+      "v8",
+      "2FA",
+      "Node.js 22",
+      "src/index.ts",
+      "./404",
+      "404.html",
+      "心跳",
+      "scheduled cron job",
+    ];
+    const kept = Object.fromEntries(names.map((name) => [name, null]));
+    expect(classify(names)).toEqual(kept);
+  });
+});

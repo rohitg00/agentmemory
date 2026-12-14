@@ -18,6 +18,12 @@ import {
   GRAPH_EXTRACTION_SYSTEM,
   buildGraphExtractionPrompt,
 } from "../prompts/graph-extraction.js";
+import {
+  countRejectedEntity,
+  mergeRejectedEntityCounts,
+  rejectedEntityReason,
+  type RejectedEntityCounts,
+} from "./graph-entity-name.js";
 import { isGraphExtractionEnabled } from "../config.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { logger } from "../logger.js";
@@ -302,9 +308,11 @@ function parseGraphXml(
 ): {
   nodes: GraphNode[];
   edges: GraphEdge[];
+  rejected: RejectedEntityCounts;
 } {
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
+  const rejected: RejectedEntityCounts = {};
   const now = new Date().toISOString();
 
   const entitySelfClose = /<entity\b([^>]*?)\/>/g;
@@ -315,6 +323,11 @@ function parseGraphXml(
     const type = attrs["type"] as GraphNode["type"] | undefined;
     const name = attrs["name"];
     if (!type || !name) return;
+    const reason = rejectedEntityReason(name);
+    if (reason) {
+      countRejectedEntity(rejected, reason);
+      return;
+    }
     const properties: Record<string, string> = {};
     const propRegex = /<property\s+key="([^"]+)">([^<]*)<\/property>/g;
     let propMatch;
@@ -363,7 +376,7 @@ function parseGraphXml(
     });
   }
 
-  return { nodes, edges };
+  return { nodes, edges, rejected };
 }
 
 const HEURISTIC_EDGE_WEIGHT = 0.4;
@@ -371,12 +384,13 @@ const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 
 export function extractGraphHeuristics(
   observations: CompressedObservation[],
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
+): { nodes: GraphNode[]; edges: GraphEdge[]; rejected: RejectedEntityCounts } {
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
   const nodeByKey = new Map<string, GraphNode>();
   const edges: GraphEdge[] = [];
   const edgeByPair = new Map<string, GraphEdge>();
+  const rejected: RejectedEntityCounts = {};
 
   const nodeFor = (
     type: GraphNode["type"],
@@ -385,6 +399,11 @@ export function extractGraphHeuristics(
   ): GraphNode | null => {
     const trimmed = name.trim();
     if (!trimmed) return null;
+    const reason = rejectedEntityReason(trimmed);
+    if (reason) {
+      countRejectedEntity(rejected, reason);
+      return null;
+    }
     const key = `${type}\u0000${trimmed.toLowerCase()}`;
     let node = nodeByKey.get(key);
     if (!node) {
@@ -449,7 +468,7 @@ export function extractGraphHeuristics(
     }
   }
 
-  return { nodes, edges };
+  return { nodes, edges, rejected };
 }
 
 export async function persistGraphDelta(
@@ -730,10 +749,12 @@ export function registerGraphFunction(
 
       let nodes: GraphNode[] = [];
       let edges: GraphEdge[] = [];
+      let nodesRejected: RejectedEntityCounts = {};
       try {
         const heuristic = extractGraphHeuristics(data.observations);
         nodes = heuristic.nodes;
         edges = heuristic.edges;
+        nodesRejected = heuristic.rejected;
       } catch (err) {
         logger.warn("heuristic graph extraction failed", {
           error: err instanceof Error ? err.message : String(err),
@@ -761,6 +782,7 @@ export function registerGraphFunction(
           const parsed = parseGraphXml(response, obsIds);
           nodes = nodes.concat(parsed.nodes);
           edges = edges.concat(parsed.edges);
+          nodesRejected = mergeRejectedEntityCounts(nodesRejected, parsed.rejected);
         } catch (err) {
           llmError = err instanceof Error ? err.message : String(err);
           logger.error("LLM graph extraction failed", { error: llmError });
@@ -770,7 +792,7 @@ export function registerGraphFunction(
       if (nodes.length === 0 && edges.length === 0) {
         return llmError
           ? { success: false, error: llmError }
-          : { success: true, nodesAdded: 0, edgesAdded: 0 };
+          : { success: true, nodesAdded: 0, edgesAdded: 0, nodesRejected };
       }
 
       try {
@@ -783,6 +805,7 @@ export function registerGraphFunction(
         await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
           nodesExtracted: nodes.length,
           edgesExtracted: edges.length,
+          nodesRejected,
         });
 
         logger.info("Graph extraction complete", {
@@ -790,12 +813,14 @@ export function registerGraphFunction(
           edges: edges.length,
           newNodes: newNodeCount,
           newEdges: newEdgeCount,
+          nodesRejected,
           llm: llmEnabled && !llmError,
         });
         return {
           success: true,
           nodesAdded: nodes.length,
           edgesAdded: edges.length,
+          nodesRejected,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
