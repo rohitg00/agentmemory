@@ -389,5 +389,185 @@
         "after": 123
       }
     ]
+  },
+  "localFollowUp": {
+    "n": 300,
+    "rows": [
+      3500,
+      3799
+    ],
+    "method": "Same models, precision and decoding as primary.localMethod. We selected the prefix on rows 2200 through 2349 at 200 tokens. All three formats use identical evidence within each question and budget. Prefill adds two input tokens to the compact prompt after the assistant generation marker. Only the continuation is scored. Gained and lost compare prefill to compact.",
+    "assistantPrefix": "Answer:",
+    "evidenceSHA256": "6230ed1b7c9c4e0b6b4956d004cfa6768f69cd97f784be4e66df65088cf05352",
+    "results": [
+      {
+        "name": "Qwen3 0.6B",
+        "tokens": 128,
+        "support": 191,
+        "standard": {
+          "correct": 11,
+          "f1": 0.0366667,
+          "incomplete": 0,
+          "inputTokens": 88708,
+          "outputTokens": 600
+        },
+        "compact": {
+          "correct": 86,
+          "f1": 0.4167851,
+          "incomplete": 0,
+          "inputTokens": 57911,
+          "outputTokens": 2763
+        },
+        "prefill": {
+          "correct": 119,
+          "f1": 0.5269933,
+          "incomplete": 0,
+          "inputTokens": 58511,
+          "outputTokens": 1981
+        },
+        "gained": 39,
+        "lost": 6
+      },
+      {
+        "name": "Qwen3 0.6B",
+        "tokens": 200,
+        "support": 252,
+        "standard": {
+          "correct": 9,
+          "f1": 0.03,
+          "incomplete": 0,
+          "inputTokens": 110268,
+          "outputTokens": 601
+        },
+        "compact": {
+          "correct": 80,
+          "f1": 0.3926309,
+          "incomplete": 0,
+          "inputTokens": 79471,
+          "outputTokens": 3076
+        },
+        "prefill": {
+          "correct": 121,
+          "f1": 0.5221822,
+          "incomplete": 0,
+          "inputTokens": 80071,
+          "outputTokens": 2060
+        },
+        "gained": 52,
+        "lost": 11
+      },
+      {
+        "name": "Qwen3 0.6B",
+        "tokens": 400,
+        "support": 286,
+        "standard": {
+          "correct": 12,
+          "f1": 0.04,
+          "incomplete": 0,
+          "inputTokens": 168372,
+          "outputTokens": 603
+        },
+        "compact": {
+          "correct": 73,
+          "f1": 0.3846627,
+          "incomplete": 0,
+          "inputTokens": 137575,
+          "outputTokens": 3108
+        },
+        "prefill": {
+          "correct": 116,
+          "f1": 0.5043879,
+          "incomplete": 0,
+          "inputTokens": 138175,
+          "outputTokens": 2082
+        },
+        "gained": 52,
+        "lost": 9
+      },
+      {
+        "name": "Qwen3 1.7B",
+        "tokens": 128,
+        "support": 191,
+        "standard": {
+          "correct": 82,
+          "f1": 0.4048081,
+          "incomplete": 1,
+          "inputTokens": 88708,
+          "outputTokens": 3538
+        },
+        "compact": {
+          "correct": 137,
+          "f1": 0.5839121,
+          "incomplete": 0,
+          "inputTokens": 57911,
+          "outputTokens": 1986
+        },
+        "prefill": {
+          "correct": 148,
+          "f1": 0.6158008,
+          "incomplete": 0,
+          "inputTokens": 58511,
+          "outputTokens": 1850
+        },
+        "gained": 19,
+        "lost": 8
+      },
+      {
+        "name": "Qwen3 1.7B",
+        "tokens": 200,
+        "support": 252,
+        "standard": {
+          "correct": 77,
+          "f1": 0.3894009,
+          "incomplete": 2,
+          "inputTokens": 110268,
+          "outputTokens": 4103
+        },
+        "compact": {
+          "correct": 133,
+          "f1": 0.5875478,
+          "incomplete": 0,
+          "inputTokens": 79471,
+          "outputTokens": 1987
+        },
+        "prefill": {
+          "correct": 149,
+          "f1": 0.6319925,
+          "incomplete": 0,
+          "inputTokens": 80071,
+          "outputTokens": 1849
+        },
+        "gained": 23,
+        "lost": 7
+      },
+      {
+        "name": "Qwen3 1.7B",
+        "tokens": 400,
+        "support": 286,
+        "standard": {
+          "correct": 80,
+          "f1": 0.3927569,
+          "incomplete": 4,
+          "inputTokens": 168372,
+          "outputTokens": 4007
+        },
+        "compact": {
+          "correct": 139,
+          "f1": 0.5963909,
+          "incomplete": 0,
+          "inputTokens": 137575,
+          "outputTokens": 1982
+        },
+        "prefill": {
+          "correct": 144,
+          "f1": 0.6127369,
+          "incomplete": 0,
+          "inputTokens": 138175,
+          "outputTokens": 1796
+        },
+        "gained": 16,
+        "lost": 11
+      }
+    ]
   }
 }

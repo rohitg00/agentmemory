@@ -374,7 +374,7 @@ describe("benchmark explorer", () => {
     for (const res of [md, full]) assert.ok((await res.text()).includes(dataPath), res.url);
 
     assert.match(data.headers.get("content-type"), /^application\/json/);
-    const { primary, earlier } = await data.json();
+    const { primary, earlier, localFollowUp } = await data.json();
     const { n, budgets, readers, localReaders } = primary;
     assert.equal(n, 450);
     assert.deepEqual(Object.fromEntries(budgets.map(({ tokens, before, after }) => [tokens, [before, after]])), {
@@ -411,12 +411,13 @@ describe("benchmark explorer", () => {
     ]);
     checkTable(earlier.n, earlier.readers.map(({ name, budgets }) => ({ name, ...at200(budgets) })));
 
+    function checkCounts({ correct, incomplete, inputTokens, outputTokens }, count) {
+      assert.ok([correct, incomplete, inputTokens, outputTokens].every((v) => Number.isInteger(v) && v >= 0));
+      assert.ok(correct + incomplete <= count);
+    }
     function checkBudgets(rows, count) {
       assert.deepEqual(rows.map((r) => r.tokens).sort((a, b) => a - b), [128, 200, 400]);
-      for (const { correct, incomplete, inputTokens, outputTokens } of rows) {
-        assert.ok([correct, incomplete, inputTokens, outputTokens].every((v) => Number.isInteger(v) && v >= 0));
-        assert.ok(correct + incomplete <= count);
-      }
+      for (const row of rows) checkCounts(row, count);
     }
     for (const { name, standard, compact } of localReaders) {
       checkBudgets(standard, n);
@@ -429,6 +430,29 @@ describe("benchmark explorer", () => {
         assert.ok(row.inputTokens < standard.find((r) => r.tokens === row.tokens).inputTokens, name);
       }
     }
+
+    const { n: sample, results } = localFollowUp;
+    assert.equal(sample, 300);
+    assert.deepEqual(localFollowUp.rows, [3500, 3799]);
+    assert.equal(localFollowUp.assistantPrefix, "Answer:");
+    assert.equal(results.length, 6);
+    for (const tokens of [128, 200, 400]) {
+      const pair = results.filter((r) => r.tokens === tokens);
+      assert.deepEqual(names(pair), names(localReaders));
+      assert.equal(pair[0].support, pair[1].support);
+      for (const { name, support, standard, compact, prefill, gained, lost } of pair) {
+        const label = name + " at " + tokens;
+        assert.ok([support, gained, lost].every((v) => Number.isInteger(v) && v >= 0 && v <= sample), label);
+        for (const run of [standard, compact, prefill]) {
+          checkCounts(run, sample);
+          assert.ok(Number.isFinite(run.f1) && run.f1 >= 0 && run.f1 <= 1, label);
+        }
+        assert.equal(prefill.inputTokens - compact.inputTokens, 2 * sample, label);
+        assert.ok(lost <= compact.correct && gained <= sample - compact.correct, label);
+        assert.equal(prefill.correct - compact.correct, gained - lost, label);
+      }
+    }
+
     function checkCost(name, { inputTokens, outputTokens, usdPerThousand }, count, [inputRate, outputRate]) {
       const expected = (inputTokens * inputRate + outputTokens * outputRate) / 1_000_000 * 1_000 / count;
       assert.ok(Math.abs(usdPerThousand - expected) <= 1e-6, name);

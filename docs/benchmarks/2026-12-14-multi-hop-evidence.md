@@ -41,6 +41,27 @@ For local inference we used an NVIDIA L4, PyTorch 2.7.1 and Transformers 4.57.3.
 
 Both models ran without a reader API charge. Compute and electricity still have a cost. The [aggregate data](../../website/public/multi-hop-evidence.json) includes total input and generated tokens, incomplete replies and token F1. We withheld reference answers from the models and scored the outputs separately.
 
+## Starting the reply with two tokens
+
+Only 31 of the original 450 answers were yes or no. With full instructions, Qwen3 0.6B gave 446 binary replies at 200 tokens. After switching to short instructions, 79 of its 332 misses contained the full normalized answer inside a longer reply. For Qwen3 1.7B, 62 of 240 misses did. A longer reply can also contradict the reference, so we left these as misses.
+
+We used rows 2200 through 2349 for development at 200 tokens. Removing just the yes/no guidance from the full instruction cut binary replies from 148 to two on Qwen3 0.6B. Exact answers went from four to seven. The compact prompt got 36 correct. Keeping it and starting the assistant reply with `Answer:` gave 55. We chose that format before scoring 300 new questions.
+
+| Local reader | Evidence tokens | Full | Short | Short + prefix | Gained | Lost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen3 0.6B | 128 | 11 | 86 | 119 | 39 | 6 |
+| Qwen3 0.6B | 200 | 9 | 80 | 121 | 52 | 11 |
+| Qwen3 0.6B | 400 | 12 | 73 | 116 | 52 | 9 |
+| Qwen3 1.7B | 128 | 82 | 137 | 148 | 19 | 8 |
+| Qwen3 1.7B | 200 | 77 | 133 | 149 | 23 | 7 |
+| Qwen3 1.7B | 400 | 80 | 139 | 144 | 16 | 11 |
+
+All counts are out of 300. Gains and losses compare the prefix with the short instruction alone, question by question. At 200 evidence tokens the prefix raised exact match from 26.7% to 40.3% for Qwen3 0.6B and from 44.3% to 49.7% for Qwen3 1.7B. Reducing the prefixed budget from 200 to 128 cost two answers for 0.6B and one for 1.7B. Even at 200 tokens the models still missed 143 and 115 questions respectively where all supporting sentences were present.
+
+We checked HotpotQA distractor validation rows 3500 through 3799 against the 2,710 earlier IDs and trimmed, lowercased questions. The sample contained 238 bridge questions and 62 comparisons. The five passages and resulting excerpts stayed fixed across reader formats within each question and budget. Complete support was present on 191 questions at 128 tokens, 252 at 200 and 286 at 400. Both models used the revisions and decoding settings above.
+
+In the [local example](../../eval/README.md#prepare-evidence-for-a-short-answer-reader), set `readerPrompt` to `"prefill"` and `reader` to `true`. Append the returned `assistantPrefix` after the chat template's assistant generation marker. This adds two input tokens. Score only the generated continuation. Use `"compact"` for clients without assistant prefill. The study JSON records the new sample under `localFollowUp`.
+
 ## Comparison questions
 
 The primary sample includes 353 bridge questions and 97 comparisons. We added the next 160 comparison questions to examine that task separately. There are **610 distinct questions** in total. The 257-question comparison set overlaps the primary sample by 97.
@@ -63,7 +84,7 @@ On nine of the 38 remaining misses, both readers gave wrong answers with the sel
 
 1. Use the [HotpotQA distractor validation split](https://huggingface.co/datasets/hotpotqa/hotpot_qa). The primary sample used zero-based rows 2200 through 2649. The additional comparisons ended at row 3390. Screen IDs and trimmed, lowercased question text against the 2,100 earlier cases and each other.
 2. Use only each question's supplied articles. Order titles by the SHA-256 of `freeze:` followed by the title. Prepend each title and a newline, then group sentences into chunks of up to 900 UTF-16 code units. Use [BGE and MiniLM](../../eval/runner/adapters/evidence-model.ts) to score chunks and [rankBridges](../../eval/runner/multi-hop.ts) to shortlist five. Pass the same five to each revision.
-3. Follow the [passage CLI example](../../eval/README.md#prepare-evidence-for-a-short-answer-reader) with `reader: true` and budgets of 128, 200 and 400. The [Qwen3 tokenizer](../../eval/runner/token-budget.ts) counts headings and separators. The question and instructions cost extra. Reconstruct the original text from the returned spans. Count complete coverage only if every supporting sentence occurs in that text after whitespace normalization. Headings earn no credit.
+3. Follow the [passage CLI example](../../eval/README.md#prepare-evidence-for-a-short-answer-reader) with `reader: true` and budgets of 128, 200 and 400. Set `readerPrompt` to `"standard"` for the hosted runs or omit it. The short local run uses `"compact"`. The [Qwen3 tokenizer](../../eval/runner/token-budget.ts) counts headings and separators. The question and instructions cost extra. Reconstruct the original text from the returned spans. Count complete coverage only if every supporting sentence occurs in that text after whitespace normalization. Headings earn no credit.
 4. The separate reader run used `gpt-6.3-astra` and `claude-fable-5-2` with low reasoning effort and a 1,024-token output limit. Identical inputs reused one response per model. Exact match ignores case, ASCII punctuation, English articles and extra whitespace. Token F1 measures overlap with repeated words counted. Empty or unfinished responses score zero.
 
 The [local checks](README.md#run-without-model-keys) and passage examples exercise the code without paid calls. The aggregate data omits raw responses. Recreating the hosted reader scores requires model access and the same inputs. Public dataset ordering and model outputs can change.

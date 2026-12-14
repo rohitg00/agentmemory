@@ -63,8 +63,9 @@ export const MULTI_HOP_EVIDENCE: Post = {
     },
     {
       kind: "table",
-      caption: "Exact answers out of 450. Input includes the question, evidence, instructions and chat template.",
-      head: ["Local reader", "Evidence", "Full", "Short", "Avg. input with short"],
+      compact: true,
+      caption: "Exact answers out of 450. Average input includes the question, evidence, short instruction and chat template.",
+      head: ["Reader", "Tokens", "Full", "Short", "Avg. input"],
       rows: run.primary.localReaders.flatMap((r) => r.compact.map((b) => [
         r.name, String(b.tokens), String(r.standard.find((v) => v.tokens === b.tokens)!.correct),
         String(b.correct), String(Math.round(b.inputTokens / n)),
@@ -93,6 +94,28 @@ export const MULTI_HOP_EVIDENCE: Post = {
       ])),
     },
     { kind: "p", text: run.costBasis },
+    { kind: "h2", text: "Two tokens at the start of a reply" },
+    {
+      kind: "p",
+      text: "On the first 150 questions, removing just the yes/no guidance cut binary replies from 148 to two for Qwen3 0.6B. Exact answers barely moved, from four to seven. The short prompt got 36 right. Keeping that prompt and starting the assistant’s reply with “Answer:” raised the count to 55.",
+    },
+    {
+      kind: "p",
+      text: "We chose that prefix before testing 300 new questions. Both models read the same passages for all three formats at each budget. The prefix cost two extra input tokens. We scored the continuation exactly as generated, with the same normalization as before.",
+    },
+    {
+      kind: "table",
+      compact: true,
+      caption: "Exact answers out of 300. Prefill uses the short instruction plus two input tokens.",
+      head: ["Reader", "Tokens", "Full", "Short", "Prefill"],
+      rows: run.localFollowUp.results.map((r) => [
+        r.name, String(r.tokens), String(r.standard.correct), String(r.compact.correct), String(r.prefill.correct),
+      ]),
+    },
+    {
+      kind: "p",
+      text: "At 200 tokens, Qwen3 1.7B gained 23 exact answers and lost seven when we added the prefix. With 128 tokens and the same prefix it got 148 right, just one fewer than at 200. Doubling the budget from 200 to 400 improved evidence coverage from 252 to 286 questions, yet the reader gave five fewer exact answers.",
+    },
     { kind: "h2", text: "Where the comparison results split" },
     {
       kind: "p",
@@ -108,13 +131,14 @@ export const MULTI_HOP_EVIDENCE: Post = {
     },
   ],
   reproduce: {
-    intro: "Start with zero-based rows 2200 through 2649 of the HotpotQA distractor validation split. Keep the shortlist identical across both revisions. The aggregate file contains the paired counts and intervals. Repeating the reader run requires model access.",
+    intro: "Start with zero-based rows 2200 through 2649 of the HotpotQA distractor validation split. Keep the shortlist identical across both revisions. The prefix test uses rows 3500 through 3799. The aggregate file includes paired gains and losses. Repeating the reader run requires model access.",
     links: [
       ...run.primary.localReaders.map((r) => ({
         label: r.name + " model revision", href: "https://huggingface.co/" + r.model + "/tree/" + r.revision,
       })),
       { label: "Previous selector", href: `${REPO_URL}/blob/${run.before}/eval/runner/multi-hop.ts` },
       { label: "Revised selector", href: `${REPO_URL}/blob/${run.after}/eval/runner/multi-hop.ts` },
+      { label: "Local reader example", href: `${REPO_URL}/blob/4088b082d94f22162b8ecd4a599767646dcde83a/eval/README.md#prepare-evidence-for-a-short-answer-reader` },
       { label: "Passage evaluator instructions", href: `${REPO_URL}/blob/${run.after}/eval/README.md#prepare-evidence-for-a-short-answer-reader` },
     ],
   },

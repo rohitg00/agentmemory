@@ -140,6 +140,35 @@ export function MultiHop() {
             {hosted.length === 0 && <p>GPT-6.3 Astra and Claude Fable 5.2 ran at 200 tokens only.</p>}
             <ReaderTable title="Earlier sample" count={study.earlier.n} rows={earlier} />
           </div>
+          <details className={s.details}>
+            <summary>Does a two-token prefix help?</summary>
+            <p>
+              On {study.localFollowUp.n} new questions, we compared the full and short instructions.
+              Then we kept the short instruction and added <code>{study.localFollowUp.assistantPrefix}</code> at
+              the start of the assistant’s reply. We scored only the words the model generated.
+            </p>
+            <table aria-live="polite">
+              <caption>Exact answers out of {study.localFollowUp.n} · {tokens} evidence tokens</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Reader</th>
+                  <th scope="col">Full</th>
+                  <th scope="col">Short</th>
+                  <th scope="col">Short + prefix</th>
+                </tr>
+              </thead>
+              <tbody>
+                {study.localFollowUp.results.filter((r) => r.tokens === tokens).map((r) => (
+                  <tr key={r.name}>
+                    <th scope="row">{r.name}</th>
+                    <td>{r.standard.correct}</td>
+                    <td>{r.compact.correct}</td>
+                    <td>{r.prefill.correct}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
         </div>
       </div>
       <p className={s.note}>
