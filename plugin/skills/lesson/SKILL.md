@@ -20,10 +20,9 @@ memory_lesson_save {
 
 ## Why
 
-A lesson records a rule for future behavior. Saving identical normalized
-content strengthens an existing lesson, including when a different project
-was passed. Include the actual project context in the rule when it affects
-what to do. Never assume another save moved a lesson to a new project.
+A lesson records a rule for future behavior. Identical rules in different
+projects have separate evidence and confidence. Omitting `project` saves an
+unscoped rule. Include the project on recall to filter results.
 
 ## Workflow
 
@@ -31,9 +30,14 @@ what to do. Never assume another save moved a lesson to a new project.
    and private transcript content. Use `memory_save` for facts and decisions.
 2. Set `project` for a project rule. When available, attach the genuine
    supporting record IDs in `sourceIds`. Use confidence between 0 and 1.
-3. Check the response. Report `action` as `created` or `strengthened` and
-   confirm the actual `lesson.id`, `lesson.project` and `lesson.confidence`.
-   Verify the existing lesson before repeating a save after a timeout.
+   Reuse those IDs after a timeout. A batch with new evidence strengthens the
+   rule once. Only the last 50 IDs are retained. Saving without IDs counts as
+   another use, so verify the existing lesson before retrying an unsourced save.
+3. Check `action`. If `deleted` is true, stop. An intentional new save without
+   IDs would recreate the rule. For `created` or `strengthened`, report the
+   lesson ID, project and confidence. Retrying known IDs leaves confidence
+   unchanged and returns `updated` if it filled missing context or `unchanged`
+   otherwise.
 4. Before similar work, recall applicable lessons in the intended scope.
 
    ```text

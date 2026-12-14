@@ -44,7 +44,10 @@ plugin/skills/<name>/
 3. Generate reference tables from source. Edit `scripts/skills/generate.ts`
    for generation rules or the recovery guide in
    `plugin/skills/_shared/` for shared guidance. Leave generated blocks to the generator.
-4. Run `npm run build`, `npm run skills:gen`, `npm run docs:sync`,
+4. When changing tool behavior, [compare the two revisions](EXAMPLES.md).
+   Check intended actions, project scope and cases that require no action.
+   Review each regression before trying the held-out cases.
+5. Run `npm run build`, `npm run skills:gen`, `npm run docs:sync`,
    `npm run skills:check` and `npm test`. Check copied skills in the target
    host, including links to local support files.
 

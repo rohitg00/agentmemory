@@ -897,7 +897,7 @@ export const V070_TOOLS: McpToolDef[] = [
   {
     name: "memory_lesson_save",
     description:
-      "Save a lesson learned from this session. Lessons have confidence scores that strengthen when reinforced and decay when not used. Duplicate content auto-strengthens the existing lesson.",
+      "Save a lesson in the specified project. Resaving the same rule strengthens it once per batch of new evidence or deliberate save without sourceIds. Retrying known sourceIds does not increase confidence.",
     inputSchema: {
       type: "object",
       properties: {
@@ -945,7 +945,7 @@ export const V070_TOOLS: McpToolDef[] = [
   {
     name: "memory_lesson_delete",
     description:
-      "Soft-delete a lesson by id. Deleted lessons are excluded from recall and list; re-saving the same content creates a fresh lesson.",
+      "Soft-delete a lesson by id. Replaying known sourceIds leaves it deleted. An intentional save without sourceIds creates a fresh lesson.",
     inputSchema: {
       type: "object",
       properties: {
