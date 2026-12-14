@@ -8,6 +8,16 @@ The default store holds records in memory and periodically writes them to `state
 
 An accepted write is not necessarily on disk yet. Capture clients retain acknowledged events for the configured save interval plus a safety margin and replay them after a restart when needed. This does not establish power-loss durability for every API write. Stop AgentMemory cleanly before taking a filesystem backup, and preserve the entire data directory.
 
+### Workspace recovery
+
+File-backed [workspaces](../workspaces.md) also keep one private recovery file per written record or job in `state_store.db/.workspace-recovery/`. New records, instruction changes, replacement checkpoints and final states use an atomic file replacement. An initial claim, renewal or first checkpoint can append a checksummed copy to an existing file. In both cases the file sync finishes before the state worker receives the update. A short final write leaves the last complete copy available. A complete copy that fails validation produces HTTP 503. An authorized read or claim repairs the state worker if its last snapshot is missing a write. A forget replaces the recovery content with a tombstone. Completion and cancellation remove the instruction and checkpoint from the recovery file. Include the hidden directory in backups and restore it together with its matching store.
+
+Allow space for one recovery copy per workspace record or job. Active jobs can retain up to eight copies in a file. If the next append would exceed eight copies or 128 KiB, AgentMemory replaces the file with the latest copy. A single large copy can exceed 128 KiB. Use one AgentMemory writer per data directory. This protects against state worker crashes with the same disk intact. It does not cover disk failure, external side effects, a rollback to an older program that ignores the recovery files, or unrelated personal memory writes. Redis uses its own persistence settings.
+
+Run `node --import tsx eval/runner/workspace-durability.ts` after building to measure a local schedule, claim, checkpoint and acknowledgement. The runner warms up with four jobs, reports median and 95th percentile times for the next 24, then restarts its sandbox with only the recovery files. It checks every completion and resumes a checkpoint without resubmitting any jobs.
+
+### Checking the managed store
+
 For a managed engine, `agentmemory status` prints `State store: <path>` for a configured file store (or `State store: redis` for Redis), prints `State store: unverified (...)` without failing if the Worker Compose file cannot be read, and logs an error and exits 1 when the Compose config is not persistent (an adapter other than `redis` or file-backed `kv`, a missing or relative `file_path`, or no store file on disk after the worker runs past the flush window). When the managed server's health endpoint answers, `agentmemory doctor` runs the same check and reports a non-persistent store as `state-store-not-persistent`; if the health endpoint does not answer, `doctor` skips the Compose file inspection and leaves the check unverified.
 
 ## Redis

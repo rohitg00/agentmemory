@@ -7,7 +7,8 @@ import { input, name } from "./workspace-schema.js";
 import { timingSafeCompare } from "../auth.js";
 import { agentmemoryHomeDir } from "../secret-store.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import { collectAll, type StateKV } from "../state/kv.js";
+import type { StateKV } from "../state/kv.js";
+import { getWorkspaceRow, listWorkspaceRows, writeWorkspaceRow, WorkspaceStorageError } from "../state/workspace-recovery.js";
 import { generateId, KV } from "../state/schema.js";
 import type { WorkspaceRecord } from "../types.js";
 import { recordAudit, safeAudit } from "./audit.js";
@@ -97,7 +98,7 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
   async function history(scope: string) {
     const hit = cache.get(scope);
     if (hit) return hit;
-    const snapshot = new WorkspaceHistory(await collectAll<WorkspaceRecord>(kv, scope));
+    const snapshot = new WorkspaceHistory(await listWorkspaceRows<WorkspaceRecord>(kv, scope));
     if (cache.size >= 16) cache.delete(cache.keys().next().value!);
     cache.set(scope, snapshot);
     return snapshot;
@@ -140,21 +141,21 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
           summary === undefined && !supersedes ? [session, messages] : [session, messages, summary, supersedes],
         ));
         if (request.eventId) {
-          const previous = await kv.get<WorkspaceRecord>(scope, id);
+          const previous = await getWorkspaceRow<WorkspaceRecord>(kv, scope, id);
           if (previous?.forgottenAt) return error(410, "Record forgotten");
           if (previous) return previous.fingerprint === fingerprint
             ? { status_code: 200, body: { id, replay: true } }
             : error(409, "Event conflicts with an earlier write");
         }
         if (supersedes) {
-          const target = await kv.get<WorkspaceRecord>(scope, supersedes);
+          const target = await getWorkspaceRow<WorkspaceRecord>(kv, scope, supersedes);
           if (!target || target.forgottenAt) return error(404, "Record not found");
           if ((await history(scope)).supersededBy.has(supersedes)) return error(409, "Record already superseded");
         }
         const record: WorkspaceRecord = { id, author: actor.id, session, fingerprint, messages,
           ...(summary && { summary }), ...(supersedes && { supersedes }), createdAt: new Date().toISOString() };
         try {
-          await kv.set(scope, id, record);
+          await writeWorkspaceRow(kv, scope, record);
           if (!cache.get(scope)?.append(record)) cache.delete(scope);
         } catch (cause) {
           cache.delete(scope);
@@ -165,7 +166,7 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       if (request.op === "get" || request.op === "forget") {
-        const row = await kv.get<WorkspaceRecord>(scope, request.id);
+        const row = await getWorkspaceRow<WorkspaceRecord>(kv, scope, request.id);
         if (!row || row.forgottenAt) return error(404, "Record not found");
         if (request.op === "get") {
           const snapshot = await history(scope);
@@ -177,7 +178,7 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
           return { status_code: 200, body: { window } };
         }
         cache.delete(scope);
-        await kv.set(scope, row.id, { id: row.id, forgottenAt: new Date().toISOString(),
+        await writeWorkspaceRow(kv, scope, { id: row.id, forgottenAt: new Date().toISOString(),
           ...(row.supersedes && { supersedes: row.supersedes }) });
         await safeAudit(kv, "forget", "mem::workspace", [row.id], {}, undefined, actor.id);
         return { status_code: 200, body: { id: row.id } };
@@ -206,6 +207,10 @@ export function registerWorkspaceFunction(sdk: IIIClient, kv: StateKV): void {
       }
       return { status_code: 200, body: { indexedSessions: index.indexedSessions,
         results: index.search(request.query, request.limit, request.expand, request) } };
+    }).catch(cause => {
+      if (!(cause instanceof WorkspaceStorageError)) throw cause;
+      cache.delete(scope);
+      return error(503, cause.message);
     });
   });
 }

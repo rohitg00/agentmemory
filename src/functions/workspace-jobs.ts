@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { timingSafeCompare } from "../auth.js";
-import { collectAll, type StateKV } from "../state/kv.js";
+import type { StateKV } from "../state/kv.js";
+import { getWorkspaceRow, listWorkspaceRows, writeWorkspaceRow } from "../state/workspace-recovery.js";
 import type { WorkspaceJob } from "../types.js";
 import { safeAudit } from "./audit.js";
 import { stripPrivateData } from "./privacy.js";
@@ -33,7 +34,10 @@ function snapshot(job: WorkspaceJob) {
 // persistence. A transition replaces one record, including its current lease.
 export async function runJob(kv: StateKV, scope: string, actor: string, request: JobRequest) {
   const persist = async (job: WorkspaceJob) => {
-    await kv.set(scope, job.id, job);
+    // Never retain superseded instructions, evidence or another worker's receipt.
+    const append = (request.op === "claim" && job.attempts === 1) || request.op === "renew" ||
+      (request.op === "checkpoint" && request.step === 0);
+    await writeWorkspaceRow(kv, scope, job, append);
     const operation = request.op === "schedule" ? "action_create" : "action_update";
     await safeAudit(kv, operation, "mem::workspace", [job.id], { transition: request.op }, undefined, actor);
   };
@@ -42,7 +46,7 @@ export async function runJob(kv: StateKV, scope: string, actor: string, request:
     const { runAt, expiresAt, requirements } = request;
     const content = stripPrivateData(request.content);
     const signature = fingerprint([content, runAt, expiresAt, requirements]);
-    const existing = await kv.get<WorkspaceJob>(scope, id);
+    const existing = await getWorkspaceRow<WorkspaceJob>(kv, scope, id);
     if (existing) {
       if (existing.fingerprint !== signature) return reject(409, "Conflicting job event");
       return { status_code: 200, body: { id, replay: true, state: state(existing, Date.now()) } };
@@ -56,7 +60,7 @@ export async function runJob(kv: StateKV, scope: string, actor: string, request:
   }
 
   if (request.op === "claim") {
-    const jobs = await collectAll<WorkspaceJob>(kv, scope);
+    const jobs = await listWorkspaceRows<WorkspaceJob>(kv, scope);
     const now = Date.now();
     const due = jobs.filter(job => state(job, now) === "due")
       .sort((a, b) => a.runAt - b.runAt || a.id.localeCompare(b.id))[0];
@@ -69,7 +73,7 @@ export async function runJob(kv: StateKV, scope: string, actor: string, request:
     return { status_code: 200, body: { job: { ...snapshot(next), receipt: lease.receipt } } };
   }
 
-  const job = await kv.get<WorkspaceJob>(scope, request.id);
+  const job = await getWorkspaceRow<WorkspaceJob>(kv, scope, request.id);
   if (!job) return reject(404, "Job not found");
   const now = Date.now();
   const current = state(job, now);

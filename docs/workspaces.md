@@ -180,7 +180,9 @@ A lost worker's lease eventually expires. The next worker receives a fresh recei
 
 Workers may receive a job more than once during its execution window. Use the job ID as the downstream idempotency key. A check and an external action cannot form one transaction. Cancellation cannot undo an effect already sent. Completion and cancellation discard the instruction and checkpoint contents and retain the final step number. Expiration prevents delivery and does not erase stored data. This queue scans the project's job records on claim and fits modest local deployments.
 
-A successful response means the state worker accepted the transition. The [default file store](reliability/state-storage.md) normally flushes every two seconds. A crash before the next flush can lose a new job, roll back a checkpoint or make a cancelled or completed job eligible for delivery again. Keep an independent record of consequential actions and reconcile it after a crash before resuming workers. Audit logging is best effort.
+With the [default file store](reliability/state-storage.md), AgentMemory syncs the latest workspace record or job transition to a private recovery file before acknowledging it. After a state worker restart, authorized reads and claims restore missing or older rows. A completed or cancelled job stays closed. Workers should check for due jobs at startup, after reconnecting and when a lease or schedule becomes due. Notifications can be missed while a worker is offline.
+
+If the server returns 503 during a write or the connection drops, the outcome can be uncertain. Retry the original request with the same identity and event ID. For a job transition, check its status or lease first. A different worker saving a result with the same event ID is a different writer. Deduplicate external actions at the receiver across workers. Keep an independent record of consequential actions. Audit logging remains best effort.
 
 Run `node --import tsx eval/runner/workspace-jobs.ts` after building for a full handoff with simultaneous claims, a failed check, revised acceptance criteria, restart, redelivery and cancellation.
 
