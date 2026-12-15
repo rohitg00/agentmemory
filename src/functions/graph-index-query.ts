@@ -46,16 +46,18 @@ async function readPageEdges(
       await resumeSample();
       if (edges.size) return;
     }
-    const matches = new Set<string>();
+    // Keep first probes in page order, then check inline pairs in the order they were confirmed.
+    const inlineIds = new Set(inline);
+    const matches = new Set([...probes].filter(id => inlineIds.has(id)));
     for (const id of inline) {
       if (probes.has(id)) matches.add(id);
       else probes.add(id);
     }
-    // A match can be historical, and a single hit's other endpoint can be behind a cursor.
+    // Only split the budget with possible cursor hits when confirmed pairs cannot all fit.
+    const interleave = deferred.size > 0 && matches.size > reader.remainingReads - ids.size;
     const singles = [...probes].filter(id => !matches.has(id)).values();
-    for (const id of probes) {
-      if (!matches.has(id)) continue;
-      const single = deferred.size ? singles.next().value : undefined;
+    for (const id of matches) {
+      const single = interleave ? singles.next().value : undefined;
       await readEdges(single ? [id, single] : [id]);
     }
     await readEdges(singles);

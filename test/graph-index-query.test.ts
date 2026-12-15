@@ -213,7 +213,8 @@ describe("bounded graph query surfaces", () => {
   it.each([
     { source: "n250", target: "n249", history: 74, offset: 300, extraLoops: 0 },
     { source: "n1", target: "n0", history: 45, offset: 200, extraLoops: 34 },
-  ])("keeps the confirmed $source to $target link with $extraLoops extra loops on an unrelated node", async ({
+    { source: "n1", target: "n0", history: 72, offset: 200, extraLoops: 34 },
+  ])("keeps the confirmed $source to $target link with $history historical links and $extraLoops unrelated loops", async ({
     source, target, history, offset, extraLoops,
   }) => {
     const { kv, calls } = await setup();
