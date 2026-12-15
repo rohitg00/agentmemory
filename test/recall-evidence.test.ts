@@ -93,6 +93,12 @@ describe("evidence packets", () => {
     ["We rolled back to Version B.", "Deployment will stay paused until the team reviews the logs."],
     ["Approved by J.", "The team will deploy tomorrow."],
     ["The office is on Main St.", "Bring the printed confirmation to reception."],
+    ["The office is on Main St.", "Parking is available behind the building."],
+    ["Meet at 24 North St.", "Refreshments are available in the lobby."],
+    ["Contact Alex J.", "The deployment checklist includes a rollback plan."],
+    ["Contact Alex J.", "He will confirm the change window tomorrow."],
+    ["I work with Alex J.", "The team still needs the signed plan."],
+    ["We work with Alex J.", "Deployment will start on Monday."],
   ])("keeps %s when only the next sentence is over budget or outside the scan", async (quote, next) => {
     for (const end of [quote.length, 4090, 4096]) {
       const prefix = end === quote.length ? "" : "x".repeat(end - quote.length - 2) + ". ";
@@ -147,6 +153,9 @@ describe("evidence packets", () => {
     "The office is on St. Charles Avenue near the park.",
     "The office moved to St. Louis before the launch.",
     "The office moved to East St. Louis last year.",
+    "The office moved to West St. Paul in Minnesota.",
+    "We walked to Mount St. Helens before the storm.",
+    "The review by A. Smith will be ready this week.",
     "Mei J. He reviewed the proposal and approved the release.",
     "Mohamed J. He will review the proposal tomorrow.",
     "At lunch, Mei J. He reviewed the proposal and approved the release.",

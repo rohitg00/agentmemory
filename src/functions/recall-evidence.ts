@@ -75,17 +75,27 @@ function rankSources(results: SearchResult[], query: string) {
 }
 
 const FINITE_PREDICATE = /^(?:am|is|are|was|were|do|does|did|has|have|had|will|would|can|could|shall|should|must|may|might|need|want|plan)\b/i;
+const SENTENCE_START = /^(?:The|This|That|These|Those|Our|Your|Their|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary|Please)(?:\s|[,:])/;
+
+function startsClause(next: string): boolean {
+  const noun = /^\p{Lu}[\p{L}'’-]+\s+/u.exec(next);
+  return !!noun && FINITE_PREDICATE.test(next.slice(noun[0].length));
+}
+
+function continuesPlace(text: string, next: string): boolean {
+  // A numbered street or a street after a locative preposition normally
+  // ends the address. A direction can also begin a place ("East St. Louis").
+  const address = /(?:^|\b(?:on|at|near|to|along|from|off|down|onto|\d+)\s+)(?:[\p{Lu}\d][\p{L}\d'’-]*\s+){1,4}St\.$/u.exec(text);
+  if (!address) return true;
+  if (/\d/.test(address[0]) || SENTENCE_START.test(next)) return false;
+  return /\b(?:North|South|East|West|Mount|Upper|Lower|New|Old|Port|Fort) St\.$/.test(text)
+    && !startsClause(next);
+}
 
 function continuesName(text: string, next: string): boolean {
   if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms)\.$/.test(text)) return true;
-  const street = /(?:^|\s)St\.$/.test(text);
-  if (!street && !/(?:^|\s)[A-Z]\.$/.test(text)) return false;
-  if (street) {
-    // "East St. Louis" also has a capitalized word before "St.".
-    const address = /(?:\b(?:on|at|near|to|along)\s+|\b\d+\s+)(?:\p{Lu}[\p{L}'’-]*\s+){1,4}St\.$/u;
-    if (!address.test(text)) return true;
-    if (/^(?:Bring|Please|Meet|Call|Use|Enter|Park|Turn|Go|Take|Follow)\s/u.test(next)) return false;
-  }
+  if (/(?:^|\s)St\.$/.test(text)) return continuesPlace(text, next);
+  if (!/(?:^|\s)[A-Z]\.$/.test(text) || SENTENCE_START.test(next)) return false;
 
   // A completed label can precede a possessive ("Option B. Alice's team").
   // Restrict "to" to destinations so "need to grade A. Smith" stays intact.
@@ -96,13 +106,14 @@ function continuesName(text: string, next: string): boolean {
     if (/\b(?:assign(?:ed)?|switch(?:ed)?|move[ds]?|refer(?:red)?|revert(?:ed)?|back)\s+to$/i.test(before)) return false;
   }
 
-  // A verb after "Mei J. He" can belong to the whole name. When the left
-  // span has no predicate, keep it with the right even if "He" looks like a subject.
-  const hasPredicate = /\b(?:[a-z]{2,}ed|is|are|was|were|has|have|had|met|sent|saw|gave|chose|spoke|went|wrote|got|told|left|said)\s/.test(text)
-    || /^(?:Approved|Assigned|Reviewed|Signed|Confirmed|Verified|Updated|Requested|Reported|Sent)\s/i.test(text);
-  if (!street && !hasPredicate) return true;
+  // Check the left clause only for ambiguous starts. "Mei J. He will..."
+  // needs its surname, but "Contact Alex J. The..." already has a boundary.
+  const hasPredicate = /^(?:I|He|She|We|You|They|It)\s+\p{Ll}/u.test(text)
+    || /\b(?:[a-z]{2,}ed|is|are|was|were|has|have|had|met|sent|saw|gave|chose|spoke|went|wrote|got|told|left|said)\s/.test(text)
+    || /^(?:Approved|Assigned|Reviewed|Signed|Confirmed|Verified|Updated|Requested|Reported|Sent|Contact|Call|Ask|Meet|Email)\s/i.test(text);
   const pronoun = /^(?:He|She|They|We|You|I|It)(?=[,\s])/.exec(next);
   if (pronoun) {
+    if (!hasPredicate && /^(?:He|She)$/.test(pronoun[0])) return true;
     const rest = next.slice(pronoun[0].length).trimStart();
     const predicate = rest.replace(/^,\s*[^,]{1,64},\s+/, "")
       .replace(/^(?:in|at|from|on|with)\s+(?:the\s+)?[\p{L}-]+\s+/u, "");
@@ -111,8 +122,8 @@ function continuesName(text: string, next: string): boolean {
     if (/^(?!provided\b)[a-z]+ed\s+(?:the|a|an|our|their|his|her)\s+\p{L}/iu.test(rest)) return false;
     return !FINITE_PREDICATE.test(predicate.replace(/^(?:then|also|now|still|already|later|finally)\s+/, ""));
   }
-  if (/^An?\s/.test(next)) return !FINITE_PREDICATE.test(next.replace(/^An?\s+\p{L}+\s+/u, ""));
-  return !/^(?:The|This|That|These|Those|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary)(?:\s|[,:])/.test(next);
+  if (/^An?\s/.test(next)) return !hasPredicate || !FINITE_PREDICATE.test(next.replace(/^An?\s+\p{L}+\s+/u, ""));
+  return !hasPredicate || !startsClause(next);
 }
 
 function passages(results: SearchResult[], query: string) {
