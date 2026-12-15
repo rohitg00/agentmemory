@@ -78,15 +78,19 @@ function continuesName(text: string, next: string): boolean {
   if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms|St)\.$/.test(text)) return true;
   if (!/(?:^|\s)[A-Z]\.$/.test(text)) return false;
 
-  // A label can complete "Use option B.", but a bare noun phrase like
-  // "The option B." may still be waiting for a surname and a verb.
+  // Require an explicit choice or reference. In "Please grade A. Smith's
+  // submission", grade is a verb, not a label.
   const label = /\b(?:appendix|class|figure|grade|group|option|part|phase|plan|route|section|team|type|version)\s+[A-Z]\.$/i.exec(text);
-  if (label && !/\b(?:an?|the|this|that|our|their|his|her|my|your|its|which)\s+$/i.test(text.slice(0, label.index))) return false;
+  if (label && /\b(?:use|using|choose|chose|select(?:ed)?|pick(?:ed)?|see|(?:assign(?:ed)?|switch(?:ed)?|move[ds]?)\s+to)\s+$/i.test(text.slice(0, label.index))) return false;
 
-  // A surname can also look like a pronoun. Keep a following condition
-  // attached to the name and budget ambiguous spans together.
-  if (/^(?:He|She|They|We|You|I|It)\s/.test(next)) {
-    return /^\S+\s+(?:(?:only|just|even|shortly)\s+)?(?:after|before|if|once|unless|until|when|while|with|without|on|in|at|for|from|to|by|under|pending|subject)\b/i.test(next);
+  // A surname can look like a pronoun. Keep conditions with the name, but
+  // allow an independent clause with a qualified subject ("We in ops will...").
+  const pronoun = /^(?:He|She|They|We|You|I|It)(?=[,\s])/.exec(next);
+  if (pronoun) {
+    const rest = next.slice(pronoun[0].length).trimStart();
+    if (/^,\s*[^,]{1,64},\s/.test(rest)) return false;
+    if (/^(?:in|at|from|on|with)\b.{1,64}\b(?:will|would|can|could|shall|should|must|may|might|are|have|need)\b/i.test(rest)) return false;
+    return /^(?:,|(?:(?:only|just|even|shortly)\s+)?(?:after|before|if|once|unless|until|when|while|with|without|on|in|at|for|from|to|by|under|pending|subject)\b)/i.test(rest);
   }
   return !/^(?:An?|The|This|That|These|Those|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary)(?:\s|[,:])/.test(next);
 }

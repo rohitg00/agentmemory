@@ -86,8 +86,14 @@ describe("evidence packets", () => {
       }
       expect(await buildEvidenceResponse([row], "release", exact)).toEqual(full);
     }
-    const row = note(id, "Release", quote + " He then notified the team.");
-    expect((await buildEvidenceResponse([row], "release", 75)).evidence).toEqual([[id, 0, quote]]);
+    for (const followUp of [
+      "He then notified the team.",
+      "We in engineering will wait for the rollback drill.",
+      "We, however, need to check the logs first.",
+    ]) {
+      const row = note(id, "Release", quote + " " + followUp);
+      expect((await buildEvidenceResponse([row], "release", 75)).evidence).toEqual([[id, 0, quote]]);
+    }
   });
 
   it.each(["Dr.", "Prof.", "J.", "J. K.", "Dana K."])("drops an incomplete claim after %s, preserving earlier evidence", async abbreviation => {
@@ -98,6 +104,8 @@ describe("evidence packets", () => {
   });
 
   it.each([
+    "Please grade A. Smith’s submission before Friday.",
+    "Please route B. Chen's request to the appropriate team.",
     "The plan A. Smith proposed needs security and operations approval.",
     "The plan J. K. Martin proposed needs security and operations approval.",
     "The rollout was approved by Dana K. James only after review.",
