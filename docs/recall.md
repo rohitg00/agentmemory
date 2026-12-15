@@ -234,7 +234,8 @@ Point the variable to the revision directory inside that folder.
 With Docker or Coolify, mount the tokenizer directory read-only and set
 `AGENTMEMORY_EVIDENCE_TOKENIZER_DIR` to the absolute path **inside** the
 container. For example, mount `./tokenizer:/opt/tokenizer:ro` and set the
-variable to `/opt/tokenizer`. If loading fails, repair the files at that path
+variable to `/opt/tokenizer`. An empty Compose setting leaves the tokenizer
+path in the daemon's `.env` in effect. If loading fails, repair the files at that path
 and retry the request. Restart the worker to replace a successfully loaded
 tokenizer.
 

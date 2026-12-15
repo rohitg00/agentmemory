@@ -64,6 +64,15 @@ describe("evidence packets", () => {
       .toEqual([["mem_ok", 0, "Confirmed."]]);
   });
 
+  it.each(["\n\n", "\r\n \r\n", "\u2029"])("keeps a complete sentence ending in an initial before a paragraph break %j", async gap => {
+    const quote = "The rollout was approved by Dana K.";
+    for (const size of [30, 5000]) {
+      const row = note("mem_ok", "Approval", quote + gap + "Background " + "x".repeat(size) + ".");
+      expect((await buildEvidenceResponse([row], "Who approved the rollout?", 72)).evidence)
+        .toEqual([["mem_ok", 0, quote]]);
+    }
+  });
+
   it("combines adjacent spans verbatim and keeps session hints when citing an observation", async () => {
     const text = "A change was proposed.\n  Dana approved the change.";
     const row = note("obs_a", "Proposal", text);

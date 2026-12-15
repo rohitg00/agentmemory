@@ -90,7 +90,8 @@ function passages(results: SearchResult[], query: string) {
       const start = index + segment.length - segment.trimStart().length;
       const end = index + segment.trimEnd().length;
       const prev = spans.at(-1);
-      const continues = prev && /(?:^|\s)(?:[A-Z]|Dr|Prof|Mrs?|Ms|St)\.$/.test(row.text.slice(prev.start, prev.end));
+      const continues = prev && /(?:^|\s)(?:[A-Z]|Dr|Prof|Mrs?|Ms|St)\.$/.test(row.text.slice(prev.start, prev.end))
+        && !/\n\s*\n|\r\s*\r|\u2029/.test(original.slice(prev.end, start));
       if (end > row.text.length || (index + segment.length === scan.length && scan.length < original.length)) {
         if (continues) spans.pop();
         break;
