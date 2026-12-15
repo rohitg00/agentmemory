@@ -155,8 +155,48 @@ ${keep ? "" : '<relationship type="uses" source="main" target="other.ts" source_
       files: ["auth"], name: "auth", refs: "1", expected: null,
       entities: '<entity type="function" name="auth" source_refs="1"/><entity type="concept" name="auth" source_refs="1"/>',
     },
-  ])("resolves cited model endpoints: $scenario", async ({ files, name, refs, expected, entities }) => {
-    const observations = [{ ...testObs, files }, { ...testObs, id: "obs_2" }];
+    {
+      scenario: "a function cannot fall back to a file",
+      files: ["auth"], name: "auth", refs: "1", expected: null,
+      entities: '<entity type="function" name="auth" source_refs="2"/>',
+    },
+    {
+      scenario: "a file declaration cannot fall back to a concept",
+      files: [], concepts: ["auth"], name: "auth", refs: "2", expected: null,
+      entities: '<entity type="file" name="auth" source_refs="1"/>',
+    },
+    {
+      scenario: "conflicting uncited types even with just one heuristic match",
+      files: ["auth"], name: "auth", refs: "1", expected: null,
+      entities: '<entity type="file" name="auth"/><entity type="concept" name="auth"/>',
+    },
+    {
+      scenario: "an invalid citation without a type cannot select a file",
+      files: ["auth"], name: "auth", refs: "1", expected: null,
+      entities: '<entity name="auth" source_refs="99"/>',
+    },
+    {
+      scenario: "an invalid citation alone cannot select a file",
+      files: ["auth"], name: "auth", refs: "1", expected: null,
+      entities: '<entity type="file" name="auth" source_refs="99"/>',
+    },
+    {
+      scenario: "a bad citation cannot override a compatible file declaration",
+      files: ["auth"], name: "auth", refs: "1", expected: "file", allSources: true,
+      entities: '<entity type="file" name="auth" source_refs="2"/><entity type="concept" name="auth" source_refs="99"/>',
+    },
+    {
+      scenario: "the declared type also matches a file in the cited observation",
+      files: ["auth"], name: "auth", refs: "1", expected: "file", allSources: true,
+      entities: '<entity type="file" name="auth" source_refs="2"/>',
+    },
+  ])("resolves cited model endpoints: $scenario", async ({
+    files, concepts = [], name, refs, expected, entities, allSources,
+  }) => {
+    const observations = [
+      { ...testObs, files },
+      { ...testObs, id: "obs_2", concepts },
+    ];
     mockProvider.compress.mockResolvedValueOnce(`<entities>
 <entity type="function" name="main" source_refs="1,2"/>${entities}
 </entities><relationships>
@@ -172,9 +212,58 @@ ${keep ? "" : '<relationship type="uses" source="main" target="other.ts" source_
       const ids = [observations[Number(refs) - 1].id];
       expect(uses[0].sourceObservationIds).toEqual(ids);
       expect(nodes.find(node => node.id === uses[0].targetNodeId)).toMatchObject({
-        type: expected, name, sourceObservationIds: ids,
+        type: expected, name, sourceObservationIds: allSources ? ["obs_1", "obs_2"] : ids,
       });
     }
+  });
+
+  it.each(['source_refs="99"', 'source_refs=""', 'source_observation_ids="obs_1"'])(
+    "does not infer a type from an invalid citation (%s)",
+    async (invalid) => {
+      const observations = [{ ...testObs, concepts: ["auth"] }, { ...testObs, id: "obs_2" }];
+      mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main" source_refs="1,2"/>
+<entity type="function" name="auth" source_refs="2"/>
+<entity type="concept" name="auth" ${invalid}/>
+</entities><relationships>
+<relationship type="uses" source="main" target="auth" source_refs="1"/>
+<relationship type="uses" source="main" target="auth" source_refs="2"/>
+</relationships>`);
+
+      await sdk.trigger("mem::graph-extract", { observations });
+      const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+      const edges = await kv.list<GraphEdge>("mem:graph:edges");
+      const auth = nodes.find(n => n.type === "function" && n.name === "auth")!;
+      expect(nodes.some(n => n.type === "concept" && n.name === "auth")).toBe(true);
+      expect(edges.filter(e => e.type === "uses")).toEqual([
+        expect.objectContaining({ targetNodeId: auth.id, sourceObservationIds: ["obs_2"] }),
+      ]);
+    },
+  );
+
+  it("keeps both directions when repeated declarations identify one node", async () => {
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main" source_refs="1,2"/>
+<entity type="library" name="SharedLedger" source_refs="1"/>
+<entity type="library" name="SharedLedger" source_refs="2"/>
+</entities><relationships>
+<relationship type="uses" source="main" target="SharedLedger" source_refs="1,2"/>
+<relationship type="uses" source="SharedLedger" target="main" source_refs="1,2"/>
+</relationships>`);
+
+    const observations = [testObs, { ...testObs, id: "obs_2" }];
+    expect(await sdk.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true });
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    const main = nodes.find(node => node.name === "main")!;
+    const ledger = nodes.filter(node => node.name === "SharedLedger");
+    expect(ledger).toHaveLength(1);
+    const sourceObservationIds = ["obs_1", "obs_2"];
+    expect(ledger[0]).toMatchObject({ type: "library", sourceObservationIds });
+    expect(edges).toEqual([
+      expect.objectContaining({ sourceNodeId: main.id, targetNodeId: ledger[0].id, sourceObservationIds }),
+      expect.objectContaining({ sourceNodeId: ledger[0].id, targetNodeId: main.id, sourceObservationIds }),
+    ]);
   });
 
   it("stores each graph record with only its cited observations", async () => {

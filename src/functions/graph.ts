@@ -338,18 +338,24 @@ function parseGraphXml(
   const entitySelfClose = /<entity\b([^>]*?)\/>/g;
   const entityWithBody = /<entity\b([^>]*[^/])>([\s\S]*?)<\/entity>/g;
 
-  const rejectedTypes = new Map<string, Set<string>>();
+  const uncitedTypes = new Map<string, Set<string>>();
+  const invalidCitations = new Set<string>();
   const addEntity = (rawAttrs: string, propsBlock = ""): void => {
     const attrs = parseAttrs(rawAttrs);
     if (!attrs) return;
     const type = attrs["type"] as GraphNode["type"] | undefined;
     const name = attrs["name"];
-    if (!type || !name) return;
+    if (!name) return;
     const sourceObservationIds = citedSources(attrs);
-    if (!graphNodeTypes.has(type) || sourceObservationIds.length === 0) {
-      // A rejected declaration can constrain a match, but cannot create a node.
-      const types = rejectedTypes.get(name) ?? new Set<string>();
-      rejectedTypes.set(name, types.add(type));
+    const hasCitation = attrs.source_refs !== undefined || attrs.source_observation_ids !== undefined;
+    if (hasCitation && !sourceObservationIds.length) {
+      invalidCitations.add(name);
+      return;
+    }
+    if (!type) return;
+    if (!graphNodeTypes.has(type) || !sourceObservationIds.length) {
+      const types = uncitedTypes.get(name) ?? new Set<string>();
+      uncitedTypes.set(name, types.add(type));
       return;
     }
     const properties: Record<string, string> = {};
@@ -393,12 +399,19 @@ function parseGraphXml(
         node.name === name &&
         node.sourceObservationIds.some((id) => sourceObservationIds.includes(id));
       const cited = nodes.filter(overlaps);
-      if (cited.length > 1) return undefined;
-      if (cited.length === 1) return cited[0];
+      // Persistence merges repeated declarations with the same name and type.
+      if (cited.length) {
+        return cited.every(node => node.type === cited[0].type) ? cited[0] : undefined;
+      }
 
-      const types = rejectedTypes.get(name);
+      // A missing citation can identify the intended type separately from a
+      // namesake in another observation. Otherwise respect the declared types.
+      const types = uncitedTypes.get(name) ??
+        new Set(nodes.filter(node => node.name === name).map(node => node.type));
+      // An invalid reference alone cannot authorize a name-only fallback.
+      if (types.size > 1 || (!types.size && invalidCitations.has(name))) return undefined;
       const matches = heuristicNodes.filter((node) =>
-        overlaps(node) && (!types || types.has(node.type)),
+        overlaps(node) && (!types.size || types.has(node.type)),
       );
       return matches.length === 1 ? matches[0] : undefined;
     };
