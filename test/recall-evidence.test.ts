@@ -65,6 +65,31 @@ describe("evidence packets", () => {
     }
   });
 
+  it.each([
+    "Deployment is blocked until the security team finishes reviewing the external dependencies.",
+    "Wait for the last stage of the rollout to finish before switching the production traffic.",
+  ])("preserves a label before an independent instruction or statement: %s", async next => {
+    const quote = "Use Option B.";
+    const row = note("mem_123456789012", "Options", quote + " " + next);
+    expect((await buildEvidenceResponse([row], "option", 75)).evidence).toEqual([[row.observation.id, 0, quote]]);
+  });
+
+  it("distinguishes a surname before a condition from a pronoun starting a new sentence", async () => {
+    const id = "mem_123456789012";
+    const quote = "The release was approved by Mei J.";
+    for (const condition of ["He only after the rollback drill.", "He without any additional review."]) {
+      const row = note(id, "Release", quote + " " + condition);
+      const full = { evidence: [[id, 0, row.observation.narrative]] };
+      const exact = Buffer.byteLength(JSON.stringify(full));
+      for (let budget = 48; budget < exact; budget++) {
+        expect((await buildEvidenceResponse([row], "release", budget)).evidence).toEqual([]);
+      }
+      expect(await buildEvidenceResponse([row], "release", exact)).toEqual(full);
+    }
+    const row = note(id, "Release", quote + " He then notified the team.");
+    expect((await buildEvidenceResponse([row], "release", 75)).evidence).toEqual([[id, 0, quote]]);
+  });
+
   it.each(["Dr.", "Prof.", "J.", "J. K.", "Dana K."])("drops an incomplete claim after %s, preserving earlier evidence", async abbreviation => {
     const prefix = "Confirmed. X" + "x".repeat(3987) + ". ";
     const partial = note("mem_ok", "Approval", prefix + "Approved by " + abbreviation + " James ".repeat(100) + "Lee.");

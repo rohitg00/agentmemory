@@ -77,9 +77,18 @@ function rankSources(results: SearchResult[], query: string) {
 function continuesName(text: string, next: string): boolean {
   if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms|St)\.$/.test(text)) return true;
   if (!/(?:^|\s)[A-Z]\.$/.test(text)) return false;
-  // "Plan A." can stand alone, but "the plan A. Smith proposed" cannot.
-  // Budget both spans together unless the next one clearly starts a new thought.
-  return !/^(?:A|An|The|This|That|These|Those|It|He|She|They|We|You|I|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary)(?:\s|[,:])/.test(next);
+
+  // A label can complete "Use option B.", but a bare noun phrase like
+  // "The option B." may still be waiting for a surname and a verb.
+  const label = /\b(?:appendix|class|figure|grade|group|option|part|phase|plan|route|section|team|type|version)\s+[A-Z]\.$/i.exec(text);
+  if (label && !/\b(?:an?|the|this|that|our|their|his|her|my|your|its|which)\s+$/i.test(text.slice(0, label.index))) return false;
+
+  // A surname can also look like a pronoun. Keep a following condition
+  // attached to the name and budget ambiguous spans together.
+  if (/^(?:He|She|They|We|You|I|It)\s/.test(next)) {
+    return /^\S+\s+(?:(?:only|just|even|shortly)\s+)?(?:after|before|if|once|unless|until|when|while|with|without|on|in|at|for|from|to|by|under|pending|subject)\b/i.test(next);
+  }
+  return !/^(?:An?|The|This|That|These|Those|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary)(?:\s|[,:])/.test(next);
 }
 
 function passages(results: SearchResult[], query: string) {
