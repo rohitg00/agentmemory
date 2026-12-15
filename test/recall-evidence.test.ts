@@ -81,11 +81,19 @@ describe("evidence packets", () => {
     expect((await buildEvidenceResponse([row], "rollout", 75)).evidence).toEqual([["mem_ok", 0, quote]]);
   });
 
+  it("keeps a completed grade before an independent sentence outside the scan", async () => {
+    const quote = "The result received grade A.";
+    const row = note("mem_ok", "Grade", quote + " Students must " + "x".repeat(5000) + ".");
+    expect((await buildEvidenceResponse([row], "grade", 75)).evidence).toEqual([["mem_ok", 0, quote]]);
+  });
+
   it("distinguishes a surname before a condition from a pronoun starting a new sentence", async () => {
     const id = "mem_123456789012";
     const quote = "The release was approved by Mei J.";
     for (const condition of [
       "He only after the rollback drill.",
+      "He provided that the rollback drill passes.",
+      "He conditioned on written approval from the security team.",
       "He without any additional review.",
       "He on the condition that ops will run the rollback drill.",
       "He, pending review, only after the rollback drill.",
@@ -116,6 +124,11 @@ describe("evidence packets", () => {
   });
 
   it.each([
+    "We need to grade A. Smith's submission before Friday.",
+    "We need to route B. Chen's request to the support team.",
+    "We granted access to Mei J. He with permissions limited to the staging environment.",
+    "The release was approved by Jun J. An only after the rollback drill.",
+    "The release was approved by Mei J. He, only after the rollback drill, without exceptions.",
     "Please grade A. Smith’s submission before Friday.",
     "Please route B. Chen's request to the appropriate team.",
     "The plan A. Smith proposed needs security and operations approval.",
@@ -125,7 +138,7 @@ describe("evidence packets", () => {
     const row = note("mem_ok", "Approval", narrative);
     const evidence = [["mem_ok", 0, narrative]];
     const exact = Buffer.byteLength(JSON.stringify({ evidence }));
-    for (const budget of [64, exact - 1]) {
+    for (let budget = 48; budget < exact; budget++) {
       expect((await buildEvidenceResponse([row], "plan", budget)).evidence).toEqual([]);
     }
     expect((await buildEvidenceResponse([row], "plan", exact)).evidence).toEqual(evidence);

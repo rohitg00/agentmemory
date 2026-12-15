@@ -74,29 +74,37 @@ function rankSources(results: SearchResult[], query: string) {
   return { rows, weights };
 }
 
+const FINITE_PREDICATE = /^(?:am|is|are|was|were|do|does|did|has|have|had|will|would|can|could|shall|should|must|may|might|need|want|plan)\b/i;
+
 function continuesName(text: string, next: string): boolean {
   if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms|St)\.$/.test(text)) return true;
   if (!/(?:^|\s)[A-Z]\.$/.test(text)) return false;
 
-  // An explicit choice or preposition distinguishes "for phase B." from
-  // "Please grade A. Smith's submission".
+  // "Assigned to plan A." is a label, but "need to grade A. Smith"
+  // contains an infinitive. A possessive surname is a strong continuation.
+  if (/^\p{Lu}[\p{L}'’-]*['’]s\b/u.test(next)) return true;
   const label = /\b(?:appendix|class|figure|grade|group|option|part|phase|plan|route|section|team|type|version)\s+[A-Z]\.$/i.exec(text);
   if (label) {
     const before = text.slice(0, label.index).trimEnd();
-    if (/\b(?:use|using|choose|chose|select(?:ed)?|pick(?:ed)?|see|for|in|on|at|to|from|under|during|with|into)$/i.test(before)) return false;
+    if (/\b(?:use|using|choose|chose|select(?:ed)?|pick(?:ed)?|see|received|earned|for|in|on|at|from|under|during|with|into)$/i.test(before)) return false;
+    if (/\b(?:assign(?:ed)?|switch(?:ed)?|move[ds]?|refer(?:red)?)\s+to$/i.test(before)) return false;
   }
 
-  // A surname can look like a pronoun. Only split for a predicate attached
-  // to the subject. A modal inside a subordinate clause is insufficient.
+  // Keep isolated initials and chains together. After a given name a final
+  // initial can end a sentence, but a surname may itself look like a subject.
+  if (!/(?:^|\s)\p{Lu}\p{Ll}+\s+[A-Z]\.$/u.test(text)) return true;
   const pronoun = /^(?:He|She|They|We|You|I|It)(?=[,\s])/.exec(next);
   if (pronoun) {
-    const predicate = next.slice(pronoun[0].length).trimStart()
-      .replace(/^,\s*[^,]{1,64},\s+/, "")
-      .replace(/^(?:in|at|from|on|with)\s+(?:the\s+)?[\p{L}-]+\s+/u, "")
-      .replace(/^(?:then|also|now|still|already|later|finally)\s+/, "");
-    return !/^(?:am|is|are|was|were|do|does|did|has|have|had|will|would|can|could|shall|should|must|may|might|need|want|plan|[a-z]+ed)\b/i.test(predicate);
+    const rest = next.slice(pronoun[0].length).trimStart();
+    const predicate = rest.replace(/^,\s*[^,]{1,64},\s+/, "")
+      .replace(/^(?:in|at|from|on|with)\s+(?:the\s+)?[\p{L}-]+\s+/u, "");
+    // An -ed ending alone can introduce a qualifier ("provided that ...").
+    // Require a sequence marker before treating it as a separate action.
+    if (/^(?:then|later|finally)\s+[a-z]+ed\b/i.test(rest)) return false;
+    return !FINITE_PREDICATE.test(predicate.replace(/^(?:then|also|now|still|already|later|finally)\s+/, ""));
   }
-  return !/^(?:An?|The|This|That|These|Those|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary)(?:\s|[,:])/.test(next);
+  if (/^An?\s/.test(next)) return !FINITE_PREDICATE.test(next.replace(/^An?\s+\p{L}+\s+/u, ""));
+  return !/^(?:The|This|That|These|Those|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary)(?:\s|[,:])/.test(next);
 }
 
 function passages(results: SearchResult[], query: string) {
