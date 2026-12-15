@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   buildMergedHooks,
   findPluginRoot,
@@ -150,10 +150,20 @@ describe("Devin plugin package", () => {
     expect(existsSync(join(PLUGIN_ROOT, manifest.logo))).toBe(true);
   });
 
-  it("pins the MCP server to the released package version", () => {
+  it("starts the bundled MCP bridge without resolving an unpublished npm package", () => {
     const { version } = readJson(resolve(PLUGIN_ROOT, "..", "package.json"));
     expect(manifest.version).toBe(version);
-    expect(manifest.mcpServers.agentmemory.args).toContain(`@agentmemory/mcp@${version}`);
+    const server = manifest.mcpServers.agentmemory;
+    expect(server.command).toBe("node");
+    expect(server.args).toEqual(["${CLAUDE_PLUGIN_ROOT}/scripts/plugin-bridge.mjs"]);
+    const script = server.args[0].replace("${CLAUDE_PLUGIN_ROOT}", PLUGIN_ROOT);
+    const reply = execFileSync(process.execPath, [script], {
+      input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n",
+      encoding: "utf8",
+      env: { ...process.env, AGENTMEMORY_URL: "http://127.0.0.1:1", AGENTMEMORY_SECRET: "" },
+      timeout: 5000,
+    });
+    expect(JSON.parse(reply).result.serverInfo).toEqual({ name: "agentmemory", version });
   });
 
   it("states that cloud sessions are not supported", () => {

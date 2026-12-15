@@ -20,10 +20,9 @@
   ],
   "mcpServers": {
     "agentmemory": {
-      "command": "npx",
+      "command": "node",
       "args": [
-        "-y",
-        "@agentmemory/mcp@0.9.37"
+        "${CLAUDE_PLUGIN_ROOT}/scripts/plugin-bridge.mjs"
       ],
       "env": {
         "AGENTMEMORY_URL": "${AGENTMEMORY_URL:-http://localhost:3111}"

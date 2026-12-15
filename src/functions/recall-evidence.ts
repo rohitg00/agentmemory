@@ -77,30 +77,32 @@ function rankSources(results: SearchResult[], query: string) {
 const FINITE_PREDICATE = /^(?:am|is|are|was|were|do|does|did|has|have|had|will|would|can|could|shall|should|must|may|might|need|want|plan)\b/i;
 
 function continuesName(text: string, next: string): boolean {
-  if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms|St)\.$/.test(text)) return true;
+  if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms)\.$/.test(text)) return true;
+  // A street name can end an address. "St. Louis" still needs its second half.
+  if (/(?:^|\s)St\.$/.test(text)) {
+    return !/(?:\b(?:on|at|near|to|along)\s+|\b\d+\s+)(?:\p{Lu}[\p{L}'’-]*\s+){1,4}St\.$/u.test(text);
+  }
   if (!/(?:^|\s)[A-Z]\.$/.test(text)) return false;
 
-  // "Assigned to plan A." is a label, but "need to grade A. Smith"
-  // contains an infinitive. A possessive surname is a strong continuation.
-  if (/^\p{Lu}[\p{L}'’-]*['’]s\b/u.test(next)) return true;
+  // A completed label can precede a possessive ("Option B. Alice's team").
+  // Restrict "to" to destinations so "need to grade A. Smith" stays intact.
   const label = /\b(?:appendix|class|figure|grade|group|option|part|phase|plan|route|section|team|type|version)\s+[A-Z]\.$/i.exec(text);
   if (label) {
     const before = text.slice(0, label.index).trimEnd();
     if (/\b(?:use|using|choose|chose|select(?:ed)?|pick(?:ed)?|see|received|earned|for|in|on|at|from|under|during|with|into)$/i.test(before)) return false;
-    if (/\b(?:assign(?:ed)?|switch(?:ed)?|move[ds]?|refer(?:red)?)\s+to$/i.test(before)) return false;
+    if (/\b(?:assign(?:ed)?|switch(?:ed)?|move[ds]?|refer(?:red)?|revert(?:ed)?|back)\s+to$/i.test(before)) return false;
   }
 
-  // Keep isolated initials and chains together. After a given name a final
-  // initial can end a sentence, but a surname may itself look like a subject.
-  if (!/(?:^|\s)\p{Lu}\p{Ll}+\s+[A-Z]\.$/u.test(text)) return true;
+  // A single initial can also end a sentence. Require evidence of a new
+  // clause before splitting it from a potential surname or another initial.
   const pronoun = /^(?:He|She|They|We|You|I|It)(?=[,\s])/.exec(next);
   if (pronoun) {
     const rest = next.slice(pronoun[0].length).trimStart();
     const predicate = rest.replace(/^,\s*[^,]{1,64},\s+/, "")
       .replace(/^(?:in|at|from|on|with)\s+(?:the\s+)?[\p{L}-]+\s+/u, "");
-    // An -ed ending alone can introduce a qualifier ("provided that ...").
-    // Require a sequence marker before treating it as a separate action.
+    // An -ed ending alone can introduce a condition ("provided that ...").
     if (/^(?:then|later|finally)\s+[a-z]+ed\b/i.test(rest)) return false;
+    if (/^(?!provided\b)[a-z]+ed\s+(?:the|a|an|our|their|his|her)\s+\p{L}/iu.test(rest)) return false;
     return !FINITE_PREDICATE.test(predicate.replace(/^(?:then|also|now|still|already|later|finally)\s+/, ""));
   }
   if (/^An?\s/.test(next)) return !FINITE_PREDICATE.test(next.replace(/^An?\s+\p{L}+\s+/u, ""));

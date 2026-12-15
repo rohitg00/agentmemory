@@ -87,12 +87,29 @@ describe("evidence packets", () => {
     expect((await buildEvidenceResponse([row], "grade", 75)).evidence).toEqual([["mem_ok", 0, quote]]);
   });
 
+  it.each([
+    ["Use Option B.", "Friday’s deployment depends on the security review."],
+    ["Use Option B.", "Alice's team must wait for the rollback drill."],
+    ["We rolled back to Version B.", "Deployment will stay paused until the team reviews the logs."],
+    ["Approved by J.", "The team will deploy tomorrow."],
+    ["The office is on Main St.", "Bring the printed confirmation to reception."],
+  ])("keeps %s when only the next sentence is over budget or outside the scan", async (quote, next) => {
+    for (const end of [quote.length, 4090, 4096]) {
+      const prefix = end === quote.length ? "" : "x".repeat(end - quote.length - 2) + ". ";
+      const row = note("mem_ok", "Decision", prefix + quote + " " + next);
+      const expected = { evidence: [["mem_ok", prefix.length, quote]] };
+      const budget = Math.max(48, Buffer.byteLength(JSON.stringify(expected)));
+      expect(await buildEvidenceResponse([row], quote, budget)).toEqual(expected);
+    }
+  });
+
   it("distinguishes a surname before a condition from a pronoun starting a new sentence", async () => {
     const id = "mem_123456789012";
     const quote = "The release was approved by Mei J.";
     for (const condition of [
       "He only after the rollback drill.",
       "He provided that the rollback drill passes.",
+      "He provided the team completes the drill.",
       "He conditioned on written approval from the security team.",
       "He without any additional review.",
       "He on the condition that ops will run the rollback drill.",
@@ -107,6 +124,7 @@ describe("evidence packets", () => {
       expect(await buildEvidenceResponse([row], "release", exact)).toEqual(full);
     }
     for (const followUp of [
+      "He notified the team.",
       "He then notified the team.",
       "We in engineering will wait for the rollback drill.",
       "We, however, need to check the logs first.",
@@ -124,6 +142,10 @@ describe("evidence packets", () => {
   });
 
   it.each([
+    "Approved by J. K. Martin only after the rollback drill.",
+    "Approved by J. He provided that the review passes.",
+    "The office is on St. Charles Avenue near the park.",
+    "The office moved to St. Louis before the launch.",
     "We need to grade A. Smith's submission before Friday.",
     "We need to route B. Chen's request to the support team.",
     "We granted access to Mei J. He with permissions limited to the staging environment.",
