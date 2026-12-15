@@ -241,6 +241,33 @@ ${keep ? "" : '<relationship type="uses" source="main" target="other.ts" source_
     },
   );
 
+  it.each([
+    { main: "3", refs: "1,2,3", expected: [] },
+    { main: "2,3", refs: "3,2,1", expected: ["obs_2"] },
+    { main: "2,3", refs: "1,3", expected: [] },
+    { main: "2,3", refs: "3,2,1", file: true, expected: ["obs_3", "obs_2"] },
+  ])("requires both endpoints in each cited source: %j", async ({ main, refs, file, expected }) => {
+    const observations = [
+      testObs,
+      { ...testObs, id: "obs_2" },
+      { ...testObs, id: "obs_3", files: file ? ["SharedLedger"] : [] },
+    ];
+    const type = file ? "file" : "library";
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main" source_refs="${main}"/>
+<entity type="${type}" name="SharedLedger" source_refs="1"/>
+<entity type="${type}" name="SharedLedger" source_refs="2"/>
+</entities><relationships>
+<relationship type="uses" source="main" target="SharedLedger" source_refs="${refs}"/>
+<relationship type="uses" source="SharedLedger" target="main" source_refs="${refs}"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true });
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    const uses = edges.filter(edge => edge.type === "uses");
+    expect(uses.map(edge => edge.sourceObservationIds)).toEqual(expected.length ? [expected, expected] : []);
+  });
+
   it("keeps both directions when repeated declarations identify one node", async () => {
     mockProvider.compress.mockResolvedValueOnce(`<entities>
 <entity type="function" name="main" source_refs="1,2"/>

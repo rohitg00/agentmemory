@@ -382,6 +382,15 @@ function parseGraphXml(
     addEntity(match[1], match[2]);
   }
 
+  // Use the same identity as persistence, without changing any node's own citations.
+  const sourcesByNode = new Map<string, Set<string>>();
+  for (const node of [...nodes, ...heuristicNodes]) {
+    const key = nameIndexKey(node.type, node.name);
+    const sources = sourcesByNode.get(key) ?? new Set<string>();
+    for (const id of node.sourceObservationIds) sources.add(id);
+    sourcesByNode.set(key, sources);
+  }
+
   const relRegex = /<relationship\b([^>]*?)\/>/g;
   while ((match = relRegex.exec(xml)) !== null) {
     const attrs = parseAttrs(match[1]);
@@ -418,13 +427,17 @@ function parseGraphXml(
     const sourceNode = endpoint(sourceName);
     const targetNode = endpoint(targetName);
     if (!sourceNode || !targetNode) continue;
+    const from = sourcesByNode.get(nameIndexKey(sourceNode.type, sourceNode.name));
+    const to = sourcesByNode.get(nameIndexKey(targetNode.type, targetNode.name));
+    const shared = sourceObservationIds.filter(id => from?.has(id) && to?.has(id));
+    if (!shared.length) continue;
     edges.push({
       id: generateId("ge"),
       type,
       sourceNodeId: sourceNode.id,
       targetNodeId: targetNode.id,
       weight: Math.max(0, Math.min(1, weight)),
-      sourceObservationIds,
+      sourceObservationIds: shared,
       createdAt: now,
     });
   }
