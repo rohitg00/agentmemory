@@ -134,11 +134,18 @@ describe("capture cost benchmark", () => {
       },
     };
     expect(vectorCheckpointBeforeKill(pending)).toBe(0);
-    expect(vectorCheckpointBeforeKill({ ...pending, buckets: 1 })).toBe(1);
+    expect(vectorCheckpointBeforeKill({ ...pending, hasVectorCheckpoint: false })).toBe(0);
+    const allocated = { ...pending, buckets: 1 };
+    expect(vectorCheckpointBeforeKill(allocated)).toBeNull();
+    expect(vectorCheckpointBeforeKill({ ...allocated, hasVectorCheckpoint: false, saving: true })).toBeNull();
+    expect(vectorCheckpointBeforeKill({
+      ...allocated, hasVectorCheckpoint: true, firstCheckpointPending: false, pendingChanges: 0,
+    })).toBe(1);
     expect(vectorCheckpointBeforeKill(null)).toBeNull();
     for (const invalid of [
       { firstCheckpointPending: false }, { saving: true }, { pendingChanges: 0 },
       { pendingLogAcknowledged: 0 }, { pendingLogError: "failed" }, { vector: null },
+      { vector: { ...pending.vector, lastError: "write failed" } },
     ]) {
       expect(vectorCheckpointBeforeKill({ ...pending, ...invalid })).toBeNull();
     }

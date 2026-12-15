@@ -88,7 +88,8 @@ async function selectJob(kv: StateKV, scope: string) {
     if (job && state(job, Date.now()) === "due") return job;
   }
 
-  const jobs = await listWorkspaceRows<WorkspaceJob>(kv, scope);
+  const jobs = await listWorkspaceRows<WorkspaceJob>(kv, scope,
+    job => job.completedAt === undefined && job.cancelledAt === undefined);
   const now = Date.now();
   const schedule = kv.backend === "file" ? new Schedule(now) : undefined;
   let first: WorkspaceJob | undefined;

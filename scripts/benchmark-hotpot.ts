@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { asyncBufferFromFile, parquetReadObjects } from "hyparquet";
 import { z } from "zod";
+import { coverage, type studyTokenizer } from "./benchmark-passages.js";
 import { isolateQuestion } from "../eval/runner/load.js";
 import { ensureDataset } from "../eval/runner/qa/datasets.js";
 import type { Adapter } from "../eval/runner/types.js";
 import type * as searchModule from "../src/functions/search.js";
+import { buildEvidenceResponse } from "../src/functions/recall-evidence.js";
 import { KV } from "../src/state/schema.js";
 import type { Memory, SearchResult } from "../src/types.js";
 
@@ -42,6 +44,9 @@ export async function hotpotSample() {
 
 type Handler = (request: Record<string, unknown>) => Promise<{ results: SearchResult[] }>;
 
+const retrieve = async (handler: Handler, query: string, limit: number) =>
+  (await handler({ query, limit, targetLayer: "memory", project: "benchmark", agentId: "benchmark" })).results;
+
 export function savedMemory(name: string, search: typeof searchModule): Adapter<Handler> {
   return {
     name,
@@ -73,14 +78,12 @@ export function savedMemory(name: string, search: typeof searchModule): Adapter<
       return handler;
     },
     async query(query, handler, limit) {
-      const response = await handler({ query, limit, targetLayer: "memory", project: "benchmark", agentId: "benchmark" });
-      return response.results.map(({ observation, score }) => ({ sessionId: observation.id.slice(4), score }));
+      return (await retrieve(handler, query, limit)).map(({ observation, score }) => ({ sessionId: observation.id.slice(4), score }));
     },
   };
 }
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-const normalize = (text: string) => text.trim().replace(/\s+/gu, " ");
 
 // Reconstruct the archived passage boundaries before either system sees a question.
 export function passages(lines: string[]) {
@@ -103,7 +106,29 @@ export function passages(lines: string[]) {
   return [...chunks, current.trim()].filter(Boolean);
 }
 
-export async function replayPassages(path: string, previous: typeof searchModule, candidate: typeof searchModule) {
+export async function citedCoverage(ranked: SearchResult[], query: string, gold: readonly string[],
+  count: (text: string) => number) {
+  const first = ranked.slice(0, 5);
+  const packet = await buildEvidenceResponse(first, query, 200, false, count);
+  if (count(JSON.stringify(packet)) > 200) throw new Error("Oversized evidence packet");
+  const quotes: string[] = [];
+  const sources = new Map(first.map(r => [r.observation.id, r.observation.narrative]));
+  const normalize = (text: string) => text.trim().replace(/\s+/gu, " ");
+  for (const [source, ...pairs] of packet.evidence) {
+    const text = typeof source === "string" ? sources.get(source) : undefined;
+    if (!text || !pairs.length || pairs.length % 2) throw new Error("Invalid evidence source");
+    for (let i = 0; i < pairs.length; i += 2) {
+      const start = pairs[i], quote = pairs[i + 1];
+      if (typeof start !== "number" || !Number.isInteger(start) || start < 0 || typeof quote !== "string" ||
+          !quote || text.slice(start, start + quote.length) !== quote) throw new Error("Unverified evidence quote");
+      quotes.push(normalize(quote));
+    }
+  }
+  return gold.every(g => quotes.some(q => q.includes(normalize(g))));
+}
+
+export async function replayPassages(path: string, previous: typeof searchModule, candidate: typeof searchModule,
+  tokenizer: Awaited<ReturnType<typeof studyTokenizer>>) {
   const rows = await parquetReadObjects({ file: await asyncBufferFromFile(path), rowEnd: 200,
     columns: ["id", "type", "question", "context", "supporting_facts"] });
   const schema = row.extend({ supporting_facts: row.shape.supporting_facts.extend({
@@ -122,18 +147,23 @@ export async function replayPassages(path: string, previous: typeof searchModule
   }
   const adapters = [savedMemory("previous", previous), savedMemory("candidate", candidate)];
   const results = [];
+  const cited = [];
+  const count = (text: string) => tokenizer.encode(text, { add_special_tokens: false }).ids.length;
   for (const [id, query, chunks, gold] of cases) {
-    const sessions = chunks.map((content, i) => ({ id: sha(id + "/" + i), content }));
+    const sessions = chunks.map((content, i) => ({ id: sha(id + "/" + i).slice(0, 20), content }));
     const byId = new Map(sessions.map(session => [session.id, session.content]));
     const outcomes = [];
+    const packets = [];
     for (const adapter of adapters) {
-      const hits = await adapter.query(query, await adapter.init(sessions), 5);
-      if (hits.length > 5 || new Set(hits.map(hit => hit.sessionId)).size !== hits.length ||
+      const ranked = await retrieve(await adapter.init(sessions), query, 100);
+      const hits = ranked.map(r => ({ sessionId: r.observation.id.slice(4) }));
+      if (hits.length > 100 || new Set(hits.map(hit => hit.sessionId)).size !== hits.length ||
           hits.some(hit => !byId.has(hit.sessionId))) throw new Error("Invalid passage retrieval");
-      const text = normalize(hits.map(hit => byId.get(hit.sessionId)).join("\n"));
-      outcomes.push(gold.every(sentence => normalize(sentence) && text.includes(normalize(sentence))));
+      packets.push(await citedCoverage(ranked, query, gold, count));
+      outcomes.push(coverage(hits.map(hit => byId.get(hit.sessionId)!), gold, tokenizer));
     }
+    cited.push({ id, previous: packets[0], candidate: packets[1] });
     results.push({ id, previous: outcomes[0], candidate: outcomes[1] });
   }
-  return { digest, results };
+  return { digest, results, cited };
 }

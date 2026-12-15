@@ -7,6 +7,7 @@ import { oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "..
 import type { SessionSummary, Memory, Session } from "../types.js";
 import { getAllTools, getVisibleTools } from "./tools-registry.js";
 import { parseSearchExpansionIds } from "./search-arguments.js";
+import { EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
 import { parseSessionArguments } from "./session-arguments.js";
 import { normalizeRememberFields, normalizeStringList as parseCsvList, rememberFieldsError } from "./remember-arguments.js";
 import { isSearchLayer } from "../state/search-layer.js";
@@ -155,11 +156,11 @@ export function registerMcpEndpoints(
             }
             const format =
               typeof args.format === "string" ? args.format.trim().toLowerCase() : "full";
-            if (!["full", "compact", "narrative"].includes(format)) {
+            if (!["full", "compact", "narrative", "evidence"].includes(format)) {
               return {
                 status_code: 400,
                 body: {
-                  error: "format must be one of: full, compact, narrative",
+                  error: "format must be one of: full, compact, narrative, evidence",
                 },
               };
             }
@@ -172,6 +173,9 @@ export function registerMcpEndpoints(
                 status_code: 400,
                 body: { error: "token_budget must be a positive integer" },
               };
+            }
+            if (format === "evidence" && invalidEvidenceBudget(tokenBudget)) {
+              return { status_code: 400, body: { error: EVIDENCE_BUDGET_ERROR } };
             }
             const recallAgentId =
               typeof args.agentId === "string" && args.agentId.trim().length > 0
@@ -188,7 +192,7 @@ export function registerMcpEndpoints(
               cwd: asNonEmptyString(args.cwd),
               targetLayer: args.targetLayer ?? "all",
             } });
-            const text = JSON.stringify(result, null, 2);
+            const text = JSON.stringify(result, null, format === "evidence" ? 0 : 2);
             return {
               status_code: 200,
               body: {

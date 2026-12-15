@@ -15,7 +15,8 @@ import type { Adapter, Question, Session } from "../eval/runner/types.js";
 import * as search from "../src/functions/search.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { hotpotSample, replayPassages, savedMemory } from "./benchmark-hotpot.js";
-import { archivedPanels, matchedPanel, measuredPanel, previousTag, render, type Panel } from "./benchmark-charts.js";
+import { replayTurns, studyTokenizer, tokenizerRevision } from "./benchmark-passages.js";
+import { archivedPanels, matchedPanels, measuredPanel, previousTag, render, type Panel } from "./benchmark-charts.js";
 
 function lexical(name: string, Index: typeof SearchIndex): Adapter<SearchIndex> {
   let last: { sessions: Session[]; index: SearchIndex } | undefined;
@@ -65,7 +66,8 @@ mkdirSync(resolve("eval/reports"), { recursive: true });
 mkdirSync(output);
 const source = mkdtempSync(resolve("eval/reports/release-"));
 
-async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search) {
+async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
+  Previous: typeof import("../src/functions/evidence.js").EvidenceIndex) {
   if (process.env.RERANK_ENABLED === "true") throw new Error("Unset RERANK_ENABLED for deterministic retrieval");
   const lexicalAdapters = [lexical("previous", Index), lexical("candidate", SearchIndex), sqlite];
   const panels: Panel[] = [];
@@ -108,9 +110,23 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search) 
   const archive = readFileSync("website/public/comparison-runs.json", "utf8");
   const published = JSON.parse(archive);
   const history = archivedPanels(published);
-  const replay = await replayPassages(hotpot.path, priorSearch, search);
-  const matched = matchedPanel(tag, replay.results, published);
-  writeFileSync(join(output, "passages.json"), JSON.stringify({ tag, baseline, candidate, dirty, ...replay }, null, 2));
+  const tokenizer = await studyTokenizer();
+  const articles = await replayPassages(hotpot.path, priorSearch, search, tokenizer);
+  const turns = replayTurns(locomo.path, Previous, tokenizer);
+  const { cited } = articles;
+  const packetPanel: Panel = {
+    title: "HotpotQA · Cited JSON · 200 tokens", n: cited.length,
+    delta: cited.filter(r => r.candidate && !r.previous).length + " gained · " +
+      cited.filter(r => r.previous && !r.candidate).length + " lost with shared packer",
+    scores: [{ label: "Candidate", hits: cited.filter(r => r.candidate).length },
+      { label: tag, hits: cited.filter(r => r.previous).length }],
+  };
+  const matched = [packetPanel, ...matchedPanels(tag, "hotpot", articles.results, published),
+    ...matchedPanels(tag, "locomo", turns.results, published)];
+  writeFileSync(join(output, "passages.json"), JSON.stringify({
+    tag, baseline, candidate, dirty, tokenizerRevision, hotpot: articles, locomo: turns,
+  }, null, 2));
+  writeFileSync(join(output, "history.svg"), render(panels, history, tag, baseline, candidate, dirty).svg);
   const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched);
   writeFileSync(join(output, "benchmarks.svg"), svg);
   writeFileSync(join(output, "summary.md"), summary);
@@ -124,7 +140,8 @@ try {
   execFileSync("tar", ["-xf", "-", "-C", source], { input: archive });
   const release = await import(pathToFileURL(join(source, "src/state/search-index.ts")).href);
   const priorSearch = await import(pathToFileURL(join(source, "src/functions/search.ts")).href);
-  await benchmark(release.SearchIndex, priorSearch);
+  const priorEvidence = await import(pathToFileURL(join(source, "src/functions/evidence.ts")).href);
+  await benchmark(release.SearchIndex, priorSearch, priorEvidence.EvidenceIndex);
 } finally {
   rmSync(source, { recursive: true, force: true });
 }

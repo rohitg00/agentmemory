@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import * as search from "../src/functions/search.js";
-import { passages, savedMemory } from "../scripts/benchmark-hotpot.js";
-import { archivedPanels, matchedPanel, measuredPanel, previousTag, render } from "../scripts/benchmark-charts.js";
+import { citedCoverage, passages, savedMemory } from "../scripts/benchmark-hotpot.js";
+import { archivedPanels, matchedPanels, measuredPanel, previousTag, render } from "../scripts/benchmark-charts.js";
 
 const archive = () => JSON.parse(readFileSync("website/public/comparison-runs.json", "utf8"));
 const paired = { scored: 50, baseline: 45, candidate: 43, gains: 2, regressions: 4 };
@@ -20,6 +20,15 @@ describe("CI benchmark comparison", () => {
     const second = await adapter.init([{ id: "b", content: "Waterfront\nTimber dock." }]);
     expect(await adapter.query("granite", second, 5)).toEqual([]);
     expect(await adapter.query("timber", second, 5)).toMatchObject([{ sessionId: "b" }]);
+  });
+
+  it("charges for citations and scores only verbatim quotes", async () => {
+    const handler = await savedMemory("candidate", search).init([{ id: "a", content: "Lighthouse\nA granite tower." }]);
+    const { results } = await handler({ query: "granite", limit: 5, project: "benchmark", agentId: "benchmark", targetLayer: "memory" });
+    const count = (text: string) => Buffer.byteLength(text);
+    expect(await citedCoverage(results, "granite", ["A granite tower."], count)).toBe(true);
+    expect(await citedCoverage(results, "granite", ["Lighthouse"], count)).toBe(false);
+    expect(await citedCoverage(results, "granite", ["tower"], text => text.includes("tower") ? 201 : count(text))).toBe(false);
   });
 
   it("keeps paired regressions visible and separates fresh measurements from archived scores", () => {
@@ -51,14 +60,22 @@ describe("CI benchmark comparison", () => {
 
   it("labels each archived peer and rejects an unmatched study", () => {
     const data = archive();
-    const cases = Array.from({ length: 200 }, (_, i) => ({ previous: i < 100, candidate: i >= 50 }));
-    const panel = matchedPanel("v1.2.3", cases, data);
+    const score = (five: boolean) => ({ five, compact: false, short: five, long: true });
+    const cases = Array.from({ length: 200 }, (_, i) => ({ id: String(i), previous: score(i < 100), candidate: score(i >= 50) }));
+    const [panel, compact, short, long] = matchedPanels("v1.2.3", "hotpot", cases, data);
+    expect(compact.scores).toHaveLength(2);
+    expect(short.scores).toContainEqual({ label: "Mem0 (archived)", hits: 145 });
+    expect(long.scores).toContainEqual({ label: "Candidate", hits: 200 });
+    expect(() => matchedPanels("v1.2.3", "hotpot", cases.map(r => ({ ...r, id: "dup" })), data)).toThrow("Incompatible");
     expect(panel.scores).toContainEqual({ label: "Candidate", hits: 150 });
     expect(panel.scores).toContainEqual({ label: "Mem0 (archived)", hits: 170 });
     expect(panel.delta).toBe("100 gained · 50 lost vs v1.2.3");
-    expect(() => matchedPanel("v1.2.3", cases.slice(1), data)).toThrow("Incompatible");
+    expect(() => matchedPanels("v1.2.3", "hotpot", cases.slice(1), data)).toThrow("Incompatible");
+    const changed = archive();
+    changed.datasets.hotpot.views[0].original.short.mem0.hits++;
+    expect(() => matchedPanels("v1.2.3", "hotpot", cases, changed)).toThrow("Incompatible");
     data.datasets.hotpot.scoresSha256 = "0".repeat(64);
-    expect(() => matchedPanel("v1.2.3", cases, data)).toThrow("Incompatible");
+    expect(() => matchedPanels("v1.2.3", "hotpot", cases, data)).toThrow("Incompatible");
   });
 
   it("reports every original cutoff and includes losses", () => {

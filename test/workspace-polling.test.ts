@@ -36,7 +36,7 @@ function queue(backend = "file") {
     if (!("job" in result.body)) throw new Error("Expected a claim result");
     return result.body.job;
   };
-  return { rows, list, get, set, send, schedule, claim };
+  return { kv, rows, list, get, set, send, schedule, claim };
 }
 
 function row(id: string, runAt: number): WorkspaceJob {
@@ -120,4 +120,38 @@ it("continues to discover externally queued Redis jobs", async () => {
   expect(await q.claim()).toBeNull();
   q.rows.set("y", row("y", 150));
   expect(await q.claim()).toMatchObject({ id: "y" });
+});
+
+it("reconciles terminal state, missing rows and legacy jobs across page boundaries", async () => {
+  const q = queue();
+  await q.schedule("finished", 1);
+  const stale = [...q.rows.values()][0];
+  const job = await q.claim();
+  if (!job || !("receipt" in job)) throw new Error("Expected lease");
+  await q.send({ op: "ack", project: "q", id: job.id, receipt: job.receipt, revision: 1, step: 0 });
+  await q.schedule("missing", 3);
+
+  const restarted = queue();
+  restarted.rows.set("legacy", row("legacy", 4));
+  restarted.kv.iterate = async function* <T>() {
+    yield [stale as T];
+    yield [restarted.rows.get("legacy") as T];
+  };
+  expect(await restarted.claim()).toMatchObject({ content: "Run missing" });
+  expect(restarted.rows.get(job.id)?.completedAt).toBe(1000);
+  expect(await restarted.claim()).toMatchObject({ id: "legacy" });
+  expect(await restarted.claim()).toBeNull();
+});
+
+it("refuses a partial scan when the next iii page fails, then rebuilds", async () => {
+  const q = queue();
+  await q.schedule("new", 5);
+  let failures = 1;
+  q.kv.iterate = async function* <T>() {
+    yield [...q.rows.values()] as T[];
+    if (failures-- > 0) throw new Error("storage interrupted");
+    yield [row("earlier", 1) as T];
+  };
+  await expect(q.claim()).rejects.toThrow("Workspace storage unavailable");
+  expect(await q.claim()).toMatchObject({ id: "earlier" });
 });

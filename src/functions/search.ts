@@ -12,6 +12,7 @@ import type { EmbeddingProvider } from '../types.js'
 import { memoryToObservation, observationEmbedText, supersededAt, supersededButLatest } from '../state/memory-utils.js'
 import { LINK_WINDOW, memoryQuestion, rankLinkedMemories } from "./linked-memories.js";
 import { buildRecallResponse, type RecallFormat } from "./recall-response.js";
+import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "./recall-evidence.js";
 import { recordAccessBatch } from './access-tracker.js'
 import { logger } from "../logger.js";
 import { withoutObservationSource } from "./observation-source.js";
@@ -735,6 +736,7 @@ async function runKeywordRebuild(
     for (const obs of results.flat()) {
       if (!obs.title || !obs.narrative) continue
       idx.add(obs)
+      if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
       consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
       documents++
     }
@@ -1075,8 +1077,8 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         );
       }
       const format = typeof data.format === 'string' ? data.format : 'full'
-      if (!['full', 'compact', 'narrative'].includes(format)) {
-        throw new Error("mem::search: format must be one of 'full', 'compact', or 'narrative'")
+      if (!['full', 'compact', 'narrative', 'evidence'].includes(format)) {
+        throw new Error("mem::search: format must be one of 'full', 'compact', 'narrative', or 'evidence'")
       }
       let tokenBudget: number | undefined
       if (data.token_budget !== undefined) {
@@ -1085,6 +1087,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         }
         tokenBudget = data.token_budget
       }
+      if (format === "evidence" && invalidEvidenceBudget(tokenBudget)) throw new Error(EVIDENCE_BUDGET_ERROR)
 
       if (idx.size === 0) {
         // Share one rebuild across concurrent cold-start queries so they
@@ -1269,6 +1272,11 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       if (question) enriched = rankLinkedMemories(question, enriched).slice(0, effectiveLimit)
+      if (format === "evidence") {
+        const packet = await buildEvidenceResponse(enriched, query, tokenBudget, hybridRequest.graphSkipped)
+        void recordAccessBatch(kv, packet.evidence.map(([source]) => typeof source === "string" ? source : source.obsId))
+        return packet
+      }
       const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget, query)
       void recordAccessBatch(
         kv,

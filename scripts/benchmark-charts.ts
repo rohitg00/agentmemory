@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { Outcome } from "./benchmark-passages.js";
 
 export function previousTag(tagsByVersion: string[]) {
   const tag = tagsByVersion.find(value => /^v\d+\.\d+\.\d+$/.test(value));
@@ -24,7 +26,7 @@ export function measuredPanel(title: string, tag: string, a: Totals, b: Totals):
 
 const systems = {
   hybrid: "AgentMemory hybrid", lexical: "AgentMemory lexical", mem0: "Mem0",
-  supermemory: "Supermemory", hindsight: "Hindsight", langgraph: "LangGraph", sqlite: "SQLite FTS5",
+  supermemory: "Supermemory Local", hindsight: "Hindsight", langgraph: "LangGraph", sqlite: "SQLite FTS5",
 };
 const counts = z.record(z.string(), z.object({ hits: z.number().int().nonnegative() }));
 const dataset = z.object({
@@ -60,23 +62,38 @@ export function archivedPanels(value: unknown) {
   return { date, revision, panels };
 }
 
-export function matchedPanel(tag: string, results: { previous: boolean; candidate: boolean }[], archive: unknown): Panel {
-  const data = z.object({ datasets: z.object({ hotpot: dataset }) }).parse(archive).datasets.hotpot;
+const studies = {
+  hotpot: { title: "HotpotQA", n: 200, sha: "24e45966e655b502599a00d0b6a44abeb22ba63278bd96d1725803182a41db3f" },
+  locomo: { title: "LoCoMo", n: 1531, sha: "8e1548702055b3e18c4001ba381fb9bbc6a7c922c5eaede9a00f92218f719c0c" },
+};
+
+export function matchedPanels(tag: string, name: keyof typeof studies, results: Outcome[], archive: unknown): Panel[] {
+  // The embedded score hashes describe the upstream files, not this aggregate.
+  const digest = createHash("sha256").update(JSON.stringify(archive)).digest("hex");
+  if (digest !== "049d3de013fe70e58a5aaf4e753f24c2d5f287fbe41a143d3c9a2d6449bfa423") {
+    throw new Error("Incompatible peer study. Recheck inputs and scoring before updating the archive digest.");
+  }
+  const data = z.object({ datasets: z.object({ hotpot: dataset, locomo: dataset }) }).parse(archive).datasets[name];
   const view = data.views.find(view => view.id === "all");
-  if (data.scoresSha256 !== "24e45966e655b502599a00d0b6a44abeb22ba63278bd96d1725803182a41db3f" ||
-      view?.n !== 200 || results.length !== view.n) throw new Error("Incompatible peer study");
-  const peers = (["mem0", "hindsight", "supermemory", "langgraph", "sqlite"] as const)
-    .map(key => ({ label: systems[key] + " (archived)", hits: view.original.five[key].hits }));
-  const gains = results.filter(r => r.candidate && !r.previous).length;
-  const losses = results.filter(r => r.previous && !r.candidate).length;
-  return {
-    title: "HotpotQA · passages", n: view.n, delta: gains + " gained · " + losses + " lost vs " + tag,
-    scores: [{ label: "Candidate", hits: results.filter(r => r.candidate).length },
-      { label: tag, hits: results.filter(r => r.previous).length }, ...peers].sort((a, b) => b.hits - a.hits),
-  };
+  const { title, n, sha } = studies[name];
+  if (data.scoresSha256 !== sha || view?.n !== n || results.length !== n || new Set(results.map(r => r.id)).size !== n) {
+    throw new Error("Incompatible peer study");
+  }
+  const names = { five: "First five results", compact: "Raw · 200 tokens", short: "400 tokens", long: "1,200 tokens" };
+  return (["five", "compact", "short", "long"] as const).map(cutoff => {
+    const peers = cutoff === "compact" ? [] : (["mem0", "hindsight", "supermemory", "langgraph", "sqlite"] as const)
+      .map(key => ({ label: systems[key] + " (archived)", hits: view.original[cutoff][key].hits }));
+    const gains = results.filter(r => r.candidate[cutoff] && !r.previous[cutoff]).length;
+    const losses = results.filter(r => r.previous[cutoff] && !r.candidate[cutoff]).length;
+    return {
+      title: title + " · " + names[cutoff], n, delta: gains + " gained · " + losses + " lost vs " + tag,
+      scores: [{ label: "Candidate", hits: results.filter(r => r.candidate[cutoff]).length },
+        { label: tag, hits: results.filter(r => r.previous[cutoff]).length }, ...peers].sort((a, b) => b.hits - a.hits),
+    };
+  });
 }
 
-export function render(live: Panel[], history: ReturnType<typeof archivedPanels>, tag: string, baseline: string, candidate: string, dirty = false, matched?: Panel) {
+export function render(live: Panel[], history: ReturnType<typeof archivedPanels>, tag: string, baseline: string, candidate: string, dirty = false, matched?: Panel[]) {
   const body: string[] = [];
   const md: string[] = [];
   let y = 16;
@@ -95,13 +112,13 @@ export function render(live: Panel[], history: ReturnType<typeof archivedPanels>
         "| System | Coverage | Hits | 0 to 100% |", "|:---|---:|---:|:---|");
       y += 38;
       text(30, title, 18, "#0f172a");
-      if (delta) text(254, delta);
+      if (delta) text(375, delta);
       for (const { label, hits } of scores) {
         const pct = (100 * hits / n).toFixed(2) + "%";
         const bar = "█".repeat(Math.round(20 * hits / n)).padEnd(20, "░");
         md.push(`| ${label} | ${pct} | ${hits} / ${n} | \`${bar}\` |`);
         y += 27;
-        text(30, label);
+        text(30, label, label.length > 25 ? 13 : 15);
         const fill = label === "Candidate" ? "#b84b0e" : delta ? "#356584" : "#657489";
         body.push(`<rect x="254" y="${y - 12}" width="440" height="12" fill="#e7edf3"/>`,
           `<rect x="254" y="${y - 12}" width="${440 * hits / n}" height="12" fill="${fill}"/>`);
@@ -116,15 +133,19 @@ export function render(live: Panel[], history: ReturnType<typeof archivedPanels>
     "All sources in the top five · Saved-memory search on HotpotQA rows 6000 to 6199 · BM25 on other sets", live);
   md.push("LoCoMo multi-hop is a subset. The candidate and baseline share the same scoring code. No answers were generated.", "");
   if (matched) {
-    section("Matched passage coverage", "All supporting text in five results · Same 200 cases · AgentMemory rerun · Local peer runs from " + history.date, [matched]);
-    md.push("This development set informed tuning. Peer software was not rerun. See comparison-runs.json for local settings.", "");
+    section("Matched passage coverage", "Original order · AgentMemory rerun · Local peers from " + history.date + " · 200 tokens compares the two builds only", matched);
+    md.push("Cited JSON uses the same candidate packer over each revision’s top five and charges for IDs and offsets. " +
+      "Raw budgets take the original passage prefix. The release did not ship the new packer.", "",
+      "These samples informed development. We reran both AgentMemory revisions on the same turns and passages. " +
+      "Peer bars use the archived local configurations. Supermemory Local used BGE-small and chunk search. " +
+      "See comparison-runs.json for version and configuration details.", "");
+  } else {
+    section(`Archived peer results · ${history.date} · ${history.revision.slice(0, 8)}`,
+      "Historical builds only · All required text within each cutoff · Original rankings · Separate samples and metric", history.panels);
   }
-  section(`Archived peer results · ${history.date} · ${history.revision.slice(0, 8)}`,
-    "Historical builds only · All required text within each cutoff · Original rankings · Separate samples and metric", history.panels);
-  md.push("The archive uses local configurations. See comparison-runs.json for versions and disabled features.",
-    "Download the benchmark artifact for the SVG chart, dataset fingerprints and paired outcomes.", "");
+  md.push("Download the benchmark artifact for the SVG, historical chart, dataset fingerprints and paired outcomes.", "");
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="${y + 24}" viewBox="0 0 960 ${y + 24}" font-family="system-ui, sans-serif" role="img">
-<title>Retrieval coverage, measured and archived separately</title>
+<title>Retrieval coverage with archived local peers labeled</title>
 <rect width="100%" height="100%" fill="white"/>
 ${body.join("\n")}
 </svg>\n`;

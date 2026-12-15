@@ -52,6 +52,22 @@ describe("linked saved memories", () => {
     expect(rankLinkedMemories(compare, [before, other, root, after])).toEqual([before, after, other, root]);
   });
 
+  it("prefers a new subject to another reference back to the question", () => {
+    const backlink = memory("mem_repeat", "Planning", "The Quartz rollout was approved.");
+    expect(rankLinkedMemories(question, [root, backlink, answer])).toEqual([root, answer, backlink]);
+  });
+
+  it("follows a distinctive shortened title but rejects ambiguous aliases and substrings", () => {
+    const owner = memory("mem_owner", "Quartz rollout", "The owner is Langford.");
+    const review = memory("mem_name", "Dana Langford", "Approved this morning.");
+    expect(rankLinkedMemories(question, [owner, other, review])).toEqual([owner, review, other]);
+    const collision = memory("mem_other", "Langford office", "Approved a visitor.");
+    const ambiguous = [owner, other, review, collision];
+    expect(rankLinkedMemories(question, ambiguous)).toEqual(ambiguous);
+    const partial = [owner, other, memory("mem_partial", "Dana Langfords", "Approved.")];
+    expect(rankLinkedMemories(question, partial)).toEqual(partial);
+  });
+
   it("accepts short questions with two distinct content terms only for linking", () => {
     const short = "Who approved Quartz?";
     expect(queryKeywords(short)).toEqual([]);
@@ -127,6 +143,13 @@ describe("linked saved memories", () => {
     expect(result.matched_count).toBe(2);
     expect(result.results.map(r => r.obsId)).toEqual(["mem_a", "mem_c"]);
     expect(recordAccessBatch).toHaveBeenLastCalledWith(kv, ["mem_a", "mem_c"]);
+    vi.stubEnv("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "");
+    expect(await search({ ...args, format: "evidence", token_budget: 160 })).toEqual({
+      evidence: [["mem_a", 0, root.observation.narrative], ["mem_c", 0, answer.observation.narrative]],
+    });
+    expect(recordAccessBatch).toHaveBeenLastCalledWith(kv, ["mem_a", "mem_c"]);
+    expect(await search({ ...args, format: "evidence", token_budget: 48 })).toEqual({ evidence: [] });
+    expect(recordAccessBatch).toHaveBeenLastCalledWith(kv, []);
     expect((await search({ ...args, targetLayer: "all" })).results.map(r => r.obsId)).toEqual(["mem_a", "mem_b"]);
     vi.stubEnv("RERANK_ENABLED", "true");
     expect((await search(args)).results.map(r => r.obsId)).toEqual(["mem_a", "mem_b"]);

@@ -47,12 +47,9 @@ function splitTokens(text: string, query: boolean): string[] {
           for (const part of segment.split("-")) out.push(part);
         }
       }
-    } else {
-      const token = query ? word : raw;
-      if (token.includes("-")) {
-        for (const part of token.split("-")) out.push(part);
-      } else out.push(token);
-    }
+    } else if (word.includes("-")) {
+      for (const part of word.split("-")) out.push(part);
+    } else out.push(word);
   }
   return out;
 }

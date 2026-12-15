@@ -8,6 +8,7 @@ import { getAgentId, getStandalonePersistPath, isAgentScopeIsolated, loadAgentSc
 import { isSearchLayer, type SearchLayer } from "../state/search-layer.js";
 import { memoryToObservation } from "../state/memory-utils.js";
 import { buildRecallResponse } from "../functions/recall-response.js";
+import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
 import { parseSearchExpansionIds, type SearchExpansionId } from "./search-arguments.js";
 import { parseSessionArguments } from "./session-arguments.js";
 import { normalizeRememberFields, normalizeStringList, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
@@ -115,7 +116,7 @@ interface Validated {
   agentId?: string;
   query?: string;
   limit?: number;
-  format?: "full" | "compact" | "narrative";
+  format?: "full" | "compact" | "narrative" | "evidence";
   tokenBudget?: number;
   targetLayer?: SearchLayer;
   cwd?: string;
@@ -181,8 +182,8 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
       v.limit = parseLimit(args["limit"]);
       if (toolName === "memory_recall") {
         const format = typeof args.format === "string" ? args.format.trim().toLowerCase() : args.format ?? "full";
-        if (format !== "full" && format !== "compact" && format !== "narrative") {
-          throw new Error("format must be one of: full, compact, narrative");
+        if (format !== "full" && format !== "compact" && format !== "narrative" && format !== "evidence") {
+          throw new Error("format must be one of: full, compact, narrative, evidence");
         }
         v.format = format;
         if (args.token_budget !== undefined) {
@@ -190,6 +191,7 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
           if (typeof budget !== "number" || !Number.isInteger(budget) || budget < 1) {
             throw new Error("token_budget must be a positive integer");
           }
+          if (format === "evidence" && invalidEvidenceBudget(budget)) throw new Error(EVIDENCE_BUDGET_ERROR);
           v.tokenBudget = budget;
         }
       }
@@ -265,7 +267,7 @@ async function handleProxy(
         method: "POST",
         body: JSON.stringify(body),
       });
-      return textResponse(result, true);
+      return textResponse(result, v.format !== "evidence");
     }
     case "memory_smart_search": {
       const body: Record<string, unknown> = {
@@ -432,6 +434,7 @@ async function handleLocal(
           const observation = memoryToObservation(memory);
           return { sessionId: observation.sessionId, observation, score: 1, layer: "memory" };
         });
+        if (v.format === "evidence") return textResponse(await buildEvidenceResponse(matches, v.query!, v.tokenBudget));
         return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query), true);
       }
       return textResponse({ mode: "compact", results: results.map((memory) => ({
@@ -573,7 +576,7 @@ export async function handleToolCall(
     try {
       return await handleProxy(validated, handle);
     } catch (err) {
-      if (toolName === "memory_sessions" || isAuthenticationError(err) || isProxyRequired()) {
+      if (toolName === "memory_sessions" || validated.format === "evidence" || isAuthenticationError(err) || isProxyRequired()) {
         invalidateHandle();
         throw err;
       }

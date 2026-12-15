@@ -40,6 +40,7 @@ jobs:
           path: |
             eval/reports/ci/summary.md
             eval/reports/ci/benchmarks.svg
+            eval/reports/ci/history.svg
             eval/reports/ci/passages.json
             eval/reports/ci/comparison-runs.json
             eval/reports/ci/*/manifest.json

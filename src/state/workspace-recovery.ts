@@ -161,8 +161,8 @@ function validate<T extends Row>(scope: string, key: string, data: string): T {
   return entry.value;
 }
 
-async function read<T extends Row>(scope: string, key: string) {
-  const path = join(directory(scope), key);
+async function read<T extends Row>(scope: string, key: string, dir = directory(scope)) {
+  const path = join(dir, key);
   try {
     return decode<T>(scope, key, await readFile(path, "utf8")).value;
   } catch (error) {
@@ -220,35 +220,66 @@ export async function getWorkspaceRow<T extends Row>(kv: StateKV, scope: string,
   });
 }
 
-export async function listWorkspaceRows<T extends Row>(kv: StateKV, scope: string) {
+export async function listWorkspaceRows<T extends Row>(
+  kv: StateKV, scope: string, include?: (row: T) => boolean,
+) {
   return guarded(async () => {
-    if (kv.backend !== "file") return collectAll<T>(kv, scope);
+    if (kv.backend !== "file") {
+      const rows = await collectAll<T>(kv, scope);
+      return include ? rows.filter(include) : rows;
+    }
     const dir = directory(scope);
-    const [rows, names] = await Promise.all([
-      collectAll<T>(kv, scope),
-      readdir(dir).catch(error => {
-        if (absent(error)) return [];
-        throw error;
-      }),
-    ]);
-    if (!names.length) return rows;
-    const records = new Map(rows.map(row => [row.id, row]));
+    const names = await readdir(dir).catch(error => {
+      if (absent(error)) return [];
+      throw error;
+    });
+    if (!names.length && !include) return collectAll<T>(kv, scope);
     const pending = new Set(names.filter(name => name.endsWith(".json")));
-    for (const row of rows) {
-      const name = keyFile(row.id);
-      if (pending.has(name) && verified.get(join(dir, name)) === hash(JSON.stringify(row))) pending.delete(name);
-    }
-    // Bound open files on cold start. Repairs still run in order under the
-    // scope lock, including when an earlier restore fails.
-    const keys = [...pending];
-    for (let i = 0; i < keys.length; i += 16) {
-      const batch = await Promise.all(keys.slice(i, i + 16).map(key => read<T>(scope, key)));
-      for (const row of batch) {
-        const restored = await restore(kv, scope, row, records.get(row.id) ?? null);
-        records.set(row.id, restored);
-        remember(join(dir, keyFile(row.id)), restored);
+    const records = new Map<string, T>();
+    const selected: T[] = [];
+    const drain = () => {
+      for (const row of records.values()) if (!include || include(row)) selected.push(row);
+      records.clear();
+    };
+
+    // Bound disk reads. Repairs stay ordered under the scope lock.
+    async function verifyPage(keys: string[]) {
+      for (let i = 0; i < keys.length; i += 16) {
+        const batch = await Promise.all(keys.slice(i, i + 16).map(key => read<T>(scope, key, dir)));
+        for (const row of batch) {
+          const restored = await restore(kv, scope, row, records.get(row.id) ?? null);
+          records.set(row.id, restored);
+          remember(join(dir, keyFile(row.id)), restored);
+        }
       }
+      drain();
     }
-    return [...records.values()];
+
+    async function* pages() {
+      if (typeof kv.iterate === "function") yield* kv.iterate<T>(scope, { pageSize: 256, concurrency: 32 });
+      else yield await kv.list<T>(scope);
+    }
+    // Fetch one page ahead while verifying the preceding page. Join the
+    // outstanding read before releasing the scope lock even on failure.
+    const iterator = pages();
+    let current = await iterator.next();
+    while (!current.done) {
+      const page = current.value;
+      const keys = [];
+      for (const row of page) {
+        records.set(row.id, row);
+        const name = keyFile(row.id);
+        if (!pending.delete(name)) continue;
+        const known = verified.get(join(dir, name));
+        if (!known || known !== hash(JSON.stringify(row))) keys.push(name);
+      }
+      const [next, checked] = await Promise.allSettled([iterator.next(), verifyPage(keys)]);
+      if (checked.status === "rejected") throw checked.reason;
+      if (next.status === "rejected") throw next.reason;
+      current = next.value;
+    }
+    const missing = [...pending];
+    for (let i = 0; i < missing.length; i += 256) await verifyPage(missing.slice(i, i + 256));
+    return selected;
   });
 }

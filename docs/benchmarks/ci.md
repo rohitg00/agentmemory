@@ -19,9 +19,18 @@ HotpotQA uses zero-based distractor validation rows 6000 through 6199 in [this r
 
 ## Matched passage comparison
 
-A second HotpotQA run uses rows 0 through 199. It ranks passages of up to 900 UTF-16 code units, preserving sentence boundaries where possible. It measures complete supporting text within the first five passages after whitespace normalization. Before ranking, CI checks the SHA-256 of the ordered question IDs, queries, passages and reference text against the original study. It also checks the archived score identity and sample size. The candidate and preceding release each use their own saved-memory handler. Only aggregate peer scores from the dated local runs enter this chart. Their settings and versions are in the artifact. This sample informed development, so use the separate article panel as a second check.
+Both AgentMemory revisions run on the same two passage sets. The chart sorts the measured and archived counts for each cutoff. Each public dataset, transformed workload and peer score set has a pinned digest. The same queries and source texts go to both builds. Reference text stays with the scorer.
 
-The lower chart reproduces [archived peer measurements](../../website/public/comparison-runs.json) with their original ranking and date. That study checks whether every required passage fits within five results, 400 tokens or 1,200 tokens. It uses individual LoCoMo turns and samples the first 200 HotpotQA questions. Its results cannot establish a ranking for the new build. The [benchmark guide](README.md) describes the wider suite and model-dependent evaluations.
+| Passage set | Queries | Path |
+| --- | ---: | --- |
+| HotpotQA | 200 | Distractor rows 0 through 199. Saved-memory search over passages of up to 900 UTF-16 code units with sentence boundaries where possible. |
+| LoCoMo | 1,531 | One workspace evidence index per conversation. Each session supplies its original messages, roles, timestamps and image captions. Three extra questions lack complete turn references even though their sessions are known. |
+
+A hit requires all annotated text after whitespace normalization. For the first five results, the scorer joins five complete passages. For token budgets, it joins up to 100 passages in retrieval order with a newline and takes the prefix. The counter uses the [pinned Qwen3 tokenizer](https://huggingface.co/Qwen/Qwen3-0.6B/tree/c1899de289a04d12100db370d81485cdf75e47ca) without special tokens. A 200-token prefix compares the builds only.
+
+The **Cited JSON** panel applies the same candidate packer to both HotpotQA rankings. Each gets five sources and 200 tokens for the serialized JSON, including source IDs, offsets and punctuation. Every quote must match its source at its offset. Each required sentence must occur in a quote. This controls for packing differences. Earlier releases did not have this output format. The model's instructions and question are outside this budget.
+
+[Local peer measurements](../../website/public/comparison-runs.json) are dated, archived counts. Mem0 used local Qdrant with inference disabled. Supermemory Local 0.0.9 used chunk search and BGE-small with query rewriting and reranking off. Hindsight used chunks without fact extraction or a cross-encoder. CI does not contact these products. The artifact keeps their full settings, the older AgentMemory bars in `history.svg` and the paired outcomes in `passages.json`. Both passage sets informed development. Small leads can change across samples, especially for LoCoMo where questions share ten conversations. See the [benchmark guide](README.md) for the wider suite.
 
 ## Replay
 

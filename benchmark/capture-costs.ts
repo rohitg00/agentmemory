@@ -1428,10 +1428,11 @@ async function waitDrained(h: Harness, fake: FakeProvider, embeddings: boolean, 
 }
 
 export function vectorCheckpointBeforeKill(status: IndexPersistenceStatus | null): number | null {
-  // Empty-store recovery writes metadata and sets lastSavedAt before any vector exists.
   if (!status?.vector) return null;
-  if (status.buckets > 0) return 1;
-  if (status.buckets !== 0 || status.saving !== false || status.firstCheckpointPending !== true ||
+  // Neither metadata-only saves nor allocated buckets prove that a vector was saved.
+  if (status.hasVectorCheckpoint === true) return 1;
+  // Older workers still expose the pre-checkpoint state and pending-log acknowledgements.
+  if (status.buckets !== 0 || status.saving !== false || status.vector.lastError || status.firstCheckpointPending !== true ||
       !(status.pendingChanges > 0) || !((status.pendingLogAcknowledged ?? 0) > 0) || status.pendingLogError) return null;
   return 0;
 }
@@ -1779,7 +1780,8 @@ function markdown(report: Record<string, unknown>): string {
     lines.push("| profile | N | killed at ms | hooks before kill | embedded before kill | checkpoint before kill | spooled while down | offline hook p95 ms | spool recovered (dup) | pending-log vectors | recovery embed inputs (repeats) | logical obs after | vectors after | spool left |");
     lines.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for (const r of crashes) {
-      lines.push(`| ${r["profile"]} | ${r["observations"]} | ${get(r, "crash.killAfterMs")} | ${get(r, "crash.hooksCompletedBeforeKill")} | ${get(r, "crash.embeddedInputsBeforeKill")} | ${get(r, "crash.vectorCheckpointBeforeKill") ? "yes" : "no"} | ${get(r, "crash.spoolRecordsWhileDown")} | ${get(r, "crash.hookLatencyOfflineMs.p95")} | ${get(r, "recovery.boot.spoolRecovered")} (${get(r, "recovery.boot.spoolAlreadyStored")}) | ${get(r, "recovery.boot.pendingLogRecoveredVectors")} | ${get(r, "recovery.provider.embedInputs")} (${get(r, "recovery.provider.embedRepeatInputs")}) | ${get(r, "evidenceAfterRecovery.logicalObservations")} | ${get(r, "evidenceAfterRecovery.vectorDocuments")} | ${get(r, "recovery.spoolRecordsAfter")} |`);
+      const checkpoint = numberAt(r, "crash.vectorCheckpointBeforeKill");
+      lines.push(`| ${r["profile"]} | ${r["observations"]} | ${get(r, "crash.killAfterMs")} | ${get(r, "crash.hooksCompletedBeforeKill")} | ${get(r, "crash.embeddedInputsBeforeKill")} | ${checkpoint === null ? "unknown" : checkpoint ? "yes" : "no"} | ${get(r, "crash.spoolRecordsWhileDown")} | ${get(r, "crash.hookLatencyOfflineMs.p95")} | ${get(r, "recovery.boot.spoolRecovered")} (${get(r, "recovery.boot.spoolAlreadyStored")}) | ${get(r, "recovery.boot.pendingLogRecoveredVectors")} | ${get(r, "recovery.provider.embedInputs")} (${get(r, "recovery.provider.embedRepeatInputs")}) | ${get(r, "evidenceAfterRecovery.logicalObservations")} | ${get(r, "evidenceAfterRecovery.vectorDocuments")} | ${get(r, "recovery.spoolRecordsAfter")} |`);
     }
   }
   lines.push("", "### Agent-visible context (server token estimate, not provider billing)", "");

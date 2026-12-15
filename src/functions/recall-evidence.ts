@@ -1,0 +1,161 @@
+import { isAbsolute } from "node:path";
+import { coverageWeights, memoryPhrase } from "./linked-memories.js";
+import { queryKeywords } from "../state/search-index.js";
+import type { SearchResult } from "../types.js";
+import type { SearchExpansionId } from "../mcp/search-arguments.js";
+
+export function invalidEvidenceBudget(budget: number | undefined) {
+  return budget !== undefined && (!Number.isSafeInteger(budget) || budget < 48);
+}
+
+export const EVIDENCE_BUDGET_ERROR = "token_budget must be a safe integer of at least 48 for evidence";
+
+type Citation = [SearchExpansionId, ...(number | string)[]];
+type Counter = (wire: string) => number;
+let segmenter: Intl.Segmenter | undefined;
+let cached: { directory: string; counter: Promise<Counter> } | undefined;
+
+async function localCounter(directory: string): Promise<Counter> {
+  if (!isAbsolute(directory)) throw new Error("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR must be an absolute path");
+  try {
+    const { AutoTokenizer } = await import("@huggingface/transformers");
+    const tokenizer = await AutoTokenizer.from_pretrained(directory, { local_files_only: true });
+    return wire => tokenizer.encode(wire, { add_special_tokens: false }).length;
+  } catch {
+    throw new Error("Unable to load local tokenizer. Check AGENTMEMORY_EVIDENCE_TOKENIZER_DIR and optional dependencies.");
+  }
+}
+
+function getCounter() {
+  const directory = process.env.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR;
+  if (!directory) return (wire: string) => Buffer.byteLength(wire);
+  if (cached?.directory !== directory) cached = { directory, counter: localCounter(directory) };
+  return cached.counter;
+}
+
+function rankSources(results: SearchResult[], query: string) {
+  const question = memoryPhrase(query.slice(0, 1024));
+  const terms = [...new Set(queryKeywords(question, 1))].slice(0, 32).map(term => " " + term + " ");
+  const rows = results.slice(0, 10).map(({ observation, layer, sessionId }, rank) => {
+    const title = observation.title.length <= 160 ? observation.title.split(" (", 1)[0] : "";
+    const name = memoryPhrase(title);
+    const named = name.length >= 5 && question.includes(name);
+    const source = layer === "memory" ? observation.id : { obsId: observation.id, sessionId };
+    const text = observation.narrative.slice(0, 4096).replace(/[\uD800-\uDBFF]$/, "");
+    return { rank, source, name, named, text, body: memoryPhrase(text), partner: -1, score: -rank };
+  });
+  const weights = coverageWeights(terms, rows);
+  const total = weights.reduce((sum, term) => sum + term.weight, 0);
+  for (const a of rows) {
+    for (const b of rows.slice(a.rank + 1)) {
+      const link = (b.name.length >= 5 && !b.named && a.body.includes(b.name))
+        || (a.name.length >= 5 && !a.named && b.body.includes(a.name));
+      const comparison = a.named && b.named && !a.name.includes(b.name) && !b.name.includes(a.name);
+      const coverage = weights.reduce((sum, word) =>
+        sum + (word.hits[a.rank] || word.hits[b.rank] ? word.weight : 0), 0);
+      const score = (total ? 2 * coverage / total : 0) + Number(link) + Number(comparison)
+        + (Number(a.named) + Number(b.named)) / 2 - (a.rank + b.rank) / 20;
+      if (score > a.score) { a.score = score; a.partner = b.rank; }
+      if (score > b.score) { b.score = score; b.partner = a.rank; }
+    }
+  }
+
+  return { rows, weights };
+}
+
+function passages(results: SearchResult[], query: string) {
+  const { rows, weights } = rankSources(results, query);
+  const first = [...rows].sort((a, b) => b.score - a.score)[0];
+  const subjects = rows.filter(row => row.named && (row === first || row.rank === first.partner))
+    .map(row => row.name).join("");
+  const sentences = segmenter ??= new Intl.Segmenter("en", { granularity: "sentence" });
+  const entries = rows.flatMap(row => {
+    const spans: Array<{ row: typeof row; start: number; end: number }> = [];
+    for (const { segment, index } of sentences.segment(row.text)) {
+      if (!segment.trim()) continue;
+      const start = index + segment.length - segment.trimStart().length;
+      const end = index + segment.trimEnd().length;
+      const prev = spans.at(-1);
+      if (prev && /(?:^|\s)(?:[A-Z]|Dr|Prof|Mrs?|Ms|St)\.$/.test(row.text.slice(prev.start, prev.end))) {
+        prev.end = end;
+      } else {
+        if (spans.length >= 12) break;
+        spans.push({ row, start, end });
+      }
+    }
+    return spans.map(({ start, end }, index) => ({
+      row, start, end, index, line: memoryPhrase(row.text.slice(start, end)),
+      pair: row === first || row.rank === first.partner,
+    }));
+  });
+  // A comparison asks for the distinguishing property. In a linked pair, a
+  // single mention of the other title can be the only evidence for the join.
+  const details = weights.filter(({ word }) => !subjects.includes(word));
+  const detailTotal = details.reduce((sum, term) => sum + term.weight, 0);
+  const unique = new Set<(typeof entries)[number]>();
+  for (const { word } of details) {
+    const matches = entries.filter(entry => entry.pair && entry.line.includes(word));
+    if (matches.length === 1) unique.add(matches[0]);
+  }
+  return entries.map(entry => {
+    const { row, index, pair, line } = entry;
+    const partner = rows[row.partner];
+    const link = partner && partner.name.length >= 5 && !partner.named && line.includes(partner.name);
+    const inbound = partner && row.name.length >= 5 && !row.named && partner.body.includes(row.name);
+    const detail = details.reduce((sum, term) => sum + (line.includes(term.word) ? term.weight : 0), 0);
+    const compare = row.named && partner?.named;
+    const score = 3 * (row.score - first.score) + Number(pair) + 1 / (index + 1)
+      + (Number(index === 0) + (detailTotal ? 2 * detail / detailTotal : 0)) * (compare ? 2 : 1)
+      + 2 * Number(!!link) + Number(index === 0 && !!inbound) + 2 * Number(!compare && unique.has(entry));
+    return { ...entry, score };
+  }).sort((a, b) => b.score - a.score);
+}
+
+type Passage = ReturnType<typeof passages>[number];
+
+function render(selected: Passage[], graphSkipped: boolean) {
+  const evidence: Citation[] = [];
+  let previous: Passage | undefined;
+  for (const span of selected) {
+    const { row, start, end } = span;
+    if (previous?.row !== row) evidence.push([row.source]);
+    const citation = evidence.at(-1)!;
+    if (previous?.row === row && !row.text.slice(previous.end, start).trim()) {
+      citation[citation.length - 1] = row.text.slice(citation.at(-2) as number, end);
+    } else {
+      citation.push(start, row.text.slice(start, end));
+    }
+    previous = span;
+  }
+  return { evidence, ...(graphSkipped && { graph_skipped: true }) };
+}
+
+export async function buildEvidenceResponse(
+  results: SearchResult[],
+  query: string,
+  budget = 200,
+  graphSkipped = false,
+  counter?: Counter,
+) {
+  if (invalidEvidenceBudget(budget)) throw new Error(EVIDENCE_BUDGET_ERROR);
+  const count = counter ?? await getCounter();
+  // Count the complete, compact JSON every time. Token boundaries can change at a join.
+  const cost = (packet: ReturnType<typeof render>) => {
+    const tokens = count(JSON.stringify(packet));
+    if (!Number.isSafeInteger(tokens) || tokens < 1) throw new Error("Invalid evidence token count");
+    return tokens;
+  };
+  let selected: Passage[] = [];
+  let wire = render(selected, graphSkipped);
+  if (cost(wire) > budget) throw new Error("token_budget is too small for evidence");
+  for (const span of passages(results, query).slice(0, 24)) {
+    const next = [...selected, span].sort((a, b) => a.row.rank - b.row.rank || a.start - b.start);
+    const packet = render(next, graphSkipped);
+    const tokens = cost(packet);
+    if (tokens > budget) continue;
+    wire = packet;
+    selected = next;
+    if (tokens === budget) break;
+  }
+  return wire;
+}
