@@ -232,6 +232,12 @@ describe("Worker Compose project", () => {
     }
   });
 
+  it("passes a relocated Claude Code profile to the native worker", () => {
+    const CLAUDE_CONFIG_DIR = join(root, "xdg config", "claude");
+    const native = parse(renderWorkerCompose(options({ workerEnvironment: { CLAUDE_CONFIG_DIR } })));
+    expect(native.containers.agentmemory.environment).toMatchObject({ CLAUDE_CONFIG_DIR });
+  });
+
   it("preserves memory policy, provider and durability overrides in native and Docker workers", async () => {
     const settings = {
       FALLBACK_PROVIDERS: "openai,gemini",

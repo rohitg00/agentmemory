@@ -9583,10 +9583,10 @@
       var r = state.replay;
       var html = '<details class="card" id="replay-import"' + (r.importOpen || !replaySessions().length ? ' open' : '') + ' style="margin-top:16px;"><summary class="card-title" style="cursor:pointer;margin-bottom:0;border-bottom:none;">Import past transcripts</summary>';
       html += '<p class="empty-step-label" style="margin:10px 0;">Agents connected with hooks are recorded live and need no import. Import is for work done before agentmemory was connected: it reads chat transcripts saved as JSONL, one message per line (the format Claude Code keeps under <code>~/.claude/projects</code>; other agents that write the same message format work too). Each file becomes a session with its observations, and agentmemory derives a crystal and lessons from it, so it shows up here, on Sessions and in recall.</p>';
-      html += '<div class="toolbar" style="margin-bottom:8px;"><input type="text" id="replay-import-path" placeholder="Path to a .jsonl transcript or a folder of them; empty uses ~/.claude/projects" value="' + esc(r.importPath || '') + '" style="flex:1;min-width:0;" aria-label="Transcript file or folder to import" aria-describedby="replay-import-status">';
+      html += '<div class="toolbar" style="margin-bottom:8px;"><input type="text" id="replay-import-path" placeholder="Path to a .jsonl transcript or a folder of them; empty uses the Claude Code projects folder" value="' + esc(r.importPath || '') + '" style="flex:1;min-width:0;" aria-label="Transcript file or folder to import" aria-describedby="replay-import-status">';
       html += '<button type="button" class="btn" data-action="replay-import"' + (r.importing ? ' disabled' : '') + '>' + (r.importing ? 'Importing…' : 'Import') + '</button></div>';
       html += '<div id="replay-import-status" role="status" aria-live="polite">' + (r.importStatus ? '<div class="inline-status' + (r.importStatus.err ? ' err' : ' ok') + '">' + r.importStatus.html + '</div>' : '') + '</div>';
-      html += '<div class="empty-step-label">Same call from a terminal:</div>' + cmdBlock(curlPost('replay/import-jsonl', { path: r.importPath || '~/.claude/projects' }));
+      html += '<div class="empty-step-label">Same call from a terminal:</div>' + cmdBlock(curlPost('replay/import-jsonl', r.importPath ? { path: r.importPath } : {}));
       return html + '</details>';
     }
 
@@ -9859,7 +9859,7 @@
       r.importPath = pathVal;
       r.importing = true;
       r.importOpen = true;
-      r.importStatus = { html: 'Importing ' + esc(pathVal || '~/.claude/projects') + '… large folders can take a minute.' };
+      r.importStatus = { html: 'Importing ' + esc(pathVal || 'the Claude Code projects folder') + '… large folders can take a minute.' };
       renderReplay();
       var res = await api('replay/import-jsonl', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pathVal ? { path: pathVal } : {}), readErrorBody: true });
       r.importing = false;
@@ -9868,7 +9868,7 @@
         var hint = /not found/.test(reason) ? ' Check the path; it is read on the machine agentmemory runs on.' : /\.jsonl/.test(reason) ? ' Point it at one .jsonl file or a folder that contains them.' : '';
         r.importStatus = { err: true, html: 'Import failed: ' + esc(reason.replace(/[.\s]+$/, '')) + '.' + hint };
       } else if (!res.imported) {
-        r.importStatus = { err: true, html: 'No .jsonl transcripts found under ' + esc(pathVal || '~/.claude/projects') + '. Nothing was imported.' };
+        r.importStatus = { err: true, html: 'No .jsonl transcripts found under ' + esc(pathVal || 'the Claude Code projects folder') + '. Nothing was imported.' };
       } else {
         var ids = res.sessionIds || [];
         r.importStatus = { html: 'Imported ' + fmtNum(res.imported) + ' file' + (res.imported === 1 ? '' : 's') + ' with ' + fmtNum(res.observations || 0) + ' observations' + (res.truncated ? ' (stopped at ' + fmtNum(res.maxFiles) + ' files; pass maxFiles to import more)' : '') + '. ' + (ids.length ? 'New sessions: ' + ids.slice(0, 6).map(function(id) { return '<a class="entity-link" href="#replay/' + encodeURIComponent(id) + '">' + esc(shortId(id, 18)) + '</a>'; }).join(' ') + (ids.length > 6 ? ' +' + (ids.length - 6) + ' more' : '') + '. They also appear on Sessions.' : '') };
