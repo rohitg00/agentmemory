@@ -54,22 +54,16 @@ import { lessonLockKey, resetLessonIndex } from "./lessons.js";
 import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import {
-  acquireImageRef,
-  confirmImageRefOwner,
   createImageReferenceScan,
   endImagePins,
   imageReferencePaths,
   memoryImageOwner,
   observationImageOwner,
   pinImageRef,
-  recordPendingRelease,
   releaseImageRef,
-  releaseOwnedImageRef,
-  removeImageRefOwner,
   retryImageRefReleases,
   unpinImageRef,
-  withImageOwnerLock,
-  type ImageRefAcquisition,
+  writeOwnedImageRow,
   type ImageReferenceScan,
 } from "./image-refs.js";
 
@@ -90,61 +84,6 @@ async function unpinImportedImages(
       });
     }
   });
-}
-
-async function writeImportedImageOwner<T extends { id: string; imageData?: string; imageRef?: string }>(
-  kv: StateKV,
-  sdk: IIIClient,
-  scope: string,
-  id: string,
-  ownerId: string,
-  row: T,
-  scan?: ImageReferenceScan,
-): Promise<void> {
-  const stale = await withImageOwnerLock(ownerId, async () => {
-    const previous = await kv.get<{ imageData?: string; imageRef?: string }>(scope, id);
-    const before = imageReferencePaths(previous);
-    const after = imageReferencePaths(row);
-    const added: Array<{ path: string; acquisition: ImageRefAcquisition }> = [];
-    const existingOwners: string[] = [];
-    try {
-      for (const path of after) {
-        const acquisition = await acquireImageRef(kv, ownerId, path, { adoptLegacy: before.includes(path) });
-        if (acquisition !== "existing" || !before.includes(path)) added.push({ path, acquisition });
-        if (acquisition === "existing") existingOwners.push(path);
-      }
-      await kv.set(scope, id, row);
-    } catch (error) {
-      for (const item of added) {
-        try {
-          if (item.acquisition === "adopted") await removeImageRefOwner(kv, ownerId, item.path);
-          else await releaseOwnedImageRef(kv, sdk, ownerId, item.path, { unlinkUnused: false, preserveLiveRow: true, scan });
-        } catch (releaseError) {
-          logger.warn("Could not roll back imported image reference", {
-            imageRef: item.path,
-            ownerId,
-            error: releaseError instanceof Error ? releaseError.message : String(releaseError),
-          });
-          await recordPendingRelease(kv, ownerId, item.path, {
-            adopted: item.acquisition === "adopted",
-            unlinkUnused: false,
-          }).catch((recordError) => {
-            logger.warn("Could not record image reference rollback for retry", {
-              imageRef: item.path,
-              ownerId,
-              error: recordError instanceof Error ? recordError.message : String(recordError),
-            });
-          });
-        }
-      }
-      throw error;
-    }
-    for (const path of existingOwners) {
-      await confirmImageRefOwner(kv, ownerId, path).catch(() => {});
-    }
-    return before.filter((path) => !after.includes(path));
-  });
-  for (const path of stale) await releaseImageRef(kv, sdk, ownerId, path, scan);
 }
 
 // Bounded-concurrency chunk size for the import delete/write loops. A
@@ -585,7 +524,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         if (existing) stats.skipped++;
         const write = async () => {
           if (imageOwnerId) {
-            await writeImportedImageOwner(kv, sdk, scope, id, imageOwnerId, row, imageScan);
+            await writeOwnedImageRow(kv, sdk, scope, id, imageOwnerId, row, imageScan);
           } else {
             await kv.set(scope, id, row);
           }

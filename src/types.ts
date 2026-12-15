@@ -144,7 +144,6 @@ export interface ImageRefOwner {
   imageRef: string;
   createdAt: string;
   token?: string;
-  pendingCount?: boolean;
 }
 
 export interface ImageRefRelease {
@@ -154,7 +153,6 @@ export interface ImageRefRelease {
   pin?: boolean;
   adopted?: boolean;
   ownerToken?: string;
-  ownerRemoved?: boolean;
   unlinkUnused?: boolean;
   attemptId?: string;
 }

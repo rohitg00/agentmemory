@@ -22,6 +22,7 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
+import { createImageReferenceScan, memoryImageOwner, observationImageOwner, writeOwnedImageRow } from "./image-refs.js";
 import { VERSION } from "../version.js";
 import { logger } from "../logger.js";
 const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
@@ -214,8 +215,9 @@ export function registerSnapshotFunction(
               }
             }
           }
+          const imageScan = createImageReferenceScan(kv);
           for (const memory of archive.memories ?? []) {
-            await kv.set(KV.memories, memory.id, memory);
+            await writeOwnedImageRow(kv, sdk, KV.memories, memory.id, memoryImageOwner(memory.id), memory, imageScan);
             getSearchIndex().remove(memory.id);
             vectorIndexRemove(memory.id);
             memoryIds.add(memory.id);
@@ -223,7 +225,15 @@ export function registerSnapshotFunction(
           for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
             await withKeyedLock(`obs:${sessionId}`, async () => {
               for (const observation of observations) {
-                await kv.set(KV.observations(sessionId), observation.id, observation);
+                await writeOwnedImageRow(
+                  kv,
+                  sdk,
+                  KV.observations(sessionId),
+                  observation.id,
+                  observationImageOwner(sessionId, observation.id),
+                  observation,
+                  imageScan,
+                );
                 getSearchIndex().remove(observation.id);
                 vectorIndexRemove(observation.id);
                 observationSessions.set(observation.id, sessionId);

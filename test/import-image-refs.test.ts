@@ -29,8 +29,8 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function age(path: string) {
-  const old = new Date(Date.now() - 90_000);
+function age(path: string, ageMs = 90_000) {
+  const old = new Date(Date.now() - ageMs);
   utimesSync(path, old, old);
 }
 
@@ -415,12 +415,15 @@ it.each([false, true])("bounds image reservations and cleanup while retaining fa
       inFlight--;
     }
   };
-  f.kv.get = async (scope, key) => scope === KV.imageRefs ? imageOperation(() => get(scope, key)) : get(scope, key);
+  f.kv.get = async (scope, key) =>
+    scope === KV.imageRefs || scope === KV.imageRefReleases ? imageOperation(() => get(scope, key)) : get(scope, key);
   f.kv.set = async (scope, key, row) => {
     if (scope === KV.observations(SESSION)) ownerWrites++;
-    if (scope !== KV.imageRefs) return set(scope, key, row);
+    if (scope !== KV.imageRefs && scope !== KV.imageRefReleases) return set(scope, key, row);
     return imageOperation(async () => {
-      if (fail && key === "/img/bounded-5.png") throw new Error("synthetic reservation failure");
+      if (fail && scope === KV.imageRefReleases && (row as { imageRef?: string })?.imageRef === "/img/bounded-5.png") {
+        throw new Error("synthetic reservation failure");
+      }
       return set(scope, key, row);
     });
   };
@@ -841,12 +844,13 @@ it("unlinks an uncounted legacy image when its last owner is deleted at count ze
   expect(existsSync(f.path)).toBe(false);
 });
 
-it("finishes releasing a pin count on retry if decrement failed after the pin owner was removed", async () => {
+it("finishes clearing an unreferenced pin count on retry if count delete failed during unpin", async () => {
   const f = await fixture();
   const { endImagePins, pinImageRef, retryImageRefReleases, unpinImageRef } = await import("../src/functions/image-refs.js");
   const pinOwner = "import_pin_partial";
   await pinImageRef(f.kv as never, pinOwner, f.path);
-  expect(await f.count()).toBe(1);
+  // Simulate a count held at 1 while the pin was active (e.g. after quota repair or owner removal).
+  await f.kv.set(KV.imageRefs, f.path, 1);
 
   const remove = f.kv.delete;
   f.kv.delete = async (scope, key) => {
@@ -858,7 +862,6 @@ it("finishes releasing a pin count on retry if decrement failed after the pin ow
   endImagePins(pinOwner);
 
   expect(await f.count()).toBe(1);
-  expect(await f.kv.list(KV.imageRefOwners(f.path))).toEqual([]);
   expect(await f.kv.list(KV.imageRefReleases)).toHaveLength(1);
 
   await retryImageRefReleases(f.kv as never, f.sdk as never, Date.now() + 20 * 60 * 1000);
@@ -1146,13 +1149,113 @@ it("retries a failed adopted-owner rollback without decrementing legacy count an
   };
   await expect(f.import()).rejects.toThrow("obs overwrite failed again");
   f.kv.set = baseSet;
-  f.kv.delete = baseDelete;
 
+  const ownersBeforeReuse = await f.kv.list<{ ownerId: string; token?: string; createdAt: string }>(KV.imageRefOwners(f.path));
+  expect(ownersBeforeReuse).toHaveLength(1);
+  const priorToken = ownersBeforeReuse[0].token;
+  const priorCreatedAt = ownersBeforeReuse[0].createdAt;
+
+  // Keep the adopted-owner delete fault active through pre-write retry so the import reuses the pending owner.
   await f.import();
+  const ownersAfterReuse = await f.kv.list<{ ownerId: string; token?: string; createdAt: string }>(KV.imageRefOwners(f.path));
+  expect(ownersAfterReuse).toHaveLength(1);
+  expect(ownersAfterReuse[0].createdAt).toBe(priorCreatedAt);
+  expect(ownersAfterReuse[0].token).not.toBe(priorToken);
+
+  f.kv.delete = baseDelete;
   await f.cleanup();
   expect(await f.count()).toBe(1);
   expect(await f.kv.list(KV.imageRefOwners(f.path))).toHaveLength(1);
   expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});
+
+it("fails the import if confirming a reused adopted owner fails after pre-write retry failure", async () => {
+  const f = await fixture();
+  const row = f.data.observations[SESSION][0];
+  await f.kv.set(KV.sessions, SESSION, f.data.sessions[0]);
+  await f.kv.set(KV.observations(SESSION), row.id, row);
+  await f.kv.set(KV.imageRefs, f.path, 1);
+
+  const baseSet = f.kv.set;
+  const baseDelete = f.kv.delete;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.observations(SESSION)) throw new Error("obs overwrite failed");
+    return baseSet(scope, key, value);
+  };
+  f.kv.delete = async (scope, key) => {
+    if (scope === KV.imageRefOwners(f.path)) throw new Error("adopted owner delete failed");
+    return baseDelete(scope, key);
+  };
+  await expect(f.import()).rejects.toThrow("obs overwrite failed");
+
+  // Keep pre-write owner delete failing AND fail confirmImageRefOwner token rotation.
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.imageRefOwners(f.path)) throw new Error("confirm token write failed");
+    return baseSet(scope, key, value);
+  };
+  await expect(f.import()).rejects.toThrow("confirm token write failed");
+  f.kv.set = baseSet;
+  f.kv.delete = baseDelete;
+});
+
+it("registers image owners during snapshot restore so a concurrent import overwrite release cannot unlink the image", async () => {
+  const f = await fixture();
+  const { registerSnapshotFunction } = await import("../src/functions/snapshot.js");
+  const snapshotDir = mkdtempSync(join(tmpdir(), "am-snapshot-restore-"));
+  try {
+    registerSnapshotFunction(f.sdk as never, f.kv as never, snapshotDir);
+
+    // Create a snapshot containing only a memory referencing f.path.
+    const restoredMemory: Memory = {
+      id: "mem_restored_img",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      type: "fact",
+      title: "Restored image memory",
+      content: "References the shared image",
+      concepts: [],
+      files: [],
+      imageRef: f.path,
+    };
+    await f.kv.set(KV.memories, restoredMemory.id, restoredMemory);
+    const snap = await f.sdk.trigger("mem::snapshot-create", { message: "with-image-memory" }) as {
+      success: boolean;
+      snapshot?: { commitHash: string };
+    };
+    expect(snap.success).toBe(true);
+    const commitHash = snap.snapshot!.commitHash;
+    // Remove the memory before the import starts so the import's imageScan does not see it,
+    // then seed an observation owning f.path.
+    await f.kv.delete(KV.memories, restoredMemory.id);
+    await f.import();
+
+    const replacement = await f.replacement();
+    const overwriteData = structuredClone(f.data);
+    overwriteData.observations[SESSION][0].imageData = replacement;
+
+    // Intercept the observation overwrite so snapshot-restore runs after the import's scan is built
+    // and before the overwrite releases f.path.
+    const baseSet = f.kv.set;
+    let restored = false;
+    let restoreResult: unknown;
+    f.kv.set = async (scope, key, value) => {
+      const res = await baseSet(scope, key, value);
+      if (!restored && scope === KV.observations(SESSION)) {
+        restored = true;
+        f.kv.set = baseSet;
+        restoreResult = await f.sdk.trigger("mem::snapshot-restore", { commitHash });
+      }
+      return res;
+    };
+
+    await f.import(overwriteData, "merge");
+    expect(restoreResult).toMatchObject({ success: true });
+    expect(existsSync(f.path)).toBe(true);
+    expect(await f.kv.list(KV.imageRefOwners(f.path))).toHaveLength(1);
+    expect(await f.count()).toBeGreaterThanOrEqual(1);
+  } finally {
+    rmSync(snapshotDir, { recursive: true, force: true });
+  }
 });
 
 it("continues quota cleanup to later unreferenced images when repairing count for a live image fails", async () => {
@@ -1201,56 +1304,31 @@ it("skips a stale retry attempt whose pending release was already completed so i
   expect(existsSync(f.path)).toBe(true);
 });
 
-it("distinguishes an incomplete pin from a counted pin during age-based reclaim", async () => {
+it("does not drift legacy ref counts when pinning and reclaiming with mismatched legacy row cardinality", async () => {
   const f = await fixture();
-  const { endImagePins, pinImageRef, retryImageRefReleases } = await import("../src/functions/image-refs.js");
+  const { endImagePins, pinImageRef, retryImageRefReleases, unpinImageRef } = await import("../src/functions/image-refs.js");
   const row1 = f.data.observations[SESSION][0];
   const row2 = { ...row1, id: "obs_2" };
   await f.kv.set(KV.sessions, SESSION, f.data.sessions[0]);
   await f.kv.set(KV.observations(SESSION), row1.id, row1);
   await f.kv.set(KV.observations(SESSION), row2.id, row2);
-  await f.kv.set(KV.imageRefs, f.path, 2);
+  // Two legacy rows share an image whose count is 1.
+  await f.kv.set(KV.imageRefs, f.path, 1);
 
-  // Case 1: pin owner written with pendingCount=true, crash BEFORE count increment (count stays 2).
-  const incompletePin = "import_pin_incomplete";
-  const baseSet = f.kv.set;
-  const baseDelete = f.kv.delete;
-  f.kv.set = async (scope, key, value) => {
-    if (scope === KV.imageRefs && key === f.path) throw new Error("crash before increment");
-    return baseSet(scope, key, value);
-  };
-  f.kv.delete = async (scope, key) => {
-    if (scope === KV.imageRefOwners(f.path)) throw new Error("crash skips cleanup");
-    return baseDelete(scope, key);
-  };
-  await expect(pinImageRef(f.kv as never, incompletePin, f.path)).rejects.toThrow("crash before increment");
-  f.kv.set = baseSet;
-  f.kv.delete = baseDelete;
-  endImagePins(incompletePin);
-
-  await retryImageRefReleases(f.kv as never, f.sdk as never, Date.now() + 20 * 60 * 1000);
-  expect(await f.count()).toBe(2);
-  expect(await f.kv.list(KV.imageRefOwners(f.path))).toEqual([]);
+  const pinA = "import_pin_legacy_1";
+  await pinImageRef(f.kv as never, pinA, f.path);
+  expect(await f.count()).toBe(1);
+  await unpinImageRef(f.kv as never, f.sdk as never, pinA, f.path);
+  endImagePins(pinA);
+  expect(await f.count()).toBe(1);
   expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
 
-  // Case 2: pin owner written with pendingCount=true AND count incremented to 3, crash before clearing pendingCount.
-  const countedPin = "import_pin_counted_pending";
-  let ownerWrites = 0;
-  f.kv.set = async (scope, key, value) => {
-    if (scope === KV.imageRefOwners(f.path)) {
-      ownerWrites++;
-      if (ownerWrites === 2) throw new Error("crash before clearing pendingCount");
-    }
-    return baseSet(scope, key, value);
-  };
-  await pinImageRef(f.kv as never, countedPin, f.path);
-  f.kv.set = baseSet;
-  endImagePins(countedPin);
-  expect(await f.count()).toBe(3);
-
+  // Same two legacy rows, abandoned pin reclaimed by age.
+  const pinB = "import_pin_legacy_reclaim";
+  await pinImageRef(f.kv as never, pinB, f.path);
+  endImagePins(pinB);
   await retryImageRefReleases(f.kv as never, f.sdk as never, Date.now() + 20 * 60 * 1000);
-  expect(await f.count()).toBe(2);
-  expect(await f.kv.list(KV.imageRefOwners(f.path))).toEqual([]);
+  expect(await f.count()).toBe(1);
   expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
 });
 
