@@ -74,12 +74,12 @@ function rankSources(results: SearchResult[], query: string) {
   return { rows, weights };
 }
 
-function continuesName(text: string): boolean {
+function continuesName(text: string, next: string): boolean {
   if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms|St)\.$/.test(text)) return true;
   if (!/(?:^|\s)[A-Z]\.$/.test(text)) return false;
-  // Prefer keeping a possible middle initial with its surname unless the
-  // preceding word identifies a lettered label.
-  return !/\b(?:appendix|class|figure|grade|group|option|part|phase|plan|route|section|team|type|version)\s+[A-Z]\.$/i.test(text);
+  // "Plan A." can stand alone, but "the plan A. Smith proposed" cannot.
+  // Budget both spans together unless the next one clearly starts a new thought.
+  return !/^(?:A|An|The|This|That|These|Those|It|He|She|They|We|You|I|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary)(?:\s|[,:])/.test(next);
 }
 
 function passages(results: SearchResult[], query: string) {
@@ -99,7 +99,7 @@ function passages(results: SearchResult[], query: string) {
       const end = index + segment.trimEnd().length;
       const prev = spans.at(-1);
       const continues = prev && !/\n\s*\n|\r\s*\r|\u2029/.test(original.slice(prev.end, start))
-        && continuesName(row.text.slice(prev.start, prev.end));
+        && continuesName(row.text.slice(prev.start, prev.end), segment.trimStart());
       if (end > row.text.length || (index + segment.length === scan.length && scan.length < original.length)) {
         if (continues) spans.pop();
         break;

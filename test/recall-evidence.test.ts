@@ -72,14 +72,30 @@ describe("evidence packets", () => {
       .toEqual([["mem_ok", 0, "Confirmed."]]);
   });
 
-  it.each(["\n\n", "\r\n \r\n", "\u2029"])("keeps a complete sentence ending in an initial before a paragraph break %j", async gap => {
-    const quote = "The rollout was approved by Dana K.";
-    for (const size of [30, 5000]) {
-      const row = note("mem_ok", "Approval", quote + gap + "Background " + "x".repeat(size) + ".");
-      expect((await buildEvidenceResponse([row], "Who approved the rollout?", 72)).evidence)
-        .toEqual([["mem_ok", 0, quote]]);
+  it.each([
+    "The plan A. Smith proposed needs security and operations approval.",
+    "The plan J. K. Martin proposed needs security and operations approval.",
+    "The rollout was approved by Dana K. James only after review.",
+  ])("budgets the whole claim across an initial in %s", async narrative => {
+    const row = note("mem_ok", "Approval", narrative);
+    const evidence = [["mem_ok", 0, narrative]];
+    const exact = Buffer.byteLength(JSON.stringify({ evidence }));
+    for (const budget of [64, exact - 1]) {
+      expect((await buildEvidenceResponse([row], "plan", budget)).evidence).toEqual([]);
     }
+    expect((await buildEvidenceResponse([row], "plan", exact)).evidence).toEqual(evidence);
   });
+
+  it.each([" Background ", " The next step ", " However, ", "\n\nOther ", "\r\n \r\nOther ", "\u2029Other "])(
+    "keeps a complete sentence ending in an initial before %j", async gap => {
+      const quote = "The rollout was approved by Dana K.";
+      for (const size of [30, 5000]) {
+        const row = note("mem_ok", "Approval", quote + gap + "x".repeat(size) + ".");
+        expect((await buildEvidenceResponse([row], "Who approved the rollout?", 72)).evidence)
+          .toEqual([["mem_ok", 0, quote]]);
+      }
+    },
+  );
 
   it("combines adjacent spans verbatim and keeps session hints when citing an observation", async () => {
     const text = "A change was proposed.\n  Dana approved the change.";
