@@ -300,6 +300,37 @@ ${keep ? "" : '<relationship type="uses" source="main" target="other.ts" source_
       : []);
   });
 
+  it.each([
+    { files: ["Parser.ts", null], concepts: [1, "auth"] },
+    { files: [false, "Parser.ts"], concepts: ["auth", null] },
+    { files: "Parser.ts", concepts: { name: "auth" } },
+  ])("isolates malformed imported metadata from valid citations: %j", async (metadata) => {
+    const observations = [
+      { ...testObs, ...metadata },
+      { ...testObs, id: "obs_2", files: ["App.ts"] },
+    ];
+    const before = structuredClone(observations);
+    const compress = vi.fn().mockResolvedValue(`<entities>
+<entity type="function" name="main" source_refs="2"/>
+<entity type="file" name="App.ts" source_refs="2"/>
+</entities><relationships>
+<relationship type="uses" source="main" target="App.ts" source_refs="2"/>
+</relationships>`);
+
+    const local = mockSdk();
+    registerGraphFunction(local as never, kv as never, { ...mockProvider, compress } as never);
+    expect(await local.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true });
+    expect(observations).toEqual(before);
+    expect(compress.mock.calls[0][1]).toContain("Source reference: 2");
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    expect(nodes.filter(n => n.sourceObservationIds.includes("obs_1")).map(n => n.name).sort())
+      .toEqual(Array.isArray(metadata.files) ? ["Parser.ts", "auth"] : []);
+    expect(edges.filter(e => e.type === "uses")).toEqual([
+      expect.objectContaining({ sourceObservationIds: ["obs_2"] }),
+    ]);
+  });
+
   it("keeps both directions when repeated declarations identify one node", async () => {
     mockProvider.compress.mockResolvedValueOnce(`<entities>
 <entity type="function" name="main" source_refs="1,2"/>

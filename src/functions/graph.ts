@@ -813,6 +813,10 @@ export async function compactGraphProvenance(
   return result;
 }
 
+function graphNames(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter(name => typeof name === "string") : [];
+}
+
 export function registerGraphFunction(
   sdk: IIIClient,
   state: StateKV,
@@ -820,12 +824,20 @@ export function registerGraphFunction(
 ): void {
   const kv = state;
   sdk.registerFunction("mem::graph-extract",
-    async (data: { observations: CompressedObservation[] }) => {
+    async (input: { observations: CompressedObservation[] }) => {
       const kv = await pinGraphState(state);
-      if (!data.observations || data.observations.length === 0) {
+      if (!input.observations || input.observations.length === 0) {
         return { success: false, error: "No observations provided" };
       }
 
+      // Imported lists may contain non-strings. Keep the same input positions for all three passes.
+      const data = {
+        observations: input.observations.map(o => ({
+          ...o,
+          files: graphNames(o.files),
+          concepts: graphNames(o.concepts),
+        })),
+      };
       const obsIds = data.observations.map((o) => o.id);
 
       let nodes: GraphNode[] = [];
