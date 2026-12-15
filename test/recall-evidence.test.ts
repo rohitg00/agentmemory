@@ -74,10 +74,22 @@ describe("evidence packets", () => {
     expect((await buildEvidenceResponse([row], "option", 75)).evidence).toEqual([[row.observation.id, 0, quote]]);
   });
 
+  it.each(["for", "in"])("keeps a phase reference after %s before an independent sentence", async preposition => {
+    const quote = `The rollout is on track ${preposition} Phase B.`;
+    const next = "Deployment is blocked until the security team finishes reviewing the external dependencies.";
+    const row = note("mem_ok", "Rollout", quote + " " + next);
+    expect((await buildEvidenceResponse([row], "rollout", 75)).evidence).toEqual([["mem_ok", 0, quote]]);
+  });
+
   it("distinguishes a surname before a condition from a pronoun starting a new sentence", async () => {
     const id = "mem_123456789012";
     const quote = "The release was approved by Mei J.";
-    for (const condition of ["He only after the rollback drill.", "He without any additional review."]) {
+    for (const condition of [
+      "He only after the rollback drill.",
+      "He without any additional review.",
+      "He on the condition that ops will run the rollback drill.",
+      "He, pending review, only after the rollback drill.",
+    ]) {
       const row = note(id, "Release", quote + " " + condition);
       const full = { evidence: [[id, 0, row.observation.narrative]] };
       const exact = Buffer.byteLength(JSON.stringify(full));

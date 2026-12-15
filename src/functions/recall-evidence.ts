@@ -78,19 +78,23 @@ function continuesName(text: string, next: string): boolean {
   if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms|St)\.$/.test(text)) return true;
   if (!/(?:^|\s)[A-Z]\.$/.test(text)) return false;
 
-  // Require an explicit choice or reference. In "Please grade A. Smith's
-  // submission", grade is a verb, not a label.
+  // An explicit choice or preposition distinguishes "for phase B." from
+  // "Please grade A. Smith's submission".
   const label = /\b(?:appendix|class|figure|grade|group|option|part|phase|plan|route|section|team|type|version)\s+[A-Z]\.$/i.exec(text);
-  if (label && /\b(?:use|using|choose|chose|select(?:ed)?|pick(?:ed)?|see|(?:assign(?:ed)?|switch(?:ed)?|move[ds]?)\s+to)\s+$/i.test(text.slice(0, label.index))) return false;
+  if (label) {
+    const before = text.slice(0, label.index).trimEnd();
+    if (/\b(?:use|using|choose|chose|select(?:ed)?|pick(?:ed)?|see|for|in|on|at|to|from|under|during|with|into)$/i.test(before)) return false;
+  }
 
-  // A surname can look like a pronoun. Keep conditions with the name, but
-  // allow an independent clause with a qualified subject ("We in ops will...").
+  // A surname can look like a pronoun. Only split for a predicate attached
+  // to the subject. A modal inside a subordinate clause is insufficient.
   const pronoun = /^(?:He|She|They|We|You|I|It)(?=[,\s])/.exec(next);
   if (pronoun) {
-    const rest = next.slice(pronoun[0].length).trimStart();
-    if (/^,\s*[^,]{1,64},\s/.test(rest)) return false;
-    if (/^(?:in|at|from|on|with)\b.{1,64}\b(?:will|would|can|could|shall|should|must|may|might|are|have|need)\b/i.test(rest)) return false;
-    return /^(?:,|(?:(?:only|just|even|shortly)\s+)?(?:after|before|if|once|unless|until|when|while|with|without|on|in|at|for|from|to|by|under|pending|subject)\b)/i.test(rest);
+    const predicate = next.slice(pronoun[0].length).trimStart()
+      .replace(/^,\s*[^,]{1,64},\s+/, "")
+      .replace(/^(?:in|at|from|on|with)\s+(?:the\s+)?[\p{L}-]+\s+/u, "")
+      .replace(/^(?:then|also|now|still|already|later|finally)\s+/, "");
+    return !/^(?:am|is|are|was|were|do|does|did|has|have|had|will|would|can|could|shall|should|must|may|might|need|want|plan|[a-z]+ed)\b/i.test(predicate);
   }
   return !/^(?:An?|The|This|That|These|Those|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary)(?:\s|[,:])/.test(next);
 }
