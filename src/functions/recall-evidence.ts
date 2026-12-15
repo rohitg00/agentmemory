@@ -78,18 +78,25 @@ const FINITE_PREDICATE = /^(?:am|is|are|was|were|do|does|did|has|have|had|will|w
 const SENTENCE_START = /^(?:The|This|That|These|Those|Our|Your|Their|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary|Please)(?:\s|[,:])/;
 
 function startsClause(next: string): boolean {
-  const noun = /^\p{Lu}[\p{L}'’-]+\s+/u.exec(next);
-  return !!noun && FINITE_PREDICATE.test(next.slice(noun[0].length));
+  // A possessive and a noun ("Smith's plan") are not a new clause.
+  return /^\p{Lu}[\p{L}-]+\s+(?:is|are|was|were|has|have|had|will|would|can|could|shall|should|must|may|might|begins?|starts?|ends?)\b/u.test(next);
 }
 
 function continuesPlace(text: string, next: string): boolean {
-  // A numbered street or a street after a locative preposition normally
-  // ends the address. A direction can also begin a place ("East St. Louis").
-  const address = /(?:^|\b(?:on|at|near|to|along|from|off|down|onto|\d+)\s+)(?:[\p{Lu}\d][\p{L}\d'’-]*\s+){1,4}St\.$/u.exec(text);
-  if (!address) return true;
-  if (/\d/.test(address[0]) || SENTENCE_START.test(next)) return false;
-  return /\b(?:North|South|East|West|Mount|Upper|Lower|New|Old|Port|Fort) St\.$/.test(text)
-    && !startsClause(next);
+  // "St." can introduce a place even after a street-like prefix. Keep a
+  // direction with the address, including dotted forms such as "N.W.".
+  if (/^(?:[NS]\.?[EW]|[NSEW]|(?:North|South)(?:east|west)?|East|West)(?=[.,\s]|$)/.test(next)) return true;
+  const address = /(?:^|\b(?:on|at|near|to|along|from|off|down|onto|\d+)\s+)(?:[\p{Lu}\d][\p{L}\d'’-]*\s+){1,4}St\.$/u;
+  if (!address.test(text)) return true;
+  if (/^(?:Bring|Meet|Call|Use|Enter|Park|Turn|Go|Take|Follow)\s/.test(next)) return false;
+  return !SENTENCE_START.test(next) && !startsClause(next);
+}
+
+function endsWithRecipient(text: string): boolean {
+  // An earlier verb can govern the whole claim ("I doubt Mei J. He will...").
+  // Only accept an action that takes the name itself as its complement.
+  const action = /^(?:please\s+)?(?:contact|call|ask|meet|email)\s+|\b(?:\p{L}+ed|sent|written)\s+by\s+|\b(?:work(?:s|ed)?|spoke|met)\s+with\s+/iu.exec(text);
+  return !!action && /^(?:\p{Lu}[\p{L}'’-]*\s+){0,4}[A-Z]\.$/u.test(text.slice(action.index + action[0].length));
 }
 
 function continuesName(text: string, next: string): boolean {
@@ -106,14 +113,9 @@ function continuesName(text: string, next: string): boolean {
     if (/\b(?:assign(?:ed)?|switch(?:ed)?|move[ds]?|refer(?:red)?|revert(?:ed)?|back)\s+to$/i.test(before)) return false;
   }
 
-  // Check the left clause only for ambiguous starts. "Mei J. He will..."
-  // needs its surname, but "Contact Alex J. The..." already has a boundary.
-  const hasPredicate = /^(?:I|He|She|We|You|They|It)\s+\p{Ll}/u.test(text)
-    || /\b(?:[a-z]{2,}ed|is|are|was|were|has|have|had|met|sent|saw|gave|chose|spoke|went|wrote|got|told|left|said)\s/.test(text)
-    || /^(?:Approved|Assigned|Reviewed|Signed|Confirmed|Verified|Updated|Requested|Reported|Sent|Contact|Call|Ask|Meet|Email)\s/i.test(text);
+  if (!endsWithRecipient(text)) return true;
   const pronoun = /^(?:He|She|They|We|You|I|It)(?=[,\s])/.exec(next);
   if (pronoun) {
-    if (!hasPredicate && /^(?:He|She)$/.test(pronoun[0])) return true;
     const rest = next.slice(pronoun[0].length).trimStart();
     const predicate = rest.replace(/^,\s*[^,]{1,64},\s+/, "")
       .replace(/^(?:in|at|from|on|with)\s+(?:the\s+)?[\p{L}-]+\s+/u, "");
@@ -122,8 +124,8 @@ function continuesName(text: string, next: string): boolean {
     if (/^(?!provided\b)[a-z]+ed\s+(?:the|a|an|our|their|his|her)\s+\p{L}/iu.test(rest)) return false;
     return !FINITE_PREDICATE.test(predicate.replace(/^(?:then|also|now|still|already|later|finally)\s+/, ""));
   }
-  if (/^An?\s/.test(next)) return !hasPredicate || !FINITE_PREDICATE.test(next.replace(/^An?\s+\p{L}+\s+/u, ""));
-  return !hasPredicate || !startsClause(next);
+  if (/^An?\s/.test(next)) return !FINITE_PREDICATE.test(next.replace(/^An?\s+\p{L}+\s+/u, ""));
+  return !startsClause(next);
 }
 
 function passages(results: SearchResult[], query: string) {
