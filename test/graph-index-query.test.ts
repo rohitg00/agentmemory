@@ -210,6 +210,29 @@ describe("bounded graph query surfaces", () => {
     expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
   });
 
+  it.each([
+    { source: "n250", target: "n249", history: 74, offset: 300, extraLoops: 0 },
+    { source: "n1", target: "n0", history: 45, offset: 200, extraLoops: 34 },
+  ])("keeps the confirmed $source to $target link with $extraLoops extra loops on an unrelated node", async ({
+    source, target, history, offset, extraLoops,
+  }) => {
+    const { kv, calls } = await setup();
+    for (let i = 0; i < 500; i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
+    await kv.set(KV.graphEdges, "live", edge("live", source, target));
+    for (let i = 0; i < history; i++) {
+      const id = `history${i}`;
+      await kv.set(KV.graphEdges, id, edge(id, `n${100 + i}`, `n${offset + i}`, { isLatest: false }));
+    }
+    for (let i = 499; i >= 0; i--) await kv.set(KV.graphEdges, `loop${i}`, edge(`loop${i}`, `n${i}`, `n${i}`));
+    for (let i = 0; i < extraLoops; i++) await kv.set(KV.graphEdges, `extra${i}`, edge(`extra${i}`, "n498", "n498"));
+
+    calls.length = 0;
+    const result = await queryGraphIndex(kv, { overview: true, limit: 500 });
+    expect(result.edges.map(row => row.id)).toEqual(["live"]);
+    expect(result.nodes).toHaveLength(500);
+    expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
+  });
+
   it("preserves first-page hits when other nodes have long adjacency lists", async () => {
     const { kv, calls } = await setup();
     for (let i = 0; i < 500; i++) await kv.set(KV.graphNodes, `n${i}`, node(`n${i}`));
