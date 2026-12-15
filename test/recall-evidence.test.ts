@@ -42,6 +42,16 @@ describe("evidence packets", () => {
     expect(Buffer.byteLength(JSON.stringify(packet))).toBeLessThanOrEqual(100);
   });
 
+  it("omits partial claims at the scan limit and keeps a complete sentence ending there", async () => {
+    const lead = "Dana approved the rollout";
+    const prefix = "x".repeat(4096 - lead.length - 3) + ". ";
+    const partial = note("mem_cond", "Decision", prefix + lead + " only after review.");
+    const complete = note("mem_ok", "Decision", prefix + lead + ". Another note.");
+    expect((await buildEvidenceResponse([partial], "Dana rollout")).evidence).toEqual([]);
+    expect((await buildEvidenceResponse([complete], "Dana rollout", 64)).evidence)
+      .toEqual([["mem_ok", prefix.length, lead + "."]]);
+  });
+
   it("combines adjacent spans verbatim and keeps session hints when citing an observation", async () => {
     const text = "A change was proposed.\n  Dana approved the change.";
     const row = note("obs_a", "Proposal", text);

@@ -71,10 +71,14 @@ function passages(results: SearchResult[], query: string) {
   const sentences = segmenter ??= new Intl.Segmenter("en", { granularity: "sentence" });
   const entries = rows.flatMap(row => {
     const spans: Array<{ row: typeof row; start: number; end: number }> = [];
-    for (const { segment, index } of sentences.segment(row.text)) {
+    // Segment past the quote limit so the end of a slice cannot finish a claim.
+    const original = results[row.rank].observation.narrative;
+    const scan = original.slice(0, row.text.length + 128);
+    for (const { segment, index } of sentences.segment(scan)) {
       if (!segment.trim()) continue;
       const start = index + segment.length - segment.trimStart().length;
       const end = index + segment.trimEnd().length;
+      if (end > row.text.length || (index + segment.length === scan.length && scan.length < original.length)) break;
       const prev = spans.at(-1);
       if (prev && /(?:^|\s)(?:[A-Z]|Dr|Prof|Mrs?|Ms|St)\.$/.test(row.text.slice(prev.start, prev.end))) {
         prev.end = end;
