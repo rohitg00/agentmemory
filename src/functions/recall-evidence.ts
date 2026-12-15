@@ -78,11 +78,14 @@ const FINITE_PREDICATE = /^(?:am|is|are|was|were|do|does|did|has|have|had|will|w
 
 function continuesName(text: string, next: string): boolean {
   if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms)\.$/.test(text)) return true;
-  // A street name can end an address. "St. Louis" still needs its second half.
-  if (/(?:^|\s)St\.$/.test(text)) {
-    return !/(?:\b(?:on|at|near|to|along)\s+|\b\d+\s+)(?:\p{Lu}[\p{L}'’-]*\s+){1,4}St\.$/u.test(text);
+  const street = /(?:^|\s)St\.$/.test(text);
+  if (!street && !/(?:^|\s)[A-Z]\.$/.test(text)) return false;
+  if (street) {
+    // "East St. Louis" also has a capitalized word before "St.".
+    const address = /(?:\b(?:on|at|near|to|along)\s+|\b\d+\s+)(?:\p{Lu}[\p{L}'’-]*\s+){1,4}St\.$/u;
+    if (!address.test(text)) return true;
+    if (/^(?:Bring|Please|Meet|Call|Use|Enter|Park|Turn|Go|Take|Follow)\s/u.test(next)) return false;
   }
-  if (!/(?:^|\s)[A-Z]\.$/.test(text)) return false;
 
   // A completed label can precede a possessive ("Option B. Alice's team").
   // Restrict "to" to destinations so "need to grade A. Smith" stays intact.
@@ -93,8 +96,11 @@ function continuesName(text: string, next: string): boolean {
     if (/\b(?:assign(?:ed)?|switch(?:ed)?|move[ds]?|refer(?:red)?|revert(?:ed)?|back)\s+to$/i.test(before)) return false;
   }
 
-  // A single initial can also end a sentence. Require evidence of a new
-  // clause before splitting it from a potential surname or another initial.
+  // A verb after "Mei J. He" can belong to the whole name. When the left
+  // span has no predicate, keep it with the right even if "He" looks like a subject.
+  const hasPredicate = /\b(?:[a-z]{2,}ed|is|are|was|were|has|have|had|met|sent|saw|gave|chose|spoke|went|wrote|got|told|left|said)\s/.test(text)
+    || /^(?:Approved|Assigned|Reviewed|Signed|Confirmed|Verified|Updated|Requested|Reported|Sent)\s/i.test(text);
+  if (!street && !hasPredicate) return true;
   const pronoun = /^(?:He|She|They|We|You|I|It)(?=[,\s])/.exec(next);
   if (pronoun) {
     const rest = next.slice(pronoun[0].length).trimStart();
