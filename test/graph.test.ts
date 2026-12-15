@@ -268,6 +268,38 @@ ${keep ? "" : '<relationship type="uses" source="main" target="other.ts" source_
     expect(uses.map(edge => edge.sourceObservationIds)).toEqual(expected.length ? [expected, expected] : []);
   });
 
+  it.each([
+    { first: "Parser.ts", refs: "2,3", expected: ["obs_2", "obs_3"] },
+    { first: "parser.ts", refs: "1,2,3", expected: ["obs_1", "obs_2"] },
+    { first: "Parser.ts", refs: "3", expected: ["obs_3"] },
+    { first: "parser.ts", refs: "3", expected: [] },
+    { first: "Parser.ts", refs: "2,3", entity: " parser.ts ", target: " parser.ts ", expected: ["obs_2", "obs_3"] },
+    { first: "Parser.ts", refs: "2,3", entity: " parser.ts ", expected: ["obs_2", "obs_3"] },
+    { first: "Parser.ts", refs: "2,3", target: " parser.ts ", expected: ["obs_2", "obs_3"] },
+    { first: "Parser.ts", refs: "2,3", source: " main ", expected: ["obs_2", "obs_3"] },
+  ])("keeps exact path evidence before display deduplication: %j", async ({
+    first, refs, expected, entity = "parser.ts", target = "parser.ts", source = "main",
+  }) => {
+    const last = first === "Parser.ts" ? "parser.ts" : "Parser.ts";
+    const observations = [first, "parser.ts", last].map((file, i) => ({
+      ...testObs, id: `obs_${i + 1}`, files: [` ${file} `],
+    }));
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main" source_refs="1,2,3"/>
+<entity type="file" name="${entity}" source_refs="2"/>
+</entities><relationships>
+<relationship type="uses" source="${source}" target="${target}" source_refs="${refs}"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true });
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const file = nodes.find(n => n.type === "file" && n.name === "parser.ts")!;
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    expect(edges.filter(e => e.type === "uses")).toEqual(expected.length
+      ? [expect.objectContaining({ targetNodeId: file.id, sourceObservationIds: expected })]
+      : []);
+  });
+
   it("keeps both directions when repeated declarations identify one node", async () => {
     mockProvider.compress.mockResolvedValueOnce(`<entities>
 <entity type="function" name="main" source_refs="1,2"/>

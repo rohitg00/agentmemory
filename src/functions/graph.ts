@@ -308,6 +308,7 @@ function parseGraphXml(
   xml: string,
   observationIds: string[],
   heuristicNodes: readonly GraphNode[] = [],
+  observations?: readonly CompressedObservation[],
 ): {
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -344,7 +345,7 @@ function parseGraphXml(
     const attrs = parseAttrs(rawAttrs);
     if (!attrs) return;
     const type = attrs["type"] as GraphNode["type"] | undefined;
-    const name = attrs["name"];
+    const name = attrs["name"]?.trim();
     if (!name) return;
     const sourceObservationIds = citedSources(attrs);
     const hasCitation = attrs.source_refs !== undefined || attrs.source_observation_ids !== undefined;
@@ -384,11 +385,26 @@ function parseGraphXml(
 
   // Use the same identity as persistence, without changing any node's own citations.
   const sourcesByNode = new Map<string, Set<string>>();
-  for (const node of [...nodes, ...heuristicNodes]) {
-    const key = nameIndexKey(node.type, node.name);
+  const candidates = new Map<string, GraphNode>();
+  const addSource = (key: string, id: string) => {
     const sources = sourcesByNode.get(key) ?? new Set<string>();
-    for (const id of node.sourceObservationIds) sources.add(id);
+    sources.add(id);
     sourcesByNode.set(key, sources);
+  };
+  // Display nodes fold case. Read the original spellings for exact path and concept evidence.
+  for (const obs of observations ?? []) {
+    for (const file of obs.files ?? []) addSource(nameIndexKey("file", file.trim()), obs.id);
+    for (const concept of obs.concepts ?? []) addSource(nameIndexKey("concept", concept.trim()), obs.id);
+  }
+  for (const node of heuristicNodes) {
+    const key = nameIndexKey(node.type, node.name);
+    candidates.set(key, node);
+    if (!observations) sourcesByNode.set(key, new Set(node.sourceObservationIds));
+  }
+  for (const node of nodes) {
+    const key = nameIndexKey(node.type, node.name);
+    candidates.set(key, node);
+    for (const id of node.sourceObservationIds) addSource(key, id);
   }
 
   const relRegex = /<relationship\b([^>]*?)\/>/g;
@@ -396,8 +412,8 @@ function parseGraphXml(
     const attrs = parseAttrs(match[1]);
     if (!attrs) continue;
     const type = attrs["type"] as GraphEdge["type"] | undefined;
-    const sourceName = attrs["source"];
-    const targetName = attrs["target"];
+    const sourceName = attrs["source"]?.trim();
+    const targetName = attrs["target"]?.trim();
     const sourceObservationIds = citedSources(attrs);
     if (!type || !sourceName || !targetName || sourceObservationIds.length === 0) continue;
     const parsedWeight = parseFloat(attrs["weight"] ?? "");
@@ -419,10 +435,15 @@ function parseGraphXml(
         new Set(nodes.filter(node => node.name === name).map(node => node.type));
       // An invalid reference alone cannot authorize a name-only fallback.
       if (types.size > 1 || (!types.size && invalidCitations.has(name))) return undefined;
-      const matches = heuristicNodes.filter((node) =>
-        overlaps(node) && (!types.size || types.has(node.type)),
-      );
-      return matches.length === 1 ? matches[0] : undefined;
+      let match: GraphNode | undefined;
+      for (const [key, node] of candidates) {
+        if (node.name !== name || (types.size && !types.has(node.type))) continue;
+        const evidence = sourcesByNode.get(key);
+        if (!sourceObservationIds.some(id => evidence?.has(id))) continue;
+        if (match) return undefined;
+        match = node;
+      }
+      return match;
     };
     const sourceNode = endpoint(sourceName);
     const targetNode = endpoint(targetName);
@@ -837,7 +858,7 @@ export function registerGraphFunction(
             GRAPH_EXTRACTION_SYSTEM,
             prompt,
           );
-          const parsed = parseGraphXml(response, obsIds, nodes);
+          const parsed = parseGraphXml(response, obsIds, nodes, data.observations);
           nodes = nodes.concat(parsed.nodes);
           edges = edges.concat(parsed.edges);
         } catch (err) {
