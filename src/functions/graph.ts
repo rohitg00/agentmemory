@@ -299,9 +299,15 @@ function parseAttrs(raw: string): Record<string, string> | null {
   return raw.slice(offset).trim() ? null : attrs;
 }
 
+const graphNodeTypes = new Set<GraphNode["type"]>([
+  "file", "function", "concept", "error", "decision", "pattern", "library",
+  "person", "project", "preference", "location", "organization", "event",
+]);
+
 function parseGraphXml(
   xml: string,
   observationIds: string[],
+  heuristicNodes: readonly GraphNode[] = [],
 ): {
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -332,13 +338,20 @@ function parseGraphXml(
   const entitySelfClose = /<entity\b([^>]*?)\/>/g;
   const entityWithBody = /<entity\b([^>]*[^/])>([\s\S]*?)<\/entity>/g;
 
+  const rejectedTypes = new Map<string, Set<string>>();
   const addEntity = (rawAttrs: string, propsBlock = ""): void => {
     const attrs = parseAttrs(rawAttrs);
     if (!attrs) return;
     const type = attrs["type"] as GraphNode["type"] | undefined;
     const name = attrs["name"];
+    if (!type || !name) return;
     const sourceObservationIds = citedSources(attrs);
-    if (!type || !name || sourceObservationIds.length === 0) return;
+    if (!graphNodeTypes.has(type) || sourceObservationIds.length === 0) {
+      // A rejected declaration can constrain a match, but cannot create a node.
+      const types = rejectedTypes.get(name) ?? new Set<string>();
+      rejectedTypes.set(name, types.add(type));
+      return;
+    }
     const properties: Record<string, string> = {};
     const propRegex = /<property\s+key="([^"]+)">([^<]*)<\/property>/g;
     let propMatch;
@@ -375,8 +388,22 @@ function parseGraphXml(
     const parsedWeight = parseFloat(attrs["weight"] ?? "");
     const weight = Number.isFinite(parsedWeight) ? parsedWeight : 0.5;
 
-    const sourceNode = nodes.find((n) => n.name === sourceName);
-    const targetNode = nodes.find((n) => n.name === targetName);
+    const endpoint = (name: string) => {
+      const overlaps = (node: GraphNode) =>
+        node.name === name &&
+        node.sourceObservationIds.some((id) => sourceObservationIds.includes(id));
+      const cited = nodes.filter(overlaps);
+      if (cited.length > 1) return undefined;
+      if (cited.length === 1) return cited[0];
+
+      const types = rejectedTypes.get(name);
+      const matches = heuristicNodes.filter((node) =>
+        overlaps(node) && (!types || types.has(node.type)),
+      );
+      return matches.length === 1 ? matches[0] : undefined;
+    };
+    const sourceNode = endpoint(sourceName);
+    const targetNode = endpoint(targetName);
     if (!sourceNode || !targetNode) continue;
     edges.push({
       id: generateId("ge"),
@@ -784,7 +811,7 @@ export function registerGraphFunction(
             GRAPH_EXTRACTION_SYSTEM,
             prompt,
           );
-          const parsed = parseGraphXml(response, obsIds);
+          const parsed = parseGraphXml(response, obsIds, nodes);
           nodes = nodes.concat(parsed.nodes);
           edges = edges.concat(parsed.edges);
         } catch (err) {
