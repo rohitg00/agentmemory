@@ -43,14 +43,20 @@ measures a warm start.
 | profile | provider config | automatic processing |
 |---|---|---|
 | `keyless` | no keys; BM25 only | synthetic compression, no provider calls |
-| `embed` | fake embeddings (`BENCH_EMBED_DIMS`, default 768), `OPENAI_API_KEY_FOR_LLM=false` | compression off |
-| `embed-llm` | fake embeddings plus fake chat model | `AGENTMEMORY_AUTO_COMPRESS=true` |
+| `embed` | `EMBEDDING_PROVIDER=openai` with `BENCH_EMBED_DIMS` (default 768) | chat and compression off |
+| `embed-llm` | `EMBEDDING_PROVIDER=openai` and `AGENTMEMORY_LLM_PROVIDER=openai` | `AGENTMEMORY_AUTO_COMPRESS=true` |
 
+The OpenAI-compatible endpoint runs on loopback with a synthetic key.
 These profiles use `BENCH_PROVIDER=fake` by default. Choosing `ollama`
 for the provider forwards model requests to `BENCH_OLLAMA_URL` (default
 `http://127.0.0.1:11434`). Record the embedding and chat models used.
-The `crash-offline` scenario exercises recovery after an interrupted
-capture separately from the standard run.
+
+Set `BENCH_SCENARIO=crash-offline` to interrupt capture and continue
+sending hooks while the service is down. The harness reports offline
+records separately from acknowledgements retained for crash recovery.
+Embedding runs require acknowledged pending vectors before the first
+vector checkpoint. An empty store can already have a metadata save at
+boot. Recovery must restore all observations and vectors and empty the spool.
 
 Context injection stays at its default (off) for the instance. The probe
 turns it on only in the environment of single hook processes to measure
@@ -122,19 +128,18 @@ generator as `load-100k.ts` (`lib/corpus.ts`).
 
 ## load-100k.ts
 
-**Use a disposable target only.** This legacy load generator writes synthetic
-memories and leaves them in the selected store. It defaults to
-`http://localhost:3111` and sends no authorization header. A normal
-authenticated daemon can pass the liveness check but reject every write.
-Do not disable authentication on a personal or shared daemon to run this
-benchmark. `AGENTMEMORY_BENCH_AUTOSTART=1` inherits the caller's environment
-and does not create an isolated home. Use the capture harness above for
-an isolated run with authenticated requests.
+**Use a disposable target only.** This load generator writes synthetic
+memories and leaves them in the selected store. Set `AGENTMEMORY_URL` to the
+test server’s origin and supply its bearer token through `AGENTMEMORY_SECRET`
+before running `npm run bench:load`. With a token, the benchmark requires an
+explicit loopback origin. It refuses redirects and never reads a saved token
+from disk. Without a token it sends unauthenticated requests and defaults
+to `http://localhost:3111`.
 
-The command is `npm run bench:load`. Before running it, explicitly set
-`AGENTMEMORY_URL` to the origin of a disposable test target that accepts
-the harness requests. The script exercises `POST /agentmemory/remember`,
-`POST /agentmemory/smart-search` and `GET /agentmemory/memories?latest=true`.
+Keep authentication enabled. `AGENTMEMORY_BENCH_AUTOSTART=1` inherits the
+caller’s environment and does not create an isolated home. The script exercises
+`POST /agentmemory/remember`, `POST /agentmemory/smart-search` and
+`GET /agentmemory/memories?latest=true`.
 
 | Setting | Default | Interpretation |
 | --- | --- | --- |

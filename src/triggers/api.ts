@@ -8,6 +8,7 @@ import { AUDIT_MIGRATION_STATE_KEY, recordAudit } from "../functions/audit.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { KV } from "../state/schema.js";
 import { isSearchLayer, type SearchLayer } from "../state/search-layer.js";
+import { EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
 import { checkPayloadFrameSize, oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
 import { insightHttpResponse } from "../state/insight-response.js";
 import { StateKV, collectAll } from "../state/kv.js";
@@ -1028,11 +1029,11 @@ export function registerApiTriggers(
       if (
         body.format !== undefined &&
         (typeof body.format !== "string" ||
-          !["full", "compact", "narrative"].includes(body.format.trim().toLowerCase()))
+          !["full", "compact", "narrative", "evidence"].includes(body.format.trim().toLowerCase()))
       ) {
         return {
           status_code: 400,
-          body: { error: "format must be one of: full, compact, narrative" },
+          body: { error: "format must be one of: full, compact, narrative, evidence" },
         };
       }
       if (
@@ -1043,6 +1044,10 @@ export function registerApiTriggers(
           status_code: 400,
           body: { error: "token_budget must be a positive integer" },
         };
+      }
+      if (typeof body.format === "string" && body.format.trim().toLowerCase() === "evidence" &&
+          invalidEvidenceBudget(body.token_budget as number | undefined)) {
+        return { status_code: 400, body: { error: EVIDENCE_BUDGET_ERROR } };
       }
       const bodyAgentId =
         typeof body.agentId === "string" && body.agentId.trim().length > 0

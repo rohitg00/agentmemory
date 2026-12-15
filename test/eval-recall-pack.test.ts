@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
+import { encodeEvidence, scorePairs } from "../eval/runner/adapters/evidence-model.js";
 import { packRecall } from "../eval/runner/recall-pack.js";
 
 vi.mock("../eval/runner/token-budget.js", () => ({ loadTokenCounter: async () => (text: string) => text.length }));
 vi.mock("../eval/runner/adapters/evidence-model.js", () => ({
-  encodeEvidence: async (texts: string[]) => texts.map(() => Float32Array.of(1)),
-  scorePairs: async (_query: string, texts: string[]) => texts.map(() => 0),
+  encodeEvidence: vi.fn(async (texts: string[]) => texts.map(() => Float32Array.of(1))),
+  scorePairs: vi.fn(async (_query: string, texts: string[]) => texts.map(() => 0)),
 }));
 
 const query = "Who signed the Quartz rollout?";
@@ -26,6 +27,22 @@ describe("packing a scoped narrative recall response", () => {
     const smaller = await packRecall({ ...request, budget: request.budget - 1 });
     expect(smaller.spans).toHaveLength(1);
     expect(smaller.tokens).toBeLessThan(request.budget);
+  });
+
+  it("packs linked passages with only a tokenizer in lexical mode and keeps the default neural", async () => {
+    vi.clearAllMocks();
+    const packed = await packRecall(request, "lexical");
+    expect(packed.text).toBe(expected);
+    expect(packed.tokens).toBe(request.budget);
+    expect(packed.spans).toEqual([
+      { obsId: first.obsId, start: 0, end: first.narrative.length },
+      { obsId: second.obsId, start: second.title.length + 1, end: second.narrative.length },
+    ]);
+    expect(encodeEvidence).not.toHaveBeenCalled();
+    expect(scorePairs).not.toHaveBeenCalled();
+    await packRecall(request);
+    expect(encodeEvidence).toHaveBeenCalled();
+    expect(scorePairs).toHaveBeenCalled();
   });
 
   it("keeps UTF-16 offsets and never includes unrelated fields", async () => {
@@ -50,8 +67,8 @@ describe("packing a scoped narrative recall response", () => {
     }
   });
 
-  it("streams JSON lines and reports malformed input without echoing memories", () => {
-    const result = spawnSync(process.execPath, ["--import", "tsx", "eval/runner/recall-pack-cli.ts"], {
+  it.each(["", "--lexical"])("streams JSON lines without echoing malformed input (%s)", (flag) => {
+    const result = spawnSync(process.execPath, ["--import", "tsx", "eval/runner/recall-pack-cli.ts", ...(flag ? [flag] : [])], {
       input: JSON.stringify({ ...request, recall: { ...recall, results: [] } }) + "\nprivate-record",
       encoding: "utf8",
     });

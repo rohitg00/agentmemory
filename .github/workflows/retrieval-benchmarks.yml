@@ -1,0 +1,58 @@
+name: Retrieval benchmarks
+
+on:
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retrieval-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm install --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - name: Compare the same questions against the preceding stable tag
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then args+=(--full); fi
+          node --import tsx scripts/benchmark-ci.ts "${args[@]}"
+      - uses: actions/upload-artifact@v7
+        id: charts
+        with:
+          name: retrieval-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            eval/reports/ci/summary.md
+            eval/reports/ci/benchmarks.svg
+            eval/reports/ci/history.svg
+            eval/reports/ci/passages.json
+            eval/reports/ci/comparison-runs.json
+            eval/reports/ci/*/manifest.json
+            eval/reports/ci/*/paired.json
+            eval/reports/ci/*/summary.json
+            eval/reports/ci/*/evidence.ndjson
+            eval/reports/ci/*/scores.ndjson
+          if-no-files-found: error
+          retention-days: 30
+      - name: Show charts and paired results
+        env:
+          ARTIFACT_URL: ${{ steps.charts.outputs.artifact-url }}
+        run: |
+          cat eval/reports/ci/summary.md >> "$GITHUB_STEP_SUMMARY"
+          printf '\n[Download chart and evidence](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"

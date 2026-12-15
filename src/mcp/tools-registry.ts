@@ -96,11 +96,11 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
         format: {
           type: "string",
-          description: "Result format: full, compact, or narrative (default full)",
+          description: "Result format: full (default), compact, narrative, or evidence. Evidence returns verbatim quotes as [source, UTF-16 offset, quote, ...] for each cited source.",
         },
         token_budget: {
           type: "number",
-          description: "Optional estimated content token budget; response includes truncation and recovery metadata",
+          description: "Optional estimated content budget. Evidence caps the entire compact JSON at this many local tokenizer tokens or UTF-8 bytes without a tokenizer (default 200, minimum 48).",
         },
         targetLayer: {
           type: "string",

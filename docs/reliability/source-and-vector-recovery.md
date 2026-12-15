@@ -22,6 +22,16 @@ Five seconds is a scheduling bound, not a disk-durability guarantee. Pending vec
 
 Status distinguishes active vector backfill from backfill waiting for explicit opt-in. Missing vectors do not silently trigger unlimited embedding calls. Keyword recovery remains independent of vector coverage.
 
+### Reusing a completed capture embedding
+
+A worker can stop after the iii file store acknowledges a vector but before it writes that vector to disk. With local capture spooling enabled, AgentMemory keeps a short-lived encrypted copy of each eligible capture embedding in `<data dir>/capture-vectors`. Recovery first needs the observation from the state store or a replayed capture with the same event ID. A file alone cannot recreate a deleted observation. Existing vectors take precedence.
+
+The files contain encrypted vector bytes and an authentication tag. The worker derives a key from the server secret, data directory, application version and provider configuration. Reuse requires the same observation, capture key, session, agent and embedding text. Changing the model, endpoint, dimensions or server secret prevents reuse. The cache supports OpenAI-compatible, OpenRouter, Cohere, Gemini and Voyage embeddings. It skips Redis, disabled spooling, unrecognized providers and local models whose weights can change in place.
+
+The limit is 256 files of up to 4,096 dimensions each. Files expire after the capture durability window. On restart the worker allows at least 60 seconds for recovery, subject to a one-hour limit from the original write. Files left while the worker is down are checked at the next start. Removing or replacing a vector also removes its receipt. Ordinary JSON exports and state snapshots exclude these files.
+
+This is a process-crash optimization. Writes use the operating system's file cache without an extra disk sync per event. A failed write, corrupt file, full cache or power loss can require another embedding call. Capture acknowledgment, spool replay and the existing backfill policy remain independent.
+
 ## Resuming missing vector coverage
 
 A full-store recovery marker stays in StateKV until the planned recovery is complete and its vector checkpoint succeeds. The checkpoint retains the active cutoff and widens its fallback to full recovery before completion, so a crash during marker deletion cannot lose a queued record whose timestamp moved backwards. Coverage is checked again after deletion, including snapshot replacements that keep old timestamps. Dimension resets and unreadable or wrong-dimension pending entries require full recovery. They no longer reuse the discarded checkpoint's timestamp as a cutoff.
