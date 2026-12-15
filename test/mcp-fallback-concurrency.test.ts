@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { InMemoryKV, type SyncTransactionKV } from "../src/mcp/in-memory-kv.js";
+import { join, posix, win32 } from "node:path";
+import { InMemoryKV, siblingTempPath, type SyncTransactionKV } from "../src/mcp/in-memory-kv.js";
 import { resetHandleForTests, setLivezProbe } from "../src/mcp/rest-proxy.js";
 
 const originalWorkspaceToken = process.env["AGENTMEMORY_WORKSPACE_TOKEN"];
@@ -606,5 +606,34 @@ describe("MCP local fallback concurrency", () => {
     } finally {
       chmodSync(linkParent, 0o755);
     }
+  });
+
+  it("preserves Windows drive-relative prefixes and POSIX backslashes in siblingTempPath", () => {
+    const driveRelative = siblingTempPath("D:standalone.json", win32);
+    expect(driveRelative.startsWith(`D:.agentmemory.${process.pid}.`)).toBe(true);
+    expect(win32.dirname(driveRelative)).toBe("D:");
+
+    const forwardSlashWin = siblingTempPath("/tmp/test-kv.json", win32);
+    expect(win32.dirname(forwardSlashWin)).toBe(win32.dirname("/tmp/test-kv.json"));
+
+    const posixBackslash = `/tmp/${"界".repeat(72)}\\store.json`;
+    const staged = siblingTempPath(posixBackslash, posix);
+    expect(posix.dirname(staged)).toBe("/tmp");
+    expect(Buffer.byteLength(posix.basename(staged))).toBeLessThanOrEqual(255);
+  });
+
+  it("persists a POSIX snapshot with a backslash late in a long multibyte basename", async () => {
+    if (process.platform === "win32") return;
+    const dir = tempDir();
+    const fileName = `${"界".repeat(72)}\\store.json`;
+    expect(Buffer.byteLength(fileName)).toBeLessThan(240);
+    const storePath = join(dir, fileName);
+    const kv = new InMemoryKV(storePath);
+
+    await kv.set("scope", "k", { ok: true });
+    expect(kv.persist()).toBe(true);
+
+    const reopened = new InMemoryKV(storePath);
+    expect(await reopened.get("scope", "k")).toEqual({ ok: true });
   });
 });

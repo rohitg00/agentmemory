@@ -49,7 +49,7 @@ import {
   setLivezProbe,
 } from "../src/mcp/rest-proxy.js";
 import { existsSync, fstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname } from "node:path";
 
 const instantLocalFallbackProbe = vi.fn(async () => ({
   ok: false,
@@ -158,7 +158,7 @@ describe("InMemoryKV", () => {
     );
     expect(tmpWrite).toBeDefined();
     const [tmpPath, written, options] = tmpWrite!;
-    expect(dirname(tmpPath as string)).toBe(join("/tmp"));
+    expect(dirname(tmpPath as string)).toBe(dirname("/tmp/test-kv.json"));
     expect(basename(tmpPath as string)).toMatch(new RegExp(`^\\.agentmemory\\.${process.pid}\\.[^.]+\\.tmp$`));
     expect(options).toEqual({ encoding: "utf-8", mode: 0o600, flag: "wx" });
     expect(renameSync).toHaveBeenCalledWith(tmpPath, "/tmp/test-kv.json");
@@ -271,7 +271,7 @@ describe("handleToolCall", () => {
     );
     expect(tmpWrite).toBeDefined();
     const [tmpPath, , options] = tmpWrite!;
-    expect(dirname(tmpPath as string)).toBe(join("/tmp"));
+    expect(dirname(tmpPath as string)).toBe(dirname("/tmp/test-handle.json"));
     expect(basename(tmpPath as string)).toMatch(new RegExp(`^\\.agentmemory\\.${process.pid}\\.[^.]+\\.tmp$`));
     expect(options).toEqual({ encoding: "utf-8", mode: 0o600, flag: "wx" });
     expect(renameSync).toHaveBeenCalledWith(tmpPath, "/tmp/test-handle.json");
@@ -592,7 +592,7 @@ describe("handleToolCall", () => {
     it("memory_save says the memory is lost on exit when writing the local file failed", async () => {
       const isSnapshotTemp = (target: unknown) =>
         typeof target === "string"
-        && dirname(target) === join("/tmp")
+        && dirname(target) === dirname("/tmp/test-fallback.json")
         && basename(target).startsWith(`.agentmemory.${process.pid}.`)
         && target.endsWith(".tmp");
       vi.mocked(writeFileSync).mockImplementation(((target: unknown) => {
