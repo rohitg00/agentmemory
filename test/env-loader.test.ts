@@ -53,6 +53,21 @@ describe("loadEnvFile", () => {
     rmSync(sandboxHome, { recursive: true, force: true });
   });
 
+  it("uses stored MiniMax effort only when the process has no override", async () => {
+    writeEnv("MINIMAX_REASONING_EFFORT=low");
+    const cfg = await freshConfig();
+    try {
+      vi.stubEnv("MINIMAX_REASONING_EFFORT", undefined);
+      expect(cfg.getMinimaxReasoningEffort()).toBe("low");
+      vi.stubEnv("MINIMAX_REASONING_EFFORT", "");
+      expect(cfg.getMinimaxReasoningEffort()).toBe("");
+      vi.stubEnv("MINIMAX_REASONING_EFFORT", "high");
+      expect(cfg.getMinimaxReasoningEffort()).toBe("high");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("strips trailing inline # comments on unquoted values", async () => {
     writeEnv(
       [

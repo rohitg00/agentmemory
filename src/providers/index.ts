@@ -5,7 +5,7 @@ import type {
 } from "../types.js";
 import { AgentSDKProvider } from "./agent-sdk.js";
 import { AnthropicProvider } from "./anthropic.js";
-import { MinimaxProvider } from "./minimax.js";
+import { MinimaxProvider, InvalidMinimaxEffortError } from "./minimax.js";
 import { NoopProvider } from "./noop.js";
 import { OpenAIProvider } from "./openai.js";
 import { OpenRouterProvider } from "./openrouter.js";
@@ -67,7 +67,10 @@ export function createFallbackProvider(
         maxTokens: config.maxTokens,
       };
       providers.push(createBaseProvider(fbConfig));
-    } catch {
+    } catch (error) {
+      if (error instanceof InvalidMinimaxEffortError) {
+        console.warn(`Skipping MiniMax fallback: ${error.message}`);
+      }
       // skip unavailable fallback providers
     }
   }
