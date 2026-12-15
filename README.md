@@ -405,14 +405,14 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.36
+### What's new in 0.9.37
 
-- **Share a project across agents.** [Workspaces](docs/workspaces.md) give each client its own credentials. Keep records private or grant a team access. Scheduled workers can claim jobs and report results.
-- **Trace a search result to its source.** Workspace search returns supporting passages. File history includes structured observations alongside Markdown.
-- **Check the viewer connection.** The viewer distinguishes a rejected secret from an offline server. Saving a secret across tabs is optional.
-- **Test a handoff.** Run the [eight-suite workspace smoke test](eval/README.md#test-workspaces-across-all-eight-benchmarks) with local fixtures and stubs.
+- **Verify what an agent recalls.** Ask for [quoted evidence](docs/recall.md#request-quotes-with-a-hard-size-limit) with a size limit. Each quote links back to a memory or a specific session and includes its position in the source.
+- **Recover a worker after a crash.** File-backed [workspaces](docs/reliability/state-storage.md#workspace-recovery) save job leases and checkpoints before acknowledging them. Keep the hidden recovery directory with the store when making backups.
+- **Keep snapshots focused.** Git snapshots commit only `state.json`, even when the snapshot repository contains other staged files.
+- **Measure recall across releases.** The [benchmark workflow](.github/workflows/retrieval-benchmarks.yml) compares the candidate with the previous release and labels archived results separately.
 
-[Upgrade notes and changes](CHANGELOG.md#0936--2026-12-13).
+[Upgrade notes and changes](CHANGELOG.md#0937--2026-12-15).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
@@ -420,7 +420,7 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ### HotpotQA with 200 tokens of evidence
 
-For each of 450 questions, two versions of AgentMemory chose sentences from the same five passages. This opt-in evaluation tested sentence selection and reader instructions. The default memory search is unchanged.
+For each of 450 questions, two versions of AgentMemory chose sentences from the same five passages. This opt-in evaluation measured sentence selection and reader instructions. It used the same search results for both versions.
 
 | HotpotQA, 450 questions | Previous | Revised |
 |---|---:|---:|

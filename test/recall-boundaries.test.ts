@@ -1,3 +1,4 @@
+import { Check } from "typebox/schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/mcp/transport.js", () => ({
@@ -123,6 +124,16 @@ describe("recall request boundaries", () => {
       query: undefined, expandIds: ["mem_first", "mem_second", { obsId: "obs_third", sessionId: "ses_one" }],
       targetLayer: "memory", project: "/alpha", agentId: "agent-a", includeLessons: false,
     }) });
+  });
+
+  it("advertises both legacy ID lists and session-qualified evidence references", () => {
+    const { inputSchema } = getAllTools().find(entry => entry.name === "memory_smart_search")!;
+    for (const expandIds of ["mem_first,obs_second", ["mem_first", { obsId: "obs_second", sessionId: "ses_two" }], [{ obsId: "obs_second" }]]) {
+      expect(Check(inputSchema, { expandIds })).toBe(true);
+    }
+    for (const expandIds of [[{ sessionId: "ses_two" }], [{ obsId: "obs_second", sessionId: 2 }], [123]]) {
+      expect(Check(inputSchema, { expandIds })).toBe(false);
+    }
   });
 
   it.each(["memory_recall", "memory_smart_search"])("advertises the exact layer enum for %s", (name) => {

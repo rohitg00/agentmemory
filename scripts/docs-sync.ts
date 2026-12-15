@@ -332,7 +332,7 @@ function syncVersion(files: Map<string, string>, from: string, to: string): void
   const changelog = files.get("CHANGELOG.md");
   if (changelog && !changelog.includes(`## [${to}]`)) {
     const date = new Date().toISOString().slice(0, 10);
-    let next = changelog.replace(/^## \[Unreleased\]\s*$/m, `## [Unreleased]\n\n## [${to}] — ${date}`);
+    let next = changelog.replace(/^## \[Unreleased\][ \t]*$/m, `## [Unreleased]\n\n## [${to}] — ${date}`);
     next = next.replace(/^(\[[0-9][^\]]*\]: )/m, `[${to}]: ${REPO_URL}/compare/v${from}...v${to}\n$1`);
     files.set("CHANGELOG.md", next);
   }
@@ -437,6 +437,14 @@ function main(): void {
   original.set(changelogPath, read(changelogPath));
   const meta = { ...JSON.parse(read(metaPath)), ...sourceMeta(nextState) };
   const releases = parseChangelog(files.get("CHANGELOG.md") ?? read("CHANGELOG.md")).slice(0, 12);
+  const readme = files.get("README.md");
+  const latest = releases[0];
+  if (readme && latest?.version === version) {
+    const anchor = version.replaceAll(".", "") + "--" + latest.date;
+    files.set("README.md", readme
+      .replace(/^### What's new in \d+\.\d+\.\d+$/m, `### What's new in ${version}`)
+      .replace(/\[Upgrade notes and changes\]\(CHANGELOG\.md#[\d-]+\)/, `[Upgrade notes and changes](CHANGELOG.md#${anchor})`));
+  }
   files.set(metaPath, JSON.stringify(meta, null, 2) + "\n");
   files.set(changelogPath, JSON.stringify(releases, null, 2) + "\n");
 

@@ -1431,8 +1431,9 @@ export function vectorCheckpointBeforeKill(status: IndexPersistenceStatus | null
   if (!status?.vector) return null;
   // Neither metadata-only saves nor allocated buckets prove that a vector was saved.
   if (status.hasVectorCheckpoint === true) return 1;
-  // Older workers still expose the pre-checkpoint state and pending-log acknowledgements.
-  if (status.buckets !== 0 || status.saving !== false || status.vector.lastError || status.firstCheckpointPending !== true ||
+  // Only older workers need the bucket count as a proxy for the first checkpoint.
+  if (status.hasVectorCheckpoint !== false && status.buckets !== 0) return null;
+  if (status.saving !== false || status.vector.lastError || status.firstCheckpointPending !== true ||
       !(status.pendingChanges > 0) || !((status.pendingLogAcknowledged ?? 0) > 0) || status.pendingLogError) return null;
   return 0;
 }

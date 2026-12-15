@@ -1,6 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildEvidenceResponse } from "../src/functions/recall-evidence.js";
 import type { SearchResult } from "../src/types.js";
+
+const transformers = await vi.importActual<typeof import("@huggingface/transformers")>("@huggingface/transformers").catch(() => null);
 
 function note(id: string, title: string, narrative: string): SearchResult {
   return {
@@ -52,6 +57,13 @@ describe("evidence packets", () => {
       .toEqual([["mem_ok", prefix.length, lead + "."]]);
   });
 
+  it.each(["Dr.", "Prof.", "J. K."])("drops an incomplete claim after %s, preserving earlier evidence", async abbreviation => {
+    const prefix = "Confirmed. X" + "x".repeat(3987) + ". ";
+    const partial = note("mem_ok", "Approval", prefix + "Approved by " + abbreviation + " James ".repeat(100) + "Lee.");
+    expect((await buildEvidenceResponse([partial], "Who approved?", 64)).evidence)
+      .toEqual([["mem_ok", 0, "Confirmed."]]);
+  });
+
   it("combines adjacent spans verbatim and keeps session hints when citing an observation", async () => {
     const text = "A change was proposed.\n  Dana approved the change.";
     const row = note("obs_a", "Proposal", text);
@@ -72,6 +84,34 @@ describe("evidence packets", () => {
   it("does not accept remote model names or silently replace a configured tokenizer", async () => {
     vi.stubEnv("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "remote/model");
     await expect(buildEvidenceResponse([], "decision")).rejects.toThrow("absolute path");
+  });
+
+  it.skipIf(!transformers)("recovers local token counting after missing and malformed files are repaired", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evidence-tokenizer-"));
+    const load = vi.spyOn(transformers!.AutoTokenizer, "from_pretrained");
+    try {
+      vi.stubEnv("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", dir);
+      const recall = () => buildEvidenceResponse([note("mem_id", "Test", "word ".repeat(20) + "end.")], "word", 48);
+      const config = join(dir, "tokenizer_config.json");
+      writeFileSync(join(dir, "tokenizer.json"), JSON.stringify({
+        model: { type: "WordLevel", vocab: { "[UNK]": 0, word: 1 }, unk_token: "[UNK]" },
+        pre_tokenizer: { type: "Whitespace" }, added_tokens: [], decoder: null, normalizer: null, post_processor: null,
+      }));
+      await expect(recall()).rejects.toThrow("Unable to load");
+      expect(load).not.toHaveBeenCalled();
+      writeFileSync(config, "{");
+      const attempts = await Promise.allSettled([recall(), recall()]);
+      expect(attempts.map(r => r.status)).toEqual(["rejected", "rejected"]);
+      expect(load).toHaveBeenCalledOnce();
+      writeFileSync(config, JSON.stringify({ tokenizer_class: "PreTrainedTokenizer", unk_token: "[UNK]" }));
+      expect((await recall()).evidence).toHaveLength(1);
+      expect((await recall()).evidence).toHaveLength(1);
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(load).toHaveBeenLastCalledWith(dir, { local_files_only: true });
+    } finally {
+      load.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("counts the serialized packet with the caller's counter and rejects invalid counts", async () => {

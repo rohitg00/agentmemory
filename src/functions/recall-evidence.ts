@@ -1,4 +1,5 @@
-import { isAbsolute } from "node:path";
+import { stat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { coverageWeights, memoryPhrase } from "./linked-memories.js";
 import { queryKeywords } from "../state/search-index.js";
 import type { SearchResult } from "../types.js";
@@ -18,6 +19,10 @@ let cached: { directory: string; counter: Promise<Counter> } | undefined;
 async function localCounter(directory: string): Promise<Counter> {
   if (!isAbsolute(directory)) throw new Error("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR must be an absolute path");
   try {
+    // Transformers.js caches a missing tokenizer_config.json for the life of the process.
+    for (const name of ["tokenizer.json", "tokenizer_config.json"]) {
+      if (!(await stat(join(directory, name))).isFile()) throw new Error("Expected a tokenizer file");
+    }
     const { AutoTokenizer } = await import("@huggingface/transformers");
     const tokenizer = await AutoTokenizer.from_pretrained(directory, { local_files_only: true });
     return wire => tokenizer.encode(wire, { add_special_tokens: false }).length;
@@ -29,7 +34,13 @@ async function localCounter(directory: string): Promise<Counter> {
 function getCounter() {
   const directory = process.env.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR;
   if (!directory) return (wire: string) => Buffer.byteLength(wire);
-  if (cached?.directory !== directory) cached = { directory, counter: localCounter(directory) };
+  if (cached?.directory !== directory) {
+    const counter = localCounter(directory);
+    cached = { directory, counter };
+    void counter.catch(() => {
+      if (cached?.counter === counter) cached = undefined;
+    });
+  }
   return cached.counter;
 }
 
@@ -78,9 +89,13 @@ function passages(results: SearchResult[], query: string) {
       if (!segment.trim()) continue;
       const start = index + segment.length - segment.trimStart().length;
       const end = index + segment.trimEnd().length;
-      if (end > row.text.length || (index + segment.length === scan.length && scan.length < original.length)) break;
       const prev = spans.at(-1);
-      if (prev && /(?:^|\s)(?:[A-Z]|Dr|Prof|Mrs?|Ms|St)\.$/.test(row.text.slice(prev.start, prev.end))) {
+      const continues = prev && /(?:^|\s)(?:[A-Z]|Dr|Prof|Mrs?|Ms|St)\.$/.test(row.text.slice(prev.start, prev.end));
+      if (end > row.text.length || (index + segment.length === scan.length && scan.length < original.length)) {
+        if (continues) spans.pop();
+        break;
+      }
+      if (continues) {
         prev.end = end;
       } else {
         if (spans.length >= 12) break;
