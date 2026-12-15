@@ -74,12 +74,13 @@ function rankSources(results: SearchResult[], query: string) {
   return { rows, weights };
 }
 
-const FINITE_PREDICATE = /^(?:am|is|are|was|were|do|does|did|has|have|had|will|would|can|could|shall|should|must|may|might|need|want|plan)\b/i;
+const FINITE_PREDICATE = /^(?:am|is|are|was|were|do|does|did|has|have|had|will|would|can|could|shall|should|must|may|might|needs?|wants?|plans?|begins?|starts?|ends?)\b/i;
 const SENTENCE_START = /^(?:The|This|That|These|Those|Our|Your|Their|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary|Please)(?:\s|[,:])/;
 
 function startsClause(next: string): boolean {
   // A possessive and a noun ("Smith's plan") are not a new clause.
-  return /^\p{Lu}[\p{L}-]+\s+(?:is|are|was|were|has|have|had|will|would|can|could|shall|should|must|may|might|begins?|starts?|ends?)\b/u.test(next);
+  const subject = /^\p{Lu}[\p{L}-]+\s+/u.exec(next);
+  return !!subject && FINITE_PREDICATE.test(next.slice(subject[0].length));
 }
 
 function continuesPlace(text: string, next: string): boolean {
@@ -93,10 +94,21 @@ function continuesPlace(text: string, next: string): boolean {
 }
 
 function endsWithRecipient(text: string): boolean {
-  // An earlier verb can govern the whole claim ("I doubt Mei J. He will...").
-  // Only accept an action that takes the name itself as its complement.
-  const action = /^(?:please\s+)?(?:contact|call|ask|meet|email)\s+|\b(?:\p{L}+ed|sent|written)\s+by\s+|\b(?:work(?:s|ed)?|spoke|met)\s+with\s+/iu.exec(text);
-  return !!action && /^(?:\p{Lu}[\p{L}'’-]*\s+){0,4}[A-Z]\.$/u.test(text.slice(action.index + action[0].length));
+  // A name may be the subject of an embedded claim. Require a complete
+  // attribution or a direct contact action, not just a verb earlier in the text.
+  const passive = /(?:^|\b(?:(?:has|have|had)\s+been|am|is|are|was|were)\s+(?:\p{L}+ly\s+)?)(?:\p{L}+ed|sent|written)\s+by\s+/iu;
+  const contact = /\b(?:(?:works?|worked|spoke|met)\s+with|(?:call|contact|email|ask|text)(?:ed|s)?|message[ds]?|notif(?:y|ies|ied)|meets?|met)\s+/i;
+  const action = passive.exec(text) ?? contact.exec(text);
+  if (!action) return false;
+  const recipient = text.slice(action.index + action[0].length);
+  if (!/^(?:\p{Lu}[\p{L}'’-]*\s+){0,4}[A-Z]\.$/u.test(recipient)) return false;
+  if (action.index === 0) return true;
+
+  // "I emailed Alex J." is complete. "The email A. Smith sent" is not.
+  const subject = text.slice(0, action.index).trimEnd()
+    .replace(/\s+(?:has|have|had|will|would|can|could|must|should)$/i, "");
+  return /^(?:please|i|he|she|it|you|we|they|(?:the|our|your|their)\s+\p{L}+)$/iu.test(subject)
+    || /^(?!The$|An?$)\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,2}$/u.test(subject);
 }
 
 function continuesName(text: string, next: string): boolean {
