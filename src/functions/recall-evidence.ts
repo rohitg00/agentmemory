@@ -74,6 +74,14 @@ function rankSources(results: SearchResult[], query: string) {
   return { rows, weights };
 }
 
+function continuesName(text: string): boolean {
+  if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms|St)\.$/.test(text)) return true;
+  if (!/(?:^|\s)[A-Z]\.$/.test(text)) return false;
+  // Prefer keeping a possible middle initial with its surname unless the
+  // preceding word identifies a lettered label.
+  return !/\b(?:appendix|class|figure|grade|group|option|part|phase|plan|route|section|team|type|version)\s+[A-Z]\.$/i.test(text);
+}
+
 function passages(results: SearchResult[], query: string) {
   const { rows, weights } = rankSources(results, query);
   const first = [...rows].sort((a, b) => b.score - a.score)[0];
@@ -90,8 +98,8 @@ function passages(results: SearchResult[], query: string) {
       const start = index + segment.length - segment.trimStart().length;
       const end = index + segment.trimEnd().length;
       const prev = spans.at(-1);
-      const continues = prev && /(?:^|\s)(?:[A-Z]|Dr|Prof|Mrs?|Ms|St)\.$/.test(row.text.slice(prev.start, prev.end))
-        && !/\n\s*\n|\r\s*\r|\u2029/.test(original.slice(prev.end, start));
+      const continues = prev && !/\n\s*\n|\r\s*\r|\u2029/.test(original.slice(prev.end, start))
+        && continuesName(row.text.slice(prev.start, prev.end));
       if (end > row.text.length || (index + segment.length === scan.length && scan.length < original.length)) {
         if (continues) spans.pop();
         break;

@@ -4,9 +4,17 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { releaseAnchor } from "../website/scripts/source-meta.mjs";
 import { EVALUATION, evaluationProse } from "../website/lib/bench.js";
 
 describe("website metadata", () => {
+  it("links to the actual changelog heading with either date separator", () => {
+    const text = "## [Unreleased]\n\n## [0.9.31] — 2026-10-25\n\n## [0.9.30] - 2026-10-06";
+    expect(releaseAnchor(text, "0.9.31")).toBe("0931--2026-10-25");
+    expect(releaseAnchor(text, "0.9.30")).toBe("0930---2026-10-06");
+    expect(releaseAnchor(text, "0.9.3")).toBeUndefined();
+  });
+
   it("updates benchmark prose for changed coverage, failures and strict scores", () => {
     const data = structuredClone(EVALUATION);
     Object.assign(data.longmemeval.byAdapter["agentmemory-bm25-component"], {

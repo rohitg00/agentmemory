@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { collectRestEndpointsInDirectory } from "./skills/rest-endpoints.js";
 import { ESSENTIAL_TOOLS, getAllTools, V010_SLOTS_TOOLS } from "../src/mcp/tools-registry.js";
 import { renderReadmeDiagrams, type DiagramFacts } from "./readme-diagrams.js";
-import { sourceMeta, parseChangelog } from "../website/scripts/source-meta.mjs";
+import { sourceMeta, parseChangelog, releaseAnchor } from "../website/scripts/source-meta.mjs";
 import { renderOpenApi } from "./openapi.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -436,14 +436,14 @@ function main(): void {
   original.set(metaPath, read(metaPath));
   original.set(changelogPath, read(changelogPath));
   const meta = { ...JSON.parse(read(metaPath)), ...sourceMeta(nextState) };
-  const releases = parseChangelog(files.get("CHANGELOG.md") ?? read("CHANGELOG.md")).slice(0, 12);
+  const changelog = files.get("CHANGELOG.md") ?? read("CHANGELOG.md");
+  const releases = parseChangelog(changelog).slice(0, 12);
   const readme = files.get("README.md");
-  const latest = releases[0];
-  if (readme && latest?.version === version) {
-    const anchor = version.replaceAll(".", "") + "--" + latest.date;
+  const anchor = releaseAnchor(changelog, version);
+  if (readme && releases[0]?.version === version && anchor) {
     files.set("README.md", readme
       .replace(/^### What's new in \d+\.\d+\.\d+$/m, `### What's new in ${version}`)
-      .replace(/\[Upgrade notes and changes\]\(CHANGELOG\.md#[\d-]+\)/, `[Upgrade notes and changes](CHANGELOG.md#${anchor})`));
+      .replace(/\[Upgrade notes and changes\]\(CHANGELOG\.md#[^)]+\)/, `[Upgrade notes and changes](CHANGELOG.md#${anchor})`));
   }
   files.set(metaPath, JSON.stringify(meta, null, 2) + "\n");
   files.set(changelogPath, JSON.stringify(releases, null, 2) + "\n");

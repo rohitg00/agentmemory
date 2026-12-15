@@ -57,7 +57,15 @@ describe("evidence packets", () => {
       .toEqual([["mem_ok", prefix.length, lead + "."]]);
   });
 
-  it.each(["Dr.", "Prof.", "J. K."])("drops an incomplete claim after %s, preserving earlier evidence", async abbreviation => {
+  it.each(["Assigned to Plan A.", "Use Option B.", "See section C."])("keeps a complete label in %s before a long sentence", async quote => {
+    for (const size of [100, 4300]) {
+      const row = note("mem_ok", "Assignment", quote + " Next sentence " + "x".repeat(size) + ".");
+      expect((await buildEvidenceResponse([row], "Which plan or option?", 64)).evidence)
+        .toEqual([["mem_ok", 0, quote]]);
+    }
+  });
+
+  it.each(["Dr.", "Prof.", "J.", "J. K.", "Dana K."])("drops an incomplete claim after %s, preserving earlier evidence", async abbreviation => {
     const prefix = "Confirmed. X" + "x".repeat(3987) + ". ";
     const partial = note("mem_ok", "Approval", prefix + "Approved by " + abbreviation + " James ".repeat(100) + "Lee.");
     expect((await buildEvidenceResponse([partial], "Who approved?", 64)).evidence)
