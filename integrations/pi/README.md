@@ -1,5 +1,7 @@
 # AgentMemory for Pi
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs.
+
 Persistent memory shared with your other coding agents. Tested with Pi 1.4.0.
 
 ## Install

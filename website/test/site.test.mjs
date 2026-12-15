@@ -256,7 +256,51 @@ describe("tool comparisons", () => {
     }
   });
 
-  test("the first comparison is measured, including cases where fewer results reverse the order", async () => {
+  test("the benchmark headline matches all six original-order results", async () => {
+    const path = "/retrieval-0.9.37.json";
+    const report = await accept(path, "application/json").then(r => r.json());
+    assert.equal(report.peerDate, comparison.date);
+    assert.equal(report.peerRevision, comparison.revision);
+    assert.deepEqual(report.datasets.map(d => d.name), [hotpot.name, locomo.name]);
+    const [home, vs, page, md, full, index] = await Promise.all([
+      accept("/", "text/html"), accept("/vs", "text/html"), accept("/benchmarks", "text/html"),
+      accept("/benchmarks", "text/markdown"), get("/llms-full.txt"), get("/llms.txt"),
+    ].map(async res => (await res).text()));
+    const teaser = home.match(/<section id="benchmarks"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const board = html => text(html.match(/<section id="retrieval"[\s\S]*?<\/section>/)?.[0] ?? "");
+    assert.ok(home.includes('href="/benchmarks#retrieval"'));
+    assert.match(text(teaser), /First on HotpotQA and LoCoMo in local tests/);
+    assert.match(text(teaser), /30 more HotpotQA questions and 64 more LoCoMo questions/);
+    assert.match(text(page), /LoCoMo is the only one with a cross-tool comparison/);
+    assert.match(text(teaser), /archived local runs/);
+    for (const doc of [md, full, index]) {
+      assert.ok(doc.includes(SITE + path));
+      assert.match(doc, /six local comparisons on HotpotQA and LoCoMo/);
+      assert.match(doc, /three cutoffs on each of two datasets/);
+      assert.match(doc, /archived runs/);
+    }
+    assert.equal(jsonLd(page).find(entry => entry["@type"] === "Dataset").distribution.contentUrl, SITE + path);
+    const keys = { Mem0: "mem0", "Supermemory Local": "supermemory", LangGraph: "langgraph", Hindsight: "hindsight", "SQLite FTS5": "sqlite" };
+    for (const [i, { n, rows }] of report.datasets.entries()) {
+      const all = [hotpot, locomo][i].views.find(v => v.id === "all");
+      assert.equal(n, all.n);
+      assert.deepEqual(rows.map(row => row.tool), ["AgentMemory", ...Object.keys(keys), "AgentMemory 0.9.36"]);
+      for (const row of rows) {
+        for (const cutoff of ["five", "short", "long"]) {
+          const hits = row[cutoff];
+          assert.ok(Number.isInteger(hits) && hits >= 0 && hits <= n);
+          if (row !== rows[0]) assert.ok(hits < rows[0][cutoff], row.tool);
+          assert.equal(row.archived, row.tool in keys);
+          if (row.archived) assert.equal(hits, all.original[cutoff][keys[row.tool]].hits);
+          const value = Number((100 * hits / n).toFixed(2)) + "%";
+          for (const doc of [board(vs), board(page), md, full]) assert.ok(doc.includes(value), row.tool + " " + cutoff);
+          if (cutoff === "short") assert.ok(text(teaser).includes(value));
+        }
+      }
+    }
+  });
+
+  test("the earlier comparison stays available, including cases where fewer results reverse the order", async () => {
     const [all] = locomo.views;
     const { short, long, five } = all.original;
     assert.equal(all.n, 1531);
@@ -276,15 +320,6 @@ describe("tool comparisons", () => {
     assert.match(chart, /Featured run/);
     assert.match(chart, /140.*110/);
     assert.ok(html.includes('href="/vs/mem0#locomo/all/long/hybrid/original/mem0"'));
-    const home = await accept("/", "text/html").then((r) => r.text());
-    const teaser = home.match(/<section id="benchmarks"[\s\S]*?<\/section>/)?.[0] ?? "";
-    assert.ok(teaser.includes('href="/vs#locomo/all/long/hybrid/original/mem0"'));
-    assert.ok(teaser.includes('href="/vs#hotpot/all/long/lexical/reranked/mem0"'));
-    assert.match(text(teaser), /questions\. That’s 30 more than Mem0/);
-    assert.match(text(teaser), /experimental BGE/i);
-    assert.ok(text(teaser).includes((long.hybrid.hits / all.n * 100).toFixed(2) + "%"));
-    const hp = hotpot.views[0];
-    assert.ok(text(teaser).includes((hp.reranked.long.lexical.hits / hp.n * 100).toFixed(2) + "%"));
     assert.match(html, /href="\/comparison-runs.json"/);
     assert.ok(html.indexOf("Evidence coverage") < html.indexOf("Compare features"));
     for (const type of ["text/html", "text/markdown"]) {
@@ -310,7 +345,14 @@ describe("tool comparisons", () => {
       const res = await accept(`/vs/${slug}`, "text/html");
       assert.equal(res.status, 200);
       const html = await res.text();
-      const table = html.slice(html.indexOf("<table"), html.indexOf("</table>"));
+      const table = html.match(/<table\b[^>]*id="feature-comparison"[\s\S]*?<\/table>/)?.[0] ?? "";
+      const measured = html.match(/<section id="retrieval"[\s\S]*?<\/section>/)?.[0];
+      assert.equal(Boolean(measured), peers.includes(slug), slug);
+      if (measured) {
+        const names = [...measured.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map(m => m[1]);
+        const peer = { mem0: "Mem0", supermemory: "Supermemory Local", hindsight: "Hindsight", langgraph: "LangGraph" }[slug];
+        assert.deepEqual(names, ["AgentMemory", peer, "AgentMemory", peer]);
+      }
       assert.match(text(table), /When to choose/);
       assert.match(table, /<table[^>]*role="table"/);
       assert.equal((table.match(/role="row"/g) || []).length, 9);
@@ -392,7 +434,8 @@ describe("benchmark explorer", () => {
     assert.deepEqual(names(localReaders), ["Qwen3 0.6B", "Qwen3 1.7B"]);
     assert.equal(earlier.n, 200);
     assert.deepEqual(names(earlier.readers), Object.keys(rates).sort());
-    const tables = html.replace(/<!--[\s\S]*?-->/g, "").match(/<table\b[\s\S]*?<\/table>/g) ?? [];
+    const studyHtml = html.match(/<section id="multi-hop"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const tables = studyHtml.replace(/<!--[\s\S]*?-->/g, "").match(/<table\b[\s\S]*?<\/table>/g) ?? [];
     function checkTable(count, expected) {
       const table = tables.find((t) => text(t).includes(`${count} questions`));
       assert.ok(table, `reader table for ${count} questions`);

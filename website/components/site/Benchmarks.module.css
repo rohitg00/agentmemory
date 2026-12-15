@@ -239,8 +239,7 @@
 .study:hover b { color: var(--accent-ink); }
 .preview .note { font-size: .8125rem; line-height: 1.55; margin: 14px 0 0; text-wrap: pretty; }
 .preview .featured { font-size: var(--t-16); }
-.featured thead a { color: var(--ink); }
-.featured thead a span { color: var(--accent-ink); }
+.note a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .more { border-bottom: 1px solid var(--line); margin-top: var(--s-5); }
 .more summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--t-14); min-height: 48px; cursor: pointer; list-style: none; }
 .more summary::-webkit-details-marker { display: none; }
@@ -291,6 +290,7 @@
   .verdict { font-size: var(--t-20); }
   .comparison { font-size: .8125rem; }
   .preview .featured { font-size: .875rem; }
+  .featured thead th + th { padding-left: 8px; }
   .toggle { max-width: 100%; }
   .toggle button { height: auto; min-height: 40px; padding: 4px 8px; }
 }

@@ -5,10 +5,13 @@ import { AGENTMEMORY, COMPETITORS, ROWS, getCompetitor } from "@/lib/compare";
 import { pageMetadata } from "@/lib/seo";
 import { ComparisonPage } from "../ComparisonPage";
 import { Coverage } from "../Coverage";
-import { hasLocalRun } from "../scores";
+import { Retrieval } from "@/components/site/Retrieval";
+import { hasLocalRun, labels, type Peer } from "../scores";
 import { PublishedRun } from "../PublishedRun";
 import { FactLink } from "../FactLink";
 import s from "../vs.module.css";
+
+const peerName = (slug: Peer) => slug === "supermemory" ? "Supermemory Local" : labels[slug];
 
 export function generateStaticParams() {
   return COMPETITORS.map(({ slug }) => ({ slug }));
@@ -19,7 +22,10 @@ type Props = { params: Promise<{ slug: string }> };
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const c = getCompetitor((await params).slug);
   if (!c) return {};
-  return pageMetadata({ path: `/vs/${c.slug}`, title: `agentmemory vs ${c.name}`, description: c.scenario });
+  const description = hasLocalRun(c.slug)
+    ? `AgentMemory led the archived ${peerName(c.slug)} run at all three retrieval cutoffs on HotpotQA and LoCoMo. Compare evidence coverage and setup.`
+    : c.scenario;
+  return pageMetadata({ path: `/vs/${c.slug}`, title: `AgentMemory vs ${c.name}`, description });
 }
 
 export default async function Page({ params }: Props) {
@@ -34,7 +40,11 @@ export default async function Page({ params }: Props) {
           <p>{c.scenario}</p>
         </header>
         {hasLocalRun(c.slug) ? (
-          <Coverage peer={c.slug} />
+          <>
+            <Retrieval peer={peerName(c.slug)} />
+            <h2 className={s.archive}>Earlier runs · 12 Dec 2026</h2>
+            <Coverage peer={c.slug} />
+          </>
         ) : (
           <p className={s.unmeasured}>We haven’t run {c.name} on our local test sets. <Link href="/vs">See measured comparisons</Link></p>
         )}

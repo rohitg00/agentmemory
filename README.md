@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <strong>Persistent memory across your agents.</strong><br/>
+  <strong>AgentMemory gives AI agents persistent, local-first memory.</strong><br/>
   Save a decision in Claude Code and recall it in Codex. Your project history stays on your machine by default.
 </p>
 
@@ -37,10 +37,13 @@
 ---
 
 <p align="center">
-  <strong>How much evidence fits in 200 tokens?</strong><br/>
-  In an opt-in HotpotQA test, AgentMemory selected every supporting sentence within that budget for <strong>369 of 450 questions (82%)</strong>.<br/>
-  <a href="https://www.agent-memory.dev/benchmarks#multi-hop">Explore the results</a> ·
-  <a href="docs/benchmarks/2026-12-14-multi-hop-evidence.md">Read the study</a>
+  <strong>First in all six local retrieval comparisons on HotpotQA and LoCoMo</strong><br/>
+  At 400 tokens, AgentMemory found every supporting sentence for <strong>175 of 200</strong> HotpotQA questions.
+  The next highest score was Mem0’s <strong>145 of 200</strong>.<br/>
+  <sub>0.9.37 candidate · Archived local peer runs · Retrieval only</sub><br/>
+  <a href="#benchmarks">Compare all six results</a> ·
+  <a href="docs/benchmarks/2026-12-15-retrieval.md">Read the method</a> ·
+  <a href="https://www.agent-memory.dev/benchmarks#retrieval">Explore benchmarks</a>
 </p>
 
 <details>
@@ -416,7 +419,23 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
-[Explore benchmarks](https://www.agent-memory.dev/benchmarks) or [run the suites from source](docs/benchmarks/README.md).
+### Which agent memory tools retrieved the most evidence?
+
+**AgentMemory ranked first at all three cutoffs on both datasets.** At 400 tokens it covered 30 more HotpotQA questions and 64 more LoCoMo questions than Mem0. At 1,200 tokens the HotpotQA lead narrowed to one question.
+
+| Tool | HotpotQA top 5 | 400 tokens | 1,200 tokens | LoCoMo top 5 | 400 tokens | 1,200 tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **AgentMemory 0.9.37** | **94%** | **87.5%** | **96.5%** | **56.11%** | **63.88%** | **74%** |
+| Mem0 | 85% | 72.5% | 96% | 53.69% | 59.7% | 70.61% |
+| Supermemory Local | 76% | 66.5% | 91% | 44.42% | 55.52% | 67.6% |
+| LangGraph | 79% | 69% | 94% | 43.83% | 54.41% | 68.91% |
+| Hindsight | 61% | 39.5% | 91.5% | 22.86% | 36.25% | 62.18% |
+| SQLite FTS5 | 73.5% | 55.5% | 91.5% | 42.78% | 50.16% | 61.33% |
+| AgentMemory 0.9.36 | 71.5% | 59% | 90% | 49.51% | 57.54% | 69.63% |
+
+Each score counts questions with every required sentence or conversation turn in the retrieved text. We reran the 0.9.37 candidate and 0.9.36 on 15 December 2026. The other rows come from archived local runs on 12 December. These samples informed development. The comparison measures retrieval only.
+
+[Counts, configurations and limitations](docs/benchmarks/2026-12-15-retrieval.md) · [Download the data](website/public/retrieval-0.9.37.json) · [Explore all eight suites](https://www.agent-memory.dev/benchmarks#suites) · [Reproduce the evaluations](docs/benchmarks/README.md)
 
 ### HotpotQA with 200 tokens of evidence
 
@@ -436,7 +455,7 @@ With short instructions, **Qwen3 1.7B** matched 204 of 450 answers at 128 eviden
 
 On a [separate 200-question sample](docs/benchmarks/2026-12-14-multi-hop-evidence.md#earlier-budget-test-on-200-different-questions), GPT-4.1 mini matched 121 answers at 128 tokens and 122 at 200. Estimated reader API cost rose from $0.09 to $0.12 per 1,000 questions at the rates used for the run. [Check the cost assumptions](docs/benchmarks/2026-12-14-multi-hop-evidence.md#estimated-api-cost-per-1000-questions).
 
-### LongMemEval-S without a model API
+### Earlier LongMemEval-S comparison with grep
 
 | LongMemEval-S, top 5 distinct sessions | AgentMemory BM25 | grep baseline |
 |---|---:|---:|

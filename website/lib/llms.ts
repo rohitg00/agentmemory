@@ -1,4 +1,5 @@
 import "server-only";
+import { comparisonSummary, reportPath, retrievalMarkdown } from "./retrieval";
 import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
 import { COMPETITORS } from "./compare";
@@ -32,6 +33,7 @@ const WORKSPACE = `For [private and team workspaces](${REPO_URL}/blob/main/docs/
 const SUMMARY =
   "agentmemory is open-source persistent memory for AI agents. Save project decisions and recall them across sessions over MCP or HTTP. The server runs locally by default without an account or a model key. You can also host it on your infrastructure for cloud agents. It is licensed Apache-2.0.";
 
+const comparison = comparisonSummary + " [Results](" + SITE_URL + "/benchmarks#retrieval) · [Counts and revisions](" + SITE_URL + reportPath + ").";
 const { primary, readerTokens } = study;
 const coverage = primary.budgets.find((b) => b.tokens === readerTokens)!;
 const multiHop = [
@@ -49,6 +51,8 @@ const multiHop = [
 export function benchmarkMarkdown(): string {
   return [
     "# AgentMemory benchmarks",
+    "",
+    retrievalMarkdown(SITE_URL),
     "",
     multiHop,
     "",
@@ -84,6 +88,8 @@ export function llmsTxt(): string {
     "# agentmemory",
     "",
     `> ${SUMMARY}`,
+    "",
+    comparison,
     "",
     `Current version: ${m.version}. Install: \`${INSTALL_CMD}\`.`,
     "",
@@ -172,6 +178,8 @@ export function llmsFullTxt(): string {
     "",
     SUMMARY,
     "",
+    comparison,
+    "",
     `Version ${m.version}. ${m.skills} skills, ${m.hooks} capture hooks, ${m.restEndpoints} REST endpoints, ${m.testCases} test cases in the suite. Website: ${SITE_URL}. Source: ${REPO_URL}.`,
     "",
     "## Install",
@@ -226,7 +234,9 @@ export function llmsFullTxt(): string {
     "- The MCP shim waits 190 s for proxied calls, past the 180 s server limit, so long consolidate and reflect calls finish (0.9.33).",
     "- Summaries are incremental, and graph enrichment has a 500 ms budget before keyword and vector results return without it (0.9.31).",
     "",
-    "## Benchmarks",
+    retrievalMarkdown(SITE_URL),
+    "",
+    "## Benchmark studies",
     "",
     multiHop,
     "",

@@ -1,3 +1,4 @@
+.archive { font-size: var(--t-20); margin-bottom: var(--s-4); }
 .overlap { width: clamp(146px, 15vw, 212px); }
 .features { padding-top: var(--s-7); scroll-margin-top: -24px; }
 .features h2 { font-size: var(--t-31); letter-spacing: var(--track-display); }

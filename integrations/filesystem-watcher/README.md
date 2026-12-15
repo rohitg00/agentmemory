@@ -1,5 +1,7 @@
 # @agentmemory/fs-watcher
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs.
+
 Filesystem connector for agentmemory. Watches one or more directories and emits an observation to the running agentmemory server every time a file changes.
 
 Part of the data-source-connectors effort tracked in issue #62.

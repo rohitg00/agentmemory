@@ -22,11 +22,14 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  color: var(--muted);
-  font-size: .8125rem;
+  color: var(--ink-2);
+  font-size: clamp(.8125rem, 3.25cqi, .9375rem);
+  font-weight: 540;
+  line-height: 1.4;
+  text-wrap: balance;
 }
 
-.release span:first-child {
+.release > span:first-child {
   color: var(--accent-ink);
   padding: 3px 7px;
   border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
@@ -34,6 +37,8 @@
   background: var(--accent-soft);
   font-size: .75rem;
 }
+
+.release span[aria-hidden] { color: var(--accent-ink); }
 
 .copy h1 {
   font-size: min(11.15cqi, 4.875rem);

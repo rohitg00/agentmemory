@@ -23,8 +23,12 @@
 
 .hero h1 {
   margin: 10px 0 14px;
-  text-wrap: initial;
+  text-wrap: balance;
+  max-width: 14ch;
 }
+
+.scope { margin: 0 0 var(--s-4); font-size: var(--t-14); line-height: 1.5; color: var(--quiet); text-wrap: pretty; }
+.hero a, .scope a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 
 .hero p {
   color: var(--quiet);

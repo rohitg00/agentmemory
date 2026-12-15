@@ -27,6 +27,11 @@
 </p>
 
 <p align="center">
+  <a href="../docs/benchmarks/2026-12-15-retrieval.md"><strong>在 HotpotQA 與 LoCoMo 的六項檢索比較中，AgentMemory 的證據涵蓋率都高於其他工具先前儲存的本機測試結果。</strong></a><br/>
+  <sub dir="ltr">AgentMemory 0.9.37 (6b6f8a00) · HotpotQA 175/200 · LoCoMo 978/1,531 · 400 tokens · 2026-12-15</sub>
+</p>
+
+<p align="center">
   <a href="../README.md">🇬🇧 English</a> •
   <a href="README.zh-CN.md">🇨🇳 简体中文</a> •
   <a href="README.zh-TW.md">🇹🇼 繁體中文</a> •

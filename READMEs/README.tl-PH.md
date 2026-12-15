@@ -27,6 +27,11 @@
 </p>
 
 <p align="center">
+  <a href="../docs/benchmarks/2026-12-15-retrieval.md"><strong>Nanguna ang AgentMemory sa lahat ng anim na paghahambing ng paghahanap ng impormasyon sa HotpotQA at LoCoMo gamit ang mga nakaarkibong lokal na resulta.</strong></a><br/>
+  <sub dir="ltr">AgentMemory 0.9.37 (6b6f8a00) · HotpotQA 175/200 · LoCoMo 978/1,531 · 400 tokens · 2026-12-15</sub>
+</p>
+
+<p align="center">
   <a href="../README.md">🇬🇧 English</a> •
   <a href="README.zh-CN.md">🇨🇳 简体中文</a> •
   <a href="README.zh-TW.md">🇹🇼 繁體中文</a> •

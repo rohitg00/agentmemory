@@ -27,6 +27,11 @@
 </p>
 
 <p align="center">
+  <a href="../docs/benchmarks/2026-12-15-retrieval.md"><strong>AgentMemory menempati peringkat pertama dalam keenam perbandingan pencarian informasi di HotpotQA dan LoCoMo dengan hasil pengujian lokal yang diarsipkan.</strong></a><br/>
+  <sub dir="ltr">AgentMemory 0.9.37 (6b6f8a00) · HotpotQA 175/200 · LoCoMo 978/1,531 · 400 tokens · 2026-12-15</sub>
+</p>
+
+<p align="center">
   <a href="../README.md">🇬🇧 English</a> •
   <a href="README.zh-CN.md">🇨🇳 简体中文</a> •
   <a href="README.zh-TW.md">🇹🇼 繁體中文</a> •

@@ -1,14 +1,15 @@
 import type { Metadata } from "next";
 
+export const SITE_TITLE = "AgentMemory | #1 in local HotpotQA and LoCoMo retrieval tests";
 export const SITE_DESCRIPTION =
-  "Persistent memory for AI coding agents. agentmemory captures what your agent did, keeps it on your machine, and hands the right context back in the next session. Open source, Apache-2.0.";
+  "Open-source AI agent memory. AgentMemory led on HotpotQA and LoCoMo at three cutoffs against archived local runs of Mem0, Supermemory Local and Hindsight.";
 
 const HOME_IMAGE = {
   url: "/opengraph-image",
   width: 1200,
   height: 630,
   type: "image/png",
-  alt: "agentmemory: memory that outlives the session",
+  alt: SITE_TITLE,
 };
 
 function ogCardUrl(card: { eyebrow: string; title: string; description?: string }): string {
@@ -19,7 +20,7 @@ function ogCardUrl(card: { eyebrow: string; title: string; description?: string 
 
 export function homeOpenGraph(): NonNullable<Metadata["openGraph"]> {
   return {
-    title: "agentmemory",
+    title: SITE_TITLE,
     description: SITE_DESCRIPTION,
     type: "website",
     url: "/",

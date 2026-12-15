@@ -1,5 +1,7 @@
 # Hand a decision from Python to Go to Rust
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](../../docs/benchmarks/2026-12-15-retrieval.md) on HotpotQA and LoCoMo against archived peer runs.
+
 A Python agent records a decision before it stops. After AgentMemory restarts, a Go service can search for the decision and a Rust tool can read the next step. Within the project, only the memory ID needs to travel between the two readers.
 
 Each example is a separate process that registers a function with the [iii engine](https://github.com/iii-hq/iii). The engine is written in Rust. It routes calls by namespace and function name, so each worker can use its own language and dependencies. The bundled TypeScript worker still runs on Node.js and owns the `mem::*` operations. All three examples use that worker's search index, persistence and deletion rules.

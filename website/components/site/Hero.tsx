@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, SKILLS_CMD, src } from "@/lib/site";
+import { AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, SKILLS_CMD } from "@/lib/site";
 import { getProjectMeta } from "@/lib/meta";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
@@ -14,10 +14,10 @@ export function Hero() {
     <section className={s.hero}>
       <div className={`wrap ${s.grid}`}>
         <div className={s.copy}>
-          <a className={s.release} href={src.releases} target="_blank" rel="noreferrer">
-            <span className="mono">v{meta.version}</span>
-            <span>Open source · Apache 2.0</span>
-          </a>
+          <Link className={s.release} href="/benchmarks#retrieval">
+            <span className="mono">#1</span>
+            <span>in local retrieval on HotpotQA and LoCoMo <span aria-hidden="true">↗</span></span>
+          </Link>
           <h1>persistent memory <br />across your agents<span>.</span></h1>
           <p className={s.lede}>
             Start in Claude Code. Continue in Codex. Review the change in Grok Build. Your project decisions and fixes stay on your machine, ready for the next agent.

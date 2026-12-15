@@ -27,6 +27,11 @@
 </p>
 
 <p align="center">
+  <a href="../docs/benchmarks/2026-12-15-retrieval.md"><strong>HotpotQA와 LoCoMo에서 각 도구의 기존 로컬 실행 결과와 비교했을 때 AgentMemory는 여섯 가지 검색 조건 모두에서 1위를 기록했습니다.</strong></a><br/>
+  <sub dir="ltr">AgentMemory 0.9.37 (6b6f8a00) · HotpotQA 175/200 · LoCoMo 978/1,531 · 400 tokens · 2026-12-15</sub>
+</p>
+
+<p align="center">
   <a href="../README.md">🇬🇧 English</a> •
   <a href="README.zh-CN.md">🇨🇳 简体中文</a> •
   <a href="README.zh-TW.md">🇹🇼 繁體中文</a> •
