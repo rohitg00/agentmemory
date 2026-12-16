@@ -72,6 +72,30 @@ def _workspace(cwd: str | Path | None, *, local: bool, home: Path) -> tuple[str,
     return str(home), True
 
 
+def _compression_lineage(home: Path, session_id: str) -> tuple[str, ...]:
+    """Only compression ancestors belong to this conversation, never forks or later continuations."""
+    db = home / "state.db"
+    try:
+        db.stat()
+    except FileNotFoundError:
+        return (session_id,)
+    try:
+        from persistence_assembly import open_persistence_reader
+    except ModuleNotFoundError as error:
+        if error.name != "persistence_assembly":
+            raise
+        # Hermes 0.21 predates the persistence interface.
+        from hermes_state import SessionDB
+        with SessionDB(db_path=db, read_only=True) as store:
+            chain = store.get_compression_lineage(session_id)
+    else:
+        with open_persistence_reader(home) as store:
+            chain = store.lineage.lineage(session_id)
+    if not chain:
+        return (session_id,)
+    return tuple(chain[:chain.index(session_id) + 1])
+
+
 def _repository_root(cwd: str, top: str, git_dir: str, common_dir: str) -> str:
     """A linked worktree is named by the main checkout owning the shared .git;
     bare repos and submodules keep the toplevel."""
@@ -205,7 +229,7 @@ class _NoRedirect(HTTPRedirectHandler):
 urlopen = build_opener(_NoRedirect()).open
 
 
-def _api(base: str, path: str, body: dict | None = None, method: str = "POST", secret: str | None = None, *, timeout: float = TIMEOUT) -> dict:
+def _api(base: str, path: str, body: dict | None = None, method: str = "POST", secret: str | None = None) -> dict:
     if not _validate_url(base):
         return {"success": False, "errorCode": "invalid_url", "error": URL_ERROR}
     headers = {"Content-Type": "application/json"}
@@ -215,7 +239,7 @@ def _api(base: str, path: str, body: dict | None = None, method: str = "POST", s
     data = json.dumps(body).encode() if body is not None else None
     req = Request(f"{base.rstrip('/')}/agentmemory/{path}", data=data, headers=headers, method=method)
     try:
-        with urlopen(req, timeout=timeout) as resp:
+        with urlopen(req, timeout=TIMEOUT) as resp:
             result = json.loads(resp.read().decode())
             if not isinstance(result, dict):
                 raise ValueError("expected an object")
@@ -298,41 +322,28 @@ class AgentMemoryProvider(MemoryProvider):
 
     def _load_workspaces(self, candidates: dict[str, tuple[str, str] | None]) -> None:
         base, secret = self._bound_configuration()
-        query = {"agentId": self._agent_id, "limit": "100"}
+        query = {"agentId": self._agent_id}
         if len(candidates) == 1:
-            query.update(q=next(iter(candidates)), limit="1")
+            query["q"] = next(iter(candidates))
 
-        # The server scans the session store for each query. For a long absence
-        # read pages for this identity once, matching only exact scoped IDs.
-        deadline = time.monotonic() + TIMEOUT
-        cursors: set[str] = set()
+        # A concurrent session/start changes the sort key. Read one snapshot
+        # so a returning session cannot move behind an already-consumed cursor.
+        result = _api(base, f"sessions?{urlencode(query)}", method="GET", secret=secret)
+        rows = result.get("sessions")
         error = "AgentMemory could not verify the gateway session workspace. Check the server and retry."
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RuntimeError("AgentMemory timed out verifying the gateway session workspace.")
-            result = _api(base, f"sessions?{urlencode(query)}", method="GET", secret=secret, timeout=remaining)
-            rows = result.get("sessions")
-            if result.get("success") is False or result.get("error") or not isinstance(rows, list):
+        if result.get("success") is False or result.get("error") or not isinstance(rows, list) or result.get("nextCursor") is not None:
+            raise RuntimeError(error)
+        for row in rows:
+            if not isinstance(row, dict) or row.get("agentId") != self._agent_id or not isinstance(row.get("id"), str):
                 raise RuntimeError(error)
-            for row in rows:
-                if not isinstance(row, dict) or row.get("agentId") != self._agent_id or not isinstance(row.get("id"), str):
+            key = row["id"]
+            if key not in candidates:
+                if "q" in query:
                     raise RuntimeError(error)
-                key = row["id"]
-                if key not in candidates:
-                    if "q" in query:
-                        raise RuntimeError(error)
-                    continue
-                if not all(isinstance(row.get(k), str) and row[k].strip() for k in ("cwd", "project")):
-                    raise RuntimeError(error)
-                candidates[key] = (row["cwd"], row["project"])
-            cursor = result.get("nextCursor")
-            if cursor is None:
-                return
-            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                continue
+            if candidates[key] is not None or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("cwd", "project")):
                 raise RuntimeError(error)
-            cursors.add(cursor)
-            query["cursor"] = cursor
+            candidates[key] = (row["cwd"], row["project"])
 
     def _workspace_for(self, session_id: str) -> tuple[str, str]:
         if not self._check_resume or not self._agent_id:
@@ -354,7 +365,16 @@ class AgentMemoryProvider(MemoryProvider):
                 if scoped_id in pending:
                     raise RuntimeError("AgentMemory cannot resolve a cycle in the gateway's session history.")
                 pending[scoped_id] = None
-                session_id = self._compression_parents.get(session_id, "")
+                if session_id not in self._compression_parents:
+                    self._bound_configuration()
+                    try:
+                        chain = _compression_lineage(self._hermes_home, session_id)
+                    except Exception as error:
+                        raise RuntimeError("AgentMemory could not read Hermes compression history. Retry this turn.") from error
+                    self._compression_parents.setdefault(chain[0], "")
+                    for parent, child in zip(chain, chain[1:]):
+                        self._compression_parents.setdefault(child, parent)
+                session_id = self._compression_parents[session_id]
             if pending:
                 self._load_workspaces(pending)
                 # Apply older bindings first so each child's own workspace wins.
@@ -556,10 +576,7 @@ class AgentMemoryProvider(MemoryProvider):
         key = "content" if name == "memory_save" else "query"
         if not isinstance(args.get(key), str) or not args[key].strip():
             return json.dumps({"success": False, "error": f"{key} must be a non-empty string."})
-        try:
-            payload = {key: args[key], "project": self._project, "agentId": self._agent_id}
-        except RuntimeError as error:
-            return json.dumps({"success": False, "errorCode": "workspace_unavailable", "error": str(error)})
+        payload = {key: args[key], "agentId": self._agent_id}
         for field in ("project", "agentId"):
             if field in args:
                 if not isinstance(args[field], str) or not args[field].strip():
@@ -591,6 +608,11 @@ class AgentMemoryProvider(MemoryProvider):
                 payload["targetLayer"] = args["targetLayer"]
             payload["includeLessons"] = False
             path = "search" if name == "memory_recall" else "smart-search"
+        if "project" not in payload:
+            try:
+                payload["project"] = self._project
+            except RuntimeError as error:
+                return json.dumps({"success": False, "errorCode": "workspace_unavailable", "error": str(error)})
         return json.dumps(self._request(path, payload))
 
     def sync_turn(self, user: str, assistant: str, **kwargs: Any) -> None:

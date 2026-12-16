@@ -66,7 +66,7 @@ The default `agentId` is a deterministic hash of the canonical Hermes home and t
 
 Hermes supplies the workspace as `cwd` when available. Otherwise the provider uses the session or terminal workspace, including the profile's absolute `terminal.cwd` and the local terminal's default home directory. A gateway with no identifiable workspace falls back to the profile home.
 
-By default, if Hermes returns the gateway's launch directory and the workspace is ambiguous, the provider checks the saved session before resuming. It reuses the project and path only when both the session ID and the active `agentId` match. A failed lookup stops the operation.
+By default, if Hermes returns the gateway's launch directory and the workspace is ambiguous, the provider checks the saved session before resuming. It reuses the project and path only when both the session ID and the active `agentId` match. A failed lookup stops operations that need the default project. A tool call with an explicit `project` skips workspace discovery and still checks the active profile, endpoint and author.
 
 - Setting `AGENTMEMORY_PROJECT_NAME` pins the project and skips this lookup. Resuming can replace the stored `cwd` with the current path, including the profile home.
 - Setting `AGENTMEMORY_AGENT_ID` gives gateway authors a shared identity. Authors in the same profile and session can then reuse the same saved workspace. Leave it unset for per-author isolation.
@@ -84,7 +84,7 @@ The names below are Hermes memory provider methods, not plugin hooks. The provid
 - `system_prompt_block` supplies static tool guidance. Recalled content enters through `prefetch` with project and identity filters.
 - `on_turn_start` records the current author in context-local state.
 - `sync_turn` captures conversation text through Hermes's serialized background worker.
-- `on_session_switch` ends the previous session and binds later writes to the new session. When Hermes compresses a conversation, the child inherits the active identity's workspace unless it has an explicit or previously saved workspace of its own.
+- `on_session_switch` ends the previous session and binds later writes to the new session. When Hermes compresses a conversation, the child inherits the active identity's workspace unless it has an explicit or previously saved workspace of its own. After a gateway restart, the provider can recover an absent author's previous workspace from the compression history in the active Hermes profile. It reads that history through Hermes in read-only mode. Resets and branches start separately.
 - `on_session_end` completes the current session; failed completion requests remain retryable.
 - `on_pre_compress` returns bounded, scoped recall without changing the transcript.
 - `on_memory_write` mirrors native add and replacement content.
