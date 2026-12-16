@@ -956,6 +956,23 @@ class ProviderContract(unittest.TestCase):
             self.assertEqual(result['errorCode'], 'workspace_unavailable')
             self.assertEqual(api.call_count, 4)
 
+    def test_gateway_ignores_quoted_session_ids_in_other_prompts(self):
+        provider = self.provider()
+        provider.initialize('existing', platform='telegram', user_id='alice', cwd='/billing')
+        session = provider._session_payload()
+        row = dict(session, id=session['sessionId'])
+        quoted = {'id': 'other', 'agentId': row['agentId'], 'firstPrompt': 'Continue ' + row['id']}
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            for rows in ([quoted, row], [row, quoted], [quoted]):
+                with self.subTest(rows=rows), patch.object(self.module, '_api', return_value={'sessions': rows}) as request:
+                    provider.initialize('existing', platform='telegram', user_id='alice', resumed=True)
+                    self.assertIn('q=' + row['id'], request.call_args_list[0].args[1])
+                    self.assertEqual(request.call_args.args[1], 'session/start')
+                    expected = session['project'] if row in rows else provider._hermes_home.name
+                    self.assertEqual(request.call_args.args[2]['project'], expected)
+
     def test_ambiguous_gateway_rejects_unverified_session_before_any_write(self):
         provider = self.provider()
         config = types.ModuleType('hermes_cli.config')
@@ -964,7 +981,7 @@ class ProviderContract(unittest.TestCase):
         row = dict(provider._session_payload(), id=provider._scoped_session_id())
         with patch.dict(sys.modules, {'hermes_cli.config': config}):
             for result in [
-                {}, {'sessions': [None]}, {'sessions': [dict(row, id='other')]},
+                {}, {'sessions': [None]}, {'sessions': [dict(row, id='')]}, {'sessions': [row, row]},
                 {'sessions': [dict(row, agentId='other')]}, {'sessions': [dict(row, project='')]},
                 {'success': False, 'sessions': [], 'errorCode': 'authentication'},
             ]:

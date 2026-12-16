@@ -337,9 +337,10 @@ class AgentMemoryProvider(MemoryProvider):
             if not isinstance(row, dict) or row.get("agentId") != self._agent_id or not isinstance(row.get("id"), str):
                 raise RuntimeError(error)
             key = row["id"]
+            if not key.strip():
+                raise RuntimeError(error)
+            # The server also searches prompt text, paths and project names.
             if key not in candidates:
-                if "q" in query:
-                    raise RuntimeError(error)
                 continue
             if candidates[key] is not None or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("cwd", "project")):
                 raise RuntimeError(error)
