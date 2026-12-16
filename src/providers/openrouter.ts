@@ -75,10 +75,11 @@ function includeReasoning(): boolean | undefined {
 
 // Some endpoints put the requested XML in a reasoning field. Never use
 // free-form reasoning, or extract a possible draft from surrounding prose.
-function recoverStructuredAnswer(choice: Choice | undefined, systemPrompt: string): void {
+function recoverStructuredAnswer(choice: Choice | undefined, systemPrompt: string): string | undefined {
   const message = choice?.message;
   if (!message || message.content?.trim() || message.refusal ||
       (choice.finish_reason != null && choice.finish_reason !== "stop")) return;
+  let invalidDraft = false;
   for (const field of [message.reasoning, message.reasoning_content]) {
     if (typeof field !== "string") continue;
     const xml = field.trim();
@@ -91,10 +92,12 @@ function recoverStructuredAnswer(choice: Choice | undefined, systemPrompt: strin
       ? CompressOutputSchema.safeParse(parseCompressionXml(xml)).success
       : SummaryOutputSchema.shape.title.safeParse(getXmlTag(xml, "title")).success &&
         SummaryOutputSchema.shape.narrative.safeParse(getXmlTag(xml, "narrative")).success;
-    if (!complete) continue;
-    message.content = xml;
-    return;
+    if (complete) return xml;
+    invalidDraft = true;
   }
+  // Let the next provider try first. At the end of the chain an empty result
+  // requests a corrective prompt without passing the draft to the caller.
+  if (invalidDraft && !llmFallbackPending()) return "";
 }
 
 export class OpenRouterProvider implements MemoryProvider {
@@ -142,12 +145,13 @@ export class OpenRouterProvider implements MemoryProvider {
     userPrompt: string,
   ): Promise<string> {
     const deadline = Date.now() + llmTimeoutBudgetMs();
-    const first = await this.request(
+    const { data: first, recovered } = await this.request(
       systemPrompt,
       userPrompt,
       this.maxTokens,
       deadline,
     );
+    if (recovered !== undefined) return recovered;
     const choice = first.choices?.[0];
     const partial = choice?.message?.content?.trim() ? choice.message.content : undefined;
     const retryBudget = this.retryBudgetFor(choice, partial);
@@ -170,12 +174,13 @@ export class OpenRouterProvider implements MemoryProvider {
         })}`,
       );
       try {
-        const second = await this.request(
+        const { data: second, recovered: retryAnswer } = await this.request(
           systemPrompt,
           userPrompt,
           retryBudget,
           retryDeadline,
         );
+        if (retryAnswer !== undefined) return retryAnswer || partial || "";
         if (!partial || this.improves(second.choices?.[0], partial)) {
           return this.extract(second, retryBudget);
         }
@@ -213,7 +218,7 @@ export class OpenRouterProvider implements MemoryProvider {
     userPrompt: string,
     maxTokens: number,
     deadline: number,
-  ): Promise<Completion> {
+  ): Promise<{ data: Completion; recovered: string | undefined }> {
     const body: Record<string, unknown> = {
       model: this.model,
       max_tokens: maxTokens,
@@ -251,8 +256,10 @@ export class OpenRouterProvider implements MemoryProvider {
     }
 
     const data = (await response.json()) as Completion;
-    if (this.includeReasoning) recoverStructuredAnswer(data.choices?.[0], systemPrompt);
-    return data;
+    const recovered = this.includeReasoning
+      ? recoverStructuredAnswer(data.choices?.[0], systemPrompt)
+      : undefined;
+    return { data, recovered };
   }
 
   private extract(data: Completion, maxTokens: number): string {

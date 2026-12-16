@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { compressWithRetry } from "../src/eval/self-correct.js";
+import { CompressOutputSchema } from "../src/eval/schemas.js";
+import { parseCompressionXml } from "../src/prompts/compression-output.js";
+import { COMPRESSION_SYSTEM } from "../src/prompts/compression.js";
+import { ResilientProvider } from "../src/providers/resilient.js";
 import { llmCallerDeadline, llmTimeoutBudgetMs, withLlmDeadline } from "../src/providers/_fetch.js";
 import { FallbackChainProvider } from "../src/providers/fallback-chain.js";
 import {
@@ -431,6 +436,44 @@ describe("OPENROUTER_INCLUDE_REASONING", () => {
     expect(await chain[method](`Return <${root}> XML`, "u")).toBe(root === "summary" ? summary : observation);
     expect(next).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("lets the last provider correct incomplete XML without returning the rejected reasoning", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    const draft = "<observation><title>Private draft</title></observation>";
+    const fetch = respond(reply({ reasoning: draft }), reply({ reasoning_content: observation }));
+    const resilient = new ResilientProvider(provider());
+    const validate = vi.fn((xml: string) => {
+      const parsed = CompressOutputSchema.safeParse(parseCompressionXml(xml));
+      return parsed.success ? { valid: true as const, data: parsed.data } : { valid: false as const };
+    });
+    const result = await compressWithRetry(resilient, COMPRESSION_SYSTEM, "input", validate);
+    expect(result).toMatchObject({ valid: true, retried: true, data: { title: "Build" } });
+    expect(validate.mock.calls).toEqual([[""], [observation]]);
+    expect(sentBudgets(fetch)).toEqual([4096, 4096]);
+    expect(JSON.stringify(sentBodies(fetch)[1])).toContain("previous response was invalid");
+    expect(JSON.stringify(sentBodies(fetch))).not.toContain("Private draft");
+    expect(resilient.circuitState).toMatchObject({ state: "closed", failures: 0 });
+  });
+
+  it("keeps the circuit closed after repeated malformed structured output", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    const draft = reply({ reasoning: "<summary><title>Incomplete</title></summary>" });
+    const fetch = respond(draft, draft, draft, reply({ content: summary }));
+    const resilient = new ResilientProvider(provider());
+    for (let i = 0; i < 3; i++) {
+      expect(await resilient.summarize("<summary>", "u")).toBe("");
+    }
+    expect(resilient.circuitState).toMatchObject({ state: "closed", failures: 0 });
+    expect(await resilient.summarize("<summary>", "u")).toBe(summary);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("retains the first partial answer when the larger retry returns an invalid draft", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    const fetch = respond(cutMidAnswer, reply({ reasoning: "<summary><title>Draft</title></summary>" }));
+    expect(await provider().summarize("<summary>", "u")).toBe("<facts>partial");
+    expect(sentBudgets(fetch)).toEqual([4096, 8192]);
   });
 
   it("prefers the final answer and keeps the same controls on the bounded retry", async () => {
