@@ -13,8 +13,8 @@ import {
   buildSummaryPrompt,
   REDUCE_SYSTEM,
   buildReducePrompt,
+  readSummaryFields,
 } from "../prompts/summary.js";
-import { getXmlTag, getXmlChildren } from "../prompts/xml.js";
 import { SummaryOutputSchema } from "../eval/schemas.js";
 import { validateOutput } from "../eval/validator.js";
 import { scoreSummary } from "../eval/quality.js";
@@ -165,40 +165,20 @@ async function produceSummaryXml(
   return { response, mode: "chunked", chunks: chunks.length, skipped };
 }
 
-function stripXmlWrappers(raw: string): string {
-  if (!raw) return "";
-  let cleaned = raw.trim();
-  // ```xml ... ``` or ``` ... ``` fences (anywhere in the payload).
-  cleaned = cleaned.replace(/```\s*xml\s*\n?/gi, "");
-  cleaned = cleaned.replace(/```/g, "");
-  cleaned = cleaned.trim();
-  // If preamble / postamble surrounds the XML root, peel it off.
-  const rootMatch = cleaned.match(
-    /(<[a-zA-Z_][a-zA-Z0-9_-]*>[\s\S]*<\/[a-zA-Z_][a-zA-Z0-9_-]*>)/,
-  );
-  if (rootMatch && rootMatch[1]) return rootMatch[1].trim();
-  return cleaned;
-}
-
 function parseSummaryXml(
   xml: string,
   sessionId: string,
   project: string,
   obsCount: number,
 ): SessionSummary | null {
-  const cleaned = stripXmlWrappers(xml);
-  const title = getXmlTag(cleaned, "title");
-  if (!title) return null;
+  const fields = readSummaryFields(xml);
+  if (!fields.title) return null;
 
   return {
     sessionId,
     project,
     createdAt: new Date().toISOString(),
-    title,
-    narrative: getXmlTag(cleaned, "narrative"),
-    keyDecisions: getXmlChildren(cleaned, "decisions", "decision"),
-    filesModified: getXmlChildren(cleaned, "files", "file"),
-    concepts: getXmlChildren(cleaned, "concepts", "concept"),
+    ...fields,
     observationCount: obsCount,
   };
 }
@@ -317,7 +297,7 @@ export function registerSummarizeFunction(
           // Transport retries belong to the provider. Retry only the malformed
           // stage so a broken merge never replays all the successful chunks.
           const xml = await call(system, prompt);
-          if (xml && getXmlTag(stripXmlWrappers(xml), "title")) return xml;
+          if (xml && readSummaryFields(xml).title) return xml;
           const delay = 500 + Math.floor(Math.random() * 250);
           if (deadline - Date.now() <= delay) return xml;
           logger.warn("Retrying malformed summary XML", { sessionId, provider: provider.name, delay });

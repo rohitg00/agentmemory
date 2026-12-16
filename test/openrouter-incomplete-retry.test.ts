@@ -431,6 +431,10 @@ describe("OPENROUTER_INCLUDE_REASONING", () => {
     ["compress", "observation", "<observation><title>Draft</title></observation>"],
     ["summarize", "summary", summary.replace("</summary>", "<files><file>README.md</file></summary>")],
     ["summarize", "summary", summary.replace("<title>", "<title>Earlier</title><title>")],
+    ["summarize", "summary", summary.replace("<narrative>", "<narrative >")],
+    ["summarize", "summary", summary.replace("</title>", "</title >")],
+    ["summarize", "summary", summary.replace("</summary>", "<files><file >main.ts</file></files></summary>")],
+    ["summarize", "summary", summary.replace("The editor now saves indentation settings.", "```xml``````xml``````xml```")],
     ["summarize", "summary", summary.replace("The editor now saves indentation settings.", "<private>Hidden details</private>")],
     ["summarize", "summary", summary.replace("The editor now saves indentation settings.", "token=" + "x".repeat(24))],
   ] as const)("lets the backup provider handle incomplete %s XML in reasoning", async (method, root, draft) => {
