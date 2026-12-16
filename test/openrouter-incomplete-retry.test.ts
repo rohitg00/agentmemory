@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { compressWithRetry } from "../src/eval/self-correct.js";
+import { CompressOutputSchema } from "../src/eval/schemas.js";
+import { parseCompressionXml } from "../src/prompts/compression-output.js";
+import { COMPRESSION_SYSTEM } from "../src/prompts/compression.js";
+import { SUMMARY_SYSTEM, REDUCE_SYSTEM } from "../src/prompts/summary.js";
+import { ResilientProvider } from "../src/providers/resilient.js";
 import { llmCallerDeadline, llmTimeoutBudgetMs, withLlmDeadline } from "../src/providers/_fetch.js";
 import { FallbackChainProvider } from "../src/providers/fallback-chain.js";
 import {
@@ -57,6 +63,7 @@ function sentBodies(fetch: ReturnType<typeof respond>): Array<Record<string, unk
 const ISOLATED_ENV = [
   "OPENROUTER_RETRY_INCOMPLETE",
   "OPENROUTER_REASONING_EFFORT",
+  "OPENROUTER_INCLUDE_REASONING",
   "AGENTMEMORY_LLM_TIMEOUT_MS",
   "MAX_TOKENS",
 ] as const;
@@ -391,9 +398,140 @@ describe("Gemini shares the class but keeps base behaviour", () => {
 
   it("never sends OpenRouter reasoning controls", async () => {
     process.env["OPENROUTER_REASONING_EFFORT"] = "low";
+    process.env["OPENROUTER_INCLUDE_REASONING"] = "true";
     const fetch = respond(complete);
     await new OpenRouterProvider("k", "gemini-flash", 4096, GEMINI_URL).compress("s", "u");
     expect(sentBodies(fetch)[0]).not.toHaveProperty("reasoning");
+  });
+});
+
+describe("OPENROUTER_INCLUDE_REASONING", () => {
+  const summary = "<summary><title>Saved preferences</title><narrative>The editor now saves indentation settings.</narrative></summary>";
+  const observation = "<observation><type>decision</type><title>Build</title><facts><fact>Tests passed.</fact></facts><narrative>Verified the build locally.</narrative><importance>5</importance></observation>";
+  const provider = (url = OPENROUTER_URL) => new OpenRouterProvider("k", "m", 4096, url);
+  const reply = (message: object, finish_reason = "stop") => ({ choices: [{ message, finish_reason }] });
+
+  it.each([
+    ["compress", "observation", "reasoning"],
+    ["summarize", "summary", "reasoning_content"],
+  ] as const)("recovers a complete requested %s document without another call", async (method, root, field) => {
+    process.env.OPENROUTER_INCLUDE_REASONING = " TRUE ";
+    process.env.OPENROUTER_REASONING_EFFORT = "low";
+    const xml = root === "summary" ? summary : observation;
+    const fetch = respond(reply({ content: " ", reasoning: " ", [field]: xml }));
+    expect(await provider()[method](root === "summary" ? SUMMARY_SYSTEM : COMPRESSION_SYSTEM, "u")).toBe(xml);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(sentBodies(fetch)[0].reasoning).toEqual({ effort: "low", exclude: false });
+    expect(sentBodies(fetch)[0]).not.toHaveProperty("include_reasoning");
+  });
+
+  it.each([
+    ["summarize", "summary", "<summary><title>Draft</title></summary>"],
+    ["summarize", "summary", "<summary><title>Draft</title><narrative>Too short</narrative></summary>"],
+    ["compress", "observation", "<observation><title>Draft</title></observation>"],
+    ["summarize", "summary", summary.replace("</summary>", "<files><file>README.md</file></summary>")],
+    ["summarize", "summary", summary.replace("<title>", "<title>Earlier</title><title>")],
+    ["summarize", "summary", summary.replace("<narrative>", "<narrative >")],
+    ["summarize", "summary", summary.replace("</title>", "</title >")],
+    ["summarize", "summary", summary.replace("</summary>", "<files><file >main.ts</file></files></summary>")],
+    ["summarize", "summary", summary.replace("The editor now saves indentation settings.", "```xml``````xml``````xml```")],
+    ["summarize", "summary", summary.replace("The editor now saves indentation settings.", "<private>Hidden details</private>")],
+    ["summarize", "summary", summary.replace("The editor now saves indentation settings.", "token=" + "x".repeat(24))],
+  ] as const)("lets the backup provider handle incomplete %s XML in reasoning", async (method, root, draft) => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    const fetch = respond(reply({ content: null, reasoning: draft }));
+    const next = vi.fn(async () => root === "summary" ? summary : observation);
+    const chain = new FallbackChainProvider([provider(), { name: "backup", compress: next, summarize: next }]);
+    expect(await chain[method](root === "summary" ? SUMMARY_SYSTEM : COMPRESSION_SYSTEM, "u")).toBe(root === "summary" ? summary : observation);
+    expect(next).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("lets the last provider correct incomplete XML without returning the rejected reasoning", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    const draft = "<observation><title>Private draft</title></observation>";
+    const fetch = respond(reply({ reasoning: draft }), reply({ reasoning_content: observation }));
+    const resilient = new ResilientProvider(provider());
+    const validate = vi.fn((xml: string) => {
+      const parsed = CompressOutputSchema.safeParse(parseCompressionXml(xml));
+      return parsed.success ? { valid: true as const, data: parsed.data } : { valid: false as const };
+    });
+    const result = await compressWithRetry(resilient, COMPRESSION_SYSTEM, "input", validate);
+    expect(result).toMatchObject({ valid: true, retried: true, data: { title: "Build" } });
+    expect(validate.mock.calls).toEqual([[""], [observation]]);
+    expect(sentBudgets(fetch)).toEqual([4096, 4096]);
+    expect(JSON.stringify(sentBodies(fetch)[1])).toContain("previous response was invalid");
+    expect(JSON.stringify(sentBodies(fetch))).not.toContain("Private draft");
+    expect(resilient.circuitState).toMatchObject({ state: "closed", failures: 0 });
+  });
+
+  it("keeps the circuit closed after repeated malformed structured output", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    const draft = reply({ reasoning: "<summary><title>Incomplete</title></summary>" });
+    const fetch = respond(draft, draft, draft, reply({ content: summary }));
+    const resilient = new ResilientProvider(provider());
+    for (let i = 0; i < 3; i++) {
+      expect(await resilient.summarize(SUMMARY_SYSTEM, "u")).toBe("");
+    }
+    expect(resilient.circuitState).toMatchObject({ state: "closed", failures: 0 });
+    expect(await resilient.summarize(SUMMARY_SYSTEM, "u")).toBe(summary);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("retains the first partial answer when the larger retry returns an invalid draft", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    const fetch = respond(cutMidAnswer, reply({ reasoning: "<summary><title>Draft</title></summary>" }));
+    expect(await provider().summarize(SUMMARY_SYSTEM, "u")).toBe("<facts>partial");
+    expect(sentBudgets(fetch)).toEqual([4096, 8192]);
+  });
+
+  it("recovers a structured merge summary with all three lists", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    const xml = summary.replace("</summary>",
+      "<decisions><decision>Use tabs</decision></decisions><files><file>README.md</file></files><concepts><concept>Tabs</concept></concepts></summary>");
+    respond(reply({ reasoning: xml }));
+    expect(await provider().summarize(REDUCE_SYSTEM, "u")).toBe(xml);
+  });
+
+  it("prefers the final answer and keeps the same controls on the bounded retry", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "1";
+    const fetch = respond(
+      reply({ content: null, reasoning: summary }, "length"),
+      reply({ content: "final", reasoning: summary }),
+    );
+    expect(await provider().summarize(SUMMARY_SYSTEM, "u")).toBe("final");
+    expect(sentBudgets(fetch)).toEqual([4096, 8192]);
+    expect(sentBodies(fetch).map((body) => body.reasoning)).toEqual([{ exclude: false }, { exclude: false }]);
+  });
+
+  it.each(["", "false", "0", "invalid"])("does not recover XML when set to %j", async (value) => {
+    process.env.OPENROUTER_INCLUDE_REASONING = value;
+    process.env.OPENROUTER_RETRY_INCOMPLETE = "false";
+    const fetch = respond(reply({ content: null, reasoning: summary }));
+    await expect(provider().summarize(SUMMARY_SYSTEM, "u")).rejects.toThrow(/reasoning but no answer/);
+    expect(sentBodies(fetch)[0].reasoning).toEqual(value === "false" || value === "0" ? { exclude: true } : undefined);
+  });
+
+  it("rejects prose, drafts, wrong formats, refusals, filtered and Gemini replies without logging them", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    process.env.OPENROUTER_RETRY_INCOMPLETE = "false";
+    const cases = [
+      reply({ reasoning: "private" }),
+      reply({ reasoning: "private " + summary }),
+      reply({ reasoning: summary + summary }),
+      reply({ reasoning_content: "<summary><title>private</title>" }),
+      reply({ reasoning: "<observation><title>private</title></observation>" }),
+      reply({ refusal: "denied", reasoning: summary }),
+      reply({ reasoning: summary }, "content_filter"),
+      reply({ reasoning_details: [{ text: "private" }] }),
+    ];
+    const fetch = respond(...cases, reply({ reasoning: summary }));
+    for (const _ of cases) {
+      await expect(provider().summarize(SUMMARY_SYSTEM, "u")).rejects.toThrow(/reasoning but no answer/);
+    }
+    await expect(provider(GEMINI_URL).summarize(SUMMARY_SYSTEM, "u")).rejects.toThrow(/reasoning but no answer/);
+    expect(sentBodies(fetch).at(-1)).not.toHaveProperty("reasoning");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
   });
 });
 

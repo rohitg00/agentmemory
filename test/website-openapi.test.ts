@@ -65,6 +65,13 @@ describe("website OpenAPI description", () => {
       ttlDays: { type: ["number", "string"] },
     });
     expect(spec.paths["/agentmemory/search"].post.requestBody?.content["application/json"].schema.required).toEqual(["query"]);
+    expect(spec.paths["/agentmemory/routines"].post.requestBody).toMatchObject({
+      required: true,
+      content: { "application/json": { schema: {
+        required: ["name", "steps"],
+        properties: { name: { type: "string" }, steps: { type: "array" } },
+      } } },
+    });
     expect(Object.keys(spec.paths["/agentmemory/file-context"].post.requestBody?.content["application/json"].schema.properties ?? {})).toEqual(["files", "project", "sessionId"]);
     const context = spec.paths["/agentmemory/context"].post.requestBody?.content["application/json"].schema;
     expect(context?.required).toEqual(["project", "sessionId"]);

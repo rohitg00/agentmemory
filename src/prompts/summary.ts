@@ -1,3 +1,5 @@
+import { getXmlChildren, getXmlTag, parseXmlFields } from "./xml.js"
+
 export const SUMMARY_SYSTEM = `You are a session summarizer for an AI coding agent's memory system. Given all compressed observations from a coding session, produce a concise session summary.
 
 Output EXACTLY this XML format with no additional text:
@@ -84,4 +86,47 @@ ${files}
 Concepts: ${concepts}`
   })
   return `Partial summaries (${partials.length} chunks of one session, chronological):\n\n${sections.join('\n\n---\n\n')}`
+}
+
+const SUMMARY_SCALARS = new Set(["title", "narrative"])
+const SUMMARY_LISTS = { decisions: "decision", files: "file", concepts: "concept" }
+
+function stripXmlWrappers(raw: string): string {
+  if (!raw) return ""
+  let cleaned = raw.trim()
+  // ```xml ... ``` or ``` ... ``` fences (anywhere in the payload).
+  cleaned = cleaned.replace(/```\s*xml\s*\n?/gi, "")
+  cleaned = cleaned.replace(/```/g, "")
+  cleaned = cleaned.trim()
+  // If preamble / postamble surrounds the XML root, peel it off.
+  const rootMatch = cleaned.match(
+    /(<[a-zA-Z_][a-zA-Z0-9_-]*>[\s\S]*<\/[a-zA-Z_][a-zA-Z0-9_-]*>)/,
+  )
+  if (rootMatch && rootMatch[1]) return rootMatch[1].trim()
+  return cleaned
+}
+
+export function readSummaryFields(xml: string) {
+  const cleaned = stripXmlWrappers(xml)
+  return {
+    title: getXmlTag(cleaned, "title"),
+    narrative: getXmlTag(cleaned, "narrative"),
+    keyDecisions: getXmlChildren(cleaned, "decisions", "decision"),
+    filesModified: getXmlChildren(cleaned, "files", "file"),
+    concepts: getXmlChildren(cleaned, "concepts", "concept"),
+  }
+}
+
+export function parseRecoveredSummary(xml: string) {
+  const parsed = parseXmlFields(xml, "summary", SUMMARY_SCALARS, SUMMARY_LISTS,
+    raw => raw.includes("<") ? null : raw.trim())
+  if (!parsed) return null
+  // Validate the fields the session reader will actually store, including any lost list entries.
+  const fields = readSummaryFields(xml)
+  if (
+    fields.keyDecisions.length !== parsed.lists.decisions.length ||
+    fields.filesModified.length !== parsed.lists.files.length ||
+    fields.concepts.length !== parsed.lists.concepts.length
+  ) return null
+  return fields
 }

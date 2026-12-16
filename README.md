@@ -1179,6 +1179,8 @@ npx -y @agentmemory/mcp                # shim package alias
 
 For most hosts, use the [standard MCP block](#standard-mcp-block). Set `AGENTMEMORY_FORCE_PROXY=1` in the shim environment to require a personal daemon. For [workspace mode](docs/workspaces.md#connect-an-mcp-client), supply only the workspace token and server origin. This mode always requires a server.
 
+The shim reports HTTP errors from the liveness probe and failed `memory_recall` or `memory_smart_search` calls. It checks the connection again on the next call. For HTTP 401 or 403, check the server URL and secret in the MCP client, then restart the client. For an interrupted search, wait for the worker to reconnect and try again. Use `/agentmemory/livez` for process liveness. A busy dependency can make `/agentmemory/health` return 503 while the process is still running.
+
 OpenCode (`opencode.json`):
 ```json
 {
@@ -1285,6 +1287,10 @@ agentmemory sends session content to an LLM only after you select a provider wit
 | Claude subscription fallback | `AGENTMEMORY_ALLOW_AGENT_SDK=true` | Opt-in only. Spawns `@anthropic-ai/claude-agent-sdk` sessions; it used to cause unbounded Stop-hook recursion, so it is no longer the default. If an LLM provider key is also present and `AGENTMEMORY_LLM_PROVIDER` is unset, agentmemory does not pick either one and runs zero-LLM until you add `AGENTMEMORY_LLM_PROVIDER=<provider>` or `AGENTMEMORY_LLM_PROVIDER=agent-sdk`. A key claimed by `EMBEDDING_PROVIDER` does not count. |
 
 OpenRouter reasoning models can spend the whole `MAX_TOKENS` budget thinking and return a blank or cut-off answer. When that happens on OpenRouter, agentmemory retries once with `max(4096, 2 × MAX_TOKENS)` tokens, capped at 16384. The retry has to finish inside the same `AGENTMEMORY_LLM_TIMEOUT_MS` budget and at least 2 s before the caller's own timeout (compression, summary, reflection or consolidation), and is skipped when less than 1 s of that is left. A blank answer is not retried when another provider from `FALLBACK_PROVIDERS` comes next; that provider gets the time instead. The retry answer is used when it finished normally, or was cut off but is at least as long as the first one. Otherwise (blank, shorter and cut off, stopped for another reason such as a content filter, failed or out of time) the first partial answer is used, as before. The retry is billed like any other completion. Set `OPENROUTER_RETRY_INCOMPLETE=false` to turn it off, and `OPENROUTER_REASONING_EFFORT=low` (or `none`, `minimal`, `medium`, `high`, `xhigh`, `max`) to send OpenRouter's `reasoning.effort` so less of the budget goes to reasoning. Gemini does not get either.
+
+If your OpenRouter model returns the requested XML in `reasoning` or `reasoning_content` with blank `content`, set `OPENROUTER_INCLUDE_REASONING=true`. Regular answer text takes priority. AgentMemory checks standalone observations and session summaries after privacy filtering. Workflow summaries keep their own format and retry behavior. If the document fails validation, the next configured provider gets a chance. With no provider left, the normal correction step can retry without seeing the rejected draft.
+
+Truncated replies, refusals and free-form reasoning are ineligible for recovery. Set the option to `false` to ask OpenRouter to exclude reasoning, or leave it unset for the provider default. Gemini ignores this setting.
 
 ### Local models (Ollama / LM Studio / vLLM)
 

@@ -50,6 +50,28 @@ afterEach(() => {
 });
 
 describe("recall request boundaries", () => {
+  it("preserves an oversized request through REST and MCP and counts the cap in offline evidence", async () => {
+    const response = { evidence: [], applied_limit: 100 };
+    const { call, trigger } = endpoints(response);
+    const args = { query: "policy", limit: 500, format: "evidence", token_budget: 48, targetLayer: "memory" };
+    expect((await call("api::search", args)).body).toEqual(response);
+    expect(trigger).toHaveBeenLastCalledWith({ function_id: "mem::search", payload: args });
+    const mcp = await call("mcp::tools::call", { name: "memory_recall", arguments: args });
+    expect(JSON.parse(mcp.body.content[0].text)).toEqual(response);
+    expect(trigger).toHaveBeenLastCalledWith({ function_id: "mem::search", payload: args });
+    setLivezProbe(async () => ({ ok: true }));
+    const fetch = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json(response));
+    vi.stubGlobal("fetch", fetch);
+    const proxy = await handleToolCall("memory_recall", args);
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual(args);
+    expect(JSON.parse(proxy.content[0].text)).toEqual(response);
+    resetHandleForTests();
+    setLivezProbe(async () => ({ ok: false }));
+    const offline = await handleToolCall("memory_recall", args, new InMemoryKV());
+    expect(JSON.parse(offline.content[0].text)).toEqual(response);
+    expect(Buffer.byteLength(offline.content[0].text)).toBeLessThanOrEqual(48);
+  });
+
   it("sends evidence as compact JSON through both MCP transports and preserves the budget", async () => {
     const response = { evidence: [["mem_policy", 12, "Use hard links."]] };
     const wire = JSON.stringify(response);

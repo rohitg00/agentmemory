@@ -11,7 +11,7 @@ import { VectorIndex } from '../state/vector-index.js'
 import type { EmbeddingProvider } from '../types.js'
 import { memoryToObservation, observationEmbedText, supersededAt, supersededButLatest } from '../state/memory-utils.js'
 import { LINK_WINDOW, memoryQuestion, rankLinkedMemories } from "./linked-memories.js";
-import { buildRecallResponse, type RecallFormat } from "./recall-response.js";
+import { buildRecallResponse, MAX_RECALL_LIMIT, type RecallFormat } from "./recall-response.js";
 import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "./recall-evidence.js";
 import { recordAccessBatch } from './access-tracker.js'
 import { logger } from "../logger.js";
@@ -1038,14 +1038,13 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         throw new Error("mem::search: targetLayer must be one of 'all', 'memory', or 'observation'")
       }
       const targetLayer = data.targetLayer ?? 'all'
-      const MAX_LIMIT = 100
       const MAX_CANDIDATES = 1000
       let effectiveLimit = 20
       if (data.limit !== undefined) {
         if (!Number.isInteger(data.limit) || data.limit < 1) {
           throw new Error('mem::search: limit must be a positive integer')
         }
-        effectiveLimit = Math.min(data.limit, MAX_LIMIT)
+        effectiveLimit = Math.min(data.limit, MAX_RECALL_LIMIT)
       }
       const projectFilter = typeof data.project === 'string' && data.project.trim().length > 0 ? data.project.trim() : undefined
       const cwdFilter = typeof data.cwd === 'string' && data.cwd.trim().length > 0 ? data.cwd.trim() : undefined
@@ -1273,11 +1272,11 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (question) enriched = rankLinkedMemories(question, enriched).slice(0, effectiveLimit)
       if (format === "evidence") {
-        const packet = await buildEvidenceResponse(enriched, query, tokenBudget, hybridRequest.graphSkipped)
+        const packet = await buildEvidenceResponse(enriched, query, tokenBudget, hybridRequest.graphSkipped, undefined, data.limit)
         void recordAccessBatch(kv, packet.evidence.map(([source]) => typeof source === "string" ? source : source.obsId))
         return packet
       }
-      const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget, query)
+      const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget, query, data.limit)
       void recordAccessBatch(
         kv,
         enriched.slice(0, response.results.length).map((result) => result.observation.id),

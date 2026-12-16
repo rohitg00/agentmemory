@@ -249,6 +249,20 @@ describe("evidence packets", () => {
     expect(await buildEvidenceResponse([row], "Who approved?", 48, true)).toEqual({ evidence: [], graph_skipped: true });
   });
 
+  it("preserves graph timeout reporting when the limit metadata cannot fit", async () => {
+    const row = note("mem_1", "Policy", "The change was approved.");
+    const full = { evidence: [], graph_skipped: true, applied_limit: 100 };
+    const size = Buffer.byteLength(JSON.stringify(full));
+    for (let budget = 48; budget < size; budget++) {
+      const packet = await buildEvidenceResponse([row], "policy", budget, true, undefined, 500);
+      expect(packet).toEqual({ evidence: [], graph_skipped: true });
+      expect(Buffer.byteLength(JSON.stringify(packet))).toBeLessThanOrEqual(budget);
+    }
+    expect(await buildEvidenceResponse([], "policy", size, true, undefined, 500)).toEqual(full);
+    expect(await buildEvidenceResponse([], "policy", 48, true, () => 20, 500)).toEqual(full);
+    await expect(buildEvidenceResponse([], "policy", 48, true, () => 49, 500)).rejects.toThrow("token_budget");
+  });
+
   it("reports no evidence if nothing fits and never returns a dangling source", async () => {
     const huge = note("mem_long", "Decision", "long ".repeat(600));
     expect(await buildEvidenceResponse([], "decision")).toEqual({ evidence: [] });

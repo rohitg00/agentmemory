@@ -1,5 +1,6 @@
 import { InvocationError, TriggerAction, type IIIClient } from "iii-sdk";
 import { workspaceRequest } from "../functions/workspace.js";
+import type { CreateRoutineInput } from "../functions/routines.js";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
@@ -37,7 +38,6 @@ import {
 } from "../functions/search.js";
 import {
   LIST_PAGE_MAX,
-  decodeCursor,
   encodeCursor,
   matchesText,
   pageAfterCursor,
@@ -722,7 +722,6 @@ export function registerApiTriggers(
         status_code: statusCode,
         body: {
           status,
-          service: "agentmemory",
           version: VERSION,
           health: health || null,
           functionMetrics,
@@ -809,8 +808,8 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::observe",
-    async (req: HttpRequest<HookPayload>): Promise<Response> => {
-      const body = (req.body ?? {}) as Record<string, unknown>;
+    async (req: HttpRequest<Partial<HookPayload>>): Promise<Response> => {
+      const body = req.body ?? {};
       const hookType = asNonEmptyString(body.hookType);
       const sessionId = asNonEmptyString(body.sessionId);
       const project = asNonEmptyString(body.project);
@@ -3538,16 +3537,24 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::routine-create",
-    async (req: HttpRequest): Promise<Response> => {
+    async (req: HttpRequest<Partial<CreateRoutineInput>>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.name || !req.body?.steps) {
+      if (
+        typeof req.body?.name !== "string" || !req.body.name.trim() ||
+        !Array.isArray(req.body.steps) || req.body.steps.length === 0
+      ) {
         return {
           status_code: 400,
           body: { error: "name and steps are required" },
         };
       }
-      const result = await sdk.trigger({ function_id: "mem::routine-create", payload: req.body });
+      const { name, description, steps, tags, frozen, sourceProceduralIds } = req.body;
+      const result = await sdk.trigger<CreateRoutineInput, { success: boolean; error?: string }>({
+        function_id: "mem::routine-create",
+        payload: { name, description, steps, tags, frozen, sourceProceduralIds },
+      });
+      if (!result.success) return { status_code: 400, body: result };
       return { status_code: 201, body: result };
     },
   );

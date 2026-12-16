@@ -5,6 +5,15 @@ including their latest versions. Captured tool activity remains available throug
 `targetLayer: "observation"`. Omitting the option, or passing `"all"`, keeps mixed
 search. Both `memory_recall` and `memory_smart_search` accept the option.
 
+`memory_recall` and `POST /agentmemory/search` cap `limit` at 100. If you request
+500, the response includes `"applied_limit": 100`, even when fewer records match.
+This field reports the cap on the request. It does not imply more matches exist.
+The separate `truncated` field describes clipping to the token budget. For
+`format: "evidence"`, the budget includes the limit field. If graph search times
+out and both flags cannot fit, the server returns an empty evidence array with
+`graph_skipped: true` and omits `applied_limit`. With byte counting this happens
+at budgets of 48 through 55 bytes.
+
 ```json
 {
   "query": "authentication deployment decision",
