@@ -715,6 +715,7 @@ class ProviderContract(unittest.TestCase):
     def test_gateway_distinguishes_launch_directory_from_profile_configuration(self):
         provider = self.provider()
         config = types.ModuleType('hermes_cli.config')
+        self.calls.clear()
         with patch.dict(sys.modules, {'hermes_cli.config': config}):
             for configured, expected in [
                 (None, provider._hermes_home), ('.', provider._hermes_home),
@@ -722,8 +723,62 @@ class ProviderContract(unittest.TestCase):
             ]:
                 with self.subTest(configured=configured):
                     config.load_config_readonly = lambda: {'terminal': {'cwd': configured}}
-                    provider.initialize('gateway', platform='telegram', user_id='author')
+                    provider.initialize('gateway', platform='telegram', user_id='author', resumed=False)
                     self.assertEqual(self.calls[-1][2]['cwd'], str(expected))
+        self.assertEqual([call[1] for call in self.calls], ['session/start'] * 4)
+
+    def test_gateway_resume_preserves_project_and_replacement_at_launch_directory(self):
+        provider = self.provider()
+        gateway = dict(platform='telegram', user_id='alice')
+        provider.initialize('existing', cwd=Path.cwd(), **gateway)
+        original = provider._session_payload()
+        original_key = provider._mirror_key('memory', 'invoice')
+        row = dict(original, id=original['sessionId'])
+        calls = []
+        def request(base, path, body=None, **options):
+            calls.append((path, body))
+            if options.get('method') == 'GET':
+                if original['agentId'] in path:
+                    self.assertIn('q=' + original['sessionId'], path)
+                    return {'sessions': [row]}
+                return {'sessions': []}
+            return {'session': {'id': body['sessionId']}} if path == 'session/start' else {'success': True}
+        self.module._api = request
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            provider.initialize('existing', resumed=True, **gateway)
+            self.assertEqual(calls[-1], ('session/start', original))
+            self.assertEqual(provider._mirror_key('memory', 'invoice'), original_key)
+            provider.handle_tool_call('memory_recall', {'query': 'invoice'})
+            self.assertEqual(calls[-1][1]['project'], original['project'])
+            queued = copy_context()
+            provider.on_turn_start(2, 'bob question', author_id='bob')
+            provider.handle_tool_call('memory_save', {'content': 'second author'})
+            self.assertEqual(calls[-1][1]['project'], provider._hermes_home.name)
+            provider.on_session_switch('second', cwd=self.home / 'other')
+            self.assertEqual(calls[-1][1]['project'], 'other')
+            queued.run(provider.sync_turn, 'alice question', 'response', session_id='existing')
+            self.assertEqual(calls[-1][1]['project'], original['project'])
+            self.assertEqual(sum(path.startswith('sessions?') for path, _ in calls), 2)
+
+    def test_ambiguous_gateway_rejects_unverified_session_before_any_write(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        provider.initialize('existing', platform='telegram', user_id='alice', cwd=self.home)
+        row = dict(provider._session_payload(), id=provider._scoped_session_id())
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            for result in [
+                {}, {'sessions': [None]}, {'sessions': [dict(row, id='other')]},
+                {'sessions': [dict(row, agentId='other')]}, {'sessions': [dict(row, project='')]},
+                {'success': False, 'sessions': [], 'errorCode': 'authentication'},
+            ]:
+                with self.subTest(result=result), patch.object(self.module, '_api', return_value=result) as request:
+                    with self.assertRaisesRegex(RuntimeError, 'verify the gateway session'):
+                        provider.initialize('existing', platform='telegram', user_id='alice')
+                    self.assertEqual(request.call_count, 1)
+                    self.assertEqual(request.call_args.kwargs['method'], 'GET')
 
     def test_project_git_probe_never_inherits_the_worker_stdin(self):
         module = self.load()

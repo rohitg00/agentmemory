@@ -20,7 +20,7 @@ import subprocess
 import time
 from pathlib import Path, PurePath
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.error import HTTPError, URLError
 
@@ -49,21 +49,23 @@ def _resolve_project(cwd: str) -> str:
     return PurePath(cwd).name or cwd
 
 
-def _workspace(cwd: str | Path | None, *, local: bool, home: Path) -> str:
+def _workspace(cwd: str | Path | None, *, local: bool, home: Path) -> tuple[str, bool]:
+    """Return the default workspace and whether the gateway's fallback is ambiguous."""
     if cwd:
-        return str(cwd)
+        return str(cwd), False
 
     from agent.runtime_cwd import resolve_agent_cwd
     resolved = resolve_agent_cwd()
     if local or resolved.absolute() != Path.cwd():
-        return str(resolved)
+        return str(resolved), False
 
-    # The resolver also returns the launch directory when no scope is set.
-    # Only an explicit profile path can disambiguate that case on a gateway.
+    # The public resolver also returns the launch directory when no scope is set.
     from hermes_cli.config import load_config_readonly
     terminal = load_config_readonly().get("terminal")
     configured = terminal.get("cwd") if isinstance(terminal, dict) else None
-    return configured if isinstance(configured, str) and Path(configured).is_absolute() else str(home)
+    if isinstance(configured, str) and Path(configured).is_absolute():
+        return configured, Path(configured) != resolved
+    return str(home), True
 
 
 def _repository_root(cwd: str, top: str, git_dir: str, common_dir: str) -> str:
@@ -254,8 +256,13 @@ class AgentMemoryProvider(MemoryProvider):
         self._session_id = session_id.strip()
         self._platform = kwargs.get("platform") or "cli"
         self._local = self._platform in ("cli", "oneshot", "tui", "desktop", "acp")
-        self._cwd = _workspace(kwargs.get("cwd"), local=self._local, home=self._hermes_home)
-        self._project = _resolve_project(self._cwd)
+        cwd, ambiguous = _workspace(kwargs.get("cwd"), local=self._local, home=self._hermes_home)
+        self._default_workspace = (cwd, _resolve_project(cwd))
+        self._check_resume = ambiguous and not (_environment_value("AGENTMEMORY_PROJECT_NAME") or "").strip()
+        self._session_defaults: dict[str, tuple[str, str]] = {}
+        if kwargs.get("resumed") is False:
+            self._session_defaults[self._session_id] = self._default_workspace
+        self._saved_workspaces: dict[str, tuple[str, str]] = {}
         self._explicit_agent = (_environment_value("AGENTMEMORY_AGENT_ID") or "").strip()
         if self._explicit_agent == "*" or len(self._explicit_agent) > 128:
             raise ValueError("AGENTMEMORY_AGENT_ID must be at most 128 characters and cannot be a wildcard.")
@@ -284,8 +291,44 @@ class AgentMemoryProvider(MemoryProvider):
         identity = [str(self._hermes_home), self._agent_id, session_id or self._session_id]
         return "hermes-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
+    def _workspace_for(self, session_id: str) -> tuple[str, str]:
+        if session_id in self._session_defaults:
+            return self._session_defaults[session_id]
+        if not self._check_resume or not self._agent_id:
+            return self._default_workspace
+
+        # session/start replaces the stored workspace. Check before that first write,
+        # including on older Hermes versions that omit the resumed flag.
+        scoped_id = self._scoped_session_id(session_id)
+        with self._write_lock:
+            if scoped_id in self._saved_workspaces:
+                return self._saved_workspaces[scoped_id]
+            base, secret = self._bound_configuration()
+            query = urlencode({"agentId": self._agent_id, "q": scoped_id, "limit": 1})
+            result = _api(base, f"sessions?{query}", method="GET", secret=secret)
+            rows = result.get("sessions") if result.get("success") is not False and not result.get("error") else None
+            if rows == [] and not result.get("nextCursor"):
+                workspace = self._default_workspace
+            else:
+                row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+                if (
+                    not isinstance(row, dict)
+                    or row.get("id") != scoped_id
+                    or row.get("agentId") != self._agent_id
+                    or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("cwd", "project"))
+                ):
+                    raise RuntimeError("AgentMemory could not verify the gateway session workspace. Check the server and retry.")
+                workspace = (row["cwd"], row["project"])
+            self._saved_workspaces[scoped_id] = workspace
+            return workspace
+
+    @property
+    def _project(self) -> str:
+        return self._workspace_for(self._session_id)[1]
+
     def _session_payload(self, session_id: str | None = None) -> dict:
-        return {"sessionId": self._scoped_session_id(session_id), "project": self._project, "cwd": self._cwd, "agentId": self._agent_id}
+        cwd, project = self._workspace_for(session_id or self._session_id)
+        return {"sessionId": self._scoped_session_id(session_id), "project": project, "cwd": cwd, "agentId": self._agent_id}
 
     def _start_session(self, session_id: str | None = None) -> None:
         raw_id = session_id or self._session_id
@@ -371,7 +414,11 @@ class AgentMemoryProvider(MemoryProvider):
                 return cached[3]
             except RuntimeError:
                 return ""
-        result = self._request("smart-search", {"query": query, "limit": 5, "project": self._project, "agentId": self._agent_id, "includeLessons": False})
+        try:
+            _, project = self._workspace_for(session_id)
+        except RuntimeError:
+            return ""
+        result = self._request("smart-search", {"query": query, "limit": 5, "project": project, "agentId": self._agent_id, "includeLessons": False})
         rows = result.get("results", [])
         if not isinstance(rows, list):
             return ""
@@ -385,7 +432,7 @@ class AgentMemoryProvider(MemoryProvider):
             if reference not in ids:
                 ids.append(reference)
         if ids:
-            expanded = self._request("smart-search", {"expandIds": ids, "project": self._project, "agentId": self._agent_id})
+            expanded = self._request("smart-search", {"expandIds": ids, "project": project, "agentId": self._agent_id})
             rows = expanded.get("results", [])
         if not isinstance(rows, list):
             return ""
@@ -468,7 +515,10 @@ class AgentMemoryProvider(MemoryProvider):
         key = "content" if name == "memory_save" else "query"
         if not isinstance(args.get(key), str) or not args[key].strip():
             return json.dumps({"success": False, "error": f"{key} must be a non-empty string."})
-        payload = {key: args[key], "project": self._project, "agentId": self._agent_id}
+        try:
+            payload = {key: args[key], "project": self._project, "agentId": self._agent_id}
+        except RuntimeError as error:
+            return json.dumps({"success": False, "errorCode": "workspace_unavailable", "error": str(error)})
         for field in ("project", "agentId"):
             if field in args:
                 if not isinstance(args[field], str) or not args[field].strip():
@@ -543,8 +593,8 @@ class AgentMemoryProvider(MemoryProvider):
             self.on_session_end([])
             self._session_id = new_session_id.strip()
             if kwargs.get("cwd"):
-                self._cwd = str(kwargs["cwd"])
-                self._project = _resolve_project(self._cwd)
+                cwd = str(kwargs["cwd"])
+                self._session_defaults[self._session_id] = (cwd, _resolve_project(cwd))
             if self._agent_id and self._writes_enabled:
                 self._start_session()
 

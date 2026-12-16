@@ -64,7 +64,11 @@ URL precedence is the active Hermes scope's `AGENTMEMORY_URL`, the active home's
 
 The default `agentId` is a deterministic hash of the canonical Hermes home and the local or gateway-author identity. Backend session IDs also include that identity, so equal Hermes session IDs in separate profiles or gateway authors do not collide. New sessions and restarts under the same profile retain the same default identity. Moving a profile to another directory creates a new default scope.
 
-Hermes supplies the active workspace as `cwd` when available. Otherwise the provider uses Hermes's session or configured terminal workspace. If the resolver returns the gateway's launch directory, the provider uses the active profile's explicit absolute `terminal.cwd` or falls back to the profile home. `AGENTMEMORY_PROJECT_NAME` provides a deliberate override. Gateway author changes are applied per turn; a gateway turn without an author cannot fall back to the profile's previous author. Background writes retain the context of the originating turn. Subagent, cron, and flush contexts do not write native memory.
+Hermes supplies the active workspace as `cwd` when available. Otherwise the provider uses Hermes's session or configured terminal workspace. `AGENTMEMORY_PROJECT_NAME` provides a deliberate override.
+
+The gateway's launch directory can also be a fallback from Hermes. When that makes a resumed workspace ambiguous, the provider checks the existing AgentMemory session before writing. It reuses the stored project and path only for the exact session and author. If the lookup fails, the provider stops the operation so it cannot move earlier history. For a new session it uses the active profile's absolute `terminal.cwd` or the profile home.
+
+Gateway author changes are applied per turn. A turn without an author cannot fall back to the previous author. Background writes retain the context of the originating turn. Subagent, cron, and flush contexts do not write native memory.
 
 Native `memory_save`, `memory_recall`, and `memory_search` default to the current project and identity. They accept explicit `project` and `agentId` arguments for a deliberately selected scope; wildcard identities are rejected. `AGENTMEMORY_AGENT_ID` can deliberately share an identity across profiles. These filters are application-level scope, not separate server credentials or a replacement for access control. Legacy unscoped records are not automatically included in native recall.
 
