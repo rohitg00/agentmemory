@@ -229,6 +229,51 @@ describe("TemporalGraph", () => {
     expect(await kv.list<GraphEdge>("mem:graph:edges")).toHaveLength(0);
   });
 
+  it("keeps a numeric alias of a file node", async () => {
+    const { registerTemporalGraphFunctions } = await import(
+      "../src/functions/temporal-graph.js"
+    );
+
+    const response = `<temporal_graph>
+  <entities>
+    <entity type="file" name="./404"><alias>404</alias></entity>
+    <entity type="concept" name="error page"></entity>
+  </entities>
+  <relationships>
+    <relationship type="related_to" source="404" target="error page" weight="0.8"></relationship>
+  </relationships>
+</temporal_graph>`;
+
+    const provider: MemoryProvider = {
+      name: "test",
+      compress: vi.fn().mockResolvedValue(response),
+      summarize: vi.fn().mockResolvedValue(response),
+    };
+
+    const sdk = mockSdk();
+    const kv = await mockKV();
+    registerTemporalGraphFunctions(sdk as never, kv as never, provider);
+
+    const result = (await sdk.trigger("mem::temporal-graph-extract", {
+      observations: [
+        {
+          id: "obs_1",
+          title: "Edit",
+          narrative: "Rewrote the 404 page",
+          concepts: [],
+          files: ["./404"],
+          type: "file_edit",
+          timestamp: "2024-01-01T00:00:00Z",
+        },
+      ],
+    })) as { success: boolean; nodesAdded: number; edgesAdded: number };
+
+    expect(result.success).toBe(true);
+    expect(result.edgesAdded).toBe(1);
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    expect(nodes.find((n) => n.name === "./404")?.aliases).toEqual(["404"]);
+  });
+
   it("appends new edge version instead of overwriting", async () => {
     const { registerTemporalGraphFunctions } = await import(
       "../src/functions/temporal-graph.js"

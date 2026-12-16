@@ -89,7 +89,7 @@ function parseTemporalGraphXml(
     const aliasRegex = /<alias>([^<]+)<\/alias>/g;
     while ((propMatch = aliasRegex.exec(propsBlock)) !== null) {
       // An id alias would let a relationship to a rejected entity resolve here.
-      if (!rejectedEntityReason(propMatch[1])) aliases.push(propMatch[1]);
+      if (!rejectedEntityReason(propMatch[1], type)) aliases.push(propMatch[1]);
     }
 
     nodes.push({

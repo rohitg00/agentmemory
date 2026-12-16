@@ -86,4 +86,29 @@ describe("rejectedEntityReason", () => {
     expect(rejectedEntityReason("404", "concept")).toBe("number");
     expect(rejectedEntityReason("404")).toBe("number");
   });
+
+  it("strips wrapping punctuation the same way as the old regex", () => {
+    const oldWrapping = /^[([{<"'`]+|[)\]}>"'`,.;:!?]+$/g;
+    const alphabet = "([{<\"'`)]}>,.;:!?ax1_";
+    let seed = 1;
+    const next = () => (seed = (seed * 48271) % 2147483647);
+    const randomWord = () => {
+      let word = "";
+      for (let j = next() % 6; j > 0; j--) word += alphabet[next() % alphabet.length];
+      return word;
+    };
+    const isId = (name: string) => rejectedEntityReason(name) === "identifier";
+    for (let i = 0; i < 5000; i++) {
+      const name = `${randomWord()}t_544d1c28${randomWord()}`;
+      expect([name, isId(name)]).toEqual([name, isId(name.replace(oldWrapping, ""))]);
+    }
+  });
+
+  it("classifies long punctuation runs in linear time", () => {
+    const name = `${".".repeat(200_000)}a`;
+    const start = performance.now();
+    expect(rejectedEntityReason(name)).toBeNull();
+    // The unanchored regex this replaced took about 14 s here.
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
 });

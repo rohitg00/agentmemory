@@ -23,7 +23,17 @@ const CLI_FLAG = /^--?[a-z][\w-]*(?:=\S*)?$/i;
 // Two or more name characters: CI=1 goes, E=mc2 stays.
 const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]+=\S*$/;
 // Punctuation around a word in a label, as in "Kanban task (t_544d1c28)".
-const WRAPPING = /^[([{<"'`]+|[)\]}>"'`,.;:!?]+$/g;
+// Stripped with loops: an unanchored regex rescans long punctuation runs.
+const LEADING_WRAP = new Set("([{<\"'`");
+const TRAILING_WRAP = new Set(")]}>\"'`,.;:!?");
+
+function stripWrapping(word: string): string {
+  let start = 0;
+  let end = word.length;
+  while (start < end && LEADING_WRAP.has(word[start])) start++;
+  while (end > start && TRAILING_WRAP.has(word[end - 1])) end--;
+  return word.slice(start, end);
+}
 
 // agentmemory stores start in 2026, so older timestamps are words such as
 // kernel32 (2020-09) rather than ids.
@@ -56,7 +66,7 @@ export function rejectedEntityReason(
 ): RejectedEntityReason | null {
   const trimmed = name.trim();
   // Labels such as "Kanban task t_544d1c28" mirror the id node.
-  const words = trimmed.split(/\s+/).map((word) => word.replace(WRAPPING, ""));
+  const words = trimmed.split(/\s+/).map(stripWrapping);
   if (words.some(isIdentifier)) return "identifier";
   if (SENTINEL.test(trimmed)) return "sentinel";
   if (type !== "file" && (NUMBER.test(trimmed) || VERSION.test(trimmed))) {
