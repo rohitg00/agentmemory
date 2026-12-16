@@ -9120,7 +9120,7 @@
       "post": {
         "operationId": "postRoutines",
         "summary": "POST /agentmemory/routines",
-        "description": "POST /agentmemory/routines. Handled by the iii function `api::routine-create`, which calls `mem::routine-create`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/routines. Handled by the iii function `api::routine-create`, which calls `mem::routine-create`. Requires the bearer secret.",
         "tags": [
           "routines"
         ],
@@ -9133,7 +9133,9 @@
                 "properties": {
                   "description": {},
                   "frozen": {},
-                  "name": {},
+                  "name": {
+                    "type": "string"
+                  },
                   "sourceProceduralIds": {},
                   "steps": {
                     "type": "array",
