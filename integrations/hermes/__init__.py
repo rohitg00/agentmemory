@@ -138,8 +138,8 @@ def _environment_value(name: str) -> str | None:
 def _active_home() -> Path:
     try:
         from hermes_constants import get_hermes_home
-    except ImportError:
-        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+    except ImportError as error:
+        raise RuntimeError("Hermes profile home access is unavailable. Update Hermes before enabling AgentMemory.") from error
     return Path(get_hermes_home())
 
 
@@ -237,14 +237,12 @@ class AgentMemoryProvider(MemoryProvider):
         self._session_id = session_id.strip()
         self._platform = kwargs.get("platform") or "cli"
         self._local = self._platform in ("cli", "oneshot", "tui", "desktop", "acp")
-        self._cwd = kwargs.get("cwd")
-        if not self._cwd:
-            try:
-                from agent.runtime_cwd import scope_terminal_cwd
-                self._cwd = scope_terminal_cwd()
-            except ImportError:
-                pass
-        self._cwd = self._cwd or (os.getcwd() if self._local else str(self._hermes_home))
+        cwd = kwargs.get("cwd")
+        # The public resolver can return the process cwd, which gateways share across profiles.
+        if not cwd and self._local:
+            from agent.runtime_cwd import resolve_agent_cwd
+            cwd = resolve_agent_cwd()
+        self._cwd = str(cwd or self._hermes_home)
         self._project = _resolve_project(self._cwd)
         self._explicit_agent = (_environment_value("AGENTMEMORY_AGENT_ID") or "").strip()
         if self._explicit_agent == "*" or len(self._explicit_agent) > 128:
@@ -533,7 +531,7 @@ class AgentMemoryProvider(MemoryProvider):
             self.on_session_end([])
             self._session_id = new_session_id.strip()
             if kwargs.get("cwd"):
-                self._cwd = kwargs["cwd"]
+                self._cwd = str(kwargs["cwd"])
                 self._project = _resolve_project(self._cwd)
             if self._agent_id and self._writes_enabled:
                 self._start_session()

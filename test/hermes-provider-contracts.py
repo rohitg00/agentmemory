@@ -32,7 +32,16 @@ class ProviderContract(unittest.TestCase):
         scope.serves_routed_profile = lambda: False
         agent = types.ModuleType('agent')
         agent.secret_scope = scope
-        modules = patch.dict(sys.modules, {'agent': agent, 'agent.secret_scope': scope})
+        constants = types.ModuleType('hermes_constants')
+        constants.get_hermes_home = lambda: Path(os.environ['HERMES_HOME'])
+        runtime = types.ModuleType('agent.runtime_cwd')
+        runtime.resolve_agent_cwd = Path.cwd
+        modules = patch.dict(sys.modules, {
+            'agent': agent,
+            'agent.secret_scope': scope,
+            'hermes_constants': constants,
+            'agent.runtime_cwd': runtime,
+        })
         modules.start()
         self.addCleanup(modules.stop)
 
@@ -53,6 +62,18 @@ class ProviderContract(unittest.TestCase):
             self.assertIn('scoped credential access is unavailable', module.AgentMemoryProvider().unavailable_reason())
             with self.assertRaises(RuntimeError):
                 module._environment_value('AGENTMEMORY_SECRET')
+
+    def test_missing_profile_home_api_never_uses_process_home(self):
+        provider = self.provider()
+        self.calls.clear()
+        with patch.dict(sys.modules, {'hermes_constants': None}):
+            self.assertFalse(provider.is_available())
+            self.assertIn('profile home access is unavailable', provider.unavailable_reason())
+            with self.assertRaisesRegex(RuntimeError, 'profile home'):
+                provider.initialize('other', hermes_home=os.environ['HERMES_HOME'])
+            result = json.loads(provider.handle_tool_call('memory_save', {'content': 'private'}))
+            self.assertEqual(result['errorCode'], 'configuration_changed')
+        self.assertEqual(self.calls, [])
 
     def test_provider_never_reads_credential_files(self):
         (self.home / '.agentmemory/secret').write_text('other-application-secret')
@@ -656,16 +677,27 @@ class ProviderContract(unittest.TestCase):
     def test_host_workspace_and_explicit_project_determine_scope(self):
         provider = self.provider()
         self.assertEqual(provider._project, self.home.name)
-        runtime = types.ModuleType('agent.runtime_cwd')
         workspace = self.home / 'desktop-workspace'
         workspace.mkdir()
-        runtime.scope_terminal_cwd = lambda: str(workspace)
-        with patch.dict(sys.modules, {'agent.runtime_cwd': runtime}):
+        with patch.object(sys.modules['agent.runtime_cwd'], 'resolve_agent_cwd', return_value=workspace) as resolve:
             provider.initialize('desktop', platform='desktop')
             self.assertEqual(provider._project, 'desktop-workspace')
+            self.assertEqual(self.calls[-1][2]['cwd'], str(workspace))
+            provider.initialize('explicit', platform='cli', cwd=self.home)
+            self.assertEqual(self.calls[-1][2]['cwd'], str(self.home))
+            resolve.assert_called_once_with()
         os.environ['AGENTMEMORY_PROJECT_NAME'] = 'explicit-project'
         provider.initialize('named', cwd=str(workspace))
         self.assertEqual(provider._project, 'explicit-project')
+
+    def test_gateway_without_cwd_never_uses_the_process_workspace(self):
+        provider = self.provider()
+        with patch.object(sys.modules['agent.runtime_cwd'], 'resolve_agent_cwd') as resolve:
+            provider.initialize('gateway', platform='telegram', user_id='author')
+            self.assertEqual(self.calls[-1][2]['cwd'], str(provider._hermes_home))
+            provider.initialize('specified', platform='telegram', user_id='author', cwd=self.home)
+            self.assertEqual(self.calls[-1][2]['cwd'], str(self.home))
+            resolve.assert_not_called()
 
     def test_project_git_probe_never_inherits_the_worker_stdin(self):
         module = self.load()
