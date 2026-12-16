@@ -74,13 +74,19 @@ function rankSources(results: SearchResult[], query: string) {
   return { rows, weights };
 }
 
-const FINITE_PREDICATE = /^(?:am|is|are|was|were|do|does|did|has|have|had|will|would|can|could|shall|should|must|may|might|needs?|wants?|plans?|begins?|starts?|ends?)\b/i;
+const AUXILIARY = /^(?:am|is|are|was|were|do|does|did|has|have|had|will|would|can|could|shall|should|must|may|might)\b/;
 const SENTENCE_START = /^(?:The|This|That|These|Those|Our|Your|Their|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary|Please)(?:\s|[,:])/;
 
+function startsPredicate(text: string): boolean {
+  // Preserve case for "Louis May 3" and require a complement for verbs
+  // that can also be nouns, as in "I sent Smith plans for the office".
+  return AUXILIARY.test(text) || /^(?:needs?|wants?|plans?)\s+(?:to|an?|the)\s+[a-z]/.test(text)
+    || /^(?:begins?|starts?|ends?)\s+(?:at|on|in|with|today|tomorrow|next)\b/.test(text);
+}
+
 function startsClause(next: string): boolean {
-  // A possessive and a noun ("Smith's plan") are not a new clause.
   const subject = /^\p{Lu}[\p{L}-]+\s+/u.exec(next);
-  return !!subject && FINITE_PREDICATE.test(next.slice(subject[0].length));
+  return !!subject && startsPredicate(next.slice(subject[0].length));
 }
 
 function continuesPlace(text: string, next: string): boolean {
@@ -94,21 +100,26 @@ function continuesPlace(text: string, next: string): boolean {
 }
 
 function endsWithRecipient(text: string): boolean {
-  // A name may be the subject of an embedded claim. Require a complete
-  // attribution or a direct contact action, not just a verb earlier in the text.
-  const passive = /(?:^|\b(?:(?:has|have|had)\s+been|am|is|are|was|were)\s+(?:\p{L}+ly\s+)?)(?:\p{L}+ed|sent|written)\s+by\s+/iu;
-  const contact = /\b(?:(?:works?|worked|spoke|met)\s+with|(?:call|contact|email|ask|text)(?:ed|s)?|message[ds]?|notif(?:y|ies|ied)|meets?|met)\s+/i;
-  const action = passive.exec(text) ?? contact.exec(text);
+  // Work back from the final name so a noun ("the contact") cannot
+  // mask the actual action ("worked with"). Ignore introductory phrases.
+  const clause = text.replace(/\s+/g, " ")
+    .replace(/^(?:after|before|during|following|upon|by|at|on|in|per|since) [^,]+, /i, "");
+  const name = / (?:\p{Lu}[\p{L}'’.-]* ){0,5}[A-Z]\.$/u.exec(clause);
+  if (!name) return false;
+  const lead = clause.slice(0, name.index);
+  const passive = /(?:^|\b(?:(?:has|have|had)\s+been|am|is|are|was|were)\s+(?:\p{L}+ly\s+)?)(?:\p{L}+ed|sent|written)\s+by$/iu;
+  const contact = /\b(?:(?:works?|worked|spoke|met)\s+with|(?:call|contact|email|ask|text)(?:ed|s)?|message[ds]?|notif(?:y|ies|ied)|meets?|met)$/i;
+  const action = passive.exec(lead) ?? contact.exec(lead);
   if (!action) return false;
-  const recipient = text.slice(action.index + action[0].length);
-  if (!/^(?:\p{Lu}[\p{L}'’-]*\s+){0,4}[A-Z]\.$/u.test(recipient)) return false;
   if (action.index === 0) return true;
 
-  // "I emailed Alex J." is complete. "The email A. Smith sent" is not.
-  const subject = text.slice(0, action.index).trimEnd()
+  // Relative clauses and infinitives can leave the main claim unfinished.
+  const subject = lead.slice(0, action.index).trimEnd()
     .replace(/\s+(?:has|have|had|will|would|can|could|must|should)$/i, "");
-  return /^(?:please|i|he|she|it|you|we|they|(?:the|our|your|their)\s+\p{L}+)$/iu.test(subject)
-    || /^(?!The$|An?$)\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,2}$/u.test(subject);
+  if (/\b(?:who|whom|whose|which|that|where|when|while|if|unless|because)\b/i.test(subject)
+    || /\b(?:to|the|an?|our|your|their|his|her|my)$/i.test(subject)) return false;
+  return /^(?:please|i|he|she|it|you|we|they|(?:the|our|your|their|his|her|my|an?)(?:\s+[\p{L}\d'’-]+)+)$/iu.test(subject)
+    || /^\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,2}$/u.test(subject);
 }
 
 function continuesName(text: string, next: string): boolean {
@@ -134,9 +145,9 @@ function continuesName(text: string, next: string): boolean {
     // An -ed ending alone can introduce a condition ("provided that ...").
     if (/^(?:then|later|finally)\s+[a-z]+ed\b/i.test(rest)) return false;
     if (/^(?!provided\b)[a-z]+ed\s+(?:the|a|an|our|their|his|her)\s+\p{L}/iu.test(rest)) return false;
-    return !FINITE_PREDICATE.test(predicate.replace(/^(?:then|also|now|still|already|later|finally)\s+/, ""));
+    return !startsPredicate(predicate.replace(/^(?:then|also|now|still|already|later|finally)\s+/, ""));
   }
-  if (/^An?\s/.test(next)) return !FINITE_PREDICATE.test(next.replace(/^An?\s+\p{L}+\s+/u, ""));
+  if (/^An?\s/.test(next)) return !startsPredicate(next.replace(/^An?\s+\p{L}+\s+/u, ""));
   return !startsClause(next);
 }
 
