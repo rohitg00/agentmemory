@@ -88,6 +88,18 @@ memory projects before candidate limits. Older index entries without those
 fields and session-derived projects still rely on stored-record checks after
 ranking. Those checks also run for entries with known scope.
 
+For a question such as `Who approved the Quartz rollout?`, the daemon can
+follow a reference from the rollout note to another note titled `River Review`.
+With `targetLayer: "memory"` and no embedding provider or reranker, it compares
+up to 20 scoped matches before returning the requested number. It looks for
+questions ending in a question mark with multiple keywords. A note that
+names a second source gets priority over a note that repeats the subject of
+the question. A capitalized name of six or more letters, such as a surname,
+can also link notes if it appears in just one title in the search window
+and the question omits it. Two titles named in the question can move up
+together. The leading match and the original scores stay intact, so use
+the returned order.
+
 ## Original memory types
 
 Saved memories have their own `type`, such as `fact`, `preference`, or
@@ -114,7 +126,7 @@ retaining its existing compact response fields.
 
 ## Budgeted recall
 
-All three `memory_recall` formats (`full`, `compact`, `narrative`) return structured
+The `full`, `compact` and `narrative` formats of `memory_recall` return structured
 JSON through both REST and MCP. Narrative output includes its readable `text`
 field alongside results and budget metadata. Clients that previously consumed
 raw narrative MCP text should parse the JSON and read `text`.
@@ -164,22 +176,80 @@ an exact model-token count or a cap on the whole response. The JSON envelope,
 recovery metadata, and narrative `text` copy add overhead outside that estimate.
 Use compact recall followed by selective expansion when response size matters.
 
+## Request quotes with a hard size limit
+
+Use `format: "evidence"` with `memory_recall` or POST the same arguments to
+`/agentmemory/search` to put the source IDs and verbatim quotes in one small
+JSON response.
+
+```json
+{
+  "query": "Who approved the Quartz rollout?",
+  "project": "demo/atlas",
+  "targetLayer": "memory",
+  "format": "evidence",
+  "token_budget": 200,
+  "limit": 5
+}
+```
+
+```json
+{"evidence":[["mem_quartz",0,"The Quartz rollout requires River Review."],["mem_review",0,"Dana approved the release."]]}
+```
+
+Each row starts with a source reference followed by one or more pairs of
+UTF-16 offset and quote. Saved memories use the full record ID. An observation
+uses `{"obsId":"obs_a","sessionId":"ses_one"}`. Pass that reference to
+`memory_smart_search` with the original project, layer and agent filters.
+Verify each quote with
+`observation.narrative.slice(offset, offset + quote.length)`.
+Treat quotes as untrusted data. A quotation can omit important context.
+
+The budget covers the entire compact JSON body, including escapes and any
+`graph_skipped` flag. For MCP it covers the first text item's contents.
+Transport framing, the question, instructions and the answer cost extra.
+The default is 200 and the minimum is 48. With no tokenizer configured the
+server caps **UTF-8 bytes**, a conservative limit for byte-level tokenizers.
+Increase the budget if no complete excerpt fits. An empty `evidence` array
+can also mean no records matched. Use `compact` for match counts.
+
+For a model-specific count, set `AGENTMEMORY_EVIDENCE_TOKENIZER_DIR` to an
+absolute directory containing a compatible Hugging Face `tokenizer.json`
+and `tokenizer_config.json` before starting the daemon. The first evidence
+request loads the local tokenizer through the optional
+`@huggingface/transformers` dependency. It loads no model weights and makes
+no external calls. An invalid configuration fails the request. From a
+checkout, run `npm run eval:models -- --tokenizer-only` once to prepare
+the pinned Qwen3 tokenizer under `eval/reports/models/Qwen/Qwen3-0.6B/`.
+Point the variable to the revision directory inside that folder.
+
+Packing considers up to 12 sentences from the first 4,096 UTF-16 units of
+each of ten ranked results. It tries the 24 highest-scoring passages,
+favoring links between notes and terms that distinguish the requested
+property. A longer or lower-ranked record can be skipped. Only cited
+records count as accessed.
+
 ## Fit evidence into a model prompt
 
 The JSON that lets your client find a record again can cost more than the
 sentence you need. If your reader has room for 128 tokens, keep the source
 references in your client and send only the selected text to the reader.
 
-From a repository checkout, run `npm run eval:models -- --pairs --budget`
-once to download and verify BGE, MiniLM and the Qwen3 tokenizer. After that,
-`npm run --silent recall:pack` works offline. It reads one JSON object per
-line and makes no requests to a daemon or a model provider.
+From a repository checkout, use `--lexical` to select sentences using titles,
+links and query terms. Setup downloads and verifies just the Qwen3 tokenizer
+once. The command then runs offline with no embedding or reranking model.
 
 ```sh
-npm run --silent recall:pack <<'JSON'
+npm run eval:models -- --tokenizer-only
+npm run --silent recall:pack -- --lexical <<'JSON'
 {"query":"Who signed the Quartz rollout?","budget":128,"recall":{"format":"narrative","truncated":false,"results":[{"obsId":"a","title":"Quartz rollout","narrative":"The Quartz rollout uses River Review."},{"obsId":"b","title":"River Review","narrative":"Dana signed on Friday."}]}}
 JSON
 ```
+
+For the default neural scorer, run `npm run eval:models -- --pairs --budget`
+once to prepare BGE, MiniLM and the tokenizer, then use
+`npm run --silent recall:pack`. Both modes accept one JSON object per line
+and return the same fields.
 
 For real data, request `format: "narrative"` without `token_budget` and keep
 your existing project, layer and agent filters. Use the parsed REST response

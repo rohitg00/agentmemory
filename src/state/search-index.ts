@@ -47,12 +47,9 @@ function splitTokens(text: string, query: boolean): string[] {
           for (const part of segment.split("-")) out.push(part);
         }
       }
-    } else {
-      const token = query ? word : raw;
-      if (token.includes("-")) {
-        for (const part of token.split("-")) out.push(part);
-      } else out.push(token);
-    }
+    } else if (word.includes("-")) {
+      for (const part of word.split("-")) out.push(part);
+    } else out.push(word);
   }
   return out;
 }
@@ -63,10 +60,15 @@ const QUERY_STOP_WORDS = new Set(
     "have has had this that these those it its they them their we us our my me you your").split(" "),
 );
 
-export function queryKeywords(query: string): string[] {
+const QUESTION_FILLERS = new Set(
+  ("he she him his her hers himself herself themselves theirs ours yours " +
+    "there here with about many much").split(" "),
+);
+
+export function queryKeywords(query: string, minimumTokens = 4): string[] {
   const tokens = splitTokens(query, true)
     .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
-  if (tokens.length <= 3) return [];
+  if (tokens.length < minimumTokens) return [];
   return tokens.flatMap((token) => {
     if (/^[A-Z]{2,}$/.test(token)) return [token];
     return QUERY_STOP_WORDS.has(token.toLowerCase()) ? [] : [token];
@@ -260,7 +262,12 @@ export class SearchIndex {
     targetLayer: SearchLayer = "all",
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    const keywords = queryKeywords(query);
+    let keywords = queryKeywords(query);
+    // Restrict this to plain questions so quoted literals, paths and code retain their original terms.
+    if (keywords.length >= 3 && /^[\p{L}\p{M}\p{N}\s,]+[?？]$/u.test(query)) {
+      const focused = keywords.filter((term) => /^[A-Z]{2,}$/.test(term) || !QUESTION_FILLERS.has(term.toLowerCase()));
+      if (focused.length >= 2) keywords = focused;
+    }
     const terms = this.tokenize(keywords.length ? keywords.join(" ") : query);
     const results = this.searchTerms(terms, limit, targetLayer, accepts);
     return keywords.length === 1 && results.length === 0 && limit > 0

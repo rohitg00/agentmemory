@@ -49,6 +49,36 @@ afterEach(() => {
 });
 
 describe("recall request boundaries", () => {
+  it("sends evidence as compact JSON through both MCP transports and preserves the budget", async () => {
+    const response = { evidence: [["mem_policy", 12, "Use hard links."]] };
+    const wire = JSON.stringify(response);
+    const { call, trigger } = endpoints(response);
+    const args = { query: "policy", limit: 5, format: "evidence", token_budget: 128, targetLayer: "memory" };
+    expect((await call("api::search", args)).body).toEqual(response);
+    expect(trigger).toHaveBeenLastCalledWith({ function_id: "mem::search", payload: args });
+    const mcp = await call("mcp::tools::call", { name: "memory_recall", arguments: args });
+    expect(mcp.body.content[0].text).toBe(wire);
+    expect(trigger).toHaveBeenLastCalledWith({ function_id: "mem::search", payload: args });
+    setLivezProbe(async () => ({ ok: true, status: 200, statusText: "OK" }));
+    const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toEqual(args);
+      return new Response(wire, { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    expect((await handleToolCall("memory_recall", args)).content[0].text).toBe(wire);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([47, Number.MAX_SAFE_INTEGER + 1])("rejects an invalid evidence budget of %s at each boundary", async budget => {
+    const { call, trigger } = endpoints();
+    const args = { query: "policy", format: "evidence", token_budget: budget };
+    expect((await call("api::search", args)).status_code).toBe(400);
+    expect((await call("mcp::tools::call", { name: "memory_recall", arguments: args })).status_code).toBe(400);
+    expect(trigger).not.toHaveBeenCalled();
+    setLivezProbe(async () => ({ ok: false, status: 0, statusText: "offline" }));
+    await expect(handleToolCall("memory_recall", args, new InMemoryKV())).rejects.toThrow("token_budget");
+  });
+
   it.each(["project", "agentId"])("rejects malformed %s filters instead of broadening REST recall", async (field) => {
     const { call, trigger } = endpoints();
     for (const name of ["api::search", "api::smart-search"]) {
@@ -190,6 +220,11 @@ describe("standalone recall boundaries", () => {
     const saved = JSON.parse((await handleToolCall("memory_save", {
       content: "context selected memory", project: "/alpha", agentId: "agent-a",
     }, kv)).content[0].text).saved;
+    vi.stubEnv("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "");
+    const packet = await handleToolCall("memory_recall", {
+      query: "context", project: "/alpha", agentId: "agent-a", format: "evidence", token_budget: 128,
+    }, kv);
+    expect(packet.content[0].text).toBe(JSON.stringify({ evidence: [[saved, 0, "context selected memory"]] }));
     for (const tool of ["memory_recall", "memory_smart_search"]) {
       const args = { query: "context", project: "/alpha", agentId: "agent-a", limit: 1, targetLayer: "memory" };
       const result = JSON.parse((await handleToolCall(tool, args, kv)).content[0].text);
