@@ -113,10 +113,12 @@ function endsWithRecipient(text: string): boolean {
   if (!action) return false;
   if (action.index === 0) return true;
 
-  // Relative clauses and infinitives can leave the main claim unfinished.
   const subject = lead.slice(0, action.index).trimEnd()
     .replace(/\s+(?:has|have|had|will|would|can|could|must|should)$/i, "");
+  // English can omit "that" before a second subject ("the file I emailed").
   if (/\b(?:who|whom|whose|which|that|where|when|while|if|unless|because)\b/i.test(subject)
+    || / (?:I|he|she|it|you|we|they)(?: |$)/.test(subject)
+    || /(?<!\b(?:of|on|in|at|for|with|from|and|or|to)) (?:the|my|our|their|his|her|your|an?) /.test(subject)
     || /\b(?:to|the|an?|our|your|their|his|her|my)$/i.test(subject)) return false;
   return /^(?:please|i|he|she|it|you|we|they|(?:the|our|your|their|his|her|my|an?)(?:\s+[\p{L}\d'’-]+)+)$/iu.test(subject)
     || /^\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,2}$/u.test(subject);
