@@ -257,6 +257,7 @@ const EXCLUDED = [
   /^website\/lib\/generated-.*\.json$/,
   /(^|\/)package-lock\.json$/,
   /^scripts\/docs-sync/,
+  /^integrations\/hermes\/plugin\.yaml$/, // The Hermes catalog versions the provider independently.
 ];
 const TEXT_FILE = /\.(md|mdx|json|ts|tsx|mjs|yml|yaml|html)$/;
 
@@ -391,10 +392,9 @@ function main(): void {
     const pluginManifest = files.get(path);
     if (pluginManifest) files.set(path, pluginManifest.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`));
   }
-  for (const path of ["integrations/hermes/plugin.yaml", "integrations/openclaw/plugin.yaml"]) {
-    const pluginManifest = files.get(path);
-    if (pluginManifest) files.set(path, pluginManifest.replace(/^(version:\s*)[^\r\n]+$/m, `$1${version}`));
-  }
+  const openClawPath = "integrations/openclaw/plugin.yaml";
+  const openClawManifest = files.get(openClawPath);
+  if (openClawManifest) files.set(openClawPath, openClawManifest.replace(/^(version:\s*)[^\r\n]+$/m, `$1${version}`));
   if (version !== state.version) {
     for (const extra of ["src/types.ts", "src/functions/export-import.ts", "CHANGELOG.md"]) {
       if (!files.has(extra)) files.set(extra, read(extra));
