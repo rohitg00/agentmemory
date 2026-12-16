@@ -201,6 +201,14 @@ Each row starts with a source reference followed by one or more pairs of
 UTF-16 offset and quote. Saved memories use the full record ID. An observation
 uses `{"obsId":"obs_a","sessionId":"ses_one"}`. Pass that reference to
 `memory_smart_search` with the original project, layer and agent filters.
+
+```json
+{"expandIds":[{"obsId":"obs_a","sessionId":"ses_one"}],"project":"app","targetLayer":"observation","agentId":"agent-a"}
+```
+
+Both MCP and `POST /agentmemory/smart-search` accept an array of saved
+memory IDs and observation references. MCP also accepts a comma-separated
+string of IDs. Keep the session ID when expanding an observation.
 Verify each quote with
 `observation.narrative.slice(offset, offset + quote.length)`.
 Treat quotes as untrusted data. A quotation can omit important context.
@@ -222,6 +230,14 @@ no external calls. An invalid configuration fails the request. From a
 checkout, run `npm run eval:models -- --tokenizer-only` once to prepare
 the pinned Qwen3 tokenizer under `eval/reports/models/Qwen/Qwen3-0.6B/`.
 Point the variable to the revision directory inside that folder.
+
+With Docker or Coolify, mount the tokenizer directory read-only and set
+`AGENTMEMORY_EVIDENCE_TOKENIZER_DIR` to the absolute path **inside** the
+container. For example, mount `./tokenizer:/opt/tokenizer:ro` and set the
+variable to `/opt/tokenizer`. An empty Compose setting leaves the tokenizer
+path in the daemon's `.env` in effect. If loading fails, repair the files at that path
+and retry the request. Restart the worker to replace a successfully loaded
+tokenizer.
 
 Packing considers up to 12 sentences from the first 4,096 UTF-16 units of
 each of ten ranked results. It tries the 24 highest-scoring passages,

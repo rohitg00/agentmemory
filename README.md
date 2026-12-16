@@ -18,11 +18,11 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tools.svg"><img src="assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-hooks.svg"><img src="assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-deps.svg"><img src="assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="6,200+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="6,300+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
-  <strong>Persistent memory across your agents.</strong><br/>
+  <strong>AgentMemory gives AI agents persistent, local-first memory.</strong><br/>
   Save a decision in Claude Code and recall it in Codex. Your project history stays on your machine by default.
 </p>
 
@@ -37,10 +37,13 @@
 ---
 
 <p align="center">
-  <strong>How much evidence fits in 200 tokens?</strong><br/>
-  In an opt-in HotpotQA test, AgentMemory selected every supporting sentence within that budget for <strong>369 of 450 questions (82%)</strong>.<br/>
-  <a href="https://www.agent-memory.dev/benchmarks#multi-hop">Explore the results</a> ·
-  <a href="docs/benchmarks/2026-12-14-multi-hop-evidence.md">Read the study</a>
+  <strong>First in all six local retrieval comparisons on HotpotQA and LoCoMo</strong><br/>
+  At 400 tokens, AgentMemory found every supporting sentence for <strong>175 of 200</strong> HotpotQA questions.
+  The next highest score was Mem0’s <strong>145 of 200</strong>.<br/>
+  <sub>0.9.37 candidate · Archived local peer runs · Retrieval only</sub><br/>
+  <a href="#benchmarks">Compare all six results</a> ·
+  <a href="docs/benchmarks/2026-12-15-retrieval.md">Read the method</a> ·
+  <a href="https://www.agent-memory.dev/benchmarks#retrieval">Explore benchmarks</a>
 </p>
 
 <details>
@@ -405,22 +408,38 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.36
+### What's new in 0.9.37
 
-- **Share a project across agents.** [Workspaces](docs/workspaces.md) give each client its own credentials. Keep records private or grant a team access. Scheduled workers can claim jobs and report results.
-- **Trace a search result to its source.** Workspace search returns supporting passages. File history includes structured observations alongside Markdown.
-- **Check the viewer connection.** The viewer distinguishes a rejected secret from an offline server. Saving a secret across tabs is optional.
-- **Test a handoff.** Run the [eight-suite workspace smoke test](eval/README.md#test-workspaces-across-all-eight-benchmarks) with local fixtures and stubs.
+- **Verify what an agent recalls.** Ask for [quoted evidence](docs/recall.md#request-quotes-with-a-hard-size-limit) with a size limit. Each quote links back to a memory or a specific session and includes its position in the source.
+- **Recover a worker after a crash.** File-backed [workspaces](docs/reliability/state-storage.md#workspace-recovery) save job leases and checkpoints before acknowledging them. Keep the hidden recovery directory with the store when making backups.
+- **Keep snapshots focused.** Git snapshots commit only `state.json`, even when the snapshot repository contains other staged files.
+- **Measure recall across releases.** The [benchmark workflow](.github/workflows/retrieval-benchmarks.yml) compares the candidate with the previous release and labels archived results separately.
 
-[Upgrade notes and changes](CHANGELOG.md#0936--2026-12-13).
+[Upgrade notes and changes](CHANGELOG.md#0937--2026-12-15).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
-[Explore benchmarks](https://www.agent-memory.dev/benchmarks) or [run the suites from source](docs/benchmarks/README.md).
+### Which agent memory tools retrieved the most evidence?
+
+**AgentMemory ranked first at all three cutoffs on both datasets.** At 400 tokens it covered 30 more HotpotQA questions and 64 more LoCoMo questions than Mem0. At 1,200 tokens the HotpotQA lead narrowed to one question.
+
+| Tool | HotpotQA top 5 | 400 tokens | 1,200 tokens | LoCoMo top 5 | 400 tokens | 1,200 tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **AgentMemory 0.9.37** | **94%** | **87.5%** | **96.5%** | **56.11%** | **63.88%** | **74%** |
+| Mem0 | 85% | 72.5% | 96% | 53.69% | 59.7% | 70.61% |
+| Supermemory Local | 76% | 66.5% | 91% | 44.42% | 55.52% | 67.6% |
+| LangGraph | 79% | 69% | 94% | 43.83% | 54.41% | 68.91% |
+| Hindsight | 61% | 39.5% | 91.5% | 22.86% | 36.25% | 62.18% |
+| SQLite FTS5 | 73.5% | 55.5% | 91.5% | 42.78% | 50.16% | 61.33% |
+| AgentMemory 0.9.36 | 71.5% | 59% | 90% | 49.51% | 57.54% | 69.63% |
+
+Each score counts questions with every required sentence or conversation turn in the retrieved text. We reran the 0.9.37 candidate and 0.9.36 on 15 December 2026. The other rows come from archived local runs on 12 December. These samples informed development. The comparison measures retrieval only.
+
+[Counts, configurations and limitations](docs/benchmarks/2026-12-15-retrieval.md) · [Download the data](website/public/retrieval-0.9.37.json) · [Explore all eight suites](https://www.agent-memory.dev/benchmarks#suites) · [Reproduce the evaluations](docs/benchmarks/README.md)
 
 ### HotpotQA with 200 tokens of evidence
 
-For each of 450 questions, two versions of AgentMemory chose sentences from the same five passages. This opt-in evaluation tested sentence selection and reader instructions. The default memory search is unchanged.
+For each of 450 questions, two versions of AgentMemory chose sentences from the same five passages. This opt-in evaluation measured sentence selection and reader instructions. It used the same search results for both versions.
 
 | HotpotQA, 450 questions | Previous | Revised |
 |---|---:|---:|
@@ -436,7 +455,7 @@ With short instructions, **Qwen3 1.7B** matched 204 of 450 answers at 128 eviden
 
 On a [separate 200-question sample](docs/benchmarks/2026-12-14-multi-hop-evidence.md#earlier-budget-test-on-200-different-questions), GPT-4.1 mini matched 121 answers at 128 tokens and 122 at 200. Estimated reader API cost rose from $0.09 to $0.12 per 1,000 questions at the rates used for the run. [Check the cost assumptions](docs/benchmarks/2026-12-14-multi-hop-evidence.md#estimated-api-cost-per-1000-questions).
 
-### LongMemEval-S without a model API
+### Earlier LongMemEval-S comparison with grep
 
 | LongMemEval-S, top 5 distinct sessions | AgentMemory BM25 | grep baseline |
 |---|---:|---:|
@@ -765,7 +784,7 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 | **Cline / Roo Code** | MCP settings | Merge the `agentmemory` server entry. |
 | **Kilo Code** | `kilo.json` | Add `"agentmemory": {"type":"local","command":["npx","-y","@agentmemory/mcp"]}` under `mcp`. |
 | **Devin CLI (MCP + hooks)** | `~/.config/devin/config.json` | `agentmemory connect devin` merges the MCP entry; `--with-hooks` adds six native auto-capture hooks (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd) with Devin's lowercase tool matchers. Verify with `devin mcp list` and `/hooks` inside devin. |
-| **Devin CLI (full plugin)** | `plugin/.devin-plugin/` | `devin plugins install ./plugin` from a checkout registers the bundled skills and the MCP server. Devin plugin hooks cannot fire `SessionStart`/`SessionEnd`, so pair it with `connect devin --with-hooks` for full session capture. |
+| **Devin CLI (full plugin)** | `plugin/.devin-plugin/` | With the daemon running, use `devin plugins install ./plugin` from the repository root. The plugin includes the skills and runs its bundled MCP bridge with Node.js, even before the matching npm release. For full session capture, see the hook setup above. |
 | **Devin (cloud)** | Settings → Connections → MCP servers | Run `npx -y @agentmemory/mcp@latest` with `AGENTMEMORY_URL` pointing at a reachable HTTPS [deployment](deploy/). For scoped access set `AGENTMEMORY_WORKSPACE_TOKEN` via Devin Secrets and verify `workspace_search`. A trusted client with full personal access can instead use `AGENTMEMORY_SECRET` and `AGENTMEMORY_FORCE_PROXY=1` to require a live daemon. |
 | **Grok Build TUI** | [Terminal plugin](docs/plugins/terminal.md#grok-build-tui) | Review the plugin before running `grok plugin install rohitg00/agentmemory#integrations/grok --trust`. For MCP alone, use `grok mcp add agentmemory -- npx -y @agentmemory/mcp`. |
 | **Kimi Code CLI** | [Kimi plugin](docs/plugins/terminal.md#kimi-code-cli) | Run `/plugins install https://github.com/rohitg00/agentmemory/tree/main` inside Kimi, then `/reload`. |
@@ -1530,7 +1549,7 @@ npm run skills:gen        # Refresh skill references
 npm run docs:sync         # Update derived documentation
 npm run skills:check      # Validate skills and generated content
 npm run docs:check        # Check documentation for drift
-npm test                  # 6,200+ tests
+npm test                  # 6,300+ tests
 npm run test:integration  # API tests (requires running services)
 npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned iii binary)
 ```

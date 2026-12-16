@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { GuideHeader } from "@/components/site/GuideHeader";
 import { COMPETITORS } from "@/lib/compare";
 import { pageMetadata } from "@/lib/seo";
+import { Retrieval } from "@/components/site/Retrieval";
 import { Coverage } from "./Coverage";
 import { PublishedRun } from "./PublishedRun";
 import { Directory } from "./Directory";
@@ -10,8 +11,8 @@ import s from "./vs.module.css";
 
 export const metadata: Metadata = pageMetadata({
   path: "/vs",
-  title: "Compare memory tools",
-  description: "Compare AgentMemory, Mem0, Supermemory, Hindsight and LangGraph on LoCoMo and HotpotQA. Find memory providers by name and compare their features.",
+  title: "AgentMemory vs Mem0, Supermemory, Hindsight and LangGraph",
+  description: "See which AI memory tools retrieved the most evidence on 1,731 questions. Compare local HotpotQA and LoCoMo results, deployment options and integrations.",
 });
 
 const thresholds = [
@@ -48,11 +49,13 @@ export default function Page() {
       <GuideHeader
         eyebrow="Retrieval benchmarks"
         title="Compare memory tools"
-        lede={<>We tested five tools on the same 1,731 questions. See how much evidence each retrieved or <a href="#features">browse all {COMPETITORS.length} comparisons<span aria-hidden="true"> ↓</span></a></>}
+        lede={<>Compare local evidence coverage on 1,731 questions or <a href="#features">browse all {COMPETITORS.length} comparisons<span aria-hidden="true"> ↓</span></a></>}
       >
         <Overlap />
       </GuideHeader>
       <div className="wrap">
+        <Retrieval />
+        <h2 className={s.archive}>Earlier runs · 12 Dec 2026</h2>
         <Coverage />
         <aside className={s.related}>
           <strong>AgentMemory only</strong>

@@ -98,11 +98,12 @@ export function registerSnapshotFunction(
           "utf-8",
         );
 
-        await gitExec(snapshotDir, ["add", "."]);
+        // The snapshot repo can overlap the data directory and have unrelated staged files.
+        await gitExec(snapshotDir, ["add", "--", "state.json"]);
 
         const message = data?.message || `Snapshot ${ts}`;
         try {
-          await gitExec(snapshotDir, ["commit", "-m", message]);
+          await gitExec(snapshotDir, ["commit", "--only", "-m", message, "--", "state.json"]);
         } catch (commitErr) {
           const errMsg =
             commitErr instanceof Error ? commitErr.message : String(commitErr);

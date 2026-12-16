@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 tool MCP" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 hook otomatis" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 DB eksternal" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="6,200+ pengujian lolos" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="6,300+ pengujian lolos" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -24,6 +24,11 @@
     Memori persisten lintas sesi coding dan agen.
   </strong><br/>
   Memori persisten untuk Claude Code, GitHub Copilot CLI, Cursor, Gemini CLI, Codex CLI, Hermes, OpenClaw, pi, Oh My Pi, DeepSeek Harness, OpenCode, dan klien MCP apa pun.
+</p>
+
+<p align="center">
+  <a href="../docs/benchmarks/2026-12-15-retrieval.md"><strong>AgentMemory menempati peringkat pertama dalam keenam perbandingan pencarian informasi di HotpotQA dan LoCoMo dengan hasil pengujian lokal yang diarsipkan.</strong></a><br/>
+  <sub dir="ltr">AgentMemory 0.9.37 (6b6f8a00) · HotpotQA 175/200 · LoCoMo 978/1,531 · 400 tokens · 2026-12-15</sub>
 </p>
 
 <p align="center">
@@ -1265,7 +1270,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 6,200+ tests
+npm test                  # 6,300+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

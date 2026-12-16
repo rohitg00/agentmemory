@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="6,200+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="6,300+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -24,6 +24,11 @@
     कोडिंग सत्रों और एजेंटों के बीच स्थायी मेमोरी।
   </strong><br/>
   Claude Code, GitHub Copilot CLI, Cursor, Gemini CLI, Codex CLI, Hermes, OpenClaw, pi, Oh My Pi, DeepSeek Harness, OpenCode, और किसी भी MCP क्लाइंट के लिए स्थायी मेमोरी।
+</p>
+
+<p align="center">
+  <a href="../docs/benchmarks/2026-12-15-retrieval.md"><strong>सहेजे गए स्थानीय नतीजों से तुलना करने पर AgentMemory ने HotpotQA और LoCoMo पर जानकारी खोजने के सभी छह परीक्षणों में पहला स्थान पाया।</strong></a><br/>
+  <sub dir="ltr">AgentMemory 0.9.37 (6b6f8a00) · HotpotQA 175/200 · LoCoMo 978/1,531 · 400 tokens · 2026-12-15</sub>
 </p>
 
 <p align="center">
@@ -1265,7 +1270,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 6,200+ tests
+npm test                  # 6,300+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

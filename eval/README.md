@@ -1,5 +1,7 @@
 # AgentMemory evaluations
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](../docs/benchmarks/2026-12-15-retrieval.md) on HotpotQA and LoCoMo against archived peer runs. At 400 tokens, it covered 175 of 200 HotpotQA questions and 978 of 1,531 LoCoMo questions.
+
 Use the [benchmark guide](../docs/benchmarks/README.md) to choose among eight suites and read the [recorded measurements](../website/public/benchmark-runs.json). This page describes how to run the code from the repository root. For cross-tool evidence checks, see the [local comparison](../benchmark/COMPARISON.md).
 
 ## Before you start

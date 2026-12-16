@@ -1,5 +1,7 @@
 # agentmemory website
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](../docs/benchmarks/2026-12-15-retrieval.md) on HotpotQA and LoCoMo against archived peer runs.
+
 The agentmemory website uses Next.js 16 App Router, React 19 and TypeScript.
 It includes the homepage, benchmarks, security, privacy, changelog and comparison
 pages, with light and dark themes.

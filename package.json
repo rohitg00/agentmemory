@@ -1,7 +1,7 @@
 {
   "name": "@agentmemory/agentmemory",
-  "version": "0.9.36",
-  "description": "Persistent memory for AI coding agents. Capture sessions, store searchable memories and lessons, and recall them through native integrations, MCP, REST, or hooks.",
+  "version": "0.9.37",
+  "description": "Local-first memory for AI agents over MCP and REST. Ranked first in six HotpotQA and LoCoMo retrieval comparisons against archived local peers.",
   "type": "module",
   "main": "dist/index.mjs",
   "types": "dist/index.d.mts",
@@ -88,7 +88,16 @@
     "claude-code",
     "coding-agent",
     "context",
-    "observation"
+    "observation",
+    "agent-memory",
+    "ai-agents",
+    "persistent-memory",
+    "mcp",
+    "mcp-server",
+    "multi-hop-retrieval",
+    "hotpotqa",
+    "locomo",
+    "memory-benchmarks"
   ],
   "files": [
     "dist/",

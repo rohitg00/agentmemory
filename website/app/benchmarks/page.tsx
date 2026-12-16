@@ -9,6 +9,7 @@ import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
 import { pageMetadata } from "@/lib/seo";
 import runs from "@/public/benchmark-runs.json";
+import { Retrieval, RetrievalDataset } from "@/components/site/Retrieval";
 import { MultiHop } from "./MultiHop";
 import { Explorer } from "./Explorer";
 import { SearchExample } from "./SearchExample";
@@ -16,8 +17,8 @@ import s from "./page.module.css";
 
 export const metadata: Metadata = pageMetadata({
   path: "/benchmarks",
-  title: "Memory benchmarks",
-  description: "Compare HotpotQA evidence coverage, exact answers and reader costs at 128, 200 and 400 tokens. Explore eight local AgentMemory benchmarks.",
+  title: "AI agent memory benchmarks | HotpotQA and LoCoMo",
+  description: "AgentMemory led local retrieval on HotpotQA and LoCoMo at three cutoffs against archived Mem0, Supermemory Local, Hindsight and LangGraph runs.",
 });
 
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
@@ -30,9 +31,11 @@ export default function BenchmarksPage() {
         <header className={s.hero}>
           <Horizon className={s.horizon} />
           <span className="eyebrow">Evaluation</span>
-          <h1>Memory benchmarks</h1>
-          <p>Check what fits in 200 tokens or <a href="#suites" style={{ textDecoration: "underline", textUnderlineOffset: "3px" }}>explore eight local benchmarks</a>.</p>
+          <h1>Agent memory benchmarks</h1>
+          <p>Compare what six systems retrieved on HotpotQA and LoCoMo. See <a href="#multi-hop">answers at 200 tokens</a> or <a href="#suites">explore eight benchmark suites</a>.</p>
         </header>
+        <Retrieval />
+        <RetrievalDataset />
         <MultiHop />
         <div id="suites" className={s.toolbar}>
           <span>Local development builds <span>·</span> <time dateTime={runs.date}>
@@ -49,6 +52,7 @@ export default function BenchmarksPage() {
         </div>
         {runs.suites.flatMap((suite) => [suite.id, ...suite.views.map((view) => suite.id + "/" + view.id)])
           .map((id) => <div id={id} key={id} aria-hidden="true" />)}
+        <p className={s.scope}>The eight suites below test AgentMemory itself. LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison</a>. HotpotQA is a separate test.</p>
         <Explorer />
         <SearchExample />
         <section className={s.notes} aria-labelledby="methods">

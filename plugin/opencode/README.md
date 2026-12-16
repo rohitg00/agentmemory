@@ -4,8 +4,8 @@
 </h1>
 
 <p align="center">
-  <strong>Your OpenCode agents remember everything. No more re-explaining.</strong><br/>
-  <sub>Persistent cross-session memory via <a href="https://github.com/rohitg00/agentmemory">agentmemory</a> — 95.2% retrieval accuracy on <a href="https://arxiv.org/abs/2410.10813">LongMemEval-S</a>.</sub>
+  <strong>Recall project decisions across OpenCode sessions.</strong><br/>
+  <sub><a href="https://www.agent-memory.dev/benchmarks#retrieval">AgentMemory ranked first in six local HotpotQA and LoCoMo retrieval comparisons</a> against archived peer runs.</sub>
 </p>
 
 <p align="center">
@@ -13,7 +13,6 @@
   <img src="https://img.shields.io/badge/Plugin-22_hooks-1f6feb?style=flat-square" alt="22 hooks" />
   <img src="https://img.shields.io/badge/OpenCode-1.x_%2B_2.x-1f6feb?style=flat-square" alt="OpenCode 1.x and 2.x" />
   <img src="https://img.shields.io/badge/Commands-2_slash-1f6feb?style=flat-square" alt="2 slash commands" />
-  <img src="https://img.shields.io/badge/R@5-95.2%25-00875f?style=flat-square" alt="95.2% R@5" />
 </p>
 
 ---

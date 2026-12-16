@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { featured, hashFor, labels, percent, result } from "@/app/vs/scores";
+import { coveragePercent, retrieval } from "@/lib/retrieval";
 import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
 import s from "./Benchmarks.module.css";
@@ -7,22 +7,21 @@ import s from "./Benchmarks.module.css";
 export function Benchmarks() {
   const coverage = study.primary.budgets.find((b) => b.tokens === study.readerTokens)!;
   const atm = runs.suites.find((suite) => suite.id === "atmbench")!;
-  const runsByDataset = [featured.locomo, featured.hotpot].map((run) => ({ ...result(run), hash: hashFor(run) }));
-  const [locomo, hotpot] = runsByDataset;
-  const number = (n: number) => n.toLocaleString("en-US");
+  const [hotpot, locomo] = retrieval.datasets;
+  const extra = (data: typeof hotpot) => data.rows[0].short - data.rows.find(row => row.tool === "Mem0")!.short;
   const methods = ["Scoped BM25", "Local hybrid"].map((name) => atm.rows.findIndex((row) => row.label === name));
   return (
     <section id="benchmarks" className="section" aria-labelledby="benchmarks-title">
       <div className={"wrap " + s.preview}>
         <div>
           <span className="eyebrow">Benchmarks</span>
-          <h2 className="section-title" id="benchmarks-title">How much can your agent recall?</h2>
+          <h2 className="section-title" id="benchmarks-title">First on HotpotQA and LoCoMo in local tests.</h2>
           <p>
-            On LoCoMo, AgentMemory found every required conversation turn for {number(locomo.scores[locomo.rank].hits)} of {number(locomo.n)} questions.
-            {locomo.net > 0 && ` That’s ${locomo.net} more than ${labels[locomo.other]} at the same token limit.`}
+            With 400 tokens, AgentMemory retrieved all the evidence for {extra(hotpot)} more HotpotQA questions
+            and {extra(locomo)} more LoCoMo questions than Mem0’s archived local run.
           </p>
           <div className={s.links}>
-            <Link className="btn btn-ghost" href="/vs">Compare tools <span aria-hidden="true">→</span></Link>
+            <Link className="btn btn-ghost" href="/benchmarks#retrieval">See all six comparisons <span aria-hidden="true">→</span></Link>
             <Link href="/benchmarks#suites">All {runs.suites.length} benchmarks <span aria-hidden="true">→</span></Link>
           </div>
           <Link href="/benchmarks#multi-hop" className={s.study}>
@@ -36,33 +35,29 @@ export function Benchmarks() {
         </div>
         <div>
           <table className={`${s.comparison} ${s.featured}`}>
-            <caption>Local evidence coverage · 1,200 tokens</caption>
+            <caption>Evidence coverage · First 400 tokens</caption>
             <thead>
               <tr>
                 <th scope="col">Tool</th>
-                {runsByDataset.map(({ data, hash }) => (
-                  <th scope="col" key={data.name}>
-                    <Link href={"/vs#" + hash}>{data.name} <span aria-hidden="true">↗</span></Link>
-                  </th>
-                ))}
+                {retrieval.datasets.map(data => <th scope="col" key={data.name}>{data.name}</th>)}
               </tr>
             </thead>
             <tbody>
-              {locomo.ranked.map((key) => (
-                <tr key={key}>
-                  <th scope="row">{labels[key]}</th>
-                  {runsByDataset.map(({ data, scores, n, rank, ranked }) => {
-                    const method = key === locomo.rank ? rank : key;
-                    return <td key={data.name} data-best={scores[method].hits === scores[ranked[0]].hits || undefined}>
-                      {percent(scores[method].hits, n)}
-                    </td>;
-                  })}
+              {hotpot.rows.map(row => (
+                <tr key={row.tool}>
+                  <th scope="row">{row.tool}</th>
+                  {retrieval.datasets.map(data => (
+                    <td key={data.name} data-best={row.tool === "AgentMemory" || undefined}>
+                      {coveragePercent(data.rows.find(score => score.tool === row.tool)!.short, data.n)}
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>
           </table>
           <p className={s.note}>
-            We selected two runs. On LoCoMo, AgentMemory used hybrid search and each tool kept its own ranking. On {hotpot.n} HotpotQA questions, AgentMemory used lexical search and we applied experimental BGE reranking to every tool.
+            We tested the 0.9.37 candidate and 0.9.36 on the same samples. Other tools use archived local runs from 12 Dec 2026.
+            {" "}<Link href="/vs#coverage">Explore the earlier runs and reranking options ↗</Link>
           </p>
           <details className={s.more}>
             <summary>Compare search methods on ATM-Bench</summary>

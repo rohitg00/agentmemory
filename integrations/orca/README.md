@@ -1,5 +1,7 @@
 # agentmemory for Orca
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs.
+
 ![The agentmemory panel in Orca](images/cover.png)
 
 A sidebar panel for [Orca](https://orca.dev) that shows the memories your coding agents keep in agentmemory. Tested with Orca 1.4.258.

@@ -1,4 +1,5 @@
-import { isAbsolute } from "node:path";
+import { stat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { coverageWeights, memoryPhrase } from "./linked-memories.js";
 import { queryKeywords } from "../state/search-index.js";
 import type { SearchResult } from "../types.js";
@@ -18,6 +19,10 @@ let cached: { directory: string; counter: Promise<Counter> } | undefined;
 async function localCounter(directory: string): Promise<Counter> {
   if (!isAbsolute(directory)) throw new Error("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR must be an absolute path");
   try {
+    // Transformers.js caches a missing tokenizer_config.json for the life of the process.
+    for (const name of ["tokenizer.json", "tokenizer_config.json"]) {
+      if (!(await stat(join(directory, name))).isFile()) throw new Error("Expected a tokenizer file");
+    }
     const { AutoTokenizer } = await import("@huggingface/transformers");
     const tokenizer = await AutoTokenizer.from_pretrained(directory, { local_files_only: true });
     return wire => tokenizer.encode(wire, { add_special_tokens: false }).length;
@@ -29,7 +34,13 @@ async function localCounter(directory: string): Promise<Counter> {
 function getCounter() {
   const directory = process.env.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR;
   if (!directory) return (wire: string) => Buffer.byteLength(wire);
-  if (cached?.directory !== directory) cached = { directory, counter: localCounter(directory) };
+  if (cached?.directory !== directory) {
+    const counter = localCounter(directory);
+    cached = { directory, counter };
+    void counter.catch(() => {
+      if (cached?.counter === counter) cached = undefined;
+    });
+  }
   return cached.counter;
 }
 
@@ -63,6 +74,94 @@ function rankSources(results: SearchResult[], query: string) {
   return { rows, weights };
 }
 
+const AUXILIARY = /^(?:am|is|are|was|were|do|does|did|has|have|had|will|would|can|could|shall|should|must|may|might)\b/;
+const SENTENCE_START = /^(?:The|This|That|These|Those|Our|Your|Their|Next|Then|Later|However|Instead|Meanwhile|Finally|Background|Context|Details|Notes?|Summary|Please)(?:\s|[,:])/;
+
+function startsPredicate(text: string): boolean {
+  // Preserve case for "Louis May 3" and require a complement for verbs
+  // that can also be nouns, as in "I sent Smith plans for the office".
+  return AUXILIARY.test(text) || /^(?:needs?|wants?|plans?)\s+(?:to|an?|the)\s+[a-z]/.test(text)
+    || /^(?:begins?|starts?|ends?)\s+(?:at|on|in|with|today|tomorrow|next)\b/.test(text);
+}
+
+function startsClause(next: string): boolean {
+  const subject = /^\p{Lu}[\p{L}-]+\s+/u.exec(next);
+  return !!subject && startsPredicate(next.slice(subject[0].length));
+}
+
+function continuesPlace(text: string, next: string): boolean {
+  // "St." can introduce a place even after a street-like prefix. Keep a
+  // direction with the address, including dotted forms such as "N.W.".
+  if (/^(?:[NS]\.?[EW]|[NSEW]|(?:North|South)(?:east|west)?|East|West)(?=[.,\s]|$)/.test(next)) return true;
+  const address = /(?:^|\b(?:on|at|near|to|along|from|off|down|onto|\d+)\s+)(?:[\p{Lu}\d][\p{L}\d'’-]*\s+){1,4}St\.$/u;
+  if (!address.test(text)) return true;
+  if (/^(?:Bring|Meet|Call|Use|Enter|Park|Turn|Go|Take|Follow)\s/.test(next)) return false;
+  return !SENTENCE_START.test(next) && !startsClause(next);
+}
+
+function endsWithRecipient(text: string): boolean {
+  // Work back from the final name so a noun ("the contact") cannot
+  // mask the actual action ("worked with"). Ignore introductory phrases.
+  const clause = text.replace(/\s+/g, " ")
+    .replace(/^(?:after|before|during|following|upon|by|at|on|in|per|since) [^,]+, /i, "");
+  const name = / (?:\p{Lu}[\p{L}'’.-]* ){0,5}[A-Z]\.$/u.exec(clause);
+  if (!name) return false;
+  const lead = clause.slice(0, name.index);
+  const passive = /(?:^|\b(?:(?:has|have|had)\s+been|am|is|are|was|were)\s+(?:\p{L}+ly\s+)?)(?:\p{L}+ed|sent|written)\s+by$/iu;
+  const contact = /\b(?:(?:works?|worked|spoke|met)\s+with|(?:call|contact|email|ask|text)(?:ed|s)?|message[ds]?|notif(?:y|ies|ied)|meets?|met)$/i;
+  const action = passive.exec(lead) ?? contact.exec(lead);
+  if (!action) return false;
+  if (action.index === 0) return true;
+
+  const subject = lead.slice(0, action.index).trimEnd()
+    .replace(/\s+(?:has|have|had|will|would|can|could|must|should)$/i, "");
+  // English can omit "that" before a second subject ("the file I emailed").
+  const preposition = /^(?:of|on|in|at|for|with|from|to|by|near|under|above|below|behind|beside|across|between|around|outside|inside|over|before|after|through|without)$/i;
+  const embedded = subject.split(" ").some((word, i, words) => {
+    if (i === 0) return false;
+    const previous = words[i - 1];
+    if (/^(?:I|he|she|we|they)$/.test(word)) return true;
+    if (preposition.test(previous)) return false;
+    // "with you" is a modifier. "John and you" can start another clause.
+    if (word === "it" || word === "you") return true;
+    return /^(?:the|my|our|their|his|her|your|an?)$/.test(word) && !/^(?:and|or)$/i.test(previous);
+  });
+  if (/\b(?:who|whom|whose|which|that|where|when|while|if|unless|because)\b/i.test(subject)
+    || embedded
+    || /\b(?:to|the|an?|our|your|their|his|her|my)$/i.test(subject)) return false;
+  return /^(?:please|i|he|she|it|you|we|they|(?:the|our|your|their|his|her|my|an?)(?:\s+[\p{L}\d'’-]+)+)$/iu.test(subject)
+    || /^\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,2}$/u.test(subject);
+}
+
+function continuesName(text: string, next: string): boolean {
+  if (/(?:^|\s)(?:Dr|Prof|Mrs?|Ms)\.$/.test(text)) return true;
+  if (/(?:^|\s)St\.$/.test(text)) return continuesPlace(text, next);
+  if (!/(?:^|\s)[A-Z]\.$/.test(text) || SENTENCE_START.test(next)) return false;
+
+  // A completed label can precede a possessive ("Option B. Alice's team").
+  // Restrict "to" to destinations so "need to grade A. Smith" stays intact.
+  const label = /\b(?:appendix|class|figure|grade|group|option|part|phase|plan|route|section|team|type|version)\s+[A-Z]\.$/i.exec(text);
+  if (label) {
+    const before = text.slice(0, label.index).trimEnd();
+    if (/\b(?:use|using|choose|chose|select(?:ed)?|pick(?:ed)?|see|received|earned|for|in|on|at|from|under|during|with|into)$/i.test(before)) return false;
+    if (/\b(?:assign(?:ed)?|switch(?:ed)?|move[ds]?|refer(?:red)?|revert(?:ed)?|back)\s+to$/i.test(before)) return false;
+  }
+
+  if (!endsWithRecipient(text)) return true;
+  const pronoun = /^(?:He|She|They|We|You|I|It)(?=[,\s])/.exec(next);
+  if (pronoun) {
+    const rest = next.slice(pronoun[0].length).trimStart();
+    const predicate = rest.replace(/^,\s*[^,]{1,64},\s+/, "")
+      .replace(/^(?:in|at|from|on|with)\s+(?:the\s+)?[\p{L}-]+\s+/u, "");
+    // An -ed ending alone can introduce a condition ("provided that ...").
+    if (/^(?:then|later|finally)\s+[a-z]+ed\b/i.test(rest)) return false;
+    if (/^(?!provided\b)[a-z]+ed\s+(?:the|a|an|our|their|his|her)\s+\p{L}/iu.test(rest)) return false;
+    return !startsPredicate(predicate.replace(/^(?:then|also|now|still|already|later|finally)\s+/, ""));
+  }
+  if (/^An?\s/.test(next)) return !startsPredicate(next.replace(/^An?\s+\p{L}+\s+/u, ""));
+  return !startsClause(next);
+}
+
 function passages(results: SearchResult[], query: string) {
   const { rows, weights } = rankSources(results, query);
   const first = [...rows].sort((a, b) => b.score - a.score)[0];
@@ -78,9 +177,14 @@ function passages(results: SearchResult[], query: string) {
       if (!segment.trim()) continue;
       const start = index + segment.length - segment.trimStart().length;
       const end = index + segment.trimEnd().length;
-      if (end > row.text.length || (index + segment.length === scan.length && scan.length < original.length)) break;
       const prev = spans.at(-1);
-      if (prev && /(?:^|\s)(?:[A-Z]|Dr|Prof|Mrs?|Ms|St)\.$/.test(row.text.slice(prev.start, prev.end))) {
+      const continues = prev && !/\n\s*\n|\r\s*\r|\u2029/.test(original.slice(prev.end, start))
+        && continuesName(row.text.slice(prev.start, prev.end), segment.trimStart());
+      if (end > row.text.length || (index + segment.length === scan.length && scan.length < original.length)) {
+        if (continues) spans.pop();
+        break;
+      }
+      if (continues) {
         prev.end = end;
       } else {
         if (spans.length >= 12) break;
