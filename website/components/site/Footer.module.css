@@ -4,6 +4,49 @@
   padding-bottom: var(--s-7);
 }
 
+.channels {
+  border-bottom: 1px solid var(--line);
+  background: var(--sunk);
+}
+
+.notice {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: var(--s-2) var(--s-3);
+  align-items: baseline;
+  padding-block: var(--s-4);
+  font-size: var(--t-14);
+  line-height: var(--lh-body);
+  color: var(--ink-2);
+}
+
+.notice svg {
+  align-self: start;
+  margin-top: 2px;
+  color: var(--accent-ink);
+}
+
+.notice a {
+  font-weight: 550;
+  color: var(--ink);
+  text-underline-offset: 3px;
+}
+
+.notice a:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 900px) {
+  .notice {
+    grid-template-columns: auto 1fr;
+  }
+
+  .notice a {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
 .ask {
   display: flex;
   flex-wrap: wrap;

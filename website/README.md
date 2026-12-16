@@ -68,10 +68,10 @@ content needs a text representation as well as its HTML rendering.
 
 The index, category and author archives and each article accept
 `Accept: text/markdown`. Append `.md` for clients without custom headers.
-The [JSON index](https://www.agent-memory.dev/research.json) provides canonical
-URLs, article summaries and a Markdown URL for each section. A section includes
-its subsections, the study limit and relevant references. Unknown or duplicate
-section IDs return 404. Test the local site with:
+The [research index](app/research.json/route.ts) serves canonical URLs,
+article summaries and a Markdown URL for each section at `/research.json`.
+Each section includes its subsections, the study limit and relevant references.
+Unknown or duplicate section IDs return 404. Try these requests on the local site.
 
 ```sh
 curl -fsS http://localhost:3000/research.json

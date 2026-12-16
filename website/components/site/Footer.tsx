@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { AGENTS, agentPath, DOCS_URL, NPM_URL, REPO_URL, SITE_URL } from "@/lib/site";
 import { getProjectMeta } from "@/lib/meta";
+import { OFFICIAL_CHANNELS } from "@/lib/trust-pages";
 import { Logo } from "./Logo";
 import { ChatGptLogo, ClaudeLogo, GeminiLogo, PerplexityLogo } from "./AiLogos";
 import { CopyAndOpenLink } from "./client";
@@ -34,7 +35,6 @@ const COLUMNS = [
       { label: "Security", href: "/security" },
       { label: "Privacy", href: "/privacy" },
       { label: "About", href: "/about" },
-      { label: "Contact", href: "/contact" },
       { label: "License, Apache-2.0", href: `${REPO_URL}/blob/main/LICENSE` },
       { label: "Report a vulnerability", href: `${REPO_URL}/security/advisories/new` },
     ],
@@ -76,6 +76,17 @@ export function Footer() {
   const meta = getProjectMeta();
   return (
     <footer className={s.footer}>
+      <div id="official-channels" className={s.channels}>
+        <div className={`wrap ${s.notice}`}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.5" />
+            <ellipse cx="12" cy="12" rx="4" ry="9.5" />
+            <path d="M2.5 12h19" />
+          </svg>
+          <p>{OFFICIAL_CHANNELS}</p>
+          <Link href="/contact">Contact maintainers <span aria-hidden="true">→</span></Link>
+        </div>
+      </div>
       <div className={`wrap ${s.ask}`}>
         <div>
           <span className="eyebrow">Ask an AI about agentmemory</span>

@@ -196,7 +196,10 @@ describe("markdown content negotiation", () => {
       const res = await accept(path, "text/markdown");
       assert.equal(res.status, 200);
       assert.match(res.headers.get("content-type"), /^text\/markdown/);
-      assert.match(await res.text(), /^# /);
+      const markdown = await res.text();
+      assert.match(markdown, /^# /);
+      assert.match(markdown, /agent-memory\.dev is the only official AgentMemory website/);
+      assert.match(markdown, /no accounts on X or LinkedIn/);
     }
   });
 
@@ -1070,11 +1073,16 @@ describe("trust pages", () => {
     assert.ok(html.includes('href="https://github.com/rohitg00/agentmemory/blob/main/SECURITY.md"'));
   });
 
-  test("footer links to About and Contact once each", async () => {
-    const html = await accept("/", "text/html").then((r) => r.text());
-    const footer = html.slice(html.lastIndexOf("<footer"));
-    assert.equal(footer.match(/href="\/about"/g)?.length, 1);
-    assert.equal(footer.match(/href="\/contact"/g)?.length, 1);
+  test("the shared footer identifies official channels and links to About and Contact once each", async () => {
+    for (const path of ["/", "/benchmarks", "/security"]) {
+      const html = await accept(path, "text/html").then((r) => r.text());
+      const footer = html.slice(html.lastIndexOf("<footer"), html.lastIndexOf("</footer>"));
+      assert.equal(footer.match(/id="official-channels"/g)?.length, 1);
+      assert.match(text(footer), /agent-memory\.dev is the only official AgentMemory website/);
+      assert.match(text(footer), /no accounts on X or LinkedIn/);
+      assert.equal(footer.match(/href="\/about"/g)?.length, 1);
+      assert.equal(footer.match(/href="\/contact"/g)?.length, 1);
+    }
   });
 });
 
