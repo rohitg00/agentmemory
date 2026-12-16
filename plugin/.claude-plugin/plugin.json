@@ -1,0 +1,24 @@
+{
+  "name": "agentmemory",
+  "displayName": "AgentMemory",
+  "version": "0.9.38",
+  "description": "Resume a project, trace a decision or prepare a handoff for another agent. Use the current conversation or an AgentMemory connection you already have.",
+  "author": {
+    "name": "Rohit Ghumare",
+    "url": "https://github.com/rohitg00"
+  },
+  "homepage": "https://www.agent-memory.dev",
+  "repository": "https://github.com/rohitg00/agentmemory",
+  "license": "Apache-2.0",
+  "icon": "./icon.png",
+  "documentationUrl": "https://github.com/rohitg00/agentmemory#readme",
+  "supportUrl": "https://github.com/rohitg00/agentmemory/issues",
+  "privacyPolicyUrl": "https://www.agent-memory.dev/privacy",
+  "keywords": [
+    "agentmemory",
+    "project-memory",
+    "handoff",
+    "coding-agents",
+    "session-history"
+  ]
+}
