@@ -17,17 +17,17 @@ const { row, workers } = new Function(
 )();
 
 describe("viewer runtime workers", () => {
-  it.each(["connected", "running"])("shows %s workers as healthy", (status) => {
+  it.each(["connected", "running", "available"])("shows %s workers as healthy", (status) => {
     expect(row({ name: "agentmemory", status })).toContain('worker-dot running');
     expect(row({ name: "agentmemory", status })).toContain('badge-green');
   });
 
-  it.each(["available", "future-state", undefined])("does not mark %s as failed", (status) => {
+  it.each(["future-state", undefined])("keeps %s neutral", (status) => {
     const html = row({ id: "worker-1", status });
     expect(html).toContain("worker-1");
     expect(html).toContain(status || "unknown");
-    expect(html).not.toContain("stopped");
-    expect(html).not.toContain("badge-red");
+    expect(html).toContain("worker-dot unknown");
+    expect(html).toContain("badge-muted");
   });
 
   it.each(["failed", "error", "disconnected", "stopped"])("keeps %s visible as a problem", (status) => {
@@ -50,6 +50,7 @@ describe("viewer runtime workers", () => {
     expect(details).toContain("Engine details (3)");
     expect(details).toContain("compose");
     expect(details).toContain("custom-internal");
+    expect(details.match(/badge-green">available</g)).toHaveLength(2);
     expect(details).not.toMatch(/^[^>]*\sopen(?:\s|>)/);
     expect(workers([{ name: "compose", status: "connected" }], true)).toContain('id="health-engine-details" open');
     expect(details).toContain("does not indicate whether an optional feature");

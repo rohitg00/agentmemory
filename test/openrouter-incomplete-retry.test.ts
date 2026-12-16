@@ -57,6 +57,7 @@ function sentBodies(fetch: ReturnType<typeof respond>): Array<Record<string, unk
 const ISOLATED_ENV = [
   "OPENROUTER_RETRY_INCOMPLETE",
   "OPENROUTER_REASONING_EFFORT",
+  "OPENROUTER_INCLUDE_REASONING",
   "AGENTMEMORY_LLM_TIMEOUT_MS",
   "MAX_TOKENS",
 ] as const;
@@ -391,9 +392,71 @@ describe("Gemini shares the class but keeps base behaviour", () => {
 
   it("never sends OpenRouter reasoning controls", async () => {
     process.env["OPENROUTER_REASONING_EFFORT"] = "low";
+    process.env["OPENROUTER_INCLUDE_REASONING"] = "true";
     const fetch = respond(complete);
     await new OpenRouterProvider("k", "gemini-flash", 4096, GEMINI_URL).compress("s", "u");
     expect(sentBodies(fetch)[0]).not.toHaveProperty("reasoning");
+  });
+});
+
+describe("OPENROUTER_INCLUDE_REASONING", () => {
+  const summary = "<summary><title>Saved preferences</title></summary>";
+  const provider = (url = OPENROUTER_URL) => new OpenRouterProvider("k", "m", 4096, url);
+  const reply = (message: object, finish_reason = "stop") => ({ choices: [{ message, finish_reason }] });
+
+  it.each([
+    ["compress", "observation", "reasoning"],
+    ["summarize", "summary", "reasoning_content"],
+  ] as const)("recovers a complete requested %s document without another call", async (method, root, field) => {
+    process.env.OPENROUTER_INCLUDE_REASONING = " TRUE ";
+    process.env.OPENROUTER_REASONING_EFFORT = "low";
+    const xml = `<${root}><title>Fixed the build</title></${root}>`;
+    const fetch = respond(reply({ content: " ", reasoning: " ", [field]: xml }));
+    expect(await provider()[method](`Return <${root}> XML`, "u")).toBe(xml);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(sentBodies(fetch)[0].reasoning).toEqual({ effort: "low", exclude: false });
+    expect(sentBodies(fetch)[0]).not.toHaveProperty("include_reasoning");
+  });
+
+  it("prefers the final answer and keeps the same controls on the bounded retry", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "1";
+    const fetch = respond(
+      reply({ content: null, reasoning: summary }, "length"),
+      reply({ content: "final", reasoning: summary }),
+    );
+    expect(await provider().summarize("<summary>", "u")).toBe("final");
+    expect(sentBudgets(fetch)).toEqual([4096, 8192]);
+    expect(sentBodies(fetch).map((body) => body.reasoning)).toEqual([{ exclude: false }, { exclude: false }]);
+  });
+
+  it.each(["", "false", "0", "invalid"])("does not recover XML when set to %j", async (value) => {
+    process.env.OPENROUTER_INCLUDE_REASONING = value;
+    process.env.OPENROUTER_RETRY_INCOMPLETE = "false";
+    const fetch = respond(reply({ content: null, reasoning: summary }));
+    await expect(provider().summarize("<summary>", "u")).rejects.toThrow(/reasoning but no answer/);
+    expect(sentBodies(fetch)[0].reasoning).toEqual(value === "false" || value === "0" ? { exclude: true } : undefined);
+  });
+
+  it("rejects prose, drafts, wrong formats, refusals, filtered and Gemini replies without logging them", async () => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    process.env.OPENROUTER_RETRY_INCOMPLETE = "false";
+    const cases = [
+      reply({ reasoning: "private" }),
+      reply({ reasoning: "private " + summary }),
+      reply({ reasoning: summary + summary }),
+      reply({ reasoning_content: "<summary><title>private</title>" }),
+      reply({ reasoning: "<observation><title>private</title></observation>" }),
+      reply({ refusal: "denied", reasoning: summary }),
+      reply({ reasoning: summary }, "content_filter"),
+      reply({ reasoning_details: [{ text: "private" }] }),
+    ];
+    const fetch = respond(...cases, reply({ reasoning: summary }));
+    for (const _ of cases) {
+      await expect(provider().summarize("<summary>", "u")).rejects.toThrow(/reasoning but no answer/);
+    }
+    await expect(provider(GEMINI_URL).summarize("<summary>", "u")).rejects.toThrow(/reasoning but no answer/);
+    expect(sentBodies(fetch).at(-1)).not.toHaveProperty("reasoning");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
   });
 });
 

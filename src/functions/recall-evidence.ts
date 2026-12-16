@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { coverageWeights, memoryPhrase } from "./linked-memories.js";
+import { recallLimitMetadata } from "./recall-response.js";
 import { queryKeywords } from "../state/search-index.js";
 import type { SearchResult } from "../types.js";
 import type { SearchExpansionId } from "../mcp/search-arguments.js";
@@ -221,7 +222,7 @@ function passages(results: SearchResult[], query: string) {
 
 type Passage = ReturnType<typeof passages>[number];
 
-function render(selected: Passage[], graphSkipped: boolean) {
+function render(selected: Passage[], graphSkipped: boolean, requestedLimit?: number) {
   const evidence: Citation[] = [];
   let previous: Passage | undefined;
   for (const span of selected) {
@@ -235,7 +236,7 @@ function render(selected: Passage[], graphSkipped: boolean) {
     }
     previous = span;
   }
-  return { evidence, ...(graphSkipped && { graph_skipped: true }) };
+  return { evidence, ...(graphSkipped && { graph_skipped: true }), ...recallLimitMetadata(requestedLimit) };
 }
 
 export async function buildEvidenceResponse(
@@ -244,6 +245,7 @@ export async function buildEvidenceResponse(
   budget = 200,
   graphSkipped = false,
   counter?: Counter,
+  requestedLimit?: number,
 ) {
   if (invalidEvidenceBudget(budget)) throw new Error(EVIDENCE_BUDGET_ERROR);
   const count = counter ?? await getCounter();
@@ -254,11 +256,11 @@ export async function buildEvidenceResponse(
     return tokens;
   };
   let selected: Passage[] = [];
-  let wire = render(selected, graphSkipped);
+  let wire = render(selected, graphSkipped, requestedLimit);
   if (cost(wire) > budget) throw new Error("token_budget is too small for evidence");
   for (const span of passages(results, query).slice(0, 24)) {
     const next = [...selected, span].sort((a, b) => a.row.rank - b.row.rank || a.start - b.start);
-    const packet = render(next, graphSkipped);
+    const packet = render(next, graphSkipped, requestedLimit);
     const tokens = cost(packet);
     if (tokens > budget) continue;
     wire = packet;
