@@ -690,14 +690,40 @@ class ProviderContract(unittest.TestCase):
         provider.initialize('named', cwd=str(workspace))
         self.assertEqual(provider._project, 'explicit-project')
 
-    def test_gateway_without_cwd_never_uses_the_process_workspace(self):
+    def test_gateway_uses_scoped_workspace_for_capture_and_recall(self):
         provider = self.provider()
-        with patch.object(sys.modules['agent.runtime_cwd'], 'resolve_agent_cwd') as resolve:
+        workspace = self.home / 'billing'
+        workspace.mkdir()
+        provider.initialize('gateway', platform='telegram', user_id='author', cwd=workspace)
+        original_session = provider._session_payload()
+        original_mirror = provider._mirror_key('memory', 'invoice')
+        provider = self.module.AgentMemoryProvider()
+        self.calls.clear()
+        with patch.object(sys.modules['agent.runtime_cwd'], 'resolve_agent_cwd', return_value=workspace) as resolve:
             provider.initialize('gateway', platform='telegram', user_id='author')
-            self.assertEqual(self.calls[-1][2]['cwd'], str(provider._hermes_home))
+            self.assertEqual(self.calls[-1][2], original_session)
+            self.assertEqual(provider._mirror_key('memory', 'invoice'), original_mirror)
+            provider.handle_tool_call('memory_save', {'content': 'invoice'})
+            provider.handle_tool_call('memory_recall', {'query': 'invoice'})
+            self.assertEqual([(path, body['project']) for _, path, body, _ in self.calls], [
+                ('session/start', 'billing'), ('remember', 'billing'), ('search', 'billing'),
+            ])
             provider.initialize('specified', platform='telegram', user_id='author', cwd=self.home)
             self.assertEqual(self.calls[-1][2]['cwd'], str(self.home))
-            resolve.assert_not_called()
+            resolve.assert_called_once_with()
+
+    def test_gateway_distinguishes_launch_directory_from_profile_configuration(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            for configured, expected in [
+                (None, provider._hermes_home), ('.', provider._hermes_home),
+                (str(Path.cwd()), Path.cwd()), (str(self.home / 'remote'), self.home / 'remote'),
+            ]:
+                with self.subTest(configured=configured):
+                    config.load_config_readonly = lambda: {'terminal': {'cwd': configured}}
+                    provider.initialize('gateway', platform='telegram', user_id='author')
+                    self.assertEqual(self.calls[-1][2]['cwd'], str(expected))
 
     def test_project_git_probe_never_inherits_the_worker_stdin(self):
         module = self.load()

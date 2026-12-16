@@ -49,6 +49,23 @@ def _resolve_project(cwd: str) -> str:
     return PurePath(cwd).name or cwd
 
 
+def _workspace(cwd: str | Path | None, *, local: bool, home: Path) -> str:
+    if cwd:
+        return str(cwd)
+
+    from agent.runtime_cwd import resolve_agent_cwd
+    resolved = resolve_agent_cwd()
+    if local or resolved.absolute() != Path.cwd():
+        return str(resolved)
+
+    # The resolver also returns the launch directory when no scope is set.
+    # Only an explicit profile path can disambiguate that case on a gateway.
+    from hermes_cli.config import load_config_readonly
+    terminal = load_config_readonly().get("terminal")
+    configured = terminal.get("cwd") if isinstance(terminal, dict) else None
+    return configured if isinstance(configured, str) and Path(configured).is_absolute() else str(home)
+
+
 def _repository_root(cwd: str, top: str, git_dir: str, common_dir: str) -> str:
     """A linked worktree is named by the main checkout owning the shared .git;
     bare repos and submodules keep the toplevel."""
@@ -237,12 +254,7 @@ class AgentMemoryProvider(MemoryProvider):
         self._session_id = session_id.strip()
         self._platform = kwargs.get("platform") or "cli"
         self._local = self._platform in ("cli", "oneshot", "tui", "desktop", "acp")
-        cwd = kwargs.get("cwd")
-        # The public resolver can return the process cwd, which gateways share across profiles.
-        if not cwd and self._local:
-            from agent.runtime_cwd import resolve_agent_cwd
-            cwd = resolve_agent_cwd()
-        self._cwd = str(cwd or self._hermes_home)
+        self._cwd = _workspace(kwargs.get("cwd"), local=self._local, home=self._hermes_home)
         self._project = _resolve_project(self._cwd)
         self._explicit_agent = (_environment_value("AGENTMEMORY_AGENT_ID") or "").strip()
         if self._explicit_agent == "*" or len(self._explicit_agent) > 128:
