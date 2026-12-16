@@ -257,7 +257,14 @@ export async function buildEvidenceResponse(
   };
   let selected: Passage[] = [];
   let wire = render(selected, graphSkipped, requestedLimit);
-  if (cost(wire) > budget) throw new Error("token_budget is too small for evidence");
+  if (cost(wire) > budget) {
+    // Both flags take 56 bytes. Preserve the graph warning at the 48-byte minimum.
+    if (graphSkipped && wire.applied_limit !== undefined) {
+      const warning = render([], true);
+      if (cost(warning) <= budget) return warning;
+    }
+    throw new Error("token_budget is too small for evidence");
+  }
   for (const span of passages(results, query).slice(0, 24)) {
     const next = [...selected, span].sort((a, b) => a.row.rank - b.row.rank || a.start - b.start);
     const packet = render(next, graphSkipped, requestedLimit);

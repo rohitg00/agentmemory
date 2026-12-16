@@ -1,4 +1,6 @@
 import { getEnvVar } from "../config.js";
+import { CompressOutputSchema, SummaryOutputSchema } from "../eval/schemas.js";
+import { parseCompressionXml } from "../prompts/compression-output.js";
 import { getXmlTag } from "../prompts/xml.js";
 import type { MemoryProvider } from "../types.js";
 import {
@@ -83,10 +85,15 @@ function recoverStructuredAnswer(choice: Choice | undefined, systemPrompt: strin
     const root = /^<(observation|summary)>/.exec(xml)?.[1];
     if (!root || !systemPrompt.includes(`<${root}>`)) continue;
     const end = `</${root}>`;
-    if (xml.endsWith(end) && xml.indexOf(end) === xml.length - end.length && getXmlTag(xml, "title")) {
-      message.content = xml;
-      return;
-    }
+    if (!xml.endsWith(end) || xml.indexOf(end) !== xml.length - end.length) continue;
+    // A partial draft would stop the fallback chain before downstream validation.
+    const complete = root === "observation"
+      ? CompressOutputSchema.safeParse(parseCompressionXml(xml)).success
+      : SummaryOutputSchema.shape.title.safeParse(getXmlTag(xml, "title")).success &&
+        SummaryOutputSchema.shape.narrative.safeParse(getXmlTag(xml, "narrative")).success;
+    if (!complete) continue;
+    message.content = xml;
+    return;
   }
 }
 

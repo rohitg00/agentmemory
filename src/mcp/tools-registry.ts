@@ -102,7 +102,7 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
         limit: {
           type: "number",
-          description: "Max results to return (default 10, max 100). Larger requests return applied_limit.",
+          description: "Max results to return (default 10, max 100). Larger requests return applied_limit when the evidence budget permits.",
         },
         format: {
           type: "string",

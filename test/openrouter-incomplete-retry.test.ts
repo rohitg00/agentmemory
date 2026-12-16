@@ -400,7 +400,8 @@ describe("Gemini shares the class but keeps base behaviour", () => {
 });
 
 describe("OPENROUTER_INCLUDE_REASONING", () => {
-  const summary = "<summary><title>Saved preferences</title></summary>";
+  const summary = "<summary><title>Saved preferences</title><narrative>The editor now saves indentation settings.</narrative></summary>";
+  const observation = "<observation><type>decision</type><title>Build</title><facts><fact>Tests passed.</fact></facts><narrative>Verified the build locally.</narrative><importance>5</importance></observation>";
   const provider = (url = OPENROUTER_URL) => new OpenRouterProvider("k", "m", 4096, url);
   const reply = (message: object, finish_reason = "stop") => ({ choices: [{ message, finish_reason }] });
 
@@ -410,12 +411,26 @@ describe("OPENROUTER_INCLUDE_REASONING", () => {
   ] as const)("recovers a complete requested %s document without another call", async (method, root, field) => {
     process.env.OPENROUTER_INCLUDE_REASONING = " TRUE ";
     process.env.OPENROUTER_REASONING_EFFORT = "low";
-    const xml = `<${root}><title>Fixed the build</title></${root}>`;
+    const xml = root === "summary" ? summary : observation;
     const fetch = respond(reply({ content: " ", reasoning: " ", [field]: xml }));
     expect(await provider()[method](`Return <${root}> XML`, "u")).toBe(xml);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(sentBodies(fetch)[0].reasoning).toEqual({ effort: "low", exclude: false });
     expect(sentBodies(fetch)[0]).not.toHaveProperty("include_reasoning");
+  });
+
+  it.each([
+    ["summarize", "summary", "<summary><title>Draft</title></summary>"],
+    ["summarize", "summary", "<summary><title>Draft</title><narrative>Too short</narrative></summary>"],
+    ["compress", "observation", "<observation><title>Draft</title></observation>"],
+  ] as const)("lets the backup provider handle incomplete %s XML in reasoning", async (method, root, draft) => {
+    process.env.OPENROUTER_INCLUDE_REASONING = "true";
+    const fetch = respond(reply({ content: null, reasoning: draft }));
+    const next = vi.fn(async () => root === "summary" ? summary : observation);
+    const chain = new FallbackChainProvider([provider(), { name: "backup", compress: next, summarize: next }]);
+    expect(await chain[method](`Return <${root}> XML`, "u")).toBe(root === "summary" ? summary : observation);
+    expect(next).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("prefers the final answer and keeps the same controls on the bounded retry", async () => {
