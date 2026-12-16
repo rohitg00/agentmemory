@@ -72,6 +72,18 @@ describe("extractGraphHeuristics", () => {
     expect(rejected).toEqual({ identifier: 1, sentinel: 1, number: 1 });
   });
 
+  it("keeps file nodes whose names look like numbers", () => {
+    const { nodes, edges, rejected } = extractGraphHeuristics([
+      obs("o1", ["404"], ["404", "routing"]),
+    ]);
+    expect(nodes.map((n) => `${n.type}:${n.name}`).sort()).toEqual([
+      "concept:routing",
+      "file:404",
+    ]);
+    expect(edges).toHaveLength(1);
+    expect(rejected).toEqual({ number: 1 });
+  });
+
   it("caps edges per observation", () => {
     const many = obs(
       "o1",

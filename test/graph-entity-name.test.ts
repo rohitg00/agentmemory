@@ -18,6 +18,8 @@ describe("rejectedEntityReason", () => {
       "d79e92bf-1c2d-4e5f-8a9b-0c1d2e3f4a5b": "identifier",
       "5d41402abc4b2a76b9719d911017c592": "identifier",
       "Kanban task t_544d1c28": "identifier",
+      "Kanban task (t_544d1c28)": "identifier",
+      "see `t_544d1c28`,": "identifier",
       "  t_544d1c28  ": "identifier",
       "SILENT": "sentinel",
       "[SILENT]": "sentinel",
@@ -29,9 +31,11 @@ describe("rejectedEntityReason", () => {
       "v1.2.3": "number",
       "v1.2.3-rc.1": "number",
       "1.2.3+build.7": "number",
+      "1.2.3-rc.1+build.7": "number",
       "--no-spinner": "flag",
       "--no-spinner=true": "flag",
       "XFER_RC=0": "flag",
+      "CI=1": "flag",
     };
     expect(classify(Object.keys(expected))).toEqual(expected);
   });
@@ -64,10 +68,22 @@ describe("rejectedEntityReason", () => {
       "src/index.ts",
       "./404",
       "404.html",
+      "src/t_544d1c28.ts",
+      ".",
+      "..",
+      "E=mc2",
       "心跳",
       "scheduled cron job",
     ];
     const kept = Object.fromEntries(names.map((name) => [name, null]));
     expect(classify(names)).toEqual(kept);
+  });
+
+  it("keeps number-shaped file names but not identifiers", () => {
+    expect(rejectedEntityReason("404", "file")).toBeNull();
+    expect(rejectedEntityReason("1.2.3", "file")).toBeNull();
+    expect(rejectedEntityReason("t_544d1c28", "file")).toBe("identifier");
+    expect(rejectedEntityReason("404", "concept")).toBe("number");
+    expect(rejectedEntityReason("404")).toBe("number");
   });
 });

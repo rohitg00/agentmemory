@@ -71,7 +71,7 @@ function parseTemporalGraphXml(
   while ((match = entityRegex.exec(xml)) !== null) {
     const type = match[1] as GraphNode["type"];
     const name = match[2];
-    const reason = rejectedEntityReason(name);
+    const reason = rejectedEntityReason(name, type);
     if (reason) {
       countRejectedEntity(rejected, reason);
       continue;

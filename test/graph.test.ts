@@ -7,6 +7,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerGraphFunction } from "../src/functions/graph.js";
+import { queryAudit } from "../src/functions/audit.js";
 import { pinGraphState } from "../src/state/graph-generation.js";
 import type {
   CompressedObservation,
@@ -154,6 +155,26 @@ describe("Graph Functions", () => {
     const nodes = await kv.list<GraphNode>("mem:graph:nodes");
     expect(nodes.map((n) => n.name)).toEqual(["src/index.ts"]);
     expect(await kv.list<GraphEdge>("mem:graph:edges")).toHaveLength(0);
+  });
+
+  it("graph-extract audits a batch whose entities were all rejected", async () => {
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="concept" name="t_544d1c28"/>
+</entities>`);
+
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations: [{ ...testObs, files: [], concepts: ["mem_mu1x3tmb"] }],
+    })) as { success: boolean; nodesAdded: number; nodesRejected: Record<string, number> };
+
+    expect(result).toMatchObject({ success: true, nodesAdded: 0 });
+    expect(result.nodesRejected).toEqual({ identifier: 2 });
+    expect(await kv.list<GraphNode>("mem:graph:nodes")).toHaveLength(0);
+    const { entries } = await queryAudit(kv as never, { operation: "observe" });
+    expect(entries.map((e) => e.details)).toContainEqual({
+      nodesExtracted: 0,
+      edgesExtracted: 0,
+      nodesRejected: { identifier: 2 },
+    });
   });
 
   it("graph-extract tolerates reordered attributes", async () => {

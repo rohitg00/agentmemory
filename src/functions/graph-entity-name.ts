@@ -16,10 +16,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LONG_HEX = /^[0-9a-f]{32,}$/i;
 // Bare null, none and noop stay: they name real things.
 const SENTINEL = /^(?:silent|n\/a|\[(?:silent|noop|none|null|n\/a)\])$/i;
-const NUMBER = /^[\d\s.,:_+-]+$/;
-const VERSION = /^v?\d+(?:\.\d+){1,3}(?:[-+][0-9a-z.-]+)?$/i;
+// At least one digit, so "." and ".." stay.
+const NUMBER = /^(?=.*\d)[\d\s.,:_+-]+$/;
+const VERSION = /^v?\d+(?:\.\d+){1,3}(?:-[0-9a-z.-]+)?(?:\+[0-9a-z.-]+)?$/i;
 const CLI_FLAG = /^--?[a-z][\w-]*(?:=\S*)?$/i;
-const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]{2,}=\S*$/;
+// Two or more name characters: CI=1 goes, E=mc2 stays.
+const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]+=\S*$/;
+// Punctuation around a word in a label, as in "Kanban task (t_544d1c28)".
+const WRAPPING = /^[([{<"'`]+|[)\]}>"'`,.;:!?]+$/g;
 
 // agentmemory stores start in 2026, so older timestamps are words such as
 // kernel32 (2020-09) rather than ids.
@@ -44,12 +48,20 @@ function isIdentifier(token: string): boolean {
   return stamped !== null && isBase36Timestamp(stamped[1]);
 }
 
-export function rejectedEntityReason(name: string): RejectedEntityReason | null {
+// `type` is the graph node type. File names come from tool input, so a file
+// named 404 or 1.2.3 is kept.
+export function rejectedEntityReason(
+  name: string,
+  type?: string,
+): RejectedEntityReason | null {
   const trimmed = name.trim();
   // Labels such as "Kanban task t_544d1c28" mirror the id node.
-  if (trimmed.split(/\s+/).some(isIdentifier)) return "identifier";
+  const words = trimmed.split(/\s+/).map((word) => word.replace(WRAPPING, ""));
+  if (words.some(isIdentifier)) return "identifier";
   if (SENTINEL.test(trimmed)) return "sentinel";
-  if (NUMBER.test(trimmed) || VERSION.test(trimmed)) return "number";
+  if (type !== "file" && (NUMBER.test(trimmed) || VERSION.test(trimmed))) {
+    return "number";
+  }
   if (CLI_FLAG.test(trimmed) || ENV_ASSIGNMENT.test(trimmed)) return "flag";
   return null;
 }

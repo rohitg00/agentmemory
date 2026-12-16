@@ -323,7 +323,7 @@ function parseGraphXml(
     const type = attrs["type"] as GraphNode["type"] | undefined;
     const name = attrs["name"];
     if (!type || !name) return;
-    const reason = rejectedEntityReason(name);
+    const reason = rejectedEntityReason(name, type);
     if (reason) {
       countRejectedEntity(rejected, reason);
       return;
@@ -399,7 +399,7 @@ export function extractGraphHeuristics(
   ): GraphNode | null => {
     const trimmed = name.trim();
     if (!trimmed) return null;
-    const reason = rejectedEntityReason(trimmed);
+    const reason = rejectedEntityReason(trimmed, type);
     if (reason) {
       countRejectedEntity(rejected, reason);
       return null;
@@ -789,18 +789,19 @@ export function registerGraphFunction(
         }
       }
 
-      if (nodes.length === 0 && edges.length === 0) {
-        return llmError
-          ? { success: false, error: llmError }
-          : { success: true, nodesAdded: 0, edgesAdded: 0, nodesRejected };
+      const extracted = nodes.length > 0 || edges.length > 0;
+      if (!extracted) {
+        if (llmError) return { success: false, error: llmError };
+        // Still record a batch whose entities were all rejected.
+        if (Object.keys(nodesRejected).length === 0) {
+          return { success: true, nodesAdded: 0, edgesAdded: 0, nodesRejected };
+        }
       }
 
       try {
-        const { newNodeCount, newEdgeCount } = await persistGraphDelta(
-          kv,
-          nodes,
-          edges,
-        );
+        const { newNodeCount, newEdgeCount } = extracted
+          ? await persistGraphDelta(kv, nodes, edges)
+          : { newNodeCount: 0, newEdgeCount: 0 };
 
         await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
           nodesExtracted: nodes.length,
