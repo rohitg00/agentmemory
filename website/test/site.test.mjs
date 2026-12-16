@@ -334,6 +334,32 @@ describe("tool comparisons", () => {
     assert.match(text(table), /6\s*\/\s*6 first-place finishes across 1,731 questions/);
   });
 
+  test("score grids and tool matchups start with the same recorded local results", async () => {
+    const report = await get("/retrieval-0.9.37.json").then(r => r.json());
+    const benchmark = await get("/benchmarks").then(r => r.text());
+    const compare = await get("/vs").then(r => r.text());
+    const grids = text(benchmark.replaceAll("<!-- -->", "").split('id="score-grids"')[1]?.split("</section>")[0] ?? "");
+    const match = text(compare.split('id="match-scores"')[1]?.split("</section>")[0] ?? "");
+    const choices = [...compare.matchAll(/aria-pressed="(true|false)" aria-controls="match-scores"[^>]*>([^<]+)/g)]
+      .map(([, pressed, label]) => [label, pressed]);
+    const archived = report.datasets[0].rows.filter(row => row.archived);
+    const margin = report.datasets.reduce((sum, { rows }) => sum + rows[0].short -
+      Math.max(...rows.filter(row => row.archived).map(row => row.short)), 0);
+    assert.ok(text(benchmark).includes(margin + " more questions"));
+    assert.match(text(compare), /AgentMemory led in 6 of 6/);
+    assert.deepEqual(choices.slice(0, archived.length), archived.map(({ tool }, i) => [tool, String(i === 0)]));
+    for (const { n, rows } of report.datasets) {
+      const candidate = rows.find(row => row.tool === "AgentMemory");
+      const peer = rows.find(row => row.tool === archived[0].tool);
+      const best = Math.max(...rows.filter(row => row.archived).map(row => row.short));
+      assert.ok(grids.includes(candidate.short.toLocaleString("en-US") + " of " + n.toLocaleString("en-US") + " questions"));
+      assert.ok(grids.includes("+" + (candidate.short - best) + " questions"));
+      for (const key of Object.keys(report.limits)) {
+        for (const tool of [candidate, peer]) assert.ok(match.includes(Number((tool[key] * 100 / n).toFixed(2)) + "%"));
+      }
+    }
+  });
+
   test("the earlier comparison stays available, including cases where fewer results reverse the order", async () => {
     const [all] = locomo.views;
     const { short, long, five } = all.original;
@@ -862,7 +888,10 @@ describe("structured data, canonical URLs and discovery", () => {
   test("setup commands work without assuming a global CLI install", async () => {
     const home = await (await get("/")).text();
     const hero = home.match(/<main[^>]*>\s*<section[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? "";
-    assert.match(text(hero), /persistent memory across your agents/);
+    const heading = text(hero.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? "");
+    assert.match(heading, /Persistent memory across your agents/);
+    assert.match(heading, /Switch agents.*Keep your context/);
+    assert.match(hero, /id="pause-motion"/);
     assert.match(hero, /Copy install command.*?Copy skills command/s);
     assert.match(text(hero), /No API key required/);
     assert.match(text(hero), /Claude Code saves the fix.*Codex picks up the work.*Grok Build checks the change/);
@@ -882,6 +911,12 @@ describe("structured data, canonical URLs and discovery", () => {
     for (const [, href] of links) assert.ok(guides.has(href), href);
     assert.doesNotMatch(agents, /<button\b/);
     assert.match(agents, /<ul[^>]+tabindex="0"/i);
+    assert.match(agents, /<ul[^>]+aria-hidden="true"/);
+    const duplicate = agents.slice(agents.lastIndexOf("<ul"));
+    assert.ok([...duplicate.matchAll(/<a [^>]+>/g)].every(([tag]) => /tabindex="-1"/i.test(tag)));
+    const order = ['aria-label="Supported agents and clients"', 'aria-label="Project numbers"', 'Featured in', 'id="benchmarks"'];
+    const positions = order.map(label => home.indexOf(label));
+    assert.ok(positions.every((p, i) => p >= 0 && (!i || p > positions[i - 1])), positions.join(", "));
     assert.ok(hero.replaceAll("<wbr/>", "").includes("npx skills add rohitg00/agentmemory"));
     const install = home.match(/<section id="install"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(install, /<button[^>]+id="connect-agent"[^>]+aria-expanded="false"/);
@@ -964,6 +999,9 @@ describe("structured data, canonical URLs and discovery", () => {
       const image = metaContent(html, "property", "og:image");
       assert.ok(image?.startsWith(path === "/" ? `${SITE}/opengraph-image` : `${SITE}/og?`), `${path} og:image ${image}`);
       assert.match(html, /<html lang="en"/);
+      assert.ok(html.includes('id="page-start"') && html.includes('href="#page-start"'), path);
+      assert.ok(html.includes('aria-label="Primary"') && html.includes('id="primary-links"'), path);
+      assert.ok(html.includes('href="#after-nav"') && html.includes('id="after-nav"'), path);
     }
   });
 

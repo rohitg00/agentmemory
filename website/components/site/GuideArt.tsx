@@ -1,4 +1,4 @@
-export type Illustration = "stack" | "relay" | "agents" | "signal";
+export type Illustration = "stack" | "relay" | "agents" | "signal" | "private" | "history" | "contact";
 
 export function GuideArt({ illustration }: { illustration: Illustration }) {
   return (
@@ -23,6 +23,35 @@ export function GuideArt({ illustration }: { illustration: Illustration }) {
         <path d="M0 24h300M0 74h300M0 124h300M36 0v148M150 0v148M264 0v148" />
       </g>
       <path stroke="var(--accent)" d="M30 24h12m-6-6v12m222 94h12m-6-6v12" />
+      {illustration === "private" && (
+        <>
+          <use href="#stack" transform="translate(150 43) scale(1.05)" />
+          <g stroke="currentColor" strokeWidth="3" fill="var(--bg)">
+            <path d="M130 48V31a20 20 0 0 1 40 0v17h-7V31a13 13 0 0 0-26 0v17Z" />
+            <rect x="122" y="43" width="56" height="40" rx="5" />
+            <path d="M150 63v9" />
+          </g>
+          <circle cx="150" cy="60" r="5" fill="var(--accent)" />
+        </>
+      )}
+      {illustration === "history" && (
+        <>
+          <path stroke="var(--accent)" strokeWidth="2" d="M22 125h66V74h91V24h94" />
+          <use href="#sheet" transform="translate(58 85) scale(.77)" />
+          <use href="#sheet" transform="translate(150 53) scale(.77)" />
+          <use href="#stack" transform="translate(242 9) scale(.77)" />
+          <path stroke="var(--accent)" strokeWidth="2" d="M222 104l12 12 25-24" />
+        </>
+      )}
+      {illustration === "contact" && (
+        <g stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+          <path fill="url(#guide-dots)" d="M83 48h118v76H83z" />
+          <rect x="91" y="36" width="118" height="76" rx="3" fill="var(--bg)" />
+          <path d="M91 112l59-47 59 47M91 36l59 49 59-49" fill="var(--bg)" />
+          <circle cx="150" cy="81" r="9" fill="var(--accent)" stroke="none" />
+          <path stroke="var(--accent)" d="M54 49h27M23 65h58m-26 16h26" />
+        </g>
+      )}
       {illustration === "stack" && <use href="#stack" transform="translate(150 8) scale(1.34)" />}
       {illustration === "relay" && (
         <>

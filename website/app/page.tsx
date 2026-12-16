@@ -22,13 +22,13 @@ export default function Page() {
       <main id="top">
         <Hero />
         <AgentMarquee />
+        <Proof />
+        <Featured />
         <Benchmarks />
         <MemoryWalkthrough />
         <LocalFirst />
         <Install />
         <Faq />
-        <Proof />
-        <Featured />
       </main>
       <Footer />
       <script

@@ -3,8 +3,9 @@ import { Nav } from "@/components/site/Nav";
 import { Footer } from "@/components/site/Footer";
 import { Prose } from "@/components/site/Doc";
 import { QuestionDots } from "@/components/site/BenchFigures";
-import { BudgetFigure } from "@/components/site/BudgetFigure";
-import { firsts, hotpot, questions, total } from "@/lib/retrieval";
+import { Summit } from "./Summit";
+import { Scorecard } from "./Scorecard";
+import { firsts, questions, results, total } from "@/lib/retrieval";
 import { CopyButton } from "@/components/site/client";
 import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
@@ -25,6 +26,7 @@ export const metadata: Metadata = pageMetadata({
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
 
 export default function BenchmarksPage() {
+  const extra = results.reduce((sum, dataset) => sum + dataset.short.lead, 0);
   return (
     <>
       <Nav />
@@ -32,11 +34,11 @@ export default function BenchmarksPage() {
         <header className={s.hero}>
           <div>
             <span className="eyebrow">Agent memory benchmarks</span>
-            <h1>First in {firsts} of {total} local retrieval tests</h1>
-            <p>We tested evidence coverage on {questions} questions from HotpotQA and LoCoMo against archived local runs. On HotpotQA, our lead narrowed from {hotpot.short.lead} questions to {hotpot.long.lead} as the budget grew.</p>
+            <h1>First in <span>{firsts} of {total}</span><br /> local retrieval tests.</h1>
+            <p>We tested {questions} questions on HotpotQA and LoCoMo. At 400 tokens, AgentMemory found all the evidence for <strong>{extra} more questions</strong> than the best archived local run across both datasets.</p>
             <a className={s.analysis} href="/research/retrieval-budgets">Read the analysis <span aria-hidden="true">→</span></a>
           </div>
-          <BudgetFigure />
+          <Summit />
         </header>
         <nav aria-label="Benchmark sections" className={s.contents}>
           <a href="#retrieval"><span aria-hidden="true">↓</span>Tool comparison</a>
@@ -44,6 +46,7 @@ export default function BenchmarksPage() {
           <a href="#suites"><span aria-hidden="true">↓</span>Eight benchmark suites</a>
           <a href="#methods"><span aria-hidden="true">↓</span>Reproduce</a>
         </nav>
+        <Scorecard />
         <Retrieval />
         <RetrievalDataset />
         <MultiHop />

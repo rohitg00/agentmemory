@@ -3,17 +3,20 @@ import { headingId } from "@/lib/research";
 import { Nav } from "./Nav";
 import { Footer } from "./Footer";
 import { GuideHeader } from "./GuideHeader";
+import type { Illustration } from "./GuideArt";
 import { TocSpy } from "./client";
 import s from "./Doc.module.css";
 
 export function DocPage({
   eyebrow,
+  illustration,
   title,
   lede,
   actions,
   children,
 }: {
   eyebrow: string;
+  illustration: Illustration;
   title: string;
   lede: ReactNode;
   actions?: ReactNode;
@@ -23,7 +26,7 @@ export function DocPage({
     <>
       <Nav />
       <main className={s.main}>
-        <GuideHeader eyebrow={eyebrow} title={title} lede={lede}>{actions}</GuideHeader>
+        <GuideHeader illustration={illustration} eyebrow={eyebrow} title={title} lede={lede}>{actions}</GuideHeader>
         <div className="wrap">
           <div className={s.body}>{children}</div>
         </div>

@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { GuideArt, type Illustration } from "./GuideArt";
 import s from "./GuideHeader.module.css";
 
@@ -13,7 +13,7 @@ export function GuideHeader({
   title: string;
   lede: ReactNode;
   children?: ReactNode;
-  illustration?: Illustration | ReactElement;
+  illustration?: Illustration;
 }) {
   return (
     <header className="wrap">
@@ -25,7 +25,7 @@ export function GuideHeader({
           {children && <div className={s.actions}>{children}</div>}
         </div>
         <div className={s.art}>
-          {typeof illustration === "string" ? <GuideArt illustration={illustration} /> : illustration}
+          <GuideArt illustration={illustration} />
         </div>
       </div>
     </header>

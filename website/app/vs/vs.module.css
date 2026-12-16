@@ -1,5 +1,4 @@
 .archive { font-size: var(--t-20); margin-bottom: var(--s-4); }
-.overlap { width: 85%; }
 .features { padding-top: var(--s-7); scroll-margin-top: -24px; }
 .features h2 { font-size: var(--t-31); letter-spacing: var(--track-display); }
 .directoryHead, .filters, .related { display: flex; align-items: center; flex-wrap: wrap; }
@@ -49,7 +48,9 @@
 .related a:hover, .related a span { color: var(--accent-ink); }
 .unmeasured { font-size: var(--t-14); padding-bottom: 1.25rem; }
 .unmeasured a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
-.intro { padding: var(--s-7) 0 var(--s-6); }
+.intro { padding: clamp(22px, 3vw, 48px) 0 20px; }
+.shortcuts { display: flex; flex-wrap: wrap; gap: 2px 24px; margin-top: 14px; }
+.shortcuts a { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); min-height: 40px; font-size: .875rem; font-weight: 510; }
 .intro > a, .evidence a {
   display: inline-flex;
   align-items: center;
@@ -63,7 +64,7 @@
 .intro h1 {
   margin: .6rem 0 1rem;
 }
-.intro h1 span { color: var(--accent-ink); font-weight: 410; }
+.intro h1 span { color: var(--accent-ink); font: 430 .62em var(--font-mono), monospace; }
 .intro p {
   color: var(--muted);
   font-size: var(--t-lead);
@@ -93,7 +94,7 @@
 }
 .switcher {
   position: sticky;
-  top: 61px;
+  top: var(--header-height);
   background: var(--bg);
   z-index: 2;
 }
@@ -163,7 +164,7 @@
 .table th:first-child { width: 18%; }
 .table thead th {
   position: sticky;
-  top: 61px;
+  top: var(--header-height);
   background: var(--bg);
   font-size: var(--t-20);
   letter-spacing: var(--track-head);
@@ -223,6 +224,8 @@
   .related strong { margin-bottom: .5rem; }
   .entry small { display: inline-block; margin: 0 0 0 .6rem; }
   .intro { padding: 16px 0 24px; }
+  .shortcuts { gap: 0 14px; }
+  .shortcuts a { font-size: .8125rem; }
   .columns { display: none; }
   .entry {
     display: block;

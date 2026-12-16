@@ -18,6 +18,7 @@ export function TrustPageView({ page, eyebrow }: { page: TrustPage; eyebrow: str
   return (
     <DocPage
       eyebrow="Project"
+      illustration={eyebrow === "About" ? "stack" : "contact"}
       title={page.title}
       lede={page.lede}
       actions={eyebrow === "About" ? <a href="/contact">Contact maintainers <span aria-hidden>→</span></a> : <a href="/security">Security policy <span aria-hidden>→</span></a>}

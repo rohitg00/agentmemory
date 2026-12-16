@@ -7,7 +7,7 @@
 }
 
 .art {
-  width: clamp(216px, 22vw, 340px);
+  width: clamp(248px, 26vw, 392px);
   color: var(--ink);
   display: grid;
   justify-items: end;
@@ -16,6 +16,8 @@
 .head h1 {
   margin: 12px 0 16px;
   max-width: 24ch;
+  font-size: clamp(2.375rem, 4.65vw, 4.25rem);
+  letter-spacing: -.052em;
 }
 
 .head p {
@@ -58,12 +60,16 @@
 }
 
 @media (max-width: 860px) {
-  .head { grid-template-columns: minmax(0, 1fr); }
-  .art { display: none; }
+  .head { position: relative; grid-template-columns: minmax(0, 1fr); }
+  .head h1 { font-size: clamp(2.25rem, 6vw, 3.25rem); }
+  .head > div:first-child { padding-right: 21%; }
+  .art { position: absolute; width: 23%; right: 0; top: 65px; }
 }
 
 @media (max-width: 630px) {
   .head { padding: 32px 0 20px; gap: 10px; }
-  .head h1 { margin-bottom: 10px; }
+  .head > div:first-child { padding-right: 0; }
+  .art { width: 5rem; top: 14px; }
+  .head h1 { margin: 18px 0 10px; }
   .actions { column-gap: 16px; margin-top: 8px; }
 }

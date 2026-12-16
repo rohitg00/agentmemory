@@ -55,7 +55,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />
         <link rel="api-catalog" href="/.well-known/api-catalog" />
       </head>
-      <body>{children}</body>
+      <body id="page-start">{children}</body>
     </html>
   );
 }

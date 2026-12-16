@@ -6,10 +6,12 @@
 
 .frame {
   border: 1px solid var(--line-2);
-  border-radius: var(--radius-lg);
   background: var(--surface);
   overflow: hidden;
-  box-shadow: var(--shadow), 0 20px 36px -16px #321c0826;
+  border-radius: 12px;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--surface) 42%, transparent),
+    0 0 0 7px color-mix(in srgb, var(--ink) 9%, transparent),
+    0 18px 45px -12px #321c0833, 0 5px 12px -3px #10080024;
 }
 
 .chrome {
