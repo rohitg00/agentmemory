@@ -1,7 +1,9 @@
 import { getEnvVar } from "../config.js";
 import { CompressOutputSchema, SummaryOutputSchema } from "../eval/schemas.js";
 import { parseCompressionXml } from "../prompts/compression-output.js";
-import { getXmlTag } from "../prompts/xml.js";
+import { COMPRESSION_SYSTEM } from "../prompts/compression.js";
+import { parseRecoveredSummary, REDUCE_SYSTEM, SUMMARY_SYSTEM } from "../prompts/summary.js";
+import { scrubRecord } from "../functions/privacy.js";
 import type { MemoryProvider } from "../types.js";
 import {
   fetchWithTimeout,
@@ -79,19 +81,22 @@ function recoverStructuredAnswer(choice: Choice | undefined, systemPrompt: strin
   const message = choice?.message;
   if (!message || message.content?.trim() || message.refusal ||
       (choice.finish_reason != null && choice.finish_reason !== "stop")) return;
+  // Workflow compression also uses <summary>, but has its own format and retry policy.
+  const root = systemPrompt === SUMMARY_SYSTEM || systemPrompt === REDUCE_SYSTEM
+    ? "summary"
+    : systemPrompt.startsWith(COMPRESSION_SYSTEM) ? "observation" : undefined;
+  if (!root) return;
   let invalidDraft = false;
   for (const field of [message.reasoning, message.reasoning_content]) {
     if (typeof field !== "string") continue;
     const xml = field.trim();
-    const root = /^<(observation|summary)>/.exec(xml)?.[1];
-    if (!root || !systemPrompt.includes(`<${root}>`)) continue;
+    if (!xml.startsWith(`<${root}>`)) continue;
     const end = `</${root}>`;
     if (!xml.endsWith(end) || xml.indexOf(end) !== xml.length - end.length) continue;
     // A partial draft would stop the fallback chain before downstream validation.
     const complete = root === "observation"
-      ? CompressOutputSchema.safeParse(parseCompressionXml(xml)).success
-      : SummaryOutputSchema.shape.title.safeParse(getXmlTag(xml, "title")).success &&
-        SummaryOutputSchema.shape.narrative.safeParse(getXmlTag(xml, "narrative")).success;
+      ? CompressOutputSchema.safeParse(scrubRecord(parseCompressionXml(xml))).success
+      : SummaryOutputSchema.safeParse(scrubRecord(parseRecoveredSummary(xml))).success;
     if (complete) return xml;
     invalidDraft = true;
   }

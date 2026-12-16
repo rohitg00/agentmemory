@@ -107,7 +107,9 @@ describe("mem::search", () => {
     await rebuildIndex(kv as never);
   });
 
-  it.each(["full", "compact", "narrative", "evidence"])("discloses only clamped limits in %s", async (format) => {
+  it.for(["full", "compact", "narrative", "evidence"])("discloses only clamped limits in %s", async (format, { onTestFinished }) => {
+    vi.stubEnv("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const request = { query: "auth middleware", format, token_budget: 128 };
     const capped = await sdk.trigger("mem::search", { ...request, limit: 500 });
     expect(capped).toMatchObject({ applied_limit: 100 });

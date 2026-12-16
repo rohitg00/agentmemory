@@ -1,3 +1,5 @@
+import { parseXmlFields } from "./xml.js"
+
 export const SUMMARY_SYSTEM = `You are a session summarizer for an AI coding agent's memory system. Given all compressed observations from a coding session, produce a concise session summary.
 
 Output EXACTLY this XML format with no additional text:
@@ -84,4 +86,22 @@ ${files}
 Concepts: ${concepts}`
   })
   return `Partial summaries (${partials.length} chunks of one session, chronological):\n\n${sections.join('\n\n---\n\n')}`
+}
+
+const SUMMARY_SCALARS = new Set(["title", "narrative"])
+const SUMMARY_LISTS = { decisions: "decision", files: "file", concepts: "concept" }
+
+// Recovery accepts only a standalone summary. Preserve the literal text used by getXmlTag.
+export function parseRecoveredSummary(xml: string) {
+  const parsed = parseXmlFields(xml, "summary", SUMMARY_SCALARS, SUMMARY_LISTS,
+    raw => raw.includes("<") ? null : raw.trim())
+  if (!parsed) return null
+  const { scalars, lists } = parsed
+  return {
+    title: scalars.title,
+    narrative: scalars.narrative,
+    keyDecisions: lists.decisions,
+    filesModified: lists.files,
+    concepts: lists.concepts,
+  }
 }
