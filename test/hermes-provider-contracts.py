@@ -785,7 +785,7 @@ class ProviderContract(unittest.TestCase):
         rows = {}
         def request(base, path, body=None, **options):
             if options.get('method') == 'GET':
-                return {'sessions': [r for sid, r in rows.items() if sid in path]}
+                return {'sessions': [r for sid, r in rows.items() if r['agentId'] in path and ('q=' not in path or sid in path)]}
             calls.append((path, body.get('project')))
             return {'session': {'id': body['sessionId']}} if path == 'session/start' else {'success': True}
         def saved(sid, project):
@@ -818,11 +818,14 @@ class ProviderContract(unittest.TestCase):
         provider = self.provider()
         config = types.ModuleType('hermes_cli.config')
         config.load_config_readonly = lambda: {}
-        calls, lookups = [], []
+        calls, lookups, clock = [], [], [0.0]
         def request(base, path, body=None, **options):
             if options.get('method') == 'GET':
                 lookups.append(path)
-                return {'sessions': [original] if original['id'] in path else []}
+                clock[0] += 0.45
+                if original['agentId'] in path:
+                    return {'sessions': [dict(original, id='unrelated', project='other'), original]}
+                return {'sessions': []}
             calls.append((path, body.get('project')))
             return {'session': {'id': body['sessionId']}} if path == 'session/start' else {'success': True}
         with patch.dict(sys.modules, {'hermes_cli.config': config}):
@@ -834,17 +837,40 @@ class ProviderContract(unittest.TestCase):
             }
             self.module._api = request
             provider.on_turn_start(2, 'invoice', author_id='alice')
-            for parent, child in [('root', 'first'), ('first', 'second'), ('second', 'third')]:
-                provider.on_session_switch(child, reason='compression', parent_session_id=parent)
+            for n in range(12):
+                provider.on_session_switch(f'child-{n}', reason='compression', parent_session_id=provider._session_id)
                 self.assertEqual(calls[-1], ('session/start', provider._hermes_home.name))
             lookups.clear()
             provider.on_turn_start(3, 'deploy', author_id='bob')
-            provider.sync_turn('deploy', 'response')
-            provider.handle_tool_call('memory_recall', {'query': 'deploy'})
+            with patch.object(self.module.time, 'monotonic', side_effect=lambda: clock[0]):
+                provider.sync_turn('deploy', 'response')
+                provider.handle_tool_call('memory_recall', {'query': 'deploy'})
             self.assertEqual(calls[-3:], [('session/start', 'operations'), ('observe', 'operations'), ('search', 'operations')])
-            self.assertEqual(len(lookups), 4)
-            self.assertEqual(provider._session_payload('second')['project'], 'operations')
-            self.assertEqual(len(lookups), 4)
+            self.assertEqual(provider._session_payload('child-1')['project'], 'operations')
+            self.assertEqual(len(lookups), 1)
+            self.assertIn('agentId=' + original['agentId'], lookups[0])
+
+    def test_gateway_lookup_uses_nearest_match_across_pages_and_rejects_incomplete_results(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            provider.initialize('parent', platform='telegram', resumed=True)
+            provider.on_session_switch('child', reason='compression', parent_session_id='parent')
+            provider.on_turn_start(1, 'invoice', author_id='alice')
+            parent = {'id': provider._scoped_session_id('parent'), 'agentId': provider._agent_id,
+                      'project': 'old', 'cwd': '/old'}
+            child = dict(parent, id=provider._scoped_session_id('child'), project='current', cwd='/current')
+            page = {'sessions': [parent], 'nextCursor': 'next/page'}
+            for last in [page, {'success': False}, {'sessions': [dict(child, agentId='other')]}]:
+                with patch.object(self.module, '_api', side_effect=[page, last]):
+                    with self.assertRaisesRegex(RuntimeError, 'verify the gateway session'):
+                        provider._session_payload()
+                    self.assertEqual(provider._saved_workspaces, {})
+            with patch.object(self.module, '_api', side_effect=[page, {'sessions': [child]}]) as request:
+                self.assertEqual(provider._session_payload()['project'], 'current')
+                self.assertEqual(provider._session_payload('parent')['project'], 'old')
+                self.assertIn('cursor=next%2Fpage', request.call_args.args[1])
 
     def test_compression_lookups_share_one_timeout_and_fail_before_rebinding(self):
         provider = self.provider()
@@ -854,7 +880,7 @@ class ProviderContract(unittest.TestCase):
             provider.initialize('parent', platform='telegram', resumed=True)
             provider.on_session_switch('child', reason='compression', parent_session_id='parent')
             provider.on_turn_start(1, 'invoice', author_id='alice')
-            with patch.object(self.module, '_api', return_value={'sessions': []}) as request, patch.object(
+            with patch.object(self.module, '_api', return_value={'sessions': [], 'nextCursor': 'more'}) as request, patch.object(
                 self.module.time, 'monotonic', side_effect=[10, 11, 16]
             ):
                 with self.assertRaisesRegex(RuntimeError, 'timed out verifying'):

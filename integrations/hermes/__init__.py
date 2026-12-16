@@ -296,36 +296,54 @@ class AgentMemoryProvider(MemoryProvider):
         identity = [str(self._hermes_home), self._agent_id, session_id or self._session_id]
         return "hermes-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
-    def _stored_workspace(self, scoped_id: str, deadline: float) -> tuple[str, str] | None:
+    def _load_workspaces(self, candidates: dict[str, tuple[str, str] | None]) -> None:
         base, secret = self._bound_configuration()
-        query = urlencode({"agentId": self._agent_id, "q": scoped_id, "limit": 1})
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise RuntimeError("AgentMemory timed out verifying the gateway session workspace.")
-        result = _api(base, f"sessions?{query}", method="GET", secret=secret, timeout=remaining)
-        rows = result.get("sessions") if result.get("success") is not False and not result.get("error") else None
-        if rows == [] and not result.get("nextCursor"):
-            return None
-        row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
-        if (
-            not isinstance(row, dict)
-            or row.get("id") != scoped_id
-            or row.get("agentId") != self._agent_id
-            or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("cwd", "project"))
-        ):
-            raise RuntimeError("AgentMemory could not verify the gateway session workspace. Check the server and retry.")
-        return row["cwd"], row["project"]
+        query = {"agentId": self._agent_id, "limit": "100"}
+        if len(candidates) == 1:
+            query.update(q=next(iter(candidates)), limit="1")
+
+        # The server scans the session store for each query. For a long absence
+        # read pages for this identity once, matching only exact scoped IDs.
+        deadline = time.monotonic() + TIMEOUT
+        cursors: set[str] = set()
+        error = "AgentMemory could not verify the gateway session workspace. Check the server and retry."
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("AgentMemory timed out verifying the gateway session workspace.")
+            result = _api(base, f"sessions?{urlencode(query)}", method="GET", secret=secret, timeout=remaining)
+            rows = result.get("sessions")
+            if result.get("success") is False or result.get("error") or not isinstance(rows, list):
+                raise RuntimeError(error)
+            for row in rows:
+                if not isinstance(row, dict) or row.get("agentId") != self._agent_id or not isinstance(row.get("id"), str):
+                    raise RuntimeError(error)
+                key = row["id"]
+                if key not in candidates:
+                    if "q" in query:
+                        raise RuntimeError(error)
+                    continue
+                if not all(isinstance(row.get(k), str) and row[k].strip() for k in ("cwd", "project")):
+                    raise RuntimeError(error)
+                candidates[key] = (row["cwd"], row["project"])
+            cursor = result.get("nextCursor")
+            if cursor is None:
+                return
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                raise RuntimeError(error)
+            cursors.add(cursor)
+            query["cursor"] = cursor
 
     def _workspace_for(self, session_id: str) -> tuple[str, str]:
         if not self._check_resume or not self._agent_id:
             return self._session_defaults.get(session_id, self._default_workspace)
 
         # A returning author may have no records for several compressed sessions.
-        # Find their closest binding before session/start overwrites the workspace.
-        deadline = time.monotonic() + TIMEOUT
+        # Verify the chain before session/start overwrites the workspace.
         with self._write_lock:
-            visited: set[str] = set()
-            while True:
+            pending: dict[str, tuple[str, str] | None] = {}
+            workspace = self._default_workspace
+            while session_id:
                 if session_id in self._session_defaults:
                     workspace = self._session_defaults[session_id]
                     break
@@ -333,19 +351,16 @@ class AgentMemoryProvider(MemoryProvider):
                 if scoped_id in self._saved_workspaces:
                     workspace = self._saved_workspaces[scoped_id]
                     break
-                if scoped_id in visited:
+                if scoped_id in pending:
                     raise RuntimeError("AgentMemory cannot resolve a cycle in the gateway's session history.")
-                visited.add(scoped_id)
-                workspace = self._stored_workspace(scoped_id, deadline)
-                if workspace:
-                    break
-                parent = self._compression_parents.get(session_id)
-                if not parent:
-                    workspace = self._default_workspace
-                    break
-                session_id = parent
-            for scoped_id in visited:
-                self._saved_workspaces[scoped_id] = workspace
+                pending[scoped_id] = None
+                session_id = self._compression_parents.get(session_id, "")
+            if pending:
+                self._load_workspaces(pending)
+                # Apply older bindings first so each child's own workspace wins.
+                for scoped_id in reversed(pending):
+                    workspace = pending[scoped_id] or workspace
+                    self._saved_workspaces[scoped_id] = workspace
             return workspace
 
     @property
