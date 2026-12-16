@@ -116,9 +116,18 @@ function endsWithRecipient(text: string): boolean {
   const subject = lead.slice(0, action.index).trimEnd()
     .replace(/\s+(?:has|have|had|will|would|can|could|must|should)$/i, "");
   // English can omit "that" before a second subject ("the file I emailed").
+  const preposition = /^(?:of|on|in|at|for|with|from|to|by|near|under|above|below|behind|beside|across|between|around|outside|inside|over|before|after|through|without)$/i;
+  const embedded = subject.split(" ").some((word, i, words) => {
+    if (i === 0) return false;
+    const previous = words[i - 1];
+    if (/^(?:I|he|she|we|they)$/.test(word)) return true;
+    if (preposition.test(previous)) return false;
+    // "with you" is a modifier. "John and you" can start another clause.
+    if (word === "it" || word === "you") return true;
+    return /^(?:the|my|our|their|his|her|your|an?)$/.test(word) && !/^(?:and|or)$/i.test(previous);
+  });
   if (/\b(?:who|whom|whose|which|that|where|when|while|if|unless|because)\b/i.test(subject)
-    || / (?:I|he|she|it|you|we|they)(?: |$)/.test(subject)
-    || /(?<!\b(?:of|on|in|at|for|with|from|and|or|to)) (?:the|my|our|their|his|her|your|an?) /.test(subject)
+    || embedded
     || /\b(?:to|the|an?|our|your|their|his|her|my)$/i.test(subject)) return false;
   return /^(?:please|i|he|she|it|you|we|they|(?:the|our|your|their|his|her|my|an?)(?:\s+[\p{L}\d'’-]+)+)$/iu.test(subject)
     || /^\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,2}$/u.test(subject);
