@@ -1,6 +1,6 @@
 import { AGENTS, agentPath } from "./site";
 import { COMPETITORS } from "./compare";
-import { FEED_PATH, POSTS, postPath, researchPaths } from "./research";
+import { FEED_PATH, POSTS, RESEARCH_CATALOG, postPath, researchPaths } from "./research";
 
 export interface SitePage {
   path: string;
@@ -47,6 +47,7 @@ const NON_PAGE_ROUTES = [
   "/robots.txt",
   "/sitemap.xml",
   FEED_PATH,
+  RESEARCH_CATALOG,
 ];
 
 export const KNOWN_PATHS = new Set([...PAGES.map((p) => p.path), ...EXTERNAL_CANONICAL_PAGES, ...NON_PAGE_ROUTES]);

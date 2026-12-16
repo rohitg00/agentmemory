@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
 import { inline } from "@/lib/markdown";
 import {
+  agentContext,
   authorPath,
   bibtex,
   blockIds,
@@ -10,7 +11,9 @@ import {
   citingPapers,
   headingId,
   longDate,
+  nextPost,
   postAuthor,
+  postPath,
   postToc,
   readingMinutes,
   type Block,
@@ -48,6 +51,37 @@ function Heading({ level, text, id = headingId(text) }: { level: 2 | 3; text: st
   );
 }
 
+function ArticleTools({ post }: { post: Post }) {
+  const context = agentContext(post);
+  return (
+    <div className={s.context}>
+      <CopyButton text={context} className={s.copyContext} label="Copy for agent"
+        labels={{ idle: "Copy for agent", done: "Context copied" }}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden>
+          <rect x="5.5" y="5.5" width="8.5" height="9" rx="1.5" />
+          <path d="M10.5 3.5v-.7c0-.8-.6-1.4-1.4-1.4H3.4C2.6 1.4 2 2 2 2.8v6c0 .8.6 1.4 1.4 1.4H4" />
+        </svg>
+      </CopyButton>
+      <a href={postPath(post) + ".md"} download={post.slug + ".md"}>
+        Markdown <span aria-hidden="true">↓</span>
+      </a>
+      <details>
+        <summary>Preview<span className="sr-only"> agent context</span></summary>
+        <pre>{context}</pre>
+      </details>
+    </div>
+  );
+}
+
+function CodeSample({ text, label }: { text: string; label: string }) {
+  return (
+    <div className={s.cite}>
+      <pre className={s.code} tabIndex={0}><code>{text}</code></pre>
+      <CopyButton text={text} label={label} className={s.copy} />
+    </div>
+  );
+}
+
 function BlockView({ block, k, id }: { block: Block; k: string; id?: string }) {
   switch (block.kind) {
     case "p":
@@ -61,10 +95,24 @@ function BlockView({ block, k, id }: { block: Block; k: string; id?: string }) {
       return block.ordered ? <ol>{items}</ol> : <ul>{items}</ul>;
     }
     case "code":
+      return <CodeSample text={block.text} label="Copy example" />;
+    case "cases":
       return (
-        <pre className={s.code}>
-          <code>{block.text}</code>
-        </pre>
+        <fieldset className={s.cases}>
+          <legend>{block.label}</legend>
+          {block.cases.map((item, i) => (
+            <Fragment key={item.label}>
+              <label>
+                <input type="radio" name={k} value={item.label} defaultChecked={i === 0} />
+                {item.label}
+              </label>
+              <div>
+                <p>{rich(item.result, k + i)}</p>
+                <p>{rich(item.action, k + i + "-action")}</p>
+              </div>
+            </Fragment>
+          ))}
+        </fieldset>
       );
     case "quote":
       return (
@@ -165,18 +213,12 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
   const author = postAuthor(post);
   const toc = postToc(post);
   const ids = blockIds(post);
-  const cite = bibtex(post);
+  const next = nextPost(post);
   return (
     <>
       <Nav />
       <main className={s.postMain}>
         <div className={`wrap ${s.postGrid}`}>
-          <aside className={s.rail}>
-            <nav className={s.tocDesktop} aria-label="On this page" data-toc="">
-              <p className={s.tocHead}>On this page</p>
-              <TocLinks toc={toc} />
-            </nav>
-          </aside>
           <article className={s.article}>
             <div className={s.postTools}>
               <nav className={s.crumbs} aria-label="Breadcrumb">
@@ -188,6 +230,8 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
               <RssLine />
             </div>
             <header className={s.postHead}>
+              <h1>{post.title}</h1>
+              <p className={s.dek}>{post.dek}</p>
               <p className={s.postMeta}>
                 <time dateTime={post.date}>{longDate(post.date)}</time>
                 {" · "}
@@ -195,8 +239,7 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
                 {" · "}
                 {readingMinutes(post)} min read
               </p>
-              <h1>{post.title}</h1>
-              <p className={s.dek}>{post.dek}</p>
+              <ArticleTools post={post} />
               {post.epigraph && (
                 <figure className={s.epigraph}>
                   <blockquote>
@@ -207,7 +250,7 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
               )}
               {post.basedOn && (
                 <p className={s.original}>
-                  Read the original:{" "}
+                  Original sources{" · "}
                   {post.basedOn.map((src, i) => (
                     <span key={src.href}>
                       {i > 0 && " · "}
@@ -232,9 +275,7 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
                   <Heading level={2} text="Reproduce this" />
                   <p>{rich(post.reproduce.intro, "repro")}</p>
                   {post.reproduce.commands && (
-                    <pre className={s.code}>
-                      <code>{post.reproduce.commands}</code>
-                    </pre>
+                    <CodeSample text={post.reproduce.commands} label="Copy reproduction commands" />
                   )}
                   <ul>
                     {post.reproduce.links.map((l) => (
@@ -263,20 +304,26 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
               )}
               <section aria-labelledby="cite-this-article">
                 <Heading level={2} text="Cite this article" />
-                <div className={s.cite}>
-                  <pre className={s.code}>
-                    <code>{cite}</code>
-                  </pre>
-                  <CopyButton text={cite} label="Copy BibTeX citation" className={s.copy} />
-                </div>
+                <CodeSample text={bibtex(post)} label="Copy BibTeX citation" />
               </section>
               {post.ps && <p className={s.ps}>ps: {rich(post.ps, "ps")}</p>}
+              <Link className={s.nextPost} href={postPath(next)}>
+                <span>Read next</span>
+                <strong>{next.title} <span aria-hidden>→</span></strong>
+                <p>{next.dek}</p>
+              </Link>
               <nav className={s.postTools} aria-label="Further reading">
                 <Link href="/research">← All articles</Link>
                 <Link href="/benchmarks">Current benchmarks →</Link>
               </nav>
             </div>
           </article>
+          <aside className={s.rail}>
+            <nav className={s.tocDesktop} aria-label="On this page" data-toc="">
+              <p className={s.tocHead}>On this page</p>
+              <TocLinks toc={toc} />
+            </nav>
+          </aside>
         </div>
       </main>
       <Footer />

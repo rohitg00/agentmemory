@@ -1216,12 +1216,99 @@ describe("research", () => {
     assert.ok(ld.isBasedOn.includes("https://rohitghumare.com/blog/llm-wiki-v2/"));
   });
 
-  test("research pages have Markdown versions", async () => {
-    for (const path of ["/research", ...posts().map((p) => `/research/${p.slug}`)]) {
-      const res = await accept(path, "text/markdown");
-      assert.equal(res.status, 200, path);
+  test("article summaries, sources and canonical links agree across HTML, Markdown and JSON", async () => {
+    const response = await get("/research.json");
+    assert.match(response.headers.get("content-type"), /^application\/json/);
+    const { articles } = await response.json();
+    const byUrl = new Map(articles.map(article => [article.url, article]));
+    assert.equal(byUrl.size, posts().length);
+    for (const post of posts()) {
+      const path = "/research/" + post.slug;
+      const article = byUrl.get(SITE + path);
+      assert.equal(article.title, post.title);
+      assert.equal(article.date, post.date);
+      assert.equal(article.canonical, post.canonical ?? article.url);
+      assert.equal(article.markdown, article.url + ".md");
+      assert.ok(byUrl.has(article.next) && article.next !== article.url);
+      const [page, download, negotiated] = await Promise.all([
+        get(path), get(path + ".md"), accept(path, "text/markdown"),
+      ]);
+      const html = await page.text();
+      assert.ok(html.includes(`type="text/markdown" href="${article.markdown}"`));
+      assert.ok(html.includes(`type="application/rss+xml" href="${SITE}/research/feed.xml"`));
+      assert.ok(html.includes('aria-label="Copy for agent"'));
+      const ld = jsonLd(html).find(item => item["@type"] === "BlogPosting");
+      assert.equal(ld.encoding.contentUrl, article.markdown);
+      assert.ok(ld.citation.includes(article.source.href));
+      const md = await download.text();
+      assert.equal(md, await negotiated.text());
+      assert.match(download.headers.get("content-type"), /^text\/markdown/);
+      assert.equal(download.headers.get("link"), `<${post.canonical ?? path}>; rel="canonical"`);
+      assert.doesNotMatch(md, /\]\(\//, "no origin-relative links in exported Markdown");
+      assert.match(md, /^# /);
+      for (const value of [article.action, article.summary, article.limit, article.source.href, article.next]) {
+        assert.ok(value && md.includes(value), `${post.slug} lacks ${value}`);
+      }
+    }
+  });
+
+  test("each section is directly addressable with its scope, source links and HTML anchor", async () => {
+    const { articles } = await get("/research.json").then(r => r.json());
+    for (const article of articles) {
+      const html = await get(new URL(article.url).pathname).then(r => r.text());
+      const parts = new Map();
+      for (const section of article.sections) {
+        const url = new URL(section.markdown);
+        const id = url.searchParams.get("section");
+        assert.equal(section.url, article.url + "#" + id);
+        assert.ok(html.includes(`id="${id}"`));
+        const response = await get(url.pathname + url.search);
+        assert.equal(response.status, 200);
+        const body = await response.text();
+        assert.ok(body.includes(section.url) && body.includes(section.title) && body.includes(article.limit));
+        assert.ok(body.includes(article.markdown));
+        assert.doesNotMatch(body, /^## Contents$/m);
+        assert.doesNotMatch(body, /\]\(\//);
+        parts.set(id, body);
+      }
+      if (article.url.endsWith("/retrying-agent-jobs")) {
+        const section = parts.get("what-made-the-retry-safe");
+        assert.match(section, /workspace-recovery\.ts/);
+        assert.match(section, /workspace-jobs\.ts/);
+        assert.doesNotMatch(section, /Change the instructions mid-job/);
+        assert.match(parts.get("change-the-instructions-mid-job"), /The first worker must stop/);
+      }
+      if (article.url.endsWith("/llm-wiki-v2")) {
+        assert.match(parts.get("how-agentmemory-implements-it"), /### Observations/);
+        assert.doesNotMatch(parts.get("how-agentmemory-implements-it-observations"), /### Compression/);
+      }
+    }
+  });
+
+  test("research archives match their filters, with or without Accept headers", async () => {
+    for (const path of pageRoutes().filter(p => p === "/research" || /^\/research\/(author|category)\//.test(p))) {
+      const [download, negotiated] = await Promise.all([get(path + ".md"), accept(path, "text/markdown")]);
+      const body = await download.text();
+      assert.equal(body, await negotiated.text());
+      assert.equal(download.status, 200);
+      for (const p of posts()) {
+        const match = path === "/research" || path === "/research/author/" + p.author ||
+          p.categories.some(c => path === "/research/category/" + c);
+        assert.equal(body.includes(`(${SITE}/research/${p.slug}.md)`), match, p.slug + " in " + path);
+      }
+      assert.equal((await get(path + ".md?page=1&page=1")).status, 404);
+    }
+    for (const suffix of ["missing.md", "feed.xml.md", "category/missing.md", "beat-grep-first.md?section=",
+      "beat-grep-first.md?section=x", "beat-grep-first.md?section=limits&section=limits"]) {
+      const res = await get("/research/" + suffix);
+      assert.equal(res.status, 404, suffix);
       assert.match(res.headers.get("content-type"), /^text\/markdown/);
-      assert.match(await res.text(), /^# /, path);
+      assert.match(res.headers.get("cache-control"), /no-store/);
+    }
+    for (const path of ["/llms.txt", "/llms-full.txt"]) {
+      const body = await get(path).then(r => r.text());
+      assert.ok(body.includes(SITE + "/research.json"));
+      for (const post of posts()) assert.ok(body.includes(SITE + "/research/" + post.slug + ".md"));
     }
   });
 
@@ -1231,14 +1318,6 @@ describe("research", () => {
     assert.match(res.headers.get("content-type"), /^application\/rss\+xml/);
     const xml = await res.text();
     for (const post of posts()) assert.ok(xml.includes(`<link>${SITE}/research/${post.slug}</link>`), post.slug);
-  });
-
-  test("llms.txt and llms-full.txt name every post", async () => {
-    const [llms, full] = await Promise.all(["/llms.txt", "/llms-full.txt"].map((p) => get(p).then((r) => r.text())));
-    for (const post of posts()) {
-      assert.ok(llms.includes(`${SITE}/research/${post.slug}`), post.slug);
-      assert.ok(full.includes(`${SITE}/research/${post.slug}`), post.slug);
-    }
   });
 
   test("header and footer link to /research once each", async () => {

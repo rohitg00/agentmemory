@@ -1,4 +1,5 @@
 import { MAINTAINER, RESEARCH, SITE_URL, type Paper } from "./site";
+import { RETRY_JOB } from "./posts/retrying-agent-jobs";
 import { LLM_WIKI_V2 } from "./posts/llm-wiki-v2";
 import { BEAT_GREP_FIRST } from "./posts/beat-grep-first";
 import { RETRIEVAL_BUDGETS } from "./posts/retrieval-budgets";
@@ -66,6 +67,7 @@ export type Block =
   | { kind: "p"; text: string }
   | { kind: "h2"; text: string }
   | { kind: "h3"; text: string }
+  | { kind: "cases"; label: string; cases: { label: string; result: string; action: string }[] }
   | { kind: "list"; items: string[]; ordered?: boolean }
   | { kind: "bars"; chart: BarChart }
   | { kind: "barViews"; label: string; views: { label: string; chart: BarChart }[] }
@@ -93,20 +95,23 @@ export interface Post {
   epigraph?: { text: string; cite: string };
   canonicalUrl?: string;
   basedOn?: Source[];
+  brief: { action: string; limit: string; reference: number };
+  next: string;
   body: Block[];
   references: Source[];
   reproduce?: Reproduce;
   ps?: string;
 }
 
-export const POSTS: Post[] = [LLM_WIKI_V2, BEAT_GREP_FIRST, LOCOMO_RETRIEVAL, MULTI_HOP_EVIDENCE, RETRIEVAL_BUDGETS].sort(
+export const POSTS: Post[] = [RETRY_JOB, LLM_WIKI_V2, BEAT_GREP_FIRST, LOCOMO_RETRIEVAL, MULTI_HOP_EVIDENCE, RETRIEVAL_BUDGETS].sort(
   (a, b) => b.date.localeCompare(a.date) || b.order - a.order,
 );
 
 export const PAGE_SIZE = 10;
+export const RESEARCH_CATALOG = "/research.json";
 export const FEED_PATH = "/research/feed.xml";
 export const RESEARCH_DESCRIPTION =
-  "Experiments on AI agent memory, from retrieval at small context budgets to session handoffs. Read the methods, inspect the data and reproduce the results.";
+  "How agents recover unfinished work, find old decisions and choose what fits in a prompt. Each article includes sources you can check.";
 
 export function postPath(post: Post): string {
   return `/research/${post.slug}`;
@@ -118,6 +123,61 @@ export function postUrl(post: Post): string {
 
 export function getPost(slug: string): Post | undefined {
   return POSTS.find((p) => p.slug === slug);
+}
+
+export function nextPost(post: Post): Post {
+  const next = getPost(post.next);
+  if (!next || next === post) throw new Error(`Invalid follow-up for ${post.slug}`);
+  return next;
+}
+
+function absolute(href: string): string {
+  return new URL(href, SITE_URL).href;
+}
+
+export function evidenceSource(post: Post): Source {
+  const source = post.references[post.brief.reference - 1];
+  if (!source) throw new Error(`Missing evidence source for ${post.slug}`);
+  return { ...source, href: absolute(source.href) };
+}
+
+export function agentContext(post: Post): string {
+  return [
+    `# ${post.title}`,
+    `${postAuthor(post).name} · AgentMemory · ${post.date}`,
+    "",
+    post.dek,
+    post.brief.action,
+    post.brief.limit,
+    "",
+    `[Source](${evidenceSource(post).href}) · [Article](${postUrl(post)}) · [Markdown](${postUrl(post)}.md)`,
+    ...(post.canonicalUrl ? [`[Original essay](${post.canonicalUrl})`] : []),
+  ].join("\n");
+}
+
+export function researchRecord(post: Post) {
+  const url = postUrl(post);
+  const author = postAuthor(post);
+  return {
+    title: post.title,
+    date: post.date,
+    author: { name: author.name, url: author.url },
+    categories: post.categories,
+    tags: post.tags,
+    url,
+    canonical: post.canonicalUrl ?? url,
+    markdown: url + ".md",
+    summary: post.dek,
+    action: post.brief.action,
+    limit: post.brief.limit,
+    source: evidenceSource(post),
+    sections: postToc(post).flatMap(entry =>
+      [entry, ...entry.children].map(({ text, id }) => ({
+        title: mdText(text), url: `${url}#${id}`, markdown: `${url}.md?section=${id}`,
+      })),
+    ),
+    next: postUrl(nextPost(post)),
+  };
 }
 
 export function getAuthor(slug: string): Author | undefined {
@@ -166,12 +226,7 @@ export function parsePage(value: string | string[] | undefined, total: number): 
 }
 
 export function researchPaths(): string[] {
-  return [
-    "/research",
-    ...usedCategories().map((c) => categoryPath(c.slug)),
-    ...AUTHORS.filter((a) => POSTS.some((p) => p.author === a.slug)).map(authorPath),
-    ...POSTS.map(postPath),
-  ];
+  return [...RESEARCH_LISTS.keys(), ...POSTS.map(postPath)];
 }
 
 export function longDate(iso: string): string {
@@ -225,6 +280,8 @@ export function postToc(post: Post): TocEntry[] {
 
 function blockText(b: Block): string {
   switch (b.kind) {
+    case "cases":
+      return b.cases.map(c => `${c.label} ${c.result} ${c.action}`).join(" ");
     case "list":
       return b.items.join(" ");
     case "barViews":
@@ -270,7 +327,7 @@ export function bibtex(post: Post): string {
 const FOOTNOTE = /\[\^(\d+)\]/g;
 
 function mdText(text: string): string {
-  return text.replace(FOOTNOTE, "[$1]");
+  return text.replace(FOOTNOTE, "[$1]").replace(/\]\((\/[^)\s]*)\)/g, (_, href) => `](${absolute(href)})`);
 }
 
 function blockMarkdown(b: Block): string {
@@ -281,6 +338,11 @@ function blockMarkdown(b: Block): string {
       return `## ${mdText(b.text)}`;
     case "h3":
       return `### ${mdText(b.text)}`;
+    case "cases":
+      return [
+        `**${b.label}**`,
+        ...b.cases.map(c => `**${c.label}.** ${mdText(c.result)} ${mdText(c.action)}`),
+      ].join("\n\n");
     case "list":
       return b.items.map((item, i) => `${b.ordered ? `${i + 1}.` : "-"} ${mdText(item)}`).join("\n");
     case "code":
@@ -328,43 +390,111 @@ function blockMarkdown(b: Block): string {
   }
 }
 
-export function postMarkdown(post: Post): string {
-  const author = postAuthor(post);
-  const lines = [`# ${post.title}`, "", `${longDate(post.date)} · ${author.name} (${author.url}) · ${readingMinutes(post)} min read`, "", post.dek, ""];
-  if (post.epigraph) lines.push(`> ${post.epigraph.text}`, ">", `> ${post.epigraph.cite}`, "");
-  if (post.canonicalUrl) lines.push(`Original: ${post.canonicalUrl}`, "");
-  for (const b of post.body) lines.push(blockMarkdown(b), "");
-  if (post.reproduce) {
-    lines.push("## Reproduce this", "", post.reproduce.intro, "");
-    if (post.reproduce.commands) lines.push("```sh", post.reproduce.commands, "```", "");
-    lines.push(...post.reproduce.links.map((l) => `- [${l.label}](${l.href})`), "");
+function articleSections(post: Post) {
+  const sections = [{ id: "", level: 1, lines: [] as string[] }];
+  const ids = blockIds(post);
+  post.body.forEach((block, index) => {
+    const id = ids.get(index);
+    if (id) sections.push({ id, level: block.kind === "h2" ? 2 : 3, lines: [] });
+    sections[sections.length - 1].lines.push(blockMarkdown(block));
+  });
+  const repro = post.reproduce;
+  if (repro) {
+    sections.push({
+      id: "reproduce-this", level: 2,
+      lines: [
+        "## Reproduce this", mdText(repro.intro),
+        ...(repro.commands ? ["```sh\n" + repro.commands + "\n```"] : []),
+        repro.links.map(l => `- [${l.label}](${absolute(l.href)})`).join("\n"),
+      ],
+    });
   }
   if (post.references.length) {
-    lines.push("## References", "", ...post.references.map((r, i) => `${i + 1}. [${r.label}](${r.href})`), "");
+    sections.push({
+      id: "references", level: 2,
+      lines: ["## References", post.references.map((r, i) => `${i + 1}. [${r.label}](${absolute(r.href)})`).join("\n")],
+    });
   }
-  lines.push("## Cite this article", "", "```bibtex", bibtex(post), "```", "");
-  if (post.ps) lines.push(`ps: ${mdText(post.ps)}`, "");
-  lines.push(`HTML version: ${postUrl(post)}`, "");
-  return lines.join("\n");
+  sections.push({
+    id: "cite-this-article", level: 2,
+    lines: ["## Cite this article", "```bibtex\n" + bibtex(post) + "\n```"],
+  });
+  return sections;
 }
 
-export function researchIndexMarkdown(): string {
+export function postMarkdown(post: Post, section?: string): string | null {
+  const author = postAuthor(post);
+  const url = postUrl(post);
+  const sections = articleSections(post);
+  const lines = [
+    `# ${post.title}`,
+    `${longDate(post.date)} · [${author.name}](${author.url})`,
+  ];
+  if (post.canonicalUrl) lines.push(`Original: ${post.canonicalUrl}`);
+
+  if (section !== undefined) {
+    const start = sections.findIndex(s => s.id === section);
+    if (start < 1) return null;
+    const selected = [...sections[start].lines];
+    for (let i = start + 1; i < sections.length && sections[i].level > sections[start].level; i++) {
+      selected.push(...sections[i].lines);
+    }
+    const body = selected.join("\n\n");
+    const sources = post.references.flatMap((r, i) =>
+      body.includes(`[${i + 1}]`) ? [`[${i + 1}] [${r.label}](${absolute(r.href)})`] : [],
+    );
+    return [
+      ...lines, `[Read this section](${url}#${section}) · [Full article](${url}.md)`,
+      post.brief.limit, body,
+      sources.length ? sources.join("\n") : `[Evidence](${evidenceSource(post).href})`,
+    ].join("\n\n") + "\n";
+  }
+
+  lines.push(post.dek, post.brief.action, post.brief.limit, `[Read online](${url}) · [Evidence](${evidenceSource(post).href})`);
+  if (post.epigraph) lines.push(`> ${post.epigraph.text}\n>\n> ${post.epigraph.cite}`);
+  lines.push("## Contents", postToc(post).flatMap(entry =>
+    [entry, ...entry.children].map(({ id, text }, i) => `${i ? "  " : ""}- [${mdText(text)}](${url}#${id})`),
+  ).join("\n"));
+  for (const part of sections) lines.push(...part.lines);
+  if (post.ps) lines.push(mdText(post.ps));
+  const next = nextPost(post);
+  lines.push(`Read next: [${next.title}](${postUrl(next)})`, `HTML version: ${url}`);
+  return lines.join("\n\n") + "\n";
+}
+
+export const RESEARCH_LISTS = new Map([
+  ["/research", { title: "Research", posts: POSTS }] as const,
+  ...usedCategories().map(c => [categoryPath(c.slug), {
+    title: c.label, posts: POSTS.filter(p => p.categories.includes(c.slug)),
+  }] as const),
+  ...AUTHORS.filter(a => POSTS.some(p => p.author === a.slug)).map(a => [authorPath(a), {
+    title: a.name, posts: POSTS.filter(p => p.author === a.slug),
+  }] as const),
+]);
+
+export function researchIndexMarkdown(path: string, page: number): string {
+  const { title, posts } = RESEARCH_LISTS.get(path)!;
+  const total = pageCount(posts);
   return [
-    "# Research",
+    `# ${title}`,
     "",
     RESEARCH_DESCRIPTION,
     "",
-    `RSS feed: ${SITE_URL}${FEED_PATH}`,
+    `[Article index (JSON)](${SITE_URL}${RESEARCH_CATALOG}) · [RSS](${SITE_URL}${FEED_PATH})`,
     "",
-    ...POSTS.flatMap((p) => [
+    ...pagePosts(posts, page).flatMap((p) => [
       `## [${p.title}](${postUrl(p)})`,
       "",
-      `[ ${p.categories.map(categoryLabel).join(", ")} ] ${postAuthor(p).name} | ${longDate(p.date)}`,
+      `${p.categories.map(categoryLabel).join(", ")} · ${postAuthor(p).name} · ${p.date}`,
       "",
       p.dek,
       "",
+      `[Markdown](${postUrl(p)}.md) · [Source](${evidenceSource(p).href})`,
+      "",
     ]),
-    `HTML version: ${SITE_URL}/research`,
+    ...(page > 1 ? [`[Previous](${SITE_URL}${path}.md?page=${page - 1})`] : []),
+    ...(page < total ? [`[Next](${SITE_URL}${path}.md?page=${page + 1})`] : []),
+    `HTML version: ${SITE_URL}${path}${page > 1 ? "?page=" + page : ""}`,
     "",
   ].join("\n");
 }

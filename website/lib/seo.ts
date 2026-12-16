@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { FEED_PATH } from "./research";
 
 export const SITE_TITLE = "AgentMemory | #1 in local HotpotQA and LoCoMo retrieval tests";
 export const SITE_DESCRIPTION =
@@ -51,7 +52,12 @@ export function pageMetadata(page: PageMeta): Metadata {
   return {
     title: page.title,
     description: page.description,
-    alternates: { canonical },
+    alternates: {
+      canonical,
+      ...(page.path === "/research" || page.path.startsWith("/research/") ? {
+        types: { "text/markdown": page.path + ".md", "application/rss+xml": FEED_PATH },
+      } : {}),
+    },
     openGraph: page.article ? { ...shared, type: "article", ...page.article } : { ...shared, type: "website" },
     twitter: { card: "summary_large_image", title: page.title, description: page.description, images: [image] },
   };

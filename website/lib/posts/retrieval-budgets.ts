@@ -8,16 +8,22 @@ const methods = { label: "Retrieval protocol and local settings", href: REPO_URL
 export const RETRIEVAL_BUDGETS: Post = {
   slug: "retrieval-budgets",
   title: "What do 800 extra tokens buy?",
-  dek: "At 400 tokens, AgentMemory led the closest local run by 30 HotpotQA questions. At 1,200 tokens, the lead was one. Here’s how to choose a cutoff for your own agent.",
+  dek: "At 400 tokens, AgentMemory covered 30 more HotpotQA questions than the closest archived run. At 1,200 tokens, the gap fell to one.",
   date: "2026-12-16",
   order: 5,
   categories: ["benchmarks", "research"],
   author: "rohit-ghumare",
   tags: ["retrieval", "context budgets", "HotpotQA", "LoCoMo"],
+  brief: {
+    action: "Score the same ranked passages at the cutoff your agent actually uses. Count a hit only when every required source fits.",
+    limit: "Two development datasets, three cutoffs each. This measured passage coverage against archived local runs. No model answered the questions.",
+    reference: 1,
+  },
+  next: "multi-hop-evidence",
   body: [
     {
       kind: "p",
-      text: "Imagine asking your agent why a login fix went into production. It finds the patch immediately. The decision to ship it lives in a review from the previous week. If that review lands just past the point where you cut off the search results, the agent can tell you what changed and still miss why.",
+      text: "Take a login fix. The patch tells your agent what changed. A review from the previous week explains why the team shipped it. A cutoff between those two records gives the agent a perfectly accurate diff and no way to explain the decision.",
     },
     {
       kind: "p",

@@ -53,6 +53,33 @@ bundled engine console. Keep website descriptions aligned with the runtime and
 [upgrade guide](../docs/upgrades/iii-0.25.md). Historical changelog entries retain
 the behavior of their release.
 
+## Research articles
+
+Start with a decision someone has to make. Follow a concrete case through the
+system, including the failure that would make the obvious choice wrong. Link the
+test or dataset and explain what a reader can reproduce. Keep a historical
+measurement pinned to its build when the product changes.
+
+Add a typed article in `lib/posts/` and register it in `POSTS` in
+`lib/research.ts`. The summary, practical action, scope limit and numbered
+source feed the “Copy for agent” preview and `/research.json`. Reference
+numbers start at one. Select a relevant next article by slug. A new type of
+content needs a text representation as well as its HTML rendering.
+
+The index, category and author archives and each article accept
+`Accept: text/markdown`. Append `.md` for clients without custom headers.
+The [JSON index](https://www.agent-memory.dev/research.json) provides canonical
+URLs, article summaries and a Markdown URL for each section. A section includes
+its subsections, the study limit and relevant references. Unknown or duplicate
+section IDs return 404. Test the local site with:
+
+```sh
+curl -fsS http://localhost:3000/research.json
+curl -fsS http://localhost:3000/research/retrying-agent-jobs.md
+curl -fsS 'http://localhost:3000/research/retrying-agent-jobs.md?section=what-made-the-retry-safe'
+curl -fsS -H 'Accept: text/markdown' http://localhost:3000/research
+```
+
 ## Benchmark explorer
 
 Open `/benchmarks` to compare local runs. The URL records the selected suite
