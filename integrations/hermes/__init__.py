@@ -65,6 +65,10 @@ def _workspace(cwd: str | Path | None, *, local: bool, home: Path) -> tuple[str,
     configured = terminal.get("cwd") if isinstance(terminal, dict) else None
     if isinstance(configured, str) and Path(configured).is_absolute():
         return configured, Path(configured) != resolved
+    # Hermes maps the local terminal's default cwd to the user's home. Keep that
+    # workspace even when the gateway happens to have launched there.
+    if isinstance(terminal, dict) and terminal.get("backend") == "local" and resolved == Path.home():
+        return str(resolved), True
     return str(home), True
 
 
@@ -263,6 +267,7 @@ class AgentMemoryProvider(MemoryProvider):
         if kwargs.get("resumed") is False:
             self._session_defaults[self._session_id] = self._default_workspace
         self._saved_workspaces: dict[str, tuple[str, str]] = {}
+        self._compression_parents: dict[str, str] = {}
         self._explicit_agent = (_environment_value("AGENTMEMORY_AGENT_ID") or "").strip()
         if self._explicit_agent == "*" or len(self._explicit_agent) > 128:
             raise ValueError("AGENTMEMORY_AGENT_ID must be at most 128 characters and cannot be a wildcard.")
@@ -291,36 +296,43 @@ class AgentMemoryProvider(MemoryProvider):
         identity = [str(self._hermes_home), self._agent_id, session_id or self._session_id]
         return "hermes-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
+    def _stored_workspace(self, scoped_id: str) -> tuple[str, str] | None:
+        base, secret = self._bound_configuration()
+        query = urlencode({"agentId": self._agent_id, "q": scoped_id, "limit": 1})
+        result = _api(base, f"sessions?{query}", method="GET", secret=secret)
+        rows = result.get("sessions") if result.get("success") is not False and not result.get("error") else None
+        if rows == [] and not result.get("nextCursor"):
+            return None
+        row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+        if (
+            not isinstance(row, dict)
+            or row.get("id") != scoped_id
+            or row.get("agentId") != self._agent_id
+            or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("cwd", "project"))
+        ):
+            raise RuntimeError("AgentMemory could not verify the gateway session workspace. Check the server and retry.")
+        return row["cwd"], row["project"]
+
     def _workspace_for(self, session_id: str) -> tuple[str, str]:
         if session_id in self._session_defaults:
             return self._session_defaults[session_id]
         if not self._check_resume or not self._agent_id:
             return self._default_workspace
 
-        # session/start replaces the stored workspace. Check before that first write,
-        # including on older Hermes versions that omit the resumed flag.
+        # session/start overwrites the stored workspace. Verify it before the first write.
         scoped_id = self._scoped_session_id(session_id)
         with self._write_lock:
             if scoped_id in self._saved_workspaces:
                 return self._saved_workspaces[scoped_id]
-            base, secret = self._bound_configuration()
-            query = urlencode({"agentId": self._agent_id, "q": scoped_id, "limit": 1})
-            result = _api(base, f"sessions?{query}", method="GET", secret=secret)
-            rows = result.get("sessions") if result.get("success") is not False and not result.get("error") else None
-            if rows == [] and not result.get("nextCursor"):
-                workspace = self._default_workspace
-            else:
-                row = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
-                if (
-                    not isinstance(row, dict)
-                    or row.get("id") != scoped_id
-                    or row.get("agentId") != self._agent_id
-                    or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("cwd", "project"))
-                ):
-                    raise RuntimeError("AgentMemory could not verify the gateway session workspace. Check the server and retry.")
-                workspace = (row["cwd"], row["project"])
-            self._saved_workspaces[scoped_id] = workspace
-            return workspace
+            workspace = self._stored_workspace(scoped_id)
+            parent = self._compression_parents.get(session_id)
+            if not workspace and parent:
+                # Resolve per author, even for someone who joins after compression.
+                parent_id = self._scoped_session_id(parent)
+                workspace = (self._session_defaults.get(parent) or self._saved_workspaces.get(parent_id)
+                             or self._stored_workspace(parent_id))
+            self._saved_workspaces[scoped_id] = workspace or self._default_workspace
+            return self._saved_workspaces[scoped_id]
 
     @property
     def _project(self) -> str:
@@ -590,11 +602,18 @@ class AgentMemoryProvider(MemoryProvider):
             self._prefetched = None
             if not isinstance(new_session_id, str) or not new_session_id.strip() or new_session_id.strip() == self._session_id:
                 return
+            previous = self._session_id
             self.on_session_end([])
             self._session_id = new_session_id.strip()
             if kwargs.get("cwd"):
                 cwd = str(kwargs["cwd"])
                 self._session_defaults[self._session_id] = (cwd, _resolve_project(cwd))
+            elif (kwargs.get("reason") == "compression" and not kwargs.get("reset")
+                  and kwargs.get("parent_session_id") == previous):
+                if self._check_resume:
+                    self._compression_parents[self._session_id] = previous
+                elif previous in self._session_defaults:
+                    self._session_defaults[self._session_id] = self._session_defaults[previous]
             if self._agent_id and self._writes_enabled:
                 self._start_session()
 
