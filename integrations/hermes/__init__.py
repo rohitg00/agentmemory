@@ -67,7 +67,7 @@ def _workspace(cwd: str | Path | None, *, local: bool, home: Path) -> tuple[str,
         return configured, Path(configured) != resolved
     # Hermes maps the local terminal's default cwd to the user's home. Keep that
     # workspace even when the gateway happens to have launched there.
-    if isinstance(terminal, dict) and terminal.get("backend") == "local" and resolved == Path.home():
+    if isinstance(terminal, dict) and terminal.get("backend") == "local" and resolved == Path(os.path.expanduser("~")):
         return str(resolved), True
     return str(home), True
 
@@ -205,7 +205,7 @@ class _NoRedirect(HTTPRedirectHandler):
 urlopen = build_opener(_NoRedirect()).open
 
 
-def _api(base: str, path: str, body: dict | None = None, method: str = "POST", secret: str | None = None) -> dict:
+def _api(base: str, path: str, body: dict | None = None, method: str = "POST", secret: str | None = None, *, timeout: float = TIMEOUT) -> dict:
     if not _validate_url(base):
         return {"success": False, "errorCode": "invalid_url", "error": URL_ERROR}
     headers = {"Content-Type": "application/json"}
@@ -215,7 +215,7 @@ def _api(base: str, path: str, body: dict | None = None, method: str = "POST", s
     data = json.dumps(body).encode() if body is not None else None
     req = Request(f"{base.rstrip('/')}/agentmemory/{path}", data=data, headers=headers, method=method)
     try:
-        with urlopen(req, timeout=TIMEOUT) as resp:
+        with urlopen(req, timeout=timeout) as resp:
             result = json.loads(resp.read().decode())
             if not isinstance(result, dict):
                 raise ValueError("expected an object")
@@ -296,10 +296,13 @@ class AgentMemoryProvider(MemoryProvider):
         identity = [str(self._hermes_home), self._agent_id, session_id or self._session_id]
         return "hermes-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
-    def _stored_workspace(self, scoped_id: str) -> tuple[str, str] | None:
+    def _stored_workspace(self, scoped_id: str, deadline: float) -> tuple[str, str] | None:
         base, secret = self._bound_configuration()
         query = urlencode({"agentId": self._agent_id, "q": scoped_id, "limit": 1})
-        result = _api(base, f"sessions?{query}", method="GET", secret=secret)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("AgentMemory timed out verifying the gateway session workspace.")
+        result = _api(base, f"sessions?{query}", method="GET", secret=secret, timeout=remaining)
         rows = result.get("sessions") if result.get("success") is not False and not result.get("error") else None
         if rows == [] and not result.get("nextCursor"):
             return None
@@ -314,25 +317,36 @@ class AgentMemoryProvider(MemoryProvider):
         return row["cwd"], row["project"]
 
     def _workspace_for(self, session_id: str) -> tuple[str, str]:
-        if session_id in self._session_defaults:
-            return self._session_defaults[session_id]
         if not self._check_resume or not self._agent_id:
-            return self._default_workspace
+            return self._session_defaults.get(session_id, self._default_workspace)
 
-        # session/start overwrites the stored workspace. Verify it before the first write.
-        scoped_id = self._scoped_session_id(session_id)
+        # A returning author may have no records for several compressed sessions.
+        # Find their closest binding before session/start overwrites the workspace.
+        deadline = time.monotonic() + TIMEOUT
         with self._write_lock:
-            if scoped_id in self._saved_workspaces:
-                return self._saved_workspaces[scoped_id]
-            workspace = self._stored_workspace(scoped_id)
-            parent = self._compression_parents.get(session_id)
-            if not workspace and parent:
-                # Resolve per author, even for someone who joins after compression.
-                parent_id = self._scoped_session_id(parent)
-                workspace = (self._session_defaults.get(parent) or self._saved_workspaces.get(parent_id)
-                             or self._stored_workspace(parent_id))
-            self._saved_workspaces[scoped_id] = workspace or self._default_workspace
-            return self._saved_workspaces[scoped_id]
+            visited: set[str] = set()
+            while True:
+                if session_id in self._session_defaults:
+                    workspace = self._session_defaults[session_id]
+                    break
+                scoped_id = self._scoped_session_id(session_id)
+                if scoped_id in self._saved_workspaces:
+                    workspace = self._saved_workspaces[scoped_id]
+                    break
+                if scoped_id in visited:
+                    raise RuntimeError("AgentMemory cannot resolve a cycle in the gateway's session history.")
+                visited.add(scoped_id)
+                workspace = self._stored_workspace(scoped_id, deadline)
+                if workspace:
+                    break
+                parent = self._compression_parents.get(session_id)
+                if not parent:
+                    workspace = self._default_workspace
+                    break
+                session_id = parent
+            for scoped_id in visited:
+                self._saved_workspaces[scoped_id] = workspace
+            return workspace
 
     @property
     def _project(self) -> str:

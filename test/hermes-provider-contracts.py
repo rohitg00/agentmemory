@@ -21,7 +21,9 @@ class ProviderContract(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.home = Path(self.temp.name)
         (self.home / '.agentmemory').mkdir()
-        self.env = patch.dict(os.environ, {'HOME': str(self.home), 'HERMES_HOME': str(self.home / '.hermes')}, clear=True)
+        self.env = patch.dict(os.environ, {
+            'HOME': str(self.home), 'USERPROFILE': str(self.home), 'HERMES_HOME': str(self.home / '.hermes'),
+        }, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
         self.addCleanup(self.temp.cleanup)
@@ -811,6 +813,55 @@ class ProviderContract(unittest.TestCase):
             self.assertEqual(calls[-1], ('session/start', 'explicit'))
             provider.on_session_switch('reset', reset=True, parent_session_id='last')
             self.assertEqual(calls[-1], ('session/start', provider._hermes_home.name))
+
+    def test_returning_author_skips_multiple_compressions_and_reuses_the_verified_binding(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        calls, lookups = [], []
+        def request(base, path, body=None, **options):
+            if options.get('method') == 'GET':
+                lookups.append(path)
+                return {'sessions': [original] if original['id'] in path else []}
+            calls.append((path, body.get('project')))
+            return {'session': {'id': body['sessionId']}} if path == 'session/start' else {'success': True}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            provider.initialize('root', platform='telegram', resumed=True)
+            provider.on_turn_start(1, 'deploy', author_id='bob')
+            original = {
+                'id': provider._scoped_session_id(), 'agentId': provider._agent_id,
+                'cwd': '/operations', 'project': 'operations',
+            }
+            self.module._api = request
+            provider.on_turn_start(2, 'invoice', author_id='alice')
+            for parent, child in [('root', 'first'), ('first', 'second'), ('second', 'third')]:
+                provider.on_session_switch(child, reason='compression', parent_session_id=parent)
+                self.assertEqual(calls[-1], ('session/start', provider._hermes_home.name))
+            lookups.clear()
+            provider.on_turn_start(3, 'deploy', author_id='bob')
+            provider.sync_turn('deploy', 'response')
+            provider.handle_tool_call('memory_recall', {'query': 'deploy'})
+            self.assertEqual(calls[-3:], [('session/start', 'operations'), ('observe', 'operations'), ('search', 'operations')])
+            self.assertEqual(len(lookups), 4)
+            self.assertEqual(provider._session_payload('second')['project'], 'operations')
+            self.assertEqual(len(lookups), 4)
+
+    def test_compression_lookups_share_one_timeout_and_fail_before_rebinding(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            provider.initialize('parent', platform='telegram', resumed=True)
+            provider.on_session_switch('child', reason='compression', parent_session_id='parent')
+            provider.on_turn_start(1, 'invoice', author_id='alice')
+            with patch.object(self.module, '_api', return_value={'sessions': []}) as request, patch.object(
+                self.module.time, 'monotonic', side_effect=[10, 11, 16]
+            ):
+                with self.assertRaisesRegex(RuntimeError, 'timed out verifying'):
+                    provider.sync_turn('invoice', 'reply')
+                self.assertEqual(request.call_count, 1)
+                self.assertEqual(request.call_args.kwargs['timeout'], self.module.TIMEOUT - 1)
+                self.assertEqual(provider._saved_workspaces, {})
 
     def test_ambiguous_gateway_rejects_unverified_session_before_any_write(self):
         provider = self.provider()

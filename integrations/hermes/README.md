@@ -64,9 +64,12 @@ URL precedence is the active Hermes scope's `AGENTMEMORY_URL`, the active home's
 
 The default `agentId` is a deterministic hash of the canonical Hermes home and the local or gateway-author identity. Backend session IDs also include that identity, so equal Hermes session IDs in separate profiles or gateway authors do not collide. New sessions and restarts under the same profile retain the same default identity. Moving a profile to another directory creates a new default scope.
 
-Hermes supplies the active workspace as `cwd` when available. Otherwise the provider uses Hermes's session or configured terminal workspace. `AGENTMEMORY_PROJECT_NAME` provides a deliberate override.
+Hermes supplies the workspace as `cwd` when available. Otherwise the provider uses the session or terminal workspace, including the profile's absolute `terminal.cwd` and the local terminal's default home directory. A gateway with no identifiable workspace falls back to the profile home.
 
-The gateway's launch directory can also be a fallback from Hermes. When that makes a resumed workspace ambiguous, the provider checks the existing AgentMemory session before writing. It reuses the stored project and path only for the exact session and author. If the lookup fails, the provider stops the operation so it cannot move earlier history. For a new session it honors the profile's absolute `terminal.cwd` and the local terminal's default home directory. A gateway with no identifiable workspace falls back to the profile home.
+By default, if Hermes returns the gateway's launch directory and the workspace is ambiguous, the provider checks the saved session before resuming. It reuses the project and path only when both the session ID and the active `agentId` match. A failed lookup stops the operation.
+
+- Setting `AGENTMEMORY_PROJECT_NAME` pins the project and skips this lookup. Resuming can replace the stored `cwd` with the current path, including the profile home.
+- Setting `AGENTMEMORY_AGENT_ID` gives gateway authors a shared identity. Authors in the same profile and session can then reuse the same saved workspace. Leave it unset for per-author isolation.
 
 Gateway author changes are applied per turn. A turn without an author cannot fall back to the previous author. Background writes retain the context of the originating turn. Subagent, cron, and flush contexts do not write native memory.
 
@@ -81,7 +84,7 @@ The names below are Hermes memory provider methods, not plugin hooks. The provid
 - `system_prompt_block` supplies static tool guidance. Recalled content enters through `prefetch` with project and identity filters.
 - `on_turn_start` records the current author in context-local state.
 - `sync_turn` captures conversation text through Hermes's serialized background worker.
-- `on_session_switch` ends the previous session and binds later writes to the new session. When Hermes compresses a conversation, the child inherits each author's workspace unless it has an explicit or previously saved workspace of its own.
+- `on_session_switch` ends the previous session and binds later writes to the new session. When Hermes compresses a conversation, the child inherits the active identity's workspace unless it has an explicit or previously saved workspace of its own.
 - `on_session_end` completes the current session; failed completion requests remain retryable.
 - `on_pre_compress` returns bounded, scoped recall without changing the transcript.
 - `on_memory_write` mirrors native add and replacement content.
