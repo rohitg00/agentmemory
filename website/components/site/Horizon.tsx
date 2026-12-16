@@ -1,38 +1,34 @@
 export function Horizon({ className }: { className: string }) {
   return (
-    <svg className={className} viewBox="0 0 560 200" fill="none" aria-hidden="true">
+    <svg className={className} viewBox="0 0 720 270" fill="none" aria-hidden="true">
       <defs>
         <pattern id="grain" width="4" height="4" patternUnits="userSpaceOnUse">
-          <rect x="1" y="1" width="2.4" height="2.4" shapeRendering="crispEdges" fill="white" />
+          <path fill="white" d="M0 0h2v2H0zM2 2h1v1H2z" />
         </pattern>
-        <linearGradient id="haze" x1="0" y1="0" x2="0" y2="1">
-          <stop stopColor="white" />
-          <stop offset=".72" stopColor="white" />
-          <stop offset="1" stopColor="white" stopOpacity="0" />
+        <pattern id="lines" width="6" height="4" patternUnits="userSpaceOnUse">
+          <path stroke="white" strokeWidth="2" d="M0 1h6" />
+        </pattern>
+        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+          <stop stopColor="var(--accent)" />
+          <stop offset="1" stopColor="var(--accent-strong)" />
         </linearGradient>
-        <linearGradient id="rim">
-          <stop stopColor="white" stopOpacity="0" />
-          <stop offset=".24" stopColor="white" />
-          <stop offset=".82" stopColor="white" />
-          <stop offset="1" stopColor="white" stopOpacity="0" />
-        </linearGradient>
-        <mask id="texture"><rect width="560" height="200" fill="url(#grain)" /></mask>
-        <mask id="sides"><rect width="560" height="200" fill="url(#rim)" /></mask>
-        <mask id="base"><rect width="560" height="200" fill="url(#haze)" /></mask>
+        <mask id="texture"><path fill="url(#grain)" d="M0 0h720v270H0z" /></mask>
+        <mask id="ridges"><path fill="url(#lines)" d="M0 0h720v270H0z" /></mask>
+        <path id="range" d="M0 85l54 18 25-3 36 11 11-6 31 5 40-24 28-5 18-14 12 1 24-15 49 27 15 1 46 28 46 5 20 11 61-18 64-39 27-3 19-15 28 10 34-30 32 12v238H0Z" />
+        <path id="valley" d="M0 42l16 7 37 27 13-3 27 20 20-1 42 29 51-8 46 23 36-8 46 11 61-31 36-3 25-15 56 24 23-8 15 2 32-12 11 4 34-10 58 36 35-13v167H0Z" />
       </defs>
-      <g mask="url(#sides)">
-        <g mask="url(#base)">
-          <g mask="url(#texture)" fill="currentColor">
-            <circle cx="366" cy="79" r="49" fill="var(--accent)" />
-            <path opacity=".24" d="M0 114Q50 102 98 108L119 94 145 93 191 69 222 82 240 80 294 105 309 96 320 97 352 78 386 96 444 68 490 85 560 50V200H0Z" />
-            <path opacity=".5" d="M0 152L60 118 109 105 143 115 190 97 218 97 267 75 298 89 365 110 429 98 487 75 532 92 560 78V200H0Z" />
-            <path opacity=".7" d="M0 92L49 99 89 119 134 128 171 116 211 111 270 144 311 118 325 118 365 105 396 87 419 90 450 101 476 99 531 121 560 111V200H0Z" />
-            <path d="M0 147L61 140 120 118 146 119 193 136 234 132 295 140 352 125 395 129 448 108 478 113 518 97 560 104V200H0Z" />
-          </g>
-          <path stroke="currentColor" strokeOpacity=".38" strokeDasharray="1 6" d="M36 42H546M26 72H510M10 102H546M118 30V165M238 16V136M448 18V130" />
-          <path stroke="currentColor" d="M114 42h8m-4-4v8m116 26h8m-4-4v8m206-30h8m-4-4v8" />
-        </g>
+      <g stroke="currentColor">
+        <path opacity=".38" strokeDasharray="1 6" d="M0 32H720M0 64H720M0 96H720M100 0V156M353 0V165M596 0V119" />
+        <path d="M94 32h12m-6-6v12m247 26h12m-6-6v12m237-38h12m-6-6v12" />
       </g>
+      <circle cx="490" cy="86" r="66" fill="url(#sky)" />
+      <circle cx="490" cy="86" r="66" fill="var(--bg)" mask="url(#texture)" opacity=".55" />
+      <use href="#range" fill="var(--bg)" />
+      <use href="#range" fill="currentColor" mask="url(#texture)" />
+      <use href="#valley" fill="var(--bg)" />
+      <use href="#valley" fill="currentColor" mask="url(#ridges)" />
+      <path fill="currentColor" d="M0 140l45-26 88 25 57 25 79-5 96 14 213-38 48-26 18 1 51-50 25-8v218H0Z" />
+      <path fill="var(--bg)" mask="url(#texture)" d="M0 97l90 31 190 61 360-64 80-35v180H0Z" />
     </svg>
   );
 }

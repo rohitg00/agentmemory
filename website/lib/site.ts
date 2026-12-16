@@ -37,6 +37,7 @@ export const src = {
 };
 
 export const NAV = [
+  { label: "Agents", href: "/agents" },
   { label: "Use cases", href: "/use-cases" },
   { label: "How it works", href: "/how-it-works" },
   { label: "Benchmarks", href: "/benchmarks" },

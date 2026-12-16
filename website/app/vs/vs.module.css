@@ -1,5 +1,5 @@
 .archive { font-size: var(--t-20); margin-bottom: var(--s-4); }
-.overlap { width: clamp(146px, 15vw, 212px); }
+.overlap { width: 85%; }
 .features { padding-top: var(--s-7); scroll-margin-top: -24px; }
 .features h2 { font-size: var(--t-31); letter-spacing: var(--track-display); }
 .directoryHead, .filters, .related { display: flex; align-items: center; flex-wrap: wrap; }
@@ -193,14 +193,11 @@
   .table tbody tr:hover { background-color: var(--sunk); }
 }
 @media (max-width: 940px) {
-  .overlap { width: 156px; }
   .columns, .entry { grid-template-columns: 8rem 31% 1fr; padding-inline: .625rem 2rem; }
   .arrow { right: .5rem; }
   .table th, .table td { padding: 1rem .625rem; }
 }
 @media (max-width: 860px) {
-  .overlap { display: none; }
-  :global(header):has(.overlap) > div { gap: 0; }
   .topics { gap: 0 1.2rem; }
 }
 @media (max-width: 720px) {

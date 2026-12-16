@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, SKILLS_CMD } from "@/lib/site";
+import { firsts, total } from "@/lib/retrieval";
 import { getProjectMeta } from "@/lib/meta";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
@@ -14,13 +15,13 @@ export function Hero() {
     <section className={s.hero}>
       <div className={`wrap ${s.grid}`}>
         <div className={s.copy}>
-          <Link className={s.release} href="/benchmarks#retrieval">
-            <span className="mono">#1</span>
-            <span>in local retrieval on HotpotQA and LoCoMo <span aria-hidden="true">↗</span></span>
+          <Link className={s.release} href="#benchmarks">
+            <span className="mono">{firsts}/{total}</span>
+            <span>First in local HotpotQA and LoCoMo tests <span aria-hidden="true">↓</span></span>
           </Link>
-          <h1>persistent memory <br />across your agents<span>.</span></h1>
+          <h1>Switch agents.<br />Keep context<span>.</span></h1>
           <p className={s.lede}>
-            Start in Claude Code. Continue in Codex. Review the change in Grok Build. Your project decisions and fixes stay on your machine, ready for the next agent.
+            With persistent memory across your agents, Codex can find the login fix you saved in Claude Code last month. Your history stays local by default.
           </p>
           <div className={s.install}>
             <div className={s.commands} role="group" aria-label="Install AgentMemory and add optional skills">
@@ -57,7 +58,7 @@ export function Hero() {
           </div>
         </div>
         <div className={s.visual}>
-          <Horizon className={s.art} />
+          <div className={s.scene}><Horizon className={s.art} /></div>
           <Handoff />
         </div>
       </div>

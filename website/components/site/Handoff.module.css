@@ -9,7 +9,7 @@
   min-height: calc(56.49cqi + 44px);
 }
 .stage > * { grid-area: 1 / 1; min-width: 0; }
-.frame[aria-hidden=true] { visibility: hidden; }
+.frame[aria-hidden=true] { display: none; }
 
 .frame {
   border: 1px solid var(--line-2);
@@ -100,8 +100,9 @@
 .record[data-step="1"] dl div:first-child dd,
 .record[data-step="2"] dl div:last-child dd { color: var(--accent-ink); }
 
-.views { justify-content: center; gap: 1.625rem; margin-top: 5px; }
-.views button { min-height: 44px; }
+.views { justify-content: center; gap: 1.625rem; margin-top: 10px; }
+.views button { min-height: 44px; border-bottom: 2px solid transparent; }
+.views button[aria-pressed=true] { border-bottom-color: var(--accent); }
 .views button[aria-pressed=true] svg { color: var(--accent-ink); }
 @media (hover: hover) and (pointer: fine) {
   .views button:hover, .chrome button:hover, .route button:hover { color: var(--accent-ink); }

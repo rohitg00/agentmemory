@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { GuideHeader } from "@/components/site/GuideHeader";
 import { COMPETITORS } from "@/lib/compare";
+import { questions } from "@/lib/retrieval";
 import { pageMetadata } from "@/lib/seo";
 import { Retrieval } from "@/components/site/Retrieval";
 import { Coverage } from "./Coverage";
@@ -11,7 +12,7 @@ import s from "./vs.module.css";
 
 export const metadata: Metadata = pageMetadata({
   path: "/vs",
-  title: "AgentMemory vs Mem0, Supermemory, Hindsight and LangGraph",
+  title: "Compare AI memory tools on retrieval and setup",
   description: "See which AI memory tools retrieved the most evidence on 1,731 questions. Compare local HotpotQA and LoCoMo results, deployment options and integrations.",
 });
 
@@ -49,9 +50,12 @@ export default function Page() {
       <GuideHeader
         eyebrow="Retrieval benchmarks"
         title="Compare memory tools"
-        lede={<>Compare local evidence coverage on 1,731 questions or <a href="#features">browse all {COMPETITORS.length} comparisons<span aria-hidden="true"> ↓</span></a></>}
+        illustration={<Overlap />}
+        lede={<>See how often six local systems found the evidence for {questions} questions, or <a href="#features">browse all {COMPETITORS.length} comparisons</a> by features and deployment.</>}
       >
-        <Overlap />
+        <a href="#retrieval">Results <span aria-hidden="true">↓</span></a>
+        <a href="#coverage">Earlier runs <span aria-hidden="true">↓</span></a>
+        <a href="/research/retrieval-budgets">Read the analysis <span aria-hidden="true">→</span></a>
       </GuideHeader>
       <div className="wrap">
         <Retrieval />

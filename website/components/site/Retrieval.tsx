@@ -9,11 +9,14 @@ export function Retrieval({ peer }: { peer?: string }) {
   return (
     <section id="retrieval" className={s.panel} aria-labelledby="retrieval-head">
       <div className={s.head}>
-        <h2 id="retrieval-head">{peer ? `AgentMemory led ${peer} at all three cutoffs` : "Best local evidence coverage on HotpotQA and LoCoMo"}</h2>
-        <a href={reportPath} download>Download results <span aria-hidden="true">↓</span></a>
+        <h2 id="retrieval-head">{peer ? `AgentMemory led ${peer} at all three cutoffs` : "Evidence coverage by system"}</h2>
+        <div className={s.actions}>
+          <label><input type="checkbox" aria-controls="retrieval-tables" /> Show counts</label>
+          <a href={reportPath} download>Download JSON <span aria-hidden="true">↓</span></a>
+        </div>
       </div>
-      <p>Each dataset has three scores per tool, one for the first five results and one each for the first 400 and 1,200 tokens. A question counts only if the tool retrieved every supporting sentence or turn. We compared the AgentMemory {retrieval.version} candidate with archived local runs.</p>
-      <div className={s.tables}>
+      <p>Each score counts questions with every supporting sentence or turn in the first five results, 400 tokens or 1,200 tokens. We compared the AgentMemory {retrieval.version} candidate with archived local runs.</p>
+      <div className={s.tables} id="retrieval-tables">
         {retrieval.datasets.map(({ name, n, rows }) => (
           <table key={name}>
             <caption>{name} <span>{n.toLocaleString("en-US")} questions</span></caption>
@@ -30,9 +33,9 @@ export function Retrieval({ peer }: { peer?: string }) {
                 <tr key={row.tool}>
                   <th scope="row">{row.tool}</th>
                   {limits.map(key => (
-                    <td key={key} title={row[key] + " of " + n + " questions"}>
-                      {coveragePercent(row[key], n)}
-                      <span className="sr-only"> ({row[key]} of {n})</span>
+                    <td key={key}>
+                      <span className={s.percent}>{coveragePercent(row[key], n)}</span>
+                      <span className={s.count}>{row[key].toLocaleString("en-US")}<span className="sr-only"> of {n}</span></span>
                     </td>
                   ))}
                 </tr>

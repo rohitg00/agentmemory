@@ -9,7 +9,7 @@
   border-radius: var(--radius-lg);
   background: var(--surface);
   overflow: hidden;
-  box-shadow: var(--shadow), 0 24px 64px -40px color-mix(in srgb, var(--ink) 25%, transparent);
+  box-shadow: var(--shadow), 0 20px 36px -16px #321c0826;
 }
 
 .chrome {

@@ -3,7 +3,8 @@ import { Nav } from "@/components/site/Nav";
 import { Footer } from "@/components/site/Footer";
 import { Prose } from "@/components/site/Doc";
 import { QuestionDots } from "@/components/site/BenchFigures";
-import { Horizon } from "@/components/site/Horizon";
+import { BudgetFigure } from "@/components/site/BudgetFigure";
+import { firsts, hotpot, questions, total } from "@/lib/retrieval";
 import { CopyButton } from "@/components/site/client";
 import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
@@ -18,7 +19,7 @@ import s from "./page.module.css";
 export const metadata: Metadata = pageMetadata({
   path: "/benchmarks",
   title: "AI agent memory benchmarks | HotpotQA and LoCoMo",
-  description: "AgentMemory led local retrieval on HotpotQA and LoCoMo at three cutoffs against archived Mem0, Supermemory Local, Hindsight and LangGraph runs.",
+  description: "AgentMemory placed first in six local evidence coverage comparisons on HotpotQA and LoCoMo. Explore scores, answer accuracy and the inputs behind each result.",
 });
 
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
@@ -29,11 +30,20 @@ export default function BenchmarksPage() {
       <Nav />
       <main className={"wrap " + s.page}>
         <header className={s.hero}>
-          <Horizon className={s.horizon} />
-          <span className="eyebrow">Evaluation</span>
-          <h1>Agent memory benchmarks</h1>
-          <p>Compare what six systems retrieved on HotpotQA and LoCoMo. See <a href="#multi-hop">answers at 200 tokens</a> or <a href="#suites">explore eight benchmark suites</a>.</p>
+          <div>
+            <span className="eyebrow">Agent memory benchmarks</span>
+            <h1>First in {firsts} of {total} local retrieval tests</h1>
+            <p>We tested evidence coverage on {questions} questions from HotpotQA and LoCoMo against archived local runs. On HotpotQA, our lead narrowed from {hotpot.short.lead} questions to {hotpot.long.lead} as the budget grew.</p>
+            <a className={s.analysis} href="/research/retrieval-budgets">Read the analysis <span aria-hidden="true">→</span></a>
+          </div>
+          <BudgetFigure />
         </header>
+        <nav aria-label="Benchmark sections" className={s.contents}>
+          <a href="#retrieval"><span aria-hidden="true">↓</span>Tool comparison</a>
+          <a href="#multi-hop"><span aria-hidden="true">↓</span>Answers and cost</a>
+          <a href="#suites"><span aria-hidden="true">↓</span>Eight benchmark suites</a>
+          <a href="#methods"><span aria-hidden="true">↓</span>Reproduce</a>
+        </nav>
         <Retrieval />
         <RetrievalDataset />
         <MultiHop />

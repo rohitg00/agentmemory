@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 
 export const SITE_TITLE = "AgentMemory | #1 in local HotpotQA and LoCoMo retrieval tests";
 export const SITE_DESCRIPTION =
-  "Open-source AI agent memory. AgentMemory led on HotpotQA and LoCoMo at three cutoffs against archived local runs of Mem0, Supermemory Local and Hindsight.";
+  "Share project memory across AI agents. AgentMemory ranked first for evidence coverage in six local comparisons on HotpotQA and LoCoMo against archived runs.";
 
 const HOME_IMAGE = {
   url: "/opengraph-image",

@@ -1,6 +1,6 @@
 .strip {
   overflow: clip;
-  padding: var(--s-6) 0 var(--s-5);
+  padding: 20px 0 12px;
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
@@ -10,7 +10,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--s-4);
-  margin-bottom: var(--s-5);
+  margin-bottom: 8px;
 }
 
 .label {
@@ -45,6 +45,7 @@
   align-items: center;
   gap: 10px;
   white-space: nowrap;
+  min-height: 44px;
 }
 
 .tile {
@@ -74,14 +75,9 @@
   color: var(--muted);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .row { animation: slide 4s ease-out; }
-  @keyframes slide {
-    from { transform: translateX(6rem); }
-  }
-}
-
 @media (hover: hover) and (pointer: fine) {
+  .item:hover .logo, .item:focus-visible .logo { filter: none; }
+  .item:hover .name { color: var(--ink); }
   .all:hover { text-decoration-color: var(--ink); }
 }
 

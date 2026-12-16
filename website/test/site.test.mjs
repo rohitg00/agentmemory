@@ -300,6 +300,40 @@ describe("tool comparisons", () => {
     }
   });
 
+  test("the homepage and research note explain the same six margins as the report", async () => {
+    const path = "/research/retrieval-budgets";
+    const [report, home, page, article] = await Promise.all([
+      get("/retrieval-0.9.37.json").then(r => r.json()),
+      get("/").then(r => r.text()),
+      get("/benchmarks").then(r => r.text()),
+      accept(path, "text/markdown").then(r => r.text()),
+    ]);
+    const table = home.match(/<section id="benchmarks"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const controls = [...table.matchAll(/aria-pressed="(true|false)" aria-controls="coverage-table"[^>]*>([^<]+)/g)];
+    assert.deepEqual(controls.map(m => [m[2], m[1]]), [
+      ["Top 5", "false"], ["400 tokens", "true"], ["1,200 tokens", "false"],
+    ]);
+    assert.ok(home.indexOf('id="benchmarks"') < home.indexOf('id="how"'));
+    for (const html of [home, page]) assert.ok(html.includes('href="' + path + '"'));
+    assert.ok(page.includes('aria-controls="retrieval-tables"'));
+    assert.match(text(page), /Show counts/);
+    const targets = [...page.matchAll(/<a href="#([^"]+)"/g)].map(m => m[1]);
+    for (const id of ["retrieval", "multi-hop", "suites", "methods"]) {
+      assert.ok(targets.includes(id) && page.includes('id="' + id + '"'), id);
+    }
+    let wins = 0;
+    for (const { name, rows, n } of report.datasets) {
+      for (const [key, label] of Object.entries(report.limits)) {
+        const hits = rows.find(row => row.tool === "AgentMemory")[key];
+        const peer = Math.max(...rows.filter(row => row.archived).map(row => row[key]));
+        if (hits > peer) wins++;
+        assert.ok(article.includes(`| ${name} | ${label} | ${hits} / ${n} | ${peer} / ${n} | +${hits - peer} |`));
+      }
+    }
+    assert.ok(text(page).includes(`First in ${wins} of 6 local retrieval tests`));
+    assert.match(text(table), /6\s*\/\s*6 first-place finishes across 1,731 questions/);
+  });
+
   test("the earlier comparison stays available, including cases where fewer results reverse the order", async () => {
     const [all] = locomo.views;
     const { short, long, five } = all.original;
@@ -334,7 +368,8 @@ describe("tool comparisons", () => {
     for (const slug of [...peers, ...published]) assert.ok(slugs.includes(slug), slug);
     const directory = await accept("/vs", "text/html").then((r) => r.text());
     const main = directory.slice(directory.indexOf("<main"), directory.indexOf("</main>"));
-    assert.ok(main.includes('href="#retrieval"'));
+    assert.equal(main.match(/href="#retrieval"/g)?.length, 1, "only the scores link targets the results");
+    assert.match(main, /href="#feature-retrieval"[^>]*>Retrieval<\/a>/);
     assert.match(main, /aria-label="Search comparisons"/);
     assert.match(text(main), new RegExp("browse all " + slugs.length + " comparisons"));
     assert.match(text(main), /With scores.*Memory services.*Developer tools.*Frameworks.*Platforms/);
@@ -841,6 +876,10 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.doesNotMatch(hero, /<video\b/, "wait for the site theme before requesting a video");
     const agents = home.match(/<section[^>]*aria-label="Supported agents and clients"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(agents, /href="\/agents"/);
+    const guides = new Set(catalog.agents.map(agent => new URL(agent.url).pathname));
+    const links = [...agents.matchAll(/href="(\/agents\/[^"]+)"/g)];
+    assert.equal(links.length, (agents.match(/<li[ >]/g) ?? []).length);
+    for (const [, href] of links) assert.ok(guides.has(href), href);
     assert.doesNotMatch(agents, /<button\b/);
     assert.match(agents, /<ul[^>]+tabindex="0"/i);
     assert.ok(hero.replaceAll("<wbr/>", "").includes("npx skills add rohitg00/agentmemory"));

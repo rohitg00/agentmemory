@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { BudgetFigure } from "./BudgetFigure";
 import { GuideHeader } from "./GuideHeader";
 import { Nav } from "./Nav";
 import { Footer } from "./Footer";
@@ -33,15 +34,16 @@ export function RssLine() {
 
 function Entry({ post }: { post: Post }) {
   const author = postAuthor(post);
+  const featured = post.slug === "retrieval-budgets";
   return (
-    <article className={s.entry}>
+    <article className={s.entry} data-featured={featured || undefined}>
       <div className={s.entryMeta}>
         <time dateTime={post.date}>{longDate(post.date)}</time>
         <span>{readingMinutes(post)} min read</span>
       </div>
       <div>
         <h2 className={s.entryTitle}>
-          <Link href={postPath(post)}>{post.title}</Link>
+          <Link href={postPath(post)}>{post.title}{featured && <span aria-hidden="true"> ↗</span>}</Link>
         </h2>
         <p className={s.entrySummary}>{post.dek}</p>
         <div className={s.entryByline}>
@@ -50,7 +52,9 @@ function Entry({ post }: { post: Post }) {
           {post.categories.map((c) => <Link key={c} href={categoryPath(c)}>{categoryLabel(c)}</Link>)}
         </div>
       </div>
-      <Link className={s.read} href={postPath(post)} aria-label={`Read ${post.title}`}>Read article <span aria-hidden>→</span></Link>
+      {featured ? <BudgetFigure /> : (
+        <Link className={s.read} href={postPath(post)} aria-label={`Read ${post.title}`}>Read article <span aria-hidden>→</span></Link>
+      )}
     </article>
   );
 }
@@ -102,8 +106,9 @@ export function ResearchListPage({
       <main className={s.listMain}>
         <GuideHeader
           eyebrow="Field notes"
+          illustration="signal"
           title={title}
-          lede={intro ?? "How we build and test agent memory. Each article includes the code, data or experiments behind the findings."}
+          lede={intro ?? "How much context does an agent need? Explore the data, the methods and where each approach falls short."}
         >
           <Link href="/benchmarks">Explore benchmarks <span aria-hidden>→</span></Link>
           <RssLine />

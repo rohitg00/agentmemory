@@ -7,35 +7,30 @@
 }
 
 .hero {
-  position: relative;
-  isolation: isolate;
-  padding: clamp(42px, 4vw, 76px) 0 clamp(32px, 3vw, 52px);
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(32px, 6vw, 96px);
+  padding: var(--section-y) 0 clamp(20px, 3vw, 40px);
 }
 
-.horizon {
-  position: absolute;
-  width: 47%;
-  right: -1%;
-  bottom: 4%;
-  color: var(--bar);
-  z-index: -1;
+.hero h1 { margin: 12px 0 18px; }
+.hero p { color: var(--ink-2); font-size: var(--t-lead); line-height: 1.5; }
+.analysis, .contents a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.analysis { font-weight: 540; margin-top: 8px; color: var(--ink); }
+.analysis span { color: var(--accent-ink); }
+.contents {
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 clamp(16px, 2vw, 40px);
+  font-size: var(--t-14);
 }
-
-.hero h1 {
-  margin: 10px 0 14px;
-  text-wrap: balance;
-  max-width: 14ch;
-}
+.contents a span { color: var(--accent-ink); }
+.analysis:hover, .contents a:hover { color: var(--accent-ink); }
 
 .scope { margin: 0 0 var(--s-4); font-size: var(--t-14); line-height: 1.5; color: var(--quiet); text-wrap: pretty; }
-.hero a, .scope a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
-
-.hero p {
-  color: var(--quiet);
-  max-width: min(56%, 34rem);
-  font-size: var(--t-lead);
-  line-height: 1.5;
-}
+.scope a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 
 .toolbar, .top, .check, .method li, .disclosure summary, .method summary {
   display: flex;
@@ -332,20 +327,15 @@
   .report { padding-top: 20px; }
   .example { margin: 44px 0; }
   .trace { margin-top: 24px; }
-  .horizon {
-    width: 42%;
-    bottom: 15%;
-    mask: radial-gradient(circle, #000 1px, transparent 1.2px) 0 0 / 3px 3px;
-  }
-  .horizon g[mask="url(#texture)"] { mask: none; }
+  .hero { grid-template-columns: 1fr; gap: 14px; }
+  .hero figure { width: min(100%, 32rem); }
   .switch > a, .switch > button { min-height: 40px; }
 }
 
 @media (max-width: 630px) {
   .hero { padding: 32px 0 20px; }
   .hero h1 { margin: 16px 0 10px; }
-  .hero p { max-width: none; }
-  .horizon { top: 6px; bottom: auto; right: 0; width: 43%; max-width: 178px; }
+  .contents { display: grid; grid-template-columns: auto auto; column-gap: 8px; font-size: .8125rem; }
   .toolbar { font-size: .75rem; flex-wrap: wrap; gap: 0 16px; }
   .toolbar a { white-space: nowrap; }
   .toolbar > span { flex-basis: 100%; }
