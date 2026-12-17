@@ -1,6 +1,6 @@
 {
   "name": "@agentmemory/agentmemory",
-  "version": "0.9.37",
+  "version": "0.9.38",
   "description": "Local-first memory for AI agents over MCP and REST. Ranked first in six HotpotQA and LoCoMo retrieval comparisons against archived local peers.",
   "type": "module",
   "main": "dist/index.mjs",

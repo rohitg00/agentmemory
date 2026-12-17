@@ -408,14 +408,14 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.37
+### What's new in 0.9.38
 
-- **Verify what an agent recalls.** Ask for [quoted evidence](docs/recall.md#request-quotes-with-a-hard-size-limit) with a size limit. Each quote links back to a memory or a specific session and includes its position in the source.
-- **Recover a worker after a crash.** File-backed [workspaces](docs/reliability/state-storage.md#workspace-recovery) save job leases and checkpoints before acknowledging them. Keep the hidden recovery directory with the store when making backups.
-- **Keep snapshots focused.** Git snapshots commit only `state.json`, even when the snapshot repository contains other staged files.
-- **Measure recall across releases.** The [benchmark workflow](.github/workflows/retrieval-benchmarks.yml) compares the candidate with the previous release and labels archived results separately.
+- **Responsive prefix search and clearer MCP errors.** The search index maintains sorted vocabulary pages across edits instead of re-sorting on every lookup, and the MCP proxy surfaces daemon or auth failures rather than silently falling back to an empty local store.
+- **Explicit recall cap and safer summary retries.** Requests above `limit=100` report `applied_limit`, and session summarization retries only malformed XML once after a short delay instead of immediately replaying timeouts or 429s.
+- **Opt-in OpenRouter reasoning recovery.** Set `OPENROUTER_INCLUDE_REASONING=true` to recover complete, schema-validated XML answers when `message.content` is blank.
+- **Accurate viewer and routine validation.** Available internal engine services render green in the viewer, health checks read live SDK connection state, and invalid routine payloads return HTTP 400.
 
-[Upgrade notes and changes](CHANGELOG.md#0937--2026-12-15).
+[Upgrade notes and changes](CHANGELOG.md#0938--2026-12-17).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
