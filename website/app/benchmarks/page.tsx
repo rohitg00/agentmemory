@@ -3,7 +3,9 @@ import { Nav } from "@/components/site/Nav";
 import { Footer } from "@/components/site/Footer";
 import { Prose } from "@/components/site/Doc";
 import { QuestionDots } from "@/components/site/BenchFigures";
-import { Horizon } from "@/components/site/Horizon";
+import { Summit } from "./Summit";
+import { Scorecard } from "./Scorecard";
+import { firsts, questions, results, total } from "@/lib/retrieval";
 import { CopyButton } from "@/components/site/client";
 import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
@@ -18,22 +20,33 @@ import s from "./page.module.css";
 export const metadata: Metadata = pageMetadata({
   path: "/benchmarks",
   title: "AI agent memory benchmarks | HotpotQA and LoCoMo",
-  description: "AgentMemory led local retrieval on HotpotQA and LoCoMo at three cutoffs against archived Mem0, Supermemory Local, Hindsight and LangGraph runs.",
+  description: "AgentMemory placed first in six local evidence coverage comparisons on HotpotQA and LoCoMo. Explore scores, answer accuracy and the inputs behind each result.",
 });
 
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
 
 export default function BenchmarksPage() {
+  const extra = results.reduce((sum, dataset) => sum + dataset.short.lead, 0);
   return (
     <>
       <Nav />
       <main className={"wrap " + s.page}>
         <header className={s.hero}>
-          <Horizon className={s.horizon} />
-          <span className="eyebrow">Evaluation</span>
-          <h1>Agent memory benchmarks</h1>
-          <p>Compare what six systems retrieved on HotpotQA and LoCoMo. See <a href="#multi-hop">answers at 200 tokens</a> or <a href="#suites">explore eight benchmark suites</a>.</p>
+          <div>
+            <span className="eyebrow">Agent memory benchmarks</span>
+            <h1>First in <span>{firsts} of {total}</span><br /> local retrieval tests.</h1>
+            <p>We tested {questions} questions on HotpotQA and LoCoMo. At 400 tokens, AgentMemory found all the evidence for <strong>{extra} more questions</strong> than the best archived local run across both datasets.</p>
+            <a className={s.analysis} href="/research/retrieval-budgets">Read the analysis <span aria-hidden="true">→</span></a>
+          </div>
+          <Summit />
         </header>
+        <nav aria-label="Benchmark sections" className={s.contents}>
+          <a href="#retrieval"><span aria-hidden="true">↓</span>Tool comparison</a>
+          <a href="#multi-hop"><span aria-hidden="true">↓</span>Answers and cost</a>
+          <a href="#suites"><span aria-hidden="true">↓</span>Eight benchmark suites</a>
+          <a href="#methods"><span aria-hidden="true">↓</span>Reproduce</a>
+        </nav>
+        <Scorecard />
         <Retrieval />
         <RetrievalDataset />
         <MultiHop />

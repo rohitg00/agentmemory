@@ -36,8 +36,12 @@ export default async function Page({ params }: Props) {
       <div className="wrap">
         <header className={s.intro}>
           <Link href="/vs#features"><span aria-hidden="true">←</span> All comparisons</Link>
-          <h1>agentmemory <span>vs</span> {c.name}</h1>
+          <h1>AgentMemory <span>vs</span> {c.name}</h1>
           <p>{c.scenario}</p>
+          <nav className={s.shortcuts} aria-label="Jump to comparison">
+            {hasLocalRun(c.slug) && <a href="#retrieval">Evidence coverage <span aria-hidden="true">↓</span></a>}
+            <a href="#feature-comparison">Features and setup <span aria-hidden="true">↓</span></a>
+          </nav>
         </header>
         {hasLocalRun(c.slug) ? (
           <>

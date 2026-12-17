@@ -1,5 +1,5 @@
 import { CLI_BIN, CONTACT_URL, MAINTAINER, NPM_PACKAGE, NPM_URL, REPO_URL, SITE_ICON, SITE_URL } from "./site";
-import { POSTS, RESEARCH_DESCRIPTION, postAuthor, postUrl, type Post } from "./research";
+import { POSTS, RESEARCH_DESCRIPTION, categoryLabel, postAuthor, postUrl, type Post } from "./research";
 
 export const KEYWORDS = [
   "agentmemory",
@@ -99,6 +99,11 @@ function blogPosting(post: Post) {
     headline: post.title,
     description: post.dek,
     datePublished: post.date,
+    articleSection: post.categories.map(categoryLabel),
+    isPartOf: { "@id": `${SITE_URL}/research#blog` },
+    isAccessibleForFree: true,
+    encoding: { "@type": "MediaObject", encodingFormat: "text/markdown", contentUrl: postUrl(post) + ".md" },
+    citation: post.references.map(r => new URL(r.href, SITE_URL).href),
     url,
     mainEntityOfPage: url,
     inLanguage: "en",

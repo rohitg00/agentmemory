@@ -11,6 +11,7 @@ export const metadata: Metadata = pageMetadata({
 export default function PrivacyPage() {
   return (
     <DocPage
+      illustration="private"
       eyebrow="Project"
       title="Privacy"
       actions={<a href="/security">Security model <span aria-hidden>→</span></a>}

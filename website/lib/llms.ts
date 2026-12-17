@@ -24,7 +24,7 @@ import {
 import { MCP_JSON, MCP_SETUP } from "./rest";
 import { EVALUATION, evaluationProse, percent } from "./bench";
 import { getProjectMeta } from "./meta";
-import { FEED_PATH, POSTS, longDate, postUrl } from "./research";
+import { FEED_PATH, POSTS, RESEARCH_CATALOG, longDate, postUrl } from "./research";
 
 const SKILLS = `Run \`${SKILLS_CMD}\` to choose skills for your connected agent. Hermes, OpenClaw, Pi and Oh My Pi already include them through their native connectors.`;
 
@@ -118,8 +118,8 @@ export function llmsTxt(): string {
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
     `- [HotpotQA evidence and exact answers](${SITE_URL}/benchmarks#multi-hop) with [paired results](${SITE_URL}/multi-hop-evidence.json)`,
     `- [Benchmarks](${SITE_URL}/benchmarks) with local results and [source revisions](${SITE_URL}/benchmark-runs.json)`,
-    `- [Research](${SITE_URL}/research): engineering notes, methods and measurements, each number linked to its source`,
-    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}): ${p.dek}`),
+    `- [Research](${SITE_URL}/research) · [Markdown](${SITE_URL}/research.md) · [JSON index with findings, limits and section links](${SITE_URL}${RESEARCH_CATALOG})`,
+    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}.md) (${p.date}): ${p.dek}`),
     `- [Security](${SITE_URL}/security): what runs where, auth, and how to report a vulnerability`,
     `- [Privacy](${SITE_URL}/privacy): what is stored and what leaves the machine`,
     `- [Changelog](${SITE_URL}/changelog): every release`,
@@ -257,9 +257,9 @@ export function llmsFullTxt(): string {
     "",
     "## Research",
     "",
-    `Posts at ${SITE_URL}/research (RSS: ${SITE_URL}${FEED_PATH}). Each post is also served as Markdown to \`Accept: text/markdown\`.`,
+    `[Research index](${SITE_URL}/research.md) · [Article metadata, evidence and scope](${SITE_URL}${RESEARCH_CATALOG}) · [RSS](${SITE_URL}${FEED_PATH})`,
     "",
-    ...POSTS.flatMap((p) => [`- ${p.title} (${longDate(p.date)}): ${p.dek} ${postUrl(p)}`]),
+    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}.md) (${longDate(p.date)}): ${p.dek} ${p.brief.limit}`),
     "",
     "## Privacy and security",
     "",

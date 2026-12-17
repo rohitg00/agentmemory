@@ -27,12 +27,18 @@ function coverage(cutoff: keyof typeof overlap.cutoffs, caption: string): BarCha
 export const LOCOMO_RETRIEVAL: Post = {
   slug: "locomo-retrieval",
   title: "Where AgentMemory ranked first on LoCoMo",
-  dek: "In our local test at 1,200 tokens, AgentMemory led Mem0 by 30 questions and Supermemory by 76.",
+  dek: "On the same 1,531 LoCoMo questions, our hybrid search trailed Mem0 by 52 at five results and led by 30 at 1,200 tokens. A recipe request helps explain the reversal.",
   date: "2026-12-12",
   order: 3,
   categories: ["benchmarks", "research"],
   author: "rohit-ghumare",
   tags: ["LoCoMo", "retrieval", "memory benchmarks", "Mem0", "Supermemory", "Hindsight", "LangGraph"],
+  brief: {
+    action: "Check whether the answer is in the reply to a matching turn. Compare a fixed number of results with a fixed token budget.",
+    limit: "This earlier run used a development build and ten conversations. It scored complete evidence in local retrieval. Subsequent runs use different builds.",
+    reference: 3,
+  },
+  next: "retrieval-budgets",
   body: [
     {
       kind: "p",

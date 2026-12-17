@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
+import { FEED_PATH } from "./research";
 
 export const SITE_TITLE = "AgentMemory | #1 in local HotpotQA and LoCoMo retrieval tests";
 export const SITE_DESCRIPTION =
-  "Open-source AI agent memory. AgentMemory led on HotpotQA and LoCoMo at three cutoffs against archived local runs of Mem0, Supermemory Local and Hindsight.";
+  "Share project memory across AI agents. AgentMemory ranked first for evidence coverage in six local comparisons on HotpotQA and LoCoMo against archived runs.";
 
 const HOME_IMAGE = {
   url: "/opengraph-image",
@@ -51,7 +52,12 @@ export function pageMetadata(page: PageMeta): Metadata {
   return {
     title: page.title,
     description: page.description,
-    alternates: { canonical },
+    alternates: {
+      canonical,
+      ...(page.path === "/research" || page.path.startsWith("/research/") ? {
+        types: { "text/markdown": page.path + ".md", "application/rss+xml": FEED_PATH },
+      } : {}),
+    },
     openGraph: page.article ? { ...shared, type: "article", ...page.article } : { ...shared, type: "website" },
     twitter: { card: "summary_large_image", title: page.title, description: page.description, images: [image] },
   };

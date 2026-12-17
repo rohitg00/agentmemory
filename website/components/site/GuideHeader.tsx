@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { GuideArt, type Illustration } from "./GuideArt";
 import s from "./GuideHeader.module.css";
 
 export function GuideHeader({
@@ -6,11 +7,13 @@ export function GuideHeader({
   title,
   lede,
   children,
+  illustration = "stack",
 }: {
   eyebrow: string;
   title: string;
   lede: ReactNode;
   children?: ReactNode;
+  illustration?: Illustration;
 }) {
   return (
     <header className="wrap">
@@ -19,8 +22,11 @@ export function GuideHeader({
           <span className="eyebrow">{eyebrow}</span>
           <h1>{title}</h1>
           <p>{lede}</p>
+          {children && <div className={s.actions}>{children}</div>}
         </div>
-        {children && <div className={s.actions}>{children}</div>}
+        <div className={s.art}>
+          <GuideArt illustration={illustration} />
+        </div>
       </div>
     </header>
   );
