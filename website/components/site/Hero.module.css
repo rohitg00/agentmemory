@@ -20,6 +20,22 @@
   justify-content: center;
 }
 
+.highlights {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  column-gap: clamp(8px, 1.5vw, 20px);
+}
+
+.highlights .release::after {
+  content: "";
+  width: 1px;
+  height: 16px;
+  margin-left: clamp(0px, 1.5vw - 10px, 10px);
+  background: var(--line-2);
+}
+
 .release {
   gap: 10px;
   font-size: .875rem;
@@ -170,10 +186,14 @@
   .hero { padding-bottom: 24px; }
   .art { top: -17vw; }
   .motion { top: 6px; bottom: auto; right: 4px; width: 36px; border-color: transparent; }
-  .release { font-size: .8125rem; }
+  .release { font-size: .8125rem; gap: 6px; }
   .commands { margin-top: 18px; }
   .more { gap: 0 10px; font-size: .75rem; }
   .prompt { gap: 10px; }
+}
+@media (max-width: 360px) {
+  .release { font-size: .75rem; }
+  .release span:last-child { display: none; }
 }
 @container (max-width: 418px) {
   .commands .cmd { font-size: clamp(.75rem, 3.45cqi, .8125rem); padding-inline: 10px; gap: 4px; }

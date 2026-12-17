@@ -19,7 +19,7 @@ const link = (text: string, href: string) => ({ text, href });
 const code = (text: string) => ({ code: text });
 
 export const OFFICIAL_CHANNELS =
-  "agent-memory.dev is the only official AgentMemory website. The project has no accounts on X or LinkedIn.";
+  "agent-memory.dev is the only official AgentMemory website. The project has no account on X.";
 
 export const ABOUT: TrustPage = {
   path: "/about",
