@@ -1,4 +1,5 @@
 import { Nav } from "@/components/site/Nav";
+import { NoScriptFilm } from "@/components/site/DemoFilm";
 import { Hero } from "@/components/site/Hero";
 import { AgentMarquee } from "@/components/site/AgentMarquee";
 import { Proof } from "@/components/site/Proof";
@@ -21,6 +22,7 @@ export default function Page() {
       <Nav />
       <main id="top">
         <Hero />
+        <NoScriptFilm />
         <AgentMarquee />
         <Proof />
         <Featured />

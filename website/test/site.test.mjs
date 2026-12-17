@@ -199,7 +199,8 @@ describe("markdown content negotiation", () => {
       const markdown = await res.text();
       assert.match(markdown, /^# /);
       assert.match(markdown, /agent-memory\.dev is the only official AgentMemory website/);
-      assert.match(markdown, /no accounts on X or LinkedIn/);
+      assert.match(markdown, /no account on X\./);
+      assert.doesNotMatch(markdown, /linkedin/i);
     }
   });
 
@@ -888,6 +889,21 @@ describe("structured data, canonical URLs and discovery", () => {
     }
   });
 
+  test("the demo stays on the homepage and its fallback waits for playback", async () => {
+    const home = await (await get("/")).text();
+    const dialog = home.match(/<dialog[^>]*aria-label="AgentMemory demo"[\s\S]*?<\/dialog>/)?.[0] ?? "";
+    assert.match(dialog, /aria-label="Close video"/);
+    assert.doesNotMatch(dialog, /<(?:video|iframe|a)\b/);
+    assert.doesNotMatch(home, /youtube(?:-nocookie)?\.com|youtu\.be|href="[^"]*AgentMemory\.mp4"/i);
+    const fallback = home.match(/<noscript><figure[^>]*id="demo-film"[\s\S]*?<\/noscript>/)?.[0] ?? "";
+    assert.match(fallback, /<video[^>]*preload="none"/);
+    assert.match(fallback, /<source[^>]*AgentMemory\.mp4"[^>]*type="video\/mp4"/);
+    assert.match(fallback, /<track[^>]*kind="captions"[^>]*src="\/demo-film\.en\.vtt"/);
+    const captions = await get("/demo-film.en.vtt");
+    assert.match(captions.headers.get("content-type"), /^text\/vtt/);
+    assert.match(await captions.text(), /^WEBVTT\n/);
+  });
+
   test("setup commands work without assuming a global CLI install", async () => {
     const home = await (await get("/")).text();
     const hero = home.match(/<main[^>]*>\s*<section[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? "";
@@ -1079,7 +1095,8 @@ describe("trust pages", () => {
       const footer = html.slice(html.lastIndexOf("<footer"), html.lastIndexOf("</footer>"));
       assert.equal(footer.match(/id="official-channels"/g)?.length, 1);
       assert.match(text(footer), /agent-memory\.dev is the only official AgentMemory website/);
-      assert.match(text(footer), /no accounts on X or LinkedIn/);
+      assert.match(text(footer), /no account on X\./);
+      assert.doesNotMatch(footer, /linkedin/i);
       assert.equal(footer.match(/href="\/about"/g)?.length, 1);
       assert.equal(footer.match(/href="\/contact"/g)?.length, 1);
     }

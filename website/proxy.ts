@@ -86,5 +86,5 @@ export function proxy(request: NextRequest): NextResponse {
 }
 
 export const config = {
-  matcher: ["/((?!_next/|docs(?:/|$)|.*\\.(?:png|jpe?g|gif|svg|ico|webp|avif|mp4|webm|woff2?|ttf|css|js|map)$).*)", "/api/:path*"],
+  matcher: ["/((?!_next/|docs(?:/|$)|.*\\.(?:png|jpe?g|gif|svg|ico|webp|avif|mp4|webm|vtt|woff2?|ttf|css|js|map)$).*)", "/api/:path*"],
 };

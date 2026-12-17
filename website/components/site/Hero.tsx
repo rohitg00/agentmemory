@@ -3,6 +3,7 @@ import { AGENT_INSTALL_PROMPT, INSTALL_CMD, SKILLS_CMD } from "@/lib/site";
 import { firsts, total } from "@/lib/retrieval";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
+import { DemoFilm } from "./DemoFilm";
 import { Handoff } from "./Handoff";
 import { Horizon } from "./Horizon";
 import s from "./Hero.module.css";
@@ -11,13 +12,16 @@ export function Hero() {
   return (
     <section className={s.hero}>
       <div className={s.copy}>
-        <Link className={s.release} href="#benchmarks">
-          <svg width="17" height="16" viewBox="0 0 17 16" fill="currentColor" aria-hidden="true">
-            <path d="M0 8h4v7H0zm6-7h5v14H6zm7 4h4v10h-4z" />
-          </svg>
-          <span>First in {firsts}/{total} local retrieval tests</span>
-          <span aria-hidden="true">↓</span>
-        </Link>
+        <div className={s.highlights}>
+          <Link className={s.release} href="#benchmarks">
+            <svg width="17" height="16" viewBox="0 0 17 16" fill="currentColor" aria-hidden="true">
+              <path d="M0 8h4v7H0zm6-7h5v14H6zm7 4h4v10h-4z" />
+            </svg>
+            <span>First in {firsts}/{total} local retrieval tests</span>
+            <span aria-hidden="true">↓</span>
+          </Link>
+          <DemoFilm />
+        </div>
         <h1>
           <span>Persistent memory <br />across your agents<span>.</span></span>
           <span aria-hidden="true">Switch agents<span>.</span> <br />Keep your context<span>.</span></span>
