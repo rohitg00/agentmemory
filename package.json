@@ -108,6 +108,7 @@
     "integrations/omp/",
     "integrations/hermes/",
     "integrations/openclaw/",
+    "integrations/rex/",
     ".env.example",
     "LICENSE",
     "README.md",
