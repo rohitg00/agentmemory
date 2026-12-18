@@ -6,10 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.9.38] — 2026-12-17
+## [0.9.38] — 2026-12-18
 
 ### Added
 
+- The Orca plugin (0.2.0) gives every agent Orca launches agentmemory's MCP tools. Agents you already connected with `agentmemory connect` keep their own server. The panel can start a local server when it is offline, and opening the viewer works on Linux. The plugin now needs Orca 1.4.276 or later. See [the Orca guide](https://github.com/rohitg00/agentmemory/blob/main/integrations/orca/README.md) (#1998).
+- `agentmemory connect rex` adds memory actions to the command palette of the Rex terminal. Search the project's memories and paste one into the pane, save a decision, or continue one agent's session in another agent beside it. An optional `rex-team` skill coordinates agents in panes. See [the Rex guide](https://github.com/rohitg00/agentmemory/blob/main/integrations/rex/README.md) (#1997).
+- Set `AGENTMEMORY_PROJECT_FROM_CWD=1` in an MCP client that starts the bridge in the agent's workspace. `memory_save` calls that name no project then use that folder's project. The default is unchanged (#1998).
 - Recall requests with `limit > 100` return `applied_limit: 100` so callers can tell when results were capped. In `evidence` format at tight token budgets, `graph_skipped` takes priority over `applied_limit` (#1992, fixes #1937 reported by @7889545).
 - Set `OPENROUTER_INCLUDE_REASONING=true` to recover a complete, schema-validated observation or summary XML document from OpenRouter reasoning fields when `message.content` is blank; set it to `false` to ask OpenRouter to exclude reasoning. Free-form reasoning is never used, incomplete drafts fall back to the next provider or request a correction, and Docker / Compose templates forward the setting (#1992, fixes #808 reported by @lukeaus, addressing #810).
 

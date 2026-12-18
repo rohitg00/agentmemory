@@ -8,12 +8,12 @@
   "hooks": 12,
   "restEndpoints": 149,
   "testCases": "6400+",
-  "stars": 30982,
-  "forks": 2772,
+  "stars": 30986,
+  "forks": 2773,
   "contributors": 92,
   "releases": 59,
-  "npmWeekly": 28894,
-  "npmMonthly": 91283,
-  "npmAllTime": 858256,
-  "generatedAt": "2026-12-18T10:16:32.081Z"
+  "npmWeekly": 34386,
+  "npmMonthly": 97006,
+  "npmAllTime": 871797,
+  "generatedAt": "2026-12-18T13:54:59.308Z"
 }

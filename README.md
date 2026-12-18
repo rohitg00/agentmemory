@@ -410,12 +410,14 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ### What's new in 0.9.38
 
+- **Memory tools for every agent in Orca.** The Orca plugin now brings the MCP tools to each agent Orca launches, and its panel can start the server. [Orca setup](#orca-plugin).
+- **Memory actions in the Rex terminal.** `agentmemory connect rex` adds search, save and continue-a-session actions to Rex's command palette. [Rex setup](#rex-terminal-plugin).
 - **Responsive prefix search and clearer MCP errors.** The search index maintains sorted vocabulary pages across edits instead of re-sorting on every lookup, and the MCP proxy surfaces daemon or auth failures rather than silently falling back to an empty local store.
 - **Explicit recall cap and safer summary retries.** Requests above `limit=100` report `applied_limit`, and session summarization retries only malformed XML once after a short delay instead of immediately replaying timeouts or 429s.
 - **Opt-in OpenRouter reasoning recovery.** Set `OPENROUTER_INCLUDE_REASONING=true` to recover complete, schema-validated XML answers when `message.content` is blank.
 - **Accurate viewer and routine validation.** Available internal engine services render green in the viewer, health checks read live SDK connection state, and invalid routine payloads return HTTP 400.
 
-[Upgrade notes and changes](CHANGELOG.md#0938--2026-12-17).
+[Upgrade notes and changes](CHANGELOG.md#0938--2026-12-18).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
