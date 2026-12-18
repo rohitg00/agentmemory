@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { homedir } from "node:os";
+import { parse } from "node:path";
 import { InMemoryKV } from "./in-memory-kv.js";
 import { createStdioTransport } from "./transport.js";
 import { installCrashHandlers } from "./crash-log.js";
@@ -19,6 +21,7 @@ import { workspaceArguments } from "./workspace-tools.js";
 import { InsecureSecretTransportError, secretTransportAllowed } from "../secret-store.js";
 import { generateId } from "../state/schema.js";
 import { queryAudit, safeAudit } from "../functions/audit.js";
+import { resolveProject } from "../hooks/_project.js";
 import {
   resolveHandle,
   invalidateHandle,
@@ -130,6 +133,16 @@ interface Validated {
   sessionQuery?: Record<string, string>;
 }
 
+// Hosts that start the bridge in the agent's workspace opt in. Elsewhere the
+// working folder says nothing about the project, so the home folder and the
+// filesystem root never name one.
+function workingFolderProject(): string | undefined {
+  if (process.env["AGENTMEMORY_PROJECT_FROM_CWD"] !== "1") return undefined;
+  const cwd = process.cwd();
+  if (cwd === homedir() || cwd === parse(cwd).root) return undefined;
+  return resolveProject(cwd);
+}
+
 function validate(toolName: string, args: Record<string, unknown>): Validated {
   if (!IMPLEMENTED_TOOLS.has(toolName)) {
     throw new Error(`Unknown tool: ${toolName}`);
@@ -151,6 +164,8 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
       // package specifically.
       if (typeof args["project"] === "string" && args["project"].trim()) {
         v.project = args["project"].trim();
+      } else {
+        v.project = workingFolderProject();
       }
       if (typeof args["agentId"] === "string" && args["agentId"].trim()) {
         v.agentId = args["agentId"].trim();

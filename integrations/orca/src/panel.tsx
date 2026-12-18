@@ -1,6 +1,7 @@
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   Card,
@@ -55,6 +56,10 @@ let generation = 0
 let visibleAtom: PanelContext['visible'] | null = null
 let wasVisible = true
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
+let startTimer: ReturnType<typeof setTimeout> | null = null
+
+const START_POLL_MS = 3000
+const START_POLLS = 100
 
 function refreshSoon(delayMs: number): void {
   if (refreshTimer) clearTimeout(refreshTimer)
@@ -133,6 +138,21 @@ async function act(request: Promise<{ ok: boolean; message: string | null }>, do
   set(note, result.ok ? { tone: 'success', text: done } : { tone: 'danger', text: result.message ?? 'That did not work.' })
 }
 
+function waitForServer(polls: number): void {
+  if (startTimer) clearTimeout(startTimer)
+  startTimer = setTimeout(async () => {
+    startTimer = null
+    await refresh()
+    if (read(status)?.state === 'connected') set(note, { tone: 'success', text: 'agentmemory is running.' })
+    else if (polls > 1) waitForServer(polls - 1)
+  }, START_POLL_MS)
+}
+
+async function startServer(): Promise<void> {
+  await act(plugin.request('memory.startServer'), 'Starting agentmemory in a terminal. If it asks setup questions, answer them there.')
+  if (read(note)?.tone === 'success') waitForServer(START_POLLS)
+}
+
 export function setup(ctx: PanelContext): void {
   visibleAtom = ctx.visible
   wasVisible = read(ctx.visible)
@@ -142,7 +162,12 @@ export function setup(ctx: PanelContext): void {
       void loadAgents().catch(() => undefined)
       if (state === 'done') refreshSoon(1500)
     }),
-    { dispose: () => { if (refreshTimer) clearTimeout(refreshTimer) } }
+    {
+      dispose: () => {
+        if (refreshTimer) clearTimeout(refreshTimer)
+        if (startTimer) clearTimeout(startTimer)
+      }
+    }
   )
   void refresh()
 }
@@ -186,8 +211,9 @@ function age(at: number | null): string {
 function Detail({ item }: { item: MemoryItem }) {
   const agentRows = read(agents)
   const chosen = read(target)
+  const titled = !item.text.startsWith(item.title)
   return (
-    <Card title={item.title} description={item.type}>
+    <Card title={titled ? item.title : item.type} description={titled ? item.type : undefined}>
       <Stack gap="sm">
         <Text size="sm">{item.text || 'No text stored.'}</Text>
         {item.at !== null ? (
@@ -213,7 +239,7 @@ function Detail({ item }: { item: MemoryItem }) {
             <Button
               icon="next"
               disabled={!chosen}
-              onPress={() => chosen && act(plugin.request('memory.sendToAgent', { terminalId: chosen, text: `${item.title}. ${item.text}` }), 'Sent to the agent prompt. Press Enter in its terminal to submit.')}
+              onPress={() => chosen && act(plugin.request('memory.sendToAgent', { terminalId: chosen, text: titled ? `${item.title}. ${item.text}` : item.text }), 'Sent to the agent prompt. Press Enter in its terminal to submit.')}
             >
               Send to agent
             </Button>
@@ -236,39 +262,57 @@ export default function Panel() {
   const chosen = answer.items.find((item) => item.id === read(selected)) ?? null
   const flash = read(note)
   const project = answer.project ?? (server?.project ?? null)
-  return (
-    <Stack gap="md">
-      <Row justify="between">
-        <Heading>agentmemory</Heading>
-        <Row gap="xs">
-          <StatusBadge value={server} />
-          <IconButton icon="refresh" label="Refresh" variant="ghost" onPress={refresh} />
-          <IconButton icon="open-external" label="Open the viewer in Orca" variant="ghost" onPress={() => act(plugin.request('memory.openViewer'), 'Opened the viewer in an Orca tab.')} />
-        </Row>
+  const header = (
+    <Row justify="between">
+      <Heading>agentmemory</Heading>
+      <Row gap="xs">
+        <StatusBadge value={server} />
+        <IconButton icon="refresh" label="Refresh" variant="ghost" onPress={refresh} />
+        <IconButton icon="open-external" label="Open the viewer in Orca" variant="ghost" onPress={() => act(plugin.request('memory.openViewer'), 'Opened the viewer in an Orca tab.')} />
       </Row>
-      {server && server.state !== 'connected' ? (
+    </Row>
+  )
+  if (server && server.state !== 'connected') {
+    return (
+      <Stack gap="md">
+        {header}
         <Callout tone={server.state === 'unauthorized' ? 'warning' : 'danger'} title="Can't reach agentmemory">
           <Stack gap="xs">
             <Text size="sm">{server.message}</Text>
             <Text muted size="xs">{server.url}</Text>
-            <Button variant="outline" size="sm" icon="refresh" onPress={refresh}>
-              Try again
-            </Button>
+            <Row gap="xs">
+              {server.startable ? (
+                <Button variant="solid" size="sm" icon="play" onPress={startServer}>
+                  Start agentmemory
+                </Button>
+              ) : null}
+              <Button variant="outline" size="sm" icon="refresh" onPress={refresh}>
+                Try again
+              </Button>
+            </Row>
           </Stack>
         </Callout>
-      ) : null}
-      {server && server.state === 'connected' ? <Stats value={server} /> : null}
+        {flash ? <Text tone={flash.tone} size="sm">{flash.text}</Text> : null}
+      </Stack>
+    )
+  }
+  return (
+    <Stack gap="md">
+      {header}
+      {server ? <Stats value={server} /> : null}
       {flash ? <Text tone={flash.tone} size="sm">{flash.text}</Text> : null}
       <Row gap="xs">
-        <Input
-          label="Search memories"
-          labelHidden
-          type="search"
-          placeholder={project && read(projectOnly) ? `Search ${project}` : 'Search all memories'}
-          value={read(query)}
-          onChange={(value) => set(query, value)}
-          onSubmit={(value) => search(value)}
-        />
+        <Box grow>
+          <Input
+            label="Search memories"
+            labelHidden
+            type="search"
+            placeholder={project && read(projectOnly) ? `Search ${project}` : 'Search all memories'}
+            value={read(query)}
+            onChange={(value) => set(query, value)}
+            onSubmit={(value) => search(value)}
+          />
+        </Box>
         <Button icon="search" onPress={() => search()}>
           Search
         </Button>
@@ -300,7 +344,7 @@ export default function Panel() {
           description={
             searching
               ? 'Try other words, or turn off the workspace filter.'
-              : 'Connect your agents with agentmemory connect, or save a memory below. Memories your agents keep show up here.'
+              : 'Memories your agents save show up here. Ask one to remember something, or save a memory below.'
           }
         />
       ) : null}

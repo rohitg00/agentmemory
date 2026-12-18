@@ -61,6 +61,11 @@ export function normalizeUrl(value: unknown, fallback: string): string {
   }
 }
 
+/** Whether `url` is where a server started with default settings listens. */
+export function isDefaultServer(url: string): boolean {
+  return isLoopbackUrl(url) && url.startsWith('http:') && new URL(url).port === '3111'
+}
+
 export function resolveSecret(url: string): string {
   const configured = usableSecret(process.env.AGENTMEMORY_SECRET)
   if (configured) return configured
@@ -198,9 +203,12 @@ export function memoryItem(value: unknown): MemoryItem | null {
   const memory = (value ?? null) as Record<string, unknown> | null
   if (!memory || !text(memory.id)) return null
   const content = text(memory.content)
+  const firstLine = content.split('\n')[0] ?? ''
+  const title = text(memory.title)
   return {
     id: text(memory.id),
-    title: text(memory.title) || content.split('\n')[0]?.slice(0, 80) || 'Untitled',
+    // The server cuts a title taken from the text mid-word; the whole line lets Orca add the ellipsis.
+    title: (firstLine.startsWith(title) ? firstLine.slice(0, 200) : title) || 'Untitled',
     type: text(memory.type) || 'memory',
     text: content,
     files: files(memory.files),
