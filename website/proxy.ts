@@ -19,7 +19,7 @@ const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
   [CONTACT.path]: () => trustPageMarkdown(CONTACT),
 };
 
-// The home page names the version on npm. Fetches are not cached here, so a route serves it.
+// The home page names the version on npm. Fetches are not cached here, so a route serves it, with its own cache headers.
 const HOME_MARKDOWN = "/index.md";
 const HOME_LINKS = '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="describedby"; type="text/plain"';
 
@@ -66,7 +66,7 @@ export function proxy(request: NextRequest): NextResponse {
   const query = index && index > 1 ? "?page=" + index : "";
   if (wants === "markdown" && canonical === "/") {
     return NextResponse.rewrite(new URL(HOME_MARKDOWN, request.url), {
-      headers: { vary: "Accept", "cache-control": "public, max-age=3600", link: HOME_LINKS },
+      headers: { vary: "Accept", link: HOME_LINKS },
     });
   }
   if (wants === "markdown" && hasMarkdown) {

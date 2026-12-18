@@ -180,6 +180,8 @@ describe("markdown content negotiation", () => {
     const body = await res.text();
     assert.match(body, /^# agentmemory: persistent memory for AI coding agents\n/);
     await assertOnNpm(body.match(/^Version ([\d.]+)\. /m)?.[1]);
+    // Both name the version on npm, so clients may keep neither longer than the other.
+    assert.equal(res.headers.get("cache-control"), (await get("/llms.txt")).headers.get("cache-control"));
     assert.ok(body.includes("npx -y @agentmemory/agentmemory@latest"));
     assert.ok(!body.includes("<html"));
   });
