@@ -432,6 +432,7 @@ describe("tool comparisons", () => {
       const markdown = await md.text();
       assert.match(markdown, /Which should I choose\?/);
       assert.match(markdown, /Tested firsthand[\s\S]+Documented only/);
+      assert.ok(markdown.includes('export AGENTMEMORY_SECRET="$(cat "$HOME/.agentmemory/secret")"'));
       assert.match(markdown, /Facts checked 2026-12-18/);
     }
   });

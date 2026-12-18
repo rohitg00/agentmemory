@@ -50,7 +50,7 @@ export const LOCAL_SIDE: Side = {
   workflow: {
     setup: claim("On a disposable machine, start the package locally; then read that instance’s generated secret and run the two requests in a terminal. No model provider is needed for keyword recall.", install),
     shell: `CI=1 npx -y @agentmemory/agentmemory@0.9.37 < /dev/null
-export AGENTMEMORY_SECRET="$(<"$HOME/.agentmemory/secret")"
+export AGENTMEMORY_SECRET="$(cat "$HOME/.agentmemory/secret")"
 local_api=http://127.0.0.1:3111/agentmemory
 
 curl -fsS "$local_api/remember" \\
