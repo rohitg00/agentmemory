@@ -33,15 +33,21 @@ describe("release status", () => {
     const serve = (...versions: string[]) => vi.stubGlobal("fetch", async (url: string) =>
       versions.some((version) => url.endsWith(`/@agentmemory/mcp/${version}`)) ? new Response('{"version":"1.2.2"}') : new Response("", { status: 404 }));
     serve("latest");
-    expect(await check({ want: "1.2.3", ...mcp })).toEqual({ name: mcp.name, state: "behind", found: "1.2.2", fix: mcp.fix });
+    expect(await check(mcp, "1.2.3")).toEqual({ name: mcp.name, state: "behind", found: "1.2.2", fix: mcp.fix });
     serve("latest", "1.2.3");
-    expect(await check({ want: "1.2.3", ...mcp })).toMatchObject({ state: "behind", found: "1.2.2", fix: expect.stringMatching(/npm dist-tag add @agentmemory\/mcp@1\.2\.3 latest$/) });
+    expect(await check(mcp, "1.2.3")).toMatchObject({ state: "behind", found: "1.2.2", fix: expect.stringMatching(/npm dist-tag add @agentmemory\/mcp@1\.2\.3 latest$/) });
   });
 
   it("never moves a public place back to the version of an old checkout", async () => {
-    const row = { name: "npm", want: "1.9.0", fix: "publish", retag: async () => "move the tag back" };
-    expect(await check({ ...row, find: async () => "1.10.0" })).toEqual({ name: "npm", state: "behind", found: "1.10.0", fix: "this checkout is older, so update it first" });
-    expect(await check({ ...row, retag: undefined, find: async () => undefined })).toMatchObject({ found: "missing", fix: "publish" });
+    const row = { name: "npm", fix: "publish", retag: async () => "move the tag back" };
+    expect(await check({ ...row, find: async () => "1.10.0" }, "1.9.0")).toEqual({ name: "npm", state: "behind", found: "1.10.0", fix: "this checkout is older, so update it first" });
+    expect(await check({ ...row, retag: undefined, find: async () => undefined }, "1.9.0")).toMatchObject({ found: "missing", fix: "publish" });
+  });
+
+  it("keeps the advice for the Docker kit when it has a newer engine", async () => {
+    const kit = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "Docker kit engine")!;
+    vi.stubGlobal("fetch", async () => new Response("ARG III_VERSION=0.2.0\n"));
+    expect(await check(kit, "1.2.3")).toEqual({ name: kit.name, state: "behind", found: "0.2.0", fix: kit.fix });
   });
 
   it("separates a public catalog entry from one that waits in a pull request", async () => {
