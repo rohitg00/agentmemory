@@ -7,12 +7,13 @@ import { Coverage } from "./Coverage";
 import { PublishedRun } from "./PublishedRun";
 import { Directory } from "./Directory";
 import { ComparisonPage } from "./ComparisonPage";
+import { BuyingGuideIndex } from "./BuyingGuide";
 import s from "./vs.module.css";
 
 export const metadata: Metadata = pageMetadata({
   path: "/vs",
-  title: "Compare AI memory tools on retrieval and setup",
-  description: "See which AI memory tools retrieved the most evidence on 1,731 questions. Compare local HotpotQA and LoCoMo results, deployment options and integrations.",
+  title: "Compare AI memory tools: setup, costs and retrieval",
+  description: "Choose between AgentMemory, Mem0, Supermemory and Claude Code memory with sourced workflows, pricing and migration guides. Explore archived retrieval results.",
 });
 
 export default function Page() {
@@ -20,6 +21,7 @@ export default function Page() {
     <ComparisonPage>
       <Matchup count={COMPETITORS.length} />
       <div className="wrap">
+        <BuyingGuideIndex />
         <Retrieval />
         <h2 className={s.archive}>Earlier runs · 12 Dec 2026</h2>
         <Coverage />

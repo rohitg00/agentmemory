@@ -392,6 +392,51 @@ describe("tool comparisons", () => {
     }
   });
 
+  test("the Markdown comparison index includes the full directory and archived retrieval evidence", async () => {
+    const res = await accept("/vs", "text/markdown");
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /^text\/markdown/);
+    const markdown = await res.text();
+    const [featuredAndEvidence, directory] = markdown.split("## Full comparison directory");
+    assert.match(featuredAndEvidence, /## Buying guides/);
+    assert.match(featuredAndEvidence, /archived runs/);
+    assert.ok(featuredAndEvidence.includes(SITE + "/comparison-runs.json"));
+    assert.ok(!markdown.includes(`](${SITE}/vs)`));
+    for (const slug of comparisonSlugs()) {
+      assert.ok(directory.includes(`](${SITE}/vs/${slug})`), slug);
+    }
+  });
+
+  test("featured buying guides give a sourced recommendation before the comparison evidence", async () => {
+    const slugs = ["mem0", "supermemory", "claude-code-memory"];
+    const directory = await accept("/vs", "text/html").then((response) => response.text());
+    const featured = directory.match(/<section[^>]+id="buying-guides"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const full = await get("/llms-full.txt").then((response) => response.text());
+    for (const slug of slugs) {
+      const path = `/vs/${slug}`;
+      assert.ok(featured.includes(`href="${path}"`), slug);
+      assert.ok(full.includes(SITE + path), slug);
+      const res = await accept(path, "text/html");
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      assert.ok(html.includes(`rel="canonical" href="${SITE}${path}"`));
+      assert.ok(html.indexOf('id="verdict"') < html.indexOf('id="feature-comparison"'));
+      for (const id of ["verdict", "same-job", "decision-table", "monthly-cost", "switching", "comparison-method"]) {
+        assert.ok(html.includes(`id="${id}"`), id);
+      }
+      const rows = html.match(/<section id="decision-table"[\s\S]*?<\/section>/)?.[0] ?? "";
+      assert.equal((rows.match(/Source for /g) || []).length, 12);
+      const md = await accept(path, "text/markdown");
+      assert.equal(md.status, 200);
+      assert.match(md.headers.get("content-type"), /^text\/markdown/);
+      const markdown = await md.text();
+      assert.match(markdown, /Which should I choose\?/);
+      assert.match(markdown, /Tested firsthand[\s\S]+Documented only/);
+      assert.ok(markdown.includes('export AGENTMEMORY_SECRET="$(cat "$HOME/.agentmemory/secret")"'));
+      assert.match(markdown, /Facts checked 2026-12-18/);
+    }
+  });
+
   test("every listed tool has a side-by-side guide with sources in the initial HTML", async () => {
     const slugs = comparisonSlugs();
     assert.equal(new Set(slugs).size, slugs.length);

@@ -1,4 +1,5 @@
 import { REPO_URL } from "@/lib/site";
+import { BUYING_GUIDES_CHECKED_ON } from "./buying-guides";
 
 export const CHECKED_ON = "2026-12-12";
 
@@ -26,6 +27,7 @@ export interface Competitor extends Tool {
   aliases?: string[];
   slug: string;
   docs: string;
+  checkedOn?: string;
   scenario: string;
   chooseUs: string;
   chooseThem: string;
@@ -37,6 +39,7 @@ const supermemory = "https://supermemory.ai/docs/self-hosting/overview";
 const hindsight = "https://github.com/hindsightai/hindsight";
 const graphiti = "https://github.com/getzep/graphiti";
 const claudeMem = "https://docs.claude-mem.ai/introduction";
+const claudeCode = "https://code.claude.com/docs/en/memory";
 const letta = "https://github.com/letta-ai/letta-code";
 const memfs = "https://docs.letta.com/concepts/memfs";
 const cognee = "https://github.com/topoteretes/cognee";
@@ -148,6 +151,26 @@ export const COMPETITORS: Competitor[] = [
       storage: { value: "SQLite for sessions and observations, optional Chroma index", src: claudeMem },
       integrations: { value: "Coding agent installer, hooks and MCP search tools", src: "https://github.com/thedotmack/claude-mem" },
       license: { value: "Apache 2.0 project. Observer provider costs vary.", src: "https://github.com/thedotmack/claude-mem" },
+    },
+  },
+  {
+    slug: "claude-code-memory",
+    category: "Developer tools",
+    aliases: ["CLAUDE.md", "Claude Code auto memory"],
+    name: "Claude Code memory",
+    focus: "Carrying notes between local Claude Code sessions",
+    docs: claudeCode,
+    checkedOn: BUYING_GUIDES_CHECKED_ON,
+    scenario: "You know how to fix an export failure. Does only Claude need to remember it, or should a second coding agent be able to find it?",
+    chooseUs: "Make project decisions searchable across the coding agents you already use.",
+    chooseThem: "Keep editable notes in Claude Code without running a separate memory service.",
+    rows: {
+      deployment: { value: "Built into local Claude Code sessions", src: claudeCode },
+      capture: { value: "Claude saves notes; you write instructions in CLAUDE.md", src: claudeCode },
+      retrieval: { value: "Loads a short index at startup; reads topic files on demand", src: claudeCode },
+      storage: { value: "Machine-local Markdown files shared across worktrees of the same repo", src: claudeCode },
+      integrations: { value: "Claude Code auto memory and CLAUDE.md", src: claudeCode },
+      license: { value: "Included with eligible Claude Code access; Pro is $20 billed monthly.", src: "https://claude.com/pricing" },
     },
   },
   {

@@ -123,7 +123,7 @@ run. Dated external results have their own sources in `app/vs/PublishedRun.tsx`.
 
 - `proxy.ts` uses the `Accept` header to select a format. A `text/markdown`
   request gets Markdown for `/`, `/about`, `/benchmarks`, `/contact`,
-  research posts, `/agents` and each `/agents/<id>`, and
+  `/vs` and its three buying guides, research posts, `/agents` and each `/agents/<id>`, and
   a Markdown 404 for unknown paths. `/api/*`, and unknown paths
   requested with `Accept: application/json`, get a JSON 404. Every answer from the
   proxy sends `Vary: Accept`. Known paths live in `lib/routes.ts`, which also feeds
@@ -138,6 +138,11 @@ run. Dated external results have their own sources in `app/vs/PublishedRun.tsx`.
   registrations in `src/triggers` and `src/mcp` (`scripts/openapi.ts`), and
   `npm run docs:check` fails when it is stale. `/.well-known/api-catalog` links to it.
 - The homepage JSON-LD is built in `lib/jsonld.ts`.
+- `lib/buying-guides.ts` is the research sheet for the featured `/vs` guides.
+  Each side records the plan or version and source beside each claim. The
+  shared date and method apply to that sheet only, not the historical
+  benchmark and directory content. Review the relevant claims, commands and
+  cost calculations before advancing the date.
 
 ## Tests
 
