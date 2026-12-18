@@ -6,6 +6,7 @@ import { PROBLEM_CONTENT_TYPE, notFoundMarkdown, notFoundProblem } from "@/lib/a
 import { preferredRepresentation, type Representation } from "@/lib/negotiate";
 import { KNOWN_PATHS } from "@/lib/routes";
 import { ABOUT, CONTACT, trustPageMarkdown } from "@/lib/trust-pages";
+import { BUYING_GUIDES, buyingGuideMarkdown, buyingGuidePath, buyingIndexMarkdown } from "@/lib/buying-guides";
 import { POSTS, RESEARCH_CATALOG, RESEARCH_LISTS, pageCount, parsePage, postMarkdown, postPath, researchIndexMarkdown } from "@/lib/research";
 
 const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
@@ -13,6 +14,8 @@ const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
   "/agents": directoryMarkdown,
   ...Object.fromEntries(AGENTS.map((agent) => [agentPath(agent), () => guideMarkdown(agent)])),
   "/benchmarks": benchmarkMarkdown,
+  "/vs": buyingIndexMarkdown,
+  ...Object.fromEntries(BUYING_GUIDES.map((guide) => [buyingGuidePath(guide.slug), () => buyingGuideMarkdown(guide)])),
   [ABOUT.path]: () => trustPageMarkdown(ABOUT),
   [CONTACT.path]: () => trustPageMarkdown(CONTACT),
 };

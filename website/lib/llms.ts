@@ -3,6 +3,7 @@ import { comparisonSummary, reportPath, retrievalMarkdown } from "./retrieval";
 import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
 import { COMPETITORS } from "./compare";
+import { BUYING_GUIDES, buyingGuidePath, getBuyingGuide } from "./buying-guides";
 import {
   AGENTS,
   AGENT_INSTALL_PROMPT,
@@ -125,8 +126,11 @@ export function llmsTxt(): string {
     `- [Changelog](${SITE_URL}/changelog): every release`,
     `- [About](${SITE_URL}/about): who builds agentmemory, license and where the code lives`,
     `- [Contact](${SITE_URL}/contact): how to reach the maintainers`,
-    `- [Compare](${SITE_URL}/vs): local retrieval on LoCoMo and HotpotQA, historical results and feature guides`,
-    ...COMPETITORS.map((c) => `- [agentmemory vs ${c.name}](${SITE_URL}/vs/${c.slug})`),
+    `- [Compare](${SITE_URL}/vs): buying guides, local retrieval on LoCoMo and HotpotQA, and historical results`,
+    ...COMPETITORS.map((c) => {
+      const guide = getBuyingGuide(c.slug);
+      return `- [agentmemory vs ${c.name}](${SITE_URL}${buyingGuidePath(c.slug)})${guide ? `: ${guide.title}` : ""}`;
+    }),
     "",
     "## Agent setup",
     "",
@@ -284,6 +288,7 @@ export function llmsFullTxt(): string {
     `- Contact: ${SITE_URL}/contact`,
     `- OpenAPI: ${SITE_URL}/openapi.json`,
     `- Compare: ${SITE_URL}/vs`,
+    ...BUYING_GUIDES.map((guide) => `- [AgentMemory vs ${guide.name}](${SITE_URL}${buyingGuidePath(guide.slug)}): ${guide.title}`),
     `- Docs: ${SITE_URL}/docs`,
     `- npm: ${src.npm}`,
     "",
