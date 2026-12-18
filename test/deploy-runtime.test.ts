@@ -18,7 +18,7 @@ function fixture() {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe("deployment entrypoint", () => {
-  it.each(["2000", "500"])("generates file and Redis configurations with save interval %s", (interval) => {
+  it.each([["2000", ""], ["500", "/models/tokenizer"]])("generates file and Redis configurations with save interval %s and tokenizer %j", (interval, tokenizer) => {
     const root = fixture();
     const program = entrypoint.split("node <<'NODE'\n")[1].split("\nNODE")[0]
       .replace('"/opt/agentmemory/worker-compose.yaml"', JSON.stringify(resolve("deploy/runtime/worker-compose.yaml")))
@@ -28,6 +28,7 @@ describe("deployment entrypoint", () => {
       execFileSync(process.execPath, ["-e", program], { env: {
         PATH: process.env.PATH, AGENTMEMORY_DATA_DIR: root,
         AGENTMEMORY_STATE_SAVE_INTERVAL_MS: interval,
+        AGENTMEMORY_EVIDENCE_TOKENIZER_DIR: tokenizer,
         REST_ALLOWED_ORIGINS: "https://viewer.example,https://other.example",
         AGENTMEMORY_STATE_BACKEND: backend, AGENTMEMORY_REDIS_URL: "redis://127.0.0.1:6379/2",
       } });
@@ -39,6 +40,9 @@ describe("deployment entrypoint", () => {
         : { name: "kv", config: { store_method: "file_based", file_path: "/data/state_store.db", save_interval_ms: interval } });
       expect(compose.containers.http.config_override.cors.allowed_origins).toEqual(["https://viewer.example", "https://other.example"]);
       expect(compose.containers.state.version).toBe("${STATE_VERSION}");
+      const worker = compose.containers.agentmemory.environment;
+      if (tokenizer) expect(worker.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR).toBe("${AGENTMEMORY_EVIDENCE_TOKENIZER_DIR:-}");
+      else expect(worker).not.toHaveProperty("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR");
     }
   });
 

@@ -45,8 +45,13 @@ describe("Consistency checks", () => {
     expect(mcp.version).toBe(pkg.version);
   });
 
-  it.each(["hermes", "openclaw"])("%s YAML plugin version matches the release", (integration) => {
-    const plugin = parse(readText(`integrations/${integration}/plugin.yaml`));
+  it("declares an exact standalone Hermes provider version", () => {
+    const plugin = parse(readText("integrations/hermes/plugin.yaml"));
+    expect(plugin.version).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
+  it("OpenClaw YAML plugin version matches the release", () => {
+    const plugin = parse(readText("integrations/openclaw/plugin.yaml"));
     expect(plugin.version).toBe(VERSION);
   });
 

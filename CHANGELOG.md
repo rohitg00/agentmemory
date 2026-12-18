@@ -6,11 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.37] — 2026-12-15
+
+### Upgrade notes
+
+- Upgrade the daemon and MCP bridge together to use session-qualified evidence references. The engine, SDK and helpers stay on iii 0.25.1.
+- For file-backed workspaces, stop the daemon before a backup and include `state_store.db/.workspace-recovery/` with its matching store. Use one writer per data directory. Recovery covers a process crash with the disk intact. See [state storage](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md).
+
+### Added
+
+- Recall can return verbatim passages with source references and UTF-16 offsets under a caller-supplied budget. Set `AGENTMEMORY_EVIDENCE_TOKENIZER_DIR` to count tokens locally. The default limit counts UTF-8 bytes. See [recall](https://github.com/rohitg00/agentmemory/blob/main/docs/recall.md) (#1983, #1984, #1986).
+- File-backed workspaces sync records, job leases and checkpoints before acknowledgment. Workers polling for jobs skip repeated scans of idle workspaces and verify each due job before leasing it (#1985, #1986).
+- Evaluation reports track recall, multi-hop evidence and changes from the previous release. The comparison charts distinguish archived results from fresh runs (#1981, #1983, #1984, #1986).
+
+### Fixed
+
+- Git snapshots now commit only `state.json`. Previously staged files stay staged. Earlier commits are unchanged.
+- The worker retries failed deletion of encrypted vector receipts and preserves completed receipts during shutdown. Custom OpenAI-compatible endpoints skip receipt reuse because model weights can change under the same name. A restart may require another embedding call. See [vector recovery](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/source-and-vector-recovery.md).
+- Evidence packets omit claims cut off after an abbreviation. MCP advertises both ID lists and structured observation references. Docker forwards the tokenizer directory and a failed tokenizer load can be retried without restarting.
+- The crash benchmark checks the worker's explicit vector checkpoint status before falling back to bucket counts on older workers.
+
+## [0.9.36] — 2026-12-13
+
 ### Security
 
 - Agent integrations, the CLI and the filesystem watcher now require HTTPS for remote memory servers, even without a token. Clients refuse redirects so conversation data cannot be forwarded to another endpoint. Replace remote HTTP URLs with HTTPS or use a loopback SSH tunnel. The previous `AGENTMEMORY_REQUIRE_HTTPS` setting is no longer needed.
-
-## [0.9.36] — 2026-12-13
 
 ### Upgrade notes
 
@@ -503,6 +523,7 @@ Wave release closing several breaking regressions reported against v0.9.26, plus
 - `/agentmemory:forget` skill still calls `memory_governance_delete` which only touches `KV.memories` and never observations ([#833](https://github.com/rohitg00/agentmemory/issues/833)). Skill rewrite + new `memory_forget` MCP tool tracked separately.
 - `crypto.randomUUID()` global-only on Node <19 ([#715](https://github.com/rohitg00/agentmemory/issues/715)). Drop-in import fix tracked.
 
+[0.9.37]: https://github.com/rohitg00/agentmemory/compare/v0.9.36...v0.9.37
 [0.9.36]: https://github.com/rohitg00/agentmemory/compare/v0.9.35...v0.9.36
 [0.9.35]: https://github.com/rohitg00/agentmemory/compare/v0.9.34...v0.9.35
 [0.9.34]: https://github.com/rohitg00/agentmemory/compare/v0.9.33...v0.9.34

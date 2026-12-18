@@ -8,12 +8,22 @@ export type McpToolAnnotations = {
   openWorldHint: boolean;
 };
 
+type McpArgumentSchema = {
+  type?: string;
+  enum?: string[];
+  anyOf?: McpArgumentSchema[];
+  items?: McpArgumentSchema;
+  properties?: Record<string, McpArgumentSchema>;
+  required?: string[];
+  additionalProperties?: boolean;
+};
+
 export type McpToolDef = {
   name: string;
   description: string;
   inputSchema: {
     type: "object";
-    properties: Record<string, { type: string; description: string; enum?: string[]; items?: { type: string } }>;
+    properties: Record<string, McpArgumentSchema & { description: string }>;
     required?: string[];
     additionalProperties?: boolean;
   };
@@ -92,15 +102,15 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
         limit: {
           type: "number",
-          description: "Max results to return (default 10)",
+          description: "Max results to return (default 10, max 100). Larger requests return applied_limit when the evidence budget permits.",
         },
         format: {
           type: "string",
-          description: "Result format: full, compact, or narrative (default full)",
+          description: "Result format: full (default), compact, narrative, or evidence. Evidence returns verbatim quotes as [source, UTF-16 offset, quote, ...] for each cited source.",
         },
         token_budget: {
           type: "number",
-          description: "Optional estimated content token budget; response includes truncation and recovery metadata",
+          description: "Optional estimated content budget. Evidence caps the entire compact JSON at this many local tokenizer tokens or UTF-8 bytes without a tokenizer (default 200, minimum 48).",
         },
         targetLayer: {
           type: "string",
@@ -232,8 +242,24 @@ export const CORE_TOOLS: McpToolDef[] = [
       properties: {
         query: { type: "string", description: "Search query" },
         expandIds: {
-          type: "string",
-          description: "Comma-separated memory or observation IDs to expand; query is optional when provided",
+          description: "Expand comma-separated IDs or an array of evidence references. Keep each observation's sessionId when available. The query is optional.",
+          anyOf: [
+            { type: "string" },
+            {
+              type: "array",
+              items: {
+                anyOf: [
+                  { type: "string" },
+                  {
+                    type: "object",
+                    properties: { obsId: { type: "string" }, sessionId: { type: "string" } },
+                    required: ["obsId"],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+          ],
         },
         limit: { type: "number", description: "Max results (default 10)" },
         targetLayer: {

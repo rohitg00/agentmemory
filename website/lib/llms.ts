@@ -1,7 +1,9 @@
 import "server-only";
+import { comparisonSummary, reportPath, retrievalMarkdown } from "./retrieval";
 import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
 import { COMPETITORS } from "./compare";
+import { BUYING_GUIDES, buyingGuidePath, getBuyingGuide } from "./buying-guides";
 import {
   AGENTS,
   AGENT_INSTALL_PROMPT,
@@ -23,7 +25,7 @@ import {
 import { MCP_JSON, MCP_SETUP } from "./rest";
 import { EVALUATION, evaluationProse, percent } from "./bench";
 import { getProjectMeta } from "./meta";
-import { FEED_PATH, POSTS, longDate, postUrl } from "./research";
+import { FEED_PATH, POSTS, RESEARCH_CATALOG, longDate, postUrl } from "./research";
 
 const SKILLS = `Run \`${SKILLS_CMD}\` to choose skills for your connected agent. Hermes, OpenClaw, Pi and Oh My Pi already include them through their native connectors.`;
 
@@ -32,6 +34,7 @@ const WORKSPACE = `For [private and team workspaces](${REPO_URL}/blob/main/docs/
 const SUMMARY =
   "agentmemory is open-source persistent memory for AI agents. Save project decisions and recall them across sessions over MCP or HTTP. The server runs locally by default without an account or a model key. You can also host it on your infrastructure for cloud agents. It is licensed Apache-2.0.";
 
+const comparison = comparisonSummary + " [Results](" + SITE_URL + "/benchmarks#retrieval) · [Counts and revisions](" + SITE_URL + reportPath + ").";
 const { primary, readerTokens } = study;
 const coverage = primary.budgets.find((b) => b.tokens === readerTokens)!;
 const multiHop = [
@@ -46,9 +49,23 @@ const multiHop = [
   `[Read the study](${SITE_URL}/research/multi-hop-evidence) or [download paired results and revisions](${SITE_URL}/multi-hop-evidence.json).`,
 ].join("\n");
 
+export function comparisonIndexMarkdown(): string {
+  return [
+    "# Compare AI memory tools", "",
+    "## Buying guides", "",
+    ...BUYING_GUIDES.map((guide) => `- [AgentMemory vs ${guide.name}](${SITE_URL}${buyingGuidePath(guide.slug)}): ${guide.title}`),
+    "", retrievalMarkdown(SITE_URL), "",
+    "## Full comparison directory", "",
+    ...COMPETITORS.map((tool) => `- [AgentMemory vs ${tool.name}](${SITE_URL}${buyingGuidePath(tool.slug)}): ${tool.focus}`),
+    "",
+  ].join("\n");
+}
+
 export function benchmarkMarkdown(): string {
   return [
     "# AgentMemory benchmarks",
+    "",
+    retrievalMarkdown(SITE_URL),
     "",
     multiHop,
     "",
@@ -85,6 +102,8 @@ export function llmsTxt(): string {
     "",
     `> ${SUMMARY}`,
     "",
+    comparison,
+    "",
     `Current version: ${m.version}. Install: \`${INSTALL_CMD}\`.`,
     "",
     "**When to use agentmemory**",
@@ -112,15 +131,18 @@ export function llmsTxt(): string {
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
     `- [HotpotQA evidence and exact answers](${SITE_URL}/benchmarks#multi-hop) with [paired results](${SITE_URL}/multi-hop-evidence.json)`,
     `- [Benchmarks](${SITE_URL}/benchmarks) with local results and [source revisions](${SITE_URL}/benchmark-runs.json)`,
-    `- [Research](${SITE_URL}/research): engineering notes, methods and measurements, each number linked to its source`,
-    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}): ${p.dek}`),
+    `- [Research](${SITE_URL}/research) · [Markdown](${SITE_URL}/research.md) · [JSON index with findings, limits and section links](${SITE_URL}${RESEARCH_CATALOG})`,
+    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}.md) (${p.date}): ${p.dek}`),
     `- [Security](${SITE_URL}/security): what runs where, auth, and how to report a vulnerability`,
     `- [Privacy](${SITE_URL}/privacy): what is stored and what leaves the machine`,
     `- [Changelog](${SITE_URL}/changelog): every release`,
     `- [About](${SITE_URL}/about): who builds agentmemory, license and where the code lives`,
     `- [Contact](${SITE_URL}/contact): how to reach the maintainers`,
-    `- [Compare](${SITE_URL}/vs): local retrieval on LoCoMo and HotpotQA, historical results and feature guides`,
-    ...COMPETITORS.map((c) => `- [agentmemory vs ${c.name}](${SITE_URL}/vs/${c.slug})`),
+    `- [Compare](${SITE_URL}/vs): buying guides, local retrieval on LoCoMo and HotpotQA, and historical results`,
+    ...COMPETITORS.map((c) => {
+      const guide = getBuyingGuide(c.slug);
+      return `- [agentmemory vs ${c.name}](${SITE_URL}${buyingGuidePath(c.slug)})${guide ? `: ${guide.title}` : ""}`;
+    }),
     "",
     "## Agent setup",
     "",
@@ -171,6 +193,8 @@ export function llmsFullTxt(): string {
     "# agentmemory",
     "",
     SUMMARY,
+    "",
+    comparison,
     "",
     `Version ${m.version}. ${m.skills} skills, ${m.hooks} capture hooks, ${m.restEndpoints} REST endpoints, ${m.testCases} test cases in the suite. Website: ${SITE_URL}. Source: ${REPO_URL}.`,
     "",
@@ -226,7 +250,9 @@ export function llmsFullTxt(): string {
     "- The MCP shim waits 190 s for proxied calls, past the 180 s server limit, so long consolidate and reflect calls finish (0.9.33).",
     "- Summaries are incremental, and graph enrichment has a 500 ms budget before keyword and vector results return without it (0.9.31).",
     "",
-    "## Benchmarks",
+    retrievalMarkdown(SITE_URL),
+    "",
+    "## Benchmark studies",
     "",
     multiHop,
     "",
@@ -247,9 +273,9 @@ export function llmsFullTxt(): string {
     "",
     "## Research",
     "",
-    `Posts at ${SITE_URL}/research (RSS: ${SITE_URL}${FEED_PATH}). Each post is also served as Markdown to \`Accept: text/markdown\`.`,
+    `[Research index](${SITE_URL}/research.md) · [Article metadata, evidence and scope](${SITE_URL}${RESEARCH_CATALOG}) · [RSS](${SITE_URL}${FEED_PATH})`,
     "",
-    ...POSTS.flatMap((p) => [`- ${p.title} (${longDate(p.date)}): ${p.dek} ${postUrl(p)}`]),
+    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}.md) (${longDate(p.date)}): ${p.dek} ${p.brief.limit}`),
     "",
     "## Privacy and security",
     "",
@@ -274,6 +300,7 @@ export function llmsFullTxt(): string {
     `- Contact: ${SITE_URL}/contact`,
     `- OpenAPI: ${SITE_URL}/openapi.json`,
     `- Compare: ${SITE_URL}/vs`,
+    ...BUYING_GUIDES.map((guide) => `- [AgentMemory vs ${guide.name}](${SITE_URL}${buyingGuidePath(guide.slug)}): ${guide.title}`),
     `- Docs: ${SITE_URL}/docs`,
     `- npm: ${src.npm}`,
     "",

@@ -1,5 +1,7 @@
 # Viewer tour
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](../docs/benchmarks/2026-12-15-retrieval.md) on HotpotQA and LoCoMo against archived peer runs.
+
 The 24-second recording follows a theme preference through the AgentMemory viewer. It opens the overview, searches memories, inspects the related crystal and explores the knowledge graph. The projects and activity are sample data.
 
 The READMEs use the [dark](demo.gif) or [light](demo-light.gif) animation. Readers who prefer reduced motion see a still image in clients that support the media query. The [full recording](demo.mp4) is the same dark video the homepage plays.

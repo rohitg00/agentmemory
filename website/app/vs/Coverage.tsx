@@ -118,7 +118,7 @@ export function Coverage({ peer }: { peer?: Peer }) {
       if (next) {
         select(next);
         const chart = document.getElementById("coverage");
-        if (chart && chart.getBoundingClientRect().bottom < 72) chart.scrollIntoView();
+        if (chart && (chart.getBoundingClientRect().bottom < 72 || chart.getBoundingClientRect().top >= window.innerHeight)) chart.scrollIntoView();
       } else if (!location.hash) {
         setViews(featured);
         setDataset("locomo");

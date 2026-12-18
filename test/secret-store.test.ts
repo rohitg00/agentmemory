@@ -258,7 +258,7 @@ describe("stored API secret", () => {
       return { ok: false, status: 503 };
     });
     try {
-      await resolveHandle();
+      await expect(resolveHandle()).rejects.toMatchObject({ status: 503 });
     } finally {
       resetHandleForTests();
     }

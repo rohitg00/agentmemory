@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { SITE_ICON, SITE_URL } from "@/lib/site";
-import { SITE_DESCRIPTION as description, homeOpenGraph } from "@/lib/seo";
+import { SITE_DESCRIPTION as description, SITE_TITLE, homeOpenGraph } from "@/lib/seo";
 
 const sans = Geist({
   subsets: ["latin"],
@@ -19,7 +19,7 @@ const mono = Geist_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: "agentmemory: persistent memory for AI coding agents",
+    default: SITE_TITLE,
     template: "%s · agentmemory",
   },
   description,
@@ -31,7 +31,7 @@ export const metadata: Metadata = {
   openGraph: homeOpenGraph(),
   twitter: {
     card: "summary_large_image",
-    title: "agentmemory",
+    title: SITE_TITLE,
     description,
   },
 };
@@ -55,7 +55,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />
         <link rel="api-catalog" href="/.well-known/api-catalog" />
       </head>
-      <body>{children}</body>
+      <body id="page-start">{children}</body>
     </html>
   );
 }

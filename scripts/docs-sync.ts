@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { collectRestEndpointsInDirectory } from "./skills/rest-endpoints.js";
 import { ESSENTIAL_TOOLS, getAllTools, V010_SLOTS_TOOLS } from "../src/mcp/tools-registry.js";
 import { renderReadmeDiagrams, type DiagramFacts } from "./readme-diagrams.js";
-import { sourceMeta, parseChangelog } from "../website/scripts/source-meta.mjs";
+import { sourceMeta, parseChangelog, releaseAnchor } from "../website/scripts/source-meta.mjs";
 import { renderOpenApi } from "./openapi.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -257,6 +257,7 @@ const EXCLUDED = [
   /^website\/lib\/generated-.*\.json$/,
   /(^|\/)package-lock\.json$/,
   /^scripts\/docs-sync/,
+  /^integrations\/hermes\/plugin\.yaml$/, // The Hermes catalog versions the provider independently.
 ];
 const TEXT_FILE = /\.(md|mdx|json|ts|tsx|mjs|yml|yaml|html)$/;
 
@@ -309,7 +310,6 @@ const VERSION_FILES: Array<{ file: RegExp; pattern: (v: string) => RegExp; repla
   { file: /^src\/version\.ts$/, pattern: (v) => new RegExp(`(VERSION = ")${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
   { file: /^AGENTS\.md$/, pattern: (v) => new RegExp(`(## Current Stats \\(v)${escapeRegex(v)}(\\))`), replace: (v) => `$1${v}$2` },
   { file: /^packages\/mcp\/package\.json$/, pattern: (v) => new RegExp(`("@agentmemory/agentmemory":\\s*"~?)${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
-  { file: /^plugin\/\.devin-plugin\/plugin\.json$/, pattern: (v) => new RegExp(`("@agentmemory/mcp@)${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
 ];
 
 function syncVersion(files: Map<string, string>, from: string, to: string): void {
@@ -332,7 +332,7 @@ function syncVersion(files: Map<string, string>, from: string, to: string): void
   const changelog = files.get("CHANGELOG.md");
   if (changelog && !changelog.includes(`## [${to}]`)) {
     const date = new Date().toISOString().slice(0, 10);
-    let next = changelog.replace(/^## \[Unreleased\]\s*$/m, `## [Unreleased]\n\n## [${to}] — ${date}`);
+    let next = changelog.replace(/^## \[Unreleased\][ \t]*$/m, `## [Unreleased]\n\n## [${to}] — ${date}`);
     next = next.replace(/^(\[[0-9][^\]]*\]: )/m, `[${to}]: ${REPO_URL}/compare/v${from}...v${to}\n$1`);
     files.set("CHANGELOG.md", next);
   }
@@ -392,10 +392,9 @@ function main(): void {
     const pluginManifest = files.get(path);
     if (pluginManifest) files.set(path, pluginManifest.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`));
   }
-  for (const path of ["integrations/hermes/plugin.yaml", "integrations/openclaw/plugin.yaml"]) {
-    const pluginManifest = files.get(path);
-    if (pluginManifest) files.set(path, pluginManifest.replace(/^(version:\s*)[^\r\n]+$/m, `$1${version}`));
-  }
+  const openClawPath = "integrations/openclaw/plugin.yaml";
+  const openClawManifest = files.get(openClawPath);
+  if (openClawManifest) files.set(openClawPath, openClawManifest.replace(/^(version:\s*)[^\r\n]+$/m, `$1${version}`));
   if (version !== state.version) {
     for (const extra of ["src/types.ts", "src/functions/export-import.ts", "CHANGELOG.md"]) {
       if (!files.has(extra)) files.set(extra, read(extra));
@@ -436,7 +435,15 @@ function main(): void {
   original.set(metaPath, read(metaPath));
   original.set(changelogPath, read(changelogPath));
   const meta = { ...JSON.parse(read(metaPath)), ...sourceMeta(nextState) };
-  const releases = parseChangelog(files.get("CHANGELOG.md") ?? read("CHANGELOG.md")).slice(0, 12);
+  const changelog = files.get("CHANGELOG.md") ?? read("CHANGELOG.md");
+  const releases = parseChangelog(changelog).slice(0, 12);
+  const readme = files.get("README.md");
+  const anchor = releaseAnchor(changelog, version);
+  if (readme && releases[0]?.version === version && anchor) {
+    files.set("README.md", readme
+      .replace(/^### What's new in \d+\.\d+\.\d+$/m, `### What's new in ${version}`)
+      .replace(/\[Upgrade notes and changes\]\(CHANGELOG\.md#[^)]+\)/, `[Upgrade notes and changes](CHANGELOG.md#${anchor})`));
+  }
   files.set(metaPath, JSON.stringify(meta, null, 2) + "\n");
   files.set(changelogPath, JSON.stringify(releases, null, 2) + "\n");
 

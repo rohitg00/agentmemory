@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { SearchIndex } from "../src/state/search-index.js";
 import { segmentCjk } from "../src/state/cjk-segmenter.js";
 import type { CompressedObservation } from "../src/types.js";
@@ -253,6 +253,50 @@ describe("SearchIndex", () => {
     expect(SearchIndex.deserialize(index.serialize()).search("port", 21)).toEqual(hits);
   });
 
+  it("does not enumerate the vocabulary again after a single edit", () => {
+    index.add(makeObs({ title: "configparser" }));
+    expect(index.search("configp")).toHaveLength(1);
+    const keys = vi.spyOn(index["invertedIndex"], "keys");
+    try {
+      index.add(makeObs({ title: "configloader" }));
+      expect(index.search("configp")).toHaveLength(0);
+      expect(index.search("configl")).toHaveLength(1);
+      expect(keys).not.toHaveBeenCalled();
+    } finally {
+      keys.mockRestore();
+    }
+  });
+
+  it("keeps prefix ranking and scope identical to a rebuilt index across page splits and deletions", () => {
+    const add = (i: number) => {
+      const title = "zzprefix" + String((i * 509) % 1201).padStart(4, "0");
+      index.add(makeObs({ id: "doc" + i, title }), "memory", i % 2 ? "ui" : "api");
+    };
+    const verify = (count: number) => {
+      const rebuilt = SearchIndex.deserialize(index.serialize());
+      const hits = index.search("zzprefix", 1500);
+      expect(hits).toHaveLength(count);
+      expect(hits).toEqual(rebuilt.search("zzprefix", 1500));
+      expect(index.search("zzprefix0", 17, "memory", index.scopeFilter("ui"))).toEqual(
+        rebuilt.search("zzprefix0", 17, "memory", rebuilt.scopeFilter("ui")),
+      );
+    };
+    for (let i = 0; i < 600; i++) add(i);
+    verify(600);
+    for (let i = 600; i < 1200; i++) add(i);
+    verify(1200);
+    for (let i = 0; i < 1000; i++) index.remove("doc" + i);
+    index.add(makeObs({ id: "doc1000", title: "replacement" }), "memory", "api");
+    verify(199);
+    const snapshot = SearchIndex.deserialize(index.serialize());
+    index.clear();
+    verify(0);
+    add(3);
+    verify(1);
+    index.restoreFrom(snapshot);
+    verify(199);
+  });
+
   it("scores partial terms by distinct matching documents across layers", () => {
     index.add(makeObs({ id: "a", narrative: "portico portrait" }), "memory");
     index.add(makeObs({ id: "b", narrative: "portrait garden" }), "memory");
@@ -330,9 +374,6 @@ describe("SearchIndex", () => {
     });
 
     it("cleans up empty posting lists and the prefix cache", () => {
-      // unique_concept_xyz appears only in obs_a. After removing obs_a,
-      // a prefix search for "unique_" must NOT surface it from the
-      // sortedTerms cache.
       index.add(
         makeObs({
           id: "obs_a",
@@ -340,7 +381,6 @@ describe("SearchIndex", () => {
         }),
       );
       index.add(makeObs({ id: "obs_b", title: "completely different" }));
-      // Prime the sortedTerms cache.
       expect(index.search("unique_")).toHaveLength(1);
 
       index.remove("obs_a");

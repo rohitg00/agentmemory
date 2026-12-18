@@ -48,6 +48,51 @@ describe("budgeted narrative passages", () => {
     expect(rows).toEqual(original);
   });
 
+  it("fits two complete linked sentences below the normal split threshold in either order", () => {
+    const first = note("worker", padding + "\nThe Quartz rollout uses River Review.\n" + padding);
+    const second = note("bot", padding + "\nDana signed on Friday.\n" + padding);
+    first.observation.title = "Quartz rollout";
+    second.observation.title = "River Review";
+    const query = "Who signed the Quartz rollout?";
+    for (const rows of [[first, second], [second, first]]) {
+      const response = pack([...rows, note("other", padding)], 200, query);
+      expect(response.results.map(r => r.narrative).sort()).toEqual([
+        "Dana signed on Friday.", "The Quartz rollout uses River Review.",
+      ]);
+      expect(response.results.every(r => r.content_truncated)).toBe(true);
+      expect(response.excluded_results.map(r => r.obsId)).toEqual(["other"]);
+      expect(pack(rows, response.tokens_used, query).results).toEqual(response.results);
+      expect(pack(rows, response.tokens_used - 1, query).results).toHaveLength(1);
+    }
+  });
+
+  it("keeps the primary preview if the second title is unrelated, nested or too costly", () => {
+    const first = note("owner", "Quartz rollout used River Reviews. " + padding);
+    first.observation.title = "Quartz rollout";
+    const query = "Who signed the Quartz rollout?";
+    const primary = pack([first], 200, query);
+    for (const title of ["Unrelated", "River Review", "Quartz", "Quartz rollout"]) {
+      const other = note("other", "Dana signed. " + padding);
+      other.observation.title = title;
+      expect(pack([first, other], 200, query).results).toEqual(primary.results);
+    }
+    const large = note("agent".repeat(200), "Dana signed.");
+    large.observation.title = "River Reviews";
+    expect(pack([first, large], 200, query).results).toEqual(primary.results);
+  });
+
+  it("keeps short notes intact while comparing two named sources", () => {
+    const first = note("owner", "Cedar closed on Monday.");
+    const second = note("worker", "Cobalt closed on Tuesday.\n" + padding);
+    first.observation.title = "Cedar";
+    second.observation.title = "Cobalt";
+    const page = pack([first, second], 200, "When did Cedar and Cobalt close?");
+    expect(page.results[0].content_truncated).toBeUndefined();
+    expect(page.results[1]).toMatchObject({ narrative: "Cobalt closed on Tuesday.", content_truncated: true });
+    expect(page.truncated).toBe(true);
+    expect(page.excluded_by_budget).toBe(0);
+  });
+
   it("keeps a distinctive decision visible when a matching writer label dominates the log", () => {
     const status = "Builder: archive queued.\nBUILDER: archive pending.\n".repeat(30);
     const decision = "Reviewer: Zephyr was approved on Tuesday.";

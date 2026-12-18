@@ -5,7 +5,7 @@ import { Footer } from "@/components/site/Footer";
 import { CHECKED_ON } from "@/lib/compare";
 import s from "./vs.module.css";
 
-export function ComparisonPage({ children }: { children: ReactNode }) {
+export function ComparisonPage({ children, checkedOn = CHECKED_ON }: { children: ReactNode; checkedOn?: string }) {
   return (
     <>
       <Nav />
@@ -16,7 +16,7 @@ export function ComparisonPage({ children }: { children: ReactNode }) {
             <div>
               <h2>Feature sources</h2>
               <p>Each feature links to the project or its documentation. We checked these sources on{" "}
-                <time dateTime={CHECKED_ON}>{new Date(CHECKED_ON).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" })}</time>.</p>
+                <time dateTime={checkedOn}>{new Date(checkedOn).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" })}</time>.</p>
             </div>
             <Link href="/benchmarks">Explore all eight AgentMemory benchmarks <span aria-hidden="true">→</span></Link>
           </aside>

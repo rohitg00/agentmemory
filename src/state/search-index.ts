@@ -47,12 +47,9 @@ function splitTokens(text: string, query: boolean): string[] {
           for (const part of segment.split("-")) out.push(part);
         }
       }
-    } else {
-      const token = query ? word : raw;
-      if (token.includes("-")) {
-        for (const part of token.split("-")) out.push(part);
-      } else out.push(token);
-    }
+    } else if (word.includes("-")) {
+      for (const part of word.split("-")) out.push(part);
+    } else out.push(word);
   }
   return out;
 }
@@ -63,10 +60,15 @@ const QUERY_STOP_WORDS = new Set(
     "have has had this that these those it its they them their we us our my me you your").split(" "),
 );
 
-export function queryKeywords(query: string): string[] {
+const QUESTION_FILLERS = new Set(
+  ("he she him his her hers himself herself themselves theirs ours yours " +
+    "there here with about many much").split(" "),
+);
+
+export function queryKeywords(query: string, minimumTokens = 4): string[] {
   const tokens = splitTokens(query, true)
     .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
-  if (tokens.length <= 3) return [];
+  if (tokens.length < minimumTokens) return [];
   return tokens.flatMap((token) => {
     if (/^[A-Z]{2,}$/.test(token)) return [token];
     return QUERY_STOP_WORDS.has(token.toLowerCase()) ? [] : [token];
@@ -78,12 +80,80 @@ export interface SearchIndexRevision {
   release(): void;
 }
 
+const PAGE_SIZE = 512;
+
+function lowerBound<T>(items: T[], before: (item: T) => boolean): number {
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (before(items[mid])) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Keep prefix iteration in lexical order (including ties in BM25 scores).
+// After the first query, a new term shifts at most one page of strings.
+class PrefixVocabulary {
+  private readonly pages: string[][] = [];
+
+  constructor(terms: Iterable<string>) {
+    const sorted = Array.from(terms).sort();
+    for (let i = 0; i < sorted.length; i += PAGE_SIZE) {
+      this.pages.push(sorted.slice(i, i + PAGE_SIZE));
+    }
+  }
+
+  private pageFor(term: string): number {
+    return lowerBound(this.pages, page => page[page.length - 1] < term);
+  }
+
+  add(term: string): void {
+    if (!this.pages.length) {
+      this.pages.push([term]);
+      return;
+    }
+    const i = Math.min(this.pageFor(term), this.pages.length - 1);
+    const page = this.pages[i];
+    page.splice(lowerBound(page, word => word < term), 0, term);
+    if (page.length > PAGE_SIZE) {
+      this.pages.splice(i + 1, 0, page.splice(PAGE_SIZE / 2));
+    }
+  }
+
+  remove(term: string): void {
+    const i = this.pageFor(term);
+    const page = this.pages[i];
+    page.splice(lowerBound(page, word => word < term), 1);
+    if (!page.length) {
+      this.pages.splice(i, 1);
+    } else if (i > 0 && this.pages[i - 1].length + page.length <= PAGE_SIZE / 2) {
+      this.pages[i - 1].push(...page);
+      this.pages.splice(i, 1);
+    }
+  }
+
+  *completions(prefix: string): Iterable<string> {
+    const first = this.pageFor(prefix);
+    for (let i = first; i < this.pages.length; i++) {
+      const page = this.pages[i];
+      const start = i === first ? lowerBound(page, word => word < prefix) : 0;
+      for (let j = start; j < page.length; j++) {
+        const word = page[j];
+        if (!word.startsWith(prefix)) return;
+        if (word !== prefix) yield word;
+      }
+    }
+  }
+}
+
 export class SearchIndex {
   private entries: Map<string, IndexEntry> = new Map();
   private invertedIndex: Map<string, Set<string>> = new Map();
   private docTermCounts: Map<string, Map<string, number>> = new Map();
   private totalDocLength = 0;
-  private sortedTerms: string[] | null = null;
+  private vocabulary?: PrefixVocabulary;
   private readonly pathsByName = new Map<string, string | Set<string>>();
   private legacyFileStems = false;
   private revisionGeneration: object = {};
@@ -121,12 +191,11 @@ export class SearchIndex {
     for (const term of termFreq.keys()) {
       if (!this.invertedIndex.has(term)) {
         this.invertedIndex.set(term, new Set());
+        this.vocabulary?.add(term);
         this.addPath(term);
       }
       this.invertedIndex.get(term)!.add(obs.id);
     }
-
-    this.sortedTerms = null;
   }
 
   watchRevision(id: string): SearchIndexRevision {
@@ -238,6 +307,7 @@ export class SearchIndex {
           postingList.delete(id);
           if (postingList.size === 0) {
             this.invertedIndex.delete(term);
+            this.vocabulary?.remove(term);
             const name = fileName(this.pathKey(term));
             const paths = this.pathsByName.get(name);
             if (paths === term || (paths instanceof Set && paths.delete(term) && !paths.size)) {
@@ -251,7 +321,6 @@ export class SearchIndex {
 
     this.totalDocLength = Math.max(0, this.totalDocLength - entry.termCount);
     this.entries.delete(id);
-    this.sortedTerms = null;
   }
 
   search(
@@ -260,7 +329,12 @@ export class SearchIndex {
     targetLayer: SearchLayer = "all",
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    const keywords = queryKeywords(query);
+    let keywords = queryKeywords(query);
+    // Restrict this to plain questions so quoted literals, paths and code retain their original terms.
+    if (keywords.length >= 3 && /^[\p{L}\p{M}\p{N}\s,]+[?？]$/u.test(query)) {
+      const focused = keywords.filter((term) => /^[A-Z]{2,}$/.test(term) || !QUESTION_FILLERS.has(term.toLowerCase()));
+      if (focused.length >= 2) keywords = focused;
+    }
     const terms = this.tokenize(keywords.length ? keywords.join(" ") : query);
     const results = this.searchTerms(terms, limit, targetLayer, accepts);
     return keywords.length === 1 && results.length === 0 && limit > 0
@@ -379,7 +453,7 @@ export class SearchIndex {
     this.legacyFileStems = false;
     this.docTermCounts.clear();
     this.totalDocLength = 0;
-    this.sortedTerms = null;
+    this.vocabulary = undefined;
   }
 
   restoreFrom(other: SearchIndex): void {
@@ -404,7 +478,7 @@ export class SearchIndex {
     this.legacyFileStems = other.legacyFileStems;
     this.pathsByName.clear();
     for (const term of this.invertedIndex.keys()) this.addPath(term);
-    this.sortedTerms = null;
+    this.vocabulary = undefined;
   }
 
   serialize(): string {
@@ -537,28 +611,7 @@ export class SearchIndex {
       // A matching path elsewhere must not suppress bare namespace prefixes.
       if (term.includes("/")) return;
     }
-    const sorted = this.getSortedTerms();
-    for (let i = this.lowerBound(sorted, term); i < sorted.length; i++) {
-      if (!sorted[i].startsWith(term)) break;
-      if (sorted[i] !== term) yield sorted[i];
-    }
-  }
-
-  private getSortedTerms(): string[] {
-    if (!this.sortedTerms) {
-      this.sortedTerms = Array.from(this.invertedIndex.keys()).sort();
-    }
-    return this.sortedTerms;
-  }
-
-  private lowerBound(arr: string[], target: string): number {
-    let lo = 0;
-    let hi = arr.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (arr[mid] < target) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
+    this.vocabulary ??= new PrefixVocabulary(this.invertedIndex.keys());
+    yield* this.vocabulary.completions(term);
   }
 }

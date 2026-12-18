@@ -1,4 +1,9 @@
 import { getEnvVar } from "../config.js";
+import { CompressOutputSchema, SummaryOutputSchema } from "../eval/schemas.js";
+import { parseCompressionXml } from "../prompts/compression-output.js";
+import { COMPRESSION_SYSTEM } from "../prompts/compression.js";
+import { parseRecoveredSummary, REDUCE_SYSTEM, SUMMARY_SYSTEM } from "../prompts/summary.js";
+import { scrubRecord } from "../functions/privacy.js";
 import type { MemoryProvider } from "../types.js";
 import {
   fetchWithTimeout,
@@ -28,6 +33,7 @@ type Choice = {
     refusal?: string | null;
     reasoning?: string;
     reasoning_content?: string;
+    reasoning_details?: unknown[];
   };
 };
 
@@ -60,6 +66,45 @@ function resolveReasoningEffort(): string | undefined {
   return undefined;
 }
 
+function includeReasoning(): boolean | undefined {
+  const value = getEnvVar("OPENROUTER_INCLUDE_REASONING")?.trim().toLowerCase();
+  if (!value) return undefined;
+  if (value === "true" || value === "1") return true;
+  if (value === "false" || value === "0") return false;
+  console.warn("[agentmemory] Ignoring OPENROUTER_INCLUDE_REASONING. Expected true, false, 1 or 0.");
+  return undefined;
+}
+
+// Some endpoints put the requested XML in a reasoning field. Never use
+// free-form reasoning, or extract a possible draft from surrounding prose.
+function recoverStructuredAnswer(choice: Choice | undefined, systemPrompt: string): string | undefined {
+  const message = choice?.message;
+  if (!message || message.content?.trim() || message.refusal ||
+      (choice.finish_reason != null && choice.finish_reason !== "stop")) return;
+  // Workflow compression also uses <summary>, but has its own format and retry policy.
+  const root = systemPrompt === SUMMARY_SYSTEM || systemPrompt === REDUCE_SYSTEM
+    ? "summary"
+    : systemPrompt.startsWith(COMPRESSION_SYSTEM) ? "observation" : undefined;
+  if (!root) return;
+  let invalidDraft = false;
+  for (const field of [message.reasoning, message.reasoning_content]) {
+    if (typeof field !== "string") continue;
+    const xml = field.trim();
+    if (!xml.startsWith(`<${root}>`)) continue;
+    const end = `</${root}>`;
+    if (!xml.endsWith(end) || xml.indexOf(end) !== xml.length - end.length) continue;
+    // A partial draft would stop the fallback chain before downstream validation.
+    const complete = root === "observation"
+      ? CompressOutputSchema.safeParse(scrubRecord(parseCompressionXml(xml))).success
+      : SummaryOutputSchema.safeParse(scrubRecord(parseRecoveredSummary(xml))).success;
+    if (complete) return xml;
+    invalidDraft = true;
+  }
+  // Let the next provider try first. At the end of the chain an empty result
+  // requests a corrective prompt without passing the draft to the caller.
+  if (invalidDraft && !llmFallbackPending()) return "";
+}
+
 export class OpenRouterProvider implements MemoryProvider {
   name: string;
   private apiKey: string;
@@ -69,6 +114,7 @@ export class OpenRouterProvider implements MemoryProvider {
   private isOpenRouter: boolean;
   private retryIncomplete: boolean;
   private reasoningEffort?: string;
+  private includeReasoning?: boolean;
 
   constructor(
     apiKey: string,
@@ -80,14 +126,15 @@ export class OpenRouterProvider implements MemoryProvider {
     this.model = model;
     this.maxTokens = maxTokens;
     this.baseUrl = baseUrl;
-    this.isOpenRouter = baseUrl.includes("openrouter");
+    this.isOpenRouter = new URL(baseUrl).hostname === "openrouter.ai";
     this.name = this.isOpenRouter ? "openrouter" : "gemini";
     const retrySetting = getEnvVar("OPENROUTER_RETRY_INCOMPLETE")?.trim().toLowerCase();
     this.retryIncomplete =
       this.isOpenRouter && retrySetting !== "false" && retrySetting !== "0";
-    this.reasoningEffort = this.isOpenRouter
-      ? resolveReasoningEffort()
-      : undefined;
+    if (this.isOpenRouter) {
+      this.reasoningEffort = resolveReasoningEffort();
+      this.includeReasoning = includeReasoning();
+    }
   }
 
   async compress(systemPrompt: string, userPrompt: string): Promise<string> {
@@ -103,12 +150,13 @@ export class OpenRouterProvider implements MemoryProvider {
     userPrompt: string,
   ): Promise<string> {
     const deadline = Date.now() + llmTimeoutBudgetMs();
-    const first = await this.request(
+    const { data: first, recovered } = await this.request(
       systemPrompt,
       userPrompt,
       this.maxTokens,
       deadline,
     );
+    if (recovered !== undefined) return recovered;
     const choice = first.choices?.[0];
     const partial = choice?.message?.content?.trim() ? choice.message.content : undefined;
     const retryBudget = this.retryBudgetFor(choice, partial);
@@ -131,12 +179,13 @@ export class OpenRouterProvider implements MemoryProvider {
         })}`,
       );
       try {
-        const second = await this.request(
+        const { data: second, recovered: retryAnswer } = await this.request(
           systemPrompt,
           userPrompt,
           retryBudget,
           retryDeadline,
         );
+        if (retryAnswer !== undefined) return retryAnswer || partial || "";
         if (!partial || this.improves(second.choices?.[0], partial)) {
           return this.extract(second, retryBudget);
         }
@@ -174,7 +223,7 @@ export class OpenRouterProvider implements MemoryProvider {
     userPrompt: string,
     maxTokens: number,
     deadline: number,
-  ): Promise<Completion> {
+  ): Promise<{ data: Completion; recovered: string | undefined }> {
     const body: Record<string, unknown> = {
       model: this.model,
       max_tokens: maxTokens,
@@ -183,8 +232,11 @@ export class OpenRouterProvider implements MemoryProvider {
         { role: "user", content: userPrompt },
       ],
     };
-    if (this.reasoningEffort) {
-      body.reasoning = { effort: this.reasoningEffort };
+    if (this.reasoningEffort || this.includeReasoning !== undefined) {
+      body.reasoning = {
+        ...(this.reasoningEffort && { effort: this.reasoningEffort }),
+        ...(this.includeReasoning !== undefined && { exclude: !this.includeReasoning }),
+      };
     }
 
     const response = await fetchWithTimeout(
@@ -208,7 +260,11 @@ export class OpenRouterProvider implements MemoryProvider {
       throw new Error(`${this.name} API error (${response.status}): ${text}`);
     }
 
-    return (await response.json()) as Completion;
+    const data = (await response.json()) as Completion;
+    const recovered = this.includeReasoning
+      ? recoverStructuredAnswer(data.choices?.[0], systemPrompt)
+      : undefined;
+    return { data, recovered };
   }
 
   private extract(data: Completion, maxTokens: number): string {
@@ -220,13 +276,13 @@ export class OpenRouterProvider implements MemoryProvider {
         `${this.name} response hit max_tokens (${maxTokens}) before any content. Raise MAX_TOKENS.`,
       );
     }
-    if (choice?.message?.reasoning?.trim() || choice?.message?.reasoning_content?.trim()) {
+    if (choice?.message?.reasoning || choice?.message?.reasoning_content || choice?.message?.reasoning_details?.length) {
       throw new Error(
         `${this.name} returned reasoning but no answer. Raise MAX_TOKENS or use a model that returns content.`,
       );
     }
     throw new Error(
-      `${this.name} returned unexpected response: ${JSON.stringify(data).slice(0, 200)}`,
+      `${this.name} returned unexpected response. Expected a non-empty message.content.`,
     );
   }
 }

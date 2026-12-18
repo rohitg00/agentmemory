@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Nav } from "@/components/site/Nav";
 import { GuideHeader } from "@/components/site/GuideHeader";
+import { Layers } from "@/components/site/Layers";
 import { Runtime } from "@/components/site/Runtime";
 import { ContextFunnel } from "@/components/site/ContextFunnel";
 import { Research } from "@/components/site/Research";
@@ -24,14 +25,15 @@ export default function Page() {
       <main id="top">
         <GuideHeader
           eyebrow="How it works"
-          title="Inside AgentMemory"
-          lede="With capture enabled, AgentMemory saves prompts, tool calls and a bounded copy of their output. Your next session can retrieve the parts relevant to its task."
+          title="How memory reaches your next session"
+          lede="Follow a tool call from capture to storage, then see how AgentMemory picks which details to return when space is tight."
         >
           <a href="#value">Recall <span aria-hidden="true">↓</span></a>
           <a href="#performance">Performance <span aria-hidden="true">↓</span></a>
           <a href="#research">Research <span aria-hidden="true">↓</span></a>
         </GuideHeader>
         <Runtime />
+        <Layers />
         <ContextFunnel />
         <Scale />
         <Research />

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerFlowCompressFunction } from "../src/functions/flow-compress.js";
 import { registerWorkingMemoryFunctions } from "../src/functions/working-memory.js";
 import { getSearchIndex } from "../src/functions/search.js";
+import { OpenRouterProvider } from "../src/providers/openrouter.js";
+import { FallbackChainProvider } from "../src/providers/fallback-chain.js";
 import type { Action, Memory } from "../src/types.js";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -33,7 +35,7 @@ function store(actions: Action[]) {
   return { kv, memories };
 }
 
-function flowCompress(actions: Action[], reply: string | (() => Promise<string>) = SUMMARY) {
+function flowCompress(actions: Action[], reply: string | ((system: string, user: string) => Promise<string>) = SUMMARY) {
   const s = store(actions);
   let handler!: (data: object) => Promise<Record<string, unknown>>;
   const sdk = { registerFunction: (_: string, fn: typeof handler) => { handler = fn; } };
@@ -45,6 +47,29 @@ function flowCompress(actions: Action[], reply: string | (() => Promise<string>)
 afterEach(() => getSearchIndex().clear());
 
 describe("mem::flow-compress", () => {
+  it.for([true, false])("preserves workflow fallback and retry with backup=%s", async (withBackup, { onTestFinished }) => {
+    vi.stubEnv("OPENROUTER_INCLUDE_REASONING", "true");
+    vi.stubEnv("OPENROUTER_RETRY_INCOMPLETE", "true");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const session = "<summary><title>Preferences</title><narrative>The editor now saves indentation settings.</narrative></summary>";
+    const first = { content: null, reasoning: withBackup ? session : "<summary><title>Draft</title></summary>" };
+    const fetch = vi.spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Unexpected provider request"))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: first, finish_reason: "stop" }] }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: SUMMARY }, finish_reason: "stop" }] }));
+    onTestFinished(() => fetch.mockRestore());
+    const primary = new OpenRouterProvider("fixture", "model", 4096, "https://openrouter.ai/api/v1/chat/completions");
+    const backup = vi.fn(async () => SUMMARY);
+    const chain = new FallbackChainProvider(withBackup
+      ? [primary, { name: "backup", compress: backup, summarize: backup }]
+      : [primary]);
+    const f = flowCompress([action("act_1")], (system, user) => chain.summarize(system, user));
+    expect(await f.call({ actionIds: ["act_1"] })).toMatchObject({ success: true });
+    expect(f.memories()[0].title).toBe("Quasar deploy pipeline");
+    expect(backup).toHaveBeenCalledTimes(withBackup ? 1 : 0);
+    expect(fetch).toHaveBeenCalledTimes(withBackup ? 1 : 2);
+  });
+
   it("indexes the memory so search finds it as soon as the call returns", async () => {
     const f = flowCompress([action("act_1")]);
     const result = await f.call({ actionIds: ["act_1"], agentId: " agent-x " });

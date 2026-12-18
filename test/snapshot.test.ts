@@ -156,7 +156,7 @@ describe("Snapshot Functions", () => {
 
     expect(result).toEqual({ success: false, error: "State read failed" });
     expect(writeFileSync).not.toHaveBeenCalled();
-    expect(gitCalls).not.toHaveBeenCalledWith(["add", "."]);
+    expect(gitCalls).not.toHaveBeenCalledWith(expect.arrayContaining(["add"]));
     expect(gitCalls).not.toHaveBeenCalledWith(expect.arrayContaining(["commit"]));
     expect(await kv.get(KV.observations("ses_1"), observation.id)).toEqual(observation);
 
