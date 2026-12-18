@@ -25,9 +25,31 @@ export function rexConfigPath(): string {
   return join(base, "rex", "init.lua");
 }
 
+// A string, a comment or a keyword that opens or closes a block. Strings and
+// comments are matched so that nothing inside one is taken for code.
+const LUA_TOKEN =
+  /(["'])(?:\\(?:\r\n|[\s\S])|(?!\1)[^\\\n])*\1|(?:--)?\[(=*)\[[\s\S]*?\]\2\]|--[^\n]*|\b(?:function|if|do|repeat|end|until|return)\b/g;
+
 function loadsPlugin(config: string): boolean {
-  const code = config.split("\n").filter((line) => !line.trimStart().startsWith("--")).join("\n");
+  const code = config.replace(LUA_TOKEN, (token) => (/^(\w+|"agentmemory"|'agentmemory')$/.test(token) ? token : ""));
   return /\brequire\s*[(,]?\s*["']agentmemory["']/.test(code);
+}
+
+// Lua allows a return outside every block only as a file's last statement.
+function finalReturn(config: string): number {
+  let depth = 0;
+  for (const { 0: token, index } of config.matchAll(LUA_TOKEN)) {
+    if (token === "return" && depth === 0) return index;
+    if (["function", "if", "do", "repeat"].includes(token)) depth++;
+    if (token === "end" || token === "until") depth--;
+  }
+  return -1;
+}
+
+function addLoader(config: string): string {
+  const at = finalReturn(config);
+  if (at === -1) return [config.trimEnd(), LOADER].filter(Boolean).join("\n\n");
+  return [config.slice(0, at).trimEnd(), `${LOADER}\n${config.slice(at)}`].filter(Boolean).join("\n\n");
 }
 
 export const adapter: ConnectAdapter = {
@@ -54,7 +76,7 @@ export const adapter: ConnectAdapter = {
       const bundle = prepareNativeBundle(
         join(nativePackageRoot(), "integrations", "rex", "agentmemory"), target, "rex-plugin", ["init.lua"], opts.force,
       );
-      const next = loadsPlugin(current) ? current : [current.trimEnd(), LOADER].filter(Boolean).join("\n\n");
+      const next = loadsPlugin(current) ? current : addLoader(current);
       if (!bundle.changed && next === current) {
         logAlreadyWired(this.displayName, path);
         return { kind: "already-wired", mutatedPath: path };

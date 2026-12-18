@@ -38,7 +38,7 @@ describe("connect: rex", () => {
     expect(read()).toBe(before);
   });
 
-  it("adds to an existing config, with a backup", async () => {
+  it("adds to the end of an existing config, with a backup", async () => {
     const mine = 'rex.bind("cmd+d", "pane.split")';
     write(mine);
     const { adapter } = await import("../src/cli/connect/rex.js");
@@ -46,6 +46,28 @@ describe("connect: rex", () => {
     expect(read().startsWith(`${mine}\n\n-- >>> agentmemory >>>\n`)).toBe(true);
     const backups = join(home, ".agentmemory", "backups");
     expect(readdirSync(backups).map((name) => readFileSync(join(backups, name), "utf8"))).toContain(mine);
+  });
+
+  it.each([
+    ["a plain return", 'rex.bind("cmd+d", "pane.split")', 'return require("mine")\n'],
+    ["a return after blocks that return", 'local function f(x)\n  if x then return 1 elseif y then return 2 else return 3 end\nend\nfor _ in pairs({}) do f() end\nrepeat local z = f() until z', "return f\n"],
+    ["a return after text that mentions one", 'local s = "end return" -- return\nlocal t = [[\nreturn\n]]', "return s\n"],
+    ["a return after a string continued over a CRLF line", 'local s = "first\\\r\nreturn"\r\nlocal t = 1', "return s\r\n"],
+    ["only a return", "", "return {}\n"],
+  ])("goes right before the final statement of a config with %s", async (_, before, last) => {
+    write([before, last].filter(Boolean).join("\n"));
+    const { adapter } = await import("../src/cli/connect/rex.js");
+    await adapter.install(options);
+    const lead = before ? `${before}\n\n` : "";
+    expect(read().startsWith(`${lead}-- >>> agentmemory >>>\n`)).toBe(true);
+    expect(read().endsWith(`-- <<< agentmemory <<<\n\n${last}`)).toBe(true);
+  });
+
+  it("goes at the end when only functions return", async () => {
+    write("rex.action{ run = function()\nreturn 1\nend }\n");
+    const { adapter } = await import("../src/cli/connect/rex.js");
+    await adapter.install(options);
+    expect(read().endsWith("-- <<< agentmemory <<<\n")).toBe(true);
   });
 
   it("updates the plugin without touching options set in the loader", async () => {
@@ -57,11 +79,25 @@ describe("connect: rex", () => {
     expect(existsSync(plugin())).toBe(true);
   });
 
-  it("loads the plugin again when its loader is commented out", async () => {
-    write('-- require("agentmemory").setup()\n');
+  it.each([
+    ["a line comment", '-- require("agentmemory").setup()\n'],
+    ["a comment after code", 'local x = 1 -- require("agentmemory").setup()\n'],
+    ["a block comment", '--[[\nrequire("agentmemory").setup()\n]]\n'],
+    ["a long string", 'local notes = [[\nrequire("agentmemory").setup()\n]]\n'],
+    ["a levelled block comment", '--[==[\nrequire("agentmemory").setup()\n]]\n]==]\n'],
+  ])("loads the plugin again when its loader is in %s", async (_, text) => {
+    write(text);
     const { adapter } = await import("../src/cli/connect/rex.js");
     await adapter.install(options);
     expect(read()).toContain('pcall(require, "agentmemory")');
+  });
+
+  it("finds a loader after a string that contains dashes", async () => {
+    const mine = `local pager = "git --no-pager"; require('agentmemory').setup()\n`;
+    write(mine);
+    const { adapter } = await import("../src/cli/connect/rex.js");
+    await adapter.install(options);
+    expect(read()).toBe(mine);
   });
 
   it("keeps an edited plugin unless forced", async () => {
