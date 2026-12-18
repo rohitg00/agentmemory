@@ -25,6 +25,7 @@ function runPi(url) {
       cwd: home,
       env: { ...env, AGENTMEMORY_URL: url },
       timeout: 60_000,
+      killSignal: "SIGKILL",
     }, (error, stdout, stderr) => done({ code: error ? error.code : 0, stdout, stderr }));
     child.stdin.on("error", () => {}); // Pi exits without reading when an extension fails to load.
     child.stdin.end('{"type":"get_commands"}\n');
@@ -46,7 +47,7 @@ try {
 
   received.length = 0;
   const remote = await runPi(`http://0.0.0.0:${port}`); // This server too, but not a loopback address.
-  assert.notEqual(remote.code, 0, "Pi loaded the extension with a remote HTTP server");
+  assert(remote.code > 0, "Pi did not refuse a remote HTTP server"); // A timeout has no exit code.
   assert.match(remote.stderr, /agentmemory: .*Use HTTPS/);
   assert.deepEqual(received, [], "The extension contacted a remote HTTP server");
   console.log("PASS packaged Pi extension: command, skills, session, credentials, HTTPS");

@@ -11,6 +11,7 @@ describe("release status", () => {
   it("publishes only the files of the release tag", () => {
     const commands = surfaces("1.2.3", "0.1.0").map(({ fix }: { fix: string }) => fix).filter((fix: string) => /npm publish|clawhub/.test(fix));
     expect(commands).toHaveLength(5);
+    for (const command of commands.filter((fix: string) => fix.includes("npm pack"))) expect(command).toContain("npm pack --pack-destination . ");
     for (const command of commands) expect(command).toMatch(/^git checkout v1\.2\.3 && ! git status --porcelain \| grep \. && /);
   });
 
@@ -24,7 +25,7 @@ describe("release status", () => {
 
   it("tests the MCP package with the main package that npm serves", () => {
     const mcp = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "@agentmemory/mcp")!.fix;
-    expect(mcp).toContain("npm pack @agentmemory/agentmemory@1.2.3 ./packages/mcp && npm run release:gate -- --only mcp --tarball ./agentmemory-agentmemory-1.2.3.tgz ");
+    expect(mcp).toContain("npm pack --pack-destination . @agentmemory/agentmemory@1.2.3 ./packages/mcp && npm run release:gate -- --only mcp --tarball ./agentmemory-agentmemory-1.2.3.tgz ");
   });
 
   it("separates a public catalog entry from one that waits in a pull request", async () => {
