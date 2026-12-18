@@ -1,5 +1,7 @@
 # Fly.io
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](../../docs/benchmarks/2026-12-15-retrieval.md) on HotpotQA and LoCoMo against archived peer runs.
+
 From the repository root, create the app and persistent volume, then deploy:
 
 ```bash

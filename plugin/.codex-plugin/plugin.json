@@ -1,6 +1,6 @@
 {
   "name": "agentmemory",
-  "version": "0.9.36",
+  "version": "0.9.37",
   "description": "Local persistent memory for coding agents. Recall decisions, resume sessions, learn from corrections, and manage memory with 18 skills and the tools enabled on your daemon. Optional capture through 6 Codex hooks.",
   "author": {
     "name": "Rohit Ghumare",

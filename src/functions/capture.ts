@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
 import type { CompressedObservation, HookPayload } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
@@ -16,6 +15,8 @@ import {
   captureEventScope as eventScope,
   type CompletedEvent,
 } from "../capture/event-record.js";
+import { CaptureVectors } from "../capture/vector-receipts.js";
+import { getEmbeddingProvider, getVectorIndex } from "./search.js";
 import { restoreIndexEntries } from "./observe.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
@@ -198,13 +199,20 @@ export interface CaptureController {
 export function registerCaptureFunctions(
   sdk: IIIClient,
   kv: StateKV,
-  options: { restPort?: number; durableAfterMs?: number } = {},
+  options: { restPort?: number; durableAfterMs?: number; secret?: string } = {},
 ): CaptureController {
   const policy = capturePolicy();
   const mark: SentMark = {
     bootId: randomBytes(12).toString("hex"),
     durableAfterMs: options.durableAfterMs ?? serverDurableAfterMs(),
   };
+  const dir = process.env.AGENTMEMORY_DATA_DIR;
+  const vectors = dir && options.secret ? getVectorIndex() : null;
+  if (dir && options.secret) {
+    const provider = vectors && kv.backend === "file" && spoolPolicy().enabled ? getEmbeddingProvider() : null;
+    const receipts = CaptureVectors.open(dir, options.secret, provider, mark.durableAfterMs);
+    if (vectors) vectors.captureVectors = receipts;
+  }
   const counters: CaptureStatus["sinceStart"] = {
     accepted: 0,
     completed: 0,
@@ -614,6 +622,7 @@ export function registerCaptureFunctions(
     },
     stop() {
       for (const t of timers.splice(0)) clearInterval(t);
+      vectors?.captureVectors?.close();
     },
   };
   activeController = controller;

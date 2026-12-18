@@ -1,5 +1,7 @@
 # Call AgentMemory from Python
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](../../docs/benchmarks/2026-12-15-retrieval.md) on HotpotQA and LoCoMo against archived peer runs.
+
 Use the Python iii SDK to call the running daemon's memory functions directly. If your process should also handle requests from other agents, see [registering Python, Go and Rust workers](../workers/).
 
 ## Run the examples

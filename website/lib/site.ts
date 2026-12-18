@@ -37,6 +37,7 @@ export const src = {
 };
 
 export const NAV = [
+  { label: "Agents", href: "/agents" },
   { label: "Use cases", href: "/use-cases" },
   { label: "How it works", href: "/how-it-works" },
   { label: "Benchmarks", href: "/benchmarks" },
@@ -87,11 +88,17 @@ export const AGENTS: Agent[] = [
   { name: "pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/pi`, support: "plugin", detail: "Install the Pi extension and skills, reload Pi and run /agentmemory-status to check capture and recall.", connect: "pi" },
   { name: "Oh My Pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/omp`, support: "plugin", detail: "Install the native extension and skills. Restart Oh My Pi and check capture and recall with /agentmemory-status.", connect: "omp" },
   {
-    name: "Orca", mcp: false, href: `${REPO_URL}/tree/main/integrations/orca`, support: "plugin",
-    detail: "Use the Orca sidebar to search, save and send project memories. Keep tool capture off for agents that already record their work.",
+    name: "Orca", logo: "/orca.png", href: `${REPO_URL}/tree/main/integrations/orca`, support: "plugin",
+    detail: "Give every agent Orca launches the memory tools, and search, save and send project memories from the sidebar. Keep tool capture off for agents that already record their work.",
     command: `orca plugin install ${REPO_URL}/tree/main/integrations/orca`,
-    setupNote: "Review the sidebar plugin permissions before approving the install.",
-    verification: "Open the AgentMemory sidebar in Orca. Save a test note for the current workspace, refresh and search for that note.",
+    setupNote: "Review the plugin's access before you approve it. If the server isn't running, open a local workspace and press Start agentmemory in the panel. With a Server URL other than the default, start that server yourself.",
+    verification: "Start a new agent in Orca and ask it to save a test memory. Refresh the AgentMemory panel and find it there, then start another agent and ask about it.",
+  },
+  {
+    name: "Rex", logo: "/rex.png", mcp: false, href: `${REPO_URL}/tree/main/integrations/rex`, support: "plugin", connect: "rex",
+    detail: "Search, save and paste project memories from Rex’s command palette, or continue one agent’s session in another. Connect each agent you run in Rex separately.",
+    setupNote: "Run rex config reload after connecting.",
+    verification: "In a Rex terminal, run rex do agentmemory_status --json. Check the project name and the memory counts.",
   },
   { name: "OpenHuman", logo: "https://github.com/tinyhumansai.png", href: "https://github.com/tinyhumansai/openhuman", support: "rest", detail: "Call the local REST API from your OpenHuman integration. Keep the server secret in the client environment." },
   {

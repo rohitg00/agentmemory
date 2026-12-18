@@ -1,3 +1,4 @@
+import { Check } from "typebox/schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/mcp/transport.js", () => ({
@@ -49,6 +50,58 @@ afterEach(() => {
 });
 
 describe("recall request boundaries", () => {
+  it("preserves an oversized request through REST and MCP and counts the cap in offline evidence", async () => {
+    const response = { evidence: [], applied_limit: 100 };
+    const { call, trigger } = endpoints(response);
+    const args = { query: "policy", limit: 500, format: "evidence", token_budget: 48, targetLayer: "memory" };
+    expect((await call("api::search", args)).body).toEqual(response);
+    expect(trigger).toHaveBeenLastCalledWith({ function_id: "mem::search", payload: args });
+    const mcp = await call("mcp::tools::call", { name: "memory_recall", arguments: args });
+    expect(JSON.parse(mcp.body.content[0].text)).toEqual(response);
+    expect(trigger).toHaveBeenLastCalledWith({ function_id: "mem::search", payload: args });
+    setLivezProbe(async () => ({ ok: true }));
+    const fetch = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json(response));
+    vi.stubGlobal("fetch", fetch);
+    const proxy = await handleToolCall("memory_recall", args);
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual(args);
+    expect(JSON.parse(proxy.content[0].text)).toEqual(response);
+    resetHandleForTests();
+    setLivezProbe(async () => ({ ok: false }));
+    const offline = await handleToolCall("memory_recall", args, new InMemoryKV());
+    expect(JSON.parse(offline.content[0].text)).toEqual(response);
+    expect(Buffer.byteLength(offline.content[0].text)).toBeLessThanOrEqual(48);
+  });
+
+  it("sends evidence as compact JSON through both MCP transports and preserves the budget", async () => {
+    const response = { evidence: [["mem_policy", 12, "Use hard links."]] };
+    const wire = JSON.stringify(response);
+    const { call, trigger } = endpoints(response);
+    const args = { query: "policy", limit: 5, format: "evidence", token_budget: 128, targetLayer: "memory" };
+    expect((await call("api::search", args)).body).toEqual(response);
+    expect(trigger).toHaveBeenLastCalledWith({ function_id: "mem::search", payload: args });
+    const mcp = await call("mcp::tools::call", { name: "memory_recall", arguments: args });
+    expect(mcp.body.content[0].text).toBe(wire);
+    expect(trigger).toHaveBeenLastCalledWith({ function_id: "mem::search", payload: args });
+    setLivezProbe(async () => ({ ok: true, status: 200, statusText: "OK" }));
+    const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toEqual(args);
+      return new Response(wire, { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    expect((await handleToolCall("memory_recall", args)).content[0].text).toBe(wire);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([47, Number.MAX_SAFE_INTEGER + 1])("rejects an invalid evidence budget of %s at each boundary", async budget => {
+    const { call, trigger } = endpoints();
+    const args = { query: "policy", format: "evidence", token_budget: budget };
+    expect((await call("api::search", args)).status_code).toBe(400);
+    expect((await call("mcp::tools::call", { name: "memory_recall", arguments: args })).status_code).toBe(400);
+    expect(trigger).not.toHaveBeenCalled();
+    setLivezProbe(async () => ({ ok: false, status: 0, statusText: "offline" }));
+    await expect(handleToolCall("memory_recall", args, new InMemoryKV())).rejects.toThrow("token_budget");
+  });
+
   it.each(["project", "agentId"])("rejects malformed %s filters instead of broadening REST recall", async (field) => {
     const { call, trigger } = endpoints();
     for (const name of ["api::search", "api::smart-search"]) {
@@ -93,6 +146,16 @@ describe("recall request boundaries", () => {
       query: undefined, expandIds: ["mem_first", "mem_second", { obsId: "obs_third", sessionId: "ses_one" }],
       targetLayer: "memory", project: "/alpha", agentId: "agent-a", includeLessons: false,
     }) });
+  });
+
+  it("advertises both legacy ID lists and session-qualified evidence references", () => {
+    const { inputSchema } = getAllTools().find(entry => entry.name === "memory_smart_search")!;
+    for (const expandIds of ["mem_first,obs_second", ["mem_first", { obsId: "obs_second", sessionId: "ses_two" }], [{ obsId: "obs_second" }]]) {
+      expect(Check(inputSchema, { expandIds })).toBe(true);
+    }
+    for (const expandIds of [[{ sessionId: "ses_two" }], [{ obsId: "obs_second", sessionId: 2 }], [123]]) {
+      expect(Check(inputSchema, { expandIds })).toBe(false);
+    }
   });
 
   it.each(["memory_recall", "memory_smart_search"])("advertises the exact layer enum for %s", (name) => {
@@ -190,6 +253,11 @@ describe("standalone recall boundaries", () => {
     const saved = JSON.parse((await handleToolCall("memory_save", {
       content: "context selected memory", project: "/alpha", agentId: "agent-a",
     }, kv)).content[0].text).saved;
+    vi.stubEnv("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "");
+    const packet = await handleToolCall("memory_recall", {
+      query: "context", project: "/alpha", agentId: "agent-a", format: "evidence", token_budget: 128,
+    }, kv);
+    expect(packet.content[0].text).toBe(JSON.stringify({ evidence: [[saved, 0, "context selected memory"]] }));
     for (const tool of ["memory_recall", "memory_smart_search"]) {
       const args = { query: "context", project: "/alpha", agentId: "agent-a", limit: 1, targetLayer: "memory" };
       const result = JSON.parse((await handleToolCall(tool, args, kv)).content[0].text);

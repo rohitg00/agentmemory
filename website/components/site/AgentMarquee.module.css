@@ -1,6 +1,6 @@
 .strip {
   overflow: clip;
-  padding: var(--s-6) 0 var(--s-5);
+  padding: 28px 0 20px;
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
@@ -10,7 +10,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--s-4);
-  margin-bottom: var(--s-5);
+  margin-bottom: 14px;
 }
 
 .label {
@@ -28,16 +28,39 @@
   transition: text-decoration-color var(--dur-1) ease;
 }
 
-.row {
+.rail {
   display: flex;
-  gap: var(--s-6);
+  overflow: clip;
+}
+
+.row {
+  --spacing: var(--s-6);
+  display: flex;
+  gap: var(--spacing);
+  min-width: 0;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--line-2) transparent;
   list-style: none;
-  padding: 4px 0 10px;
+  padding: 4px var(--spacing) 6px 0;
   margin: 0;
+}
+
+.row[aria-hidden=true] { display: none; }
+
+@keyframes glide { to { transform: translateX(-100%); } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .rail:not(:has(:focus-visible)) .row {
+    display: flex;
+    flex: none;
+    overflow: visible;
+    animation: glide 92s linear infinite;
+  }
+  .rail:has(:focus-visible) { overflow: visible; }
+  .rail:active .row,
+  :global(#top:has(#pause-motion:checked)) .rail .row { animation-play-state: paused; }
 }
 
 .item {
@@ -45,6 +68,7 @@
   align-items: center;
   gap: 10px;
   white-space: nowrap;
+  min-height: 44px;
 }
 
 .tile {
@@ -74,19 +98,15 @@
   color: var(--muted);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .row { animation: slide 4s ease-out; }
-  @keyframes slide {
-    from { transform: translateX(6rem); }
-  }
-}
-
 @media (hover: hover) and (pointer: fine) {
+  .rail:hover .row { animation-play-state: paused; }
+  .item:hover .logo, .item:focus-visible .logo { filter: none; }
+  .item:hover .name { color: var(--ink); }
   .all:hover { text-decoration-color: var(--ink); }
 }
 
 @media (max-width: 520px) {
   .head { flex-wrap: wrap; gap: 6px 12px; }
   .all { padding-block: 5px; }
-  .row { gap: var(--s-5); }
+  .row { --spacing: var(--s-5); }
 }

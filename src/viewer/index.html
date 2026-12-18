@@ -7923,7 +7923,7 @@
 
     function workerRowHtml(w) {
       var status = w.status || 'unknown';
-      var statusClass = status === 'running' || status === 'connected' ? 'running' :
+      var statusClass = status === 'running' || status === 'connected' || status === 'available' ? 'running' :
         status === 'starting' || status === 'reconnecting' ? 'starting' :
         ['stopped', 'disconnected', 'failed', 'error'].indexOf(status) !== -1 ? 'stopped' : 'unknown';
       var badge = statusClass === 'running' ? 'badge-green' : statusClass === 'starting' ? 'badge-yellow' : statusClass === 'stopped' ? 'badge-red' : 'badge-muted';

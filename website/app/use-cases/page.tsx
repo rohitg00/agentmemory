@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Nav } from "@/components/site/Nav";
 import { GuideHeader } from "@/components/site/GuideHeader";
+import { InfraTiles } from "@/components/site/InfraTiles";
 import { UseCases } from "@/components/site/UseCases";
 import { InTheWild } from "@/components/site/InTheWild";
 import { Install } from "@/components/site/Install";
@@ -22,13 +23,15 @@ export default function Page() {
       <main id="top">
         <GuideHeader
           eyebrow="Use cases"
-          title="Memory at work"
-          lede="Follow a login fix from Claude Code to Grok Build or Codex. Switch examples to see how a new session picks up a task, a project rule or a past decision."
+          illustration="relay"
+          title="Take a fix from one agent to the next"
+          lede="Claude Code fixed a login bug yesterday. Today, ask Grok Build or Codex what happened. Try the same handoff with a project rule or a past decision."
         >
           <a href="#wild">User feedback <span aria-hidden="true">↓</span></a>
           <a href="/agents">Connect your agent <span aria-hidden="true">→</span></a>
         </GuideHeader>
         <UseCases />
+        <InfraTiles />
         <InTheWild />
         <Install />
       </main>

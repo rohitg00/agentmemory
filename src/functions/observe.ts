@@ -14,7 +14,7 @@ import { getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
-import { getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
+import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { safeAudit } from "./audit.js";
 import { getAgentId } from "../config.js";
@@ -123,6 +123,25 @@ export function extractImage(d: unknown): string | undefined {
   return undefined;
 }
 
+async function indexCapture(obs: CompressedObservation): Promise<void> {
+  const vectors = getVectorIndex();
+  if (vectors?.captureVectors?.restore(vectors, obs, getEmbeddingProvider())) {
+    scheduleIndexSave();
+    return;
+  }
+  const receipts = vectors?.captureVectors;
+  await vectorIndexAddGuarded(
+    obs.id, obs.sessionId, observationEmbedText(obs),
+    { kind: "synthetic", logId: obs.id },
+    vectors && receipts ? async (embedding, isCurrent) => {
+      if (!isCurrent()) return false;
+      vectors.add(obs.id, obs.sessionId, embedding);
+      await receipts.save(obs, getEmbeddingProvider(), embedding);
+      return true;
+    } : undefined,
+  );
+}
+
 export async function restoreIndexEntries(obs: CompressedObservation): Promise<void> {
   if (typeof obs.title !== "string" || !obs.sessionId) return;
   const search = getSearchIndex();
@@ -132,10 +151,7 @@ export async function restoreIndexEntries(obs: CompressedObservation): Promise<v
   }
   const vectors = getVectorIndex();
   if (vectors && !vectors.has(obs.id)) {
-    await vectorIndexAddGuarded(obs.id, obs.sessionId, observationEmbedText(obs), {
-      kind: "synthetic",
-      logId: obs.id,
-    });
+    await indexCapture(obs);
   }
 }
 
@@ -501,12 +517,7 @@ export function registerObserveFunction(
 
         getSearchIndex().add(synthetic);
         scheduleIndexSave();
-        await vectorIndexAddGuarded(
-          synthetic.id,
-          synthetic.sessionId,
-          observationEmbedText(synthetic),
-          { kind: "synthetic", logId: synthetic.id },
-        );
+        await indexCapture(synthetic);
         emitLiveEvent({
           id: `compressed-${obsId}`,
           type: "compressed_observation",

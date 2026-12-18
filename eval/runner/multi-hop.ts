@@ -52,9 +52,12 @@ export function rankBridges(question: string, articles: Article[], cosine: numbe
     const name = phrase((title ?? "").split(" (")[0]);
     const named = name.length >= 4 && query.includes(name);
     const seed = (dense[i] + cross[i] + Number(named)) / 2;
-    return { id, i, name, named, seed, partner: -1, score: articles.length === 1 ? seed : -Infinity };
+    const terms = name.trim().split(" ").filter(t => t.length >= 4 && !stop.has(t) && !query.includes(" " + t + " "))
+      .slice(0, 12).map(t => " " + t + " ");
+    return { id, i, name, named, terms, seed, partner: -1, score: articles.length === 1 ? seed : -Infinity };
   });
 
+  const twoNamed = new Set(rows.filter(row => row.named).map(row => row.name)).size >= 2;
   // Score each pair once. A document with many links gets only its strongest partner.
   for (const a of rows) {
     for (let j = a.i + 1; j < rows.length; j++) {
@@ -63,7 +66,11 @@ export function rankBridges(question: string, articles: Article[], cosine: numbe
       const distinct = a.named && b.named ? (overlap ? -0.5 : 0.25) : 0;
       const link = a.name === b.name ? 0
         : Math.max(titleLink(query, texts[a.i], b.name), titleLink(query, texts[j], a.name));
-      const score = a.seed + b.seed + 2 * coverage(texts[a.i], texts[j]) + link + distinct;
+      // A surname or a shortened project name can connect the second source.
+      // Count it once per pair and only when the question leaves a subject unnamed.
+      const shared = !twoNamed && a.name !== b.name &&
+        (a.terms.some(t => texts[j].includes(t)) || b.terms.some(t => texts[a.i].includes(t)));
+      const score = a.seed + b.seed + 2 * coverage(texts[a.i], texts[j]) + link + distinct + 0.25 * Number(shared);
       if (score > a.score) { a.score = score; a.partner = j; }
       if (score > b.score) { b.score = score; b.partner = a.i; }
     }
@@ -148,6 +155,17 @@ function sentences({ content, title }: Article, names: string[]) {
   return spans;
 }
 
+function uniqueDetails(query: string, subjects: string, lines: string[]) {
+  const details = new Set<number>();
+  for (const term of new Set(query.trim().split(" ").slice(0, 128))) {
+    const word = " " + term + " ";
+    if (!term || stop.has(term) || subjects.includes(word)) continue;
+    const first = lines.findIndex(line => line.includes(word));
+    if (first >= 0 && !lines.some((line, i) => i > first && line.includes(word))) details.add(first);
+  }
+  return details;
+}
+
 export async function scoreSentences(question: string, ranked: RankedArticle[], score = scorePairs) {
   const sources = ranked.slice(0, 12);
   const names = new Set(sources.flatMap(({ article }) => {
@@ -179,18 +197,22 @@ export async function scoreSentences(question: string, ranked: RankedArticle[], 
     sentences(row.article, knownNames).map(({ start, end }, index) => {
       const text = row.article.content.slice(start, end);
       const input = row.article.title ? row.article.title + "\n" + text : text;
-      return { row, rank, start, end, text, input, index };
+      return { row, rank, start, end, text, input, index, line: phrase(text) };
     }));
   if (!entries.length) return [];
   const logits = await score(question, entries.map(e => e.input), 192);
   if (logits.length !== entries.length || !logits.every(Number.isFinite)) throw new Error("Invalid sentence scores");
   const peaks = ranked.map(() => -Infinity);
   entries.forEach(({ rank }, i) => { peaks[rank] = Math.max(peaks[rank], logits[i]); });
-  return entries.map(({ row, rank, start, end, text, index }, i): Candidate => {
-    const line = phrase(text);
+  // The leading pair comes first in entries. Protect a clue that appears in only
+  // one of its sentences without letting one subject dominate a comparison.
+  const followLink = sources.length >= 2 && pair.length < 2;
+  const details = followLink ? uniqueDetails(query, exclude, entries.filter(e => e.rank < 2).map(e => e.line)) : undefined;
+  return entries.map(({ row, rank, start, end, text, index, line }, i): Candidate => {
     const compare = pair.length === 2 && pair.includes(row.name);
-    const forward = row.partner && row.partner.length >= 5 && line.includes(row.partner)
-      && !(compare && query.includes(row.partner));
+    const partner = row.partner;
+    const forward = partner && partner.length >= 5 && line.includes(partner) && !(compare && query.includes(partner));
+    const connector = followLink && rank < 2 && forward && !query.includes(partner);
     const reverse = index === 0 && row.inbound;
     const bridge = mentioned.includes(row.name) && unmentioned.some(n => line.includes(n));
     const title = identities[rank];
@@ -200,6 +222,7 @@ export async function scoreSentences(question: string, ranked: RankedArticle[], 
     const detail = row.coverage(line, "", row.name, compare ? exclude : "");
     const value = Number(rank < 2) - Number(duplicate) + 3 * (row.score - ranked[0].score)
       + (lead + 2 * detail) * (compare ? 2 : 1) + 1 / (index + 1)
+      + Number(!!connector) + 2 * Number(details?.has(i) ?? false)
       + Number(!!forward) + Number(!!reverse) + 0.5 * Number(bridge) + 0.25 * (logits[i] - peaks[rank]);
     return { id: row.id, title: row.article.title, start, end, text, rank, score: value };
   }).sort((a, b) => b.score - a.score);

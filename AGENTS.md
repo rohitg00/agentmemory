@@ -24,7 +24,9 @@ agentmemory is a persistent memory system for AI coding agents, built on iii-eng
 1. `src/triggers/api.ts` — endpoint registration
 2. Run `npm run docs:sync` — it regenerates `website/public/openapi.json` from the route registrations (`scripts/openapi.ts`)
 
-**When bumping version, change only `package.json`.** `npm run docs:sync` carries the new version into `src/version.ts`, the `src/types.ts` ExportData union, the `supportedVersions` set in `src/functions/export-import.ts`, every plugin and package manifest that shared the old version, the deploy templates, the AGENTS.md stats heading, and CHANGELOG.md (the Unreleased section becomes the new version with today's date, plus its compare link).
+**When bumping version, change only `package.json`.** `npm run docs:sync` carries the new version into `src/version.ts`, the `src/types.ts` ExportData union, the `supportedVersions` set in `src/functions/export-import.ts`, the plugin and package manifests released with the daemon, the deploy templates, the AGENTS.md stats heading, and CHANGELOG.md (the Unreleased section becomes the new version with today's date, plus its compare link).
+
+The Hermes provider has its own version in `integrations/hermes/plugin.yaml`. Bump it only for changes to the provider or its installation contract. A compatible daemon release needs no Hermes catalog update. Keep the catalog pinned to a reviewed provider commit.
 
 **When adding new KV scopes:**
 1. `src/state/schema.ts` — add to the KV object
@@ -102,13 +104,13 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 
 ## Testing
 
-- Before every commit run, in order: `npm run build`, `npm run skills:gen`, `npm run docs:sync`, `npm run skills:check`, `npm test` (6,100+ tests). Commit anything the generators changed. CI runs the same build, skills check, docs check and tests.
+- Before every commit run, in order: `npm run build`, `npm run skills:gen`, `npm run docs:sync`, `npm run skills:check`, `npm test` (6,400+ tests). Commit anything the generators changed. CI runs the same build, skills check, docs check and tests.
 - Before any npm publish: `npm run release:gate` must pass. It installs the packed tarballs into a clean home and runs capture, recovery, restart, export/import, MCP and status checks against the installed CLI (see CONTRIBUTING.md, Release process)
 - Mock pattern: `vi.mock("iii-sdk")` with mock `sdk.trigger`, `kv.get/set/list`
 - Test files go in `test/` with `.test.ts` extension
 - Follow existing patterns in `test/crystallize.test.ts` for function tests
 
-## Current Stats (v0.9.36)
+## Current Stats (v0.9.37)
 
 - The personal registry contains 54 MCP tools. The daemon advertises 48 tools by default. Set `AGENTMEMORY_SLOTS=true` to include slots. `AGENTMEMORY_TOOLS=core` selects 9 essentials.
 - The separate workspace connection has 14 workspace tools for private and team records and scheduled jobs. See [workspaces](docs/workspaces.md).
@@ -116,4 +118,4 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 - 6 MCP resources, 3 MCP prompts
 - 12 hooks, 18 skills
 - 328 iii functions
-- 6,100+ tests
+- 6,400+ tests

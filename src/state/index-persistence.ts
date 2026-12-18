@@ -98,6 +98,7 @@ export interface VectorCountShortfall {
 
 export interface IndexPersistenceStatus {
   saveIntervalMs: number;
+  hasVectorCheckpoint?: boolean;
   firstCheckpointPending?: boolean;
   nextSaveAt?: string | null;
   saving: boolean;
@@ -283,6 +284,7 @@ export class IndexPersistence {
   status(): IndexPersistenceStatus {
     return {
       saveIntervalMs: this.saveIntervalMs,
+      hasVectorCheckpoint: this.hasVectorCheckpoint,
       firstCheckpointPending: Boolean(this.vector && !this.hasVectorCheckpoint && (this.vector.pendingChanges > 0 || this.running)),
       nextSaveAt: this.nextSaveAt === null ? null : new Date(this.nextSaveAt).toISOString(),
       saving: this.running !== null,
@@ -325,10 +327,9 @@ export class IndexPersistence {
         }
         const id = row.id!;
         if (row.t === 1) {
-          if (vector.has(id)) {
-            vector.remove(id);
-            result.removed++;
-          }
+          if (vector.has(id)) result.removed++;
+          // A capture receipt may survive without a checkpointed vector.
+          vector.remove(id);
           continue;
         }
         let embedding: Float32Array;

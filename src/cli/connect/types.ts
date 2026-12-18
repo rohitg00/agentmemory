@@ -16,7 +16,8 @@ export type AutoCapture =
   | "built-in"
   | "with-hooks"
   | "plugin"
-  | "plugin-or-with-hooks";
+  | "plugin-or-with-hooks"
+  | "by-agent";
 
 export type ConnectAdapter = {
   name: string;

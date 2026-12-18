@@ -1,5 +1,7 @@
 # AgentMemory for Oh My Pi
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs.
+
 Native project recall, automatic capture and memory tools for Oh My Pi (OMP). Tested with OMP 18.12.6. The extension is included in `@agentmemory/agentmemory`; no separate npm package is required.
 
 ## Install

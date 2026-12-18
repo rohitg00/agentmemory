@@ -74,6 +74,8 @@ jobs:
       - if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
         run: npm run docs:check
       - if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
+        run: npm run typecheck
+      - if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
         run: npm run typecheck:hooks
       - run: npx tsc --noEmit --project tsconfig.eval.json
       - run: npm test

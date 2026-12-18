@@ -14,7 +14,7 @@ export type Counts = { project: number | null; all: number | null }
 
 export type ServerStatus =
   | { state: 'connected'; url: string; viewerUrl: string; project: string | null; version: string | null; counts: Counts; degraded: boolean }
-  | { state: 'unauthorized' | 'unreachable' | 'refused'; url: string; viewerUrl: string; project: string | null; message: string }
+  | { state: 'unauthorized' | 'unreachable' | 'refused'; url: string; viewerUrl: string; project: string | null; message: string; startable: boolean }
 
 export type ListAnswer = { items: MemoryItem[]; project: string | null; error: string | null }
 
@@ -32,5 +32,6 @@ declare module 'orca' {
     'memory.sendToAgent': { input: { terminalId: string; text: string }; output: Done }
     'memory.openFile': { input: { path: string }; output: Done }
     'memory.openViewer': { output: Done }
+    'memory.startServer': { output: Done }
   }
 }

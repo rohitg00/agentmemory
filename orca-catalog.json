@@ -1,0 +1,108 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-catalog.v2.schema.json",
+  "catalogVersion": 2,
+  "name": "agentmemory",
+  "owner": "rohitg00",
+  "plugins": [
+    {
+      "id": "rohitg00.agentmemory",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/rohitg00/agentmemory.git",
+        "ref": "main",
+        "path": "integrations/orca"
+      },
+      "description": "Persistent memory for the coding agents you run in Orca. Every agent Orca launches gets agentmemory's MCP tools, and a sidebar panel lets you browse, search and save memories or send one to an agent.",
+      "categories": [
+        "panels",
+        "commands",
+        "integrations"
+      ],
+      "releases": [
+        {
+          "version": "0.2.0",
+          "commit": "d0283c2065c6b192dbe34692d6185344ed1b0e95",
+          "contentHash": "27b0e15dbee6133a17b24deee386f5b6d459b04e51fc9eb6952d06b48745484d",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.276",
+          "name": "agentmemory",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "agentmemory"
+            },
+            {
+              "kind": "commands",
+              "name": "agentmemory: Open viewer"
+            },
+            {
+              "kind": "commands",
+              "name": "agentmemory: Refresh status"
+            },
+            {
+              "kind": "events",
+              "name": "workspace.changed"
+            },
+            {
+              "kind": "hooks",
+              "name": "agent.launch.before"
+            },
+            {
+              "kind": "hooks",
+              "name": "agent.tool.after"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "agentmemory"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "agentmemory",
+              "detail": "npx -y @agentmemory/mcp"
+            }
+          ],
+          "capabilities": [
+            "settings:own",
+            "workspace:read",
+            "workspace:write",
+            "agent:read",
+            "terminal:send",
+            "notifications:show"
+          ],
+          "images": {
+            "icon": {
+              "path": "integrations/orca/images/icon.png",
+              "alt": "agentmemory",
+              "sha256": "6b519b9b498f71af29cfa5745151c897426dfcb76ad1947af28a4de9756c9160",
+              "width": 400,
+              "height": 400
+            },
+            "cover": {
+              "path": "integrations/orca/images/cover.png",
+              "alt": "The agentmemory panel in Orca listing the latest memories of the storefront project",
+              "sha256": "3fffa924d050913ed5ca60a66b95f6d818dc2fe75978aad211c988c804a47d6e",
+              "width": 1600,
+              "height": 1000
+            },
+            "screenshots": [
+              {
+                "path": "integrations/orca/images/chat.png",
+                "alt": "A Claude chat in Orca answering from agentmemory, beside the agentmemory panel",
+                "sha256": "7a44e84fd2931ce8be5b93a54933844c9b55f012896c4f126a2012b75d001637",
+                "width": 1679,
+                "height": 1049
+              },
+              {
+                "path": "integrations/orca/images/memory.png",
+                "alt": "The agentmemory panel with one memory open, showing its file and the Send to agent button",
+                "sha256": "15b22c7c691b2dee093d111a5020d1899d0d12840289332a8d224155c36f01a5",
+                "width": 1679,
+                "height": 1049
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

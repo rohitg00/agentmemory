@@ -68,7 +68,7 @@ function mdEscape(s: string): string {
 function parameters(t: ReturnType<typeof getAllTools>[number]): string {
   const required = new Set(t.inputSchema.required ?? []);
   return mdEscape(Object.entries(t.inputSchema.properties ?? {})
-    .map(([name, field]) => `\`${name}\`${required.has(name) ? "*" : ""}: ${field.type}`)
+    .map(([name, field]) => `\`${name}\`${required.has(name) ? "*" : ""}: ${field.type ?? field.anyOf?.map(option => option.type).join(" or ")}`)
     .join(", ") || "none");
 }
 

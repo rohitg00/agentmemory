@@ -1,19 +1,28 @@
 .head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 14px 32px;
-  padding: clamp(42px, 4vw, 76px) 0 clamp(32px, 3vw, 52px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(18px, 4vw, 80px);
+  padding: var(--section-y) 0 clamp(28px, 3vw, 56px);
+}
+
+.art {
+  width: clamp(248px, 26vw, 392px);
+  color: var(--ink);
+  display: grid;
+  justify-items: end;
 }
 
 .head h1 {
-  margin: 10px 0 14px;
+  margin: 12px 0 16px;
+  max-width: 24ch;
+  font-size: clamp(2.375rem, 4.65vw, 4.25rem);
+  letter-spacing: -.052em;
 }
 
 .head p {
-  max-width: 36rem;
-  color: var(--muted);
+  max-width: 41rem;
+  color: var(--ink-2);
   font-size: var(--t-lead);
   line-height: 1.5;
 }
@@ -26,6 +35,7 @@
 }
 
 .actions {
+  margin-top: 14px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -38,7 +48,7 @@
 .actions > a {
   display: inline-flex;
   align-items: center;
-  min-height: 40px;
+  min-height: 44px;
   gap: 8px;
   transition: color var(--dur-1) ease;
 }
@@ -49,8 +59,17 @@
   .head a:hover { color: var(--accent-ink); }
 }
 
+@media (max-width: 860px) {
+  .head { position: relative; grid-template-columns: minmax(0, 1fr); }
+  .head h1 { font-size: clamp(2.25rem, 6vw, 3.25rem); }
+  .head > div:first-child { padding-right: 21%; }
+  .art { position: absolute; width: 23%; right: 0; top: 65px; }
+}
+
 @media (max-width: 630px) {
   .head { padding: 32px 0 20px; gap: 10px; }
-  .head h1 { margin-bottom: 10px; }
-  .actions { column-gap: 18px; }
+  .head > div:first-child { padding-right: 0; }
+  .art { width: 5rem; top: 14px; }
+  .head h1 { margin: 18px 0 10px; }
+  .actions { column-gap: 16px; margin-top: 8px; }
 }

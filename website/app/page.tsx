@@ -1,14 +1,13 @@
 import { Nav } from "@/components/site/Nav";
+import { NoScriptFilm } from "@/components/site/DemoFilm";
 import { Hero } from "@/components/site/Hero";
 import { AgentMarquee } from "@/components/site/AgentMarquee";
 import { Proof } from "@/components/site/Proof";
 import { Featured } from "@/components/site/InTheWild";
-import { InfraTiles } from "@/components/site/InfraTiles";
 import { MemoryWalkthrough } from "@/components/site/MemoryWalkthrough";
 import { Benchmarks } from "@/components/site/Benchmarks";
 import { LocalFirst } from "@/components/site/LocalFirst";
 import { Faq } from "@/components/site/Faq";
-import { Layers } from "@/components/site/Layers";
 import { Install } from "@/components/site/Install";
 import { Footer } from "@/components/site/Footer";
 import { getProjectMeta } from "@/lib/meta";
@@ -23,13 +22,12 @@ export default function Page() {
       <Nav />
       <main id="top">
         <Hero />
+        <NoScriptFilm />
         <AgentMarquee />
         <Proof />
         <Featured />
-        <InfraTiles />
-        <MemoryWalkthrough />
-        <Layers />
         <Benchmarks />
+        <MemoryWalkthrough />
         <LocalFirst />
         <Install />
         <Faq />

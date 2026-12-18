@@ -61,6 +61,14 @@ export function normalizeUrl(value: unknown, fallback: string): string {
   }
 }
 
+// A server started with default settings listens on 127.0.0.1 only, so `[::1]` and 127.0.0.2 miss it.
+const DEFAULT_SERVER_URLS = ['http://localhost:3111/', 'http://127.0.0.1:3111/']
+
+/** Whether a server started with default settings answers at `url`. */
+export function isDefaultServer(url: string): boolean {
+  return isLoopbackUrl(url) && DEFAULT_SERVER_URLS.includes(new URL(url).href)
+}
+
 export function resolveSecret(url: string): string {
   const configured = usableSecret(process.env.AGENTMEMORY_SECRET)
   if (configured) return configured
@@ -198,9 +206,12 @@ export function memoryItem(value: unknown): MemoryItem | null {
   const memory = (value ?? null) as Record<string, unknown> | null
   if (!memory || !text(memory.id)) return null
   const content = text(memory.content)
+  const firstLine = content.split('\n')[0] ?? ''
+  const title = text(memory.title)
   return {
     id: text(memory.id),
-    title: text(memory.title) || content.split('\n')[0]?.slice(0, 80) || 'Untitled',
+    // The server cuts a title taken from the text mid-word; the whole line lets Orca add the ellipsis.
+    title: (firstLine.startsWith(title) ? firstLine.slice(0, 200) : title) || 'Untitled',
     type: text(memory.type) || 'memory',
     text: content,
     files: files(memory.files),
