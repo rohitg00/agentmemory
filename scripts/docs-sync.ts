@@ -382,7 +382,7 @@ function main(): void {
   for (const [path, text] of files) {
     if (!carriesReleaseVersion(path)) continue;
     files.set(path, text
-      .replace(/^(\s*"?version"?:\s*"?)\d[\w.+-]*/m, `$1${version}`)
+      .replace(/^( {2}"version":\s*"|version:\s*"?)\d[\w.+-]*/m, `$1${version}`) // Top level only.
       .replace(/("@agentmemory\/agentmemory":\s*")[^"]+/, `$1${version}`));
   }
   if (version !== state.version) {
