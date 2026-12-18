@@ -9,12 +9,13 @@ const MANIFEST = /^(?:(?:plugin|packages|integrations|\.[\w-]+-plugin)\/(?:[^/]+
 export const carriesReleaseVersion = (path) => MANIFEST.test(path) && !OWN_VERSION.has(path);
 
 // Each package is packed once, and the file that passes its test is the one to publish.
-// `after` is a package that an install needs at the same version, so it goes first.
+// The MCP package installs the exact main version, so its test takes that package from npm.
+// That also stops it from going first.
 export const NPM_PACKAGES = [
   { name: "@agentmemory/agentmemory", pack: "npm run build && npm pack", test: "npm run release:gate -- --tarball" },
-  { name: "@agentmemory/mcp", after: "@agentmemory/agentmemory", pack: "npm pack ./packages/mcp", test: "npm run release:gate -- --only mcp --mcp-tarball" },
+  { name: "@agentmemory/mcp", pack: "npm pack @agentmemory/agentmemory@<version> ./packages/mcp", test: "npm run release:gate -- --only mcp --tarball ./agentmemory-agentmemory-<version>.tgz --mcp-tarball" },
   { name: "@agentmemory/fs-watcher", pack: "npm pack ./integrations/filesystem-watcher", test: "node scripts/release-gate/filesystem-watcher.mjs" },
-  { name: "@agentmemory/pi", pack: "npm run plugin:pack:pi", folder: "dist/plugins/" },
+  { name: "@agentmemory/pi", pack: "npm run plugin:pack:pi", test: "node scripts/release-gate/pi.mjs", folder: "dist/plugins/" },
 ];
 
 // Catalogs that install a fixed commit or package version of ours. An older one keeps working,

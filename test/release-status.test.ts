@@ -19,12 +19,12 @@ describe("release status", () => {
     expect(fix("@agentmemory/agentmemory")).toContain("--tarball ./agentmemory-agentmemory-1.2.3.tgz && npm publish ./agentmemory-agentmemory-1.2.3.tgz ");
     expect(fix("@agentmemory/mcp")).toContain("--mcp-tarball ./agentmemory-mcp-1.2.3.tgz && npm publish ./agentmemory-mcp-1.2.3.tgz ");
     expect(fix("@agentmemory/fs-watcher")).toContain("filesystem-watcher.mjs ./agentmemory-fs-watcher-1.2.3.tgz && npm publish ./agentmemory-fs-watcher-1.2.3.tgz ");
-    expect(fix("@agentmemory/pi")).toContain("npm run plugin:pack:pi && npm publish ./dist/plugins/agentmemory-pi-1.2.3.tgz ");
+    expect(fix("@agentmemory/pi")).toContain("pi.mjs ./dist/plugins/agentmemory-pi-1.2.3.tgz && npm publish ./dist/plugins/agentmemory-pi-1.2.3.tgz ");
   });
 
-  it("publishes the MCP package after the version it installs", () => {
+  it("tests the MCP package with the main package that npm serves", () => {
     const mcp = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "@agentmemory/mcp")!.fix;
-    expect(mcp).toContain("npm view @agentmemory/agentmemory@1.2.3 version && npm pack ./packages/mcp && ");
+    expect(mcp).toContain("npm pack @agentmemory/agentmemory@1.2.3 ./packages/mcp && npm run release:gate -- --only mcp --tarball ./agentmemory-agentmemory-1.2.3.tgz ");
   });
 
   it("separates a public catalog entry from one that waits in a pull request", async () => {
