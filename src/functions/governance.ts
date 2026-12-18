@@ -8,6 +8,13 @@ import { recordAudit, safeAudit, queryAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
+import {
+  createImageReferenceScan,
+  imageReferencePaths,
+  memoryImageOwner,
+  releaseImageRef,
+  type ImageReferenceScan,
+} from "./image-refs.js";
 import { logger } from "../logger.js";
 const BULK_FILTER_KEYS = ["type", "dateFrom", "dateTo", "project", "qualityBelow"];
 const BULK_CONTROL_KEYS = ["dryRun", "reason"];
@@ -19,10 +26,16 @@ function errorMessage(err: unknown): string {
 }
 
 async function deleteMemoryRecord(
+  sdk: IIIClient,
   kv: StateKV,
   id: string,
+  imageScan: ImageReferenceScan,
 ): Promise<"deleted" | "missing"> {
-  if (!(await deleteMemoryUnderLock(kv, KV.memories, id))) return "missing";
+  const removed = await deleteMemoryUnderLock(kv, KV.memories, id);
+  if (!removed) return "missing";
+  for (const imagePath of imageReferencePaths(removed)) {
+    await releaseImageRef(kv, sdk, memoryImageOwner(id), imagePath, imageScan);
+  }
   await deleteAccessLog(kv, id);
   getSearchIndex().remove(id);
   vectorIndexRemove(id);
@@ -40,12 +53,13 @@ export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
         return { success: false, error: "memoryIds array is required" };
       }
 
+      const imageScan = createImageReferenceScan(kv);
       const deletedIds: string[] = [];
       const notFound: string[] = [];
       const failures: DeleteFailure[] = [];
       for (const id of data.memoryIds) {
         try {
-          if ((await deleteMemoryRecord(kv, id)) === "deleted") {
+          if ((await deleteMemoryRecord(sdk, kv, id, imageScan)) === "deleted") {
             deletedIds.push(id);
           } else {
             notFound.push(id);
@@ -173,6 +187,7 @@ export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
         };
       }
 
+      const imageScan = createImageReferenceScan(kv);
       const BATCH_SIZE = 50;
       const successfulIds: string[] = [];
       const notFound: string[] = [];
@@ -180,7 +195,7 @@ export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
       for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
         const batch = candidates.slice(i, i + BATCH_SIZE);
         const results = await Promise.allSettled(
-          batch.map((mem) => deleteMemoryRecord(kv, mem.id)),
+          batch.map((mem) => deleteMemoryRecord(sdk, kv, mem.id, imageScan)),
         );
         results.forEach((result, j) => {
           const mem = batch[j];

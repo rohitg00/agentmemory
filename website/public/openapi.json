@@ -5217,7 +5217,7 @@
       "post": {
         "operationId": "postImport",
         "summary": "Import from JSON",
-        "description": "Import from JSON. Handled by the iii function `api::import`, which calls `mem::import`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "Import from JSON. Handled by the iii function `api::import`, which calls `mem::import`. Requires the bearer secret.",
         "tags": [
           "import"
         ],
@@ -5231,7 +5231,15 @@
                   "exportData": {
                     "type": "object"
                   },
-                  "strategy": {}
+                  "strategy": {
+                    "type": "string",
+                    "enum": [
+                      "merge",
+                      "replace",
+                      "skip"
+                    ],
+                    "default": "merge"
+                  }
                 },
                 "required": [
                   "exportData"

@@ -64,16 +64,14 @@ export async function deleteImage(filePath: string | undefined): Promise<{ delet
   if (!filePath) return { deletedBytes: 0 };
   if (!isManagedImagePath(filePath)) return { deletedBytes: 0 };
   try {
-    if (existsSync(filePath)) {
-      const s = await stat(filePath);
-      const size = s.size;
-      await unlink(filePath);
-      return { deletedBytes: size };
-    }
+    const s = await stat(filePath);
+    await unlink(filePath);
+    return { deletedBytes: s.size };
   } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { deletedBytes: 0 };
     console.error("[agentmemory] Failed to delete image context:", err);
+    throw err;
   }
-  return { deletedBytes: 0 };
 }
 
 /** Touch an image file to update its mtime (marking it as recently used for LRU eviction) */

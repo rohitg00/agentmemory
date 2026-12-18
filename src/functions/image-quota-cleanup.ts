@@ -1,9 +1,17 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import { StateKV } from "../state/kv.js";
+import { KV } from "../state/schema.js";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { IMAGES_DIR, getMaxBytes, deleteImage } from "../utils/image-store.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import {
+  createImageReferenceScan,
+  getImageRefCount,
+  hasRemainingImageReference,
+  imageRefKey,
+  retryImageRefReleases,
+} from "./image-refs.js";
 import { logger } from "../logger.js";
 
 const GRACE_PERIOD_MS = 30_000;
@@ -15,6 +23,14 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
       const now = Date.now();
 
       return withKeyedLock("system:cleanupLock", async () => {
+        try {
+          await retryImageRefReleases(kv, sdk, now);
+        } catch (err) {
+          logger.warn("Image reference release retries failed", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        const scan = createImageReferenceScan(kv);
         let totalSize = 0;
         const fileStats: Array<{ filePath: string; size: number; mtimeMs: number }> = [];
 
@@ -51,18 +67,18 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
             continue;
           }
 
-          await withKeyedLock(`imgRef:${f.filePath}`, async () => {
+          const fileRef = imageRefKey(f.filePath);
+          await withKeyedLock(`imgRef:${fileRef}`, async () => {
             let refCount: number;
             try {
-              const { getImageRefCount } = await import("./image-refs.js");
-              refCount = await getImageRefCount(kv, f.filePath);
+              refCount = await getImageRefCount(kv, fileRef);
             } catch (err) {
               // Fail-closed: if we cannot determine refCount we must NOT
               // delete the image. Previously we let refCount fall through
               // to the default 0 and evicted, which risks deleting
               // still-referenced images on transient KV errors.
               logger.error("Failed to read refCount; skipping eviction", {
-                filePath: f.filePath,
+                filePath: fileRef,
                 error: err instanceof Error ? err.message : String(err),
               });
               return;
@@ -72,7 +88,38 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
               return;
             }
 
-            const { deletedBytes } = await deleteImage(f.filePath);
+            let stillReferenced = false;
+            try {
+              stillReferenced = await hasRemainingImageReference(kv, fileRef, scan);
+            } catch (err) {
+              logger.error("Failed to reconcile image references; skipping eviction", {
+                filePath: fileRef,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              return;
+            }
+            if (stillReferenced) {
+              try {
+                await kv.set(KV.imageRefs, fileRef, 1);
+              } catch (err) {
+                logger.warn("Failed to repair image refCount; skipping eviction", {
+                  filePath: fileRef,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              }
+              return;
+            }
+
+            let deletedBytes = 0;
+            try {
+              ({ deletedBytes } = await deleteImage(fileRef));
+            } catch (err) {
+              logger.warn("Failed to delete unreferenced image during quota cleanup", {
+                filePath: fileRef,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              return;
+            }
             if (deletedBytes > 0) {
               sdk.trigger({
                 function_id: "mem::disk-size-delta",

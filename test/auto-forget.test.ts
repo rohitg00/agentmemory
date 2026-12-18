@@ -111,6 +111,64 @@ describe("Auto-Forget Function", () => {
     expect(await kv.get(KV.memories, renewed.id)).toEqual(renewed);
   });
 
+  it("does not supersede a live memory with an expired snapshot already deleted concurrently", async () => {
+    const live = makeMemory({
+      id: "mem_live",
+      content: "Use React hooks for state management in all components",
+      createdAt: "2026-01-01T00:00:00Z",
+    });
+    const expired = makeMemory({
+      id: "mem_expired",
+      content: "Use React hooks for state management in all components",
+      createdAt: "2026-02-01T00:00:00Z",
+      forgetAfter: "2020-01-01T00:00:00Z",
+    });
+    await kv.set(KV.memories, live.id, live);
+    await kv.set(KV.memories, expired.id, expired);
+    const list = kv.list;
+    vi.spyOn(kv, "list").mockImplementation(async <T>(scope: string) => {
+      const snapshot = await list<T>(scope);
+      if (scope === KV.memories) await kv.delete(KV.memories, expired.id);
+      return snapshot;
+    });
+
+    const result = await sdk.trigger("mem::auto-forget", {});
+    expect(result).toMatchObject({ ttlExpired: [], contradictions: [] });
+    expect(await kv.get<Memory>(KV.memories, live.id)).toMatchObject({ id: live.id, isLatest: true });
+  });
+
+  it("does not supersede a memory renewed with unrelated content after the initial TTL snapshot", async () => {
+    const expired = makeMemory({
+      id: "mem_renewed",
+      content: "Use React hooks for state management in all components",
+      createdAt: "2026-01-01T00:00:00Z",
+      forgetAfter: "2020-01-01T00:00:00Z",
+    });
+    const peer = makeMemory({
+      id: "mem_peer",
+      content: "Use React hooks for state management in all components",
+      createdAt: "2026-02-01T00:00:00Z",
+    });
+    const renewed = {
+      ...expired,
+      content: "Unrelated PostgreSQL connection pool sizing guidance",
+      concepts: ["postgres"],
+      forgetAfter: "9999-01-01T00:00:00Z",
+    };
+    await kv.set(KV.memories, expired.id, expired);
+    await kv.set(KV.memories, peer.id, peer);
+    const list = kv.list;
+    vi.spyOn(kv, "list").mockImplementation(async <T>(scope: string) => {
+      const snapshot = await list<T>(scope);
+      if (scope === KV.memories) await kv.set(KV.memories, renewed.id, renewed);
+      return snapshot;
+    });
+
+    const result = await sdk.trigger("mem::auto-forget", {});
+    expect(result).toMatchObject({ ttlExpired: [], contradictions: [] });
+    expect(await kv.get<Memory>(KV.memories, renewed.id)).toMatchObject({ id: renewed.id, isLatest: true, content: renewed.content });
+  });
+
   it("removes facets pointing at a TTL-expired memory", async () => {
     const expired = makeMemory({
       id: "mem_expired",

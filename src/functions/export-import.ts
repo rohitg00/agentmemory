@@ -25,7 +25,7 @@ import type {
 } from "../types.js";
 import { importOrigin } from "../types.js";
 import { normalizeAccessLog } from "./access-tracker.js";
-import { fingerprintId, KV } from "../state/schema.js";
+import { fingerprintId, generateId, KV } from "../state/schema.js";
 import { stableStringify } from "../capture/event-id.js";
 import { checkPayloadFrameSize, oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
 import { StateKV, collectAll } from "../state/kv.js";
@@ -38,19 +38,52 @@ import {
   unindexObservationSession,
 } from "../state/obs-index.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
-import type { SearchIndexRevision } from "../state/search-index.js";
 import { VERSION } from "../version.js";
 import { recordAudit } from "./audit.js";
 import {
-  indexRecords,
+  indexRecordKeywords,
+  indexVectorJobs,
   getSearchIndex,
   vectorIndexRemove,
   flushIndexSave,
   unindexMemory,
+  type VectorBackfillJob,
 } from "./search.js";
 import { lessonLockKey, resetLessonIndex } from "./lessons.js";
 import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
+import {
+  createImageReferenceScan,
+  endImagePins,
+  imageReferencePaths,
+  memoryImageOwner,
+  observationImageOwner,
+  pinImageRef,
+  releaseImageRef,
+  retryImageRefReleases,
+  unpinImageRef,
+  writeOwnedImageRow,
+  type ImageReferenceScan,
+} from "./image-refs.js";
+
+async function unpinImportedImages(
+  kv: StateKV,
+  sdk: IIIClient,
+  ownerId: string,
+  paths: string[],
+  scan: ImageReferenceScan = createImageReferenceScan(kv),
+): Promise<void> {
+  await runChunked(paths, async (path) => {
+    try {
+      await unpinImageRef(kv, sdk, ownerId, path, { scan });
+    } catch (error) {
+      logger.warn("Could not release imported image pin", {
+        imageRef: path,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+}
 
 // Bounded-concurrency chunk size for the import delete/write loops. A
 // "replace" or "merge" of a large export (up to MAX_TOTAL_OBSERVATIONS,
@@ -315,12 +348,17 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       if (
         !data?.exportData ||
         typeof data.exportData !== "object" ||
+        Array.isArray(data.exportData) ||
         typeof (data.exportData as { version?: unknown }).version !== "string"
       ) {
         return { success: false, error: "exportData with string version is required" };
       }
-      const strategy = data.strategy || "merge";
+      if (data.strategy !== undefined && !["merge", "replace", "skip"].includes(data.strategy)) {
+        return { success: false, error: "strategy must be merge, replace, or skip" };
+      }
+      const strategy = data.strategy ?? "merge";
       const importData = data.exportData;
+      const imagePinOwnerId = generateId("import_pin");
 
       const supportedVersions = new Set(["0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.6.1", "0.7.0", "0.7.2", "0.7.3", "0.7.4", "0.7.5", "0.7.6", "0.7.7", "0.7.9", "0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5", "0.8.6", "0.8.7", "0.8.8", "0.8.9", "0.8.10", "0.8.11", "0.8.12", "0.8.13", "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8", "0.9.9", "0.9.10", "0.9.11", "0.9.12", "0.9.13", "0.9.14", "0.9.15", "0.9.16", "0.9.17", "0.9.18", "0.9.19", "0.9.20", "0.9.21", "0.9.22", "0.9.23", "0.9.24", "0.9.25", "0.9.26", "0.9.27", "0.9.28", "0.9.29", "0.9.30", "0.9.31", "0.9.32", "0.9.33", "0.9.34", "0.9.35", "0.9.36", "0.9.37"]);
       if (!supportedVersions.has(importData.version)) {
@@ -436,6 +474,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         if (index >= 0) {
           return { success: false, error: `observations.${sessionId}[${index}] must be an object with a string id` };
         }
+        const seenObs = new Set<string>();
+        const duplicate = obs.findIndex((o) => seenObs.has(o.id) || !seenObs.add(o.id));
+        if (duplicate >= 0) {
+          return { success: false, error: `observations.${sessionId}[${duplicate}] has a duplicate id` };
+        }
       }
       const rowKeys: Record<string, string> = { summaries: "sessionId", profiles: "project", accessLogs: "memoryId" };
       for (const section of ["sessions", "memories", "summaries", "profiles", "accessLogs", ...EXPORT_COLLECTIONS.map(([field]) => field)] as const) {
@@ -472,12 +515,18 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         row: Memory | CompressedObservation | Lesson,
         onWrite?: () => void | Promise<void>,
         source: unknown = row,
+        imageOwnerId?: string,
+        imageScan?: ImageReferenceScan,
       ) => {
         const { id } = row;
         const existing = strategy === "skip" ? await kv.get(scope, id) : null;
         if (existing) stats.skipped++;
         const write = async () => {
-          await kv.set(scope, id, row);
+          if (imageOwnerId) {
+            await writeOwnedImageRow(kv, sdk, scope, id, imageOwnerId, row, imageScan);
+          } else {
+            await kv.set(scope, id, row);
+          }
           await onWrite?.();
         };
         // A missing log alone cannot distinguish a partial import from local data.
@@ -517,16 +566,24 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
       };
 
-      const replaceSessions = strategy === "replace" ? await kv.list<Session>(KV.sessions) : [];
-      const sessionKeys = [...obsBuckets, ...importData.sessions.map((session) => session.id),
-        ...importData.summaries.map((summary) => summary.sessionId), ...replaceSessions.map((session) => session.id)]
-        .map((id) => `obs:${id}`);
       const indexObs: CompressedObservation[] = [];
-      const indexMems = new Map<Memory, SearchIndexRevision>();
-      const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
+      const indexMems: Memory[] = [];
+      const vectorJobs: VectorBackfillJob[] = [];
+      const imagePins: string[] = [];
+      const memoryLockKeys = importData.memories.map((memory) => `mem:memory:${memory.id}`);
+      const writeSessions = () => withKeyedLocks(["mem:remember", ...memoryLockKeys], async () => {
+        const replaceSessions = strategy === "replace" ? await kv.list<Session>(KV.sessions) : [];
+        const sessionKeys = [...obsBuckets, ...importData.sessions.map((session) => session.id),
+          ...importData.summaries.map((summary) => summary.sessionId), ...replaceSessions.map((session) => session.id)]
+          .map((id) => `obs:${id}`);
+        return withKeyedLocks(sessionKeys, async () => {
+        const imageScan = createImageReferenceScan(kv);
+        try {
         const plannedObservations = new Map<string, CompressedObservation[]>();
+        const kept = new Set<string>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
+          if (strategy === "skip") for (const row of existing) kept.add(observationImageOwner(sessionId, row.id));
           const planned = budgetImportedObservationSources(observations.map((row) => ({
             ...row, origin: importOrigin(row.origin, row.timestamp),
           })), existing, strategy);
@@ -536,6 +593,33 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           stats.sourceOmitted += planned.sourceOmitted;
         }
 
+        // Skip leaves existing rows alone, so their images need no pin.
+        if (strategy === "skip") {
+          await runChunked(importData.memories.filter((memory) => imageReferencePaths(memory).length > 0), async (memory) => {
+            if (await kv.get(KV.memories, memory.id).catch(() => null)) kept.add(memoryImageOwner(memory.id));
+          });
+        }
+        const incomingImages = new Set([
+          ...[...plannedObservations].flatMap(([sessionId, rows]) =>
+            rows.filter((row) => !kept.has(observationImageOwner(sessionId, row.id))).flatMap(imageReferencePaths)),
+          ...importData.memories.filter((memory) => !kept.has(memoryImageOwner(memory.id))).flatMap(imageReferencePaths),
+        ]);
+        await runChunked([...incomingImages], async (path) => {
+          imagePins.push(path);
+          await pinImageRef(kv, imagePinOwnerId, path);
+        });
+        // Retried only once incoming images are pinned (and in replace mode,
+        // after preflight reads succeed), so a pending release cannot unlink a
+        // file this import is about to restore or mutate state on preflight error.
+        const runPendingReleaseRetries = async () => {
+          try {
+            await retryImageRefReleases(kv, sdk, Date.now(), imageScan);
+          } catch (err) {
+            logger.warn("Image reference release retries failed before import", {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        };
         if (strategy === "replace") {
           const existing = replaceSessions;
           const obsBySession: Array<{ session: Session; obs: CompressedObservation[] }> = [];
@@ -563,11 +647,23 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const proceduralRows = await collectAll<{ id: string }>(kv, KV.procedural);
           const profiles = await kv.list<ProjectProfile>(KV.profiles);
           const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
-          // Collect observation deletes across all sessions, then run them in
-          // one bounded pass: a runChunked nested inside a runChunked callback
-          // multiplies in-flight deletes to chunk-size squared.
-          const obsDeletes: Array<{ sessionId: string; obsId: string; captureKey?: string }> = [];
-          await runChunked(obsBySession, async ({ session, obs }) => {
+          await runPendingReleaseRetries();
+          // Observation deletes across all sessions run in one bounded pass: a
+          // runChunked nested inside a runChunked callback multiplies in-flight
+          // deletes to chunk-size squared.
+          const obsDeletes = obsBySession.flatMap(({ session, obs }) =>
+            obs.map((o) => ({ sessionId: session.id, obsId: o.id, captureKey: o.captureKey, images: imageReferencePaths(o) })));
+          await runChunked(obsDeletes, async (d) => {
+            await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey });
+            await kv.delete(KV.observations(d.sessionId), d.obsId);
+            for (const path of d.images) await releaseImageRef(kv, sdk, observationImageOwner(d.sessionId, d.obsId), path, imageScan);
+            await unindexObservationSession(kv, d.obsId).catch(() => {});
+            getSearchIndex().remove(d.obsId);
+            vectorIndexRemove(d.obsId);
+          });
+          // Sessions go only after all their observations, so a row whose delete
+          // failed stays reachable for image reconciliation and a retry.
+          await runChunked(obsBySession, async ({ session }) => {
             await kv.delete(KV.sessions, session.id);
             await kv.delete(KV.summaryRepairs, session.id);
             await removeSessionFromProjectIndex(
@@ -575,19 +671,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               session.project,
               session.id,
             ).catch(() => {});
-            for (const o of obs) {
-              obsDeletes.push({ sessionId: session.id, obsId: o.id, captureKey: o.captureKey });
-            }
-          });
-          await runChunked(obsDeletes, async (d) => {
-            await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey });
-            await kv.delete(KV.observations(d.sessionId), d.obsId);
-            await unindexObservationSession(kv, d.obsId).catch(() => {});
-            getSearchIndex().remove(d.obsId);
-            vectorIndexRemove(d.obsId);
           });
           await runChunked(memories, async (m) => {
             await kv.delete(KV.memories, m.id);
+            for (const path of imageReferencePaths(m)) await releaseImageRef(kv, sdk, memoryImageOwner(m.id), path, imageScan);
             getSearchIndex().remove(m.id);
             vectorIndexRemove(m.id);
           });
@@ -639,6 +726,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await runChunked(accessLogs, (a) =>
             kv.delete(KV.accessLog, a.memoryId),
           );
+        } else {
+          await runPendingReleaseRetries();
         }
 
         await runChunked(importData.sessions, async (session) => {
@@ -658,51 +747,81 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }).catch(() => {});
         });
 
-        for (const [sessionId, obs] of plannedObservations) {
-          await runChunked(obs, (o, index) =>
-            restoreTarget(KV.observations(sessionId), o, async () => {
-              await indexObservationSession(kv, o.id, sessionId).catch(() => {});
-              stats.observations++;
-              indexObs.push(o);
-            }, importData.observations[sessionId]![index]),
-          );
-        }
-
-        await runChunked(importData.summaries, async (summary) => {
-          if (strategy === "skip") {
-            const existing = await kv
-              .get<SessionSummary>(KV.summaries, summary.sessionId)
-              .catch(() => null);
-            if (existing) {
-              stats.skipped++;
-              return;
-            }
+          for (const [sessionId, obs] of plannedObservations) {
+            await runChunked(obs, (o, index) =>
+              restoreTarget(
+                KV.observations(sessionId),
+                o,
+                async () => {
+                  await indexObservationSession(kv, o.id, sessionId).catch(() => {});
+                  stats.observations++;
+                  indexObs.push(o);
+                },
+                importData.observations[sessionId]![index],
+                observationImageOwner(sessionId, o.id),
+                imageScan,
+              ),
+            );
           }
-          await kv.set(KV.summaries, summary.sessionId, summary);
-          stats.summaries++;
-        });
 
-        return null;
-      });
-      try {
-        const preflightError = await writeSessions();
-        if (preflightError) return preflightError;
-
-        await runChunked(importData.memories, memory =>
-          withKeyedLock(`mem:memory:${memory.id}`, async () => {
+          await runChunked(importData.memories, (memory) => {
             // Older exports + hand-edited dumps can omit sessionIds.
             const restored = {
               ...memory,
               sessionIds: Array.isArray(memory.sessionIds) ? memory.sessionIds : [],
               origin: importOrigin(memory.origin, memory.createdAt),
             };
-            await restoreTarget(KV.memories, restored, () => {
-              stats.memories++;
-              if (restored.isLatest === false) unindexMemory(restored.id);
-              else indexMems.set(restored, getSearchIndex().watchRevision(restored.id));
-            });
-          }),
-        );
+            return restoreTarget(
+              KV.memories,
+              restored,
+              () => {
+                stats.memories++;
+                if (restored.isLatest === false) unindexMemory(restored.id);
+                else indexMems.push(restored);
+              },
+              undefined,
+              memoryImageOwner(restored.id),
+              imageScan,
+            );
+          });
+
+          await runChunked(importData.summaries, async (summary) => {
+            if (strategy === "skip") {
+              const existing = await kv
+                .get<SessionSummary>(KV.summaries, summary.sessionId)
+                .catch(() => null);
+              if (existing) {
+                stats.skipped++;
+                return;
+              }
+            }
+            await kv.set(KV.summaries, summary.sessionId, summary);
+            stats.summaries++;
+          });
+
+          return null;
+        } finally {
+          // Publish committed keywords and capture vector revisions while still
+          // holding the memory and observation locks so concurrent mutations
+          // cannot interleave before revision tracking begins.
+          if (indexObs.length || indexMems.length) {
+            try {
+              const prepared = await indexRecordKeywords(indexObs, indexMems);
+              for (const job of prepared.vectorJobs) vectorJobs.push(job);
+            } catch (err) {
+              logger.warn("Import keyword indexing failed; restart rebuild will recover", {
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          }
+          await unpinImportedImages(kv, sdk, imagePinOwnerId, imagePins, imageScan);
+          endImagePins(imagePinOwnerId);
+        }
+        });
+      });
+      try {
+        const preflightError = await writeSessions();
+        if (preflightError) return preflightError;
 
         if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
           const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
@@ -840,22 +959,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           });
         }
       } finally {
-        // Keep slow embeddings behind all restore writes. runChunked settles
-        // siblings before throwing, so these lists contain only committed rows.
-        if (indexObs.length || indexMems.size) {
+        // Keep slow embeddings behind all restore writes. Keyword entries and
+        // revision watches were already committed inside writeSessions locks.
+        if (vectorJobs.length) {
           try {
-            // A sync or deletion during the restore owns the newer search entry.
-            const current: Memory[] = [];
-            for (const [memory, revision] of indexMems) {
-              if (revision.isCurrent()) current.push(memory);
-            }
-            await indexRecords(indexObs, current);
+            await indexVectorJobs(vectorJobs);
           } catch (err) {
             logger.warn("Import indexing failed; restart rebuild will recover", {
               error: err instanceof Error ? err.message : String(err),
             });
-          } finally {
-            for (const revision of indexMems.values()) revision.release();
           }
         }
       }

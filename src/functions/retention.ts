@@ -18,6 +18,12 @@ import {
 import { recordAudit, runAuditRetentionSweep } from "./audit.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
+import {
+  createImageReferenceScan,
+  imageReferencePaths,
+  memoryImageOwner,
+  releaseImageRef,
+} from "./image-refs.js";
 import { logger } from "../logger.js";
 import { getAuditRetentionMonths } from "../config.js";
 const DEFAULT_DECAY: DecayConfig = {
@@ -291,7 +297,7 @@ export function registerRetentionFunctions(
           ? data.maxEvict
           : 50;
       const maxEvict = Math.min(1000, Math.max(0, maxEvictRaw));
-      const { releaseImageRef } = await import("./image-refs.js");
+      const imageScan = createImageReferenceScan(kv);
 
       const allScores = await kv.list<RetentionScore>(KV.retentionScores);
       const candidates = allScores
@@ -363,7 +369,7 @@ export function registerRetentionFunctions(
             missingIds.push(candidate.memoryId);
             continue;
           }
-          if (removed.imageRef) await releaseImageRef(kv, sdk, candidate.memoryId, removed.imageRef);
+          for (const imagePath of imageReferencePaths(removed)) await releaseImageRef(kv, sdk, memoryImageOwner(candidate.memoryId), imagePath, imageScan);
           evictedIds.push(candidate.memoryId);
           evicted++;
           if (resolvedSource === "semantic") evictedSemantic++;

@@ -11,6 +11,13 @@ import { recordAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
+import {
+  createImageReferenceScan,
+  imageReferencePaths,
+  memoryImageOwner,
+  observationImageOwner,
+  releaseImageRef,
+} from "./image-refs.js";
 import { logger } from "../logger.js";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -32,7 +39,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
     async (data: { dryRun?: boolean }): Promise<AutoForgetResult> => {
       const dryRun = data?.dryRun ?? false;
       const now = Date.now();
-      const { releaseImageRef } = await import("./image-refs.js");
+      const imageScan = createImageReferenceScan(kv);
 
       const result: AutoForgetResult = {
         ttlExpired: [],
@@ -64,7 +71,9 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
               });
               if (!removed) continue;
               result.ttlExpired.push(mem.id);
-              if (removed.imageRef) await releaseImageRef(kv, sdk, mem.id, removed.imageRef);
+              for (const imagePath of imageReferencePaths(removed)) {
+                await releaseImageRef(kv, sdk, memoryImageOwner(mem.id), imagePath, imageScan);
+              }
               facetIds.add(mem.id);
               await recordAudit(kv, "delete", "mem::auto-forget", [mem.id], {
                 resource: "memory",
@@ -180,37 +189,38 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
           if (!obs.timestamp) continue;
           const age = now - new Date(obs.timestamp).getTime();
           if (age > 180 * MS_PER_DAY && (obs.importance ?? 5) <= 2) {
-            result.lowValueObs.push(obs.id);
-            if (!dryRun) {
-              let removed: CompressedObservation | null = null;
-              try {
-                removed = await withKeyedLock(`obs:${sessionId}`, async () => {
-                  const current = await kv.get<CompressedObservation>(KV.observations(sessionId), obs.id);
-                  if (!current?.timestamp) return null;
-                  const currentAge = now - new Date(current.timestamp).getTime();
-                  if (!(currentAge > 180 * MS_PER_DAY && (current.importance ?? 5) <= 2)) return null;
-                  await markCaptureEventDeleted(kv, current);
-                  await kv.delete(KV.observations(sessionId), obs.id);
-                  getSearchIndex().remove(obs.id);
-                  vectorIndexRemove(obs.id);
-                  return current;
-                });
-              } catch {
-                logger.warn("Auto-forget observation cleanup failed");
+            if (dryRun) {
+              result.lowValueObs.push(obs.id);
+              continue;
+            }
+            let removed: CompressedObservation | null = null;
+            try {
+              removed = await withKeyedLock(`obs:${sessionId}`, async () => {
+                const current = await kv.get<CompressedObservation>(KV.observations(sessionId), obs.id);
+                if (!current?.timestamp) return null;
+                const currentAge = now - new Date(current.timestamp).getTime();
+                if (!(currentAge > 180 * MS_PER_DAY && (current.importance ?? 5) <= 2)) return null;
+                await markCaptureEventDeleted(kv, current);
+                await kv.delete(KV.observations(sessionId), obs.id);
+                getSearchIndex().remove(obs.id);
+                vectorIndexRemove(obs.id);
+                return current;
+              });
+            } catch {
+              logger.warn("Auto-forget observation cleanup failed");
+            }
+            if (removed) {
+              result.lowValueObs.push(obs.id);
+              await unindexObservationSession(kv, obs.id).catch(() => {});
+              for (const imagePath of imageReferencePaths(removed)) {
+                await releaseImageRef(kv, sdk, observationImageOwner(sessionId, obs.id), imagePath, imageScan);
               }
-              if (removed) {
-                await unindexObservationSession(kv, obs.id).catch(() => {});
-                if (removed.imageData) await releaseImageRef(kv, sdk, obs.id, removed.imageData);
-                if (removed.imageRef && removed.imageRef !== removed.imageData) {
-                  await releaseImageRef(kv, sdk, obs.id, removed.imageRef);
-                }
-                await recordAudit(kv, "delete", "mem::auto-forget", [obs.id], {
-                  resource: "observation",
-                  reason: "auto-forget low-value observation",
-                  sessionId,
-                  timestamp: obs.timestamp,
-                });
-              }
+              await recordAudit(kv, "delete", "mem::auto-forget", [obs.id], {
+                resource: "observation",
+                reason: "auto-forget low-value observation",
+                sessionId,
+                timestamp: obs.timestamp,
+              });
             }
           }
         }

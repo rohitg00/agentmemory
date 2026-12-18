@@ -85,6 +85,20 @@ describe("vision-search", () => {
     expect(stored.length).toBe(1);
   });
 
+  it("stores one embedding per image and keeps its session across spellings", async () => {
+    await seedRef(LOGIN_REF);
+    await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_a", observationId: "obs_a" });
+    const res = (await visionEmbed({ imageRef: `${IMAGES_DIR}/./login.png` })) as { success: boolean; imageRef: string };
+    expect(res).toMatchObject({ success: true, imageRef: LOGIN_REF });
+    const stored = await kv.list<{ imageRef: string; sessionId?: string; observationId?: string }>(KV.imageEmbeddings);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ imageRef: LOGIN_REF, sessionId: "sess_a", observationId: "obs_a" });
+    await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_b" });
+    const relinked = await kv.list<{ sessionId?: string; observationId?: string }>(KV.imageEmbeddings);
+    expect(relinked[0].sessionId).toBe("sess_b");
+    expect(relinked[0].observationId).toBeUndefined();
+  });
+
   it("rejects imageRef outside the managed image store", async () => {
     const res = (await visionEmbed({ imageRef: "/etc/passwd" })) as { success: boolean; error: string };
     expect(res.success).toBe(false);
@@ -122,6 +136,19 @@ describe("vision-search", () => {
       success: boolean;
       results: Array<{ imageRef: string; score: number }>;
     };
+    expect(res.results[0].imageRef).toBe(LOGIN_REF);
+    expect(res.results[0].score).toBeGreaterThan(0.9);
+  });
+
+  it("normalizes dotted queryImageRef paths before lookup and embedding", async () => {
+    await seedRef(LOGIN_REF);
+    await visionEmbed({ imageRef: LOGIN_REF });
+
+    const res = (await visionSearch({ queryImageRef: `${IMAGES_DIR}/./login.png`, topK: 1 })) as {
+      success: boolean;
+      results: Array<{ imageRef: string; score: number }>;
+    };
+    expect(res.success).toBe(true);
     expect(res.results[0].imageRef).toBe(LOGIN_REF);
     expect(res.results[0].score).toBeGreaterThan(0.9);
   });
