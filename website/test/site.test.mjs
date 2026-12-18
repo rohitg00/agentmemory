@@ -149,16 +149,20 @@ async function assertOnNpm(version) {
   assert.notEqual(release?.status, 404, `npm does not serve ${version}`);
 }
 
-test("every page names the same version, and npm serves it", async () => {
+test("every page names a version that npm serves", async () => {
   const [home, changelog, llms, full] = await Promise.all(["/", "/changelog", "/llms.txt", "/llms-full.txt"].map((path) => get(path).then((r) => r.text())));
-  const version = llms.match(/Current version: ([\d.]+)\. /)?.[1];
-  await assertOnNpm(version);
   const app = jsonLd(home).flatMap((item) => item["@graph"] ?? item).find((item) => item.softwareVersion);
-  assert.equal(app.softwareVersion, version);
+  const named = [
+    app?.softwareVersion,
+    llms.match(/Current version: ([\d.]+)\. /)?.[1],
+    full.match(/^Version ([\d.]+)\. /m)?.[1],
+    ...[home, changelog].map((html) => text(html).match(/Changelog · v\s*([\d.]+)/)?.[1]),
+  ];
+  for (const version of new Set(named)) await assertOnNpm(version);
+  if (remote) return; // Live pages refresh on their own timers, and a deployment has its own changelog.
+  assert.equal(new Set(named).size, 1, named.join(", "));
   const noted = JSON.parse(readFileSync(join(websiteDir, "lib", "generated-changelog.json"), "utf8")).map((release) => release.version);
-  assert.equal(changelog.match(/<h2><a href="#v([\d.]+)"/)?.[1], noted.includes(version) ? version : noted[0]);
-  for (const html of [home, changelog]) assert.equal(text(html).match(/Changelog · v\s*([\d.]+)/)?.[1], version);
-  assert.ok(full.includes(`Version ${version}.`));
+  assert.equal(changelog.match(/<h2><a href="#v([\d.]+)"/)?.[1], noted.includes(named[0]) ? named[0] : noted[0]);
 });
 
 describe("markdown content negotiation", () => {
