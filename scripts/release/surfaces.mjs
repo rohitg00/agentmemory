@@ -1,5 +1,3 @@
-import { PACKAGES } from "./registry.mjs";
-
 // Every plugin and package manifest carries the release version, except these.
 export const OWN_VERSION = new Set([
   "integrations/hermes/plugin.yaml", // The Hermes catalog reviews each provider version.
@@ -10,12 +8,13 @@ const MANIFEST = /^(?:(?:plugin|packages|integrations|\.[\w-]+-plugin)\/(?:[^/]+
 
 export const carriesReleaseVersion = (path) => MANIFEST.test(path) && !OWN_VERSION.has(path);
 
-// `prepare` builds what a fresh checkout lacks. The gate also tests the MCP package, which is published next.
+// Each package is packed once, and the file that passes its test is the one to publish.
+// The release gate also installs the MCP package.
 export const NPM_PACKAGES = [
-  { ...PACKAGES.agentmemory, prepare: "npm run release:gate" },
-  PACKAGES.mcp,
-  PACKAGES["fs-watcher"],
-  { name: "@agentmemory/pi", directory: "integrations/pi", prepare: "npm run plugin:pack:pi" },
+  { name: "@agentmemory/agentmemory", pack: "npm run build && npm pack", test: "npm run release:gate -- --tarball" },
+  { name: "@agentmemory/mcp", pack: "npm pack ./packages/mcp" },
+  { name: "@agentmemory/fs-watcher", pack: "npm pack ./integrations/filesystem-watcher", test: "node scripts/release-gate/filesystem-watcher.mjs" },
+  { name: "@agentmemory/pi", pack: "npm run plugin:pack:pi", folder: "dist/plugins/" },
 ];
 
 // Catalogs that install a fixed commit or package version of ours. An older one keeps working,
