@@ -240,11 +240,11 @@ test('starts the server in a terminal of the focused workspace, only at the defa
   }
 })
 
-test('recognizes the default address however its scheme is written', () => {
-  assert.equal(isDefaultServer('HTTP://LOCALHOST:3111'), true)
-  assert.equal(isDefaultServer('http://127.0.0.1:3111'), true)
-  assert.equal(isDefaultServer('HTTPS://localhost:3111'), false)
-  assert.equal(isDefaultServer('not a url'), false)
+test('recognizes only the addresses a default server answers on', () => {
+  for (const url of ['http://localhost:3111', 'HTTP://LOCALHOST:3111', 'http://127.0.0.1:3111']) assert.equal(isDefaultServer(url), true, url)
+  for (const url of ['http://[::1]:3111', 'http://127.0.0.2:3111', 'http://localhost:3111/base', 'HTTPS://localhost:3111', 'http://localhost:4111', 'not a url']) {
+    assert.equal(isDefaultServer(url), false, url)
+  }
 })
 
 test('calls the Orca CLI by its name on each platform', () => {

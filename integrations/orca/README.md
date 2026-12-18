@@ -17,7 +17,9 @@ orca plugin install https://github.com/rohitg00/agentmemory/tree/main/integratio
 
 On Linux the command is `orca-ide`. Orca shows what the plugin may do and asks you to approve it. The panel then appears in the right sidebar.
 
-agentmemory runs on your machine. If it isn't running yet, open a local workspace and press **Start agentmemory** in the panel. Orca opens a terminal that runs `npx -y @agentmemory/agentmemory`, and the first run asks a few setup questions there. The button shows only with the default Server URL. For any other URL, start that server yourself, then press **Try again**.
+agentmemory runs on your machine. If it isn't running yet, open a local workspace and press **Start agentmemory** in the panel. Orca opens a terminal that runs `npx -y @agentmemory/agentmemory`, and the first run asks a few setup questions there. The button shows only when the Server URL is `http://localhost:3111` or `http://127.0.0.1:3111`. For any other URL, start that server yourself, then press **Try again**.
+
+Start the server before you ask an agent to save anything. While it is offline, agents save to a separate file, `~/.agentmemory/standalone.json`. The server never reads that file, so those memories don't show in the panel or in searches once it is running.
 
 Needs Orca 1.4.276 or later and Node.js 20 or later.
 
@@ -44,9 +46,10 @@ The status bar shows the project's memory count. Click it to open the viewer. Th
 
 ## Automatic capture
 
-The MCP tools let agents save and search. To also record what agents do, connect each one once with agentmemory's own hooks:
+The MCP tools let agents save and search. To also record what agents do, connect each one once with agentmemory's own hooks. They run from the installed package, so install it globally first:
 
 ```bash
+npm install -g @agentmemory/agentmemory
 agentmemory connect claude-code --with-hooks
 agentmemory connect codex --with-hooks
 ```

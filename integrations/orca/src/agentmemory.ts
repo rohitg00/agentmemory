@@ -61,11 +61,12 @@ export function normalizeUrl(value: unknown, fallback: string): string {
   }
 }
 
-/** Whether `url` is where a server started with default settings listens. */
+// A server started with default settings listens on 127.0.0.1 only, so `[::1]` and 127.0.0.2 miss it.
+const DEFAULT_SERVER_URLS = ['http://localhost:3111/', 'http://127.0.0.1:3111/']
+
+/** Whether a server started with default settings answers at `url`. */
 export function isDefaultServer(url: string): boolean {
-  if (!isLoopbackUrl(url)) return false
-  const { protocol, port } = new URL(url)
-  return protocol === 'http:' && port === '3111'
+  return isLoopbackUrl(url) && DEFAULT_SERVER_URLS.includes(new URL(url).href)
 }
 
 export function resolveSecret(url: string): string {
