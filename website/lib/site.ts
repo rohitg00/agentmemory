@@ -95,7 +95,7 @@ export const AGENTS: Agent[] = [
     verification: "Open the AgentMemory sidebar in Orca. Save a test note for the current workspace, refresh and search for that note.",
   },
   {
-    name: "Rex", mcp: false, href: `${REPO_URL}/tree/main/integrations/rex`, support: "plugin", connect: "rex",
+    name: "Rex", logo: "/rex.png", mcp: false, href: `${REPO_URL}/tree/main/integrations/rex`, support: "plugin", connect: "rex",
     detail: "Search, save and paste project memories from Rex’s command palette, or continue one agent’s session in another. Connect each agent you run in Rex separately.",
     setupNote: "Run rex config reload after connecting.",
     verification: "In a Rex terminal, run rex do agentmemory_status --json. Check the project name and the memory counts.",
