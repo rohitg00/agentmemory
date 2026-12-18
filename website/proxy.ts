@@ -1,12 +1,12 @@
 import { AGENTS, agentPath } from "@/lib/site";
 import { directoryMarkdown, guideMarkdown } from "@/lib/agent-guides";
 import { NextResponse, type NextRequest } from "next/server";
-import { benchmarkMarkdown, homeMarkdown } from "@/lib/llms";
+import { benchmarkMarkdown, comparisonIndexMarkdown, homeMarkdown } from "@/lib/llms";
 import { PROBLEM_CONTENT_TYPE, notFoundMarkdown, notFoundProblem } from "@/lib/agent-responses";
 import { preferredRepresentation, type Representation } from "@/lib/negotiate";
 import { KNOWN_PATHS } from "@/lib/routes";
 import { ABOUT, CONTACT, trustPageMarkdown } from "@/lib/trust-pages";
-import { BUYING_GUIDES, buyingGuideMarkdown, buyingGuidePath, buyingIndexMarkdown } from "@/lib/buying-guides";
+import { BUYING_GUIDES, buyingGuideMarkdown, buyingGuidePath } from "@/lib/buying-guides";
 import { POSTS, RESEARCH_CATALOG, RESEARCH_LISTS, pageCount, parsePage, postMarkdown, postPath, researchIndexMarkdown } from "@/lib/research";
 
 const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
@@ -14,7 +14,7 @@ const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
   "/agents": directoryMarkdown,
   ...Object.fromEntries(AGENTS.map((agent) => [agentPath(agent), () => guideMarkdown(agent)])),
   "/benchmarks": benchmarkMarkdown,
-  "/vs": buyingIndexMarkdown,
+  "/vs": comparisonIndexMarkdown,
   ...Object.fromEntries(BUYING_GUIDES.map((guide) => [buyingGuidePath(guide.slug), () => buyingGuideMarkdown(guide)])),
   [ABOUT.path]: () => trustPageMarkdown(ABOUT),
   [CONTACT.path]: () => trustPageMarkdown(CONTACT),

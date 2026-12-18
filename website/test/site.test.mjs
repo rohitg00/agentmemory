@@ -392,6 +392,21 @@ describe("tool comparisons", () => {
     }
   });
 
+  test("the Markdown comparison index includes the full directory and archived retrieval evidence", async () => {
+    const res = await accept("/vs", "text/markdown");
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /^text\/markdown/);
+    const markdown = await res.text();
+    const [featuredAndEvidence, directory] = markdown.split("## Full comparison directory");
+    assert.match(featuredAndEvidence, /## Buying guides/);
+    assert.match(featuredAndEvidence, /archived runs/);
+    assert.ok(featuredAndEvidence.includes(SITE + "/comparison-runs.json"));
+    assert.ok(!markdown.includes(`](${SITE}/vs)`));
+    for (const slug of comparisonSlugs()) {
+      assert.ok(directory.includes(`](${SITE}/vs/${slug})`), slug);
+    }
+  });
+
   test("featured buying guides give a sourced recommendation before the comparison evidence", async () => {
     const slugs = ["mem0", "supermemory", "claude-code-memory"];
     const directory = await accept("/vs", "text/html").then((response) => response.text());

@@ -49,6 +49,18 @@ const multiHop = [
   `[Read the study](${SITE_URL}/research/multi-hop-evidence) or [download paired results and revisions](${SITE_URL}/multi-hop-evidence.json).`,
 ].join("\n");
 
+export function comparisonIndexMarkdown(): string {
+  return [
+    "# Compare AI memory tools", "",
+    "## Buying guides", "",
+    ...BUYING_GUIDES.map((guide) => `- [AgentMemory vs ${guide.name}](${SITE_URL}${buyingGuidePath(guide.slug)}): ${guide.title}`),
+    "", retrievalMarkdown(SITE_URL), "",
+    "## Full comparison directory", "",
+    ...COMPETITORS.map((tool) => `- [AgentMemory vs ${tool.name}](${SITE_URL}${buyingGuidePath(tool.slug)}): ${tool.focus}`),
+    "",
+  ].join("\n");
+}
+
 export function benchmarkMarkdown(): string {
   return [
     "# AgentMemory benchmarks",

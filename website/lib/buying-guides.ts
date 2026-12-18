@@ -206,14 +206,6 @@ export function buyingGuidePath(slug: string) {
   return "/vs/" + slug;
 }
 
-export function buyingIndexMarkdown() {
-  return [
-    "# Compare AI memory tools", "",
-    ...BUYING_GUIDES.map((guide) => `- [AgentMemory vs ${guide.name}](${SITE_URL}${buyingGuidePath(guide.slug)}): ${guide.title}`),
-    "", `[All comparisons and archived benchmarks](${SITE_URL}/vs)`, "",
-  ].join("\n");
-}
-
 export function buyingGuideMarkdown(guide: Guide) {
   const linked = ({ text, url }: Claim) => `[${text}](${url})`;
   const sides = [LOCAL_SIDE, guide.peer];
