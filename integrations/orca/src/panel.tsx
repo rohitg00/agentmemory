@@ -52,6 +52,7 @@ const draft = atom('')
 const note = atom<{ tone: 'success' | 'danger'; text: string } | null>(null)
 const agents = atom<AgentRow[]>([])
 const target = atom<string | null>(null)
+const starting = atom(false)
 let generation = 0
 let visibleAtom: PanelContext['visible'] | null = null
 let wasVisible = true
@@ -143,14 +144,29 @@ function waitForServer(polls: number): void {
   startTimer = setTimeout(async () => {
     startTimer = null
     await refresh()
-    if (read(status)?.state === 'connected') set(note, { tone: 'success', text: 'agentmemory is running.' })
-    else if (polls > 1) waitForServer(polls - 1)
+    const connected = read(status)?.state === 'connected'
+    if (connected) set(note, { tone: 'success', text: 'agentmemory is running.' })
+    if (connected || polls <= 1) set(starting, false)
+    else waitForServer(polls - 1)
   }, START_POLL_MS)
 }
 
 async function startServer(): Promise<void> {
-  await act(plugin.request('memory.startServer'), 'Starting agentmemory in a terminal. If it asks setup questions, answer them there.')
-  if (read(note)?.tone === 'success') waitForServer(START_POLLS)
+  set(note, null)
+  const result = await plugin.request('memory.startServer').catch((error) => ({ ok: false, message: message(error) }))
+  if (!result.ok) {
+    set(note, { tone: 'danger', text: result.message ?? 'Could not start agentmemory.' })
+    return
+  }
+  set(starting, true)
+  waitForServer(START_POLLS)
+}
+
+async function refreshNow(): Promise<void> {
+  if (startTimer) clearTimeout(startTimer)
+  startTimer = null
+  set(starting, false)
+  await refresh()
 }
 
 export function setup(ctx: PanelContext): void {
@@ -174,6 +190,7 @@ export function setup(ctx: PanelContext): void {
 
 function StatusBadge({ value }: { value: ServerStatus | null }) {
   if (!value) return <Badge>checking</Badge>
+  if (value.state !== 'connected' && read(starting)) return <Badge>starting</Badge>
   if (value.state === 'connected') {
     const label = value.version ? `v${value.version}` : 'connected'
     return value.degraded ? <Badge tone="warning">{`${label} degraded`}</Badge> : <Badge tone="success">{label}</Badge>
@@ -267,11 +284,20 @@ export default function Panel() {
       <Heading>agentmemory</Heading>
       <Row gap="xs">
         <StatusBadge value={server} />
-        <IconButton icon="refresh" label="Refresh" variant="ghost" onPress={refresh} />
+        <IconButton icon="refresh" label="Refresh" variant="ghost" onPress={refreshNow} />
         <IconButton icon="open-external" label="Open the viewer in Orca" variant="ghost" onPress={() => act(plugin.request('memory.openViewer'), 'Opened the viewer in an Orca tab.')} />
       </Row>
     </Row>
   )
+  if (server && server.state !== 'connected' && read(starting)) {
+    return (
+      <Stack gap="md">
+        {header}
+        <Spinner label="Starting agentmemory" />
+        <Text muted size="sm">It runs in a terminal of this workspace. If it asks setup questions, answer them there.</Text>
+      </Stack>
+    )
+  }
   if (server && server.state !== 'connected') {
     return (
       <Stack gap="md">
