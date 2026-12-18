@@ -10,7 +10,13 @@ const MANIFEST = /^(?:(?:plugin|packages|integrations|\.[\w-]+-plugin)\/(?:[^/]+
 
 export const carriesReleaseVersion = (path) => MANIFEST.test(path) && !OWN_VERSION.has(path);
 
-export const NPM_PACKAGES = [...Object.values(PACKAGES), { name: "@agentmemory/pi", directory: "integrations/pi" }];
+// `prepare` builds what a fresh checkout lacks. The gate also tests the MCP package, which is published next.
+export const NPM_PACKAGES = [
+  { ...PACKAGES.agentmemory, prepare: "npm run release:gate" },
+  PACKAGES.mcp,
+  PACKAGES["fs-watcher"],
+  { name: "@agentmemory/pi", directory: "integrations/pi", prepare: "npm run plugin:pack:pi" },
+];
 
 // Catalogs that install a fixed commit or package version of ours. An older one keeps working,
 // so move it when the files changed. Until `pr` merges, the entry exists only on its branch.

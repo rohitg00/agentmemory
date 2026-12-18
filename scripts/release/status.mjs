@@ -46,12 +46,15 @@ export function imageVersion(tags) {
 
 function surfaces(version, engine) {
   return [
-    ...NPM_PACKAGES.map(({ name, directory }) => ({
-      name,
-      find: async () => (await getJSON(`https://registry.npmjs.org/${name}/latest`)).version,
-      // npm reads a bare a/b as a GitHub repository. Only CI can attach the provenance packages/mcp asks for.
-      fix: `npm publish ${directory === "." ? "." : `./${directory}`} --access public --provenance=false`,
-    })),
+    ...NPM_PACKAGES.map(({ name, directory, prepare }) => {
+      // Maintainers publish by hand. npm reads a bare a/b as a GitHub repository, and only CI can attach provenance.
+      const publish = `npm publish ${directory === "." ? "." : `./${directory}`} --access public --provenance=false`;
+      return {
+        name,
+        find: async () => (await getJSON(`https://registry.npmjs.org/${name}/latest`)).version,
+        fix: prepare ? `${prepare} && ${publish}` : publish,
+      };
+    }),
     {
       name: "GitHub release",
       find: async () => (await getJSON(`https://api.github.com/repos/${REPO}/releases/latest`)).tag_name?.slice(1),
@@ -65,8 +68,8 @@ function surfaces(version, engine) {
     {
       name: "ClawHub plugin",
       find: async () => (await getJSON("https://clawhub.ai/api/v1/packages/%40rohitg00%2Fagentmemory")).package?.latestVersion,
-      // The build adds the skills, so publish the folder and name the tag it came from.
-      fix: `clawhub package publish ./integrations/openclaw --family code-plugin --owner rohitg00 --source-repo ${REPO} --source-ref v${version} --source-commit $(git rev-parse v${version}) --source-path integrations/openclaw`,
+      // The skills are not in git, so copy them in, publish the folder and name the tag it came from.
+      fix: `node scripts/plugins/prepare-native.mjs && clawhub package publish ./integrations/openclaw --family code-plugin --owner rohitg00 --source-repo ${REPO} --source-ref v${version} --source-commit $(git rev-parse v${version}) --source-path integrations/openclaw`,
     },
     {
       name: "Website",
@@ -116,7 +119,8 @@ async function pin({ name, url, repo, file, folders, pr }, released, version) {
   if (!changed) return { name, state: "ok", found, fix: "" };
   const target = ref.startsWith("v") ? version : released ?? "the release commit";
   const move = url ? "publish the next release from its tag" : `pin ${target} in ${listed ? repo : `${repo}#${pr}`}`;
-  return { name, state: "older", found, fix: `${changed.split("\n").length} changed files; ${move}` };
+  const files = changed.split("\n").length;
+  return { name, state: "older", found, fix: `${files} changed ${files === 1 ? "file" : "files"}; ${move}` };
 }
 
 async function main() {
@@ -128,8 +132,11 @@ async function main() {
     ...PINS.map((entry) => pin(entry, released, version).catch(unreadable(entry))),
   ]);
   console.log(`agentmemory ${version}, ${released ? `released from ${released.slice(0, 8)}` : `no v${version} tag in this clone`}\n`);
-  const width = (key) => Math.max(...rows.map((row) => row[key].length));
-  for (const row of rows) console.log(`${row.state.padEnd(6)}  ${row.name.padEnd(width("name"))}  ${row.found.padEnd(width("found"))}  ${row.fix}`.trimEnd());
+  const width = Math.max(...rows.map((row) => row.name.length));
+  for (const row of rows) {
+    console.log(`${row.state.padEnd(6)}  ${row.name.padEnd(width)}  ${row.found}`);
+    if (row.fix) console.log(`        ${row.fix}`);
+  }
   if (rows.some((row) => row.state === "behind")) process.exitCode = 1;
 }
 

@@ -28,7 +28,7 @@ agentmemory is a persistent memory system for AI coding agents, built on iii-eng
 
 **Do not write a version that the next release makes wrong.** Install commands carry no version or `@latest`. To say when something arrived, name the release ("From 0.9.38"), never "on main" or "after 0.9.37". Benchmark results keep the version they measured.
 
-**After publishing, run `npm run release:status`** and fix every `behind` row. It compares npm, GitHub, Docker Hub, ClawHub, the website, the docs, Orca and the Docker kit with `package.json`, and shows which outside catalogs pin an older commit. When you publish somewhere new, add it to that list.
+**After publishing, run `npm run release:status`** and fix every `behind` row. It compares npm, GitHub, Docker Hub, ClawHub, the website and the docs with `package.json`. Orca is compared with `integrations/orca/orca-plugin.json` and the Docker kit with the pinned engine, so both can be `ok` at another version. It also shows which outside catalogs pin an older commit. When you publish somewhere new, add it to that list.
 
 The Hermes provider has its own version in `integrations/hermes/plugin.yaml`. Bump it only for changes to the provider or its installation contract. A compatible daemon release needs no Hermes catalog update. Keep the catalog pinned to a reviewed provider commit.
 
