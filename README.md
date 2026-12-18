@@ -731,7 +731,7 @@ The Orca plugin gives every agent Orca launches agentmemory's MCP tools, and add
 orca plugin install https://github.com/rohitg00/agentmemory/tree/main/integrations/orca
 ```
 
-If the server isn't running, press Start agentmemory in the panel. Automatic capture comes from each agent's own hooks, so run `agentmemory connect <agent> --with-hooks` for the agents you launch in Orca. For an agent without hooks, turn on the plugin's Capture agent tool calls setting. Full guide: [`integrations/orca/`](integrations/orca/).
+If the server isn't running, open a local workspace and press Start agentmemory in the panel, or run `npx -y @agentmemory/agentmemory` yourself. The button needs the default Server URL. Automatic capture comes from each agent's own hooks, so run `agentmemory connect <agent> --with-hooks` for the agents you launch in Orca. For an agent without hooks, turn on the plugin's Capture agent tool calls setting. Full guide: [`integrations/orca/`](integrations/orca/).
 
 ### Rex (terminal plugin)
 

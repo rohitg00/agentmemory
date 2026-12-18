@@ -15,7 +15,11 @@ const connected: ServerStatus = {
 const recentItem: MemoryItem = { id: 'mem_1', title: 'Deploy notes', type: 'fact', text: 'Deploys run from main.', files: ['deploy/README.md'], at: null, score: null }
 const foundItem: MemoryItem = { id: 'obs_1', title: 'Use pnpm', type: 'decision', text: 'The repo uses pnpm workspaces.', files: [], at: null, score: 0.8 }
 
-function server(status: ServerStatus = connected, recent: MemoryItem = recentItem) {
+function server(
+  status: ServerStatus = connected,
+  recent: MemoryItem = recentItem,
+  start: () => Promise<{ ok: boolean; message: string | null }> = async () => ({ ok: true, message: null })
+) {
   const calls: Array<{ name: string; input: unknown }> = []
   const saved: string[] = []
   const host = mockHost({
@@ -50,7 +54,7 @@ function server(status: ServerStatus = connected, recent: MemoryItem = recentIte
       },
       'memory.startServer': () => {
         calls.push({ name: 'memory.startServer', input: null })
-        return { ok: true, message: null }
+        return start()
       }
     }
   })
@@ -180,6 +184,23 @@ test('offers to start agentmemory when it is offline', async () => {
   await view.press({ label: 'Refresh' })
   assert.ok(view.find({ text: 'Start agentmemory' }))
   assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('ignores a start that Refresh cancelled', async () => {
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+  const { host, calls } = server(offline, recentItem, async () => {
+    await pause(60)
+    return { ok: true, message: null }
+  })
+  const view = await mount(panel, { host })
+  await view.settled()
+  const started = view.press({ text: 'Start agentmemory' })
+  await pause(20)
+  assert.equal(calls.at(-1)?.name, 'memory.startServer')
+  await Promise.all([started, view.press({ label: 'Refresh' })])
+  assert.equal(view.find({ label: 'Starting agentmemory' }), null)
+  assert.ok(view.find({ text: 'Start agentmemory' }))
   await view.unmount()
 })
 

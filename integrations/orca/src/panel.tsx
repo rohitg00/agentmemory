@@ -58,6 +58,7 @@ let visibleAtom: PanelContext['visible'] | null = null
 let wasVisible = true
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 let startTimer: ReturnType<typeof setTimeout> | null = null
+let startAttempt = 0
 
 const START_POLL_MS = 3000
 const START_POLLS = 100
@@ -139,33 +140,41 @@ async function act(request: Promise<{ ok: boolean; message: string | null }>, do
   set(note, result.ok ? { tone: 'success', text: done } : { tone: 'danger', text: result.message ?? 'That did not work.' })
 }
 
-function waitForServer(polls: number): void {
+// Ends the current attempt to start the server, so what it still awaits is ignored.
+function stopWaiting(): void {
+  startAttempt += 1
   if (startTimer) clearTimeout(startTimer)
+  startTimer = null
+  set(starting, false)
+}
+
+function waitForServer(attempt: number, polls: number): void {
   startTimer = setTimeout(async () => {
-    startTimer = null
     await refresh()
+    if (attempt !== startAttempt) return
     const connected = read(status)?.state === 'connected'
+    if (connected || polls <= 1) stopWaiting()
+    else waitForServer(attempt, polls - 1)
     if (connected) set(note, { tone: 'success', text: 'agentmemory is running.' })
-    if (connected || polls <= 1) set(starting, false)
-    else waitForServer(polls - 1)
   }, START_POLL_MS)
 }
 
 async function startServer(): Promise<void> {
+  stopWaiting()
+  const attempt = startAttempt
   set(note, null)
   const result = await plugin.request('memory.startServer').catch((error) => ({ ok: false, message: message(error) }))
+  if (attempt !== startAttempt) return
   if (!result.ok) {
     set(note, { tone: 'danger', text: result.message ?? 'Could not start agentmemory.' })
     return
   }
   set(starting, true)
-  waitForServer(START_POLLS)
+  waitForServer(attempt, START_POLLS)
 }
 
 async function refreshNow(): Promise<void> {
-  if (startTimer) clearTimeout(startTimer)
-  startTimer = null
-  set(starting, false)
+  stopWaiting()
   await refresh()
 }
 
@@ -181,7 +190,7 @@ export function setup(ctx: PanelContext): void {
     {
       dispose: () => {
         if (refreshTimer) clearTimeout(refreshTimer)
-        if (startTimer) clearTimeout(startTimer)
+        stopWaiting()
       }
     }
   )

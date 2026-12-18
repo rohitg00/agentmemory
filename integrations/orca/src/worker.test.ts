@@ -1,4 +1,5 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { isDefaultServer } from './agentmemory'
 import * as main from './worker'
 
 type Call = { url: string; method: string; auth: string | null; body: unknown }
@@ -237,6 +238,13 @@ test('starts the server in a terminal of the focused workspace, only at the defa
   } finally {
     server.restore()
   }
+})
+
+test('recognizes the default address however its scheme is written', () => {
+  assert.equal(isDefaultServer('HTTP://LOCALHOST:3111'), true)
+  assert.equal(isDefaultServer('http://127.0.0.1:3111'), true)
+  assert.equal(isDefaultServer('HTTPS://localhost:3111'), false)
+  assert.equal(isDefaultServer('not a url'), false)
 })
 
 test('calls the Orca CLI by its name on each platform', () => {

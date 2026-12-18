@@ -2,9 +2,9 @@ import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { handleToolCall, handleToolsList } from "../src/mcp/standalone.js";
 import { resetHandleForTests } from "../src/mcp/rest-proxy.js";
 import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, parse } from "node:path";
+import { basename, join, parse, sep } from "node:path";
 
 type FetchMock = ReturnType<typeof vi.fn>;
 
@@ -658,6 +658,17 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
 
     it("never takes a project from the home folder or the filesystem root", async () => {
       expect(await savedProject(homedir())).toBeUndefined();
+      const link = `${folder}-link`;
+      symlinkSync(folder, link, "junction");
+      try {
+        for (const home of [folder + sep, link]) {
+          vi.stubEnv("HOME", home);
+          vi.stubEnv("USERPROFILE", home);
+          expect(await savedProject(folder)).toBeUndefined();
+        }
+      } finally {
+        unlinkSync(link);
+      }
       expect(await savedProject(parse(folder).root)).toBeUndefined();
     });
   });

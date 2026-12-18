@@ -63,7 +63,9 @@ export function normalizeUrl(value: unknown, fallback: string): string {
 
 /** Whether `url` is where a server started with default settings listens. */
 export function isDefaultServer(url: string): boolean {
-  return isLoopbackUrl(url) && url.startsWith('http:') && new URL(url).port === '3111'
+  if (!isLoopbackUrl(url)) return false
+  const { protocol, port } = new URL(url)
+  return protocol === 'http:' && port === '3111'
 }
 
 export function resolveSecret(url: string): string {

@@ -17,7 +17,7 @@ orca plugin install https://github.com/rohitg00/agentmemory/tree/main/integratio
 
 On Linux the command is `orca-ide`. Orca shows what the plugin may do and asks you to approve it. The panel then appears in the right sidebar.
 
-agentmemory runs on your machine. If it isn't running yet, press **Start agentmemory** in the panel. Orca opens a terminal that runs `npx -y @agentmemory/agentmemory`, and the first run asks a few setup questions there.
+agentmemory runs on your machine. If it isn't running yet, open a local workspace and press **Start agentmemory** in the panel. Orca opens a terminal that runs `npx -y @agentmemory/agentmemory`, and the first run asks a few setup questions there. The button shows only with the default Server URL. For any other URL, start that server yourself, then press **Try again**.
 
 Needs Orca 1.4.276 or later and Node.js 20 or later.
 
@@ -25,9 +25,9 @@ Needs Orca 1.4.276 or later and Node.js 20 or later.
 
 Orca lists the server as `agentmemory` in Settings → MCP servers, under **From plugins**. It is on for every agent and workspace. Turn it off there for the ones that shouldn't have it. Agents that are already running keep the servers they started with, so start a new one after you install the plugin.
 
-Memories an agent saves go to the project of the workspace it runs in, unless the agent names another one.
+With this server, the memories an agent saves go to the project of the workspace it runs in, unless the agent names another one. An agent running in your home folder or at the filesystem root saves without a project.
 
-Already ran `agentmemory connect` for an agent? Nothing is doubled: Orca sees that the agent's own settings have an `agentmemory` server and uses that one. The Claude Code plugin for agentmemory names its server differently, so if you use it, turn this one off for Claude.
+Already ran `agentmemory connect` for an agent? Nothing is doubled: Orca sees that the agent's own settings have an `agentmemory` server and uses that one, unchanged. That server doesn't fill in the project, so ask the agent to name it when you want a memory to show under the project. The Claude Code plugin for agentmemory names its server differently, so if you use it, turn this one off for Claude.
 
 ## The panel
 

@@ -91,8 +91,8 @@ export const AGENTS: Agent[] = [
     name: "Orca", logo: "/orca.png", href: `${REPO_URL}/tree/main/integrations/orca`, support: "plugin",
     detail: "Give every agent Orca launches the memory tools, and search, save and send project memories from the sidebar. Keep tool capture off for agents that already record their work.",
     command: `orca plugin install ${REPO_URL}/tree/main/integrations/orca`,
-    setupNote: "Review the plugin's access before you approve it. If the server isn't running, press Start agentmemory in the panel.",
-    verification: "Ask an agent in Orca to save a test memory. Refresh the AgentMemory panel and find it there, then ask a new agent about it.",
+    setupNote: "Review the plugin's access before you approve it. If the server isn't running, open a local workspace and press Start agentmemory in the panel. With a Server URL other than the default, start that server yourself.",
+    verification: "Start a new agent in Orca and ask it to save a test memory. Refresh the AgentMemory panel and find it there, then start another agent and ask about it.",
   },
   {
     name: "Rex", logo: "/rex.png", mcp: false, href: `${REPO_URL}/tree/main/integrations/rex`, support: "plugin", connect: "rex",

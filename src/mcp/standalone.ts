@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { parse } from "node:path";
+import { parse, resolve } from "node:path";
 import { InMemoryKV } from "./in-memory-kv.js";
 import { createStdioTransport } from "./transport.js";
 import { installCrashHandlers } from "./crash-log.js";
@@ -133,13 +134,21 @@ interface Validated {
   sessionQuery?: Record<string, string>;
 }
 
+function physicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
 // Hosts that start the bridge in the agent's workspace opt in. Elsewhere the
 // working folder says nothing about the project, so the home folder and the
 // filesystem root never name one.
 function workingFolderProject(): string | undefined {
   if (process.env["AGENTMEMORY_PROJECT_FROM_CWD"] !== "1") return undefined;
-  const cwd = process.cwd();
-  if (cwd === homedir() || cwd === parse(cwd).root) return undefined;
+  const cwd = physicalPath(process.cwd());
+  if (cwd === physicalPath(homedir()) || cwd === parse(cwd).root) return undefined;
   return resolveProject(cwd);
 }
 
