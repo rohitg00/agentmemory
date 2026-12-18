@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
@@ -9,6 +10,7 @@ vi.mock("../src/logger.js", () => ({
 
 import { getAllTools } from "../src/mcp/tools-registry.js";
 import { VERSION } from "../src/version.js";
+import { carriesReleaseVersion, OWN_VERSION } from "../scripts/release/surfaces.mjs";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -16,6 +18,9 @@ const ROOT = join(import.meta.dirname, "..");
 function readText(relativePath: string): string {
   return readFileSync(join(ROOT, relativePath), "utf-8");
 }
+
+const tracked = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8" }).split("\n");
+const manifestVersion = (path: string): unknown => parse(readText(path)).version;
 
 function countRestApiEndpoints(): number {
   return collectRestEndpointsInDirectory(join(ROOT, "src/triggers")).length;
@@ -30,29 +35,33 @@ describe("Consistency checks", () => {
     expect(VERSION).toBe(pkg.version);
   });
 
-  it("plugin.json version matches package.json", () => {
-    const pkg = JSON.parse(readText("package.json"));
-    const plugin = JSON.parse(readText("plugin/.claude-plugin/plugin.json"));
-    expect(plugin.version).toBe(pkg.version);
+  it("gives every plugin and package manifest the release version", () => {
+    const manifests = tracked.filter(carriesReleaseVersion);
+    expect(manifests).toEqual(expect.arrayContaining([
+      "gemini-extension.json",
+      ".cursor-plugin/plugin.json",
+      "plugin/.claude-plugin/plugin.json",
+      "packages/mcp/package.json",
+      "integrations/openclaw/openclaw.plugin.json",
+      "integrations/openclaw/plugin.yaml",
+      "integrations/pi/package.json",
+      "integrations/filesystem-watcher/package.json",
+    ]));
+    expect(manifests.filter((path) => manifestVersion(path) !== VERSION)).toEqual([]);
   });
 
-  it("packages/mcp version matches package.json", () => {
-    // The mcp package publishes in lockstep with the main package but its
-    // version lives in its own manifest; without this guard a release bump
-    // can silently ship a stale @agentmemory/mcp (it slipped in 0.9.29).
-    const pkg = JSON.parse(readText("package.json"));
-    const mcp = JSON.parse(readText("packages/mcp/package.json"));
-    expect(mcp.version).toBe(pkg.version);
+  it("lists only real manifests as having their own version", () => {
+    for (const path of OWN_VERSION) {
+      expect(tracked).toContain(path);
+      expect(carriesReleaseVersion(path)).toBe(false);
+      expect(manifestVersion(path)).toMatch(/^\d+\.\d+\.\d+$/);
+    }
   });
 
-  it("declares an exact standalone Hermes provider version", () => {
-    const plugin = parse(readText("integrations/hermes/plugin.yaml"));
-    expect(plugin.version).toMatch(/^\d+\.\d+\.\d+$/);
-  });
-
-  it("OpenClaw YAML plugin version matches the release", () => {
-    const plugin = parse(readText("integrations/openclaw/plugin.yaml"));
-    expect(plugin.version).toBe(VERSION);
+  it("keeps install commands in the guides free of a fixed version", () => {
+    const dated = /^(CHANGELOG\.md$|benchmark\/|eval\/|docs\/(benchmarks|upgrades)\/)/;
+    const guides = tracked.filter((path) => path.endsWith(".md") && !dated.test(path));
+    expect(guides.filter((path) => /@agentmemory\/[\w-]+@\d/.test(readText(path)))).toEqual([]);
   });
 
   it("export-import.ts supports current version", () => {

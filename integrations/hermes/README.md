@@ -18,10 +18,10 @@ hermes memory status
 
 Hermes Desktop installs the same entry from `hermes://plugin/install?catalog=agentmemory`. The catalog pins the reviewed provider commit. Its version identifies the Python integration. You can upgrade a compatible AgentMemory server without reinstalling the provider or waiting for a catalog update.
 
-To run a specific server release, replace `0.9.36` with the version you want and run this command in the server terminal.
+To run a specific server release, replace `<version>` and run this command in the server terminal.
 
 ```bash
-npx -y @agentmemory/agentmemory@0.9.36
+npx -y @agentmemory/agentmemory@<version>
 ```
 
 Use the same server URL, credential and data directory when replacing a running server.

@@ -39,6 +39,7 @@
     "release:gate": "node scripts/release-gate/run.mjs",
     "release:prepare": "node scripts/release/publish.mjs prepare",
     "release:publish": "node scripts/release/publish.mjs publish",
+    "release:status": "node scripts/release/status.mjs",
     "skills:gen": "tsx scripts/skills/generate.ts",
     "engine:hashes": "node scripts/engine-hashes.mjs",
     "skills:check": "tsx scripts/skills/generate.ts --check && tsx scripts/skills/check.ts",

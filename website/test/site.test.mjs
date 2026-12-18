@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, relative, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const websiteDir = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -142,6 +143,34 @@ if (!remote) {
   });
 }
 
+// Pages keep npm's answer for an hour, so check that npm has the version, not that it is the newest.
+async function assertOnNpm(version) {
+  assert.match(version ?? "", /^\d+\.\d+\.\d+$/);
+  let status;
+  for (let attempt = 0; attempt < 3 && status !== 200 && status !== 404; attempt++) {
+    await sleep(attempt * 2000);
+    const release = await fetch(`https://registry.npmjs.org/@agentmemory/agentmemory/${version}`, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+    status = release?.status;
+  }
+  assert.equal(status, 200, status === 404 ? `npm does not serve ${version}` : `npm did not answer for ${version}`);
+}
+
+test("every page names a version that npm serves", async () => {
+  const [home, changelog, llms, full] = await Promise.all(["/", "/changelog", "/llms.txt", "/llms-full.txt"].map((path) => get(path).then((r) => r.text())));
+  const app = jsonLd(home).flatMap((item) => item["@graph"] ?? item).find((item) => item.softwareVersion);
+  const named = [
+    app?.softwareVersion,
+    llms.match(/Current version: ([\d.]+)\. /)?.[1],
+    full.match(/^Version ([\d.]+)\. /m)?.[1],
+    ...[home, changelog].map((html) => text(html).match(/Changelog · v\s*([\d.]+)/)?.[1]),
+  ];
+  for (const version of new Set(named)) await assertOnNpm(version);
+  if (remote) return; // Live pages refresh on their own timers, and a deployment has its own changelog.
+  assert.equal(new Set(named).size, 1, named.join(", "));
+  const noted = JSON.parse(readFileSync(join(websiteDir, "lib", "generated-changelog.json"), "utf8")).map((release) => release.version);
+  assert.equal(changelog.match(/<h2><a href="#v([\d.]+)"/)?.[1], noted.includes(named[0]) ? named[0] : noted[0]);
+});
+
 describe("markdown content negotiation", () => {
   test("/ returns Markdown to Accept: text/markdown", async () => {
     const res = await accept("/", "text/markdown");
@@ -150,8 +179,9 @@ describe("markdown content negotiation", () => {
     assert.ok(varyIncludesAccept(res));
     const body = await res.text();
     assert.match(body, /^# agentmemory: persistent memory for AI coding agents\n/);
-    const version = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
-    assert.ok(body.includes(`Version ${version}.`), "markdown carries the current version");
+    await assertOnNpm(body.match(/^Version ([\d.]+)\. /m)?.[1]);
+    // Both name the version on npm, so clients may keep neither longer than the other.
+    assert.equal(res.headers.get("cache-control"), (await get("/llms.txt")).headers.get("cache-control"));
     assert.ok(body.includes("npx -y @agentmemory/agentmemory@latest"));
     assert.ok(!body.includes("<html"));
   });

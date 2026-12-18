@@ -1,7 +1,7 @@
 import { AGENTS, agentPath } from "@/lib/site";
 import { directoryMarkdown, guideMarkdown } from "@/lib/agent-guides";
 import { NextResponse, type NextRequest } from "next/server";
-import { benchmarkMarkdown, comparisonIndexMarkdown, homeMarkdown } from "@/lib/llms";
+import { benchmarkMarkdown, comparisonIndexMarkdown } from "@/lib/llms";
 import { PROBLEM_CONTENT_TYPE, notFoundMarkdown, notFoundProblem } from "@/lib/agent-responses";
 import { preferredRepresentation, type Representation } from "@/lib/negotiate";
 import { KNOWN_PATHS } from "@/lib/routes";
@@ -10,7 +10,6 @@ import { BUYING_GUIDES, buyingGuideMarkdown, buyingGuidePath } from "@/lib/buyin
 import { POSTS, RESEARCH_CATALOG, RESEARCH_LISTS, pageCount, parsePage, postMarkdown, postPath, researchIndexMarkdown } from "@/lib/research";
 
 const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
-  "/": homeMarkdown,
   "/agents": directoryMarkdown,
   ...Object.fromEntries(AGENTS.map((agent) => [agentPath(agent), () => guideMarkdown(agent)])),
   "/benchmarks": benchmarkMarkdown,
@@ -20,6 +19,8 @@ const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
   [CONTACT.path]: () => trustPageMarkdown(CONTACT),
 };
 
+// The home page names the version on npm. Fetches are not cached here, so a route serves it, with its own cache headers.
+const HOME_MARKDOWN = "/index.md";
 const HOME_LINKS = '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="describedby"; type="text/plain"';
 
 const ARTICLES = new Map(POSTS.map(p => [postPath(p), p]));
@@ -42,7 +43,7 @@ export function proxy(request: NextRequest): NextResponse {
   const page = MARKDOWN_PAGES[canonical];
   const list = RESEARCH_LISTS.get(canonical);
   const post = ARTICLES.get(canonical);
-  const hasMarkdown = Boolean(page || post || list);
+  const hasMarkdown = Boolean(page || post || list || canonical === "/");
   const known = explicit ? hasMarkdown : KNOWN_PATHS.has(canonical);
   const isApi = path === "/api" || path.startsWith("/api/");
   const available: Representation[] = known ? (hasMarkdown ? ["html", "markdown"] : ["html"]) : ["html", "markdown", "json"];
@@ -63,6 +64,11 @@ export function proxy(request: NextRequest): NextResponse {
   const pages = params.getAll("page");
   const index = list ? parsePage(pages.length > 1 ? pages : pages[0], pageCount(list.posts)) : 1;
   const query = index && index > 1 ? "?page=" + index : "";
+  if (wants === "markdown" && canonical === "/") {
+    return NextResponse.rewrite(new URL(HOME_MARKDOWN, request.url), {
+      headers: { vary: "Accept", link: HOME_LINKS },
+    });
+  }
   if (wants === "markdown" && hasMarkdown) {
     const sections = params.getAll("section");
     let body = page?.();
@@ -74,7 +80,6 @@ export function proxy(request: NextRequest): NextResponse {
     const original = post?.canonicalUrl ?? canonical + query;
     return markdownResponse(body, 200, {
       "cache-control": "public, max-age=3600",
-      ...(path === "/" ? { link: HOME_LINKS } : {}),
       ...(explicit || post || list ? { link: `<${original}>; rel="canonical"` } : {}),
     });
   }

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { AGENTS, agentPath, DOCS_URL, NPM_URL, REPO_URL, SITE_URL } from "@/lib/site";
-import { getProjectMeta } from "@/lib/meta";
+import { publishedVersion } from "@/lib/meta";
 import { OFFICIAL_CHANNELS } from "@/lib/trust-pages";
 import { Logo } from "./Logo";
 import { ChatGptLogo, ClaudeLogo, GeminiLogo, PerplexityLogo } from "./AiLogos";
@@ -72,8 +72,8 @@ function isExternal(href: string) {
   return href.startsWith("http");
 }
 
-export function Footer() {
-  const meta = getProjectMeta();
+export async function Footer() {
+  const version = await publishedVersion();
   return (
     <footer className={s.footer}>
       <div id="official-channels" className={s.channels}>
@@ -157,7 +157,7 @@ export function Footer() {
         ))}
       </div>
       <div className={`wrap ${s.end}`}>
-        <Link href="/changelog"><i aria-hidden="true" /><span>Changelog · </span>v{meta.version}</Link>
+        <Link href="/changelog"><i aria-hidden="true" /><span>Changelog · </span>v{version}</Link>
         <span>Apache-2.0</span>
         <a href="#page-start">Back to top <span aria-hidden="true">↑</span></a>
       </div>

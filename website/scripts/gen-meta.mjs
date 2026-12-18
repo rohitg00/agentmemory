@@ -104,6 +104,9 @@ async function liveStats() {
     npmAllTime().then((total) => {
       out.npmAllTime = total;
     }),
+    getJson(`https://registry.npmjs.org/${NPM_PKG}/latest`).then(({ data }) => {
+      out.published = data.version;
+    }),
   ];
   const results = await Promise.allSettled(tasks);
   for (const r of results) {
@@ -128,6 +131,7 @@ for (const key of ["stars", "forks", "contributors", "releases", "npmWeekly", "n
 
 const meta = {
   ...sourceMeta(synced),
+  published: live.published ?? previous.published ?? version,
   ...stats,
   generatedAt: new Date().toISOString(),
 };
