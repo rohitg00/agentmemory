@@ -10,7 +10,6 @@ const websiteDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = join(websiteDir, "..");
 const SITE = "https://www.agent-memory.dev";
 const remote = process.env.SITE_TEST_URL?.replace(/\/$/, "");
-const sourceVersion = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
 let base = remote;
 let server;
 let published;
@@ -58,7 +57,7 @@ before(async () => {
   published = await fetch("https://registry.npmjs.org/@agentmemory/agentmemory/latest")
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`npm ${r.status}`))))
     .then((latest) => latest.version)
-    .catch(() => sourceVersion);
+    .catch(() => JSON.parse(readFileSync(join(websiteDir, "lib", "generated-meta.json"), "utf8")).published);
 });
 
 after(() => {
