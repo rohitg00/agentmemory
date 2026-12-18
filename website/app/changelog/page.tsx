@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
-import changelog from "@/lib/generated-changelog.json" with { type: "json" };
 import { DocPage, Prose } from "@/components/site/Doc";
 import { TocSpy } from "@/components/site/client";
 import { Markdown } from "@/lib/markdown";
+import { publishedVersion } from "@/lib/meta";
+import { releasesFrom } from "@/lib/releases";
 import { src } from "@/lib/site";
 import s from "./changelog.module.css";
 import { pageMetadata } from "@/lib/seo";
@@ -13,20 +14,14 @@ export const metadata: Metadata = pageMetadata({
   description: "Every agentmemory release: what changed, what was fixed, and what to do when you upgrade.",
 });
 
-interface Release {
-  version: string;
-  date: string;
-  body: string;
-}
-
 function formatDate(d: string) {
   if (!d) return "";
   const date = new Date(`${d}T00:00:00Z`);
   return date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-export default function ChangelogPage() {
-  const releases = changelog as Release[];
+export default async function ChangelogPage() {
+  const releases = releasesFrom(await publishedVersion());
   const index = (
     <ul>
       {releases.map((r) => (

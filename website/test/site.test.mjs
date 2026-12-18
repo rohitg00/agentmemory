@@ -10,8 +10,10 @@ const websiteDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = join(websiteDir, "..");
 const SITE = "https://www.agent-memory.dev";
 const remote = process.env.SITE_TEST_URL?.replace(/\/$/, "");
+const sourceVersion = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
 let base = remote;
 let server;
+let published;
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -53,6 +55,10 @@ before(async () => {
   const response = await fetch(`${base}/agents.json`);
   assert.equal(response.status, 200);
   catalog = await response.json();
+  published = await fetch("https://registry.npmjs.org/@agentmemory/agentmemory/latest")
+    .then((r) => r.json())
+    .then((latest) => latest.version)
+    .catch(() => sourceVersion);
 });
 
 after(() => {
@@ -142,6 +148,16 @@ if (!remote) {
   });
 }
 
+test("every page names the version on npm, not the next one on main", async () => {
+  const [home, changelog, llms, full] = await Promise.all(["/", "/changelog", "/llms.txt", "/llms-full.txt"].map((path) => get(path).then((r) => r.text())));
+  const app = jsonLd(home).flatMap((item) => item["@graph"] ?? item).find((item) => item.softwareVersion);
+  assert.equal(app.softwareVersion, published);
+  assert.equal(changelog.match(/<h2><a href="#v([\d.]+)"/)?.[1], published);
+  for (const html of [home, changelog]) assert.equal(text(html).match(/Changelog · v\s*([\d.]+)/)?.[1], published);
+  assert.ok(llms.includes(`Current version: ${published}.`));
+  assert.ok(full.includes(`Version ${published}.`));
+});
+
 describe("markdown content negotiation", () => {
   test("/ returns Markdown to Accept: text/markdown", async () => {
     const res = await accept("/", "text/markdown");
@@ -150,8 +166,7 @@ describe("markdown content negotiation", () => {
     assert.ok(varyIncludesAccept(res));
     const body = await res.text();
     assert.match(body, /^# agentmemory: persistent memory for AI coding agents\n/);
-    const version = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
-    assert.ok(body.includes(`Version ${version}.`), "markdown carries the current version");
+    assert.ok(body.includes(`Version ${published}.`), "markdown carries the version on npm");
     assert.ok(body.includes("npx -y @agentmemory/agentmemory@latest"));
     assert.ok(!body.includes("<html"));
   });

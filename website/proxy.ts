@@ -9,7 +9,7 @@ import { ABOUT, CONTACT, trustPageMarkdown } from "@/lib/trust-pages";
 import { BUYING_GUIDES, buyingGuideMarkdown, buyingGuidePath } from "@/lib/buying-guides";
 import { POSTS, RESEARCH_CATALOG, RESEARCH_LISTS, pageCount, parsePage, postMarkdown, postPath, researchIndexMarkdown } from "@/lib/research";
 
-const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
+const MARKDOWN_PAGES: Partial<Record<string, () => string | Promise<string>>> = {
   "/": homeMarkdown,
   "/agents": directoryMarkdown,
   ...Object.fromEntries(AGENTS.map((agent) => [agentPath(agent), () => guideMarkdown(agent)])),
@@ -35,7 +35,7 @@ function markdownResponse(body: string, status: number, headers: Record<string, 
   });
 }
 
-export function proxy(request: NextRequest): NextResponse {
+export async function proxy(request: NextRequest): Promise<NextResponse> {
   const path = normalize(request.nextUrl.pathname);
   const explicit = /^\/(?:agents|research)(?:\/.*)?\.md$/.test(path);
   const canonical = explicit ? path.slice(0, -3) : path;
@@ -65,7 +65,7 @@ export function proxy(request: NextRequest): NextResponse {
   const query = index && index > 1 ? "?page=" + index : "";
   if (wants === "markdown" && hasMarkdown) {
     const sections = params.getAll("section");
-    let body = page?.();
+    let body = await page?.();
     if (list && index && !sections.length) body = researchIndexMarkdown(canonical, index);
     if (post && sections.length <= 1) body = postMarkdown(post, sections[0]) ?? undefined;
     if (!body) {

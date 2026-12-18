@@ -62,6 +62,16 @@ async function npmAllTime(): Promise<number> {
   return counts.reduce((sum, n) => sum + n, 0);
 }
 
+// Main carries the next version before npm serves it, so the site names the one people can install.
+export const publishedVersion = cache(async (): Promise<string> => {
+  try {
+    const latest = (await (await liveFetch(`https://registry.npmjs.org/${NPM_PACKAGES[0]}/latest`)).json()) as { version: string };
+    return latest.version;
+  } catch {
+    return getProjectMeta().version;
+  }
+});
+
 export const getLiveProjectMeta = cache(async (): Promise<ProjectMeta> => {
   const base = getProjectMeta();
   const [github, downloads] = await Promise.all([

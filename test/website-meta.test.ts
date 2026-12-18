@@ -6,8 +6,17 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { releaseAnchor } from "../website/scripts/source-meta.mjs";
 import { EVALUATION, evaluationProse } from "../website/lib/bench.js";
+import { releasesFrom } from "../website/lib/releases.js";
 
 describe("website metadata", () => {
+  it("holds back a changelog entry until npm serves that version", () => {
+    const releases = ["0.9.38", "0.9.37", "0.9.36"].map((version) => ({ version, date: "", body: "" }));
+    const shown = (published: string) => releasesFrom(published, releases).map((release) => release.version);
+    expect(shown("0.9.37")).toEqual(["0.9.37", "0.9.36"]);
+    expect(shown("0.9.38")).toEqual(["0.9.38", "0.9.37", "0.9.36"]);
+    expect(shown("0.9.39")).toEqual(["0.9.38", "0.9.37", "0.9.36"]);
+  });
+
   it("links to the actual changelog heading with either date separator", () => {
     const text = "## [Unreleased]\n\n## [0.9.31] — 2026-10-25\n\n## [0.9.30] - 2026-10-06";
     expect(releaseAnchor(text, "0.9.31")).toBe("0931--2026-10-25");

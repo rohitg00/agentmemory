@@ -24,7 +24,7 @@ import {
 } from "./site";
 import { MCP_JSON, MCP_SETUP } from "./rest";
 import { EVALUATION, evaluationProse, percent } from "./bench";
-import { getProjectMeta } from "./meta";
+import { getProjectMeta, publishedVersion } from "./meta";
 import { FEED_PATH, POSTS, RESEARCH_CATALOG, longDate, postUrl } from "./research";
 
 const SKILLS = `Run \`${SKILLS_CMD}\` to choose skills for your connected agent. Hermes, OpenClaw, Pi and Oh My Pi already include them through their native connectors.`;
@@ -95,8 +95,8 @@ export function benchmarkMarkdown(): string {
   ].join("\n");
 }
 
-export function llmsTxt(): string {
-  const m = getProjectMeta();
+export async function llmsTxt(): Promise<string> {
+  const version = await publishedVersion();
   return [
     "# agentmemory",
     "",
@@ -104,7 +104,7 @@ export function llmsTxt(): string {
     "",
     comparison,
     "",
-    `Current version: ${m.version}. Install: \`${INSTALL_CMD}\`.`,
+    `Current version: ${version}. Install: \`${INSTALL_CMD}\`.`,
     "",
     "**When to use agentmemory**",
     "",
@@ -168,8 +168,8 @@ export function llmsTxt(): string {
   ].join("\n");
 }
 
-export function homeMarkdown(): string {
-  const [, ...rest] = llmsFullTxt().split("\n");
+export async function homeMarkdown(): Promise<string> {
+  const [, ...rest] = (await llmsFullTxt()).split("\n");
   return [
     "# agentmemory: persistent memory for AI coding agents",
     ...rest,
@@ -178,8 +178,9 @@ export function homeMarkdown(): string {
   ].join("\n");
 }
 
-export function llmsFullTxt(): string {
+export async function llmsFullTxt(): Promise<string> {
   const m = getProjectMeta();
+  const version = await publishedVersion();
   const summary = evaluationProse();
   const plugins = AGENTS.filter((a) => a.support === "plugin");
   const others = AGENTS.filter((a) => a.support !== "plugin");
@@ -196,7 +197,7 @@ export function llmsFullTxt(): string {
     "",
     comparison,
     "",
-    `Version ${m.version}. ${m.skills} skills, ${m.hooks} capture hooks, ${m.restEndpoints} REST endpoints, ${m.testCases} test cases in the suite. Website: ${SITE_URL}. Source: ${REPO_URL}.`,
+    `Version ${version}. ${m.skills} skills, ${m.hooks} capture hooks, ${m.restEndpoints} REST endpoints, ${m.testCases} test cases in the suite. Website: ${SITE_URL}. Source: ${REPO_URL}.`,
     "",
     "## Install",
     "",
