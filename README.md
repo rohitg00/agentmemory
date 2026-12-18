@@ -18,7 +18,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tools.svg"><img src="assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-hooks.svg"><img src="assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-deps.svg"><img src="assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="6,300+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="6,400+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -723,16 +723,27 @@ Hermes Desktop can install it from the link `hermes://plugin/install?catalog=age
 
 `agentmemory connect hermes` installs the provider and the bundled skills from the installed package instead. Add `--with-mcp` for the full MCP tool set. Full guide: [`integrations/hermes/`](integrations/hermes/).
 
-### Orca (plugin panel)
+### Orca (plugin)
 
-The Orca plugin adds an agentmemory panel to Orca's sidebar: server status and memory counts, the latest memories of the focused workspace, search, quick saves, Send to agent, and links that open a memory's files and the viewer inside Orca.
+The Orca plugin gives every agent Orca launches agentmemory's MCP tools, and adds a sidebar panel: server status and memory counts, the latest memories of the focused workspace, search, quick saves, Send to agent, and links that open a memory's files and the viewer inside Orca.
 
 ```bash
-npx -y @agentmemory/agentmemory@latest
 orca plugin install https://github.com/rohitg00/agentmemory/tree/main/integrations/orca
 ```
 
-Capture comes from each agent's own connection, so run `agentmemory connect <agent>` for the agents you launch in Orca. For an agent you cannot connect, turn on the plugin's Capture agent tool calls setting. Full guide: [`integrations/orca/`](integrations/orca/).
+If the server isn't running, open a local workspace and press Start agentmemory in the panel, or run `npx -y @agentmemory/agentmemory` yourself. The button needs the default Server URL. Automatic capture comes from each agent's own hooks, so run `agentmemory connect <agent> --with-hooks` for the agents you launch in Orca. For an agent without hooks, turn on the plugin's Capture agent tool calls setting. Full guide: [`integrations/orca/`](integrations/orca/).
+
+### Rex (terminal plugin)
+
+The Rex plugin adds memory actions to the terminal's command palette: search the project's memories and paste one into the agent in front of you, save a decision, or continue one agent's session in another agent beside it.
+
+```bash
+npx -y @agentmemory/agentmemory@latest
+agentmemory connect rex
+rex config reload
+```
+
+Run `agentmemory connect <agent>` for each agent you use in Rex. The optional `rex-team` skill runs several agents in panes, with agentmemory tracking who has claimed what and what is finished. Full guide: [`integrations/rex/`](integrations/rex/).
 
 ### Other agents
 
@@ -1555,7 +1566,7 @@ npm run skills:gen        # Refresh skill references
 npm run docs:sync         # Update derived documentation
 npm run skills:check      # Validate skills and generated content
 npm run docs:check        # Check documentation for drift
-npm test                  # 6,300+ tests
+npm test                  # 6,400+ tests
 npm run test:integration  # API tests (requires running services)
 npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned iii binary)
 ```

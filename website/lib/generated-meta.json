@@ -7,13 +7,13 @@
   "skills": 18,
   "hooks": 12,
   "restEndpoints": 149,
-  "testCases": "6300+",
-  "stars": 30943,
-  "forks": 2766,
+  "testCases": "6400+",
+  "stars": 30982,
+  "forks": 2772,
   "contributors": 92,
-  "releases": 58,
-  "npmWeekly": 24091,
-  "npmMonthly": 83805,
-  "npmAllTime": 839811,
-  "generatedAt": "2026-12-15T20:52:39.852Z"
+  "releases": 59,
+  "npmWeekly": 28894,
+  "npmMonthly": 91283,
+  "npmAllTime": 858256,
+  "generatedAt": "2026-12-18T10:16:32.081Z"
 }

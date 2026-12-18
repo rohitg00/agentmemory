@@ -1,31 +1,28 @@
 import { AGENTS, agentPath } from "@/lib/site";
 import { directoryMarkdown, guideMarkdown } from "@/lib/agent-guides";
 import { NextResponse, type NextRequest } from "next/server";
-import { benchmarkMarkdown, homeMarkdown } from "@/lib/llms";
+import { benchmarkMarkdown, comparisonIndexMarkdown, homeMarkdown } from "@/lib/llms";
 import { PROBLEM_CONTENT_TYPE, notFoundMarkdown, notFoundProblem } from "@/lib/agent-responses";
 import { preferredRepresentation, type Representation } from "@/lib/negotiate";
 import { KNOWN_PATHS } from "@/lib/routes";
 import { ABOUT, CONTACT, trustPageMarkdown } from "@/lib/trust-pages";
-import { POSTS, pageCount, parsePage, postMarkdown, postPath, researchIndexMarkdown } from "@/lib/research";
+import { BUYING_GUIDES, buyingGuideMarkdown, buyingGuidePath } from "@/lib/buying-guides";
+import { POSTS, RESEARCH_CATALOG, RESEARCH_LISTS, pageCount, parsePage, postMarkdown, postPath, researchIndexMarkdown } from "@/lib/research";
 
 const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
   "/": homeMarkdown,
   "/agents": directoryMarkdown,
   ...Object.fromEntries(AGENTS.map((agent) => [agentPath(agent), () => guideMarkdown(agent)])),
   "/benchmarks": benchmarkMarkdown,
+  "/vs": comparisonIndexMarkdown,
+  ...Object.fromEntries(BUYING_GUIDES.map((guide) => [buyingGuidePath(guide.slug), () => buyingGuideMarkdown(guide)])),
   [ABOUT.path]: () => trustPageMarkdown(ABOUT),
   [CONTACT.path]: () => trustPageMarkdown(CONTACT),
-  "/research": researchIndexMarkdown,
-  ...Object.fromEntries(POSTS.map((post) => [postPath(post), () => postMarkdown(post)])),
 };
 
 const HOME_LINKS = '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="describedby"; type="text/plain"';
 
-function validPage(params: URLSearchParams): boolean {
-  const values = params.getAll("page");
-  if (values.length === 0) return true;
-  return values.length === 1 && parsePage(values[0], pageCount(POSTS)) !== null;
-}
+const ARTICLES = new Map(POSTS.map(p => [postPath(p), p]));
 
 function normalize(pathname: string): string {
   return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
@@ -40,13 +37,16 @@ function markdownResponse(body: string, status: number, headers: Record<string, 
 
 export function proxy(request: NextRequest): NextResponse {
   const path = normalize(request.nextUrl.pathname);
-  const guide = path === "/agents.md" || (path.startsWith("/agents/") && path.endsWith(".md"));
-  const canonical = guide ? path.slice(0, -3) : path;
-  const known = KNOWN_PATHS.has(canonical);
-  const isApi = path === "/api" || path.startsWith("/api/");
+  const explicit = /^\/(?:agents|research)(?:\/.*)?\.md$/.test(path);
+  const canonical = explicit ? path.slice(0, -3) : path;
   const page = MARKDOWN_PAGES[canonical];
-  const available: Representation[] = known ? (page ? ["html", "markdown"] : ["html"]) : ["html", "markdown", "json"];
-  const wants = guide ? "markdown" : preferredRepresentation(request.headers.get("accept"), available);
+  const list = RESEARCH_LISTS.get(canonical);
+  const post = ARTICLES.get(canonical);
+  const hasMarkdown = Boolean(page || post || list);
+  const known = explicit ? hasMarkdown : KNOWN_PATHS.has(canonical);
+  const isApi = path === "/api" || path.startsWith("/api/");
+  const available: Representation[] = known ? (hasMarkdown ? ["html", "markdown"] : ["html"]) : ["html", "markdown", "json"];
+  const wants = explicit ? "markdown" : preferredRepresentation(request.headers.get("accept"), available);
 
   if (!known && (isApi || wants === "json")) {
     return new NextResponse(JSON.stringify(notFoundProblem(path)), {
@@ -59,24 +59,35 @@ export function proxy(request: NextRequest): NextResponse {
     return markdownResponse(notFoundMarkdown(path), 404, { "cache-control": "no-store" });
   }
 
-  if (wants === "markdown" && path === "/research" && !validPage(request.nextUrl.searchParams)) {
-    return markdownResponse(notFoundMarkdown(`${path}${request.nextUrl.search}`), 404, { "cache-control": "no-store" });
-  }
-
-  if (wants === "markdown" && page) {
-    return markdownResponse(page(), 200, {
+  const params = request.nextUrl.searchParams;
+  const pages = params.getAll("page");
+  const index = list ? parsePage(pages.length > 1 ? pages : pages[0], pageCount(list.posts)) : 1;
+  const query = index && index > 1 ? "?page=" + index : "";
+  if (wants === "markdown" && hasMarkdown) {
+    const sections = params.getAll("section");
+    let body = page?.();
+    if (list && index && !sections.length) body = researchIndexMarkdown(canonical, index);
+    if (post && sections.length <= 1) body = postMarkdown(post, sections[0]) ?? undefined;
+    if (!body) {
+      return markdownResponse(notFoundMarkdown(path + request.nextUrl.search), 404, { "cache-control": "no-store" });
+    }
+    const original = post?.canonicalUrl ?? canonical + query;
+    return markdownResponse(body, 200, {
       "cache-control": "public, max-age=3600",
       ...(path === "/" ? { link: HOME_LINKS } : {}),
-      ...(guide ? { link: `<${canonical}>; rel="canonical"` } : {}),
+      ...(explicit || post || list ? { link: `<${original}>; rel="canonical"` } : {}),
     });
   }
 
   const response = NextResponse.next();
+  if ((post || list) && index !== null) {
+    response.headers.set("link", `<${canonical}.md${query}>; rel="alternate"; type="text/markdown", <${RESEARCH_CATALOG}>; rel="describedby"; type="application/json"`);
+  }
   response.headers.set("vary", "Accept");
   if (path === "/") response.headers.set("link", HOME_LINKS);
   return response;
 }
 
 export const config = {
-  matcher: ["/((?!_next/|docs(?:/|$)|.*\\.(?:png|jpe?g|gif|svg|ico|webp|avif|mp4|webm|woff2?|ttf|css|js|map)$).*)", "/api/:path*"],
+  matcher: ["/((?!_next/|docs(?:/|$)|.*\\.(?:png|jpe?g|gif|svg|ico|webp|avif|mp4|webm|vtt|woff2?|ttf|css|js|map)$).*)", "/api/:path*"],
 };

@@ -18,7 +18,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     path: postPath(post),
     title: post.title,
     description: post.dek,
-    eyebrow: `Research · ${categoryLabel(post.categories[0])}`,
+    eyebrow: categoryLabel(post.categories[0]),
     canonical: post.canonicalUrl,
     article: { publishedTime: post.date, authors: [postAuthor(post).url], tags: post.tags },
   });

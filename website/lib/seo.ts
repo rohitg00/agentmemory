@@ -1,20 +1,30 @@
 import type { Metadata } from "next";
+import { firsts, total } from "./retrieval";
+import { FEED_PATH } from "./research";
 
 export const SITE_TITLE = "AgentMemory | #1 in local HotpotQA and LoCoMo retrieval tests";
 export const SITE_DESCRIPTION =
-  "Open-source AI agent memory. AgentMemory led on HotpotQA and LoCoMo at three cutoffs against archived local runs of Mem0, Supermemory Local and Hindsight.";
+  "Share project memory across AI agents. AgentMemory ranked first for evidence coverage in six local comparisons on HotpotQA and LoCoMo against archived runs.";
+
+export const HOME_CARD = {
+  title: "Persistent memory across your agents.",
+  eyebrow: `First in ${firsts}/${total} local retrieval tests`,
+};
+export const HOME_CARD_ALT = `AgentMemory. ${HOME_CARD.title} ${HOME_CARD.eyebrow}.`;
 
 const HOME_IMAGE = {
   url: "/opengraph-image",
   width: 1200,
   height: 630,
   type: "image/png",
-  alt: SITE_TITLE,
+  alt: HOME_CARD_ALT,
 };
 
-function ogCardUrl(card: { eyebrow: string; title: string; description?: string }): string {
-  const query = new URLSearchParams({ eyebrow: card.eyebrow, title: card.title });
-  if (card.description) query.set("description", card.description);
+function ogCardUrl(page: PageMeta): string {
+  const [title, subtitle] = page.eyebrow ? [page.title] : page.title.split(" | ");
+  const label = page.eyebrow ?? subtitle ?? (page.path.startsWith("/vs/") ? "Comparison" : "");
+  const query = new URLSearchParams({ title });
+  if (label && label !== title) query.set("eyebrow", label);
   return `/og?${query}`;
 }
 
@@ -40,7 +50,7 @@ export interface PageMeta {
 
 export function pageMetadata(page: PageMeta): Metadata {
   const image = {
-    url: ogCardUrl({ eyebrow: page.eyebrow ?? `agent-memory.dev${page.path}`, title: page.title, description: page.description }),
+    url: ogCardUrl(page),
     width: 1200,
     height: 630,
     type: "image/png",
@@ -51,7 +61,12 @@ export function pageMetadata(page: PageMeta): Metadata {
   return {
     title: page.title,
     description: page.description,
-    alternates: { canonical },
+    alternates: {
+      canonical,
+      ...(page.path === "/research" || page.path.startsWith("/research/") ? {
+        types: { "text/markdown": page.path + ".md", "application/rss+xml": FEED_PATH },
+      } : {}),
+    },
     openGraph: page.article ? { ...shared, type: "article", ...page.article } : { ...shared, type: "website" },
     twitter: { card: "summary_large_image", title: page.title, description: page.description, images: [image] },
   };

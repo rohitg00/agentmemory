@@ -3,6 +3,7 @@ import { comparisonSummary, reportPath, retrievalMarkdown } from "./retrieval";
 import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
 import { COMPETITORS } from "./compare";
+import { BUYING_GUIDES, buyingGuidePath, getBuyingGuide } from "./buying-guides";
 import {
   AGENTS,
   AGENT_INSTALL_PROMPT,
@@ -24,7 +25,7 @@ import {
 import { MCP_JSON, MCP_SETUP } from "./rest";
 import { EVALUATION, evaluationProse, percent } from "./bench";
 import { getProjectMeta } from "./meta";
-import { FEED_PATH, POSTS, longDate, postUrl } from "./research";
+import { FEED_PATH, POSTS, RESEARCH_CATALOG, longDate, postUrl } from "./research";
 
 const SKILLS = `Run \`${SKILLS_CMD}\` to choose skills for your connected agent. Hermes, OpenClaw, Pi and Oh My Pi already include them through their native connectors.`;
 
@@ -47,6 +48,18 @@ const multiHop = [
   "",
   `[Read the study](${SITE_URL}/research/multi-hop-evidence) or [download paired results and revisions](${SITE_URL}/multi-hop-evidence.json).`,
 ].join("\n");
+
+export function comparisonIndexMarkdown(): string {
+  return [
+    "# Compare AI memory tools", "",
+    "## Buying guides", "",
+    ...BUYING_GUIDES.map((guide) => `- [AgentMemory vs ${guide.name}](${SITE_URL}${buyingGuidePath(guide.slug)}): ${guide.title}`),
+    "", retrievalMarkdown(SITE_URL), "",
+    "## Full comparison directory", "",
+    ...COMPETITORS.map((tool) => `- [AgentMemory vs ${tool.name}](${SITE_URL}${buyingGuidePath(tool.slug)}): ${tool.focus}`),
+    "",
+  ].join("\n");
+}
 
 export function benchmarkMarkdown(): string {
   return [
@@ -118,15 +131,18 @@ export function llmsTxt(): string {
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
     `- [HotpotQA evidence and exact answers](${SITE_URL}/benchmarks#multi-hop) with [paired results](${SITE_URL}/multi-hop-evidence.json)`,
     `- [Benchmarks](${SITE_URL}/benchmarks) with local results and [source revisions](${SITE_URL}/benchmark-runs.json)`,
-    `- [Research](${SITE_URL}/research): engineering notes, methods and measurements, each number linked to its source`,
-    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}): ${p.dek}`),
+    `- [Research](${SITE_URL}/research) · [Markdown](${SITE_URL}/research.md) · [JSON index with findings, limits and section links](${SITE_URL}${RESEARCH_CATALOG})`,
+    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}.md) (${p.date}): ${p.dek}`),
     `- [Security](${SITE_URL}/security): what runs where, auth, and how to report a vulnerability`,
     `- [Privacy](${SITE_URL}/privacy): what is stored and what leaves the machine`,
     `- [Changelog](${SITE_URL}/changelog): every release`,
     `- [About](${SITE_URL}/about): who builds agentmemory, license and where the code lives`,
     `- [Contact](${SITE_URL}/contact): how to reach the maintainers`,
-    `- [Compare](${SITE_URL}/vs): local retrieval on LoCoMo and HotpotQA, historical results and feature guides`,
-    ...COMPETITORS.map((c) => `- [agentmemory vs ${c.name}](${SITE_URL}/vs/${c.slug})`),
+    `- [Compare](${SITE_URL}/vs): buying guides, local retrieval on LoCoMo and HotpotQA, and historical results`,
+    ...COMPETITORS.map((c) => {
+      const guide = getBuyingGuide(c.slug);
+      return `- [agentmemory vs ${c.name}](${SITE_URL}${buyingGuidePath(c.slug)})${guide ? `: ${guide.title}` : ""}`;
+    }),
     "",
     "## Agent setup",
     "",
@@ -257,9 +273,9 @@ export function llmsFullTxt(): string {
     "",
     "## Research",
     "",
-    `Posts at ${SITE_URL}/research (RSS: ${SITE_URL}${FEED_PATH}). Each post is also served as Markdown to \`Accept: text/markdown\`.`,
+    `[Research index](${SITE_URL}/research.md) · [Article metadata, evidence and scope](${SITE_URL}${RESEARCH_CATALOG}) · [RSS](${SITE_URL}${FEED_PATH})`,
     "",
-    ...POSTS.flatMap((p) => [`- ${p.title} (${longDate(p.date)}): ${p.dek} ${postUrl(p)}`]),
+    ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}.md) (${longDate(p.date)}): ${p.dek} ${p.brief.limit}`),
     "",
     "## Privacy and security",
     "",
@@ -284,6 +300,7 @@ export function llmsFullTxt(): string {
     `- Contact: ${SITE_URL}/contact`,
     `- OpenAPI: ${SITE_URL}/openapi.json`,
     `- Compare: ${SITE_URL}/vs`,
+    ...BUYING_GUIDES.map((guide) => `- [AgentMemory vs ${guide.name}](${SITE_URL}${buyingGuidePath(guide.slug)}): ${guide.title}`),
     `- Docs: ${SITE_URL}/docs`,
     `- npm: ${src.npm}`,
     "",

@@ -1,5 +1,4 @@
 .archive { font-size: var(--t-20); margin-bottom: var(--s-4); }
-.overlap { width: clamp(146px, 15vw, 212px); }
 .features { padding-top: var(--s-7); scroll-margin-top: -24px; }
 .features h2 { font-size: var(--t-31); letter-spacing: var(--track-display); }
 .directoryHead, .filters, .related { display: flex; align-items: center; flex-wrap: wrap; }
@@ -49,7 +48,9 @@
 .related a:hover, .related a span { color: var(--accent-ink); }
 .unmeasured { font-size: var(--t-14); padding-bottom: 1.25rem; }
 .unmeasured a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
-.intro { padding: var(--s-7) 0 var(--s-6); }
+.intro { padding: clamp(22px, 3vw, 48px) 0 20px; }
+.shortcuts { display: flex; flex-wrap: wrap; gap: 2px 24px; margin-top: 14px; }
+.shortcuts a { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); min-height: 40px; font-size: .875rem; font-weight: 510; }
 .intro > a, .evidence a {
   display: inline-flex;
   align-items: center;
@@ -63,12 +64,38 @@
 .intro h1 {
   margin: .6rem 0 1rem;
 }
-.intro h1 span { color: var(--accent-ink); font-weight: 410; }
+.intro h1 span { color: var(--accent-ink); font: 430 .62em var(--font-mono), monospace; }
 .intro p {
   color: var(--muted);
   font-size: var(--t-lead);
   line-height: 1.5;
   max-width: 48rem;
+}
+
+.buying { margin: 0 0 var(--s-7); }
+.buying > section, .buying > footer { margin-top: var(--s-7); scroll-margin-top: calc(var(--header-height) + 1rem); }
+.buying h2 { font-size: var(--t-31); letter-spacing: var(--track-display); margin-bottom: .875rem; }
+.buying p, .buying li { line-height: 1.55; }
+.buying p + p { margin-top: .75rem; }
+.buying ul:not(.buyingCards) { list-style: disc; padding-inline-start: 1.25rem; margin-block: .875rem; }
+.buying li + li { margin-top: .5rem; }
+.buying .verdict { margin-top: 0; padding: clamp(1rem, 3vw, 2rem); background: var(--surface); border: 1px solid var(--line-2); border-radius: var(--radius); }
+.verdict ul { max-width: 72ch; }
+.buying blockquote { border-inline-start: 3px solid var(--accent); padding-inline-start: 1rem; margin: 1rem 0; color: var(--ink); }
+.buyingCards, .workflow { display: grid; gap: .875rem; margin-top: 1rem; }
+.buyingCards { grid-template-columns: repeat(3, minmax(0, 1fr)); list-style: none; padding: 0; }
+.buyingCards li + li { margin: 0; }
+.buyingCards a, .workSide { min-width: 0; padding: 1rem; border: 1px solid var(--line-2); border-radius: var(--radius); }
+.buyingCards a { height: 100%; display: grid; align-content: start; gap: .4rem; background: var(--surface); }
+.buyingCards a:hover { border-color: var(--accent); }
+.buyingCards strong span { color: var(--accent-ink); }
+.buyingCards a > span { color: var(--muted); }
+.workflow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.workSide h3 { font-size: var(--t-20); }
+.workSide .methodTag { color: var(--accent-ink); margin: .25rem 0 .75rem; font-size: var(--t-14); }
+.workSide pre { overflow-x: auto; margin: .875rem 0; padding: .875rem; background: var(--sunk); border-radius: var(--radius); font-size: var(--t-12); line-height: 1.55; }
+@media (max-width: 760px) {
+  .buyingCards, .workflow { grid-template-columns: minmax(0, 1fr); }
 }
 
 .topics {
@@ -93,7 +120,7 @@
 }
 .switcher {
   position: sticky;
-  top: 61px;
+  top: var(--header-height);
   background: var(--bg);
   z-index: 2;
 }
@@ -163,7 +190,7 @@
 .table th:first-child { width: 18%; }
 .table thead th {
   position: sticky;
-  top: 61px;
+  top: var(--header-height);
   background: var(--bg);
   font-size: var(--t-20);
   letter-spacing: var(--track-head);
@@ -193,14 +220,11 @@
   .table tbody tr:hover { background-color: var(--sunk); }
 }
 @media (max-width: 940px) {
-  .overlap { width: 156px; }
   .columns, .entry { grid-template-columns: 8rem 31% 1fr; padding-inline: .625rem 2rem; }
   .arrow { right: .5rem; }
   .table th, .table td { padding: 1rem .625rem; }
 }
 @media (max-width: 860px) {
-  .overlap { display: none; }
-  :global(header):has(.overlap) > div { gap: 0; }
   .topics { gap: 0 1.2rem; }
 }
 @media (max-width: 720px) {
@@ -226,6 +250,8 @@
   .related strong { margin-bottom: .5rem; }
   .entry small { display: inline-block; margin: 0 0 0 .6rem; }
   .intro { padding: 16px 0 24px; }
+  .shortcuts { gap: 0 14px; }
+  .shortcuts a { font-size: .8125rem; }
   .columns { display: none; }
   .entry {
     display: block;

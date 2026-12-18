@@ -41,6 +41,7 @@ export default function ChangelogPage() {
   );
   return (
     <DocPage
+      illustration="history"
       eyebrow="Release notes"
       title="Changelog"
       lede={<>Upgrade notes, fixes and new features from the latest {releases.length} releases.</>}

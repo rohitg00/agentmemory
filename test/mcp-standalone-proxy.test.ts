@@ -2,9 +2,9 @@ import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { handleToolCall, handleToolsList } from "../src/mcp/standalone.js";
 import { resetHandleForTests } from "../src/mcp/rest-proxy.js";
 import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join, parse, sep } from "node:path";
 
 type FetchMock = ReturnType<typeof vi.fn>;
 
@@ -617,5 +617,59 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
     } finally {
       delete process.env["AGENTMEMORY_PROBE_TIMEOUT_MS"];
     }
+  });
+
+  describe("memory_save project from the working folder", () => {
+    let folder: string;
+
+    async function savedProject(cwd: string, args: Record<string, unknown> = {}): Promise<unknown> {
+      let body: Record<string, unknown> = {};
+      installFetch((url, init) => {
+        if (url.endsWith("/agentmemory/livez")) return new Response("ok", { status: 200 });
+        body = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      });
+      vi.spyOn(process, "cwd").mockReturnValue(cwd);
+      await handleToolCall("memory_save", { content: "Prices are integer cents", ...args });
+      return body["project"];
+    }
+
+    beforeEach(() => {
+      folder = mkdtempSync(join(tmpdir(), "agentmemory-cwd-"));
+      vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "");
+      vi.stubEnv("AGENTMEMORY_PROJECT_FROM_CWD", "1");
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      rmSync(folder, { recursive: true, force: true });
+    });
+
+    it("names the folder's project only when the host asks for it", async () => {
+      expect(await savedProject(folder)).toBe(basename(folder));
+      vi.stubEnv("AGENTMEMORY_PROJECT_FROM_CWD", "");
+      expect(await savedProject(folder)).toBeUndefined();
+    });
+
+    it("keeps the project the agent passed", async () => {
+      expect(await savedProject(folder, { project: "storefront" })).toBe("storefront");
+    });
+
+    it("never takes a project from the home folder or the filesystem root", async () => {
+      expect(await savedProject(homedir())).toBeUndefined();
+      const link = `${folder}-link`;
+      symlinkSync(folder, link, "junction");
+      try {
+        for (const home of [folder + sep, link]) {
+          vi.stubEnv("HOME", home);
+          vi.stubEnv("USERPROFILE", home);
+          expect(await savedProject(folder)).toBeUndefined();
+        }
+      } finally {
+        unlinkSync(link);
+      }
+      expect(await savedProject(parse(folder).root)).toBeUndefined();
+    });
   });
 });

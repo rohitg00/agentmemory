@@ -27,7 +27,6 @@ const COLUMNS = [
       { label: "Research", href: "/research" },
       { label: "Compare", href: "/vs" },
       { label: "Install", href: "/#install" },
-      { label: "Changelog", href: "/changelog" },
     ],
   },
   {
@@ -91,7 +90,7 @@ export function Footer() {
       <div className={`wrap ${s.ask}`}>
         <div>
           <span className="eyebrow">Ask an AI about agentmemory</span>
-          <p className={s.askText}>Open your assistant with our full docs already in the prompt.</p>
+          <p className={s.askText}>Open a setup prompt with a link to the docs.</p>
         </div>
         <div className={s.askLinks}>
           {ASK_LINKS.map(({ name, Icon, href }) => (
@@ -115,11 +114,30 @@ export function Footer() {
       <div className={`wrap ${s.grid}`}>
         <div className={s.brand}>
           <Link href="/" className={s.logo}>
-            <Logo />
+            <Logo size={28} />
             <span>agentmemory</span>
           </Link>
-          <p>Persistent memory for AI coding agents. Runs on your machine.</p>
-          <p className="mono">v{meta.version} · Apache-2.0</p>
+          <p>Persistent memory across agents, stored on your machine by default.</p>
+          <svg viewBox="0 0 160 72" fill="none" aria-hidden="true">
+            <defs>
+              <pattern id="camp-dots" width="3" height="3" patternUnits="userSpaceOnUse">
+                <path d="M0 0h1v1H0zm1.5 1.5h1v1h-1z" fill="currentColor" />
+              </pattern>
+              <path id="pine" d="M0 0v-8l-7 1 5-8-4 1 5-8h-3l5-13 5 13H3l5 8-4-1 5 8-7-1v8Z" />
+            </defs>
+            <circle cx="115" cy="31" r="22" fill="var(--accent)" />
+            <path d="M1 62l41-38 24 18 23-11 23 21 37-16 10 26Z" fill="var(--surface)" />
+            <path d="M1 62l41-38 24 18 23-11 23 21 37-16 10 26Z" fill="url(#camp-dots)" />
+            <g fill="currentColor">
+              <use href="#pine" x="147" y="62" /><use href="#pine" x="129" y="62" />
+              <use href="#pine" transform="translate(14 62) scale(1.25)" />
+              <use href="#pine" transform="translate(28 62) scale(.65)" />
+              <path d="M0 61h160v2H0zm51 1V50l13-14h22l14 14v12Z" />
+            </g>
+            <path d="M59 51h8v11h-8zm16 1h5v5h-5zm9 0h5v5h-5z" fill="var(--accent)" />
+            <path d="M46 52l18-19 15 16h25L87 33H64" stroke="var(--surface)" strokeWidth="1.6" fill="currentColor" />
+            <path d="M77 29q-7-4 0-9t0-9M82 29q-4-3 2-7t0-9" stroke="currentColor" strokeDasharray="2 2" />
+          </svg>
         </div>
         {COLUMNS.map((c) => (
           <nav key={c.head} className={s.col} aria-label={c.head}>
@@ -137,6 +155,11 @@ export function Footer() {
             )}
           </nav>
         ))}
+      </div>
+      <div className={`wrap ${s.end}`}>
+        <Link href="/changelog"><i aria-hidden="true" /><span>Changelog · </span>v{meta.version}</Link>
+        <span>Apache-2.0</span>
+        <a href="#page-start">Back to top <span aria-hidden="true">↑</span></a>
       </div>
     </footer>
   );
