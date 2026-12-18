@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { imageVersion, pin, pinnedRef, surfaces } from "../scripts/release/status.mjs";
+import { check, imageVersion, pin, pinnedRef, surfaces } from "../scripts/release/status.mjs";
 
 const ours = "d82d75da76a93c84a9be7044c8b8a4b18aa5168a";
 const other = "0da38f1d5067a479a6e5c4653de342ba43ca22b2";
@@ -26,6 +26,22 @@ describe("release status", () => {
   it("tests the MCP package with the main package that npm serves", () => {
     const mcp = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "@agentmemory/mcp")!.fix;
     expect(mcp).toContain("npm pack --pack-destination . @agentmemory/agentmemory@1.2.3 ./packages/mcp && npm run release:gate -- --only mcp --tarball ./agentmemory-agentmemory-1.2.3.tgz ");
+  });
+
+  it("moves the latest tag when npm already has the version", async () => {
+    const mcp = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "@agentmemory/mcp")!;
+    const serve = (...versions: string[]) => vi.stubGlobal("fetch", async (url: string) =>
+      versions.some((version) => url.endsWith(`/@agentmemory/mcp/${version}`)) ? new Response('{"version":"1.2.2"}') : new Response("", { status: 404 }));
+    serve("latest");
+    expect(await check({ want: "1.2.3", ...mcp })).toEqual({ name: mcp.name, state: "behind", found: "1.2.2", fix: mcp.fix });
+    serve("latest", "1.2.3");
+    expect(await check({ want: "1.2.3", ...mcp })).toMatchObject({ state: "behind", found: "1.2.2", fix: expect.stringMatching(/npm dist-tag add @agentmemory\/mcp@1\.2\.3 latest$/) });
+  });
+
+  it("never moves a public place back to the version of an old checkout", async () => {
+    const row = { name: "npm", want: "1.9.0", fix: "publish", retag: async () => "move the tag back" };
+    expect(await check({ ...row, find: async () => "1.10.0" })).toEqual({ name: "npm", state: "behind", found: "1.10.0", fix: "this checkout is older, so update it first" });
+    expect(await check({ ...row, retag: undefined, find: async () => undefined })).toMatchObject({ found: "missing", fix: "publish" });
   });
 
   it("separates a public catalog entry from one that waits in a pull request", async () => {

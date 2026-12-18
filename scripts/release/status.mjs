@@ -55,9 +55,12 @@ export function surfaces(version, engine) {
     },
     ...NPM_PACKAGES.map(({ name, pack, test, folder = "" }) => {
       const file = `./${folder}${name.slice(1).replace("/", "-")}-<version>.tgz`;
+      const registry = `https://registry.npmjs.org/${name}`;
       return {
         name,
-        find: async () => (await getJSON(`https://registry.npmjs.org/${name}/latest`)).version,
+        find: async () => (await getJSON(`${registry}/latest`)).version,
+        // npm refuses a second upload of a version, so one it already has needs only the tag.
+        retag: async () => (await get(`${registry}/${version}`)) && `npm already has ${version}; unless you rolled back on purpose: npm dist-tag add ${name}@${version} latest`,
         // Maintainers publish by hand, and only CI can attach provenance.
         fix: fromTag(pack, `${test} ${file}`, `npm publish ${file} --access public --provenance=false`).replaceAll("<version>", version),
       };
@@ -101,9 +104,12 @@ export function surfaces(version, engine) {
   ];
 }
 
-async function check({ name, want, find, fix }) {
+export async function check({ name, want, find, fix, retag }) {
   const found = (await find()) ?? "missing";
-  return found === want ? { name, state: "ok", found, fix: "" } : { name, state: "behind", found, fix };
+  if (found === want) return { name, state: "ok", found, fix: "" };
+  const older = /^\d/.test(found) && want.localeCompare(found, "en", { numeric: true }) < 0;
+  if (older) return { name, state: "behind", found, fix: "this checkout is older, so update it first" };
+  return { name, state: "behind", found, fix: (await retag?.()) || fix };
 }
 
 function releasedCommit(version) {
