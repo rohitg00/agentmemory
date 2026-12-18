@@ -33,10 +33,12 @@ const children = new Set();
 let artifactCli = null;
 let worker = null;
 const step = async (name, fn) => {
+  const t0 = Date.now();
   try {
-    results.push({ name, ok: true, ...(await fn()) });
+    const detail = await fn();
+    results.push({ name, ok: true, ms: Date.now() - t0, ...detail });
   } catch (error) {
-    results.push({ name, ok: false, error: String(error?.stack ?? error).slice(0, 4000) });
+    results.push({ name, ok: false, ms: Date.now() - t0, error: String(error?.stack ?? error).slice(0, 4000) });
     throw error;
   }
 };
@@ -57,7 +59,11 @@ function run(cmd, args, opts = {}) {
 
 const npm = (args, opts) => run(nodeBase, [npmCli, ...args], opts);
 
+// Windows reserves random blocks of 49152-65535, so a port in that range can be refused.
+const ENGINE_PORT = 3912;
+
 const baseEnv = () => ({
+  PATH: process.env.PATH,
   HOME: home,
   USERPROFILE: home,
   APPDATA: join(home, "AppData", "Roaming"),
@@ -67,8 +73,8 @@ const baseEnv = () => ({
   AGENTMEMORY_RUNTIME_DIR: join(root, "runtime"),
   III_REST_PORT: "3911",
   III_VIEWER_PORT: "3913",
-  III_ENGINE_PORT: "49950",
-  III_ENGINE_URL: "ws://127.0.0.1:49950",
+  III_ENGINE_PORT: String(ENGINE_PORT),
+  III_ENGINE_URL: `ws://127.0.0.1:${ENGINE_PORT}`,
   III_NAMESPACE: "agentmemory-3911",
   III_TELEMETRY_ENABLED: "false",
   OTEL_ENABLED: "false",
@@ -180,9 +186,10 @@ function leftoverProcesses() {
     "-NoProfile", "-Command",
     [
       "$ErrorActionPreference = 'Stop'",
+      "$env:PSModulePath = $PSHOME + '\\Modules'",
       `$root = '${root.replace(/'/g, "''")}'`,
       `$byPath = Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ($_.CommandLine -like "*$root*" -or $_.ExecutablePath -like "*$root*") } | ForEach-Object { "$($_.ProcessId) $($_.Name)" }`,
-      `$byPort = Get-NetTCPConnection -State Listen -LocalPort 3911,3913,49950 -ErrorAction SilentlyContinue | ForEach-Object { "$($_.OwningProcess) port:$($_.LocalPort)" }`,
+      `$byPort = Get-NetTCPConnection -State Listen -LocalPort 3911,3913,${ENGINE_PORT} -ErrorAction SilentlyContinue | ForEach-Object { "$($_.OwningProcess) port:$($_.LocalPort)" }`,
       `@($byPath) + @($byPort) | Where-Object { $_ }`,
     ].join("; "),
   ], { encoding: "utf8" });
