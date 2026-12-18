@@ -24,7 +24,11 @@ agentmemory is a persistent memory system for AI coding agents, built on iii-eng
 1. `src/triggers/api.ts` — endpoint registration
 2. Run `npm run docs:sync` — it regenerates `website/public/openapi.json` from the route registrations (`scripts/openapi.ts`)
 
-**When bumping version, change only `package.json`.** `npm run docs:sync` carries the new version into `src/version.ts`, the `src/types.ts` ExportData union, the `supportedVersions` set in `src/functions/export-import.ts`, the plugin and package manifests released with the daemon, the deploy templates, the AGENTS.md stats heading, and CHANGELOG.md (the Unreleased section becomes the new version with today's date, plus its compare link).
+**When bumping version, change only `package.json`.** `npm run docs:sync` carries the new version into `src/version.ts`, the `src/types.ts` ExportData union, the `supportedVersions` set in `src/functions/export-import.ts`, every plugin and package manifest, the AGENTS.md stats heading, and CHANGELOG.md (the Unreleased section becomes the new version with today's date, plus its compare link). Only the manifests in `OWN_VERSION` (`scripts/release/surfaces.mjs`) keep their own version.
+
+**Do not write a version that the next release makes wrong.** Install commands carry no version or `@latest`. To say when something arrived, name the release ("From 0.9.38"), never "on main" or "after 0.9.37". Benchmark results keep the version they measured.
+
+**After publishing, run `npm run release:status`** and fix every `behind` row. It compares npm, GitHub, Docker Hub, ClawHub, the website, the docs, Orca and the Docker kit with `package.json`, and shows which outside catalogs pin an older commit. When you publish somewhere new, add it to that list.
 
 The Hermes provider has its own version in `integrations/hermes/plugin.yaml`. Bump it only for changes to the provider or its installation contract. A compatible daemon release needs no Hermes catalog update. Keep the catalog pinned to a reviewed provider commit.
 
