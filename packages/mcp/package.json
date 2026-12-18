@@ -1,6 +1,6 @@
 {
   "name": "@agentmemory/mcp",
-  "version": "0.9.37",
+  "version": "0.9.38",
   "description": "MCP server for AgentMemory. Retrieve project decisions and cited evidence across AI agents. Compare local HotpotQA and LoCoMo retrieval in the benchmarks.",
   "type": "module",
   "bin": {
@@ -36,7 +36,7 @@
   "homepage": "https://github.com/rohitg00/agentmemory#readme",
   "bugs": "https://github.com/rohitg00/agentmemory/issues",
   "dependencies": {
-    "@agentmemory/agentmemory": "0.9.37"
+    "@agentmemory/agentmemory": "0.9.38"
   },
   "publishConfig": {
     "access": "public",
