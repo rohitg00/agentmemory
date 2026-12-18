@@ -108,7 +108,7 @@
     "integrations/omp/",
     "integrations/hermes/",
     "integrations/openclaw/",
-    "integrations/rex/",
+    "integrations/rex/agentmemory/",
     ".env.example",
     "LICENSE",
     "README.md",

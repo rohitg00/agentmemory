@@ -33,6 +33,14 @@ require("agentmemory").setup()
 
 Pasting puts the memory on one line, removes control characters and never presses Return, so you decide whether to send it.
 
+Memories you save from Rex show in the agentmemory viewer next to the ones your agents save:
+
+![The viewer's Memories page with seven memories of a sample storefront project](images/memories.png)
+
+**Continue Session** opens the agent you pick beside the pane. Here Claude Code reports what a recorded session finished, what is open, and a rule that conflicts with an earlier session:
+
+![Claude Code in a Rex pane listing finished and open work from a recorded session](images/handoff.png)
+
 Every action also takes its answers as arguments, for scripts and agents:
 
 ```bash
@@ -49,6 +57,8 @@ Rex's own skill teaches an agent to open panes and start other agents in them. T
 - Each worker claims its action, recalls what earlier workers saved, and reports its result as a message to the lead agent.
 - The lead waits with `rex wait`, which uses no tokens, then runs the check itself and commits.
 
+![The viewer's Actions page with two plans done, one active and one blocked](images/actions.png)
+
 ```bash
 rex skill setup
 npx skills add https://github.com/rohitg00/agentmemory/tree/main/integrations/rex/skills/rex-team
@@ -56,9 +66,9 @@ npx skills add https://github.com/rohitg00/agentmemory/tree/main/integrations/re
 
 Then, in an agent running in Rex:
 
-> Use the rex-team skill to run the plans in the plans directory. Use `codex exec` with workspace-write access for the workers.
+> Use the rex-team skill to run the plans in the plans directory. Use `claude -p` for the workers.
 
-The lead only passes work around and runs checks, so a small model can do it. Spend the strong model on writing the plans and reviewing the result.
+A small model can implement a clear plan. Spend the strong one on writing the plans and reviewing the result.
 
 ## Options
 

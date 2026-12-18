@@ -27,7 +27,7 @@ A line printed on a worker's screen scrolls away and proves nothing. An action k
 
 1. Check that `$REX_BLOCK` is set and that `memory_frontier` answers. Run `rex skill show` if you don't know the `rex` commands. Use the repository's folder name as the project. Its worktrees share it.
 2. Read the plans. Create one action per plan, with the plan's path and its check command in the description. When a plan needs another's code or edits the same files, pass that action's ID in `requires`.
-3. Ask which agent should do the work if the user hasn't said. Planning and review need a strong model. Passing work around, and implementing a clear plan, don't.
+3. Ask which agent should do the work if the user hasn't said. Planning and review need a strong model. Implementing a clear plan doesn't.
 4. Call `memory_frontier` with the project. For each action that isn't started, add a Git worktree on its own branch, cut from the branch of the action it requires. Start the worker there in its one-shot mode, such as `claude -p`, `codex exec` or `opencode run`, with permission to edit files and run the check. Nobody is there to approve a request.
 5. Put this in the worker's prompt, filled in:
    - Claim action ID with `memory_lease`, operation `acquire`, as agent NAME. Stop if someone else holds it.
