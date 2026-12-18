@@ -43,8 +43,9 @@ export function imageVersion(tags) {
 }
 
 export function surfaces(version, engine) {
-  // A version used on npm or ClawHub cannot be used again, so publish only from the release tag.
-  const fromTag = (...commands) => [`git checkout v${version}`, ...commands].filter(Boolean).join(" && ");
+  // A version used on npm or ClawHub cannot be used again, so publish only the files of the
+  // release tag. The second command lists local changes and stops when there are any.
+  const fromTag = (...commands) => [`git checkout v${version}`, "! git status --porcelain | grep .", ...commands].filter(Boolean).join(" && ");
   return [
     {
       name: "GitHub release",
@@ -52,13 +53,13 @@ export function surfaces(version, engine) {
       find: async () => (await get(`https://github.com/${REPO}/releases/latest`)).match(/property="og:url" content="[^"]*\/releases\/tag\/v([^"]+)"/)?.[1],
       fix: `publish release v${version}, which also builds the Docker image`,
     },
-    ...NPM_PACKAGES.map(({ name, pack, test, folder = "" }) => {
+    ...NPM_PACKAGES.map(({ name, after, pack, test, folder = "" }) => {
       const file = `./${folder}${name.slice(1).replace("/", "-")}-${version}.tgz`;
       return {
         name,
         find: async () => (await getJSON(`https://registry.npmjs.org/${name}/latest`)).version,
         // Maintainers publish by hand, and only CI can attach provenance.
-        fix: fromTag(pack, test && `${test} ${file}`, `npm publish ${file} --access public --provenance=false`),
+        fix: fromTag(after && `npm view ${after}@${version} version`, pack, test && `${test} ${file}`, `npm publish ${file} --access public --provenance=false`),
       };
     }),
     {
@@ -125,7 +126,7 @@ export async function pin({ name, url, repo, file, folders, pr }, released, vers
   const target = ref.startsWith("v") ? version : released ?? "the release commit";
   const move = url ? "publish the next release from its tag" : `pin ${target} in ${listed ? repo : `${repo}#${pr}`}`;
   const files = changed.split("\n").length;
-  return { name, state: "older", found, fix: `${files} changed ${files === 1 ? "file" : "files"}; ${move}` };
+  return { name, state: listed ? "older" : "review", found, fix: `${files} changed ${files === 1 ? "file" : "files"}; ${move}` };
 }
 
 async function main() {

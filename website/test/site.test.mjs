@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, relative, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const websiteDir = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -145,8 +146,13 @@ if (!remote) {
 // Pages keep npm's answer for an hour, so check that npm has the version, not that it is the newest.
 async function assertOnNpm(version) {
   assert.match(version ?? "", /^\d+\.\d+\.\d+$/);
-  const release = await fetch(`https://registry.npmjs.org/@agentmemory/agentmemory/${version}`, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
-  assert.notEqual(release?.status, 404, `npm does not serve ${version}`);
+  let status;
+  for (let attempt = 0; attempt < 3 && status !== 200 && status !== 404; attempt++) {
+    await sleep(attempt * 2000);
+    const release = await fetch(`https://registry.npmjs.org/@agentmemory/agentmemory/${version}`, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+    status = release?.status;
+  }
+  assert.equal(status, 200, status === 404 ? `npm does not serve ${version}` : `npm did not answer for ${version}`);
 }
 
 test("every page names a version that npm serves", async () => {

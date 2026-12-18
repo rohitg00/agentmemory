@@ -8,28 +8,39 @@ const other = "0da38f1d5067a479a6e5c4653de342ba43ca22b2";
 describe("release status", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("publishes only from the release tag", () => {
+  it("publishes only the files of the release tag", () => {
     const commands = surfaces("1.2.3", "0.1.0").map(({ fix }: { fix: string }) => fix).filter((fix: string) => /npm publish|clawhub/.test(fix));
     expect(commands).toHaveLength(5);
-    for (const command of commands) expect(command).toMatch(/^git checkout v1\.2\.3 && /);
+    for (const command of commands) expect(command).toMatch(/^git checkout v1\.2\.3 && ! git status --porcelain \| grep \. && /);
   });
 
   it("publishes the file it tested", () => {
     const fix = (name: string) => surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === name)!.fix;
     expect(fix("@agentmemory/agentmemory")).toContain("--tarball ./agentmemory-agentmemory-1.2.3.tgz && npm publish ./agentmemory-agentmemory-1.2.3.tgz ");
+    expect(fix("@agentmemory/mcp")).toContain("--mcp-tarball ./agentmemory-mcp-1.2.3.tgz && npm publish ./agentmemory-mcp-1.2.3.tgz ");
     expect(fix("@agentmemory/fs-watcher")).toContain("filesystem-watcher.mjs ./agentmemory-fs-watcher-1.2.3.tgz && npm publish ./agentmemory-fs-watcher-1.2.3.tgz ");
     expect(fix("@agentmemory/pi")).toContain("npm run plugin:pack:pi && npm publish ./dist/plugins/agentmemory-pi-1.2.3.tgz ");
   });
 
+  it("publishes the MCP package after the version it installs", () => {
+    const mcp = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "@agentmemory/mcp")!.fix;
+    expect(mcp).toContain("npm view @agentmemory/agentmemory@1.2.3 version && npm pack ./packages/mcp && ");
+  });
+
   it("separates a public catalog entry from one that waits in a pull request", async () => {
     const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"; // Every file changed since this one.
     const catalog = { name: "Catalog", repo: "someone/catalog", file: "plugin.json", folders: ["plugin"], pr: 7 };
-    const entry = `{"url":"https://github.com/rohitg00/agentmemory.git","sha":"${head}"}`;
-    const serve = (ref: string) => vi.stubGlobal("fetch", async (url: string) => url.includes(`/${ref}/`) ? new Response(entry) : new Response("", { status: 404 }));
+    const serve = (ref: string, sha = head) => vi.stubGlobal("fetch", async (url: string) =>
+      url.includes(`/${ref}/`) ? new Response(`{"url":"https://github.com/rohitg00/agentmemory.git","sha":"${sha}"}`) : new Response("", { status: 404 }));
     serve("HEAD");
     expect(await pin(catalog, undefined, "1.2.3")).toMatchObject({ state: "ok", fix: "" });
+    serve("HEAD", emptyTree);
+    expect(await pin(catalog, undefined, "1.2.3")).toMatchObject({ state: "older", fix: expect.stringContaining("in someone/catalog") });
     serve("refs/pull/7/head");
     expect(await pin(catalog, undefined, "1.2.3")).toMatchObject({ state: "review", fix: "up to date, waits for someone/catalog#7 to merge" });
+    serve("refs/pull/7/head", emptyTree);
+    expect(await pin(catalog, undefined, "1.2.3")).toMatchObject({ state: "review", fix: expect.stringContaining("in someone/catalog#7") });
     serve("nowhere");
     expect(await pin(catalog, undefined, "1.2.3")).toMatchObject({ state: "behind", found: "missing" });
   });

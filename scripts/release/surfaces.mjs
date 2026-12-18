@@ -9,10 +9,10 @@ const MANIFEST = /^(?:(?:plugin|packages|integrations|\.[\w-]+-plugin)\/(?:[^/]+
 export const carriesReleaseVersion = (path) => MANIFEST.test(path) && !OWN_VERSION.has(path);
 
 // Each package is packed once, and the file that passes its test is the one to publish.
-// The release gate also installs the MCP package.
+// `after` is a package that an install needs at the same version, so it goes first.
 export const NPM_PACKAGES = [
   { name: "@agentmemory/agentmemory", pack: "npm run build && npm pack", test: "npm run release:gate -- --tarball" },
-  { name: "@agentmemory/mcp", pack: "npm pack ./packages/mcp" },
+  { name: "@agentmemory/mcp", after: "@agentmemory/agentmemory", pack: "npm pack ./packages/mcp", test: "npm run release:gate -- --only mcp --mcp-tarball" },
   { name: "@agentmemory/fs-watcher", pack: "npm pack ./integrations/filesystem-watcher", test: "node scripts/release-gate/filesystem-watcher.mjs" },
   { name: "@agentmemory/pi", pack: "npm run plugin:pack:pi", folder: "dist/plugins/" },
 ];
