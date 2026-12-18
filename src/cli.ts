@@ -1183,7 +1183,9 @@ function inspectProcess(pid: number): InspectedProcess | null {
     try {
       // Preserve the existing PowerShell CIM ExecutablePath check on Windows;
       // if CIM does not provide a path, the process is not considered owned.
-      const script = `$process = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($process) { @{ command = $process.CommandLine; executable = $process.ExecutablePath } | ConvertTo-Json -Compress }`;
+      // Search only Windows' own modules: a short-lived PowerShell otherwise reads
+      // every installed one each time, over 20 s with Az or AWS Tools present.
+      const script = `$env:PSModulePath = $PSHOME + '\\Modules'; $process = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($process) { @{ command = $process.CommandLine; executable = $process.ExecutablePath } | ConvertTo-Json -Compress }`;
       const result = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
       const processInfo = JSON.parse(result) as { command?: string; executable?: string };
       return { command: processInfo.command ?? "", executable: processInfo.executable ?? "" };
