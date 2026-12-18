@@ -6,6 +6,7 @@ import { REPO } from "./site";
 
 export interface ProjectMeta {
   version: string;
+  published: string;
   mcpTools: number;
   defaultTools: number;
   coreTools: number;
@@ -68,7 +69,7 @@ export const publishedVersion = cache(async (): Promise<string> => {
     const latest = (await (await liveFetch(`https://registry.npmjs.org/${NPM_PACKAGES[0]}/latest`)).json()) as { version: string };
     return latest.version;
   } catch {
-    return getProjectMeta().version;
+    return getProjectMeta().published;
   }
 });
 

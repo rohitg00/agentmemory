@@ -56,7 +56,7 @@ before(async () => {
   assert.equal(response.status, 200);
   catalog = await response.json();
   published = await fetch("https://registry.npmjs.org/@agentmemory/agentmemory/latest")
-    .then((r) => r.json())
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`npm ${r.status}`))))
     .then((latest) => latest.version)
     .catch(() => sourceVersion);
 });

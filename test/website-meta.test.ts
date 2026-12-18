@@ -82,7 +82,7 @@ describe("website metadata", () => {
       copyFileSync("website/lib/github-stats.mjs", join(lib, "github-stats.mjs"));
       const saved = {
         stars: 127, forks: 29, contributors: 24, releases: 13,
-        npmWeekly: 300, npmMonthly: 1200, npmAllTime: 7500,
+        npmWeekly: 300, npmMonthly: 1200, npmAllTime: 7500, published: "1.2.2",
       };
       writeFileSync(join(lib, "generated-meta.json"), JSON.stringify(saved));
       writeFileSync(join(root, "offline.mjs"), "globalThis.fetch = async () => { throw new Error('offline'); };\n");
@@ -92,6 +92,7 @@ describe("website metadata", () => {
       const meta = JSON.parse(readFileSync(join(root, "website", "lib", "generated-meta.json"), "utf8"));
       expect(meta).toMatchObject(saved);
       expect(meta.version).toBe("1.2.3");
+      expect(meta.published).toBe("1.2.2");
       expect(meta.restEndpoints).toBe(6);
       expect(meta.mcpTools).toBe(10);
       expect(meta.defaultTools).toBe(8);
