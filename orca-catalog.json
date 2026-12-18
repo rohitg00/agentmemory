@@ -21,8 +21,8 @@
       "releases": [
         {
           "version": "0.2.0",
-          "commit": "f72f683e95fbfa4b37ac1fc02be5c580ac38936e",
-          "contentHash": "36e310dd44c3ea819cec8c9d777c07d81338d5c579e7caf431693542a5bd7aec",
+          "commit": "59587adbb12f15d16653b6f0d0212c04a9daeadf",
+          "contentHash": "07afb913a54d80aacf9168b35e3b055299aca363e9ff7c7aadeea7dd4a2d320b",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.276",
           "name": "agentmemory",
