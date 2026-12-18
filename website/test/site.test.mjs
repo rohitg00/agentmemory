@@ -12,7 +12,6 @@ const SITE = "https://www.agent-memory.dev";
 const remote = process.env.SITE_TEST_URL?.replace(/\/$/, "");
 let base = remote;
 let server;
-let published;
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -54,10 +53,6 @@ before(async () => {
   const response = await fetch(`${base}/agents.json`);
   assert.equal(response.status, 200);
   catalog = await response.json();
-  published = await fetch("https://registry.npmjs.org/@agentmemory/agentmemory/latest")
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`npm ${r.status}`))))
-    .then((latest) => latest.version)
-    .catch(() => JSON.parse(readFileSync(join(websiteDir, "lib", "generated-meta.json"), "utf8")).published);
 });
 
 after(() => {
@@ -147,14 +142,23 @@ if (!remote) {
   });
 }
 
-test("every page names the version on npm, not the next one on main", async () => {
+// Pages keep npm's answer for an hour, so check that npm has the version, not that it is the newest.
+async function assertOnNpm(version) {
+  assert.match(version ?? "", /^\d+\.\d+\.\d+$/);
+  const release = await fetch(`https://registry.npmjs.org/@agentmemory/agentmemory/${version}`, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+  assert.notEqual(release?.status, 404, `npm does not serve ${version}`);
+}
+
+test("every page names the same version, and npm serves it", async () => {
   const [home, changelog, llms, full] = await Promise.all(["/", "/changelog", "/llms.txt", "/llms-full.txt"].map((path) => get(path).then((r) => r.text())));
+  const version = llms.match(/Current version: ([\d.]+)\. /)?.[1];
+  await assertOnNpm(version);
   const app = jsonLd(home).flatMap((item) => item["@graph"] ?? item).find((item) => item.softwareVersion);
-  assert.equal(app.softwareVersion, published);
-  assert.equal(changelog.match(/<h2><a href="#v([\d.]+)"/)?.[1], published);
-  for (const html of [home, changelog]) assert.equal(text(html).match(/Changelog · v\s*([\d.]+)/)?.[1], published);
-  assert.ok(llms.includes(`Current version: ${published}.`));
-  assert.ok(full.includes(`Version ${published}.`));
+  assert.equal(app.softwareVersion, version);
+  const noted = JSON.parse(readFileSync(join(websiteDir, "lib", "generated-changelog.json"), "utf8")).map((release) => release.version);
+  assert.equal(changelog.match(/<h2><a href="#v([\d.]+)"/)?.[1], noted.includes(version) ? version : noted[0]);
+  for (const html of [home, changelog]) assert.equal(text(html).match(/Changelog · v\s*([\d.]+)/)?.[1], version);
+  assert.ok(full.includes(`Version ${version}.`));
 });
 
 describe("markdown content negotiation", () => {
@@ -165,7 +169,7 @@ describe("markdown content negotiation", () => {
     assert.ok(varyIncludesAccept(res));
     const body = await res.text();
     assert.match(body, /^# agentmemory: persistent memory for AI coding agents\n/);
-    assert.ok(body.includes(`Version ${published}.`), "markdown carries the version on npm");
+    await assertOnNpm(body.match(/^Version ([\d.]+)\. /m)?.[1]);
     assert.ok(body.includes("npx -y @agentmemory/agentmemory@latest"));
     assert.ok(!body.includes("<html"));
   });

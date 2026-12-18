@@ -21,7 +21,8 @@ function formatDate(d: string) {
 }
 
 export default async function ChangelogPage() {
-  const releases = releasesFrom(await publishedVersion());
+  const version = await publishedVersion();
+  const releases = releasesFrom(version);
   const index = (
     <ul>
       {releases.map((r) => (
@@ -53,13 +54,13 @@ export default async function ChangelogPage() {
         </details>
         <TocSpy />
         <div className={s.releases}>
-          {releases.map((r, i) => (
+          {releases.map((r) => (
             <article key={r.version} id={`v${r.version}`} className={s.release}>
               <header className={s.head}>
                 <h2>
                   <a href={`#v${r.version}`}>v{r.version}</a>
                 </h2>
-                {i === 0 && <span className="eyebrow">Latest</span>}
+                {r.version === version && <span className="eyebrow">Latest</span>}
                 {r.date && (
                   <time className="mono" dateTime={r.date}>
                     {formatDate(r.date)}
