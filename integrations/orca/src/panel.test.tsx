@@ -15,16 +15,19 @@ const connected: ServerStatus = {
 const recentItem: MemoryItem = { id: 'mem_1', title: 'Deploy notes', type: 'fact', text: 'Deploys run from main.', files: ['deploy/README.md'], at: null, score: null }
 const foundItem: MemoryItem = { id: 'obs_1', title: 'Use pnpm', type: 'decision', text: 'The repo uses pnpm workspaces.', files: [], at: null, score: 0.8 }
 
+let statusAnswer: (() => ServerStatus | Promise<ServerStatus>) | null = null
+
 function server(
   status: ServerStatus = connected,
   recent: MemoryItem = recentItem,
   start: () => Promise<{ ok: boolean; message: string | null }> = async () => ({ ok: true, message: null })
 ) {
+  statusAnswer = null
   const calls: Array<{ name: string; input: unknown }> = []
   const saved: string[] = []
   const host = mockHost({
     requests: {
-      'memory.status': () => status,
+      'memory.status': () => statusAnswer?.() ?? status,
       'memory.recent': (input) => {
         calls.push({ name: 'memory.recent', input })
         const items = saved.length ? [{ ...recent, id: 'mem_new', title: saved[saved.length - 1], files: [] }, recent] : [recent]
@@ -201,6 +204,21 @@ test('ignores a start that Refresh cancelled', async () => {
   await Promise.all([started, view.press({ label: 'Refresh' })])
   assert.equal(view.find({ label: 'Starting agentmemory' }), null)
   assert.ok(view.find({ text: 'Start agentmemory' }))
+  await view.unmount()
+})
+
+test('keeps the newest status when an older answer arrives late', async () => {
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+  const { host } = server()
+  const view = await mount(panel, { host })
+  await view.settled()
+  const answers = [async () => { await pause(60); return offline }, async () => connected]
+  statusAnswer = () => answers.shift()?.() ?? connected
+  const late = view.press({ label: 'Refresh' })
+  await pause(20)
+  await Promise.all([late, view.press({ label: 'Refresh' })])
+  assert.equal(view.find({ text: 'offline' }), null)
+  assert.ok(view.find({ text: 'v0.9.33' }))
   await view.unmount()
 })
 

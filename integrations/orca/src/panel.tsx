@@ -54,6 +54,7 @@ const agents = atom<AgentRow[]>([])
 const target = atom<string | null>(null)
 const starting = atom(false)
 let generation = 0
+let refreshGeneration = 0
 let visibleAtom: PanelContext['visible'] | null = null
 let wasVisible = true
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -102,9 +103,13 @@ async function loadAgents(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
+  const mine = ++refreshGeneration
   try {
-    set(status, await plugin.request('memory.status'))
+    const next = await plugin.request('memory.status')
+    if (mine !== refreshGeneration) return
+    set(status, next)
   } catch (error) {
+    if (mine !== refreshGeneration) return
     set(status, null)
     set(list, { items: [], project: null, error: message(error) })
     return
