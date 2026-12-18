@@ -94,6 +94,12 @@ export const AGENTS: Agent[] = [
     setupNote: "Review the sidebar plugin permissions before approving the install.",
     verification: "Open the AgentMemory sidebar in Orca. Save a test note for the current workspace, refresh and search for that note.",
   },
+  {
+    name: "Rex", logo: "/rex.png", mcp: false, href: `${REPO_URL}/tree/main/integrations/rex`, support: "plugin", connect: "rex",
+    detail: "Search, save and paste project memories from Rex’s command palette, or continue one agent’s session in another. Connect each agent you run in Rex separately.",
+    setupNote: "Run rex config reload after connecting.",
+    verification: "In a Rex terminal, run rex do agentmemory_status --json. Check the project name and the memory counts.",
+  },
   { name: "OpenHuman", logo: "https://github.com/tinyhumansai.png", href: "https://github.com/tinyhumansai/openhuman", support: "rest", detail: "Call the local REST API from your OpenHuman integration. Keep the server secret in the client environment." },
   {
     name: "Antigravity IDE", logo: "https://svgl.app/library/antigravity.svg",
