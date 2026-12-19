@@ -22,7 +22,7 @@ const CAPTURE_OUTPUT_MAX = 8000
 const CAPTURE_QUEUE_MAX = 200
 const SEND_TEXT_MAX = 4096
 const SEND_PREFIX = 'Context from agentmemory: '
-const START_COMMAND = 'npx -y @agentmemory/agentmemory'
+const START_COMMAND = 'npx -y @agentmemory/agentmemory@latest'
 const EVENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$/
 
 async function urls(orca: OrcaWorkerApi): Promise<{ url: string; viewerUrl: string }> {
