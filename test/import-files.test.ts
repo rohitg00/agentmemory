@@ -219,6 +219,23 @@ describe("file imports", () => {
     expect(output).toMatchObject({ candidates: 2, memories: [{ content: "Reverse the migration.\nRestart the workers." }] });
   });
 
+  it("keeps Markdown sections and list continuations adjacent to horizontal rules", async () => {
+    const r = receiver();
+    const example = "```yaml\nvisibility: public\n```";
+    for (const [section, notes] of [
+      ["---\n\n# Deploy\n- Restart workers\n- Check health\n", ["Restart workers", "Check health"]],
+      ["---\n# Deploy\n" + example + "\n", [example]],
+      ["- Rollback:\n\n    Reverse.", ["Rollback:", "Reverse."]],
+    ] as const) {
+      const path = file("guide.md", section + "\n---\nMonitor.");
+      const { output } = await r.invoke("markdown", [path, "--dry-run"]);
+      expect(output.memories.map((m: Memory) => m.content)).toEqual([...notes, "Monitor."]);
+    }
+    const path = file("private.md", "---\n- private: true\n---\ncanary");
+    expect((await r.invoke("markdown", [path])).output.selected).toBe(0);
+    expect(r.request).not.toHaveBeenCalled();
+  });
+
   it("tags the destination agent, checks isolated receivers before sending and keeps scoped IDs distinct", async () => {
     const path = file("notes.json", JSON.stringify({ text: "Bound retries.", agentId: "foreign" }));
     const unscoped = await receiver().invoke("json", [path, "--dry-run"]);

@@ -59,6 +59,10 @@ function privateHeader(value: unknown): boolean {
   });
 }
 
+function closesFence(line: string, fence: string) {
+  return line.startsWith(fence) && /^(?:`+|~+)$/.test(line);
+}
+
 function markdownBody(text: string): string {
   const start = /^---[ \t]*\n/.exec(text);
   if (!start) return text;
@@ -81,10 +85,15 @@ function markdownBody(text: string): string {
   try {
     const data: unknown = parseYaml(header, { maxAliasCount: 0, logLevel: "error" });
     if (privateHeader(data)) return "";
-    if (data != null && typeof data !== "object") return body;
+    if (Array.isArray(data) || (data != null && typeof data !== "object")) return body;
   } catch {
-    // A fenced example between two dividers is Markdown, unless it contains ambiguous privacy fields.
-    if (codeBlock && !/^[ \t]*[^#\s]/m.test(prefix) && !privacyKey.test(header)) return body;
+    // A code example between dividers may itself contain YAML keys.
+    if (codeBlock && !/^[ \t]*[^#\s]/m.test(prefix)) {
+      const marker = /`{3,}|~{3,}/.exec(fence[0])![0];
+      const lines = header.slice(fence.index + fence[0].length).split("\n");
+      const close = lines.findIndex(line => closesFence(line.trim(), marker));
+      if (close >= 0 && !privacyKey.test(lines.slice(close + 1).join("\n"))) return body;
+    }
     throw new Error("Invalid Markdown front matter. Check the YAML before importing.");
   }
   return body.slice(end.index + end[0].length);
@@ -113,7 +122,7 @@ function parseNotes(input: string, markdown: boolean): string[] {
     const line = raw.trim();
     if (fence) {
       paragraph.push(raw.replace(/\n$/, ""));
-      if (line.startsWith(fence) && /^(?:`+|~+)$/.test(line)) {
+      if (closesFence(line, fence)) {
         flush();
         fence = "";
       }
@@ -122,7 +131,10 @@ function parseNotes(input: string, markdown: boolean): string[] {
     const bullet = markdown && /^(?:[-*+]|\d+[.)])\s+/.exec(line);
     const margin = markdown ? raw.slice(0, raw.length - raw.trimStart().length).replace(/\t/g, "    ").length : 0;
     if (bullet) listIndent = margin + bullet[0].length;
-    else if (line && margin < listIndent) listIndent = 0;
+    else if (line && margin < listIndent) {
+      if (canUnderline && /^(?:=+|-+)$/.test(line)) flush();
+      listIndent = 0;
+    }
     const codeIndent = markdown && margin >= listIndent + 4;
     if (indented && !codeIndent) flush();
     const content = bullet ? line.slice(bullet[0].length) : line;
