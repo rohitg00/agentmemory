@@ -183,6 +183,9 @@ describe("viewer live event reducer", () => {
     s.entities.session.a = { ...named, summary: { title: "Cart fixed" } };
     reduce(s, "session.updated", { session: { id: "a", status: "active" } });
     expect(s.entities.session.a).toEqual({ id: "a", status: "active", summary: { title: "Cart fixed" } });
+    // An agent can send a title at the start of the session, which is stored as its summary.
+    reduce(s, "session.updated", { session: { id: "a", status: "active", summary: "call Ada" } });
+    expect(s.entities.session.a).toEqual({ id: "a", status: "active", summary: { title: "Cart fixed" } });
     s.entities.session.b = { ...named, id: "b", summary: "call Ada" };
     reduce(s, "session.updated", { session: { id: "b", title: "add tests", titleAt: "t2" } });
     expect(s.entities.session.b).toEqual({ id: "b", title: "add tests", titleAt: "t2" });

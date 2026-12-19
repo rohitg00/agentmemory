@@ -1026,6 +1026,7 @@ describe("viewer collection requests", () => {
     sandbox.apiGet = async () => ({ sessions: [{ ...left, title: "add tests" }] });
     await load(sandbox);
     expect(shown()).toContainEqual(["forgotten", "add tests", ""]);
+    expect(sandbox.store.entities.session.forgotten).not.toHaveProperty("summary");
   });
 
   it.each(sessionLists)("asks again for %s when the connection was lost in the meantime", async (_, load) => {

@@ -6962,11 +6962,12 @@
       return res && Object.assign(res, { since: since });
     }
 
-    // The newer events are applied again on top, so that an old row cannot bring back what was forgotten or deleted.
+    // A row in a list is whole, with the LLM summary. The newer events are applied again on top, so that an old row
+    // cannot bring back what was forgotten or deleted.
     function mergeSessionRows(rows, since) {
       (rows || []).forEach(function(row) {
         var id = sessionKey(row);
-        if (id) applyEntityEvent(store.entities, 'session', 'updated', id, row);
+        if (id) store.entities.session[id] = row;
       });
       replayEventsSince(since, 'session');
     }
@@ -9817,9 +9818,12 @@
         return true;
       }
       var old = bucket[id] || {};
-      // A session row always comes whole, so a field that is missing in it is gone, like a forgotten name.
-      // Only the LLM summary stays, because a live row never carries it.
-      if (kind === 'session') old = old.summary && typeof old.summary === 'object' ? { summary: old.summary } : {};
+      if (kind === 'session') {
+        // This is all that the session stores, so a field that is missing in it is gone, like a forgotten name.
+        // The LLM summary is stored elsewhere and stays. The row can have the agent's first title in its place.
+        bucket[id] = Object.assign({}, row, old.summary && typeof old.summary === 'object' ? { summary: old.summary } : {});
+        return true;
+      }
       bucket[id] = Object.assign({}, old, row);
       return true;
     }
