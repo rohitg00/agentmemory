@@ -2473,13 +2473,17 @@
       var head = Math.max(2, max - tail - 1);
       return id.slice(0, head) + '…' + id.slice(-tail);
     }
+    // The summary of a session, unless somebody has forgotten a part of the session since. An older one can still tell it.
+    function currentSummary(s) {
+      var written = s.summary && typeof s.summary === 'object' ? Date.parse(s.summary.createdAt) : Infinity;
+      return s.forgottenAt && !(written > Date.parse(s.forgottenAt)) ? '' : s.summary;
+    }
     // What a session is about: the agent's own title, the LLM summary, the prompt or the files it edited.
     // The server sends it with every list. A live update carries only what is stored, so the order is the same here.
     function sessionTitle(s) {
-      var written = s.summary && typeof s.summary === 'object' ? s.summary : {};
-      // A summary from before somebody forgot a part of the session can still tell it.
-      var summary = s.forgottenAt && !(Date.parse(written.createdAt) > Date.parse(s.forgottenAt)) ? '' : written.title;
-      var title = s.title && !s.titleAt ? s.title : summary || s.title || s.fallbackTitle;
+      var summary = currentSummary(s);
+      var summarized = summary && typeof summary === 'object' ? summary.title : '';
+      var title = s.title && !s.titleAt ? s.title : summarized || s.title || s.fallbackTitle;
       return truncate(String(title || '').replace(/\s+/g, ' ').trim(), 80);
     }
     function sessionProject(s) {
@@ -2503,7 +2507,7 @@
 
     function sessionPreview(s) {
       var prompt = String(s.firstPrompt || '').replace(/\s+/g, ' ').trim();
-      var summary = String(summaryText(s.summary)).replace(/\s+/g, ' ').trim();
+      var summary = String(summaryText(currentSummary(s))).replace(/\s+/g, ' ').trim();
       var text = prompt.replace(/^(?:\[Image #\d+\]\s*)+/i, '');
       if (/^<task-notification(?:\s|>)/i.test(text)) {
         var detail = text.match(/<summary>(.*?)(?:<\/summary>|$)/i);
@@ -2556,7 +2560,7 @@
     }
 
     function promptDetailHtml(session, className, label = 'Saved prompt excerpt') {
-      var raw = String(session.firstPrompt || summaryText(session.summary));
+      var raw = String(session.firstPrompt || summaryText(currentSummary(session)));
       var wrapped = session.firstPrompt && /^\s*(?:\[Image #\d+\]|<(?:task-notification|pasted_content)(?:\s|>))/i.test(raw);
       var text = wrapped ? truncate(sessionPreview(session), 600) : raw;
       // The heading above already says a short prompt in full.
@@ -10728,7 +10732,7 @@
     }
 
     function replayMatches(session, query) {
-      return !query || [sessionId(session), session.project, session.agentId, sessionTitle(session), session.firstPrompt, summaryText(session.summary)].some(function(value) {
+      return !query || [sessionId(session), session.project, session.agentId, sessionTitle(session), session.firstPrompt, summaryText(currentSummary(session))].some(function(value) {
         return String(value || '').toLowerCase().includes(query);
       });
     }

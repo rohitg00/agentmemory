@@ -187,13 +187,16 @@ export function takeFromPrompt(session: Titled, prompt: string, at: string): Tit
   return { ...titleFromPrompt(session, prompt, at), ...nextFirstPrompt(session, prompt, at) };
 }
 
+// The title of a session's summary. A summary from before something was forgotten can still tell it, so that one gives none.
+export function summaryTitle(session: Session, summary?: SessionSummary | null): string | undefined {
+  const isCurrent = !session.forgottenAt || Date.parse(summary?.createdAt ?? "") > Date.parse(session.forgottenAt);
+  return isCurrent ? givenTitle(summary?.title) : undefined;
+}
+
 // Undefined when nothing says what the session is about. A list then shows its project and its prompt.
 export function sessionTitle(session: Session, summary?: SessionSummary | null): string | undefined {
   if (session.title && !session.titleAt) return session.title;
-  // A summary from before something was forgotten can still tell it.
-  const isCurrent = !session.forgottenAt || Date.parse(summary?.createdAt ?? "") > Date.parse(session.forgottenAt);
-  const summarized = isCurrent ? givenTitle(summary?.title) : undefined;
-  return summarized ?? session.title ?? promptTitle(session.firstPrompt) ?? session.fallbackTitle;
+  return summaryTitle(session, summary) ?? session.title ?? promptTitle(session.firstPrompt) ?? session.fallbackTitle;
 }
 
 type Captured = Partial<Pick<ObservationSource, "userPrompt" | "payload" | "truncated">> & { hookType?: string };

@@ -240,6 +240,20 @@ describe("paginated and filtered list endpoints", () => {
     }
   });
 
+  it("leaves the title of a summary out once something in its session was forgotten", async () => {
+    const summary = { sessionId: "s1", title: "Called Ada", narrative: "A call.", createdAt: "2026-09-01T10:00:00Z" };
+    const titleAfter = async (forgottenAt: string) => {
+      const { handlers } = setup({
+        [KV.sessions]: { s1: { id: "s1", startedAt: "2026-09-01T00:00:00Z", forgottenAt } },
+        [KV.summaries]: { s1: summary },
+      });
+      const [row] = (await call(handlers, "api::sessions", {})).body.sessions as Array<{ title?: string; summary: typeof summary }>;
+      return [row.title, row.summary.title];
+    };
+    expect(await titleAfter("2026-09-01T11:00:00Z")).toEqual([undefined, ""]);
+    expect(await titleAfter("2026-09-01T09:00:00Z")).toEqual(["Called Ada", "Called Ada"]);
+  });
+
   it("fails a session search that cannot read the summaries, instead of finding nothing", async () => {
     const { handlers, kv } = setup({ [KV.sessions]: { s1: { id: "s1", startedAt: "2026-09-01T00:00:00Z" } } });
     const list = kv.list;

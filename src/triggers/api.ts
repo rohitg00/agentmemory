@@ -67,7 +67,7 @@ import { isValidEventId } from "../capture/event-id.js";
 import { getCaptureController, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
-import { givenTitle, sessionTitle } from "../functions/session-title.js";
+import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
@@ -1620,8 +1620,8 @@ export function registerApiTriggers(
         const summary = summaries[i];
         return {
           ...s,
-          // The viewer names a session after its summary, so that title is cleaned like the title of the row.
-          ...(summary ? { summary: { ...summary, title: givenTitle(summary.title) ?? "" } } : {}),
+          // The viewer and the Rex palette name a session after its summary, so that title follows the same rules as the row's.
+          ...(summary ? { summary: { ...summary, title: summaryTitle(s, summary) ?? "" } } : {}),
           title: sessionTitle(s, summary),
         };
       });

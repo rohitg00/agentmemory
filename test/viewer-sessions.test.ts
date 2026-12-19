@@ -16,7 +16,7 @@ function load<T extends Record<string, unknown>>(names: string[], globals: Recor
 
 type Row = Record<string, unknown>;
 const NAMES = [
-  "truncate", "sessionId", "shortSessionId", "summaryText", "stripPastedBanner", "sessionPreview", "sessionTitle", "sessionProject",
+  "truncate", "sessionId", "shortSessionId", "summaryText", "stripPastedBanner", "sessionPreview", "currentSummary", "sessionTitle", "sessionProject",
   "sessionDisplayName", "sessionFullName", "sessionSubtitle", "sessionWentQuiet", "sessionRunning", "sessionStatusBadge", "isEmptySession",
   "promptDetailHtml",
 ];
@@ -33,6 +33,9 @@ describe("session names in the viewer", () => {
     const summary = { title: "Cart fixed", createdAt: ago(10) };
     expect(fns.sessionTitle({ ...row, summary, forgottenAt: ago(5) })).toBe("fix the cart");
     expect(fns.sessionTitle({ ...row, summary, forgottenAt: ago(15) })).toBe("Cart fixed");
+    const onlyPromptGone = { id: "s1", project: "shop", summary };
+    expect(fns.sessionSubtitle({ ...onlyPromptGone, forgottenAt: ago(5) })).toBe("");
+    expect(fns.sessionPreview({ ...onlyPromptGone, forgottenAt: ago(15) })).toBe("Cart fixed");
     expect(fns.sessionFullName(row)).toBe("fix the cart · shop");
     expect(fns.sessionFullName({ id: "s1", project: "shop", firstPrompt: "status?" })).toBe("shop");
   });

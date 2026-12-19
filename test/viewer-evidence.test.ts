@@ -9,7 +9,7 @@ const parsed = ts.createSourceFile("viewer.js", script, ts.ScriptTarget.Latest, 
 const names = [
   "esc", "copyBtn", "shortId", "entityHref", "entityLink", "idChip", "idKind", "anyIdLink",
   "apiBase", "shellArg", "curlGet", "tabNeeds", "crystalDetail", "resolveActionLinks",
-  "graphEdgeList", "graphLocalDegrees", "graphNodeDrawn", "sessionTitle", "sessionProject", "sessionSubtitle", "sessionWentQuiet", "sessionRunning", "sessionStatusBadge",
+  "graphEdgeList", "graphLocalDegrees", "graphNodeDrawn", "currentSummary", "sessionTitle", "sessionProject", "sessionSubtitle", "sessionWentQuiet", "sessionRunning", "sessionStatusBadge",
   "graphTypeVisible", "graphNodeVisible", "graphNeighborhood", "graphBounds", "fitGraph",
   "sessionId", "sessionDisplayName", "shortSessionId", "stripPastedBanner", "sessionPreview", "promptDetailHtml", "truncate", "summaryText", "sessionRowHtml", "sessionDuration",
   "replayHeadingHtml", "replayPickerHtml", "viewerIcon", "replayMatches", "replayRowHtml", "renderReplayResults", "replayEventLabel",
