@@ -557,6 +557,10 @@ agentmemory doctor             # interactive diagnostics + fix prompts
 agentmemory remove --keep-data # review the uninstall plan after stopping the server
 ```
 
+### Entire checkpoints
+
+From a repository with Entire checkpoints, run `agentmemory import entire --dry-run --json` to preview the latest 10 without starting AgentMemory. [Import selected checkpoints](integrations/entire/) as searchable project memories with the source build.
+
 ### Session Replay
 
 Open **Replay** in the viewer and select a recorded session. The timeline shows the prompts, tool calls, results and responses retained by your integration. Press space to play or pause, use the arrows to step through events, or adjust playback speed from 0.5x to 4x.

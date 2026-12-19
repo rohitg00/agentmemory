@@ -104,7 +104,8 @@ import { runCaptureCommand } from "./cli/capture.js";
 import { spoolDir, spoolReadDirs } from "./capture/spool.js";
 import { runCompressionCommand } from "./cli/compression.js";
 import { runGraphIndexCommand } from "./cli/graph-index.js";
-import { bearerHeaders, resolveClientSecret } from "./secret-store.js";
+import { ENTIRE_IMPORT_HELP, runEntireImport } from "./cli/import-entire.js";
+import { bearerHeaders, isLoopbackUrl, resolveClientSecret } from "./secret-store.js";
 import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, composeStateRegistryFailure, composeWorkerFailureSummary, ownedComposeProject, readComposeLogFromOffset, startComposeDaemon, writeComposeState, type ComposeStatus } from "./cli/compose-control.js";
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
@@ -209,6 +210,10 @@ function wrapList(items: readonly string[], indent: number, width = 78): string 
 }
 
 if (args.includes("--help") || args.includes("-h")) {
+  if (args[0] === "import") {
+    console.log(ENTIRE_IMPORT_HELP);
+    process.exit(0);
+  }
   console.log(`
 agentmemory — persistent memory for AI coding agents
 
@@ -251,6 +256,8 @@ Commands:
   graph-index       Inspect bounded graph index status. --json for machine output.
                      migrate --allow-legacy-scan explicitly scans legacy graph data.
                      resume continues a sealed migration without another full scan.
+  import entire      Import Entire checkpoints from the current repository.
+                     Use --dry-run to preview or --help for all options.
   import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects)
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
@@ -3873,6 +3880,17 @@ async function runGraphIndex(): Promise<void> {
   process.exit(await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base) }));
 }
 
+async function runImport(): Promise<void> {
+  if (args[1] !== "entire") {
+    console.error("Expected an import source. Run `agentmemory import entire --help` for usage.");
+    process.exit(2);
+  }
+  const url = process.env["AGENTMEMORY_URL"];
+  const base = url && !hasExplicitLocalPortOverride ? url.replace(/\/+$/, "") : getBaseUrl();
+  const secret = !args.includes("--dry-run") && isLoopbackUrl(base) ? resolveClientSecret(base) : undefined;
+  process.exitCode = await runEntireImport({ base, args: args.slice(2), secret });
+}
+
 const commands: Record<string, () => Promise<void>> = {
   init: runInit,
   connect: runConnectCmd,
@@ -3884,6 +3902,7 @@ const commands: Record<string, () => Promise<void>> = {
   stop: runStop,
   remove: runRemove,
   mcp: runMcp,
+  import: runImport,
   "import-jsonl": runImportJsonl,
   capture: runCapture,
   compression: runCompression,
