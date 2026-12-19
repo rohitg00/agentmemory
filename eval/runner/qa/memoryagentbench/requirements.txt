@@ -1,5 +1,5 @@
 editdistance==0.8.1
-nltk==3.9.2
+nltk==3.10.4
 numpy==2.2.6
 pyarrow==20.0.0
 rouge-score==0.1.2
