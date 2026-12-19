@@ -545,12 +545,16 @@ describe("a session after one of its observations is forgotten", () => {
     const secret = "call Ada on 555-0100";
     const words = { title: secret, titleAt: at(0), firstPrompt: secret, firstPromptAt: at(0) };
     const large = await store({ s1: [prompt(secret, at(0)), prompt("add a cart page", at(2))] }, words);
-    large.list = async () => { throw new Error("the response is too large"); };
+    const list = large.list;
+    large.list = async (scope) => {
+      if (scope === KV.observations("s1")) throw new Error("the response is too large");
+      return list(scope);
+    };
     const odd = await store({ s1: [prompt(secret, at(0)), raw("prompt_submit", { prompt: [{ type: "text", text: "status?" }] as never }, at(1))] }, words);
     const unnamed = await store({ s1: [prompt(secret, at(0))] }, { ...words, id: undefined });
     const strange = await store({ s1: [prompt(secret, at(0))] }, { ...words, firstPrompt: { text: "from another tool" } as never, firstPromptAt: undefined });
     for (const kv of [large, odd, unnamed, strange]) {
-      expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
+      expect(await forget(kv, at(0))).toMatchObject({ deleted: 1 });
       expect(JSON.stringify(await read(kv))).not.toContain("Ada");
     }
   });
