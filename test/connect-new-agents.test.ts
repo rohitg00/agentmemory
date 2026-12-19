@@ -408,6 +408,17 @@ describe("connect: Droid (Factory.ai)", () => {
     }
   });
 
+  it("--with-hooks leaves an event in settings.json that has no hooks as it is", async () => {
+    const { file, connect } = droidHome(home);
+    const settings = { hooks: { SessionStart: [] } };
+    file("settings.json", settings);
+    for (let run = 0; run < 2; run++) {
+      await connect();
+      expect(file("settings.json")).toEqual(settings);
+      expect(Object.keys(file("hooks.json")).sort()).toEqual(DROID_EVENTS);
+    }
+  });
+
   it("--with-hooks brings the hooks of the older hooks/hooks.json along, which a new hooks.json turns off", async () => {
     const { file, hook, connect } = droidHome(home);
     file("hooks/hooks.json", { SessionEnd: [hook("say bye")] });

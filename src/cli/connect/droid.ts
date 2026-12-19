@@ -87,7 +87,10 @@ function installDroidHooks(opts: ConnectOptions): ConnectResult {
   const users = withoutOurs(events);
   const settings = settingsRead.value ?? {};
   const usersInSettings = withoutOurs(settings.hooks);
-  const joinsSettings = (event: string): boolean => !(event in users) && Array.isArray(usersInSettings[event]);
+  const joinsSettings = (event: string): boolean => {
+    const own = usersInSettings[event];
+    return !(event in users) && Array.isArray(own) && own.length > 0;
+  };
   // An empty list turns the same event in settings.json off. An empty group beside ours keeps it off.
   for (const event of Object.keys(merge({}, () => true))) {
     if (users[event]?.length === 0) users[event] = [{ hooks: [] }];
