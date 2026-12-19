@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { IIIClient } from "iii-sdk";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { registerRememberFunction, resumeSelectiveForget } from "../src/functions/remember.js";
-import { persistGraphDelta } from "../src/functions/graph.js";
+import { beginGraphWork, deferForgetScan, persistGraphDelta } from "../src/functions/graph.js";
 import { KV } from "../src/state/schema.js";
 import type { StateKV } from "../src/state/kv.js";
 import type { GraphNode, GraphEdge } from "../src/types.js";
@@ -30,6 +30,58 @@ function edge(id: string, targetNodeId: string, ...sourceObservationIds: string[
 }
 
 describe("selective mem::forget", () => {
+  it("filters stale rows and dangling edges without rejecting live rows", async () => {
+    const { kv, forget } = await fixture();
+    await forget("a");
+    await persistGraphDelta(kv, [node("x", "b"), node("y", "a", "b"), node("z", "a")],
+      [edge("shared", "y", "a", "b"), edge("orphan", "z", "b")]);
+    expect(await kv.get(KV.graphNodes, "z")).toBeNull();
+    expect(await kv.get(KV.graphNodes, "y")).toMatchObject({ sourceObservationIds: ["b"] });
+    expect(await kv.get(KV.graphEdges, "shared")).toMatchObject({ sourceObservationIds: ["b"] });
+    expect(await kv.get(KV.graphEdges, "orphan")).toBeNull();
+  });
+
+  it("cleans pending graph targets before merging live sources", async () => {
+    const { kv } = await fixture();
+    await persistGraphDelta(kv, [node("x", "a", "b")], []);
+    await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"] });
+    await kv.delete(KV.observations("s"), "a");
+    deferForgetScan();
+    await persistGraphDelta(kv, [node("x", "b")], []);
+    expect(await kv.get(KV.graphNodes, "x")).toMatchObject({ sourceObservationIds: ["b"] });
+    expect(await kv.get(KV.pendingForget, "s")).toBeTruthy();
+    await resumeSelectiveForget(kv);
+  });
+
+  it("expires work started before a restore and accepts fresh extraction", async () => {
+    const { kv, forget } = await fixture();
+    const work = beginGraphWork();
+    try {
+      await forget("a");
+      await kv.set(KV.observations("s"), "a", { id: "a", sessionId: "s" });
+      await persistGraphDelta(kv, [node("fresh", "a")], []);
+      await expect(persistGraphDelta(kv, [node("stale", "a")], [], work)).rejects.toThrow(/forgotten/);
+    } finally {
+      work.finish();
+    }
+  });
+
+  it("drops summary and repair when the last source disappears", async () => {
+    const { kv, forget } = await fixture();
+    await kv.set(KV.summaries, "s", { sessionId: "s" });
+    await forget("a");
+    expect(await kv.get(KV.summaryRepairs, "s")).toBeTruthy();
+    await forget("b");
+    expect(await kv.get(KV.summaries, "s")).toBeNull();
+    expect(await kv.get(KV.summaryRepairs, "s")).toBeNull();
+  });
+
+  it("keeps startup available if pending intent enumeration fails", async () => {
+    const { kv } = await fixture();
+    kv.list = async () => { throw new Error("storage unavailable"); };
+    await expect(resumeSelectiveForget(kv)).resolves.toBeUndefined();
+  });
+
   it("rejects an empty selection without deleting the whole session", async () => {
     const { kv, forget } = await fixture();
     expect(await forget()).toMatchObject({ success: false, deleted: 0 });
@@ -48,6 +100,57 @@ describe("selective mem::forget", () => {
     expect(await kv.get(KV.forgottenObservations, "b")).toBeNull();
   });
 
+  it("preserves import evidence in both merge orders and after source eviction", async () => {
+    const { kv, forget } = await fixture();
+    const add = (ids: string[]) => persistGraphDelta(kv,
+      [node("x", ...ids), node("y", ...ids)], [edge("xy", "y", ...ids)]);
+    await add([]);
+    await add(["a"]);
+    await forget("a");
+    expect(await kv.get(KV.graphEdges, "xy")).toMatchObject({ sourceObservationIds: [] });
+    await persistGraphDelta(kv, [node("reverse", "b")], []);
+    await persistGraphDelta(kv, [node("reverse")], []);
+    const ids = Array.from({ length: 32 }, (_, i) => "new" + i);
+    for (const id of ids) await kv.set(KV.observations("s"), id, { id, sessionId: "s" });
+    await persistGraphDelta(kv, [node("capped", "b")], []);
+    await persistGraphDelta(kv, [node("capped", ...ids)], []);
+    await forget(...ids);
+    expect(await kv.get(KV.graphNodes, "capped")).toMatchObject({ sourceObservationIds: [] });
+    await forget("b");
+    expect(await kv.get(KV.graphNodes, "reverse")).toMatchObject({ sourceObservationIds: [] });
+  });
+
+  it("trims legacy rows losslessly and permits the next deletion", async () => {
+    const { kv, forget } = await fixture();
+    const ids = Array.from({ length: 40 }, (_, i) => "old" + i);
+    await kv.set(KV.graphNodes, "x", node("x", "a", ...ids));
+    await kv.set(KV.graphNodes, "y", node("y", "a"));
+    await kv.set(KV.graphEdges, "xy", edge("xy", "y", "a", ...ids));
+    expect(await forget("a")).toMatchObject({ success: true });
+    for (const [scope, id] of [[KV.graphNodes, "x"], [KV.graphEdges, "xy"]]) {
+      expect(await kv.get(scope, id)).toMatchObject({ sourceObservationIds: ids });
+    }
+    expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+    expect(await forget("b")).toMatchObject({ success: true, deleted: 1 });
+  });
+
+  it("accepts a restored batch only after the canonical observation is back", async () => {
+    const { kv, forget } = await fixture();
+    await forget("a");
+    const backfill = () => persistGraphDelta(kv, [node("new", "a", "b")], []);
+    await backfill();
+    expect(await kv.get(KV.graphNodes, "new")).toMatchObject({ sourceObservationIds: ["b"] });
+    await kv.set(KV.observations("s"), "a", { id: "a", sessionId: "other" });
+    await backfill();
+    expect(await kv.get(KV.graphNodes, "new")).toMatchObject({ sourceObservationIds: ["b"] });
+    await kv.set(KV.observations("s"), "a", { id: "a", sessionId: "s" });
+    await backfill();
+    expect(await kv.get(KV.graphNodes, "new")).toMatchObject({ sourceObservationIds: ["a", "b"] });
+    await kv.set(KV.forgottenObservations, "a", { deleted: true });
+    await backfill();
+    expect(await kv.get(KV.forgottenObservations, "a")).toBeNull();
+  });
+
   it("recounts the owning session without counting duplicates or foreign IDs", async () => {
     const { kv, forget } = await fixture();
     expect(await forget("a", "a", "c")).toMatchObject({ deleted: 1 });
@@ -61,7 +164,7 @@ describe("selective mem::forget", () => {
     const { kv, forget } = await fixture();
     await persistGraphDelta(kv, [node("x", "a", "b"), node("y", "a"), node("z", "a")],
       [edge("keep", "y", "a", "b"), edge("drop", "z", "a")]);
-    await kv.set(KV.graphEdgeHistory, "old", edge("old", "z", "a"));
+    await kv.set(KV.graphEdgeHistory, "old", { ...edge("old", "z", "a"), sourceIdsComplete: true });
     expect(await forget("a")).toMatchObject({ success: true });
     expect(await kv.get(KV.graphNodes, "x")).toMatchObject({ sourceObservationIds: ["b"] });
     expect(await kv.get(KV.graphNodes, "y")).toMatchObject({ sourceObservationIds: [] });
@@ -73,5 +176,11 @@ describe("selective mem::forget", () => {
       stats: { totalNodes: 2, totalEdges: 1 },
     });
     await expect(persistGraphDelta(kv, [node("late", "a")], [])).rejects.toThrow(/forgotten/);
+    await forget("b");
+    expect(await kv.list(KV.graphNodes)).toEqual([]);
+    expect(await kv.list(KV.graphEdges)).toEqual([]);
+    expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({
+      stats: { totalNodes: 0, totalEdges: 0 },
+    });
   });
 });
