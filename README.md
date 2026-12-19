@@ -559,7 +559,7 @@ agentmemory remove --keep-data # review the uninstall plan after stopping the se
 
 ### Entire checkpoints
 
-From a repository with Entire checkpoints, run `agentmemory import entire --dry-run --json` to preview the latest 10 without starting AgentMemory. [Import selected checkpoints](integrations/entire/) as searchable project memories with the source build.
+From a repository with Entire checkpoints, run `agentmemory import entire --dry-run --json` to preview the latest 10 without starting AgentMemory. Use the source build to [save selected checkpoints as project memories](integrations/entire/). The receiving server uses its configured embedding provider for imports, if enabled.
 
 ### Session Replay
 

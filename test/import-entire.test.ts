@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runEntireImport } from "../src/cli/import-entire.js";
 
@@ -59,24 +63,38 @@ describe("import entire", () => {
     expect(output).not.toMatch(/canary|Bound the retry/);
   });
 
-  it("uses the latest exact Git trailer even when a newer commit mentions the ID", async () => {
-    const mention = ["b".repeat(40), date, "Mention " + id, ""].join("\0") + "\n";
-    const malformed = commit.replace(subject, "Malformed").replace(id, id + ",invalid");
-    const multiple = commit.replace(id, "c11122223333\0" + id);
-    const older = commit.replace(subject, "Older reference");
-    const f = fixture(
-      JSON.stringify({ checkpoint_id: id, session_count: 0, sessions: [] }),
-      mention + malformed + multiple + older,
-    );
-    expect(await f.invoke(["--checkpoint", id, "--dry-run", "--json"])).toBe(0);
-    const [, gitArgs] = f.run.mock.calls.find(([file]) => file === "git")!;
-    expect(gitArgs).toContain("--grep=" + id);
-    expect(gitArgs).not.toContain("-1");
-    expect(JSON.parse(f.log.mock.calls[0][0]).memories[0]).toMatchObject({
-      title: subject,
-      content: expect.stringContaining("a".repeat(40)),
-    });
-  });
+  it("matches whole Git trailers, including compact values and entries after a folded value", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "am-entire-"));
+    const git = (...args: string[]) => execFileSync("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+      "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args,
+    ], { cwd, encoding: "utf8" });
+    const other = "b11122223333";
+    try {
+      git("init", "-q");
+      git("commit", "-qm", "Older reference", "--allow-empty", "-m", "Entire-Checkpoint: " + id);
+      git("commit", "-qm", subject, "--allow-empty", "-m", "Entire-Checkpoint:" + id);
+      const sha = git("rev-parse", "HEAD").trim();
+      git("commit", "-qm", "Second checkpoint", "--allow-empty", "-m", [
+        "Entire-Checkpoint: " + id, "  additional text", "Entire-Checkpoint: " + id + ",invalid",
+        "Entire-Checkpoint: " + other,
+      ].join("\n"));
+
+      const f = fixture();
+      f.run.mockImplementation(async (file, args) => {
+        if (file === "git") return git(...args);
+        if (args.includes("--limit")) return JSON.stringify([{ checkpoint_id: id }, { checkpoint_id: other }]);
+        return JSON.stringify({ checkpoint_id: args[args.indexOf("--checkpoint") + 1], session_count: 0, sessions: [] });
+      });
+      expect(await f.invoke(["--dry-run", "--json"])).toBe(0);
+      expect(JSON.parse(f.log.mock.calls[0][0]).memories).toMatchObject([
+        { title: subject, content: expect.stringContaining(sha) },
+        { title: "Second checkpoint", content: expect.stringContaining(git("rev-parse", "HEAD").trim()) },
+      ]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }, 15_000);
 
   it("deduplicates a list before import and keeps one memory per checkpoint", async () => {
     const f = fixture();

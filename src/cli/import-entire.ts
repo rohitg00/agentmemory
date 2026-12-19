@@ -11,7 +11,9 @@ import { VERSION } from "../version.js";
 export const ENTIRE_IMPORT_HELP = `Usage: agentmemory import entire [options]
        entire agentmemory [options]
 
-Import checkpoint summaries from the current Git repository into local project memory.
+Save checkpoint summaries from the current Git repository to a local AgentMemory server.
+If configured, the server can send imported text to a cloud embedding provider.
+Saved counts confirm storage. Verify search separately.
 Requires Entire CLI with checkpoint explain --json support. Existing memories are skipped.
 
   --dry-run          Preview without contacting AgentMemory
@@ -89,7 +91,7 @@ async function checkpointCommits(run: Command, ids: Set<string>): Promise<Map<st
   // A message can mention an ID without recording it. Use Git's parsed trailers to pick the newest match.
   const history = await run("git", [
     "log", "--no-show-signature", "--no-notes", "--fixed-strings", ...Array.from(ids, id => "--grep=" + id),
-    "--format=%H%x00%cI%x00%s%x00%(trailers:key=Entire-Checkpoint,valueonly,separator=%x00)", "HEAD",
+    "--format=%H%x00%cI%x00%s%x00%(trailers:key=Entire-Checkpoint,valueonly,unfold,separator=%x00)", "HEAD",
   ]);
   for (const row of history.split("\n")) {
     const [sha, date, subject, ...trailers] = row.split("\0");
@@ -218,7 +220,7 @@ export async function runEntireImport({
       if (dryRun) {
         for (const memory of memories) log(memory.title + "\n" + memory.content + "\n");
       }
-      const summary = dryRun ? memories.length + " candidates, nothing written" : imported + " imported, " + skipped + " already present";
+      const summary = dryRun ? memories.length + " candidates, nothing written" : imported + " saved, " + skipped + " already present";
       log(project + ": " + summary + (omitted ? ", " + omitted + " empty or duplicate" : "") + ".");
     }
     return 0;

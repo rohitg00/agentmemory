@@ -1,6 +1,6 @@
 # Import Entire checkpoints
 
-Save the reasoning behind a change so another agent can find it later. Each imported checkpoint becomes one searchable `fact` in the project's **Memories** tab.
+Save the reasoning behind a change as a project memory. Each imported checkpoint becomes one `fact` in the project's **Memories** tab.
 
 You need Git and the Entire CLI on your `PATH`. To try the importer before its npm release, run `npm install --legacy-peer-deps && npm run build` in this AgentMemory checkout. Use `node /path/to/agentmemory/dist/cli.mjs` in place of `agentmemory` in the examples below.
 
@@ -12,7 +12,15 @@ Run this inside the repository where you use Entire. The preview works with Agen
 agentmemory import entire --dry-run --json
 ```
 
-By default, the importer checks the latest 10 checkpoints Entire lists for this repository. Review the preview, then start `agentmemory` in a second terminal. Back in the repository, replace the example ID with a full checkpoint ID from the preview (12 hexadecimal characters or a 26-character ULID).
+The preview covers the latest 10 checkpoints Entire lists for this repository. Review it before importing.
+
+**Check where checkpoint text goes.** The CLI sends the import to a loopback AgentMemory server. If that server uses cloud embeddings, it can send filtered titles, concepts and content to the configured provider for indexing. Cloud embeddings are off by default.
+
+To keep indexing on your machine, leave `EMBEDDING_PROVIDER` unset on the receiving server for keyword search, or set `EMBEDDING_PROVIDER=local` for on-device embeddings. Start `agentmemory` in a second terminal or restart the server after changing its configuration. Run `agentmemory status` against the same instance to check its embedding mode.
+
+If you usually connect to a remote `AGENTMEMORY_URL`, select a local server explicitly with `--port 3111` or a numbered instance such as `--instance 1`. Use the same option for `status`.
+
+Back in the repository, replace the example ID with a full checkpoint ID from the preview (12 hexadecimal characters or a 26-character ULID).
 
 ```bash
 agentmemory import entire --checkpoint a1b2c3d4e5f6
@@ -24,9 +32,11 @@ To import a batch, use `--limit` instead of `--checkpoint`. The limit can be 1 t
 agentmemory import entire --limit 5 --project payments
 ```
 
-Open [Memories](http://localhost:3113/#memories) and filter by project to check the result. Repeating an import skips checkpoint IDs already saved in that project.
+## Verify storage and search
 
-Imports only write to a loopback server. If you usually connect to a remote `AGENTMEMORY_URL`, select a local server explicitly with `--port 3111` or a numbered instance such as `--instance 1`. Instance numbers range from 0 to 50.
+The saved count (`imported` in JSON) confirms storage. Indexing can fail separately. Open [Memories](http://localhost:3113/#memories) on the default instance with the search box empty and filter by project to confirm the record exists. Then search for a distinctive phrase from its title or summary.
+
+If the record is present but missing from search, check the server logs for `Import indexing failed`. Restart the same instance to rebuild its keyword index. Check **Health → Keyword rebuild** in the viewer and try the search again. Repeating the import skips saved checkpoint IDs and does not reindex them.
 
 ## Run through Entire
 
