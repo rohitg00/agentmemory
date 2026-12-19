@@ -259,10 +259,19 @@ function isPromptOf(observation: StoredObservation, firstPrompt: unknown): boole
   return startsOf(prompt).some((start) => starts.includes(start));
 }
 
+function isUntyped(observation: StoredObservation): boolean {
+  return observation.origin?.detail === UNTYPED_PROMPT;
+}
+
+// Whether a text is a prompt that a person typed and that these observations still hold.
+export function isTypedPromptOf(observations: StoredObservation[], text: string): boolean {
+  return Boolean(promptPreview(text)) && observations.some((observation) => observation && !isUntyped(observation) && isPromptOf(observation, text));
+}
+
 function fromPrompts(observations: StoredObservation[]): Titled {
   const found: Titled = {};
   for (const observation of observations) {
-    const prompt = observation.origin?.detail === UNTYPED_PROMPT ? undefined : storedPrompt(observation);
+    const prompt = isUntyped(observation) ? undefined : storedPrompt(observation);
     if (prompt) Object.assign(found, takeFromPrompt(found, prompt, observation.timestamp));
   }
   return found;

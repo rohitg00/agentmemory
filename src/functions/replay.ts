@@ -27,7 +27,7 @@ import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
-import { UNTYPED_PROMPT, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
+import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
@@ -190,9 +190,9 @@ async function deriveCrystalAndLessons(
 
   try {
     const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId);
-    // A subagent's transcript has the id of its session, but nobody typed a prompt in it. A crystal that tells the session's keeps it.
-    const sessionPrompt = firstPrompt ? "" : promptPreview((await kv.get<Session>(KV.sessions, sessionId))?.firstPrompt);
-    const kept = existingCrystal?.narrative === sessionPrompt ? sessionPrompt : "";
+    // A subagent's transcript has the id of its session, but nobody typed a prompt in it. A crystal that tells a prompt of the session keeps it.
+    const told = firstPrompt ? undefined : existingCrystal?.narrative;
+    const kept = told && isTypedPromptOf(await kv.list<CompressedObservation>(KV.observations(sessionId)), told) ? told : "";
     const crystal: Crystal = {
       id: crystalId,
       narrative: firstPrompt || kept || firstEvents || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,

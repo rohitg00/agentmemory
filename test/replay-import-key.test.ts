@@ -228,17 +228,19 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
     expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: "status?" }]);
 
-    write(marked);
-    const { firstPrompt: _forgotten, ...session } = (await kv.get<Record<string, unknown>>(KV.sessions, "sess-marked"))!;
-    await kv.set(KV.sessions, "sess-marked", session);
-    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
-    expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: expect.stringContaining("expert code reviewer") }]);
-    await kv.set(KV.sessions, "sess-marked", { ...session, firstPrompt: "status?", firstPromptAt: "2026-04-17T10:02:00.000Z" });
-
     write(marked, line(3, "fix the login redirect"));
     await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
     expect(await kv.get(KV.sessions, "sess-marked")).toMatchObject({ firstPrompt: "status?" });
     expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: "fix the login redirect" }]);
+
+    write(marked);
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: "fix the login redirect" }]);
+
+    const rows = await kv.list<{ id: string; narrative: string }>(KV.observations("sess-marked"));
+    for (const { id, narrative } of rows) if (narrative === "fix the login redirect") await kv.delete(KV.observations("sess-marked"), id);
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: expect.stringContaining("expert code reviewer") }]);
   });
 
   it("makes the crystal of a transcript without prompts again when the transcript has grown", async () => {
