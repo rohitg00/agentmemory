@@ -105,7 +105,7 @@ import { spoolDir, spoolReadDirs } from "./capture/spool.js";
 import { runCompressionCommand } from "./cli/compression.js";
 import { runGraphIndexCommand } from "./cli/graph-index.js";
 import { ENTIRE_IMPORT_HELP, runEntireImport } from "./cli/import-entire.js";
-import { bearerHeaders, isLoopbackUrl, resolveClientSecret } from "./secret-store.js";
+import { bearerHeaders, cliClientEnv, isLoopbackUrl, resolveClientSecret } from "./secret-store.js";
 import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, composeStateRegistryFailure, composeWorkerFailureSummary, ownedComposeProject, readComposeLogFromOffset, startComposeDaemon, writeComposeState, type ComposeStatus } from "./cli/compose-control.js";
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
@@ -1887,9 +1887,13 @@ async function main() {
   }
 }
 
+function diagnosticHeaders(base: string): Record<string, string> {
+  return bearerHeaders(base, args[0] === "status" ? cliClientEnv(base, shellEnv) : process.env);
+}
+
 async function apiFetch<T = unknown>(base: string, path: string, timeoutMs = 5000): Promise<T | null> {
   try {
-    const headers: Record<string, string> = bearerHeaders(base);
+    const headers = diagnosticHeaders(base);
     const res = await fetch(`${base}/agentmemory/${path}`, {
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
@@ -1927,7 +1931,7 @@ function workerEnginePort(): number {
 
 function probeTargetWorker(base: string): Promise<WorkerConnection> {
   return probeWorkerConnection(base, {
-    headers: bearerHeaders(base),
+    headers: diagnosticHeaders(base),
     engineBusReachable: async () => tcpPortOpen(new URL(base).hostname.replace(/^\[|\]$/g, ""), workerEnginePort()),
   });
 }
@@ -3887,8 +3891,10 @@ async function runImport(): Promise<void> {
   }
   const url = process.env["AGENTMEMORY_URL"];
   const base = url && !hasExplicitLocalPortOverride ? url.replace(/\/+$/, "") : getBaseUrl();
-  const secret = !args.includes("--dry-run") && isLoopbackUrl(base) ? resolveClientSecret(base) : undefined;
-  process.exitCode = await runEntireImport({ base, args: args.slice(2), secret });
+  const secret = !args.includes("--dry-run") && isLoopbackUrl(base)
+    ? resolveClientSecret(base, cliClientEnv(base, shellEnv))
+    : undefined;
+  process.exitCode = await runEntireImport({ base, args: args.slice(2), secret, shellEnv });
 }
 
 const commands: Record<string, () => Promise<void>> = {

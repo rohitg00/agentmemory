@@ -163,20 +163,21 @@ function hookAuthHeaders(endpoint) {
 }
 //#endregion
 //#region src/hooks/_project.ts
-function resolveProject(cwd) {
+function resolveProject(cwd, gitEnv) {
 	const explicit = process.env["AGENTMEMORY_PROJECT_NAME"];
 	if (explicit && explicit.trim()) return explicit.trim();
 	const dir = cwd && cwd.trim() ? cwd : process.cwd();
 	const startDir = sessionStartDir();
-	return repositoryName(dir) ?? (startDir && repositoryName(startDir)) ?? basename(startDir ?? dir);
+	return repositoryName(dir, gitEnv) ?? (startDir && repositoryName(startDir, gitEnv)) ?? basename(startDir ?? dir);
 }
 function sessionStartDir() {
 	return [process.env["DEVIN_PROJECT_DIR"], process.env["CLAUDE_PROJECT_DIR"]].find((dir) => dir?.trim());
 }
-function repositoryName(dir) {
+function repositoryName(dir, env) {
 	try {
 		const [top, gitDir, commonDir] = execSync("git rev-parse --show-toplevel --git-dir --git-common-dir", {
 			cwd: dir,
+			env,
 			stdio: [
 				"ignore",
 				"pipe",

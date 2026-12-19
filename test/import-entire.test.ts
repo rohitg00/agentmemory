@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runEntireImport } from "../src/cli/import-entire.js";
+import { checkpointCommandEnv, runEntireImport } from "../src/cli/import-entire.js";
 
 const base = "http://127.0.0.1:3111";
 const id = "a11122223333";
@@ -51,6 +51,14 @@ function fixture(checkpoint = JSON.stringify(detail), history = commit) {
 describe("import entire", () => {
   beforeEach(() => { vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "repo"); });
   afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("passes only repository and runtime settings to the checkpoint commands", () => {
+    const safe = { Path: "/bin", HOME: "/test", GIT_DIR: "repo.git", SystemRoot: "C:\\Windows" };
+    expect(checkpointCommandEnv({
+      ...safe, AGENTMEMORY_SECRET: "daemon-marker", AGENTMEMORY_ENV_FILE: "/test/.env",
+      OPENAI_API_KEY: "provider-marker", GIT_CONFIG_VALUE_0: "auth-header", NODE_OPTIONS: "--inspect",
+    })).toEqual(safe);
+  });
 
   it("keeps untrusted paths, list prompts and unmatched commit metadata out of the fallback", async () => {
     const f = fixture(JSON.stringify({
@@ -191,6 +199,16 @@ describe("import entire", () => {
     const f = fixture();
     f.request.mockResolvedValueOnce(Response.json(result));
     expect(await f.invoke(["--checkpoint", id])).not.toBe(0);
+    expect(f.error.mock.calls[0][0]).not.toContain("canary");
+  });
+
+  it("does not retry or claim nothing was saved after a timeout", async () => {
+    const f = fixture();
+    f.request.mockRejectedValueOnce(new DOMException("server-canary", "TimeoutError"));
+    expect(await f.invoke(["--checkpoint", id])).toBe(1);
+    expect(f.request).toHaveBeenCalledTimes(1);
+    expect(f.log).not.toHaveBeenCalled();
+    expect(f.error.mock.calls[0][0]).toContain("may already be saved");
     expect(f.error.mock.calls[0][0]).not.toContain("canary");
   });
 

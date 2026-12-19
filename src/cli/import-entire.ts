@@ -50,9 +50,22 @@ const checkpointSchema = z.object({
 
 type Command = (file: string, args: string[]) => Promise<string>;
 const execute = promisify(execFile);
-const command: Command = async (file, args) => {
+
+// Only pass the shell settings needed to find the executables and resolve the repository.
+const toolEnvKeys = new Set([
+  "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "COMSPEC", "PATHEXT", "APPDATA", "LOCALAPPDATA",
+  "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+  "XDG_DATA_HOME", "SSH_AUTH_SOCK", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
+  "GIT_CEILING_DIRECTORIES", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT",
+]);
+
+export function checkpointCommandEnv(shellEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(shellEnv).filter(([name]) => toolEnvKeys.has(name.toUpperCase())));
+}
+
+async function command(file: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   try {
-    const { stdout } = await execute(file, args, { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+    const { stdout } = await execute(file, args, { env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
     return stdout;
   } catch (err) {
     // Child process diagnostics can contain unredacted repository data.
@@ -62,7 +75,7 @@ const command: Command = async (file, args) => {
     throw new Error(file === "git" ? "Run from a Git repository with commits." :
       "Could not read Entire checkpoints. Check 'entire checkpoint explain --json' in this repository.");
   }
-};
+}
 
 async function explain<T>(run: Command, args: string[], schema: z.ZodType<T>): Promise<T> {
   const output = await run("entire", ["checkpoint", "explain", ...args]);
@@ -145,6 +158,9 @@ async function readMemory(
   };
 }
 
+const unconfirmedImport = "Import not confirmed. Some checkpoints may already be saved. " +
+  "Check Memories before retrying the same checkpoint IDs and project.";
+
 async function save(base: string, secret: string | undefined, memories: Memory[], exportedAt: string, request: typeof fetch) {
   let response: Response;
   try {
@@ -157,21 +173,24 @@ async function save(base: string, secret: string | undefined, memories: Memory[]
       }),
     });
   } catch {
-    throw new Error("Cannot reach local AgentMemory. Check 'agentmemory status' or preview with --dry-run.");
+    throw new Error(unconfirmedImport);
   }
-  if (!response.ok) throw new Error("AgentMemory import failed (HTTP " + response.status + ").");
+  if (!response.ok) {
+    const uncertain = response.status >= 500 || response.status === 408;
+    throw new Error("AgentMemory HTTP " + response.status + "." + (uncertain ? " " + unconfirmedImport : ""));
+  }
   const result = await response.json().catch(() => null);
   if (result?.success !== true || !Number.isInteger(result.memories) || !Number.isInteger(result.skipped)
     || result.memories < 0 || result.skipped < 0 || result.memories + result.skipped !== memories.length) {
-    throw new Error("AgentMemory did not confirm the import. Check the local server before retrying.");
+    throw new Error(unconfirmedImport);
   }
   return { imported: result.memories, skipped: result.skipped };
 }
 
 export async function runEntireImport({
-  base, secret, args, run = command, request = fetch, log = console.log, error = console.error,
+  base, secret, args, shellEnv = process.env, run: customRun, request = fetch, log = console.log, error = console.error,
 }: {
-  base: string; secret?: string; args: string[]; run?: Command; request?: typeof fetch;
+  base: string; secret?: string; args: string[]; shellEnv?: NodeJS.ProcessEnv; run?: Command; request?: typeof fetch;
   log?: (line: string) => void; error?: (line: string) => void;
 }): Promise<number> {
   try {
@@ -197,7 +216,9 @@ export async function runEntireImport({
     }
     const limit = values.limit ?? "10";
     if (!/^[1-9]\d?$/.test(limit) || Number(limit) > 50) throw new Error("--limit must be between 1 and 50.");
-    const project = (values.project ?? resolveProject()).trim();
+    const env = checkpointCommandEnv(shellEnv);
+    const run: Command = customRun ?? ((file, args) => command(file, args, env));
+    const project = (values.project ?? resolveProject(undefined, env)).trim();
     if (!project || clean(project) !== project) throw new Error("Specify a valid --project name.");
 
     const ids = id ? [id] : (await explain(run, ["--json", "--limit", limit], listSchema))

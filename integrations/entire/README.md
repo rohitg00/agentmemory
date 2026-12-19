@@ -18,7 +18,7 @@ The preview covers the latest 10 checkpoints Entire lists for this repository. R
 
 To keep indexing on your machine, leave `EMBEDDING_PROVIDER` unset on the receiving server for keyword search, or set `EMBEDDING_PROVIDER=local` for on-device embeddings. Start `agentmemory` in a second terminal or restart the server after changing its configuration. Run `agentmemory status` against the same instance to check its embedding mode.
 
-If you usually connect to a remote `AGENTMEMORY_URL`, select a local server explicitly with `--port 3111` or a numbered instance such as `--instance 1`. Use the same option for `status`.
+If you usually connect to a remote `AGENTMEMORY_URL`, select a local server explicitly with `--port 3111` or a numbered instance such as `--instance 1`. Use the same option for `status`. When switching from a remote profile, these commands use the stored local credential. If your setup requires explicit credentials, select the local URL and its matching secret together in your shell.
 
 Back in the repository, replace the example ID with a full checkpoint ID from the preview (12 hexadecimal characters or a 26-character ULID).
 
@@ -37,6 +37,8 @@ agentmemory import entire --limit 5 --project payments
 The saved count (`imported` in JSON) confirms storage. Indexing can fail separately. Open [Memories](http://localhost:3113/#memories) on the default instance with the search box empty and filter by project to confirm the record exists. Then search for a distinctive phrase from its title or summary.
 
 If the record is present but missing from search, check the server logs for `Import indexing failed`. Restart the same instance to rebuild its keyword index. Check **Health → Keyword rebuild** in the viewer and try the search again. Repeating the import skips saved checkpoint IDs and does not reindex them.
+
+If a request times out, some records may already be saved. Check the project in **Memories** before retrying. Use `--checkpoint` with the same IDs from your preview, one at a time, and the same project. A new `--limit` run can select different checkpoints.
 
 ## Run through Entire
 
