@@ -2476,7 +2476,9 @@
     // What a session is about: the agent's own title, the LLM summary, the prompt or the files it edited.
     // The server sends it with every list. A live update carries only what is stored, so the order is the same here.
     function sessionTitle(s) {
-      var summary = s.summary && typeof s.summary === 'object' ? s.summary.title : '';
+      var written = s.summary && typeof s.summary === 'object' ? s.summary : {};
+      // A summary from before somebody forgot a part of the session can still tell it.
+      var summary = s.forgottenAt && !(Date.parse(written.createdAt) > Date.parse(s.forgottenAt)) ? '' : written.title;
       var title = s.title && !s.titleAt ? s.title : summary || s.title || s.fallbackTitle;
       return truncate(String(title || '').replace(/\s+/g, ' ').trim(), 80);
     }

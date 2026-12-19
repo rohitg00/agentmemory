@@ -29,6 +29,9 @@ describe("session names in the viewer", () => {
     expect(fns.sessionTitle({ ...row, summary: { title: "Cart fixed" } })).toBe("Cart fixed");
     expect(fns.sessionTitle({ ...row, titleAt: undefined, summary: { title: "Cart fixed" } })).toBe("fix the cart");
     expect(fns.sessionTitle({ ...row, title: undefined })).toBe("Edited cart.ts");
+    const summary = { title: "Cart fixed", createdAt: ago(10) };
+    expect(fns.sessionTitle({ ...row, summary, forgottenAt: ago(5) })).toBe("fix the cart");
+    expect(fns.sessionTitle({ ...row, summary, forgottenAt: ago(15) })).toBe("Cart fixed");
     expect(fns.sessionFullName(row)).toBe("fix the cart · shop");
     expect(fns.sessionFullName({ id: "s1", project: "shop", firstPrompt: "status?" })).toBe("shop");
   });
