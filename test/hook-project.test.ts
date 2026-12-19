@@ -97,6 +97,7 @@ describe("resolveProject — hook project basename resolver", () => {
       vi.stubEnv("CLAUDE_PROJECT_DIR", nestedDir);
       expect(resolveProject(outside)).toBe(REPO_NAME);
       vi.stubEnv("CLAUDE_PROJECT_DIR", started);
+      vi.stubEnv("DEVIN_PROJECT_DIR", " ");
       expect(resolveProject(outside)).toBe(basename(started));
       expect(resolveProject(repoDir)).toBe(REPO_NAME);
     } finally {

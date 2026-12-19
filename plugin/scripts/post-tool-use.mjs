@@ -194,8 +194,7 @@ function resolveProject(cwd) {
 	return repositoryName(dir) ?? (startDir && repositoryName(startDir)) ?? basename(startDir ?? dir);
 }
 function sessionStartDir() {
-	const dir = process.env["DEVIN_PROJECT_DIR"] || process.env["CLAUDE_PROJECT_DIR"];
-	return dir && dir.trim() ? dir : void 0;
+	return [process.env["DEVIN_PROJECT_DIR"], process.env["CLAUDE_PROJECT_DIR"]].find((dir) => dir?.trim());
 }
 function repositoryName(dir) {
 	try {

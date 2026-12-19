@@ -215,7 +215,19 @@ describe("paginated and filtered list endpoints", () => {
     expect(await titles({})).toEqual({ 1: "Fix the cart total", 2: "add a cart page", 3: "Login redirect fixed", 4: undefined, 5: "Edited tax.ts" });
     expect(await titles({ q: "cart total", limit: "1" })).toEqual({ 1: "Fix the cart total" });
     expect(await titles({ q: "redirect fixed", limit: "1" })).toEqual({ 3: "Login redirect fixed" });
+    expect(await titles({ q: "login work", limit: "1" })).toEqual({ 3: "Login redirect fixed" });
     expect(await titles({ q: "edited tax", limit: "1" })).toEqual({ 5: "Edited tax.ts" });
+  });
+
+  it("fails a session search that cannot read the summaries, instead of finding nothing", async () => {
+    const { handlers, kv } = setup({ [KV.sessions]: { s1: { id: "s1", startedAt: "2026-09-01T00:00:00Z" } } });
+    const list = kv.list;
+    kv.list = (async (scope: string) => {
+      if (scope === KV.summaries) throw new Error("the store is busy");
+      return list(scope);
+    }) as typeof kv.list;
+    await expect(call(handlers, "api::sessions", { q: "cart" })).rejects.toThrow("the store is busy");
+    expect((await call(handlers, "api::sessions", {})).status_code).toBe(200);
   });
 
   it("applies session time bounds before paging and rejects invalid ones", async () => {

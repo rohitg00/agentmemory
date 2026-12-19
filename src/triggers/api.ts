@@ -305,7 +305,7 @@ function sessionSortKey(s: Session): string {
 }
 
 async function summariesBySession(kv: StateKV): Promise<Map<string, SessionSummary>> {
-  const summaries = await kv.list<SessionSummary>(KV.summaries).catch(() => []);
+  const summaries = await kv.list<SessionSummary>(KV.summaries);
   return new Map(summaries.filter((summary) => summary?.sessionId).map((summary) => [summary.sessionId, summary]));
 }
 
@@ -1589,7 +1589,7 @@ export function registerApiTriggers(
       const allSummaries = listQuery.q ? await summariesBySession(kv) : undefined;
       if (allSummaries) {
         filtered = filtered.filter((s) =>
-          matchesText(listQuery.q, s.id, s.project, s.cwd, sessionTitle(s, allSummaries.get(s.id)), s.firstPrompt, s.agentId),
+          matchesText(listQuery.q, s.id, s.project, s.cwd, s.title, sessionTitle(s, allSummaries.get(s.id)), s.firstPrompt, s.agentId),
         );
       }
       let nextCursor: string | null = null;

@@ -9,8 +9,8 @@ const MAX_PREVIEW = 200;
 const MIN_WORDS = 3;
 const MAX_READ = 2000;
 
-const PASTED = /<pasted_content\b[^>]*>([\s\S]*?)(?:<\/pasted_content\b[^>]*>|$)/g;
-const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d+|: source:)[^\]]*\]/gi;
+const PASTED = /<pasted_content\b[^<>]*>([\s\S]*?)(?:<\/pasted_content\b[^<>]*>|$)/g;
+const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d+|: source:)[^\][]*\]/gi;
 const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
 const CODE_BLOCK = /```[\s\S]*?(?:```|$)/g;
 const LINE_MARK = /^[\s#>*-]+/;
@@ -139,7 +139,8 @@ export function givenTitle(title: unknown): string | undefined {
 // A session is named after its earliest prompt that says what it is about, whatever order the prompts arrive in.
 // A title without titleAt came from the agent itself, so it stays.
 export function titleFromPrompt(session: Titled, prompt: string, at: string): Required<Pick<Session, "title" | "titleAt">> | null {
-  const named = session.title ? !session.titleAt || session.titleAt <= at : Boolean(promptTitle(session.firstPrompt));
+  const isEarlier = Date.parse(at) < Date.parse(session.titleAt ?? "");
+  const named = session.title ? !isEarlier : Boolean(promptTitle(session.firstPrompt));
   const title = named ? undefined : promptTitle(prompt);
   return title ? { title, titleAt: at } : null;
 }
@@ -190,8 +191,10 @@ function titleFromCapture({ firstPrompt, startedAt }: Session, observations: Com
   return found.title ? found : { fallbackTitle: editedFiles(observations) };
 }
 
+// What a session captured, in the order it happened.
 async function capturedBy(kv: StateKV, id: string): Promise<CompressedObservation[]> {
-  return (await kv.list<CompressedObservation>(KV.observations(id))).filter(Boolean);
+  const observations = (await kv.list<CompressedObservation>(KV.observations(id))).filter(Boolean);
+  return observations.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
 }
 
 // Names a session that has no title yet from everything it captured: its prompts, or else the files it edited.
@@ -207,9 +210,15 @@ export async function nameSession(kv: StateKV, id: string): Promise<boolean> {
   });
 }
 
+// The name OpenCode gave the session, in the event that carries it.
+function agentTitle({ source }: CompressedObservation): string | undefined {
+  if ((source?.hookType as string) !== "session_updated") return undefined;
+  return givenTitle((source?.payload as { title?: unknown } | undefined)?.title);
+}
+
 function gaveTitle(observation: CompressedObservation, { title, titleAt }: Session): boolean {
   if (!title) return false;
-  if (!titleAt) return givenTitle((observation.source?.payload as { title?: unknown } | undefined)?.title) === title;
+  if (!titleAt) return agentTitle(observation) === title;
   const prompt = storedPrompt(observation);
   if (prompt === undefined && observation.source) return false;
   return observation.timestamp === titleAt || promptTitle(prompt) === title;
@@ -221,24 +230,34 @@ function gaveFirstPrompt(observation: CompressedObservation, { firstPrompt }: Se
 }
 
 // Text that a session took from an observation goes when somebody forgets that observation. The title, the first prompt
-// and the edited files are then worked out again from the rest. The caller holds the session's lock.
-export async function forgetInSession(kv: StateKV, id: string, observationId: string): Promise<void> {
+// and the edited files are then worked out again from the rest. The caller holds the session's lock, and calls the
+// returned function to put the text back when it cannot delete the observation after all.
+export async function forgetInSession(kv: StateKV, id: string, observationId: string): Promise<() => Promise<void>> {
+  const nothingToPutBack = async (): Promise<void> => {};
   const session = await kv.get<Session>(KV.sessions, id);
   const forgotten = await kv.get<CompressedObservation>(KV.observations(id), observationId);
-  if (!session?.id || !forgotten) return;
+  if (!session?.id || !forgotten) return nothingToPutBack;
   const titleGoes = gaveTitle(forgotten, session);
   const firstPromptGoes = gaveFirstPrompt(forgotten, session);
   const filesGo = Boolean(session.fallbackTitle) && isEdit(forgotten);
-  if (!titleGoes && !firstPromptGoes && !filesGo) return;
+  if (!titleGoes && !firstPromptGoes && !filesGo) return nothingToPutBack;
 
   const rest = (await capturedBy(kv, id)).filter((observation) => observation.id !== observationId);
   const { title, titleAt, fallbackTitle, firstPrompt } = session;
-  const next: Titled = { title, titleAt, fallbackTitle, firstPrompt };
-  if (firstPromptGoes) next.firstPrompt = firstPromptOf(storedPrompts(rest).sort((a, b) => (a.at < b.at ? -1 : 1)));
-  if (filesGo) next.fallbackTitle = editedFiles(rest);
-  if (titleGoes) Object.assign(next, { title: undefined, titleAt: undefined }, titleFromCapture({ ...session, ...next }, rest));
-  await kv.update(KV.sessions, id, Object.entries(next).map(([path, value]) =>
-    value === undefined ? { type: "remove", path } : { type: "set", path, value }));
+  const before: Titled = { title, titleAt, fallbackTitle, firstPrompt };
+  const after = { ...before };
+  if (firstPromptGoes) after.firstPrompt = firstPromptOf(storedPrompts(rest));
+  if (filesGo) after.fallbackTitle = editedFiles(rest);
+  if (titleGoes) {
+    const given = rest.map(agentTitle).filter(Boolean).at(-1);
+    Object.assign(after, { title: given, titleAt: undefined }, given ? {} : titleFromCapture({ ...session, ...after }, rest));
+  }
+  const write = async (text: Titled): Promise<void> => {
+    await kv.update(KV.sessions, id, Object.entries(text).map(([path, value]) =>
+      value === undefined ? { type: "remove", path } : { type: "set", path, value }));
+  };
+  await write(after);
+  return () => write(before);
 }
 
 export const SESSION_TITLES_KEY = "session-titles:v1";

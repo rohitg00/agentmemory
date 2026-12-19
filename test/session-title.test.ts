@@ -60,6 +60,8 @@ describe("a title from a prompt", () => {
     expect(long).toMatch(/ \w+…$/);
     const started = performance.now();
     title("a".repeat(400_000));
+    title("<pasted_content ".repeat(25_000));
+    title("[Image #1".repeat(45_000));
     expect(performance.now() - started).toBeLessThan(500);
   });
 
@@ -95,6 +97,13 @@ describe("the title of a session", () => {
       for (const [prompt, at] of order) current = { ...current, ...titleFromPrompt(current, prompt, at) };
       expect(current).toEqual({ title: "add a cart page", titleAt: "2026-12-19T10:03:00.000Z" });
     }
+  });
+
+  it("goes by the time of a prompt, not by how that time is written", () => {
+    const named = { title: "add a cart page", titleAt: "2026-12-19T10:00:00+02:00" };
+    expect(titleFromPrompt(named, "fix the login redirect", "2026-12-19T09:00:00Z")).toBeNull();
+    expect(titleFromPrompt(named, "fix the login redirect", "2026-12-19T07:00:00Z")?.title).toBe("fix the login redirect");
+    expect(titleFromPrompt(named, "fix the login redirect", "yesterday")).toBeNull();
   });
 
   it("is not replaced by a later prompt when an older version kept only the first one", () => {
@@ -198,10 +207,32 @@ describe("a session after one of its observations is forgotten", () => {
     expect((await read(kv))?.fallbackTitle).toBeUndefined();
   });
 
+  it("keeps showing it when the observation cannot be deleted", async () => {
+    const before = { title: "fix the login redirect", titleAt: at(0), firstPrompt: "fix the login redirect" };
+    const kv = await store({ s1: [prompt("fix the login redirect", at(0)), prompt("add a cart page", at(2))] }, before);
+    const remove = kv.delete.bind(kv);
+    kv.delete = async (scope: string, key: string) => {
+      if (scope === KV.observations("s1")) throw new Error("the store is busy");
+      return remove(scope, key);
+    };
+    expect(await forget(kv, at(0))).toMatchObject({ success: false, deleted: 0, failed: 1 });
+    expect(await read(kv)).toMatchObject(before);
+    kv.delete = remove;
+    expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
+    expect(await read(kv)).toMatchObject({ title: "add a cart page", titleAt: at(2) });
+  });
+
   it("loses a name the agent gave it in the forgotten event, but none that came from elsewhere", async () => {
-    const renamed = observation({ id: "r", source: { hookType: "session_updated" as never, originalBytes: 1, truncated: false, payload: { title: "Call Ada" } } });
-    const agent = await store({ s1: [renamed, prompt("add a cart page", at(2))] }, { title: "Call Ada" });
-    await forget(agent, "r");
+    const renamed = (minute: number, name: string) => observation({
+      id: `renamed-${minute}`, timestamp: at(minute),
+      source: { hookType: "session_updated" as never, originalBytes: 1, truncated: false, payload: { title: name } },
+    });
+    const agent = await store({ s1: [renamed(4, "Call Ada"), renamed(3, "Cart tax"), renamed(1, "Cart"), prompt("add a cart page", at(2))] }, { title: "Call Ada" });
+    await forget(agent, "renamed-4");
+    expect(await read(agent)).toMatchObject({ title: "Cart tax" });
+    expect((await read(agent))?.titleAt).toBeUndefined();
+    await forget(agent, "renamed-3");
+    await forget(agent, "renamed-1");
     expect(await read(agent)).toMatchObject({ title: "add a cart page", titleAt: at(2) });
 
     const dropped = { title: "fix the login redirect", titleAt: at(0), firstPrompt: "fix the login redirect" };

@@ -312,9 +312,14 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           (await kv.get<ObservationRef>(KV.observations(sessionId), obsId));
         if (!obs) return false;
         // First, because nothing links the session's text to this observation once it is gone. A whole session goes anyway.
-        if (!known) await forgetInSession(kv, sessionId, obsId);
-        await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
-        await kv.delete(KV.observations(sessionId), obsId);
+        const putBack = known ? undefined : await forgetInSession(kv, sessionId, obsId);
+        try {
+          await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
+          await kv.delete(KV.observations(sessionId), obsId);
+        } catch (err) {
+          await putBack?.().catch(() => {});
+          throw err;
+        }
         deletedObservationIds.push(obsId);
         getSearchIndex().remove(obsId);
         vectorIndexRemove(obsId);

@@ -2272,7 +2272,7 @@
     var idleSessions = '';
     function redrawIdleSessions() {
       var idle = entityList('session').filter(function(s) { return s.status === 'active' && sessionWentQuiet(s); }).map(sessionId).join(' ');
-      if (idle !== idleSessions) markDirty(KIND_TABS.session);
+      if (idle !== idleSessions) markDirty(KIND_TABS.session.concat('health'));
       idleSessions = idle;
     }
     // A run that recorded nothing. One that is still running may do so yet.

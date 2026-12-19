@@ -13,8 +13,7 @@ export function resolveProject(cwd?: string): string {
 }
 
 function sessionStartDir(): string | undefined {
-  const dir = process.env["DEVIN_PROJECT_DIR"] || process.env["CLAUDE_PROJECT_DIR"];
-  return dir && dir.trim() ? dir : undefined;
+  return [process.env["DEVIN_PROJECT_DIR"], process.env["CLAUDE_PROJECT_DIR"]].find((dir) => dir?.trim());
 }
 
 function repositoryName(dir: string): string | undefined {
