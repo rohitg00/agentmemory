@@ -201,6 +201,8 @@ function enabledPlugins({ enabledPlugins }: ClaudeSettings): string[] {
   return Object.entries(enabledPlugins ?? {}).flatMap(([name, on]) => (name.startsWith("agentmemory@") && on ? name : []));
 }
 
+// Claude Code runs every hook of these, whatever matcher it has.
+const EVENTS_WITHOUT_MATCHER = ["Stop", "TaskCompleted", "UserPromptSubmit"];
 // Claude Code's own tools, to compare patterns with.
 const TOOLS = ["Bash", "Edit", "Glob", "Grep", "Read", "Write"];
 
@@ -223,6 +225,7 @@ function fits(matcher: unknown, tool: string): boolean {
 
 function runTogether(one: AgentmemoryHook, other: AgentmemoryHook): boolean {
   if (one.event !== other.event || basename(one.script) !== basename(other.script)) return false;
+  if (EVENTS_WITHOUT_MATCHER.includes(one.event)) return true;
   const matchers = [one.matcher, other.matcher];
   return [...matchers.flatMap(namesIn), ...TOOLS].some((tool) => matchers.every((matcher) => fits(matcher, tool)));
 }

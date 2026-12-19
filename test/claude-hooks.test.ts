@@ -137,8 +137,11 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     ["ok", "Read|", "Write|"],
   ])("are %s when the same script is there for the tools %s and %s", (state, one, other) => {
     const entry = handler(join(install("a"), "stop.mjs"));
-    write({ hooks: { PreToolUse: [{ ...entry, matcher: one }, { ...entry, matcher: other }] } });
+    const entries = [{ ...entry, matcher: one }, { ...entry, matcher: other }];
+    write({ hooks: { PreToolUse: entries } });
     expect(claudeHooks().state).toBe(state);
+    write({ hooks: { Stop: entries } });
+    expect(claudeHooks().state, "an event that ignores matchers").toBe("doubled");
   });
 
   it("are fine when two installs each have other events", () => {
