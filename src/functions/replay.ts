@@ -27,7 +27,7 @@ import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
-import { UNTYPED_PROMPT, nameSession, takeFromPrompt } from "./session-title.js";
+import { UNTYPED_PROMPT, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
@@ -103,7 +103,7 @@ async function deriveCrystalAndLessons(
   if (rawObs.length === 0) return;
   const createdAt = new Date().toISOString();
   // The session can hold a prompt that is not in this transcript, and somebody can have forgotten that one by now.
-  const { firstPrompt } = takeFromTranscript({}, rawObs);
+  const firstPrompt = promptPreview(takeFromTranscript({}, rawObs).firstPrompt);
 
   const files = new Set<string>();
   const tools = new Set<string>();
@@ -181,23 +181,21 @@ async function deriveCrystalAndLessons(
   // Content-addressed on sessionId so re-importing the same session
   // upserts the crystal in place instead of creating a new one.
   const crystalId = fingerprintId("crystal", sessionId);
-  const narrativePreview = firstPrompt
-    ? firstPrompt.slice(0, 300)
-    : compressed
-        .slice(0, 5)
-        .map((c) => c.narrative || c.title)
-        .filter(Boolean)
-        .join(" · ")
-        .slice(0, 300);
+  const firstEvents = compressed
+    .slice(0, 5)
+    .map((c) => c.narrative || c.title)
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 300);
 
   try {
     const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId);
     // A subagent's transcript has the id of its session, but nobody typed a prompt in it. A crystal that tells the session's keeps it.
-    const session = firstPrompt ? null : await kv.get<Session>(KV.sessions, sessionId);
-    const sessionPrompt = existingCrystal?.narrative === session?.firstPrompt ? session?.firstPrompt : undefined;
+    const sessionPrompt = firstPrompt ? "" : promptPreview((await kv.get<Session>(KV.sessions, sessionId))?.firstPrompt);
+    const kept = existingCrystal?.narrative === sessionPrompt ? sessionPrompt : "";
     const crystal: Crystal = {
       id: crystalId,
-      narrative: sessionPrompt || narrativePreview || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
+      narrative: firstPrompt || kept || firstEvents || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
       keyOutcomes: Array.from(tools).slice(0, 8),
       filesAffected: Array.from(files).slice(0, 20),
       lessons: lessonIds,

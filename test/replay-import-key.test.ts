@@ -224,6 +224,11 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
     expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: "status?" }]);
 
+    write(line(4, "<task-notification>Build finished</task-notification>"));
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: "status?" }]);
+
+    write(marked);
     const { firstPrompt: _forgotten, ...session } = (await kv.get<Record<string, unknown>>(KV.sessions, "sess-marked"))!;
     await kv.set(KV.sessions, "sess-marked", session);
     await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
