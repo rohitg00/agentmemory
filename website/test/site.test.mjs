@@ -180,8 +180,7 @@ describe("markdown content negotiation", () => {
     const body = await res.text();
     assert.match(body, /^# agentmemory: persistent memory for AI coding agents\n/);
     await assertOnNpm(body.match(/^Version ([\d.]+)\. /m)?.[1]);
-    // Both name the version on npm, so clients may keep neither longer than the other.
-    assert.equal(res.headers.get("cache-control"), (await get("/llms.txt")).headers.get("cache-control"));
+    assert.equal(res.headers.get("cache-control"), "public, max-age=0, must-revalidate"); // It names the version on npm.
     assert.ok(body.includes("npx -y @agentmemory/agentmemory@latest"));
     assert.ok(!body.includes("<html"));
   });
@@ -207,6 +206,12 @@ describe("markdown content negotiation", () => {
       assert.match(res.headers.get("content-type"), /^text\/html/);
       assert.match(await res.text(), /<h1/);
     }
+  });
+
+  test("/ as Markdown is not prerendered, because Vercel replaces Vary on prerendered routes", { skip: remote ? "needs a local build" : false }, () => {
+    const { routes } = JSON.parse(readFileSync(join(websiteDir, ".next", "prerender-manifest.json"), "utf8"));
+    assert.ok("/llms.txt" in routes);
+    assert.ok(!("/index.md" in routes));
   });
 
   test("/ HTML response varies on Accept", { skip: remote ? false : "next start rewrites Vary on prerendered pages; run with SITE_TEST_URL against a Vercel deployment" }, async () => {

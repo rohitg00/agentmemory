@@ -417,7 +417,7 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 - **Opt-in OpenRouter reasoning recovery.** Set `OPENROUTER_INCLUDE_REASONING=true` to recover complete, schema-validated XML answers when `message.content` is blank.
 - **Accurate viewer and routine validation.** Available internal engine services render green in the viewer, health checks read live SDK connection state, and invalid routine payloads return HTTP 400.
 
-[Upgrade notes and changes](CHANGELOG.md#0938--2026-12-18).
+[Upgrade notes and changes](CHANGELOG.md#0938--2026-12-19).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
