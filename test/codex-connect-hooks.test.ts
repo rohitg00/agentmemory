@@ -140,6 +140,7 @@ describe("buildMergedHooks", () => {
     ["a folder with an apostrophe", "node", ["/home/O'Connor/node_modules/@agentmemory/agentmemory/plugin/scripts/session-start.mjs"]],
     ["the copy a plugin keeps", 'node "/home/me/.codex/plugins/cache/agentmemory/agentmemory/0.9.22/scripts/session-start.mjs"', undefined],
     ["an older guide, with ~", "node ~/.codex/plugins/cache/agentmemory/agentmemory/0.9.22/scripts/session-start.mjs", undefined],
+    ["the first guides, with ~", "node ~/agentmemory/dist/hooks/session-start.mjs", undefined],
     ["an older guide, with $HOME", 'node "$HOME/.claude/plugins/cache/agentmemory/agentmemory/0.9.22/scripts/session-start.mjs"', undefined],
   ])("replaces the hooks another install wrote from %s", (_, command, args) => {
     const mine = { type: "command", command: "echo mine" };
@@ -218,6 +219,14 @@ describe("buildMergedHooks", () => {
     const fresh = buildMergedHooks(null, PLUGIN_ROOT);
     expect(merged.hooks["Stop"]).toEqual(fresh.hooks["Stop"]);
     expect(merged.hooks["SessionStart"]).toEqual([{ matcher: "Bash" }, { hooks: [null] }, ...fresh.hooks["SessionStart"]!]);
+  });
+
+  it("knows its own hooks in a folder with a dollar sign", () => {
+    const home = mkdtempSync(join(tmpdir(), "cash$-"));
+    const root = pluginAt(home, "app$(1)");
+    const once = buildMergedHooks(null, root);
+    expect(buildMergedHooks(once, root)).toEqual(once);
+    rmSync(home, { recursive: true, force: true });
   });
 
   it("keeps an event that somebody emptied, and a switch beside the events", () => {

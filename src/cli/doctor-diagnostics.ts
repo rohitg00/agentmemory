@@ -491,7 +491,8 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
       id: "claude-code-hooks",
       message: "The agentmemory hooks in Claude Code need repair.",
       fixPreview:
-        "Keep one set, from this install, in Claude Code's settings.json. Your own hooks stay, and the old file is backed up.",
+        "Keep one set: the plugin's, or without the plugin one from this install in Claude Code's settings.json. " +
+        "Your own hooks stay, and the old file is backed up.",
       moreInfo:
         "Claude Code runs every hook it finds. Two sets, from two installs of agentmemory or from the plugin and " +
         "settings.json, do the same work twice, and the older one can behave differently. A set whose files are gone " +
@@ -499,10 +500,6 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
       check: async (ctx) => {
         const hooks = effects.claudeHooks();
         const connect = `${ctx.command ?? "agentmemory"} connect claude-code --with-hooks`;
-        // The repair adds a set to settings.json, which would run beside the plugin's.
-        const besidePlugin = {
-          manualFix: "The plugin already has the hooks. Remove the agentmemory entries under \"hooks\" in Claude Code's settings.json, then restart Claude Code.",
-        };
         switch (hooks.state) {
           case "no-claude":
             return { ok: true, detail: "Claude Code is not set up here" };
@@ -527,12 +524,11 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
           case "ok":
             return { ok: true, detail: `from ${hooks.from}` };
           case "missing":
-            return { ok: false, detail: `their files are gone from ${hooks.from.join(" and ")}`, ...(hooks.plugin && besidePlugin) };
+            return { ok: false, detail: `their files are gone from ${hooks.from.join(" and ")}` };
           case "doubled":
             return {
               ok: false,
               detail: `every hook runs ${Math.max(hooks.from.length, 2)} times, from ${hooks.from.join(" and ")}`,
-              ...(hooks.plugin && besidePlugin),
             };
         }
       },

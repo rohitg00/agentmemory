@@ -21,6 +21,7 @@ import {
   agentmemoryScripts,
   buildMergedHooks,
   findPluginRoot,
+  installOf,
   type HookManifest,
 } from "./codex-hooks.js";
 
@@ -171,7 +172,7 @@ export type ClaudeHooks =
   | { state: "unreadable"; reason: string }
   | { state: "plugin-missing"; plugin: string }
   | { state: "ok"; from: string }
-  | { state: "missing" | "doubled"; from: string[]; plugin: boolean };
+  | { state: "missing" | "doubled"; from: string[] };
 
 // Claude Code reads its settings as plain JSON. A comment or a trailing comma makes it ignore the whole file.
 function isPlainJson(path: string): boolean {
@@ -193,6 +194,11 @@ function pluginInstalled(dir: string, plugin: string): boolean {
   });
 }
 
+// A plugin is on with true, or with the versions that somebody allows.
+function enabledPlugins({ enabledPlugins }: ClaudeSettings): string[] {
+  return Object.entries(enabledPlugins ?? {}).flatMap(([name, on]) => (name.startsWith("agentmemory@") && on ? name : []));
+}
+
 /** Where Claude Code runs agentmemory's hooks from: the plugin, or the installs that its settings name. */
 export function claudeHooks(): ClaudeHooks {
   const { dir, settings } = claudeConfigPaths();
@@ -202,27 +208,21 @@ export function claudeHooks(): ClaudeHooks {
   if (read.value && !isPlainJson(settings)) {
     return { state: "unreadable", reason: `${settings} has a comment or a trailing comma, so Claude Code ignores the whole file. Remove it, then restart Claude Code.` };
   }
-  const { hooks, enabledPlugins, disableAllHooks } = read.value ?? {};
-  if (disableAllHooks === true) return { state: "disabled" };
+  const claude = read.value ?? {};
+  if (claude.disableAllHooks === true) return { state: "disabled" };
 
-  const wanted = Object.entries(enabledPlugins ?? {})
-    .filter(([name, on]) => name.startsWith("agentmemory@") && on === true)
-    .map(([name]) => name);
+  const wanted = enabledPlugins(claude);
   const plugin = wanted.find((name) => pluginInstalled(dir, name));
-  const scripts = agentmemoryScripts({ hooks: hooks ?? {} });
+  const scripts = agentmemoryScripts({ hooks: claude.hooks ?? {} });
   const gone = scripts.filter((script) => !existsSync(script));
-  if (gone.length > 0) return { state: "missing", from: installsOf(gone), plugin: Boolean(plugin) };
+  if (gone.length > 0) return { state: "missing", from: [...new Set(gone.map(installOf))] };
 
-  const from = installsOf(scripts);
+  const from = [...new Set(scripts.map(installOf))];
   if (plugin) from.unshift(`the plugin ${plugin}`);
   // Two releases in the same folder can have written the same script in two ways.
-  if (from.length > 1 || new Set(scripts).size < scripts.length) return { state: "doubled", from, plugin: Boolean(plugin) };
+  if (from.length > 1 || new Set(scripts).size < scripts.length) return { state: "doubled", from };
   if (from.length === 1) return { state: "ok", from: from[0] };
   return wanted.length > 0 ? { state: "plugin-missing", plugin: wanted[0] } : { state: "off" };
-}
-
-function installsOf(scripts: string[]): string[] {
-  return [...new Set(scripts.map((script) => script.replace(/(?:\/plugin)?\/scripts\/[^/]+$/, "")))];
 }
 
 export function installClaudeHooks(opts: ConnectOptions): ConnectResult {
@@ -243,11 +243,18 @@ export function installClaudeHooks(opts: ConnectOptions): ConnectResult {
   const existingHooks: HookManifest | null = existing.hooks
     ? { hooks: existing.hooks }
     : null;
-  const merged = buildMergedHooks(existingHooks, pluginRoot, "hooks.json");
+  // The plugin brings the same hooks. With a set in the settings too, every hook would run twice.
+  const plugin = enabledPlugins(existing).find((name) => pluginInstalled(CLAUDE_DIR, name));
+  const merged = buildMergedHooks(existingHooks, pluginRoot, "hooks.json", () => !plugin);
+  if (plugin && agentmemoryScripts({ hooks: existing.hooks ?? {} }).length === 0) {
+    return { kind: "skipped", reason: `the plugin ${plugin} already has them` };
+  }
 
   if (opts.dryRun) {
     p.log.info(
-      `[dry-run] Would merge agentmemory hook entries into ${CLAUDE_SETTINGS} (${Object.keys(merged.hooks).length} event(s))`,
+      plugin
+        ? `[dry-run] Would remove agentmemory's hooks from ${CLAUDE_SETTINGS}, because the plugin ${plugin} has them`
+        : `[dry-run] Would merge agentmemory hook entries into ${CLAUDE_SETTINGS} (${Object.keys(merged.hooks).length} event(s))`,
     );
     return { kind: "installed", mutatedPath: CLAUDE_SETTINGS };
   }
@@ -263,10 +270,17 @@ export function installClaudeHooks(opts: ConnectOptions): ConnectResult {
   const next: ClaudeSettings = { ...existing, hooks: merged.hooks };
   writeJsonAtomic(CLAUDE_SETTINGS, next);
 
-  logInstalled("Claude Code hooks", CLAUDE_SETTINGS);
-  p.log.info(
-    "User-scope hook entries reference absolute paths under the bundled plugin/ dir. Re-run `agentmemory connect claude-code --with-hooks` after upgrading agentmemory to refresh them.",
-  );
+  if (plugin) {
+    p.log.success(`Removed agentmemory's hooks from ${CLAUDE_SETTINGS}. The plugin ${plugin} has them.`);
+  } else {
+    logInstalled("Claude Code hooks", CLAUDE_SETTINGS);
+    p.log.info(
+      "User-scope hook entries reference absolute paths under the bundled plugin/ dir. Re-run `agentmemory connect claude-code --with-hooks` after upgrading agentmemory to refresh them.",
+    );
+  }
+  if (existing.disableAllHooks === true) {
+    p.log.warn(`Claude Code runs no hooks while disableAllHooks is true in ${CLAUDE_SETTINGS}.`);
+  }
 
   return {
     kind: "installed",

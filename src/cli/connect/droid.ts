@@ -11,7 +11,6 @@ import {
 } from "./codex-hooks.js";
 import {
   backupFile,
-  logAlreadyWired,
   logBackup,
   logInstalled,
   tryReadJsonForUpdate,
@@ -74,29 +73,46 @@ function installDroidHooks(opts: ConnectOptions): ConnectResult {
   }
   const merge = (events: Events, wanted: (event: string) => boolean): Events =>
     buildMergedHooks({ hooks: events }, pluginRoot, "hooks.droid.json", wanted).hooks;
+  const withoutOurs = (events: unknown): Events => merge((events ?? {}) as Events, () => false);
 
   const hooksRead = tryReadJsonForUpdate<DroidSettings>(existsSync(DROID_HOOKS) ? DROID_HOOKS : DROID_OLD_HOOKS);
   if (!hooksRead.ok) return { kind: "skipped", reason: hooksRead.reason };
   const settingsRead = tryReadJsonForUpdate<DroidSettings>(DROID_SETTINGS);
   if (!settingsRead.ok) return { kind: "skipped", reason: settingsRead.reason };
 
-  // Earlier releases of agentmemory wrote the events under `hooks`. Bring the user's own ones to where Droid reads them.
-  const { hooks: wrapped = {}, ...events } = hooksRead.value ?? {};
-  for (const [event, entries] of Object.entries(wrapped)) {
-    const there = events[event];
-    events[event] = Array.isArray(there) && Array.isArray(entries) ? [...there, ...entries] : there ?? entries;
-  }
+  // Earlier releases of agentmemory wrote the events under `hooks`, where Droid ignores them. Only ours go from there.
+  // The user's never ran, so they stay, and Droid keeps reporting them.
+  const { hooks: ignored, ...events } = hooksRead.value ?? {};
+  const usersIgnored = withoutOurs(ignored);
+  const users = withoutOurs(events);
   const settings = settingsRead.value ?? {};
-  const users = merge(events as Events, () => false);
-  const usersInSettings = merge(settings.hooks ?? {}, () => false);
+  const usersInSettings = withoutOurs(settings.hooks);
   const joinsSettings = (event: string): boolean => !(event in users) && Array.isArray(usersInSettings[event]);
+  // An empty list turns the same event in settings.json off. An empty group beside ours keeps it off.
+  for (const event of Object.keys(merge({}, () => true))) {
+    if (users[event]?.length === 0) users[event] = [{ hooks: [] }];
+  }
 
   const changes = [
-    { path: DROID_HOOKS, before: hooksRead.value ?? {}, after: merge(users, (event) => !joinsSettings(event)) },
-    { path: DROID_SETTINGS, before: settings, after: settings.hooks ? { ...settings, hooks: merge(usersInSettings, joinsSettings) } : settings },
+    {
+      path: DROID_HOOKS,
+      before: hooksRead.value ?? {},
+      after: {
+        ...merge(users, (event) => !joinsSettings(event)),
+        ...(Object.keys(usersIgnored).length > 0 && { hooks: usersIgnored }),
+      },
+    },
+    {
+      path: DROID_SETTINGS,
+      before: settings,
+      after: settings.hooks ? { ...settings, hooks: merge(usersInSettings, joinsSettings) } : settings,
+    },
   ].filter(({ before, after }) => JSON.stringify(before) !== JSON.stringify(after));
+  if ([events, settings.hooks].some((file) => (file as { hooksDisabled?: unknown } | undefined)?.hooksDisabled === true)) {
+    p.log.warn("Droid runs no hooks while hooksDisabled is true. Turn them on again with /hooks.");
+  }
   if (changes.length === 0) {
-    logAlreadyWired("Droid hooks", DROID_HOOKS);
+    p.log.info(`Droid hooks are already in place in ${DROID_DIR}`);
     return { kind: "installed", mutatedPath: DROID_HOOKS };
   }
 

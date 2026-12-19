@@ -119,11 +119,16 @@ const HOOK_SCRIPT = new RegExp(`^((?:[A-Za-z]:)?/.*)/(?:${HOOK_SCRIPTS.join("|")
 // Older guides told people to point their settings at the copy that a plugin install keeps.
 const PLUGIN_CACHE = /\/plugins\/cache\/agentmemory\/agentmemory\/[^/]+\/scripts$/;
 
+// The folders with hook scripts in a package or checkout. The first guides named the one that the build fills.
+const SCRIPT_FOLDER = /^(.+)\/(?:plugin\/scripts|dist\/hooks)$/;
+
 // A checkout can have any folder name, so its package.json decides. Once its scripts are gone, only the name is left.
-function isAgentmemoryRoot(root: string): boolean {
+function isAgentmemoryFolder(dir: string): boolean {
+  const root = SCRIPT_FOLDER.exec(dir)?.[1];
+  if (!root) return false;
   const manifest = readJsonSafe<{ name?: unknown }>(join(root, "package.json"));
   if (manifest) return manifest.name === "@agentmemory/agentmemory";
-  return root.endsWith("/agentmemory") && !existsSync(join(root, "plugin", "scripts"));
+  return root.endsWith("/agentmemory") && !existsSync(dir);
 }
 
 // Every release has written node and one script, in the command or as its only argument.
@@ -132,10 +137,10 @@ function nodeScript({ command, args }: HookHandler, own: string): string | undef
   if (Array.isArray(args) && args.length > 0) {
     return NODE.test(command) && args.length === 1 && typeof args[0] === "string" ? args[0] : undefined;
   }
-  // Early releases wrote the path without quotes. With a space in it, it is surely one path, and not a script and its
-  // argument, only when it names a script of this install or a file that is there.
-  const unquoted = /^node (\S.*)$/.exec(command.trim())?.[1] ?? "";
-  if (HOOK_SCRIPT.exec(withForwardSlashes(unquoted))?.[1] === own) return unquoted;
+  // This install's own folder can have any characters. Early releases wrote the path without quotes. With a space in it,
+  // it is surely one path, and not a script and its argument, only when it is in that folder or when the file is there.
+  const [, inQuotes, unquoted = ""] = /^node (?:"([^"]+)"|(\S.*))$/.exec(command.trim()) ?? [];
+  if (HOOK_SCRIPT.exec(withForwardSlashes(inQuotes ?? unquoted))?.[1] === own) return inQuotes ?? unquoted;
   if (unquoted.includes(" ") && existsSync(unquoted)) return unquoted;
   const [, quotedNode, node = "", quoted, bare = ""] = NODE_COMMAND.exec(command.trim()) ?? [];
   return NODE.test(quotedNode ?? node) ? (quoted ?? bare).replace(HOME, () => homedir()) : undefined;
@@ -147,9 +152,13 @@ function agentmemoryScript(handler: HookHandler, scriptsDir: string): string | u
   const own = withForwardSlashes(scriptsDir);
   const script = withForwardSlashes(nodeScript(handler, own) ?? "");
   const dir = HOOK_SCRIPT.exec(script)?.[1];
-  if (!dir) return undefined;
-  if (dir === own || PLUGIN_CACHE.test(dir)) return script;
-  return dir.endsWith("/plugin/scripts") && isAgentmemoryRoot(dir.slice(0, -"/plugin/scripts".length)) ? script : undefined;
+  return dir && (dir === own || PLUGIN_CACHE.test(dir) || isAgentmemoryFolder(dir)) ? script : undefined;
+}
+
+/** The install that a script returned by agentmemoryScripts belongs to. */
+export function installOf(script: string): string {
+  const dir = script.slice(0, script.lastIndexOf("/"));
+  return SCRIPT_FOLDER.exec(dir)?.[1] ?? dir.replace(/\/scripts$/, "");
 }
 
 // Settings are the user's file, so any part of them can be missing or have another shape.

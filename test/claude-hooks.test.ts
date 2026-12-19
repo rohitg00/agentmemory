@@ -129,9 +129,7 @@ describe("the hooks Claude Code runs for agentmemory", () => {
 
     // Beside another set the hooks run once and fail once, so they are not doubled.
     write({ hooks: { Stop: [handler(join(scripts, "stop.mjs")), handler(join(install("b"), "stop.mjs"))] } });
-    expect(claudeHooks()).toEqual({ state: "missing", from: [expect.stringContaining("/a/")], plugin: false });
-    write({ hooks: { Stop: [handler(join(scripts, "stop.mjs"))] }, enabledPlugins: { "agentmemory@agentmemory": true } });
-    expect(claudeHooks()).toMatchObject({ state: "missing", plugin: true });
+    expect(claudeHooks()).toEqual({ state: "missing", from: [expect.stringContaining("/a/")] });
   });
 
   it("are doubled when two installs or the plugin provide them, and one set is left after the fix", () => {
@@ -143,13 +141,26 @@ describe("the hooks Claude Code runs for agentmemory", () => {
         SessionStart: [handler(join(a, "session-start.mjs")), handler(join(b, "session-start.mjs"))],
       },
     });
-    expect(claudeHooks()).toMatchObject({ state: "doubled", plugin: false, from: [expect.stringContaining("/a/"), expect.stringContaining("/b/")] });
+    expect(claudeHooks()).toMatchObject({ state: "doubled", from: [expect.stringContaining("/a/"), expect.stringContaining("/b/")] });
 
     expect(installClaudeHooks({ dryRun: false, force: false, withHooks: true }).kind).toBe("installed");
     expect(claudeHooks()).toMatchObject({ state: "ok" });
     expect(JSON.parse(readFileSync(settings(), "utf-8")).hooks.Stop[0]).toEqual(own);
 
     write({ ...JSON.parse(readFileSync(settings(), "utf-8")), enabledPlugins: { "agentmemory@agentmemory": true } });
-    expect(claudeHooks()).toMatchObject({ state: "doubled", plugin: true });
+    expect(claudeHooks()).toMatchObject({ state: "doubled", from: ["the plugin agentmemory@agentmemory", expect.anything()] });
+    expect(installClaudeHooks({ dryRun: false, force: false, withHooks: true }).kind).toBe("installed");
+    expect(claudeHooks()).toEqual({ state: "ok", from: "the plugin agentmemory@agentmemory" });
+    expect(JSON.parse(readFileSync(settings(), "utf-8")).hooks).toEqual({ Stop: [own] });
+  });
+
+  it.each([true, ["^0.9.0"]])("are not added beside the plugin when it is on with %j", (on) => {
+    write({ enabledPlugins: { "agentmemory@agentmemory": on } });
+    const before = readFileSync(settings(), "utf-8");
+    expect(installClaudeHooks({ dryRun: false, force: false, withHooks: true })).toEqual({
+      kind: "skipped",
+      reason: "the plugin agentmemory@agentmemory already has them",
+    });
+    expect(readFileSync(settings(), "utf-8")).toBe(before);
   });
 });
