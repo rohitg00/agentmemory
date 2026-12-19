@@ -180,12 +180,15 @@ describe("cli onboarding", () => {
   });
 
   it.each([
-    ["stays off", undefined, "LLM summaries and compression stay off."],
-    ["still runs on the Claude Agent SDK", "true", "the Claude Agent SDK writes summaries"],
-  ])("says whether the LLM %s without a provider", async (_, allowed, text) => {
+    ["stays off", undefined, "", "LLM summaries and compression stay off."],
+    ["still runs on the Claude Agent SDK", "true", "", "the Claude Agent SDK writes summaries"],
+    ["runs on the Claude Agent SDK that only the settings file allows", undefined, "AGENTMEMORY_ALLOW_AGENT_SDK=true\n", "the Claude Agent SDK writes summaries"],
+  ])("says whether the LLM %s without a provider", async (_, allowed, inFile, text) => {
     setTTY(true);
     vi.stubEnv("CI", "");
     vi.stubEnv("AGENTMEMORY_ALLOW_AGENT_SDK", allowed);
+    mkdirSync(dirname(defaultEnvFile()), { recursive: true });
+    writeFileSync(defaultEnvFile(), `AGENTMEMORY_LLM_PROVIDER=anthropic\n${inFile}`);
     for (const key of Object.keys(process.env).filter((name) => /_API_KEY$|^AGENTMEMORY_LLM_PROVIDER$/.test(name))) vi.stubEnv(key, undefined);
     prompts.multiselect.mockResolvedValueOnce([] as never);
     prompts.select.mockResolvedValue("skip" as never);

@@ -10,6 +10,8 @@ import { mkdtempSync } from "node:fs";
 // at a throwaway directory for the whole run; tests that need home-dir state
 // create their own sandbox and reset HOME themselves.
 const testHome = mkdtempSync(join(tmpdir(), "agentmemory-test-home-"));
+// This one names the settings file itself, so it would lead back to the real one.
+delete process.env["AGENTMEMORY_ENV_FILE"];
 
 export default defineConfig({
   test: {

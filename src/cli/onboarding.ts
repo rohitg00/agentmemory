@@ -250,7 +250,7 @@ export async function runOnboarding(): Promise<OnboardingResult> {
     }
   } else if (providerWritten) {
     lines.push(
-      detectLlmProviderKind(process.env) === "llm"
+      detectLlmProviderKind() === "llm"
         ? "  No LLM provider chosen. AGENTMEMORY_ALLOW_AGENT_SDK=true is set, so the Claude Agent SDK writes summaries. Remove it to turn them off."
         : "  No LLM provider chosen. LLM summaries and compression stay off.",
     );
