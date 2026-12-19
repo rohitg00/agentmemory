@@ -10,6 +10,7 @@ import { memoryToObservation, observationEmbedText, sharesMemoryScope, writeSucc
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { recordAudit } from "./audit.js";
+import { forgetInSession } from "./session-title.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
@@ -310,6 +311,8 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           known ??
           (await kv.get<ObservationRef>(KV.observations(sessionId), obsId));
         if (!obs) return false;
+        // First, because nothing links the session's text to this observation once it is gone. A whole session goes anyway.
+        if (!known) await forgetInSession(kv, sessionId, obsId);
         await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
         await kv.delete(KV.observations(sessionId), obsId);
         deletedObservationIds.push(obsId);

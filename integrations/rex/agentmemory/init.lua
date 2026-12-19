@@ -365,12 +365,21 @@ end
 
 -- Handing a session over ----------------------------------------------------
 
+-- What an agent's harness writes in the person's turn: tags such as <task-notification> or <pasted_content>, and a few fixed lines.
+local HARNESS_PROMPTS = { "^<%a+[-_]", "^%[Request interrupted", "^This session is being continued from", "^Base directory for this skill:" }
+
+local function typed_prompt(session)
+  local prompt = filled(session.firstPrompt)
+  for _, pattern in ipairs(HARNESS_PROMPTS) do
+    if prompt ~= nil and prompt:match(pattern) then return nil end
+  end
+  return prompt
+end
+
 local function session_row(session)
   local summary = type(session.summary) == "table" and session.summary or {}
   local count = tonumber(session.observationCount) or 0
-  local prompt = filled(session.firstPrompt)
-  if prompt ~= nil and prompt:match("^[<%[]") then prompt = nil end -- a notice from the agent's harness, not a prompt
-  local title = first(session.title, summary.title, prompt, type(session.summary) == "string" and session.summary or nil)
+  local title = first(session.title, summary.title, typed_prompt(session), type(session.summary) == "string" and session.summary or nil)
   if title == nil and count == 0 then return nil end
   return {
     id = session.id,

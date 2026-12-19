@@ -72,7 +72,7 @@ function truncateText(value, max) {
 }
 //#endregion
 //#region src/capture/harness-text.ts
-const HARNESS_TEXT = /^(?:<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|agent-message|system-reminder|ci-monitor-event|cross-session-message|scheduled-task)(?=[\s>])|\[Request interrupted|This session is being continued from a previous conversation|Base directory for this skill:)/;
+const HARNESS_TEXT = /^(?:<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|agent-message|system-reminder|ci-monitor-event|cross-session-message|scheduled-task)(?=[\s>])|\[Request interrupted)/;
 //#endregion
 //#region src/hooks/_project.ts
 function resolveProject(cwd) {

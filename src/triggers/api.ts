@@ -304,6 +304,11 @@ function sessionSortKey(s: Session): string {
   return s.startedAt || "";
 }
 
+async function summariesBySession(kv: StateKV): Promise<Map<string, SessionSummary>> {
+  const summaries = await kv.list<SessionSummary>(KV.summaries).catch(() => []);
+  return new Map(summaries.filter((summary) => summary?.sessionId).map((summary) => [summary.sessionId, summary]));
+}
+
 function observationSortKey(o: CompressedObservation): string {
   return o.timestamp || "";
 }
@@ -1250,6 +1255,7 @@ export function registerApiTriggers(
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
           titleAt: title ? undefined : existing?.titleAt,
+          fallbackTitle: existing?.fallbackTitle,
           firstPrompt: freshSession.firstPrompt ?? existing?.firstPrompt,
           summary: freshSession.summary ?? existing?.summary,
           commitShas: existing?.commitShas ?? freshSession.commitShas,
@@ -1579,9 +1585,11 @@ export function registerApiTriggers(
           inTimeRange(s.startedAt, startedAfter, startedBefore) &&
           inTimeRange(s.endedAt, endedAfter, endedBefore),
       );
-      if (listQuery.q) {
+      // A session can be listed under the title of its summary, so a search reads all summaries first, in one call.
+      const allSummaries = listQuery.q ? await summariesBySession(kv) : undefined;
+      if (allSummaries) {
         filtered = filtered.filter((s) =>
-          matchesText(listQuery.q, s.id, s.project, s.cwd, s.title, s.firstPrompt, s.agentId),
+          matchesText(listQuery.q, s.id, s.project, s.cwd, sessionTitle(s, allSummaries.get(s.id)), s.firstPrompt, s.agentId),
         );
       }
       let nextCursor: string | null = null;
@@ -1606,7 +1614,7 @@ export function registerApiTriggers(
         const chunk = filtered.slice(batch, batch + 10);
         const results = await Promise.all(
           chunk.map((s) =>
-            kv.get<SessionSummary>(KV.summaries, s.id).catch(() => null),
+            allSummaries ? allSummaries.get(s.id) ?? null : kv.get<SessionSummary>(KV.summaries, s.id).catch(() => null),
           ),
         );
         summaries.push(...results);

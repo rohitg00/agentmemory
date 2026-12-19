@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { nameOlderSessions, nextFirstPrompt, promptPreview, promptTitle as title, sessionTitle, titleFromPrompt } from "../src/functions/session-title.js";
+import { registerRememberFunction } from "../src/functions/remember.js";
+import { nameOlderSessions, nameSession, nextFirstPrompt, promptPreview, promptTitle as title, sessionTitle, titleFromPrompt } from "../src/functions/session-title.js";
+import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
 import type { StateKV } from "../src/state/kv.js";
 import type { CompressedObservation, Session, SessionSummary } from "../src/types.js";
-import { mockKV } from "./helpers/mocks.js";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
 
 const session = (over: Partial<Session> = {}): Session => ({
   id: "s1",
@@ -113,22 +115,22 @@ describe("the title of a session", () => {
   });
 });
 
-describe("sessions recorded before titles existed", () => {
-  const observation = (over: Partial<CompressedObservation>): CompressedObservation =>
-    ({ id: "o", sessionId: "s1", timestamp: "2026-12-19T10:00:00.000Z", type: "other", title: "Bash", facts: [], narrative: "", concepts: [], files: [], importance: 5, ...over });
-  const prompt = (text: string, timestamp: string): CompressedObservation =>
-    observation({ id: timestamp, title: "prompt_submit", type: "conversation", narrative: text, timestamp });
-  const edit = (id: string, file: string): CompressedObservation => observation({ id, type: "file_edit", files: [file] });
+const observation = (over: Partial<CompressedObservation>): CompressedObservation =>
+  ({ id: "o", sessionId: "s1", timestamp: "2026-12-19T10:00:00.000Z", type: "other", title: "Bash", facts: [], narrative: "", concepts: [], files: [], importance: 5, ...over });
+const prompt = (text: string, timestamp: string): CompressedObservation =>
+  observation({ id: timestamp, title: "prompt_submit", type: "conversation", narrative: text, timestamp });
+const edit = (id: string, file: string): CompressedObservation => observation({ id, type: "file_edit", files: [file] });
 
-  async function store(rows: Record<string, CompressedObservation[]>): Promise<StateKV> {
-    const kv = mockKV() as unknown as StateKV;
-    for (const [id, observations] of Object.entries(rows)) {
-      await kv.set(KV.sessions, id, session({ id, observationCount: observations.length, firstPrompt: "<task-notification> <task-id>b9</task-id>" }));
-      for (const row of observations) await kv.set(KV.observations(id), row.id, row);
-    }
-    return kv;
+async function store(rows: Record<string, CompressedObservation[]>, over: Partial<Session> = {}): Promise<StateKV> {
+  const kv = mockKV() as unknown as StateKV;
+  for (const [id, observations] of Object.entries(rows)) {
+    await kv.set(KV.sessions, id, session({ id, observationCount: observations.length, firstPrompt: "<task-notification> <task-id>b9</task-id>", ...over }));
+    for (const row of observations) await kv.set(KV.observations(id), row.id, row);
   }
+  return kv;
+}
 
+describe("sessions recorded before titles existed", () => {
   it("get a name from their prompts, or from the files they edited, once per store", async () => {
     const kv = await store({
       prompts: [prompt("status?", "2026-12-19T10:00:00.000Z"), prompt("fix the login redirect", "2026-12-19T10:02:00.000Z")],
@@ -143,5 +145,69 @@ describe("sessions recorded before titles existed", () => {
     await kv.set(KV.sessions, "late", session({ id: "late", observationCount: 1 }));
     await kv.set(KV.observations("late"), "1", prompt("add a cart page", "2026-12-19T10:00:00.000Z"));
     expect(await nameOlderSessions(kv)).toBe(0);
+  });
+
+  it("keep the name of their first prompt when a full session has dropped it", async () => {
+    const later = prompt("pull the latest main", "2026-12-19T12:00:00.000Z");
+    const kv = await store({ dropped: [later], kept: [prompt("add a cart page\n\nLog:\nline one", "2026-12-19T10:00:00.000Z"), later] });
+    await kv.update(KV.sessions, "dropped", [{ type: "set", path: "firstPrompt", value: "fix the login redirect" }]);
+    await kv.update(KV.sessions, "kept", [{ type: "set", path: "firstPrompt", value: "add a cart page Log: line one" }]);
+    await nameOlderSessions(kv);
+    expect((await kv.get<Session>(KV.sessions, "dropped"))?.title).toBe("fix the login redirect");
+    expect((await kv.get<Session>(KV.sessions, "kept"))?.title).toBe("add a cart page");
+  });
+
+  it("take no name from a prompt that is forgotten while they wait for it", async () => {
+    const at = "2026-12-19T10:00:00.000Z";
+    const kv = await store({ s1: [prompt("call Ada on 555-0100", at)] });
+    let naming: Promise<boolean> | undefined;
+    await withKeyedLock("obs:s1", async () => {
+      naming = nameSession(kv, "s1");
+      await kv.delete(KV.observations("s1"), at);
+    });
+    expect(await naming).toBe(false);
+    expect((await kv.get<Session>(KV.sessions, "s1"))?.title).toBeUndefined();
+  });
+});
+
+describe("a session after one of its observations is forgotten", () => {
+  const at = (minute: number): string => `2026-12-19T10:0${minute}:00.000Z`;
+  const read = (kv: StateKV) => kv.get<Session>(KV.sessions, "s1");
+
+  function forget(kv: StateKV, observationId: string): Promise<unknown> {
+    const sdk = mockSdk();
+    registerRememberFunction(sdk as never, kv);
+    return sdk.trigger("mem::forget", { sessionId: "s1", observationIds: [observationId] });
+  }
+
+  it("shows nothing of the forgotten prompt, and the next one instead", async () => {
+    const secret = "call Ada on 555-0100";
+    const kv = await store({ s1: [prompt(secret, at(0)), prompt("add a cart page", at(2))] }, { title: secret, titleAt: at(0), firstPrompt: secret });
+    expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
+    expect(await read(kv)).toMatchObject({ title: "add a cart page", titleAt: at(2), firstPrompt: "add a cart page" });
+    await forget(kv, at(2));
+    expect(JSON.stringify(await read(kv))).not.toMatch(/Ada|cart/);
+    expect(sessionTitle((await read(kv))!)).toBeUndefined();
+  });
+
+  it("lists only the edited files that are left", async () => {
+    const kv = await store({ s1: [edit("1", "/a/salaries.ts"), edit("2", "/a/cart.ts")] }, { fallbackTitle: "Edited salaries.ts and cart.ts" });
+    await forget(kv, "1");
+    expect((await read(kv))?.fallbackTitle).toBe("Edited cart.ts");
+    await forget(kv, "2");
+    expect((await read(kv))?.fallbackTitle).toBeUndefined();
+  });
+
+  it("loses a name the agent gave it in the forgotten event, but none that came from elsewhere", async () => {
+    const renamed = observation({ id: "r", source: { hookType: "session_updated" as never, originalBytes: 1, truncated: false, payload: { title: "Call Ada" } } });
+    const agent = await store({ s1: [renamed, prompt("add a cart page", at(2))] }, { title: "Call Ada" });
+    await forget(agent, "r");
+    expect(await read(agent)).toMatchObject({ title: "add a cart page", titleAt: at(2) });
+
+    const dropped = { title: "fix the login redirect", titleAt: at(0), firstPrompt: "fix the login redirect" };
+    const kept = await store({ s1: [observation({ id: "tool" }), prompt("pull the latest main", at(5))] }, dropped);
+    await forget(kept, "tool");
+    await forget(kept, at(5));
+    expect(await read(kept)).toMatchObject(dropped);
   });
 });

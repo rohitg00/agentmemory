@@ -206,6 +206,10 @@ tests["continuing a session types a quoted prompt into a new pane"] = function()
   answers = {}
   run("continue")
   equal(asked[#asked].items[1].title, "shop", "a session that has only a harness notice")
+  server = function() return 200, { sessions = { { id = "ses_4", project = "shop", firstPrompt = "[CI] failing", observationCount = 4 } } } end
+  answers = {}
+  run("continue")
+  equal(asked[#asked].items[1].title, "[CI] failing", "a typed prompt that starts with a bracket")
   equal(asked[2].items[1].id, "codex", "installed agent")
   local options = sent[1].args.layout.block.options
   equal(options.initial_input:match("^codex 'Continue the work from agentmemory session ses_1 in project ada'\\''s app%.") ~= nil,

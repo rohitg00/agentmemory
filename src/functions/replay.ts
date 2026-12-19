@@ -27,7 +27,7 @@ import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
-import { nextFirstPrompt, titleFromPrompt } from "./session-title.js";
+import { firstPromptOf, titleFromPrompt } from "./session-title.js";
 
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
@@ -434,8 +434,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
         const prompts = parsed.observations.flatMap((obs) => obs.userPrompt ? [{ text: obs.userPrompt, at: obs.timestamp }] : []);
-        let firstPrompt: string | undefined;
-        for (const prompt of prompts) firstPrompt = nextFirstPrompt(firstPrompt, prompt.text) ?? firstPrompt;
+        const firstPrompt = firstPromptOf(prompts);
 
         const incoming = parsed.observations.map((obs) => {
           const synthetic = buildSyntheticCompression(obs);
@@ -456,7 +455,6 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             status: "completed",
             observationCount: 0,
             tags: ["jsonl-import"],
-            firstPrompt,
           };
           sessionRow.id ||= parsed.sessionId;
           const knownIds = new Set(existingRows.map((row) => row.id));
@@ -465,8 +463,9 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           if (parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
           if (sessionRow.status === "active") sessionRow.status = "completed";
           if (!sessionRow.tags?.includes("jsonl-import")) sessionRow.tags = [...(sessionRow.tags || []), "jsonl-import"];
-          if (!sessionRow.firstPrompt && firstPrompt) sessionRow.firstPrompt = firstPrompt;
+          // The title comes first: a row that already has a first prompt counts as named by it.
           for (const prompt of prompts) Object.assign(sessionRow, titleFromPrompt(sessionRow, prompt.text, prompt.at));
+          if (!sessionRow.firstPrompt && firstPrompt) sessionRow.firstPrompt = firstPrompt;
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           for (let i = 0; i < planned.observations.length; i += 20) {
             const batch = planned.observations.slice(i, i + 20);

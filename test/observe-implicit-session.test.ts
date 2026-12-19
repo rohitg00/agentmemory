@@ -179,4 +179,29 @@ describe("observe implicit session create", () => {
     await send("prompt_submit", 8, { prompt: "fix the checkout page" });
     expect(session().title).toBe("Cart tax and totals");
   });
+
+  it("does not name a session after text that was only pasted", async () => {
+    const { registerObserveFunction } = await import("../src/functions/observe.js");
+    const { sessionTitle } = await import("../src/functions/session-title.js");
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerObserveFunction(sdk as never, kv as never);
+    const session = () => kv.store.get("mem:sessions")!.get("ses_paste") as never;
+    const send = (minute: number, prompt: string) =>
+      sdk.trigger("mem::observe", {
+        sessionId: "ses_paste",
+        project: "shop",
+        cwd: "/src/shop",
+        hookType: "prompt_submit",
+        timestamp: `2026-12-19T10:0${minute}:00.000Z`,
+        data: { prompt },
+      });
+
+    await send(1, '<pasted_content id="a1">\nTypeError: x is not a function at cart.ts\n</pasted_content id="a1">');
+    expect(session()).toMatchObject({ firstPrompt: expect.stringContaining("TypeError: x is not a function") });
+    expect(sessionTitle(session())).toBeUndefined();
+    await send(2, "fix the checkout total");
+    expect(sessionTitle(session())).toBe("fix the checkout total");
+    expect(session()).toMatchObject({ firstPrompt: expect.stringContaining("TypeError") });
+  });
 });
