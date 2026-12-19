@@ -87,7 +87,7 @@ import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from
 import { processStatIsRunning } from "./cli/process-state.js";
 import { classifyComposeProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
-import { outdatedGlobalInstall } from "./cli/global-install.js";
+import { globalInstallVersion, outdatedGlobalInstall, runProgram, whichBinary } from "./cli/global-install.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
 import { runOnboarding } from "./cli/onboarding.js";
 import { setBootVerbose } from "./logger.js";
@@ -528,23 +528,6 @@ function warnDataDirResolution(): void {
   }
 }
 
-function whichBinary(name: string): string | null {
-  const cmd = IS_WINDOWS ? "where" : "which";
-  try {
-    const out = execFileSync(cmd, [name], {
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const first = out
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0);
-    return first ?? null;
-  } catch {
-    return null;
-  }
-}
-
 // Private install location agentmemory manages itself. Sits under the
 // agentmemory state dir (~/.agentmemory/bin) so the pinned engine stays
 // isolated from a user-managed iii on PATH or in ~/.local/bin. A
@@ -947,6 +930,8 @@ async function maybeOfferGlobalInstall(): Promise<void> {
   if (process.env["CI"]) return;
   const prefs = readPrefs();
   const outdated = outdatedGlobalInstall(VERSION);
+  // A global copy that is as new as this one needs nothing, and a newer one must not be replaced.
+  if (!outdated && globalInstallVersion()) return;
   const declined = outdated ? prefs.skipGlobalUpdate === VERSION : prefs.skipGlobalInstall || prefs.skipNpxHint;
   if (declined) return;
 
@@ -961,8 +946,10 @@ async function maybeOfferGlobalInstall(): Promise<void> {
     // Treat Ctrl+C as "not now" rather than "never". Don't persist.
     return;
   }
+  // An update is asked about once per release, whatever the answer and however npm does.
+  if (outdated) writePrefs({ skipGlobalUpdate: VERSION });
   if (answer === false) {
-    writePrefs(outdated ? { skipGlobalUpdate: VERSION } : { skipGlobalInstall: true });
+    if (!outdated) writePrefs({ skipGlobalInstall: true });
     p.log.info(`Skipped. Use \`${DEFAULT_START_COMMAND}\` for every command, or run later: ${manual}`);
     return;
   }
@@ -977,14 +964,13 @@ async function maybeOfferGlobalInstall(): Promise<void> {
     ["install", "-g", `@agentmemory/agentmemory@${VERSION}`],
     { label: `Installing @agentmemory/agentmemory@${VERSION} globally` },
   );
-  // Persist so we never re-prompt even if the user happens to npx
-  // again from a CI-less TTY. An update is asked once per release, also
-  // when npm fails or another copy comes first on PATH.
-  writePrefs({ ...(ok && { skipGlobalInstall: true }), ...(outdated && { skipGlobalUpdate: VERSION }) });
   if (!ok) {
     p.log.warn(`Global install failed. Try manually: ${manual}`);
     return;
   }
+  // Persist so we never re-prompt even if the user happens to npx
+  // again from a CI-less TTY.
+  writePrefs({ skipGlobalInstall: true });
   const stillFirst = outdatedGlobalInstall(VERSION);
   if (stillFirst) {
     p.log.warn(
@@ -1707,7 +1693,8 @@ async function main() {
     renderSplash(VERSION);
   }
 
-  if (firstRun || IS_RESET) {
+  const didSetup = firstRun || IS_RESET;
+  if (didSetup) {
     await runOnboarding();
   }
 
@@ -1723,6 +1710,12 @@ async function main() {
 
   if (await reconcilePersistedComposeEngine()) {
     await startWorkerForEngineState();
+    if (didSetup) {
+      const target = recoveryTargetArgs();
+      p.log.warn(
+        `agentmemory was already running and keeps the settings it started with. To use the new ones, run \`${cliInvocation()} stop${target}\`, then \`${cliInvocation()}${target}\`.`,
+      );
+    }
     await maybeOfferGlobalInstall();
     printReadyHint();
     return;
@@ -2568,7 +2561,7 @@ async function runDoctor() {
       skipped++;
       if (!autoFixHintShown) {
         autoFixHintShown = true;
-        p.log.info(`Not prompting in a non-interactive shell. Run \`${cliInvocation()} doctor --all\` to apply the fixes.`);
+        p.log.info(`Not prompting in a non-interactive shell. Run \`${cliInvocation()} doctor --all${recoveryTargetArgs()}\` to apply the fixes.`);
       }
       continue;
     }
@@ -2999,7 +2992,7 @@ function runCommand(
 ): boolean {
   const spinner = p.spinner();
   spinner.start(options.label);
-  const result = spawnSync(command, commandArgs, {
+  const result = runProgram(command, commandArgs, {
     cwd: options.cwd || process.cwd(),
     stdio: "pipe",
     encoding: "utf-8",

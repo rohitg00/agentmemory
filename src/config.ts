@@ -22,7 +22,7 @@ function safeParseInt(value: string | undefined, fallback: number): number {
 }
 
 const DATA_DIR = process.env["AGENTMEMORY_DATA_DIR"] || join(homedir(), ".agentmemory");
-const ENV_FILE = process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+const ENV_FILE = envFilePath();
 
 let warnPremiumModelShown = false;
 let providerNoticeShown = false;
@@ -51,6 +51,11 @@ function loadEnvFile(): Record<string, string> {
   }
   envFileCache = parseEnvContent(readFileSync(ENV_FILE, "utf-8"));
   return envFileCache;
+}
+
+/** The settings file: ~/.agentmemory/.env, or the one that AGENTMEMORY_ENV_FILE names. */
+export function envFilePath(): string {
+  return process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
 }
 
 export function parseEnvContent(content: string): Record<string, string> {

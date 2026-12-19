@@ -1,5 +1,34 @@
+import { execFileSync, spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+
+const IS_WINDOWS = process.platform === "win32";
+
+/** The first program of that name on PATH. */
+export function whichBinary(name: string): string | null {
+  try {
+    const out = execFileSync(IS_WINDOWS ? "where" : "which", [name], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const found = out
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    // For npm, Windows lists a shell script without an extension first. It cannot start that one.
+    const startable = IS_WINDOWS ? found.find((path) => /\.(?:exe|cmd|bat)$/i.test(path)) : undefined;
+    return startable ?? found[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** spawnSync that also starts npm and pnpm on Windows. They are .cmd files there, which only a shell can run. */
+export function runProgram(command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string> {
+  if (!/\.(?:cmd|bat)$/i.test(command)) return spawnSync(command, args, options);
+  const line = [command, ...args].map((part) => `"${part}"`).join(" ");
+  return spawnSync(line, { ...options, shell: true });
+}
 
 export function globalInstallVersion(path = process.env["PATH"] ?? ""): string | undefined {
   for (const bin of path.split(delimiter).filter(Boolean)) {

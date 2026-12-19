@@ -26,7 +26,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as p from "@clack/prompts";
 import { appendFileSync, readFileSync } from "node:fs";
-import { __resetEnvFileCache, detectLlmProviderKind } from "../config.js";
+import { __resetEnvFileCache, detectLlmProviderKind, envFilePath } from "../config.js";
 import { readPrefs, writePrefs } from "./preferences.js";
 import { ADAPTERS, resolveAdapter, runAdapter } from "./connect/index.js";
 import type { ConnectResult } from "./connect/types.js";
@@ -98,9 +98,12 @@ function findEnvExample(): string | null {
 }
 
 async function seedEnvFile(provider: string | null): Promise<string | null> {
-  const target = join(homedir(), ".agentmemory", ".env");
-  const dir = dirname(target);
-  await mkdir(dir, { recursive: true });
+  const target = envFilePath();
+  try {
+    await mkdir(dirname(target), { recursive: true });
+  } catch {
+    return null;
+  }
 
   const template = findEnvExample();
   if (template && !existsSync(target)) {
@@ -232,7 +235,7 @@ export async function runOnboarding(): Promise<OnboardingResult> {
   if (envPath) {
     lines.push(`✓ Wrote ${envPath} (edit to add your API key)`);
   } else {
-    lines.push(`! Could not write ~/.agentmemory/.env — run \`agentmemory init\` after this completes.`);
+    lines.push(`! Could not write ${envFilePath()} — run \`agentmemory init\` after this completes.`);
   }
   if (provider) {
     const envKey = PROVIDERS.find((x) => x.value === provider)?.envKey;
@@ -262,22 +265,24 @@ export async function runOnboarding(): Promise<OnboardingResult> {
 }
 
 export function setLlmProviderInEnv(envPath: string | null, provider: string | null): boolean {
-  if (provider === null) delete process.env["AGENTMEMORY_LLM_PROVIDER"];
+  // The worker starts in this process, so an older choice in its environment or in the cached file may not win.
+  delete process.env["AGENTMEMORY_LLM_PROVIDER"];
+  __resetEnvFileCache();
   if (!envPath || !existsSync(envPath)) return provider === null;
   try {
     const current = readFileSync(envPath, "utf-8");
     const kept = current
       .split("\n")
-      .filter((entry) => !/^\s*AGENTMEMORY_LLM_PROVIDER\s*=/.test(entry))
+      .filter((entry) => !/^\s*(?:export\s+)?AGENTMEMORY_LLM_PROVIDER\s*=/.test(entry))
       .join("\n");
     const next = provider === null
       ? kept
       : `${kept}${kept.length > 0 && !kept.endsWith("\n") ? "\n" : ""}AGENTMEMORY_LLM_PROVIDER=${provider}\n`;
     if (next !== current) writeFileSync(envPath, next, { mode: 0o600 });
-    // The worker starts in this process and reads the settings again. The old copy would bring the provider back.
-    __resetEnvFileCache();
     return true;
   } catch {
+    // The old line is still in the file. An empty value keeps it out of this run.
+    process.env["AGENTMEMORY_LLM_PROVIDER"] = provider ?? "";
     return false;
   }
 }
