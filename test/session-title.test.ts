@@ -55,6 +55,7 @@ describe("a title from a prompt", () => {
       "<teammate-message teammate_id=\"lead\" summary=\"next\">\nPlease review the checkout flow now\n</teammate-message>",
       "Another Claude session sent a message:\n<agent-message from=\"a1\">\nPlease review the checkout flow now\n</agent-message>",
       "Another Claude session sent a message while you were working:\n<cross-session-message from=\"a1\">\nPlease review the cart",
+      "Another Claude session sent a message:\n<teammate-message teammate_id=\"lead\">\nPlease review the checkout flow now\n</teammate-message>",
       "[SYSTEM NOTIFICATION - NOT USER INPUT]\nA background agent has finished its work",
       "New session - 2026-12-19T10:00:00.000Z",
       "   ",
@@ -62,8 +63,10 @@ describe("a title from a prompt", () => {
       expect(title(text), text).toBeUndefined();
       expect(promptPreview(text), text).toBe("");
     }
-    const asked = "Another Claude session sent a message: can you check what it says?";
-    expect(title(asked)).toBe(asked);
+    for (const asked of ["can you check what it says?", "<example> is the tag to document", "<agent-messages> is the tag to document"]) {
+      const text = `Another Claude session sent a message: ${asked}`;
+      expect(title(text), text).toBe(text);
+    }
   });
 
   it("is the line a person typed when a transcript holds it as a command", () => {
