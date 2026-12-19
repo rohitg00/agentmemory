@@ -6,7 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.9.38] — 2026-12-18
+## [0.9.38] — 2026-12-19
+
+### Upgrade notes
+
+- `@agentmemory/pi` and `@agentmemory/fs-watcher` now carry the agentmemory version, up from 0.1.1 and 0.2.1. Update both: 0.9.36 made HTTPS mandatory for remote servers, and their npm packages get that rule with this release (#1999).
 
 ### Added
 
@@ -18,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- On Windows, starting agentmemory while it already runs no longer waits for PowerShell to read every installed module. On GitHub's Windows runners that start now takes 5.5 to 8.5 seconds instead of 24 to 44 (#2000).
 - Prefix search maintains sorted vocabulary pages after index edits instead of re-sorting the entire vocabulary on each lookup. MCP proxy calls now surface failed `/livez` probes (`4xx`/`5xx`), stopped worker invocations and empty or invalid search responses instead of silently returning local results, and retry the connection on the next call (#1992, related to #1593 reported by @chanfox7).
 - Session summarization retries only a stage with malformed XML once after a 500–750 ms delay, leaving transport retries (timeouts and 429s) to the provider and avoiding replaying completed chunks (#1992, fixes #1936 reported by @7889545).
 - Viewer shows internal engine services with status `available` in green instead of grey, and the health monitor reads `sdk.getConnectionState()` on every sample (#1992, fixes #1988 reported by @Voltaire-By).
