@@ -213,6 +213,16 @@ describe("Export/Import Functions", () => {
     expect(await kv.get("mem:sessions", "named")).toEqual({ ...testSession, id: "named", title: "Auth work" });
   });
 
+  it("does not name a session that skip leaves as it is", async () => {
+    const own = { ...testSession, id: "own", firstPrompt: "status?" };
+    const edit = { ...testObs, id: "e1", sessionId: "own", type: "file_edit", files: ["/src/cart.ts"] };
+    await kv.set("mem:sessions", "own", own);
+    await kv.set("mem:obs:own", "e1", edit);
+    const exportData = { version: VERSION, exportedAt: "2026-02-02T00:00:00Z", memories: [], summaries: [], sessions: [own], observations: { own: [edit] } };
+    expect(await sdk.trigger("mem::import", { exportData, strategy: "skip" })).toMatchObject({ success: true, sessions: 0 });
+    expect(await kv.get("mem:sessions", "own")).toEqual(own);
+  });
+
   it("import adds imported records to the search index", async () => {
     // Regression: mem::import wrote rows to KV but never indexed them.
     // On an existing install the boot rebuild gate (bm25.size === 0) is

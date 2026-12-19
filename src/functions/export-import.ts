@@ -462,6 +462,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         };
       }
 
+      const writtenSessions: string[] = [];
       const stats = {
         sessions: 0,
         observations: 0,
@@ -656,6 +657,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
           }
           await kv.set(KV.sessions, session.id, session);
+          writtenSessions.push(session.id);
           stats.sessions++;
           await addSessionToProjectIndex(kv, session.project, {
             id: session.id,
@@ -694,8 +696,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         const preflightError = await writeSessions();
         if (preflightError) return preflightError;
         // Sessions from an older version have no title, and the naming at start runs only once per store.
-        const imported = new Set([...obsBuckets, ...importData.sessions.map((session) => session.id)]);
-        await runChunked([...imported], async (id) => {
+        // A session that "skip" left as it was keeps its row unchanged.
+        await runChunked(writtenSessions, async (id) => {
           await nameSession(kv, id);
         });
 
