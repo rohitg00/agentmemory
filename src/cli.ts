@@ -92,7 +92,7 @@ import { renderSplash } from "./cli/splash.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
 import { runOnboarding } from "./cli/onboarding.js";
 import { setBootVerbose } from "./logger.js";
-import { getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
+import { claudeConfigDir, customClaudeConfigDir, getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
 import { III_PINNED_VERSION, VERSION } from "./version.js";
 import { getAllTools, ESSENTIAL_TOOLS } from "./mcp/tools-registry.js";
 import { knownAgents } from "./cli/connect/index.js";
@@ -251,7 +251,8 @@ Commands:
   graph-index       Inspect bounded graph index status. --json for machine output.
                      migrate --allow-legacy-scan explicitly scans legacy graph data.
                      resume continues a sealed migration without another full scan.
-  import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects)
+  import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects,
+                     or $CLAUDE_CONFIG_DIR/projects when that is set)
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
 
@@ -2135,7 +2136,7 @@ function findLatestDebugLog(debugDir: string): string | undefined {
 }
 
 function checkClaudeCodeHooks(): CCHooksCheck {
-  const debugDir = join(homedir(), ".claude", "debug");
+  const debugDir = join(claudeConfigDir(), "debug");
   if (!existsSync(debugDir)) return { state: "no-cc-dir" };
 
   const logPath = findLatestDebugLog(debugDir);
@@ -3599,6 +3600,9 @@ async function runImportJsonl(): Promise<void> {
     positional.push(a);
   }
   const pathArg = positional[0];
+  const customConfigDir = customClaudeConfigDir();
+  const customProjectsDir = customConfigDir && resolve(customConfigDir, "projects");
+  const projectsDir = customProjectsDir ?? "~/.claude/projects";
 
   const port = getRestPort();
   const base = `http://localhost:${port}`;
@@ -3629,11 +3633,12 @@ async function runImportJsonl(): Promise<void> {
 
   const body: Record<string, unknown> = {};
   if (pathArg) body["path"] = resolve(pathArg.startsWith("~") ? join(homedir(), pathArg.slice(1)) : pathArg);
+  else if (customProjectsDir) body["path"] = customProjectsDir;
   if (maxFiles !== undefined) body["maxFiles"] = maxFiles;
 
   const headers: Record<string, string> = { "content-type": "application/json", ...bearerHeaders(base) };
 
-  p.log.info(`Importing JSONL from ${pathArg || "~/.claude/projects"}…`);
+  p.log.info(`Importing JSONL from ${pathArg || projectsDir}…`);
   const spinner = p.spinner();
   spinner.start("scanning files");
 
@@ -3709,7 +3714,7 @@ async function runImportJsonl(): Promise<void> {
       if (discovered > upper || json.traversalCapped) {
         p.log.warn(
           `${baseMsg} Tree exceeds the server's --max-files limit of ${upper}; ` +
-            `batch by subdirectory (run import-jsonl once per project under ~/.claude/projects).`,
+            `batch by subdirectory (run import-jsonl once per project under ${projectsDir}).`,
         );
       } else {
         const suggested = Math.min(
