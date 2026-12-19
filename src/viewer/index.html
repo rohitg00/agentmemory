@@ -1984,7 +1984,7 @@
       action: { term: 'Action', text: 'A follow-up the agent tracked: a task, a decision to revisit, something blocked on input. Moves pending, active, done or blocked.' },
       frontier: { term: 'Frontier', text: 'Actions that are unblocked and ready to pick up next. Everything they depend on is done.' },
       session: { term: 'Session', text: 'One run of an agent in a project, from start to end. Observations belong to a session.' },
-      sessionStatus: { term: 'Session status', text: 'Active means the agent is still running and sending observations. Completed means the session ended. Lists say idle when nothing arrived for an hour and no end was recorded, for example because the terminal was closed.' },
+      sessionStatus: { term: 'Session status', text: 'Active means the agent is still running and sending observations. Idle means nothing arrived for an hour and no end was recorded, for example because the terminal was closed. Completed means the session ended.' },
       project: { term: 'Project', text: 'The working directory an agent ran in. Memories, sessions and lessons are grouped by project.' },
       agent: { term: 'Agent', text: 'Which agent or role wrote a record (for example coder or reviewer). Used to keep multi-agent memories apart.' },
       consolidation: { term: 'Consolidation', text: 'A background step that turns many raw observations into fewer, longer-lived records: semantic facts and procedures. It needs an LLM provider.' },
@@ -2261,6 +2261,19 @@
       var idle = s.status === 'active' && sessionWentQuiet(s);
       var color = { active: 'badge-green', completed: 'badge-blue' }[idle ? '' : s.status] || 'badge-muted';
       return '<span class="badge ' + color + '"' + (idle ? ' title="No end was recorded. The last event arrived ' + esc(timeAgo(s.updatedAt || s.startedAt)) + '."' : '') + '>' + esc(idle ? 'idle' : s.status || 'unknown') + '</span>';
+    }
+    // Only the loaded sessions can be checked for activity, so the text says so when there are more.
+    function runningSessionsText() {
+      var rows = entityList('session');
+      var total = (store.counts || {}).sessions || 0;
+      return fmtNum(rows.filter(sessionRunning).length) + ' running' + (rows.length < total ? ' in the latest ' + fmtNum(rows.length) : ' now');
+    }
+    // A session goes idle because time passes, so no event redraws it.
+    var idleSessions = '';
+    function redrawIdleSessions() {
+      var idle = entityList('session').filter(function(s) { return s.status === 'active' && sessionWentQuiet(s); }).map(sessionId).join(' ');
+      if (idle !== idleSessions) markDirty(KIND_TABS.session);
+      idleSessions = idle;
     }
     // A run that recorded nothing. One that is still running may do so yet.
     function isEmptySession(s) {
@@ -3078,7 +3091,7 @@
       html += '<div class="stats-grid">';
       html += statCard({ label: 'Memories', help: 'memory', tab: 'memories', value: fmtNum(c.latestMemories), sub: fmtNum(c.memories) + ' incl. older versions' });
       html += statCard({ label: 'Observations', help: 'observation', tab: 'sessions', value: fmtNum(c.observations), sub: 'across ' + fmtNum(c.sessions) + ' sessions' });
-      html += statCard({ label: 'Sessions', help: 'session', tab: 'sessions', value: fmtNum(c.sessions), sub: fmtNum(entityList('session').filter(sessionRunning).length) + ' running now' });
+      html += statCard({ label: 'Sessions', help: 'session', tab: 'sessions', value: fmtNum(c.sessions), sub: runningSessionsText() });
       var tokenBudget = parseInt(new URLSearchParams(window.location.search).get('tokenBudget') || '2000', 10) || 2000;
       var est = estimateTokenSavings(sessions, tokenBudget);
       html += statCard({ label: 'Context saved', help: 'contextSaved', tab: 'sessions', value: est.percent + '%', sub: '~' + fmtNum(est.saved) + ' tokens (estimate)' });
@@ -4266,10 +4279,10 @@
             { label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }
           ]
         }) + '<div class="graph-msg-actions"><button type="button" class="btn btn-primary" data-action="rebuild-graph">Build from observations</button></div>';
-      } else if (!g.showUnlinked && !g.selectedId && graphNodeList().length - graphIsolatedCount() < 3) {
+      } else if (!g.showUnlinked && !g.selectedId && graphIsolatedCount() === graphNodeList().length) {
         html = emptyState({
           title: 'Nothing is linked yet',
-          what: 'The graph shows how the files, concepts and decisions agents worked with belong together. agentmemory has noted ' + fmtNum(graphNodeList().length) + ' of them so far, with ' + fmtNum(graphEdgeList().length) + ' relation' + (graphEdgeList().length === 1 ? '' : 's') + ' between them.',
+          what: 'The graph shows how the files, concepts and decisions agents worked with belong together. agentmemory has noted ' + fmtNum(graphNodeList().length) + ' of them so far, but no relation between them.',
           why: esc(graphLlmNote()),
           steps: graphLlmMode() === 'llm' ? [] : [{ label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }]
         }) + '<div class="graph-msg-actions"><button type="button" class="btn" data-action="graph-toggle-unlinked">Show the ' + fmtNum(graphNodeList().length) + ' names anyway</button></div>';
@@ -6628,6 +6641,9 @@
       var s = store.entities.session[d.id];
       if (!s) return;
       setViewHtml(host, sessionHeadHtml(s, d));
+      // The header shows the stored status. This shows the one in the list, which knows idle.
+      var badge = document.querySelector('#session-detail .badge');
+      if (badge) badge.outerHTML = sessionStatusBadge(s);
     }
 
     function sessionLessons(id) {
@@ -8283,7 +8299,7 @@
 
     function recordsCardHtml(c) {
       return '<div class="card"><div class="card-title">Stored records</div>' +
-        hrow('Sessions', esc(fmtNum(c.sessions) + ' (' + fmtNum(entityList('session').filter(sessionRunning).length) + ' running)'), 'session') +
+        hrow('Sessions', esc(fmtNum(c.sessions) + ' (' + runningSessionsText() + ')'), 'session') +
         hrow('Observations', esc(fmtNum(c.observations)), 'observation') +
         hrow('Memories', esc(fmtNum(c.latestMemories) + ' latest · ' + fmtNum(c.memories) + ' including older versions'), 'memory') +
         hrow('Lessons / crystals', esc(fmtNum(c.lessons) + ' / ' + fmtNum(c.crystals)), 'lesson') +
@@ -10239,6 +10255,7 @@
         if (el.textContent !== text) el.textContent = text;
       });
       if (conn.state === 'live') renderConnection();
+      redrawIdleSessions();
     }, 15000);
 
     // Ambient background: an ordered-dither dot field that drifts very

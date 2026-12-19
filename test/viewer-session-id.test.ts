@@ -395,6 +395,60 @@ describe("viewer session rendering", () => {
     expect(head({ ...quiet, updatedAt: new Date().toISOString() })).toContain("still running; updates live");
   });
 
+  it("shows a quiet session as idle in its panel too, and redraws the lists when one goes quiet", () => {
+    const { sandbox } = loadViewerSandbox();
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    const badge = { outerHTML: "" };
+    sandbox.document.querySelector = (selector: string) => (selector === "#session-detail .badge" ? badge : null);
+    sandbox.replaceBucket("session", [
+      { id: "quiet", status: "active", startedAt: hoursAgo(5), observationCount: 1 },
+      { id: "busy", status: "active", startedAt: hoursAgo(0), observationCount: 1 },
+    ]);
+    const open = (id: string) => {
+      sandbox.state.sessions.detail = sandbox.newSessionDetail(id);
+      sandbox.renderSessionHead();
+      return badge.outerHTML;
+    };
+    expect(open("quiet")).toContain(">idle</span>");
+    expect(open("busy")).toContain(">active</span>");
+
+    sandbox.redrawIdleSessions();
+    sandbox.tabDirty.sessions = false;
+    sandbox.redrawIdleSessions();
+    expect(sandbox.tabDirty.sessions).toBe(false);
+    sandbox.store.entities.session.busy.startedAt = hoursAgo(2);
+    sandbox.redrawIdleSessions();
+    expect(sandbox.tabDirty.sessions).toBe(true);
+  });
+
+  it("says which sessions it counted as running when more are stored than loaded", () => {
+    const { sandbox } = loadViewerSandbox();
+    sandbox.replaceBucket("session", [
+      { id: "busy", status: "active", startedAt: new Date().toISOString() },
+      { id: "old", status: "active", startedAt: "2026-01-01T00:00:00Z" },
+    ]);
+    sandbox.store.counts = { sessions: 2 };
+    expect(sandbox.runningSessionsText()).toBe("1 running now");
+    sandbox.store.counts = { sessions: 101 };
+    expect(sandbox.runningSessionsText()).toBe("1 running in the latest 2");
+  });
+
+  it("draws every relation a graph has, and explains a graph that has none", () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const graph = sandbox.state.graph;
+    sandbox.document.querySelector = () => getElement("graph-page");
+    graph.loaded = true;
+    graph.nodeMap = Object.fromEntries(["cart.ts", "tax.ts", "readme.md"].map((id) => [id, { id, name: id, type: "file" }]));
+    graph.edgeMap = { one: { id: "one", sourceNodeId: "cart.ts", targetNodeId: "tax.ts", type: "related_to" } };
+    sandbox.renderGraphStage();
+    expect(getElement("graph-stage-msg").innerHTML).toBe("");
+    graph.edgeMap = {};
+    graph.rev++;
+    sandbox.renderGraphStage();
+    expect(getElement("graph-stage-msg").innerHTML).toContain("Nothing is linked yet");
+    expect(getElement("graph-stage-msg").innerHTML).toContain("Show the 3 names anyway");
+  });
+
   it("restores only the same visible Replay row after the picker is replaced", () => {
     const { sandbox, getElement } = loadViewerSandbox();
     sandbox.store.loaded.session = true;
