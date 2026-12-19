@@ -11,6 +11,15 @@ const settings = () => join(dir, "settings.json");
 const write = (value: unknown) => writeFileSync(settings(), JSON.stringify(value));
 const handler = (script: string) => ({ hooks: [{ type: "command", command: "node", args: [script] }] });
 
+const PLUGIN = "agentmemory@agentmemory";
+const connect = () => installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+
+// What Claude Code writes when it installs plugins.
+function record(plugins: unknown, root = join(dir, "plugins")): void {
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "installed_plugins.json"), JSON.stringify({ version: 2, plugins }));
+}
+
 function install(name: string): string {
   const root = join(dir, name, "node_modules", "@agentmemory", "agentmemory");
   const scripts = join(root, "plugin", "scripts");
@@ -60,38 +69,72 @@ describe("the hooks Claude Code runs for agentmemory", () => {
   });
 
   it("come from the plugin only when it is installed", () => {
-    const name = "agentmemory@agentmemory";
-    const record = (plugins: unknown) => {
-      mkdirSync(join(dir, "plugins"), { recursive: true });
-      writeFileSync(join(dir, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins }));
-    };
-    const scripts = join(install("a"), "stop.mjs");
-    write({ enabledPlugins: { [name]: true } });
-    record({ [name]: [{ scope: "user", installPath: dir }] });
-    expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${name}` });
-    write({ enabledPlugins: { "agentmemory@gone": true, [name]: true } });
-    expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${name}` });
-    write({ enabledPlugins: { [name]: true } });
-    record({ [name]: [{ scope: "user", installPath: join(dir, "gone") }] });
-    expect(claudeHooks()).toEqual({ state: "plugin-missing", plugin: name });
-    record({});
-    write({ enabledPlugins: { [name]: true }, hooks: { Stop: [handler(scripts)] } });
+    write({ enabledPlugins: { [PLUGIN]: true } });
+    record({ [PLUGIN]: [{ scope: "user", installPath: dir }] });
+    expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${PLUGIN}` });
+    write({ enabledPlugins: { "agentmemory@gone": true, [PLUGIN]: true } });
+    expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${PLUGIN}` });
+    write({ enabledPlugins: { [PLUGIN]: true } });
+    record({ [PLUGIN]: [{ scope: "user", installPath: join(dir, "gone") }] });
+    expect(claudeHooks()).toEqual({ state: "plugin-missing", plugin: PLUGIN });
+  });
+
+  it.each([
+    ["has no entry for it", () => record({})],
+    ["is not there, as in a profile that was copied without its plugins", () => {}],
+  ])("stay in the settings when the plugin is on but the record of plugins %s", (_, prepare) => {
+    prepare();
+    write({ enabledPlugins: { [PLUGIN]: true }, hooks: { Stop: [handler(join(install("a"), "stop.mjs"))] } });
     expect(claudeHooks()).toMatchObject({ state: "ok", from: expect.stringContaining("/a/") });
+    connect();
+    expect(JSON.parse(readFileSync(settings(), "utf-8")).hooks).toHaveProperty("SessionEnd");
+    expect(claudeHooks()).toMatchObject({ state: "ok" });
+  });
+
+  it("come from a plugin in the folder that CLAUDE_CODE_PLUGIN_CACHE_DIR names", () => {
+    const root = join(dir, "elsewhere");
+    vi.stubEnv("CLAUDE_CODE_PLUGIN_CACHE_DIR", root);
+    write({ enabledPlugins: { [PLUGIN]: true } });
+    record({ [PLUGIN]: [{ scope: "user", installPath: dir }] }, root);
+    expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${PLUGIN}` });
   });
 
   it("are doubled when two releases wrote the same script from one folder in two ways", () => {
     const script = join(install("a"), "stop.mjs");
     write({ hooks: { Stop: [handler(script), { hooks: [{ type: "command", command: `node "${script}"` }] }] } });
     expect(claudeHooks()).toMatchObject({ state: "doubled", from: [expect.stringContaining("/a/")] });
-    installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+    connect();
     expect(claudeHooks()).toMatchObject({ state: "ok" });
+  });
+
+  it.each([
+    ["ok", "Read", "Write"],
+    ["ok", "Read|Glob", "Write, Edit"],
+    ["doubled", "Read|Write", "Write, Edit"],
+    ["doubled", "Read", "Read"],
+    ["doubled", "*", "Read"],
+    ["doubled", undefined, "Read"],
+  ])("are %s when the same script is there for the tools %s and %s", (state, one, other) => {
+    const entry = handler(join(install("a"), "stop.mjs"));
+    write({ hooks: { PreToolUse: [{ ...entry, matcher: one }, { ...entry, matcher: other }] } });
+    expect(claudeHooks().state).toBe(state);
+  });
+
+  it("are fine when two installs each have other events", () => {
+    write({
+      hooks: {
+        Stop: [handler(join(install("a"), "stop.mjs"))],
+        SessionStart: [handler(join(install("b"), "session-start.mjs"))],
+      },
+    });
+    expect(claudeHooks()).toEqual({ state: "ok", from: expect.stringMatching(/\/a\/.* and .*\/b\//) });
   });
 
   it.skipIf(process.platform === "win32")("are repaired in the file that a linked settings.json points to", () => {
     const real = join(dir, "dotfiles.json");
     writeFileSync(real, JSON.stringify({ model: "opus", hooks: { Stop: [handler(join(install("a"), "stop.mjs"))] } }), { mode: 0o600 });
     symlinkSync(real, settings());
-    installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+    connect();
     expect(lstatSync(settings()).isSymbolicLink()).toBe(true);
     expect(statSync(real).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(real, "utf-8"))).toMatchObject({ model: "opus", hooks: { SessionEnd: [expect.anything()] } });
@@ -100,7 +143,7 @@ describe("the hooks Claude Code runs for agentmemory", () => {
   it.skipIf(process.platform === "win32")("are written through a link whose file is not there yet", () => {
     const real = join(dir, "dotfiles", "claude.json");
     symlinkSync(join("dotfiles", "claude.json"), settings());
-    installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+    connect();
     expect(lstatSync(settings()).isSymbolicLink()).toBe(true);
     expect(JSON.parse(readFileSync(real, "utf-8"))).toHaveProperty("hooks.SessionEnd");
   });
@@ -116,7 +159,7 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     expect(claudeHooks()).toMatchObject({ state: "ok" });
     write({ hooks: { Stop: [handler(join(dir, "gone", "agentmemory", "plugin", "scripts", "stop.mjs"))] } });
     expect(claudeHooks()).toMatchObject({ state: "missing" });
-    installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+    connect();
     expect(claudeHooks()).toMatchObject({ state: "ok" });
   });
 
@@ -143,24 +186,23 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     });
     expect(claudeHooks()).toMatchObject({ state: "doubled", from: [expect.stringContaining("/a/"), expect.stringContaining("/b/")] });
 
-    expect(installClaudeHooks({ dryRun: false, force: false, withHooks: true }).kind).toBe("installed");
+    expect(connect().kind).toBe("installed");
     expect(claudeHooks()).toMatchObject({ state: "ok" });
     expect(JSON.parse(readFileSync(settings(), "utf-8")).hooks.Stop[0]).toEqual(own);
 
-    write({ ...JSON.parse(readFileSync(settings(), "utf-8")), enabledPlugins: { "agentmemory@agentmemory": true } });
-    expect(claudeHooks()).toMatchObject({ state: "doubled", from: ["the plugin agentmemory@agentmemory", expect.anything()] });
-    expect(installClaudeHooks({ dryRun: false, force: false, withHooks: true }).kind).toBe("installed");
-    expect(claudeHooks()).toEqual({ state: "ok", from: "the plugin agentmemory@agentmemory" });
+    write({ ...JSON.parse(readFileSync(settings(), "utf-8")), enabledPlugins: { [PLUGIN]: true } });
+    record({ [PLUGIN]: [{ scope: "user", installPath: dir }] });
+    expect(claudeHooks()).toMatchObject({ state: "doubled", from: [`the plugin ${PLUGIN}`, expect.anything()] });
+    expect(connect().kind).toBe("installed");
+    expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${PLUGIN}` });
     expect(JSON.parse(readFileSync(settings(), "utf-8")).hooks).toEqual({ Stop: [own] });
   });
 
-  it.each([true, ["^0.9.0"]])("are not added beside the plugin when it is on with %j", (on) => {
-    write({ enabledPlugins: { "agentmemory@agentmemory": on } });
+  it.each([true, ["^0.9.0"]])("are already there when the plugin is on with %j", (on) => {
+    write({ enabledPlugins: { [PLUGIN]: on } });
+    record({ [PLUGIN]: [{ scope: "user", installPath: dir }] });
     const before = readFileSync(settings(), "utf-8");
-    expect(installClaudeHooks({ dryRun: false, force: false, withHooks: true })).toEqual({
-      kind: "skipped",
-      reason: "the plugin agentmemory@agentmemory already has them",
-    });
+    expect(connect()).toEqual({ kind: "already-wired", mutatedPath: settings() });
     expect(readFileSync(settings(), "utf-8")).toBe(before);
   });
 });

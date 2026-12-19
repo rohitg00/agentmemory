@@ -155,22 +155,29 @@ function agentmemoryScript(handler: HookHandler, scriptsDir: string): string | u
   return dir && (dir === own || PLUGIN_CACHE.test(dir) || isAgentmemoryFolder(dir)) ? script : undefined;
 }
 
-/** The install that a script returned by agentmemoryScripts belongs to. */
-export function installOf(script: string): string {
-  const dir = script.slice(0, script.lastIndexOf("/"));
-  return SCRIPT_FOLDER.exec(dir)?.[1] ?? dir.replace(/\/scripts$/, "");
-}
-
 // Settings are the user's file, so any part of them can be missing or have another shape.
 function handlersOf(entry: HookEntry | null | undefined): HookHandler[] {
   return Array.isArray(entry?.hooks) ? entry.hooks.filter(Boolean) : [];
 }
 
-/** Every agentmemory hook script a manifest runs, from any install. */
-export function agentmemoryScripts(manifest: HookManifest): string[] {
+/** A hook of agentmemory in somebody's settings: the script, and the event and the tools it runs for. */
+export type AgentmemoryHook = { event: string; matcher?: string; script: string };
+
+/** Every agentmemory hook a manifest runs, from any install. */
+export function agentmemoryHooks(manifest: HookManifest): AgentmemoryHook[] {
   const own = join(findPluginRoot(), "scripts");
-  return Object.values(manifest.hooks ?? {})
-    .flat()
-    .flatMap(handlersOf)
-    .flatMap((handler) => agentmemoryScript(handler, own) ?? []);
+  return Object.entries(manifest.hooks ?? {}).flatMap(([event, entries]) =>
+    [entries].flat().flatMap((entry) =>
+      handlersOf(entry).flatMap((handler) => {
+        const script = agentmemoryScript(handler, own);
+        return script ? { event, matcher: entry.matcher, script } : [];
+      }),
+    ),
+  );
+}
+
+/** The installs that some hooks of agentmemory belong to. */
+export function installsOf(hooks: AgentmemoryHook[]): string[] {
+  const dirs = hooks.map(({ script }) => script.slice(0, script.lastIndexOf("/")));
+  return [...new Set(dirs.map((dir) => SCRIPT_FOLDER.exec(dir)?.[1] ?? dir.replace(/\/scripts$/, "")))];
 }

@@ -528,7 +528,7 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
           case "doubled":
             return {
               ok: false,
-              detail: `every hook runs ${Math.max(hooks.from.length, 2)} times, from ${hooks.from.join(" and ")}`,
+              detail: `hooks run more than once, from ${hooks.from.join(" and ")}`,
             };
         }
       },

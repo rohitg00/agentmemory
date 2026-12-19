@@ -342,9 +342,8 @@ describe("doctor v2 diagnostic catalog", () => {
     expect(await statusOf({ state: "missing", from: ["/opt/a"] })).toEqual({ ok: false, detail: "their files are gone from /opt/a" });
     expect(await statusOf({ state: "doubled", from: ["/opt/a", "/opt/b"] })).toEqual({
       ok: false,
-      detail: "every hook runs 2 times, from /opt/a and /opt/b",
+      detail: "hooks run more than once, from /opt/a and /opt/b",
     });
-    expect((await statusOf({ state: "doubled", from: ["/opt/a"] })).detail).toBe("every hook runs 2 times, from /opt/a");
     expect(await statusOf({ state: "disabled" })).toMatchObject({ ok: true, detail: expect.stringContaining("disableAllHooks") });
     expect(await statusOf({ state: "unreadable", reason: "settings.json is not valid JSON" })).toMatchObject({ ok: false, manualFix: "settings.json is not valid JSON" });
     expect(await statusOf({ state: "plugin-missing", plugin: "agentmemory@agentmemory" })).toMatchObject({

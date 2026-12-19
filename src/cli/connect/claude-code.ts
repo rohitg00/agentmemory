@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, normalize, resolve } from "node:path";
+import { basename, isAbsolute, join, normalize, resolve } from "node:path";
 import * as p from "@clack/prompts";
 import { isEnvFileValue } from "../../config.js";
 import type { ConnectAdapter, ConnectOptions, ConnectResult, HookState } from "./types.js";
@@ -18,10 +18,11 @@ import {
   writeJsonAtomic,
 } from "./util.js";
 import {
-  agentmemoryScripts,
+  agentmemoryHooks,
   buildMergedHooks,
   findPluginRoot,
-  installOf,
+  installsOf,
+  type AgentmemoryHook,
   type HookManifest,
 } from "./codex-hooks.js";
 
@@ -184,11 +185,11 @@ function isPlainJson(path: string): boolean {
   }
 }
 
-// Settings only say that a plugin is wanted. This record says that it is there. Without a record, nothing says it is not.
+// Settings only say that a plugin is wanted. Claude Code loads it from this record, so without an entry none of its hooks run.
 function pluginInstalled(dir: string, plugin: string): boolean {
-  const record = readJsonSafe<{ plugins?: Record<string, unknown> }>(join(dir, "plugins", "installed_plugins.json"));
-  if (!record) return true;
-  return [record.plugins?.[plugin]].flat().some((install) => {
+  const root = process.env["CLAUDE_CODE_PLUGIN_CACHE_DIR"] || join(dir, "plugins");
+  const record = readJsonSafe<{ plugins?: Record<string, unknown> }>(join(root, "installed_plugins.json"));
+  return [record?.plugins?.[plugin]].flat().some((install) => {
     const path = (install as { installPath?: unknown } | undefined)?.installPath;
     return typeof path === "string" && existsSync(path);
   });
@@ -197,6 +198,23 @@ function pluginInstalled(dir: string, plugin: string): boolean {
 // A plugin is on with true, or with the versions that somebody allows.
 function enabledPlugins({ enabledPlugins }: ClaudeSettings): string[] {
   return Object.entries(enabledPlugins ?? {}).flatMap(([name, on]) => (name.startsWith("agentmemory@") && on ? name : []));
+}
+
+// The tools a matcher names. Undefined stands for every tool, and a pattern counts as one name.
+function toolsOf(matcher: unknown): string[] | undefined {
+  if (typeof matcher !== "string" || matcher === "" || matcher === "*") return undefined;
+  return matcher.split(/[|,]/).map((tool) => tool.trim());
+}
+
+function runTogether(one: AgentmemoryHook, other: AgentmemoryHook): boolean {
+  if (one.event !== other.event || basename(one.script) !== basename(other.script)) return false;
+  const [tools, others] = [toolsOf(one.matcher), toolsOf(other.matcher)];
+  return !tools || !others || tools.some((tool) => others.includes(tool));
+}
+
+// Whether an event runs the same hook twice. A script that is there twice for different tools runs once.
+function hasRepeats(hooks: AgentmemoryHook[]): boolean {
+  return hooks.some((hook, at) => hooks.slice(at + 1).some((next) => runTogether(hook, next)));
 }
 
 /** Where Claude Code runs agentmemory's hooks from: the plugin, or the installs that its settings name. */
@@ -213,15 +231,13 @@ export function claudeHooks(): ClaudeHooks {
 
   const wanted = enabledPlugins(claude);
   const plugin = wanted.find((name) => pluginInstalled(dir, name));
-  const scripts = agentmemoryScripts({ hooks: claude.hooks ?? {} });
-  const gone = scripts.filter((script) => !existsSync(script));
-  if (gone.length > 0) return { state: "missing", from: [...new Set(gone.map(installOf))] };
+  const hooks = agentmemoryHooks({ hooks: claude.hooks ?? {} });
+  const gone = hooks.filter(({ script }) => !existsSync(script));
+  if (gone.length > 0) return { state: "missing", from: installsOf(gone) };
 
-  const from = [...new Set(scripts.map(installOf))];
-  if (plugin) from.unshift(`the plugin ${plugin}`);
-  // Two releases in the same folder can have written the same script in two ways.
-  if (from.length > 1 || new Set(scripts).size < scripts.length) return { state: "doubled", from };
-  if (from.length === 1) return { state: "ok", from: from[0] };
+  const from = [...(plugin ? [`the plugin ${plugin}`] : []), ...installsOf(hooks)];
+  if (plugin ? hooks.length > 0 : hasRepeats(hooks)) return { state: "doubled", from };
+  if (from.length > 0) return { state: "ok", from: from.join(" and ") };
   return wanted.length > 0 ? { state: "plugin-missing", plugin: wanted[0] } : { state: "off" };
 }
 
@@ -246,8 +262,12 @@ export function installClaudeHooks(opts: ConnectOptions): ConnectResult {
   // The plugin brings the same hooks. With a set in the settings too, every hook would run twice.
   const plugin = enabledPlugins(existing).find((name) => pluginInstalled(CLAUDE_DIR, name));
   const merged = buildMergedHooks(existingHooks, pluginRoot, "hooks.json", () => !plugin);
-  if (plugin && agentmemoryScripts({ hooks: existing.hooks ?? {} }).length === 0) {
-    return { kind: "skipped", reason: `the plugin ${plugin} already has them` };
+  if (existing.disableAllHooks === true) {
+    p.log.warn(`Claude Code runs no hooks while disableAllHooks is true in ${CLAUDE_SETTINGS}.`);
+  }
+  if (plugin && agentmemoryHooks({ hooks: existing.hooks ?? {} }).length === 0) {
+    p.log.info(`Claude Code already has agentmemory's hooks from the plugin ${plugin}`);
+    return { kind: "already-wired", mutatedPath: CLAUDE_SETTINGS };
   }
 
   if (opts.dryRun) {
@@ -277,9 +297,6 @@ export function installClaudeHooks(opts: ConnectOptions): ConnectResult {
     p.log.info(
       "User-scope hook entries reference absolute paths under the bundled plugin/ dir. Re-run `agentmemory connect claude-code --with-hooks` after upgrading agentmemory to refresh them.",
     );
-  }
-  if (existing.disableAllHooks === true) {
-    p.log.warn(`Claude Code runs no hooks while disableAllHooks is true in ${CLAUDE_SETTINGS}.`);
   }
 
   return {
