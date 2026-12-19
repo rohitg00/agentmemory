@@ -50,6 +50,7 @@
 
 .panels > * { grid-area: 1 / 1; min-width: 0; }
 .sizer { visibility: hidden; }
+.sizer:has(.importGrid),
 .panels[data-scene="agents"] .sizer,
 .panels[data-scene="import"] .sizer { display: none; }
 .panel { display: flex; flex-direction: column; }
@@ -531,12 +532,70 @@
 .importGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s-5);
+  gap: var(--s-4);
 }
 
 .importGrid .winBody {
-  grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
   gap: var(--s-4);
+}
+
+.fileImport { grid-row: span 2; }
+.fileImport .winBody { grid-template-rows: auto 1fr auto; }
+
+.sourcePicker {
+  position: relative;
+  margin-top: var(--s-1);
+}
+
+.sourcePicker select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 36px 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-2);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  appearance: none;
+}
+
+.sourcePicker::after {
+  content: "";
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border: solid var(--ink-2);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+
+.token, .importHelp code { white-space: nowrap; }
+.importGrid .tl, .preview { overflow-x: auto; }
+
+.preview {
+  display: block;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--sunk);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.hint {
+  margin-top: var(--s-3);
+  font-size: var(--t-14);
+  color: var(--ink-2);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .preview { animation: up 160ms var(--ease-out) both; }
 }
 
 .importActions {
@@ -551,7 +610,8 @@
   color: var(--muted);
 }
 
-.importActions .copy { min-width: 9.5em; }
+.importActions .copy { min-width: 9.5em; min-height: 44px; }
+.importActions a { display: inline-flex; align-items: center; min-height: 44px; }
 
 .importHelp {
   margin-top: var(--s-4);
@@ -603,12 +663,16 @@
   .stage { padding-block: 18px; }
   .example { flex-wrap: wrap; }
   .importActions { font-size: var(--t-12); }
-  .importActions .copy { padding-inline: 8px; }
+  .importActions .copy { padding-inline: 8px; flex: 1 0 auto; }
   .copy, .switch button { min-height: 44px; }
   .editorChat { grid-template-columns: minmax(0, 1fr); }
   .code { font-size: var(--t-12); }
   .codeLine { grid-template-columns: 18px minmax(0, 1fr); }
   .winBody { padding: 12px; }
+}
+
+@media (max-width: 350px) {
+  .importGrid .tl { font-size: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

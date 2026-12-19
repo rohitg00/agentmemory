@@ -1,0 +1,187 @@
+import { extname } from "node:path";
+import { parseArgs } from "node:util";
+import { fingerprintId } from "../state/schema.js";
+import type { Memory } from "../types.js";
+import { knownAgents } from "./connect/index.js";
+import { importCommandEnv, importOptions, importProject, saveMemories, validateTarget } from "./import-common.js";
+import { conversationSources, parseConversation } from "./import-conversations.js";
+import { filterImportText, readImportFile } from "./import-input.js";
+import { parseRecords, recordSources } from "./import-records.js";
+
+const notes = ["markdown", "text"];
+const aliases = new Map([["gemini-cli", "gemini"], ["copilot-cli", "copilot"], ["md", "markdown"], ["txt", "text"]]);
+const conversations = new Set<string>(conversationSources);
+const agents = new Set([...knownAgents(), ...conversationSources.filter(name => name !== "messages")]);
+const formats = new Set([...agents, ...recordSources, ...conversationSources, ...notes, ...aliases.keys()]);
+
+export const IMPORT_HELP = `Usage: agentmemory import <source> <file> [options]
+       agentmemory import entire [options]
+
+  Notes          markdown, text or an agent name with a .md, .mdc or .txt file
+  Memory exports ${recordSources.join(", ")}
+  User turns     ${conversationSources.join(", ")}
+  Checkpoints    entire (run agentmemory import entire --help)
+  Agent names    ${knownAgents().join(", ")}
+
+  --dry-run            Preview filtered text offline without writing
+  --json               Print counts and, for previews, the selected memories
+  --file PATH          Alternative to the positional file path
+  --project NAME       Override the current project
+  --offset N           Skip N unique candidates (default 0)
+  --limit N            Select up to N candidates (default all)
+  --require-on-device  Only save with keyword search or local embeddings
+  --port N             Local AgentMemory REST port
+  --instance N         Local AgentMemory instance
+
+Examples:
+  agentmemory import markdown MEMORY.md --dry-run
+  agentmemory import json memories.json --project shop --dry-run --json
+  agentmemory import codex rollout.jsonl --project shop --limit 10 --dry-run
+
+Review the preview privately. Remove --dry-run to save project memories.
+A configured cloud embedding provider can receive filtered text. Repeated
+file imports skip identical filtered text in the same project. Use import-jsonl
+for Claude Code Replay or the restore API for a full AgentMemory backup.`;
+
+function parseNotes(input: string, markdown: boolean): string[] {
+  let text = input.replace(/\r\n?/g, "\n");
+  if (markdown && /^---[ \t]*\n/.test(text)) {
+    const header = /^---[ \t]*\n([\s\S]*?)^---[ \t]*(?:\n|$)/m.exec(text);
+    if (!header) throw new Error("Unclosed Markdown front matter.");
+    if (/^\s*(?:(?:private|sensitive):\s*["']?(?:true|yes|1)|visibility:\s*["']?private)\b/im.test(header[1])) return [];
+    text = text.slice(header[0].length);
+  }
+  // Filter before splitting so a private block can cross paragraphs or list items.
+  text = filterImportText(text).replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  const records: string[] = [];
+  let paragraph: string[] = [];
+  const flush = () => {
+    if (!paragraph.length) return;
+    if (records.length >= 100_000) throw new Error("Split notes larger than 100,000 records before importing.");
+    records.push(paragraph.join("\n"));
+    paragraph = [];
+  };
+  for (const [raw] of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+    const line = raw.trim();
+    const bullet = markdown && /^(?:[-*+]|\d+[.)])\s+/.exec(line);
+    const heading = markdown && /^#{1,6}\s/.test(line);
+    if (!markdown || bullet || !line || heading) flush();
+    if (line && !heading) paragraph.push(bullet ? line.slice(bullet[0].length) : line);
+  }
+  flush();
+  return records;
+}
+
+function parseSource(source: string, path: string, input: string): string[] {
+  const format = aliases.get(source) ?? source;
+  if (notes.includes(format)) return parseNotes(input, format === "markdown");
+  if (agents.has(source) && /\.(md|mdc|txt)$/i.test(path)) {
+    return parseNotes(input, extname(path).toLowerCase() !== ".txt");
+  }
+  if (conversations.has(format)) return parseConversation(format, input);
+  if (recordSources.some(name => name === format)) return parseRecords(format, input);
+  throw new Error("For this agent, supply a .md, .mdc or .txt file. Run agentmemory import --help for other formats.");
+}
+
+function* chunks(records: string[]) {
+  for (const record of records) {
+    // A private block or key may span a chunk boundary.
+    const text = filterImportText(record);
+    let start = 0;
+    while (text.length - start > 8_000) {
+      const block = text.slice(start, start + 8_000);
+      let end = block.lastIndexOf("\n");
+      if (end < 4_000) end = block.lastIndexOf(" ");
+      if (end < 4_000) end = /[\uD800-\uDBFF]$/.test(block) ? 7_999 : 8_000;
+      yield block.slice(0, end).trim();
+      start += end;
+    }
+    yield text.slice(start).trim();
+  }
+}
+
+function prepare(records: string[], source: string, project: string, now: string) {
+  const memories: Memory[] = [];
+  const seen = new Set<string>();
+  let duplicates = 0;
+  let omitted = 0;
+  for (const content of chunks(records)) {
+    if (!content.replace(/\[REDACTED(?:_SECRET)?\]/g, "").trim()) {
+      omitted++;
+      continue;
+    }
+    const id = fingerprintId("mem", JSON.stringify(["file", project, content]));
+    if (seen.has(id)) {
+      duplicates++;
+      continue;
+    }
+    seen.add(id);
+    if (seen.size > 100_000) throw new Error("Split exports larger than 100,000 memories before importing.");
+    memories.push({
+      id, project, type: "fact", title: content.replace(/\s+/g, " ").slice(0, 160), content,
+      concepts: [source], strength: 4, files: [], sessionIds: [], version: 1, isLatest: true,
+      createdAt: now, updatedAt: now, origin: { channel: "import", detail: source, capturedAt: now },
+    });
+  }
+  return { memories, duplicates, omitted };
+}
+
+function integer(value: string | undefined, minimum: number, name: string) {
+  if (value === undefined) return undefined;
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(+value) || +value < minimum) {
+    throw new Error(name + " must be an integer of at least " + minimum + ".");
+  }
+  return +value;
+}
+
+export async function runFileImport({
+  base, secret, source, args, shellEnv = process.env, request = fetch, log = console.log, error = console.error,
+}: {
+  base: string; secret?: string; source: string; args: string[]; shellEnv?: NodeJS.ProcessEnv;
+  request?: typeof fetch; log?: (line: string) => void; error?: (line: string) => void;
+}): Promise<number> {
+  try {
+    if (!formats.has(source)) {
+      throw new Error("Unknown import source. Run agentmemory import --help to list formats.");
+    }
+    const { values, positionals, tokens } = parseArgs({
+      args, allowPositionals: true, tokens: true,
+      options: { ...importOptions, file: { type: "string" }, offset: { type: "string" } },
+    });
+    const flags = tokens.flatMap(t => t.kind === "option" ? [t.name] : []);
+    if (new Set(flags).size !== flags.length) throw new Error("Specify each option only once.");
+    const path = values.file ?? positionals[0];
+    if (!path || path.startsWith("-") || positionals.length !== (values.file === undefined ? 1 : 0)) {
+      throw new Error("Specify one local file, e.g. agentmemory import markdown ./MEMORY.md --dry-run.");
+    }
+    const dryRun = !!values["dry-run"];
+    validateTarget(base, dryRun, values.port, values.instance);
+    const offset = integer(values.offset, 0, "--offset") ?? 0;
+    const limit = integer(values.limit, 1, "--limit");
+    const project = importProject(values.project, importCommandEnv(shellEnv));
+    const now = new Date().toISOString();
+    const input = await readImportFile(path);
+    const records = parseSource(source, path, input);
+    const { memories: all, duplicates, omitted } = prepare(records, source, project, now);
+    const memories = all.slice(offset, limit === undefined ? undefined : offset + limit);
+    const { imported, skipped } = dryRun || !memories.length ? { imported: 0, skipped: 0 }
+      : await saveMemories(base, secret, memories, now, request, !!values["require-on-device"]);
+    if (values.json) {
+      log(JSON.stringify({ source, project, dryRun, candidates: all.length, selected: memories.length,
+        duplicates, omitted, imported, skipped, ...(dryRun ? { memories } : {}) }));
+    } else {
+      if (dryRun) memories.forEach((memory, i) => log("[" + (offset + i + 1) + "] " + memory.content + "\n"));
+      const summary = dryRun ? "preview only, nothing written" : imported + " saved, " + skipped + " already present";
+      log(project + ": " + memories.length + " of " + all.length + " selected, " + duplicates +
+        " duplicates, " + omitted + " empty or redacted. " + summary + ".");
+    }
+    return 0;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code?.startsWith("ERR_PARSE_ARGS")) {
+      error("Invalid import options. Run agentmemory import --help for usage.");
+    } else {
+      error(err instanceof Error ? err.message : "File import failed.");
+    }
+    return 1;
+  }
+}

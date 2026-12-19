@@ -14,6 +14,8 @@ import {
   FAQ,
   GATE_SCENARIOS,
   GLOBAL_INSTALL_CMD,
+  IMPORT_FILES,
+  importPreview,
   INSTALL_CMD,
   NPM_PACKAGE,
   REPO_URL,
@@ -29,7 +31,9 @@ import { FEED_PATH, POSTS, RESEARCH_CATALOG, longDate, postUrl } from "./researc
 
 const SKILLS = `Run \`${SKILLS_CMD}\` to choose skills for your connected agent. Hermes, OpenClaw, Pi and Oh My Pi already include them through their native connectors.`;
 
-const IMPORTS = `[Import history](${src.imports}) by format. Use \`agentmemory import-jsonl\` only for Claude Code transcripts. Restore AgentMemory exports with authenticated \`POST /agentmemory/import\`. For other providers, review the export with the user and save approved decisions with \`memory_save\` or authenticated \`POST /agentmemory/remember\` in the intended project.`;
+const IMPORTS = `With a [source build](${src.importGuide}), preview one local file offline using \`${importPreview(IMPORT_FILES[0].examples[0])}\`. Replace the format, path and project. Review the filtered text privately with the user. To save approved records to the local server, remove \`--dry-run\`. Configured cloud embeddings can send text to a provider. Use \`--require-on-device\` with a matching server build to restrict indexing during import to keyword search or local embeddings.`;
+
+const REPLAY = `[Choose an import path](${src.imports}). Use \`agentmemory import-jsonl\` to replay Claude Code sessions. The file importer copies current memory text from an AgentMemory backup. Restore the backup with authenticated \`POST /agentmemory/import\`.`;
 
 const ENTIRE = `With a [source build](${src.entire}), run \`agentmemory import entire --dry-run\` in a repository with Entire checkpoints. Review the preview privately. Entire may fetch data from its remote. Check the local server's embedding provider with \`agentmemory status\` before saving selected checkpoints as project memories.`;
 
@@ -125,6 +129,7 @@ export async function llmsTxt(): Promise<string> {
     `- ${WORKSPACE}`,
     `- ${SKILLS}`,
     `- ${IMPORTS}`,
+    `- ${REPLAY}`,
     `- ${ENTIRE}`,
     `- Step-by-step install runbook for agents: ${REPO_URL}/blob/main/INSTALL_FOR_AGENTS.md`,
     "",
@@ -236,9 +241,23 @@ export async function llmsFullTxt(): Promise<string> {
     "",
     IMPORTS,
     "",
+    "Use `agentmemory import <source> <file> --project <name> --dry-run --json` with a supported format. For conversations, review the user's messages for questions and outdated requests. File imports skip duplicate filtered text in the same project.",
+    "",
+    ...IMPORT_FILES.flatMap(({ group, examples }) => [
+      "### " + group,
+      "",
+      ...examples.map((example) => `- ${example.name} · \`${importPreview(example)}\``),
+      "",
+    ]),
+    "### Session Replay and backup restore",
+    "",
+    REPLAY,
+    "",
+    "### Entire checkpoints",
+    "",
     ENTIRE,
     "",
-    "With the user's approval, use `agentmemory import entire --checkpoint <full-id>` for one checkpoint. A configured cloud embedding provider can receive filtered text. For on-device indexing, use the same server build and add `--require-on-device` when saving. Check Memories for the saved record and verify search separately.",
+    "With the user's approval, use `agentmemory import entire --checkpoint <full-id>` for one checkpoint. A configured cloud embedding provider can receive filtered text. Use `--require-on-device` here too for on-device indexing. Check Memories for the saved record and verify search separately.",
     "",
     "## How it works",
     "",

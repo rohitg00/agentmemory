@@ -561,15 +561,29 @@ agentmemory remove --keep-data # review the uninstall plan after stopping the se
 
 ### Import history
 
-Connecting an agent does not copy its past conversations. Choose a path based on what you have.
+Switching agents? Bring over the decisions you still want to use. Connecting an agent leaves your existing history where it is.
 
-| Source | What to do |
+With a [source build](#from-source), preview a local file before saving. Use `node /path/to/agentmemory/dist/cli.mjs` in place of `agentmemory` until the importer ships on npm.
+
+```sh
+agentmemory import json memories.json --project shop --dry-run --json
+agentmemory import codex rollout.jsonl --project shop --limit 5 --dry-run
+agentmemory import markdown MEMORY.md --project shop --dry-run
+```
+
+| What you want to bring over | Command |
 | --- | --- |
-| [Entire checkpoints](#entire-checkpoints) | Preview with `agentmemory import entire --dry-run` from a source build. Save selected checkpoints as project memories. |
-| [Claude Code JSONL transcripts](#session-replay) | Use `agentmemory import-jsonl` to bring past sessions into Replay. |
-| [AgentMemory JSON export](docs/reliability/state-storage.md#moving-between-backends) | Send the export as `exportData` to authenticated `POST /agentmemory/import`. Use `strategy: "skip"` to keep existing records. |
+| Notes and rules | `import markdown`, `import text` or any connected agent name with a `.md`, `.mdc` or `.txt` file |
+| Memory provider exports | `import json`, `import jsonl` or `import csv` with [supported memory fields](docs/import.md#provider-exports) |
+| Your messages from an agent or chat | `import codex`, `import claude-code`, `import gemini`, `import chatgpt` or [another conversation source](docs/import.md#conversation-files) |
+| Current memory text from a backup | `import agentmemory backup.json` with the destination project |
+| [Entire checkpoints](#entire-checkpoints) | `import entire --dry-run` in the repository |
+| [Claude Code session playback](#session-replay) | `import-jsonl` to populate Replay |
+| [Full AgentMemory restore](docs/reliability/state-storage.md#moving-between-backends) | Send the versioned export to authenticated `POST /agentmemory/import` |
 
-AgentMemory cannot directly import arbitrary exports from other agents or providers. For a decision you want to keep, review the text, remove sensitive details and save it with [`memory_save`](#mcp-server) or [authenticated `POST /agentmemory/remember`](#validate-a-fresh-install-and-restart-persistence). Include `project` and `content`. This creates a new memory without recreating the original session.
+File previews run offline. Review the filtered text privately. Start a trusted local server from the same build, check `agentmemory status` and remove `--dry-run` to save. A configured cloud embedding provider can receive filtered text. Add `--require-on-device` for local indexing during import.
+
+Repeated file imports skip identical filtered text in the same project, even across formats. Conversation imports save user messages as memories. Check old questions before saving them. See the [import guide](docs/import.md) for supported files, selection and retries.
 
 ### Entire checkpoints
 
