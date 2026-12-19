@@ -624,13 +624,13 @@ describe("streamable HTTP MCP endpoint: initialize-based clients", () => {
     const save = legacyRequest("tools/call", { name: "memory_lesson_save", arguments: { content: "A lesson" } });
     const send = (...entries: object[]) => endpoint({ ...save, body: entries });
     for (const method of ["skills/list", "skills/get", "resources/list", "resources/read"]) {
-      const read = { ...legacyRequest(method, { uri: RECALL_URI }).body, id: 8 };
+      const read = { ...legacyRequest(method, { uri: RECALL_URI }).body, id: "skill" };
       for (const batch of [[save.body, read], [read, save.body]]) {
-        const result = await send(...batch);
-        expect(result.status_code).toBe(400);
-        expect(result.body).toMatchObject({
-          id: null, error: { code: -32600, message: expect.stringContaining("memory_lesson_save") },
-        });
+        const result = await send(...batch, { jsonrpc: "2.0", method: "notifications/initialized" });
+        expect(result.status_code).toBe(200);
+        expect(result.body).toEqual(batch.map(({ id }) => ({
+          jsonrpc: "2.0", id, error: { code: -32600, message: expect.stringContaining("memory_lesson_save") },
+        })));
       }
     }
     expect(calls).toHaveLength(0);

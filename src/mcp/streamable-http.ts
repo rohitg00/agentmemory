@@ -343,17 +343,22 @@ export function createMcpHttpHandler(deps: McpHttpDeps): (req: HttpRequest) => P
     }
     // A large sibling reply can overflow the frame after a write has committed and hide its receipt.
     const includesSkills = deps.skills && message.some(requestsSkillContent);
+    let batchError: Failure | undefined;
     if (deps.singleRequestTools || includesSkills) {
       for (const entry of message) {
         if (!isObject(entry) || !("id" in entry) || entry["method"] !== "tools/call" || !isObject(entry["params"])) continue;
         const name = entry["params"]["name"];
         if (typeof name !== "string") continue;
-        if (deps.singleRequestTools?.has(name) || (includesSkills && deps.isKnownTool(name) && !READ_ONLY_TOOLS.has(name))) {
-          return errorResponse(null, fail(INVALID_REQUEST, `Send ${clip(name)} as a single request. Only read-only tools are allowed in this batch.`, 400));
+        if (deps.singleRequestTools?.has(name)) {
+          return errorResponse(null, fail(INVALID_REQUEST, `Send ${clip(name)} as a single request. Only read-only tools are allowed in a batch.`, 400));
+        }
+        if (includesSkills && deps.isKnownTool(name) && !READ_ONLY_TOOLS.has(name)) {
+          batchError = fail(INVALID_REQUEST, `Batch rejected. Send ${clip(name)} separately from skill requests.`);
+          break;
         }
       }
     }
-    const replies = await Promise.all(message.map((entry) => handleMessage(deps, req, entry, true)));
+    const replies = await Promise.all(message.map((entry) => handleMessage(deps, req, entry, true, batchError)));
     const bodies = replies.filter((reply): reply is McpHttpResponse => reply !== null).map((reply) => reply.body);
     return bodies.length === 0 ? ACCEPTED : { status_code: 200, body: bodies };
   };
@@ -364,6 +369,7 @@ async function handleMessage(
   req: HttpRequest,
   message: unknown,
   inBatch: boolean,
+  batchError?: Failure,
 ): Promise<McpHttpResponse | null> {
   if (!isObject(message) || message["jsonrpc"] !== "2.0") {
     return errorResponse(undefined, fail(INVALID_REQUEST, "Invalid JSON-RPC message", 400));
@@ -404,6 +410,8 @@ async function handleMessage(
     const invalid = validateModernEnvelope(call, meta, headerVersion);
     if (invalid) return errorResponse(id, invalid);
   }
+
+  if (batchError) return errorResponse(id, batchError);
 
   let outcome: Outcome;
   try {
