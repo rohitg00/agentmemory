@@ -139,7 +139,10 @@ describe("file imports", () => {
 
   it("excludes private YAML even with quoted keys and rejects malformed headers without leaking text", async () => {
     const r = receiver();
-    for (const key of ['"private": true', "'sensitive': yes", 'meta: {visibility: "private"}', 'is_private: true']) {
+    for (const key of [
+      "~~~: topic\nprivate: true", "~~~info: sample\nvisibility: private", "? private\n: true",
+      '"private": true', "'sensitive': yes", 'meta: {visibility: "private"}', 'is_private: true',
+    ]) {
       const path = file("flag.md", "---\n" + key + "\n---\ncanary");
       expect((await r.invoke("markdown", [path])).output.selected).toBe(0);
     }
@@ -207,6 +210,13 @@ describe("file imports", () => {
     expect(r.request).not.toHaveBeenCalled();
     expect((await r.invoke("text", [...args, "--limit", "1"])).output.imported).toBe(1);
     expect([...r.saved.values()].map(m => m.content)).toEqual(["Initial"]);
+  });
+
+  it("measures continuation paragraphs relative to the list item", async () => {
+    const r = receiver();
+    const path = file("guide.md", "- Rollback procedure:\n\n    Reverse the migration.\n  Restart the workers.");
+    const { output } = await r.invoke("markdown", [path, "--offset", "1", "--limit", "1", "--dry-run"]);
+    expect(output).toMatchObject({ candidates: 2, memories: [{ content: "Reverse the migration.\nRestart the workers." }] });
   });
 
   it("tags the destination agent, checks isolated receivers before sending and keeps scoped IDs distinct", async () => {

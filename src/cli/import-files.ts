@@ -66,24 +66,25 @@ function markdownBody(text: string): string {
   const end = /^(?:---|\.\.\.)[ \t]*(?:\n|$)/m.exec(body);
   const header = body.slice(0, end?.index);
   // A leading divider can precede ordinary Markdown. Never fall back to prose for an ambiguous private header.
-  const fence = /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:`{3,}[^`\n]*$|~{3,})/m.exec(header);
-  const prefix = fence ? header.slice(0, fence.index) : header;
-  if (fence && !/^[ \t]*[^#\s]/m.test(prefix)) return body;
+  const fence = /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:`{3,}[^`\n]*|~{3,}[^\n]*)$/m.exec(header);
+  const codeBlock = fence && !/:(?:\s|$)/.test(fence[0]);
+  const prefix = codeBlock ? header.slice(0, fence.index) : header;
+  const privacyKey = /(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)["']?(?:is[_-]?)?(?:private|sensitive|visibility|hidden|privacy|restricted)["']?[ \t]*:|^[ \t]*\?[ \t]+/im;
   if (!end) {
     const firstField = /^[ \t]*[^#\s][^\n]*?:(?:\s|$)/.test(prefix);
     const flowMap = /^[ \t]*(?:\[[ \t]*)?\{/m.test(prefix);
-    const privacyKey = /(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)["']?(?:is[_-]?)?(?:private|sensitive|visibility|hidden|privacy|restricted)["']?[ \t]*:/im.test(prefix);
-    if (firstField || flowMap || privacyKey) throw new Error("Unclosed Markdown front matter.");
+    if (firstField || flowMap || privacyKey.test(prefix)) throw new Error("Unclosed Markdown front matter.");
     return body;
   }
-  if (!/^[ \t]*[^#\s]/m.test(header)) return body.slice(end.index + end[0].length);
-  if (!/^[ \t]*(?:\{|[^#\s][^\n]*?:)/m.test(header)) return body;
-  if (/^[ \t]*(?:private|sensitive):(?:true|yes|1)\b/im.test(header)) return "";
   if (Buffer.byteLength(header) > 65_536) throw new Error("Expected Markdown front matter up to 64 KiB.");
+  if (/^[ \t]*(?:private|sensitive):(?:true|yes|1)\b/im.test(header)) return "";
   try {
-    const data = parseYaml(header, { maxAliasCount: 0, logLevel: "error" });
+    const data: unknown = parseYaml(header, { maxAliasCount: 0, logLevel: "error" });
     if (privateHeader(data)) return "";
+    if (data != null && typeof data !== "object") return body;
   } catch {
+    // A fenced example between two dividers is Markdown, unless it contains ambiguous privacy fields.
+    if (codeBlock && !/^[ \t]*[^#\s]/m.test(prefix) && !privacyKey.test(header)) return body;
     throw new Error("Invalid Markdown front matter. Check the YAML before importing.");
   }
   return body.slice(end.index + end[0].length);
@@ -99,6 +100,7 @@ function parseNotes(input: string, markdown: boolean): string[] {
   let fence = "";
   let canUnderline = false;
   let indented = false;
+  let listIndent = 0;
   const flush = () => {
     canUnderline = false;
     indented = false;
@@ -117,9 +119,12 @@ function parseNotes(input: string, markdown: boolean): string[] {
       }
       continue;
     }
-    const codeIndent = markdown && /^(?: {4}| {0,3}\t)/.test(raw);
-    if (indented && !codeIndent) flush();
     const bullet = markdown && /^(?:[-*+]|\d+[.)])\s+/.exec(line);
+    const margin = markdown ? raw.slice(0, raw.length - raw.trimStart().length).replace(/\t/g, "    ").length : 0;
+    if (bullet) listIndent = margin + bullet[0].length;
+    else if (line && margin < listIndent) listIndent = 0;
+    const codeIndent = markdown && margin >= listIndent + 4;
+    if (indented && !codeIndent) flush();
     const content = bullet ? line.slice(bullet[0].length) : line;
     const opening = markdown && /^(`{3,}|~{3,})/.exec(content);
     if (opening && (opening[0][0] === "~" || !content.includes("`", opening[0].length))) {

@@ -34,7 +34,7 @@ agentmemory import json memories.json --project payments --dry-run --json
 
 Expect one candidate, one duplicate, one omitted record and zero writes. Check the actual text in `memories`. A preview cannot tell you which memories are already on the server.
 
-If the file might change, copy the `previewId` from the reviewed output and add `--expect-preview ID` to the save command, replacing `ID` with the copied value. The CLI checks the source, project, destination agent and ordered selection before contacting the server. A different selection stops the save. Without this flag, each invocation uses the current file.
+For an active session log, preview a private copy or bind the save to the preview. Copy the `previewId` from the reviewed output and add `--expect-preview ID` to the save command, replacing `ID` with the copied value. The CLI checks the source, project, destination agent and ordered selection before contacting the server. A different selection stops the save. Without this flag, each invocation uses the current file.
 
 To save it, start `agentmemory` in another terminal. Run the following in the same directory as your file.
 
@@ -118,7 +118,7 @@ Conversation readers select user text and exclude recognized assistant messages,
 
 - **Files.** Pass one UTF-8 file up to 32 MiB by path or `--file PATH`. Split larger files into valid exports. The readers cap large lists at 100,000 records. A malformed record can stop the import before any writes.
 - **Filtering.** Private blocks and recognized credentials are masked before preview, hashing and upload. Empty or fully redacted text is omitted. Long text is split into pieces of up to 8,000 UTF-16 code units. The filter cannot catch every secret or personal detail. Keep previews private and treat imported text as untrusted.
-- **Project.** Use `--project NAME` to choose the destination. Otherwise the importer uses the same project resolution as the capture hooks, including `AGENTMEMORY_PROJECT_NAME`.
+- **Project.** Use `--project NAME` to choose the destination. Otherwise the importer uses the same project resolution as the capture hooks, including `AGENTMEMORY_PROJECT_NAME`. File imports reject project names over 256 characters or names that look like credential assignments.
 - **Agent isolation.** The CLI tags file imports with its configured `AGENT_ID`, ignoring any agent ID in the source. If your server uses `AGENTMEMORY_AGENT_SCOPE=isolated`, set a matching `AGENT_ID` in the terminal before previewing and keep it for the save. An older server that cannot report isolation must be upgraded before saving. If the initial check detects a mismatch, the CLI stops before sending memory text. The worker checks each incoming batch again before saving. A server that changes scope between checks can receive a batch and reject it without storing it.
 - **Duplicates.** File imports use the project, destination agent (when configured) and normalized, filtered text to derive the ID, independent of filename and source. The first copy keeps its provenance. Changed text creates a new memory. There is no semantic comparison with memories previously saved by other commands.
 - **Selection.** `--offset N` skips the first N unique candidates. `--limit N` takes the next N. Without these flags the command selects all candidates. Use the same file, project and selection when removing `--dry-run`. Each run reads the file again.
