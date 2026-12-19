@@ -370,6 +370,37 @@ describe("viewer session rendering", () => {
     expect(getElement("view-dashboard").innerHTML).toContain("web-app");
   });
 
+  it("identifies capped previews without claiming every prompt was cut off", () => {
+    const { sandbox } = loadViewerSandbox();
+    const head = (firstPrompt: string) => sandbox.sessionHeadHtml({ id: "test", firstPrompt }, { obs: [] });
+    expect(head("x".repeat(200))).toContain("up to 200 characters");
+    expect(head("x".repeat(199))).not.toContain("up to 200 characters");
+  });
+
+  it("restores only the same visible Replay row after the picker is replaced", () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    sandbox.store.loaded.session = true;
+    sandbox.replaceBucket("session", [{ id: "keep" }, { id: "other" }]);
+    sandbox.document.querySelector = () => getElement("replay-clear");
+    sandbox.CSS = { escape: sandbox.cssEscape };
+    const view = getElement("view-replay");
+    const row = getElement("row");
+    row.setAttribute("data-action", "replay-select");
+    row.setAttribute("data-session-id", "keep");
+    row.focus = () => { sandbox.document.activeElement = row; };
+    view.contains = (element: unknown) => element === row;
+    Object.defineProperty(view, "innerHTML", { set() { sandbox.document.activeElement = null; } });
+    view.querySelector = (selector: string) =>
+      selector.includes('data-session-id="keep"') && getElement("replay-results").innerHTML.includes('data-session-id="keep"') ? row : null;
+
+    row.focus();
+    sandbox.renderReplay();
+    expect(sandbox.document.activeElement).toBe(row);
+    sandbox.state.replay.search = "other";
+    sandbox.renderReplay();
+    expect(sandbox.document.activeElement).toBeNull();
+  });
+
   it("renders sessions without a project, and switches tabs", () => {
     const { sandbox, getElement } = loadViewerSandbox();
     sandbox.store.snapshot = { version: "1" };

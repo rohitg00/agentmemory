@@ -203,7 +203,7 @@
         top: calc(100% + 5px);
         left: 12px;
         bottom: auto;
-        max-height: min(76dvh, 700px);
+        max-height: min(700px, calc(100dvh - 100% - 14px));
         width: min(285px, calc(100vw - 24px));
         gap: 14px;
         padding: 10px;
@@ -219,14 +219,15 @@
       .quick-search { margin-right: 0; background: var(--panel); }
     }
     @media (max-width: 620px) {
-      .app-header { flex-wrap: wrap; gap: 6px; padding: 8px 12px; }
+      .app-header { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 8px 12px; }
       .header-right { gap: 5px; }
       .header-right #flags-chip { order: 1; }
       .header-right .chip { font-size: 11px; padding-inline: 7px; }
-      .ws-status { position: absolute; left: 18px; top: 59px; margin: 0; font-size: 11px; }
+      .ws-status { position: absolute; left: 18px; bottom: 18px; margin: 0; font-size: 11px; }
       .brand h1 { display: block; font-size: 16px; }
       .brand img { width: 22px; height: 22px; }
-      .app-header .nav-toggle { order: 3; width: 100%; justify-content: flex-end; }
+      .app-header .nav-toggle { order: 3; grid-column: 1 / -1; justify-self: end; min-width: 135px; justify-content: space-between; }
+      .tab-bar { left: auto; right: 12px; }
     }
     @media (max-width: 427px) {
       .brand { gap: 6px; }
@@ -812,7 +813,7 @@
       .mem-filters input { flex: 1 1 100%; }
       .mem-filters select { flex: 1 1 30%; min-width: 0; }
     }
-    .session-list { display: flex; flex-direction: column; gap: 0; }
+    .session-list { display: flex; flex-direction: column; gap: 0; min-width: 0; }
     .session-item {
       background: var(--bg);
       border: 1px solid var(--border-light);
@@ -839,12 +840,6 @@
       font-size: 14px;
       font-family: var(--font-display);
     }
-    .session-item .session-meta {
-      font-size: 11px;
-      color: var(--ink-muted);
-      font-family: var(--font-mono);
-    }
-
     .detail-panel {
       background: var(--bg);
       border: 1px solid var(--border);
@@ -998,10 +993,70 @@
     .loading { color: var(--ink-faint); padding: 20px; text-align: center; font-style: italic; font-family: var(--font-body); }
     .empty { color: var(--ink-muted); padding: 24px; text-align: center; font-family: var(--font-body); font-style: italic; border: 1px dashed var(--border); }
 
-    .replay-controls { display: flex; align-items: center; gap: 6px; padding: 6px 0 12px; flex-wrap: wrap; font: 13px var(--font-ui); color: var(--ink-muted); font-variant-numeric: tabular-nums; }
-    .replay-controls button { min-height: 36px; padding: 6px 12px; border: 1px solid var(--border-light); border-radius: 8px; background: var(--panel); color: var(--ink); cursor: pointer; font: 13px var(--font-ui); }
-    .replay-controls button:hover { border-color: var(--border-heavy); }
-    .replay-controls .sep { width: 12px; }
+    .replay-heading.section-head { align-items: center; gap: 8px; flex-wrap: wrap; }
+    .replay-title, .replay-heading .btn, .replay-buttons, .replay-controls button, .replay-more, .replay-search, .replay-summary {
+      display: flex; align-items: center; gap: 6px; min-width: 0;
+    }
+    .replay-title { flex: 1; }
+    .replay-title h2, .replay-project, .replay-agent, .replay-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .replay-title h2:focus { outline-offset: -1px; }
+    .replay-heading.section-head .btn { margin-left: 0; text-decoration: none; justify-content: center; }
+    #replay-import { overflow-wrap: anywhere; }
+    .empty-state + #replay-import { margin-top: 16px; }
+    #replay-import .toolbar { margin: 14px 0; }
+    #replay-import .toolbar input { min-width: 0; }
+    #replay-import summary { color: var(--ink-muted); font-size: 13px; }
+    .replay-picker { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+    .replay-search { color: var(--ink-muted); gap: 12px; padding-inline: 20px; }
+    .replay-search:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 11px 11px 0 0; }
+    .replay-search > svg { width: 18px; height: 18px; flex-shrink: 0; }
+    #replay-search { flex: 1; min-width: 0; min-height: 48px; border: none; color: var(--ink); font: inherit; background: transparent; }
+    #replay-search:focus { outline: none !important; }
+    #replay-search::-webkit-search-cancel-button { display: none; }
+    #replay-search::placeholder { color: var(--ink-muted); }
+    .replay-search button { background: none; color: inherit; border: none; cursor: pointer; width: 44px; height: 44px; }
+    .replay-search button svg { vertical-align: middle; }
+    #replay-count { white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .replay-row, .replay-more, .replay-no-results {
+      width: 100%; background: none; border: none; border-top: 1px solid var(--border-light);
+      color: var(--ink-muted); font: 13px/1.45 var(--font-ui); text-align: center;
+    }
+    .replay-row {
+      display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "play summary meta" "play preview meta";
+      align-items: center; gap: 3px 14px; padding: 14px 18px; text-align: left; cursor: pointer;
+    }
+    .replay-play {
+      grid-area: play; display: grid; place-items: center; width: 32px; height: 32px; color: var(--accent);
+      border: 1px solid var(--border); border-radius: 50%;
+    }
+    .replay-play svg { fill: currentColor; stroke-width: 1.2; }
+    .replay-summary { grid-area: summary; gap: 10px; }
+    .replay-project { font-size: 15px; color: var(--ink); font-weight: 590; letter-spacing: -.015em; }
+    .replay-agent { max-width: 45%; font-size: 12px; }
+    .replay-preview { grid-area: preview; color: var(--ink-secondary); }
+    .replay-preview.none { color: var(--ink-faint); }
+    .replay-meta { grid-area: meta; display: grid; gap: 5px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .replay-meta > time { color: var(--ink-secondary); }
+    .replay-stats { display: inline-flex; align-items: center; justify-content: flex-end; gap: 10px; }
+    .replay-id { color: var(--ink-muted); font: 11px var(--font-mono); white-space: nowrap; }
+    .replay-more { min-height: 46px; justify-content: center; cursor: pointer; font-weight: 500; color: var(--ink-secondary); }
+    .replay-no-results { padding: 34px 14px; }
+    .replay-row:focus-visible, .replay-more:focus-visible { outline-offset: -3px; }
+    .replay-row:focus-visible .replay-play, .replay-row:active .replay-play { color: var(--accent); background: var(--selected); border-color: transparent; }
+    @media (hover: hover) and (pointer: fine) {
+      .replay-row:hover, .replay-more:hover { background: var(--bg-subtle); }
+      .replay-row:hover .replay-play { color: var(--accent); background: var(--selected); border-color: transparent; }
+      .replay-controls button:hover { border-color: var(--border-heavy); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .replay-play, .replay-controls button { transition: transform 130ms ease-out, background-color 120ms ease; }
+      .replay-row:active .replay-play, .replay-controls button:active { transform: scale(.97); }
+    }
+    .replay-controls { display: flex; align-items: center; gap: 12px 24px; flex-wrap: wrap; font: 13px var(--font-ui); color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+    .replay-controls button { min-height: 38px; justify-content: center; padding: 6px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--ink); cursor: pointer; font: 500 13px var(--font-ui); }
+    .replay-controls [data-action="replay-toggle-play"] { min-width: 94px; }
+    .replay-controls .replay-time { margin-left: auto; }
+    .replay-keys { color: var(--ink-muted); font-size: 12px; margin-top: 12px; }
     .replay-progress {
       position: relative; height: 40px; margin: 0 8px 15px; cursor: pointer;
       background: repeating-linear-gradient(to right, var(--border) 0 1px, transparent 1px 2%) 0 50% / 100% 7px no-repeat;
@@ -1020,6 +1075,8 @@
     .replay-progress path { stroke: var(--ink-muted); stroke-width: 3; vector-effect: non-scaling-stroke; }
     .replay-progress path.error { stroke: var(--red); }
     .replay-progress:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 5px; }
+    .original-prompt { margin: 8px 0 12px; font: 13px/1.5 var(--font-ui); color: var(--ink-muted); }
+    .original-prompt summary { cursor: pointer; padding-block: 4px; }
     .replay-narrative { white-space: pre-wrap; font-size: 16px; margin: 14px 0 0; color: var(--ink); }
     .replay-detail .obs-code { font-size: 13px; padding: 12px; border-radius: 8px; background: var(--bg-subtle); }
     .replay-grid { display: grid; grid-template-columns: minmax(300px, 39%) minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -1038,8 +1095,20 @@
     .replay-event-time { text-align: right; font: 12px var(--font-mono); color: var(--ink-muted); }
     @media (max-width: 720px) {
       .replay-list { max-height: 28vh; }
-      .replay-controls .sep { flex-basis: 100%; }
-      .replay-controls button { min-height: 40px; padding-inline: 10px; }
+      .replay-heading.section-head .btn { min-height: 44px; }
+      .replay-heading.has-session .replay-title { flex-basis: 100%; }
+      .replay-heading.has-session .btn { flex: 1; padding-inline: 5px; font-size: 12px; }
+      .replay-row { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "play summary" "play preview" ". meta"; gap: 3px 10px; padding: 12px; }
+      .replay-play { width: 28px; height: 28px; }
+      .replay-preview { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+      .replay-meta { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; font-size: 11px; }
+      .replay-search { padding-inline: 12px; gap: 8px; }
+      #replay-search { font-size: 16px; }
+      .replay-controls { gap: 10px; }
+      .replay-controls button { min-height: 44px; min-width: 44px; flex: 1; }
+      .replay-buttons { flex: 1 1 264px; }
+      .replay-controls .replay-time { margin-left: 0; }
+      .replay-keys { display: none; }
       .replay-event { grid-template-columns: 68px minmax(0, 1fr) auto; }
     }
     .replay-event-prompt .replay-event-kind { color: var(--blue, #0366d6); }
@@ -1199,7 +1268,6 @@
       .ses-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .ses-danger-actions { margin-left: 0; }
       .obs-item-meta { margin-left: 0; }
-      .ses-id-mini { display: none; }
     }
 
     .heatmap-wrap { overflow-x: auto; padding: 8px 0; }
@@ -1377,7 +1445,6 @@
     @media (max-width: 720px) {
       .col-opt { display: none; }
       .toolbar input { min-width: 0; }
-      .sessions-layout { grid-template-columns: 1fr; }
       .replay-grid { grid-template-columns: minmax(0, 1fr); }
       .detail-row { flex-direction: column; }
       .detail-row .dl { width: auto; }
@@ -1667,7 +1734,6 @@
       .app-header .nav-toggle { min-height: 36px; }
       .toolbar input, .toolbar select { font-size: 16px; }
       .toolbar { gap: 8px; }
-      .mem-filters select { font-size: 13px; padding-inline: 6px; }
       .viewer-footer { padding: 7px 12px; font-size: 10px; gap: 6px; }
       .usage-grid { grid-template-columns: minmax(0, 1fr); }
     }
@@ -1690,8 +1756,8 @@
     .session-item:first-child { border-radius: 10px 10px 0 0; }
     .session-item:last-child { border-radius: 0 0 10px 10px; }
     .session-item.selected { background: var(--selected); }
-    .session-item .session-top { gap: 8px; flex-wrap: wrap; }
-    .session-item .session-project { font-weight: 580; overflow-wrap: anywhere; }
+    .session-item .session-top { gap: 8px; }
+    .session-item .session-project { font-weight: 580; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .ses-stats > div { border-radius: 8px; }
     .stat-card .sub, .mem-table th { overflow-wrap: anywhere; }
     .tab-group-label, .tab-count, .rel-time { font-family: var(--font-ui); }
@@ -1702,7 +1768,6 @@
       .mem-create .toolbar { display: grid; grid-template-columns: auto 1fr; }
       .mem-create textarea, .mem-create .toolbar select { font-size: 16px; }
       .mem-create .toolbar input { width: 100%; min-width: 0; }
-      .mem-filters select { max-width: 35%; }
     }
     @media (max-width: 720px) {
       #mem-new { flex-basis: 100%; }
@@ -1722,6 +1787,32 @@
       .header-right .chip { font-size: 10px; }
       .brand img { width: 23px; height: 23px; }
       .app-header { padding-inline: 8px; gap: 4px; }
+    }
+    .toolbar select, .graph-toolbar select, .mem-edit select, .ses-detail .type-chips select {
+      min-width: 0; padding-right: 30px; text-overflow: ellipsis; appearance: none;
+      background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+      background-size: 5px 5px; background-position: right 16px center, right 11px center; background-repeat: no-repeat;
+    }
+    @media (forced-colors: active) {
+      .toolbar select, .graph-toolbar select, .mem-edit select, .ses-detail .type-chips select { appearance: auto; background-image: none; padding-right: 8px; }
+    }
+    .mem-filters select { flex: 0 1 clamp(140px, 17%, 230px); }
+    .toolbar input[type="search"]::placeholder { color: var(--ink-muted); }
+    .ses-detail .mem-detail-head { overflow-wrap: anywhere; }
+    .session-item .mem-chips { gap: 4px 6px; }
+    .session-item .mem-chip { font-size: 11px; line-height: 20px; border-radius: 5px; }
+    .session-list .load-more { flex-wrap: wrap; }
+    @media (max-width: 900px) {
+      .mem-filters input[type="search"] { flex-basis: 100%; }
+      .mem-filters select { flex: 1 1 25%; }
+    }
+    @media (max-width: 720px) {
+      .toolbar input, .toolbar select, .toolbar .btn { min-height: 44px; }
+      .mem-filters select { font-size: 14px; padding-left: 10px; }
+      .session-item { padding: 12px 14px; }
+    }
+    @media (max-width: 440px) {
+      .mem-filters select:first-of-type { flex-basis: 100%; }
     }
   </style>
 </head>
@@ -1959,7 +2050,7 @@
       crystals: { search: '', selectedId: null, lookup: null, loadError: false, limit: 100 },
       profile: { loaded: false, selectedProject: '', data: null, dataProject: '', userPicked: false, notice: null },
       health: { error: null, checking: false, consolidating: false, reveal: '', engineDetailsOpen: false },
-      replay: { loaded: false, selectedId: '', timeline: null, cursor: 0, playing: false, speed: 1, timer: null, startAt: 0, offsetAt: 0, loadingTimeline: false, loadError: '', importPath: '', importing: false, importOpen: false, importStatus: null },
+      replay: { loaded: false, search: '', page: 1, requestSeq: 0, selectedId: '', timeline: null, cursor: 0, playing: false, speed: 1, timer: null, startAt: 0, offsetAt: 0, loadingTimeline: false, loadError: '', importPath: '', importing: false, importOpen: false, importStatus: null },
       flagsOpen: false,
       freshRows: {},
     };
@@ -2118,15 +2209,38 @@
       var name = sessionDisplayName(s);
       return id ? name + ' (' + id + ')' : name + ' (missing id)';
     }
-    function sessionPickerLabel(s) {
-      var name = sessionDisplayName(s);
-      var when = s && s.startedAt ? timeAgo(s.startedAt) : '';
-      var prompt = s && (s.firstPrompt || summaryText(s.summary)) ? truncate(String(s.firstPrompt || summaryText(s.summary)).replace(/\s+/g, ' '), 48) : '';
-      var parts = [name];
-      if (when) parts.push(when);
-      parts.push((s && s.observationCount || 0) + ' obs');
-      if (prompt) parts.push(prompt);
-      return parts.join(' · ');
+    function stripPastedBanner(text) {
+      var start = text.length;
+      while (start && /[_/\\| .-]/.test(text[start - 1])) start--;
+      var marker = start === 0 && text.startsWith('__') ? 0 : text.indexOf(' __', start);
+      if (marker < 0) return text;
+      var suffix = text.slice(marker).trimStart();
+      return suffix.length >= 12 && /[/\\|]/.test(suffix) ? text.slice(0, marker) : text;
+    }
+
+    function sessionPreview(s) {
+      var prompt = String(s.firstPrompt || '').replace(/\s+/g, ' ').trim();
+      var summary = String(summaryText(s.summary)).replace(/\s+/g, ' ').trim();
+      var text = prompt.replace(/^(?:\[Image #\d+\]\s*)+/i, '');
+      if (/^<task-notification(?:\s|>)/i.test(text)) {
+        var detail = text.match(/<summary>(.*?)(?:<\/summary>|$)/i);
+        var after = text.split(/<\/task-notification>/i)[1];
+        return (after && after.trim()) || (detail && detail[1].trim()) || summary || 'Task notification';
+      }
+      if (/^<pasted_content(?:\s|>)/i.test(text)) {
+        var pasted = text.replace(/^<pasted_content\b[^>]*(?:>|$)/i, '').split(/<\/pasted_content>/i);
+        text = (pasted[1] || '').trim() || stripPastedBanner(pasted[0]).trim();
+        return text || summary || 'Pasted text';
+      }
+      return text || summary || (prompt ? 'Image attachment' : '');
+    }
+
+    function promptDetailHtml(session, className, label = 'Saved prompt excerpt') {
+      var raw = String(session.firstPrompt || summaryText(session.summary));
+      var wrapped = session.firstPrompt && /^\s*(?:\[Image #\d+\]|<(?:task-notification|pasted_content)(?:\s|>))/i.test(raw);
+      var text = wrapped ? truncate(sessionPreview(session), 600) : raw;
+      return '<div class="' + className + '">' + esc(text) + '</div>' +
+        (wrapped ? '<details class="original-prompt"><summary>' + esc(label) + '</summary><pre class="obs-code">' + esc(raw) + '</pre></details>' : '');
     }
 
     function help(key) {
@@ -6070,7 +6184,7 @@
     function sessionToolbarHtml() {
       var f = state.sessions.filters;
       var html = '<div class="toolbar mem-filters">';
-      html += '<input type="search" id="ses-search" placeholder="Search prompt, project, id or agent (press /)" value="' + esc(f.q) + '" aria-label="Search sessions">';
+      html += '<input type="search" id="ses-search" placeholder="Search sessions" value="' + esc(f.q) + '" aria-label="Search sessions by prompt, project, ID or agent">';
       html += sessionFilterSelect('project', 'projects', 'All projects', f.project, function(v) { return String(v).split('/').pop(); });
       html += sessionFilterSelect('agent', 'agents', 'All agents', f.agent);
       html += sessionFilterSelect('status', 'statuses', 'Any status', f.status);
@@ -6110,14 +6224,14 @@
       var html = '<div class="session-item' + (selected ? ' selected' : '') + '" data-action="select-session" data-session-id="' + esc(id) + '" role="button" tabindex="0" aria-current="' + (selected ? 'true' : 'false') + '">';
       html += '<div class="session-top"><span class="session-project">' + esc(sessionDisplayName(s)) + '</span>';
       html += '<span class="badge ' + (s.status === 'active' ? 'badge-green' : s.status === 'completed' ? 'badge-blue' : 'badge-muted') + '">' + esc(s.status || 'unknown') + '</span></div>';
-      var preview = s.firstPrompt || summaryText(s.summary) || '';
+      var preview = sessionPreview(s);
       html += preview ? '<div class="session-preview clamp-2">' + esc(preview) + '</div>' : '<div class="session-preview none">No prompt recorded</div>';
       html += '<div class="mem-chips">';
       if (s.agentId) html += '<button type="button" class="mem-chip' + (f.agent === s.agentId ? ' on' : '') + '" data-action="ses-filter" data-dim="agent" data-value="' + esc(s.agentId) + '" title="Show only sessions of agent ' + esc(s.agentId) + '">@' + esc(s.agentId) + '</button>';
       html += '<span>' + fmtNum(s.observationCount || 0) + ' obs</span><span>&middot;</span>';
       html += '<span title="' + esc(formatTime(s.startedAt)) + '">' + esc(timeAgo(s.startedAt) || '-') + ' (' + esc(absTime(s.startedAt)) + ')</span><span>&middot;</span>';
       html += dur.running ? '<span class="running-dot" title="' + esc(dur.title) + '">running</span>' : '<span title="' + esc(dur.title) + '">' + esc(dur.label) + '</span>';
-      html += '<span class="ses-id-mini" title="' + esc(id) + '">' + esc(shortId(id, 18)) + '</span>';
+      html += '<span class="ses-id-mini" title="' + esc(id) + '">' + esc(shortSessionId(s, 10)) + '</span>';
       return html + '</div></div>';
     }
 
@@ -6394,7 +6508,8 @@
       if (s.agentId) html += '<span>· @' + esc(s.agentId) + '</span>';
       html += '<span>· started ' + relTime(s.startedAt) + '</span>' + sessionCloseBtn() + '</div>';
       var prompt = s.firstPrompt || summaryText(s.summary) || '';
-      html += prompt ? '<div class="mem-detail-content ses-prompt">' + esc(truncate(prompt, 600)) + '</div>' : '<div class="mem-detail-content ses-prompt none">No first prompt was recorded for this session.</div>';
+      html += prompt ? promptDetailHtml(s, 'mem-detail-content ses-prompt') : '<div class="mem-detail-content ses-prompt none">No first prompt was recorded for this session.</div>';
+      if (s.firstPrompt && s.firstPrompt.length === 200) html += '<div class="ses-foot">Session previews show up to 200 characters. Replay may include more.</div>';
 
       html += '<div class="mem-actions">';
       html += copyBtn(id, 'session id').replace('>copy<', '>copy id<');
@@ -6894,7 +7009,7 @@
       var projects = {};
       entityList('lesson').forEach(function(x) { if (x && !x.deleted) projects[x.project || ''] = (projects[x.project || ''] || 0) + 1; });
       var html = '<div class="toolbar mem-filters">';
-      html += '<input id="lessons-search" type="search" placeholder="Filter lessons by text, reason or tag (press /)" value="' + esc(l.search) + '" aria-label="Filter lessons">';
+      html += '<input id="lessons-search" type="search" placeholder="Search lessons" value="' + esc(l.search) + '" aria-label="Filter lessons">';
       html += '<select id="lessons-project" aria-label="Filter lessons by project"><option value="">All projects</option>';
       Object.keys(projects).sort().forEach(function(p) {
         html += '<option value="' + esc(p) + '"' + (l.projectFilter === p && p ? ' selected' : '') + (p ? '' : ' disabled') + '>' + esc(p || 'no project') + ' (' + projects[p] + ')</option>';
@@ -7145,7 +7260,7 @@
       var focus = captureSearchFocus(['actions-search']);
       var tb = '';
       if (all.length) {
-        tb = '<div class="toolbar mem-filters"><input id="actions-search" type="search" placeholder="Filter actions by title, description or tag (press /)" value="' + esc(a.search) + '" aria-label="Filter actions">';
+        tb = '<div class="toolbar mem-filters"><input id="actions-search" type="search" placeholder="Search actions" value="' + esc(a.search) + '" aria-label="Filter actions">';
         tb += '<select id="actions-status-filter" aria-label="Filter actions by status"><option value="">All statuses</option>';
         ['pending', 'active', 'done', 'blocked', 'cancelled'].forEach(function(s) {
           var n = all.filter(function(x) { return x.status === s; }).length;
@@ -7676,7 +7791,7 @@
       var seen = Object.keys(ops).filter(function(op) { return ops[op] > 0 || op === a.opFilter; }).sort();
       var rest = Object.keys(ops).filter(function(op) { return seen.indexOf(op) < 0; }).sort();
       var html = '<div class="toolbar mem-filters">';
-      html += '<input type="search" id="audit-q" placeholder="Filter by target id or function, e.g. mem_ or lesson-save (press /)" value="' + esc(a.q) + '" aria-label="Filter audit entries by target id or function">';
+      html += '<input type="search" id="audit-q" placeholder="Search by target ID or function" value="' + esc(a.q) + '" aria-label="Filter audit entries by target id or function">';
       html += '<select id="audit-op-filter" aria-label="Filter by operation"><option value="">All operations</option>';
       if (seen.length) html += '<optgroup label="In the loaded entries">' + seen.map(function(op) { return '<option value="' + esc(op) + '"' + (a.opFilter === op ? ' selected' : '') + '>' + esc(op) + ' (' + fmtNum(ops[op]) + ')</option>'; }).join('') + '</optgroup>';
       html += '<optgroup label="Other operations">' + rest.map(function(op) { return '<option value="' + esc(op) + '"' + (a.opFilter === op ? ' selected' : '') + '>' + esc(op) + '</option>'; }).join('') + '</optgroup></select>';
@@ -9256,7 +9371,7 @@
       if (state.activeTab === 'crystals' && state.crystals.selectedId && window.matchMedia('(max-width: 1000px)').matches) {
         switchTab('crystals', { replaceRoute: true });
       }
-      var input = view.querySelector('input[type="search"], input[type="text"], .graph-search');
+      var input = view.querySelector('input[type="search"]') || view.querySelector('input[type="text"], .graph-search');
       if (!input) {
         if (state.activeTab !== 'dashboard') return false;
         findMemory();
@@ -9546,9 +9661,43 @@
         return;
       }
       if (handlePageAction(action, target)) return;
-      if (action === 'replay-select') {
-        var rSid = target.getAttribute('data-session-id');
-        if (rSid) selectReplaySession(rSid);
+      if (action === 'replay-select' || action === 'replay-change') {
+        var rSid = target.getAttribute('data-session-id') || '';
+        updateTabRoute('replay', false, rSid);
+        selectReplaySession(rSid);
+        document.getElementById('view-replay').scrollTop = 0;
+        var next = document.getElementById(rSid ? 'replay-current' : 'replay-search');
+        if (next) next.focus({ preventScroll: true });
+        return;
+      }
+      if (action === 'replay-clear') {
+        var search = document.getElementById('replay-search');
+        search.value = '';
+        search.dispatchEvent(new Event('input'));
+        search.focus();
+        return;
+      }
+      if (action === 'replay-more') {
+        var index = state.replay.page * REPLAY_PAGE_SIZE;
+        state.replay.page++;
+        renderReplayResults(replaySessions());
+        var row = document.querySelectorAll('#replay-results .replay-row')[index];
+        if (row) row.focus();
+        return;
+      }
+      if (action === 'replay-retry') {
+        if (state.replay.selectedId) selectReplaySession(state.replay.selectedId);
+        else {
+          state.sessions.loadError = false;
+          renderReplay();
+          loadReplay();
+        }
+        return;
+      }
+      if (action === 'replay-import-toggle') {
+        state.replay.importOpen = !state.replay.importOpen;
+        renderReplay();
+        if (state.replay.importOpen) document.getElementById('replay-import-path').focus();
         return;
       }
       if (action === 'replay-toggle-play') { toggleReplayPlay(); return; }
@@ -9579,42 +9728,124 @@
       return sortByTimeDesc(entityList('session').filter(function(s) { return sessionId(s); }), ['startedAt']);
     }
 
-    function replayImportHtml() {
+    function replayImportHtml(expanded) {
       var r = state.replay;
-      var html = '<details class="card" id="replay-import"' + (r.importOpen || !replaySessions().length ? ' open' : '') + ' style="margin-top:16px;"><summary class="card-title" style="cursor:pointer;margin-bottom:0;border-bottom:none;">Import past transcripts</summary>';
-      html += '<p class="empty-step-label" style="margin:10px 0;">Agents connected with hooks are recorded live and need no import. Import is for work done before agentmemory was connected: it reads chat transcripts saved as JSONL, one message per line (the format Claude Code keeps under <code>~/.claude/projects</code>; other agents that write the same message format work too). Each file becomes a session with its observations, and agentmemory derives a crystal and lessons from it, so it shows up here, on Sessions and in recall.</p>';
-      html += '<div class="toolbar" style="margin-bottom:8px;"><input type="text" id="replay-import-path" placeholder="Path to a .jsonl transcript or a folder of them; empty uses ~/.claude/projects" value="' + esc(r.importPath || '') + '" style="flex:1;min-width:0;" aria-label="Transcript file or folder to import" aria-describedby="replay-import-status">';
-      html += '<button type="button" class="btn" data-action="replay-import"' + (r.importing ? ' disabled' : '') + '>' + (r.importing ? 'Importing…' : 'Import') + '</button></div>';
-      html += '<div id="replay-import-status" role="status" aria-live="polite">' + (r.importStatus ? '<div class="inline-status' + (r.importStatus.err ? ' err' : ' ok') + '">' + r.importStatus.html + '</div>' : '') + '</div>';
-      html += '<div class="empty-step-label">Same call from a terminal:</div>' + cmdBlock(curlPost('replay/import-jsonl', { path: r.importPath || '~/.claude/projects' }));
-      return html + '</details>';
+      if (!expanded && !r.importOpen) return '<div id="replay-import" hidden></div>';
+      var html = '<div class="card" id="replay-import"><h3 class="card-title">Import past transcripts</h3>';
+      html += '<p>Enter the path to a file or folder on the machine running agentmemory. Each JSONL transcript in Claude Code format becomes a session. Leave the path blank to use <code>~/.claude/projects</code>.</p>';
+      html += '<div class="toolbar"><input type="text" id="replay-import-path" placeholder="File or folder path" value="' + esc(r.importPath || '') + '" aria-label="Transcript file or folder to import" aria-describedby="replay-import-status">';
+      html += '<button type="button" class="btn btn-primary" data-action="replay-import"' + (r.importing ? ' disabled' : '') + '>' + (r.importing ? 'Importing…' : 'Import') + '</button></div>';
+      html += '<div id="replay-import-status" role="status">' + (r.importStatus ? '<div class="inline-status' + (r.importStatus.err ? ' err' : ' ok') + '">' + r.importStatus.html + '</div>' : '') + '</div>';
+      html += '<details><summary>Import from a terminal</summary>' + cmdBlock(curlPost('replay/import-jsonl', { path: r.importPath || '~/.claude/projects' })) + '</details>';
+      return html + '</div>';
     }
 
-    function replayIntroHtml(sessions) {
-      var html = '';
-      if (!sessions.length) {
-        html += emptyState({
-          title: 'Nothing to replay yet',
-          what: 'Replay ' + help('replay') + ' plays a recorded session back step by step: each prompt, response and tool call in the order it happened, with its real timing.',
-          why: 'No session has been recorded or imported on this install yet.',
-          steps: [
-            { label: 'Connect your agent with hooks so new sessions are recorded (swap in codex, cursor, gemini-cli or another supported agent):', cmd: connectCmd() },
-            { label: 'Or import transcripts you already have with the form below.' }
-          ]
-        });
-        return html;
-      }
-      html += '<div class="section-head"><h2>Pick a session to replay</h2><span class="section-sub">' + fmtNum(sessions.length) + ' loaded, newest first</span></div><div class="session-list">';
-      sessions.slice(0, 8).forEach(function(s) {
-        var id = sessionId(s);
-        html += '<div class="session-item" data-action="replay-select" data-session-id="' + esc(id) + '" role="button" tabindex="0">' +
-          '<div class="session-top"><span class="session-project">' + esc(sessionDisplayName(s)) + '</span><span class="session-meta">' + fmtNum(s.observationCount || 0) + ' obs · ' + esc(timeAgo(s.startedAt)) + '</span></div>' +
-          (s.firstPrompt ? '<div class="session-preview clamp-2">' + esc(s.firstPrompt) + '</div>' : '<div class="session-preview none">No prompt recorded</div>') +
-          '<div class="mem-chips">' + (s.agentId ? '<span class="mem-chip" style="cursor:default;">@' + esc(s.agentId) + '</span>' : '') + '<span class="ses-id-mini" title="' + esc(id) + '">' + esc(shortId(id, 18)) + '</span></div></div>';
+    function replayIntroHtml() {
+      return emptyState({
+        title: 'Nothing to replay yet',
+        what: 'Replay ' + help('replay') + ' plays back the prompts, responses and tool calls recorded in a session.',
+        why: 'No sessions have been recorded or imported yet.',
+        steps: [
+          { label: 'Connect your agent with hooks to record new sessions.', cmd: connectCmd() },
+          { label: 'Or import existing transcripts below.' }
+        ]
       });
-      html += '</div>';
-      if (sessions.length > 8) html += '<div class="load-more">The picker above lists all ' + fmtNum(sessions.length) + ' loaded sessions.</div>';
-      return html;
+    }
+
+    function replayIcon(path) {
+      return '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" fill="none"><path d="' + path + '"/></svg>';
+    }
+
+    function replayHeadingHtml(id, session) {
+      var html = '<div class="replay-heading section-head' + (id ? ' has-session' : '') + '">';
+      if (id) {
+        html += '<div class="replay-title"><h2 tabindex="-1" id="replay-current">' + esc(session && session.project ? sessionDisplayName(session) : 'Session') + '</h2>' +
+          '<span class="replay-id" title="' + esc(id) + '">' + esc(shortId(id, 16)) + '</span></div>' +
+          '<button type="button" class="btn" data-action="replay-change">' + replayIcon('M8 5l-5 5 5 5M3 10h14') + 'Change session</button>' +
+          '<a class="btn" href="' + entityHref('session', id) + '">Open session' + replayIcon('M12 5l5 5-5 5M3 10h14') + '</a>';
+      } else {
+        html += '<div class="replay-title"><h2>Choose a session</h2>' + help('replay') + '</div>' +
+          '<button type="button" class="btn" data-action="replay-import-toggle" aria-controls="replay-import" aria-expanded="' + state.replay.importOpen + '">' +
+          replayIcon('M10 13V2m-4 4 4-4 4 4M3 12v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4') + 'Import<span class="sr-only"> transcripts</span></button>';
+      }
+      return html + '</div>';
+    }
+
+    function replayPickerHtml() {
+      return '<div class="replay-picker"><div class="replay-search">' +
+        replayIcon('M13.5 8a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0ZM12 12l5 5') +
+        '<input type="search" id="replay-search" placeholder="Search sessions" aria-label="Search sessions by project, prompt, agent or ID" aria-controls="replay-results" autocomplete="off">' +
+        '<button type="button" data-action="replay-clear" aria-label="Clear search" hidden>' + replayIcon('M5 5l10 10M15 5 5 15') + '</button>' +
+        '<span id="replay-count" role="status"></span></div><div id="replay-results"></div></div>';
+    }
+
+    function replayMatches(session, query) {
+      return !query || [sessionId(session), session.project, session.agentId, session.firstPrompt, summaryText(session.summary)].some(function(value) {
+        return String(value || '').toLowerCase().includes(query);
+      });
+    }
+
+    function replayRowHtml(session) {
+      var id = sessionId(session);
+      var preview = sessionPreview(session);
+      return '<button type="button" class="replay-row" data-action="replay-select" data-session-id="' + esc(id) + '">' +
+        '<span class="replay-play"><span class="sr-only">Replay </span>' + replayIcon('M6.5 4.5 15 10l-8.5 5.5z') + '</span>' +
+        '<span class="replay-summary"><span class="replay-project" title="' + esc(session.project) + '">' + esc(session.project ? sessionDisplayName(session) : 'Session') + '</span>' +
+        (session.agentId ? '<span class="replay-agent" title="' + esc(session.agentId) + '">' + esc(session.agentId) + '</span>' : '') + '</span>' +
+        '<span class="replay-preview' + (preview ? '' : ' none') + '">' + esc(preview || 'No prompt recorded') + '</span>' +
+        '<span class="replay-meta">' +
+        (session.startedAt ? '<time datetime="' + esc(session.startedAt) + '" title="' + esc(formatTime(session.startedAt)) + '">' + esc(absTime(session.startedAt)) + '</time>' : '') +
+        '<span class="replay-stats">' + fmtNum(session.observationCount || 0) + ' obs<span class="replay-id" title="' + esc(id) + '">' + esc(shortSessionId(session, 10)) + '</span></span>' +
+        '</span></button>';
+    }
+
+    var REPLAY_PAGE_SIZE = 8;
+    function renderReplayResults(sessions) {
+      var results = document.getElementById('replay-results');
+      if (!results) return;
+      var r = state.replay;
+      var query = r.search.trim().toLowerCase();
+      var rows = sessions.filter(function(s) { return replayMatches(s, query); });
+      var visible = rows.slice(0, r.page * REPLAY_PAGE_SIZE);
+      document.getElementById('replay-count').textContent = (query ? fmtNum(rows.length) + ' of ' : '') + fmtNum(sessions.length) + ' loaded';
+      document.querySelector('[data-action="replay-clear"]').hidden = !r.search;
+      var html = visible.map(replayRowHtml).join('');
+      if (!rows.length) html = '<div class="replay-no-results">No sessions match your search.</div>';
+      if (rows.length > visible.length) {
+        html += '<button type="button" class="replay-more" data-action="replay-more">Show ' + Math.min(REPLAY_PAGE_SIZE, rows.length - visible.length) + ' more' + replayIcon('M5 8l5 5 5-5') + '</button>';
+      }
+      setViewHtml(results, html);
+    }
+
+    function bindReplayPicker(sessions) {
+      var input = document.getElementById('replay-search');
+      if (!input) return;
+      if (!input.__bound) {
+        input.__bound = true;
+        input.value = state.replay.search;
+        input.addEventListener('input', function() {
+          state.replay.search = input.value;
+          state.replay.page = 1;
+          renderReplayResults(replaySessions());
+        });
+        input.addEventListener('keydown', function(e) {
+          if (e.isComposing) return;
+          if (e.key === 'Escape' && input.value) {
+            e.preventDefault();
+            document.querySelector('[data-action="replay-clear"]').click();
+          } else if (e.key === 'Enter') {
+            var first = document.querySelector('#replay-results .replay-row');
+            if (first) first.click();
+          }
+        });
+      }
+      renderReplayResults(sessions);
+    }
+
+    function replayEventLabel(event) {
+      if (event.kind !== 'prompt') return event.label;
+      var text = sessionPreview({ firstPrompt: event.body || event.label });
+      return text.length > 80 ? text.slice(0, 79) + '…' : text;
     }
 
     function replayPosition(timeline, i) {
@@ -9630,7 +9861,7 @@
         else marks += 'M' + x + ' 5v14';
       });
       return '<div class="replay-progress" tabindex="0" role="slider" data-action="replay-seek" aria-label="Replay event" aria-valuemin="1" aria-valuemax="' +
-        tl.events.length + '" aria-valuenow="' + (cursor + 1) + '" aria-valuetext="' + esc(tl.events[cursor].label) + '">' +
+        tl.events.length + '" aria-valuenow="' + (cursor + 1) + '" aria-valuetext="' + esc(replayEventLabel(tl.events[cursor])) + '">' +
         '<div class="replay-progress-bar" style="width:' + progress.toFixed(2) + '%"></div>' +
         '<svg viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true"><path d="' + marks + '"/><path class="error" d="' + errors + '"/></svg></div>';
     }
@@ -9639,7 +9870,8 @@
       if (!ev) return '<div class="empty-step-label">Pick an event to inspect.</div>';
       var narrative = ev.body && (ev.kind === 'prompt' || ev.kind === 'response');
       var html = '<div class="mem-detail-head"><span class="badge ' + ({ prompt: 'badge-blue', response: 'badge-green', tool_call: 'badge-orange', tool_error: 'badge-red' }[ev.kind] || 'badge-muted') + '">' + esc(String(ev.kind || '').replace(/_/g, ' ')) + '</span>' + (narrative ? '' : '<span>' + esc(ev.label || '') + '</span>') + (ev.ts ? '<span>· ' + esc(formatTime(ev.ts)) + '</span>' : '') + '</div>';
-      if (narrative) html += '<p class="replay-narrative">' + esc(ev.body) + '</p>';
+      if (narrative && ev.kind === 'prompt') html += promptDetailHtml({ firstPrompt: ev.body }, 'replay-narrative', 'Recorded prompt');
+      else if (narrative) html += '<p class="replay-narrative">' + esc(ev.body) + '</p>';
       else if (ev.body) html += obsCodeHtml(ev.body, 'Text');
       if (ev.toolName) html += '<dl class="obs-fields"><dt>tool</dt><dd><code>' + esc(ev.toolName) + '</code></dd></dl>';
       if (ev.toolInput !== undefined && ev.toolInput !== null) {
@@ -9651,37 +9883,33 @@
       return html;
     }
 
-    function replaySessionOptions(sessions, selectedId) {
-      var matched = false;
-      var options = sessions.map(function(s) {
-        var id = sessionId(s);
-        if (id === selectedId) matched = true;
-        return '<option value="' + esc(id) + '"' + (id === selectedId ? ' selected' : '') + '>' + esc(sessionPickerLabel(s)) + '</option>';
-      }).join('');
-      if (selectedId && !matched) {
-        options = '<option value="' + esc(selectedId) + '" selected>' + esc(shortId(selectedId, 24)) + '</option>' + options;
-      }
-      return '<option value="">Pick a session…</option>' + options;
-    }
-
     function renderReplay() {
       var el = document.getElementById('view-replay');
       var r = state.replay;
-      if (!store.loaded.session) { setViewHtml(el, skeleton(8)); return; }
-      var sessions = replaySessions();
+      var focus = captureSearchFocus(['replay-search', 'replay-import-path']);
+      var headingFocused = document.activeElement && document.activeElement.id === 'replay-current';
       var focusAction = document.activeElement && el.contains(document.activeElement) ? document.activeElement.getAttribute('data-action') : '';
       var focusKey = focusAction ? (document.activeElement.getAttribute('data-speed') || document.activeElement.getAttribute('data-dir') || '') : '';
-      var html = sessions.length ? '<div class="inline-note"><strong>Replay</strong> ' + help('replay') + ' plays a recorded session back step by step: prompts, responses and tool calls in order, with their real timing. It works for sessions from every connected agent. <kbd>Space</kbd> plays or pauses, <kbd>&larr;</kbd> <kbd>&rarr;</kbd> step.</div>' : '';
-      if (sessions.length || r.selectedId) {
-        html += '<div class="toolbar"><select id="replay-session-select" aria-label="Session to replay" style="flex:1;min-width:0;max-width:720px;">' + replaySessionOptions(sessions, r.selectedId) + '</select>';
-        if (r.selectedId) html += '<a class="btn" href="' + entityHref('session', r.selectedId) + '">Open session</a>';
-        html += '</div>';
+      var focusedSessionId = focusAction === 'replay-select' ? document.activeElement.getAttribute('data-session-id') : '';
+      var sessions = r.selectedId ? null : replaySessions();
+      var html = '';
+      if (!r.selectedId) {
+        if (!store.loaded.session) {
+          if (!state.sessions.loadError) { setViewHtml(el, skeleton(8)); return; }
+          html = '<div class="inline-status err" role="alert">Could not load sessions. <button type="button" class="btn" data-action="replay-retry">Retry</button></div>';
+        }
+        if (sessions.length) html += replayHeadingHtml('');
+        else if (store.loaded.session) html += replayIntroHtml();
+        html += replayImportHtml(!sessions.length);
+        if (sessions.length) html += replayPickerHtml();
+      } else {
+        html = replayHeadingHtml(r.selectedId, store.entities.session[r.selectedId]);
       }
       var tl = r.timeline;
       if (r.selectedId && r.loadingTimeline) {
         html += '<div class="inline-status" role="status">Loading the replay for ' + esc(shortId(r.selectedId, 24)) + '…</div>' + skeleton(6);
       } else if (r.selectedId && r.loadError) {
-        html += '<div class="inline-status err" role="alert">' + r.loadError + '</div>';
+        html += '<div class="inline-status err" role="alert">' + r.loadError + ' <button type="button" class="btn" data-action="replay-retry">Retry</button></div>';
       } else if (r.selectedId && tl && !(tl.events && tl.events.length)) {
         html += emptyState({
           compact: true,
@@ -9693,43 +9921,40 @@
       } else if (tl && tl.events && tl.events.length) {
         var cursorEvent = tl.events[Math.min(r.cursor, tl.events.length - 1)];
         var progress = tl.totalDurationMs > 0 ? Math.min(100, (r.offsetAt / tl.totalDurationMs) * 100) : 0;
-        html += '<div class="replay-controls" role="toolbar" aria-label="Playback">';
-        html += '<button type="button" data-action="replay-step" data-dir="-1" aria-label="Previous event">&#9664;</button>';
-        html += '<button type="button" data-action="replay-toggle-play" aria-pressed="' + (r.playing ? 'true' : 'false') + '">' + (r.playing ? '&#10074;&#10074; Pause' : '&#9654; Play') + '</button>';
-        html += '<button type="button" data-action="replay-step" data-dir="1" aria-label="Next event">&#9654;</button>';
-        html += '<button type="button" data-action="replay-reset" aria-label="Back to the start">&#10226;</button><span class="sep"></span><span id="replay-speed-label">Speed</span>';
+        html += '<div class="replay-controls" role="group" aria-label="Playback"><div class="replay-buttons">';
+        html += '<button type="button" data-action="replay-step" data-dir="-1" aria-label="Previous event" title="Previous event (Left arrow)">' + replayIcon('M5 4v12M15 4 7 10l8 6z') + '</button>';
+        html += '<button type="button" data-action="replay-toggle-play" title="Play or pause (Space)" aria-pressed="' + (r.playing ? 'true' : 'false') + '">' + (r.playing ? replayIcon('M7 5v10M13 5v10') + 'Pause' : replayIcon('M6 4l9 6-9 6z') + 'Play') + '</button>';
+        html += '<button type="button" data-action="replay-step" data-dir="1" aria-label="Next event" title="Next event (Right arrow)">' + replayIcon('M15 4v12M5 4l8 6-8 6z') + '</button>';
+        html += '<button type="button" data-action="replay-reset" aria-label="Back to the start" title="Back to the start">' + replayIcon('M3 8a7 7 0 1 1 1 6M3 3v5h5') + '</button></div><div class="replay-buttons"><span id="replay-speed-label">Speed</span>';
         ['0.5', '1', '2', '4'].forEach(function(sp) {
           var on = Math.abs(r.speed - parseFloat(sp)) < 0.01;
           html += '<button type="button" data-action="replay-speed" data-speed="' + sp + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-describedby="replay-speed-label">' + sp + '&times;</button>';
         });
-        html += '<span class="sep"></span><span aria-live="polite">event ' + (r.cursor + 1) + ' of ' + tl.eventCount + ' · <span id="replay-time" aria-live="off">' + (r.offsetAt / 1000).toFixed(1) + 's</span> of ' + (tl.totalDurationMs / 1000).toFixed(1) + 's</span></div>';
+        html += '</div><span class="replay-time" aria-live="polite">Event ' + (r.cursor + 1) + ' of ' + fmtNum(tl.eventCount) + ' · <span id="replay-time" aria-live="off">' + (r.offsetAt / 1000).toFixed(1) + 's</span> of ' + (tl.totalDurationMs / 1000).toFixed(1) + 's</span></div>';
         html += replayTrack(tl, r.cursor, tl.totalDurationMs ? progress : replayPosition(tl, r.cursor));
         html += '<div class="replay-grid"><div class="replay-list" id="replay-list">';
         tl.events.forEach(function(ev, i) {
           html += '<button type="button" class="replay-event replay-event-' + esc(ev.kind) + (i === r.cursor ? ' replay-event-active' : '') + '" data-action="replay-jump" data-replay-idx="' + i + '" aria-current="' + (i === r.cursor ? 'step' : 'false') + '">' +
-            '<span class="replay-event-kind">' + esc(String(ev.kind || '').replace(/_/g, ' ')) + '</span><span class="replay-event-label">' + esc(ev.label) + '</span><span class="replay-event-time">' + (ev.offsetMs / 1000).toFixed(1) + 's</span></button>';
+            '<span class="replay-event-kind">' + esc(String(ev.kind || '').replace(/_/g, ' ')) + '</span><span class="replay-event-label">' + esc(replayEventLabel(ev)) + '</span><span class="replay-event-time">' + (ev.offsetMs / 1000).toFixed(1) + 's</span></button>';
         });
         html += '</div><div class="replay-detail">' + replayDetailHtml(cursorEvent) + '</div></div>';
-      } else {
-        html += replayIntroHtml(sessions);
+        html += '<p class="replay-keys"><kbd>Space</kbd> Play or pause &nbsp; <kbd>&larr;</kbd> <kbd>&rarr;</kbd> Step through events</p>';
       }
-      html += replayImportHtml();
       setViewHtml(el, html);
-      var sel = document.getElementById('replay-session-select');
-      if (sel && !sel.__bound) {
-        sel.__bound = true;
-        sel.addEventListener('change', function() { selectReplaySession(sel.value); });
+      if (!r.selectedId && sessions.length) {
+        bindReplayPicker(sessions);
+        if (focusedSessionId) {
+          var row = el.querySelector('.replay-row[data-session-id="' + CSS.escape(focusedSessionId) + '"]');
+          if (row && row !== document.activeElement) row.focus({ preventScroll: true });
+        }
       }
+      restoreSearchFocus(focus);
+      if (headingFocused && r.selectedId) document.getElementById('replay-current').focus({ preventScroll: true });
       var imp = document.getElementById('replay-import-path');
       if (imp && !imp.__bound) {
         imp.__bound = true;
         imp.addEventListener('input', function() { state.replay.importPath = imp.value; });
-        imp.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); runReplayImport(); } });
-      }
-      var details = document.getElementById('replay-import');
-      if (details && !details.__bound) {
-        details.__bound = true;
-        details.addEventListener('toggle', function() { state.replay.importOpen = details.open; });
+        imp.addEventListener('keydown', function(e) { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); runReplayImport(); } });
       }
       var active = el.querySelector('.replay-event-active');
       var list = document.getElementById('replay-list');
@@ -9737,7 +9962,7 @@
         var top = active.offsetTop - list.offsetTop;
         if (top < list.scrollTop || top > list.scrollTop + list.clientHeight - active.offsetHeight) list.scrollTop = Math.max(0, top - list.clientHeight / 2);
       }
-      if (focusAction) {
+      if (focusAction && focusAction !== 'replay-select') {
         var again = el.querySelector('[data-action="' + focusAction + '"]' + (focusKey ? '[data-speed="' + focusKey + '"], [data-action="' + focusAction + '"][data-dir="' + focusKey + '"]' : ''));
         if (focusAction === 'replay-jump') again = active;
         if (again && document.activeElement !== again) again.focus({ preventScroll: true });
@@ -9748,6 +9973,7 @@
       var r = state.replay;
       stopReplayTimer();
       r.selectedId = id;
+      var request = ++r.requestSeq;
       setRouteEntity('replay', id);
       r.timeline = null;
       r.cursor = 0;
@@ -9758,11 +9984,11 @@
       r.loadingTimeline = true;
       renderReplay();
       var res = await apiGet('replay/load?sessionId=' + encodeURIComponent(id));
-      if (r.selectedId !== id) return;
+      if (r.requestSeq !== request) return;
       r.loadingTimeline = false;
       if (res && res.success && res.timeline) r.timeline = res.timeline;
       else if (res && res.error) r.loadError = 'Could not load this session: ' + esc(res.error) + '.';
-      else if (!res) r.loadError = 'The replay request failed. Check that agentmemory is running, then pick the session again.';
+      else if (!res) r.loadError = 'The replay request failed. Check that agentmemory is running and try again.';
       else r.timeline = { events: [], eventCount: 0, totalDurationMs: 0 };
       renderReplay();
     }
@@ -9877,7 +10103,7 @@
     }
 
     document.addEventListener('keydown', function(e) {
-      if (state.activeTab !== 'replay') return;
+      if (state.activeTab !== 'replay' || !state.replay.timeline || !state.replay.timeline.eventCount || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       var t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.tagName === 'SUMMARY' || (t.tagName === 'BUTTON' && e.key === ' '))) return;
       if (document.getElementById('modal-overlay').classList.contains('open')) return;
