@@ -7,6 +7,7 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { registerRememberFunction } from "../src/functions/remember.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { nameSession } from "../src/functions/session-title.js";
 import { KV } from "../src/state/schema.js";
@@ -222,6 +223,39 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     write(marked);
     await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
     expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: "status?" }]);
+
+    write(marked, line(3, "fix the login redirect"));
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.get(KV.sessions, "sess-marked")).toMatchObject({ firstPrompt: "status?" });
+    expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: "fix the login redirect" }]);
+  });
+
+  it("makes the crystal from its transcript, without a prompt that is forgotten while the import runs", async () => {
+    const typed = "Fix the login redirect. Always run the smoke test before deploying.";
+    writeFixture("sess-live", undefined, typed);
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    registerRememberFunction(sdk, kv as never);
+    const live = { id: "live", sessionId: "sess-live", timestamp: "2026-04-17T09:59:00.000Z", type: "conversation", title: "prompt_submit", facts: [], narrative: "call Ada on 555-0100", concepts: [], files: [], importance: 5 };
+    await kv.set(KV.observations("sess-live"), live.id, live);
+    await kv.set(KV.sessions, "sess-live", {
+      id: "sess-live", project: "proj", cwd: tmpRoot, startedAt: live.timestamp, status: "active", observationCount: 1,
+      title: live.narrative, titleAt: live.timestamp, firstPrompt: live.narrative, firstPromptAt: live.timestamp,
+    });
+    const set = kv.set;
+    kv.set = async (scope, key, value) => {
+      // The import adds a session to the index of its project once its rows are written.
+      if (scope === KV.projectSessionsIndex) await sdk.trigger("mem::forget", { sessionId: "sess-live", observationIds: [live.id] });
+      return set(scope, key, value);
+    };
+
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+
+    expect(await kv.get(KV.observations("sess-live"), live.id)).toBeNull();
+    expect(await kv.get(KV.sessions, "sess-live")).toMatchObject({ title: "Fix the login redirect", firstPrompt: typed });
+    expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-live", narrative: typed }]);
+    expect(await kv.list(KV.lessons)).toMatchObject([{ content: "Always run the smoke test before deploying.", context: typed }]);
   });
 
   it("fresh import (no existing row) still writes session keyed by parsed.sessionId", async () => {

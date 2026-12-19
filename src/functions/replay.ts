@@ -99,10 +99,11 @@ async function deriveCrystalAndLessons(
   project: string,
   rawObs: RawObservation[],
   compressed: CompressedObservation[],
-  firstPrompt: string | undefined,
 ): Promise<void> {
   if (rawObs.length === 0) return;
   const createdAt = new Date().toISOString();
+  // The session can hold a prompt that is not in this transcript, and somebody can have forgotten that one by now.
+  const { firstPrompt } = takeFromTranscript({}, rawObs);
 
   const files = new Set<string>();
   const tools = new Set<string>();
@@ -193,7 +194,8 @@ async function deriveCrystalAndLessons(
     const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId);
     const crystal: Crystal = {
       id: crystalId,
-      narrative: narrativePreview || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
+      // The transcript of a subagent has the id of its session, but nobody typed a prompt in it, so it does not rename the crystal.
+      narrative: (!firstPrompt && existingCrystal?.narrative) || narrativePreview || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
       keyOutcomes: Array.from(tools).slice(0, 8),
       filesAffected: Array.from(files).slice(0, 20),
       lessons: lessonIds,
@@ -298,6 +300,15 @@ async function findJsonlFiles(
 function isUntyped({ userPrompt, raw }: RawObservation): boolean {
   const { isMeta, isSidechain, isCompactSummary } = raw as { isMeta?: boolean; isSidechain?: boolean; isCompactSummary?: boolean };
   return Boolean(userPrompt && (isMeta || isSidechain || isCompactSummary));
+}
+
+// What a session takes from the prompts that a person typed in a transcript.
+function takeFromTranscript(session: Partial<Session>, observations: RawObservation[]): Partial<Session> {
+  const taken: Partial<Session> = {};
+  for (const obs of observations) {
+    if (obs.userPrompt && !isUntyped(obs)) Object.assign(taken, takeFromPrompt({ ...session, ...taken }, obs.userPrompt, obs.timestamp));
+  }
+  return taken;
 }
 
 export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
@@ -466,9 +477,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           if (parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
           if (sessionRow.status === "active") sessionRow.status = "completed";
           if (!sessionRow.tags?.includes("jsonl-import")) sessionRow.tags = [...(sessionRow.tags || []), "jsonl-import"];
-          for (const obs of parsed.observations) {
-            if (obs.userPrompt && !isUntyped(obs)) Object.assign(sessionRow, takeFromPrompt(sessionRow, obs.userPrompt, obs.timestamp));
-          }
+          Object.assign(sessionRow, takeFromTranscript(sessionRow, parsed.observations));
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           for (let i = 0; i < planned.observations.length; i += 20) {
             const batch = planned.observations.slice(i, i + 20);
@@ -508,7 +517,6 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           sessionRow.project || parsed.project,
           parsed.observations,
           compressed,
-          sessionRow.firstPrompt,
         );
       }
 
