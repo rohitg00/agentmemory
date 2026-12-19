@@ -42,12 +42,9 @@ export class DedupMap {
     toolOutput?: unknown,
     executionIdentity?: { agentId?: string; agentType?: string },
   ): string {
-    const input =
-      typeof toolInput === "string"
-        ? toolInput.slice(0, 500)
-        : JSON.stringify(toolInput ?? "").slice(0, 500);
+    const input = JSON.stringify([typeof toolInput, toolInput]);
     const output = outputDigest(toolOutput);
-    const raw = output ? `${sessionId}:${toolName}:${input}:${output}` : `${sessionId}:${toolName}:${input}`;
+    const raw = JSON.stringify([sessionId, toolName, input, typeof toolOutput, output]);
     const hash = createHash("sha256").update(raw);
     if (executionIdentity?.agentId || executionIdentity?.agentType) {
       // Identity must not share the tool input's 500-character prefix limit.
