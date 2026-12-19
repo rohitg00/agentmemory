@@ -181,10 +181,13 @@
       font: 500 14px/1.4 var(--font-ui);
       letter-spacing: -.012em;
       text-align: left;
-      transition: background-color 140ms ease, color 140ms ease;
     }
     .tab-bar svg { width: 17px; height: 17px; flex-shrink: 0; }
-    .tab-bar button.active { color: var(--accent); background: var(--selected); font-weight: 600; }
+    .tab-bar button.active { position: relative; color: var(--accent); background: var(--selected); font-weight: 600; }
+    .tab-bar button.active::before {
+      content: ''; position: absolute; left: 0; top: calc(50% - 9px); width: 3px; height: 18px;
+      background: var(--accent); border-radius: 0 3px 3px 0;
+    }
     .tab-count { margin-left: auto; font: 11px var(--font-mono); color: var(--ink-faint); }
     .active > .tab-count { color: inherit; }
     .nav-toggle { display: none; }
@@ -240,15 +243,10 @@
 
     .views { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
     .view { display: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 20px 24px; }
-    .view.active { display: block; animation: view-in 160ms ease-out; }
+    .view.active { display: block; }
     #view-graph.active { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
     body.is-stale .view { filter: saturate(0.6); }
-    @keyframes view-in {
-      from { opacity: 0; transform: translateY(4px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
     @media (prefers-reduced-motion: reduce) {
-      .view.active { animation: none; }
       .ws-status.connected::before { animation: none; }
     }
 
@@ -733,6 +731,8 @@
     @media (max-width: 1100px) {
       .memories-layout.has-detail { grid-template-columns: minmax(0, 1fr); }
       .memories-layout.has-detail #memory-detail { position: static; order: -1; max-height: none; overflow: visible; }
+      /* Changing the inspector height should not scroll the list below it into view. */
+      .memories-layout.has-detail #memory-list, .sessions-layout.has-detail #session-list { overflow-anchor: none; }
     }
     .mem-table td.mem-check, .mem-table th.mem-check { width: 28px; padding-right: 0; }
     .mem-table input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--ink); cursor: pointer; margin-top: 2px; }
@@ -759,7 +759,7 @@
     .memory-code .cmd-block { display: grid; }
     .memory-code .copy-btn { justify-self: start; }
     #memory-detail .mem-detail-content { font: 16px/1.5 var(--font-ui); letter-spacing: -.01em; }
-    #memory-detail .mem-detail-head { font-size: 12px; margin-bottom: 16px; }
+    #memory-detail .mem-detail-head { font-size: 12px; margin-bottom: 12px; }
     #memory-detail .btn-danger { color: var(--red); border-color: var(--border-light); }
     #memory-detail .mem-actions button { min-height: 34px; font-size: 13px; padding-inline: 12px; }
     #memory-detail .mem-section { margin-top: 18px; padding-top: 14px; }
@@ -792,6 +792,7 @@
     .ver-item button.linkish { background: none; border: none; padding: 0; font-family: var(--font-ui); font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700; color: var(--blue); cursor: pointer; }
     .ver-item button.linkish[aria-pressed="true"] { color: var(--accent); }
     .mem-diff { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border-light); background: var(--bg); font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-body); color: var(--ink-secondary); }
+    .mem-diff del + ins, .mem-diff ins + del { margin-inline-start: .3em; }
     .mem-diff del { color: var(--red); text-decoration: line-through; background: rgba(204, 0, 0, 0.08); }
     .mem-diff ins { color: var(--green); text-decoration: none; background: rgba(45, 106, 79, 0.14); font-weight: 600; }
     html[data-theme="dark"] .mem-diff del { background: rgba(242, 85, 90, 0.14); }
@@ -808,7 +809,7 @@
     .modal .mem-diff { max-height: 220px; overflow-y: auto; margin: 0 0 14px; }
     @media (max-width: 720px) {
       .mob-only { display: inline; }
-      .mem-detail { padding: 14px; }
+      .mem-detail[data-detail-id] { padding: 14px; }
       .mem-actions .btn-danger { margin-left: 0; }
       .mem-filters input { flex: 1 1 100%; }
       .mem-filters select { flex: 1 1 30%; min-width: 0; }
@@ -1216,12 +1217,11 @@
     .ses-detail { margin-top: 0; padding: 18px 20px; }
     .ses-prompt { font-family: var(--font-display); font-size: 15px; font-weight: 600; }
     .ses-prompt.none, .session-preview.none { color: var(--ink-faint); font-weight: 400; font-style: italic; }
-    .ses-danger-actions { margin-left: auto; display: inline-flex; gap: 6px; flex-wrap: wrap; }
     .mem-actions a.btn { text-decoration: none; padding: 4px 10px; font-size: 10px; }
     .ses-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
-    .ses-stats > div { border: 1px solid var(--border-light); padding: 8px 10px; font-family: var(--font-ui); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-muted); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .ses-stats > div { border: 1px solid var(--border-light); padding: 8px 10px; color: var(--ink-muted); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .ses-stats > div > span { font-family: var(--font-display); font-size: 20px; font-weight: 700; color: var(--ink); letter-spacing: 0; text-transform: none; }
-    .ses-stats small { font-size: 10px; display: inline-flex; gap: 4px; align-items: center; }
+    .ses-stats small { font-size: 12px; display: inline-flex; gap: 4px; align-items: center; }
     .ses-foot { font-family: var(--font-ui); font-size: 11px; color: var(--ink-faint); margin-top: 6px; }
     .ses-summary { font-size: 13px; line-height: 1.5; color: var(--ink-secondary); margin-bottom: 4px; white-space: pre-wrap; }
     .ses-links { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -1232,8 +1232,6 @@
     .ses-id-mini { margin-left: auto; font-family: var(--font-mono); font-size: 10px; color: var(--ink-faint); }
     .running-dot { color: var(--green); font-weight: 600; }
     .running-dot::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--green); margin-right: 4px; vertical-align: 1px; }
-    .ses-detail .type-chips { align-items: center; margin-bottom: 12px; }
-    .ses-detail .type-chips select { margin-left: auto; font-family: var(--font-ui); font-size: 11px; padding: 3px 6px; background: var(--bg); color: var(--ink); border: 1px solid var(--border-light); }
     .obs-timeline { list-style: none; margin: 0; padding: 0 0 0 14px; position: relative; }
     .obs-timeline::before { content: ''; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 1px; background: var(--border-light); }
     .obs-item { position: relative; border: 1px solid var(--border-light); border-left: 3px solid var(--obs-color, var(--border-light)); background: var(--bg); padding: 8px 12px; margin-bottom: 8px; min-width: 0; }
@@ -1266,7 +1264,6 @@
     @media (max-width: 720px) {
       .ses-detail { padding: 14px; }
       .ses-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .ses-danger-actions { margin-left: 0; }
       .obs-item-meta { margin-left: 0; }
     }
 
@@ -1788,13 +1785,13 @@
       .brand img { width: 23px; height: 23px; }
       .app-header { padding-inline: 8px; gap: 4px; }
     }
-    .toolbar select, .graph-toolbar select, .mem-edit select, .ses-detail .type-chips select {
+    .toolbar select, .graph-toolbar select, .mem-edit select {
       min-width: 0; padding-right: 30px; text-overflow: ellipsis; appearance: none;
       background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
       background-size: 5px 5px; background-position: right 16px center, right 11px center; background-repeat: no-repeat;
     }
     @media (forced-colors: active) {
-      .toolbar select, .graph-toolbar select, .mem-edit select, .ses-detail .type-chips select { appearance: auto; background-image: none; padding-right: 8px; }
+      .toolbar select, .graph-toolbar select, .mem-edit select { appearance: auto; background-image: none; padding-right: 8px; }
     }
     .mem-filters select { flex: 0 1 clamp(140px, 17%, 230px); }
     .toolbar input[type="search"]::placeholder { color: var(--ink-muted); }
@@ -1813,6 +1810,146 @@
     }
     @media (max-width: 440px) {
       .mem-filters select:first-of-type { flex-basis: 100%; }
+    }
+
+    #memory-detail .detail-panel { margin-top: 0; }
+    .mem-detail[data-detail-id], .ses-detail[data-detail-id] { container-type: inline-size; }
+    .mem-detail[data-detail-id] .mem-detail-head { flex-wrap: nowrap; }
+    .memory-identity { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+    .memory-title {
+      color: var(--ink); font: 600 17px/1.35 var(--font-ui); letter-spacing: -.02em; margin-bottom: 14px;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+    }
+    #mem-sources .mem-meta, #ses-produced .mem-meta { grid-template-columns: minmax(0, 1fr); }
+    #mem-sources .mem-meta dt, #ses-produced .mem-meta dt { font: 550 13px var(--font-ui); color: var(--ink-secondary); }
+    #mem-sources .mem-meta dd + dt, #ses-produced .mem-meta dd + dt { margin-top: 10px; }
+    #mem-sources .mem-meta dd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    #mem-sources .id-chip { gap: 10px; padding-inline: 10px 5px; border-radius: 8px; background: var(--bg-subtle); }
+    #mem-sources .entity-link { display: inline-flex; align-items: center; min-height: 38px; font-size: 12px; border: none; }
+    #mem-sources .id-chip .copy-btn { min-height: 30px; background: var(--panel); }
+    #ses-produced .ses-links { gap: 0; }
+    #ses-produced .ses-links li { gap: 10px; align-items: center; padding-inline: 8px; border-radius: 7px; }
+    #ses-produced .ses-links .badge { font-size: 11px; }
+    #ses-produced .ses-links .entity-link {
+      display: flex; align-items: center; flex: 1; min-width: 0; min-height: 38px;
+      padding-block: 8px; border: none; font-size: 14px; line-height: 1.45;
+    }
+    #ses-produced .ses-links li:focus-within { background: var(--bg-alt); }
+    .inspector-panel .ver-item button.linkish {
+      font: 500 12px var(--font-ui); letter-spacing: 0; text-transform: none; min-height: 32px;
+    }
+    .inspector-panel .ver-item .ver-tools { align-items: center; }
+    .inspector-tabs {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); position: relative;
+      margin-bottom: 18px; padding: 3px; border-radius: 10px; background: var(--bg-alt);
+    }
+    .inspector-tabs::before {
+      content: ''; position: absolute; inset: 3px auto 3px 3px; width: calc((100% - 6px) / 3);
+      box-sizing: border-box; border-radius: 7px; border: 1px solid var(--border-light);
+      background: var(--panel); box-shadow: 0 1px 3px #14150f14; transform: translateX(0%);
+    }
+    .inspector-tabs[data-selected="1"]::before { transform: translateX(100%); }
+    .inspector-tabs[data-selected="2"]::before { transform: translateX(200%); }
+    .inspector-tabs button {
+      display: flex; align-items: center; justify-content: center; gap: 7px; position: relative;
+      min-width: 0; min-height: 36px; font: 500 13px/1.3 var(--font-ui); color: var(--ink-muted);
+      background: transparent; border: none; border-radius: 7px; cursor: pointer;
+    }
+    .inspector-tabs [aria-selected="true"] { color: var(--ink); font-weight: 600; }
+    .inspector-tabs [aria-selected="true"] svg { color: var(--accent); }
+    .inspector-tabs button:focus-visible { outline-offset: -2px; }
+    .inspector-panel { min-width: 0; overflow-wrap: anywhere; }
+    .inspector-panel[hidden] { display: none; }
+    #memory-detail .inspector-panel > .mem-section:first-child, .ses-detail .inspector-panel > .mem-section:first-child {
+      margin-top: 0; padding-top: 0; border-top: none;
+    }
+    .mem-detail .icon-close, .ses-detail .icon-close {
+      display: inline-grid; place-items: center; padding: 0; flex: none; width: 34px; height: 34px;
+      background: transparent; color: var(--ink-muted); border: none; border-radius: 7px;
+    }
+    .session-identity, .session-context, .session-identity .btn, .session-copy { display: flex; align-items: center; gap: 8px; }
+    .session-identity { margin-bottom: 14px; }
+    .session-identity .btn { flex: none; text-decoration: none; padding-inline: 12px; min-height: 36px; }
+    .session-name { flex: 1; min-width: 0; }
+    .session-name h2 { color: var(--ink); font-size: 18px; letter-spacing: -.025em; font-weight: 600; }
+    .session-name h2, .session-agent { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .session-context { margin-top: 4px; font-size: 12px; color: var(--ink-muted); gap: 6px; white-space: nowrap; }
+    .session-context .badge, .session-context .help, .session-start { flex: none; }
+    .session-copy { flex-wrap: wrap; margin-top: 12px; gap: 6px; color: var(--ink-muted); font-size: 12px; }
+    .session-copy .copy-btn { font: 500 12px var(--font-ui); min-height: 32px; padding-inline: 10px; letter-spacing: 0; text-transform: none; }
+    .ses-detail .ses-prompt { font: 500 16px/1.5 var(--font-ui); letter-spacing: -.01em; margin-bottom: 8px; }
+    .ses-detail .mem-section-title { flex-wrap: wrap; margin-bottom: 10px; }
+    .ses-detail .ses-live-note { font-weight: 400; font-size: 12px; color: var(--ink-muted); }
+    .session-event-filters { display: grid; align-items: end; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 16px; }
+    .session-event-filters > div { display: grid; min-width: 0; gap: 5px; color: var(--ink-muted); font-size: 12px; }
+    .session-event-filters select { width: 100%; padding-left: 10px; font-size: 13px; }
+    .session-event-filters .help { padding: 0; font-size: 10px; color: var(--ink-muted); }
+    .session-event-filters .help:focus-visible { color: var(--ink); background: var(--bg); }
+    .ses-detail .obs-item { border: 1px solid var(--border-light); background: var(--bg-subtle); border-radius: 10px; padding: 12px; }
+    .ses-detail .obs-item::before { left: -15px; top: 18px; border-color: var(--panel); }
+    .ses-detail .obs-item-head { display: grid; grid-template-columns: fit-content(35%) minmax(0, 1fr) auto; }
+    .ses-detail .obs-type-chip { color: var(--ink-secondary); font: 550 12px var(--font-ui); text-transform: none; letter-spacing: 0; padding: 3px 7px; border: none; border-radius: 5px; background: var(--bg-inset); justify-self: start; }
+    .ses-detail .obs-item-title { font: 600 14px/1.35 var(--font-ui); }
+    .ses-detail .obs-item-sub { grid-column: 1 / -1; white-space: normal; }
+    .ses-detail .obs-item-meta { grid-column: 3; grid-row: 1; justify-self: end; }
+    .ses-detail .obs-item-meta .obs-importance { border-radius: 50%; }
+    .ses-detail .obs-item-meta .obs-time { color: var(--ink-muted); font-size: 11px; }
+    .ses-detail .obs-item-meta .copy-btn { opacity: 1; font: 500 11px var(--font-ui); padding: 4px 6px; letter-spacing: 0; text-transform: none; }
+    .ses-detail .obs-item-body .obs-narrative { color: var(--ink-secondary); }
+    .ses-detail .obs-code { border-radius: 6px; }
+    .ses-detail .load-more { flex-wrap: wrap; }
+    @container (max-width: 480px) {
+      .mem-detail .ver-item { grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 10px; }
+      .mem-detail .ver-item .ver-text { white-space: normal; font-size: 13px; color: var(--ink); }
+      .mem-detail .ver-item .ver-tools { grid-column: 2; flex-wrap: wrap; gap: 4px 8px; }
+      .mem-detail .ver-item button.linkish { margin-left: auto; }
+      .ses-detail .ses-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .ses-detail .obs-item-head { grid-template-columns: minmax(0, 1fr) auto; }
+      .ses-detail .obs-item-title { grid-row: 2; grid-column: 1 / -1; }
+      .ses-detail .obs-item-meta { grid-column: 2; gap: 5px; }
+    }
+    .ses-detail .obs-fields { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
+    .ses-detail .mem-chip, .mem-detail .mem-chip { max-width: 100%; }
+    @container (max-width: 380px) {
+      .inspector-tabs button { gap: 4px; }
+      .session-start { display: none; }
+      .mem-detail-head .latest { display: none; }
+      .inspector-panel .mem-meta .id-chip { max-width: 100%; flex-wrap: wrap; }
+      .inspector-panel .mem-meta .entity-link { word-break: break-word; }
+    }
+    @container (max-width: 305px) {
+      .inspector-tabs button svg, .session-agent { display: none; }
+      .inspector-tabs button { font-size: 12px; }
+      .ses-detail .obs-item { padding: 10px; }
+      .ses-detail .obs-item-head { grid-template-columns: fit-content(45%) minmax(0, 1fr); }
+      .ses-detail .obs-item-title { grid-column: 2; grid-row: 1; }
+      .ses-detail .obs-item-meta { grid-column: 1 / -1; grid-row: auto; justify-self: start; gap: 10px; }
+      .ses-detail .ses-stats > div { padding-inline: 8px; }
+      .ses-detail .ses-stats small { font-size: 11px; }
+      .session-identity .btn { padding-inline: 9px; gap: 5px; }
+      .inspector-panel .mem-section .mem-meta { grid-template-columns: minmax(0, 1fr); }
+      .inspector-panel .mem-meta dd + dt { margin-top: 5px; }
+    }
+    @media (max-width: 720px), (pointer: coarse) {
+      .inspector-tabs button, .session-identity .btn, .session-copy .copy-btn, .ses-detail .load-more button,
+      .session-event-filters select, #memory-detail .mem-actions button, .ses-detail .mem-actions .btn,
+      #mem-sources .entity-link, #mem-sources .id-chip .copy-btn, #ses-produced .ses-links .entity-link, #ses-produced .btn,
+      .inspector-panel .ver-item button.linkish { min-height: 44px; }
+      .mem-detail .icon-close, .ses-detail .icon-close { width: 44px; height: 44px; }
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .inspector-tabs button:hover { color: var(--ink); }
+      #ses-produced .ses-links li:hover { background: var(--bg-alt); }
+      #ses-produced .ses-links a:hover, #mem-sources a:hover { text-decoration: underline; text-underline-offset: 3px; }
+      .mem-detail .icon-close:hover, .ses-detail .icon-close:hover { color: var(--ink); background: var(--bg-alt); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .inspector-tabs.from-pointer::before { transition: transform 160ms cubic-bezier(.23, 1, .32, 1); }
+    }
+    @media (forced-colors: active) {
+      .inspector-tabs::before { border: 2px solid Highlight; }
+      .inspector-tabs button:focus-visible { outline: 2px dashed ButtonText !important; outline-offset: -5px; }
+      .tab-bar button.active::before { background: Highlight; forced-color-adjust: none; }
     }
   </style>
 </head>
@@ -2690,7 +2827,11 @@
       var sel = null;
       if (tab === 'memories') sel = window.matchMedia('(max-width: 1100px)').matches ? '#memory-detail' : '[data-memory-id="' + cssEscape(id) + '"]';
       else if (tab === 'sessions') {
-        if (state.sessions.detail && state.sessions.detail.focusObs) return;
+        var detail = state.sessions.detail;
+        if (detail && detail.id === id && detail.focusObs && inspectorState('sessions').index === 1) {
+          revealFocusObs(detail);
+          return;
+        }
         sel = window.matchMedia('(max-width: 1100px)').matches ? '#session-detail' : '#session-list [data-session-id="' + cssEscape(id) + '"]';
       }
       else if (tab === 'lessons') sel = window.matchMedia('(max-width: 1100px)').matches ? '#lesson-detail' : '[data-lesson-id="' + cssEscape(id) + '"]';
@@ -5215,8 +5356,73 @@
       return html;
     }
 
+    var INSPECTORS = {
+      memories: [
+        { id: 'mem-details', label: 'Details', icon: 'M4 3h12v14H4zM7 7h6m-6 3h6m-6 3h3' },
+        { id: 'mem-sources', label: 'Sources', icon: 'M8 6l2-2a4 4 0 0 1 6 6l-2 2M6 8l-2 2a4 4 0 0 0 6 6l2-2M7 13l6-6' },
+        { id: 'mem-history', label: 'History', icon: 'M3 8a7 7 0 1 1 1 6M3 3v5h5M10 6v4l3 2' }
+      ],
+      sessions: [
+        { id: 'ses-head', label: 'Overview', icon: 'M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h5v5h-5z' },
+        { id: 'ses-obs', label: 'Events', icon: 'M2 10h4l2-7 4 14 2-7h4' },
+        { id: 'ses-produced', label: 'Outputs', icon: 'M3 5l7-3 7 3-7 3-7-3zm0 5 7 3 7-3M3 15l7 3 7-3' }
+      ]
+    };
+
+    function inspectorState(view) {
+      var page = state[view];
+      if (!page.inspector || page.inspector.id !== page.selectedId) {
+        page.inspector = { id: page.selectedId, index: 0 };
+      }
+      return page.inspector;
+    }
+
+    function inspectorHtml(view, contents) {
+      var selected = inspectorState(view).index;
+      var name = view === 'sessions' ? 'Session' : 'Memory';
+      var buttons = '', panels = '';
+      INSPECTORS[view].forEach(function(tab, i) {
+        var active = i === selected;
+        buttons += '<button type="button" role="tab" id="' + tab.id + '-tab" aria-controls="' + tab.id + '" aria-selected="' + active + '" tabindex="' + (active ? '0' : '-1') + '" data-action="inspector-tab" data-inspector-tab="' + i + '">' + viewerIcon(tab.icon) + tab.label + '</button>';
+        panels += '<div role="tabpanel" class="inspector-panel" id="' + tab.id + '" aria-labelledby="' + tab.id + '-tab" tabindex="0"' + (active ? '' : ' hidden') + '>' + (contents ? contents[i] : '') + '</div>';
+      });
+      return '<div role="tablist" aria-label="' + name + ' sections" class="inspector-tabs" id="' + view + '-inspector" data-inspector="' + view + '" data-selected="' + selected + '">' + buttons + '</div>' + panels;
+    }
+
+    function selectInspectorTab(view, index, pointer) {
+      inspectorState(view).index = index;
+      var list = document.getElementById(view + '-inspector');
+      if (!list) return;
+      list.classList.toggle('from-pointer', !!pointer);
+      list.dataset.selected = String(index);
+      list.querySelectorAll('[data-inspector-tab]').forEach(function(button, i) {
+        var selected = i === index;
+        button.tabIndex = selected ? 0 : -1;
+        button.setAttribute('aria-selected', String(selected));
+        document.getElementById(button.getAttribute('aria-controls')).hidden = !selected;
+      });
+    }
+
+    function inspectorKeydown(e) {
+      var button = e.target;
+      if (!button || !button.dataset || button.dataset.inspectorTab === undefined || e.metaKey || e.ctrlKey || e.altKey) return;
+      var view = button.parentElement.dataset.inspector;
+      var count = INSPECTORS[view].length;
+      var index = Number(button.dataset.inspectorTab);
+      if (e.key === 'ArrowRight') index = (index + 1) % count;
+      else if (e.key === 'ArrowLeft') index = (index + count - 1) % count;
+      else if (e.key === 'Home') index = 0;
+      else if (e.key === 'End') index = count - 1;
+      else return;
+      e.preventDefault();
+      selectInspectorTab(view, index, false);
+      document.getElementById(INSPECTORS[view][index].id + '-tab').focus();
+    }
+
+    document.addEventListener('keydown', inspectorKeydown);
+
     function memoryCloseBtn() {
-      return '<button type="button" class="icon-btn icon-close" data-action="mem-close" aria-label="Close memory details">close</button>';
+      return '<button type="button" class="icon-btn icon-close" data-action="mem-close" aria-label="Close memory details">' + viewerIcon('M5 5l10 10M15 5 5 15') + '</button>';
     }
 
     function renderMemoryDetailPanel() {
@@ -5224,6 +5430,8 @@
       if (!panel) return;
       var m = state.memories;
       var id = m.selectedId;
+      if (!m.inspector || m.inspector.id !== id) panel.scrollTop = 0;
+      inspectorState('memories');
       if (!id) { setViewHtml(panel, ''); return; }
       var e = m.editing;
       if (e && e.id === id && panel.querySelector('#mem-edit-text') && panel.__editRev === e.rev) return;
@@ -5248,7 +5456,9 @@
         return;
       }
       var codeOpen = panel.querySelector('.memory-code[open]') && panel.querySelector('[data-detail-id]').getAttribute('data-detail-id') === String(mem.id);
+      var focused = panel.querySelector('.inspector-tabs [role="tab"]:focus');
       setViewHtml(panel, renderMemoryDetail(mem));
+      if (focused && !focused.isConnected) panel.querySelector('.inspector-tabs [aria-selected="true"]').focus({ preventScroll: true });
       if (codeOpen) panel.querySelector('.memory-code').open = true;
       if (e && e.id === id) {
         panel.__editRev = e.rev;
@@ -5354,7 +5564,7 @@
         html += '<li class="ver-item' + (v.id === mem.id ? ' current' : '') + '"><span class="ver-badge">v' + (v.version || 1) + '</span>';
         html += '<a href="#memories/' + encodeURIComponent(v.id) + '" title="Open version ' + (v.version || 1) + ' (' + esc(v.id) + ')"><span class="ver-text">' + esc(memoryHeadline(v).head) + '</span></a>';
         html += '<span class="ver-tools">' + relTime(v.createdAt) + (v.isLatest !== false ? ' <span class="badge badge-green">latest</span>' : '');
-        if (canDiff) html += ' <button type="button" class="linkish" data-action="mem-diff" data-memory-id="' + esc(v.id) + '" aria-pressed="' + (v.id === diffId ? 'true' : 'false') + '" title="Compare with the version before it">changes</button>';
+        if (canDiff) html += ' <button type="button" class="linkish" data-action="mem-diff" data-memory-id="' + esc(v.id) + '" aria-pressed="' + (v.id === diffId ? 'true' : 'false') + '" title="Compare with the version before it">Changes</button>';
         html += '</span></li>';
       });
       if (chain.missing) {
@@ -5463,9 +5673,15 @@
       var editing = m.editing && m.editing.id === mem.id;
       var score = strengthScore(mem);
       var html = '<div class="detail-panel mem-detail" data-detail-id="' + esc(mem.id) + '">';
-      html += '<div class="mem-detail-head"><span class="badge ' + (TYPE_BADGES[mem.type] || 'badge-muted') + '">' + esc(mem.type || 'memory') + '</span><span class="ver-badge">v' + version + '</span>';
+      html += '<div class="mem-detail-head"><div class="memory-identity"><span class="badge ' + (TYPE_BADGES[mem.type] || 'badge-muted') + '">' + esc(mem.type || 'memory') + '</span><span class="ver-badge">v' + version + '</span>';
       html += isLatest ? '<span class="latest">latest version</span>' : '<span style="color:var(--yellow);font-weight:600;">older version</span>';
-      html += '<span>· saved ' + relTime(mem.createdAt) + '</span>' + memoryCloseBtn() + '</div>';
+      html += '<span>Saved ' + relTime(mem.createdAt) + '</span></div>' + memoryCloseBtn() + '</div>';
+      var title = String(mem.title || '').replace(/\s+/g, ' ').trim();
+      if (title && title !== String(mem.content || '').replace(/\s+/g, ' ').trim()) {
+        html += '<h2 class="memory-title" title="' + esc(title) + '">' + esc(title) + '</h2>';
+      }
+      var header = html;
+      html = '';
       if (!isLatest) {
         html += '<div class="mem-note">Version ' + version + ' is kept as history and is not searched.' + (latest && latest.id !== mem.id ? ' The current text is ' + entityLink('memory', latest.id, 'v' + (latest.version || 1)) + '.' : '') + '</div>';
       }
@@ -5473,12 +5689,12 @@
       html += editing ? memoryEditHtml(mem) : '<div class="mem-detail-content">' + esc(mem.content || '') + '</div>';
 
       html += '<div class="mem-actions">';
-      if (isLatest && !editing && !m.creating) html += '<button type="button" class="btn" data-action="mem-edit" data-memory-id="' + esc(mem.id) + '">Edit</button>';
+      if (isLatest && !editing && !m.creating) html += '<button type="button" class="btn btn-primary" data-action="mem-edit" data-memory-id="' + esc(mem.id) + '">Edit</button>';
       html += copyBtn(mem.content || '', 'memory text').replace('>copy<', '>Copy text<');
       html += '<button type="button" class="btn btn-danger" data-action="mem-forget" data-memory-id="' + esc(mem.id) + '">Forget…</button>';
       html += '</div>';
 
-      html += '<div class="mem-section"><div class="mem-section-title">Details</div><dl class="mem-meta">';
+      html += '<div class="mem-section"><dl class="mem-meta">';
       html += '<dt>Id</dt><dd>' + idChip('memory', mem.id) + '</dd>';
       html += '<dt>Project ' + help('project') + '</dt><dd>' + (mem.project ? '<button type="button" class="mem-chip" data-action="mem-filter" data-dim="project" data-value="' + esc(mem.project) + '" title="Show only this project">' + esc(mem.project) + '</button>' : '<span style="color:var(--ink-faint);">none (shared across projects)</span>') + '</dd>';
       html += '<dt>Agent ' + help('agent') + '</dt><dd>' + (mem.agentId ? '<button type="button" class="mem-chip" data-action="mem-filter" data-dim="agent" data-value="' + esc(mem.agentId) + '" title="Show only this agent">@' + esc(mem.agentId) + '</button>' : '<span style="color:var(--ink-faint);">none (visible to every agent)</span>') + '</dd>';
@@ -5494,11 +5710,9 @@
       html += '<details class="memory-code"><summary>Use in code</summary>' +
         '<p>Get this version by ID</p>' + cmdBlock(curlGet('memories/' + encodeURIComponent(mem.id))) +
         '<p>Find related memories with MCP</p>' + cmdBlock('memory_recall ' + JSON.stringify({ query: memoryHeadline(mem).head.slice(0, 80) })) + '</details>';
-      html += memoryVersionsHtml(mem, chain);
-      html += memoryProvenanceHtml(mem);
       html += '<details style="margin-top:12px;"><summary style="cursor:pointer;font-size:11px;color:var(--ink-faint);font-family:var(--font-mono);">raw record</summary>';
       html += '<pre style="margin-top:8px;padding:10px;background:var(--bg);border:1px solid var(--border);font-size:11px;line-height:1.5;overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere;">' + esc(JSON.stringify(mem, null, 2)) + '</pre></details>';
-      return html + '</div>';
+      return header + inspectorHtml('memories', [html, memoryProvenanceHtml(mem), memoryVersionsHtml(mem, chain)]) + '</div>';
     }
 
     function bindMemoryToolbar() {
@@ -5729,7 +5943,13 @@
         renderMemories();
       } else if (action === 'mem-diff') {
         m.diffId = id;
-        renderMemories();
+        var mem = store.entities.memory[m.selectedId];
+        var historyPanel = document.getElementById('mem-history');
+        if (historyPanel && mem) {
+          setViewHtml(historyPanel, memoryVersionsHtml(mem, memoryChain(mem)));
+          var current = historyPanel.querySelector('[aria-pressed="true"]');
+          if (current) current.focus({ preventScroll: true });
+        }
       } else if (action === 'mem-edit') {
         startMemoryEdit(id);
       } else if (action === 'mem-cancel-edit') {
@@ -6391,6 +6611,9 @@
     }
 
     async function loadSessionProduced(d) {
+      d.produced.loading = true;
+      d.produced.failed = false;
+      renderSessionProduced();
       var res = await apiGet('memories?latest=true&sessionId=' + encodeURIComponent(d.id) + '&limit=50');
       if (state.sessions.detail !== d) return;
       d.produced.loading = false;
@@ -6418,6 +6641,7 @@
       if (s.detail && s.detail.id === id) return s.detail;
       var d = newSessionDetail(id);
       if (s.pendingObs && s.pendingObs.sid === id) {
+        inspectorState('sessions').index = 1;
         d.focusObs = s.pendingObs.obs;
         s.pendingObs = null;
       }
@@ -6433,6 +6657,7 @@
       if (!panel) return;
       var s = state.sessions;
       var id = s.selectedId;
+      inspectorState('sessions');
       if (!id) { setViewHtml(panel, ''); panel.__sid = ''; return; }
       var row = store.entities.session[id];
       if (!row) {
@@ -6453,7 +6678,8 @@
       }
       ensureSessionDetail(id);
       if (panel.__sid !== id || !panel.querySelector('#ses-head')) {
-        panel.innerHTML = '<div class="detail-panel ses-detail" data-detail-id="' + esc(id) + '"><div id="ses-head"></div><div id="ses-produced"></div><div id="ses-obs"></div></div>';
+        panel.innerHTML = '<div class="detail-panel ses-detail" data-detail-id="' + esc(id) + '"><div id="ses-identity"></div>' + inspectorHtml('sessions') + '</div>';
+        panel.scrollTop = 0;
         panel.__renderedHtml = null;
         panel.__sid = id;
       }
@@ -6463,7 +6689,7 @@
     }
 
     function sessionCloseBtn() {
-      return '<button type="button" class="icon-btn icon-close" data-action="ses-close" aria-label="Close session details">close</button>';
+      return '<button type="button" class="icon-btn icon-close" data-action="ses-close" aria-label="Close session details">' + viewerIcon('M5 5l10 10M15 5 5 15') + '</button>';
     }
 
     function sessionToolStats(d) {
@@ -6496,6 +6722,18 @@
       return html + '</div>';
     }
 
+    function sessionIdentityHtml(s) {
+      var id = sessionId(s);
+      var name = esc(sessionDisplayName(s));
+      var html = '<div class="session-identity"><div class="session-name"><h2 title="' + name + '">' + name + '</h2>';
+      html += '<div class="session-context"><span class="badge ' + (s.status === 'active' ? 'badge-green' : 'badge-blue') + '">' + esc(s.status || 'unknown') + '</span>' + help('sessionStatus');
+      if (s.agentId) html += '<span class="session-agent" title="@' + esc(s.agentId) + '">@' + esc(s.agentId) + '</span>';
+      html += '<span class="session-start">Started ' + relTime(s.startedAt) + '</span></div></div>';
+      html += '<a class="btn btn-primary" href="#replay/' + encodeURIComponent(id) + '">' + viewerIcon('M6 4l9 6-9 6z') + 'Replay</a>' + sessionCloseBtn() + '</div>';
+      if (state.sessions.notice && state.sessions.notice.id === id) html += '<div class="mem-note' + (state.sessions.notice.err ? ' err' : '') + '" role="status">' + state.sessions.notice.html + '</div>';
+      return html;
+    }
+
     function sessionHeadHtml(s, d) {
       var id = sessionId(s);
       var dur = sessionDuration(s);
@@ -6503,24 +6741,17 @@
       var toolKeys = Object.keys(stats.tools).sort(function(a, b) { return stats.tools[b] - stats.tools[a]; });
       var fileKeys = Object.keys(stats.files).sort(function(a, b) { return stats.files[b] - stats.files[a]; });
       var partial = d.nextCursor || d.type || d.minImp;
-      var html = '<div class="mem-detail-head"><span class="badge ' + (s.status === 'active' ? 'badge-green' : 'badge-blue') + '">' + esc(s.status || 'unknown') + '</span>' + help('sessionStatus');
-      html += '<span>' + esc(sessionDisplayName(s)) + '</span>';
-      if (s.agentId) html += '<span>· @' + esc(s.agentId) + '</span>';
-      html += '<span>· started ' + relTime(s.startedAt) + '</span>' + sessionCloseBtn() + '</div>';
-      var prompt = s.firstPrompt || summaryText(s.summary) || '';
-      html += prompt ? promptDetailHtml(s, 'mem-detail-content ses-prompt') : '<div class="mem-detail-content ses-prompt none">No first prompt was recorded for this session.</div>';
+      var html = '';
+      var hasSummary = !!summaryText(s.summary);
+      if (s.firstPrompt) html += promptDetailHtml(s, 'mem-detail-content ses-prompt');
+      else if (!hasSummary) html += '<div class="mem-detail-content ses-prompt none">No first prompt was recorded for this session.</div>';
       if (s.firstPrompt && s.firstPrompt.length === 200) html += '<div class="ses-foot">Session previews show up to 200 characters. Replay may include more.</div>';
 
+      if (hasSummary) html += sessionSummaryHtml(s.summary);
       html += '<div class="mem-actions">';
-      html += copyBtn(id, 'session id').replace('>copy<', '>copy id<');
-      html += copyBtn(curlGet('observations?sessionId=' + encodeURIComponent(id) + '&limit=50'), 'curl command').replace('>copy<', '>copy curl<');
-      html += copyBtn('memory_timeline { "anchor": ' + JSON.stringify(s.startedAt || '') + ', "project": ' + JSON.stringify(s.project || '') + ', "after": 20 }', 'MCP call').replace('>copy<', '>copy MCP call<');
-      html += '<a class="btn" href="#replay/' + encodeURIComponent(id) + '">Replay</a>';
-      html += '<span class="ses-danger-actions">';
+      html += '<button type="button" class="btn" data-action="ses-summarize" data-session-id="' + esc(id) + '"' + (state.sessions.summarizing === id ? ' disabled' : '') + '>' + (state.sessions.summarizing === id ? 'Summarizing…' : hasSummary ? 'Update summary…' : 'Summarize…') + '</button>';
       if (s.status === 'active') html += '<button type="button" class="btn btn-danger" data-action="ses-end" data-session-id="' + esc(id) + '">End session…</button>';
-      html += '<button type="button" class="btn" data-action="ses-summarize" data-session-id="' + esc(id) + '"' + (state.sessions.summarizing === id ? ' disabled' : '') + '>' + (state.sessions.summarizing === id ? 'Summarizing…' : 'Summarize…') + '</button>';
-      html += '</span></div>';
-      if (state.sessions.notice && state.sessions.notice.id === id) html += '<div class="mem-note' + (state.sessions.notice.err ? ' err' : '') + '" role="status">' + state.sessions.notice.html + '</div>';
+      html += '</div>';
 
       html += '<div class="ses-stats">';
       html += '<div><span>' + fmtNum(s.observationCount || d.total || 0) + '</span><small>Observations ' + help('observation') + '</small></div>';
@@ -6528,7 +6759,7 @@
       html += '<div><span>' + fmtNum(fileKeys.length) + '</span><small>Files touched' + (partial ? '*' : '') + '</small></div>';
       html += '<div title="' + esc(dur.title) + '"><span>' + esc(dur.running ? (dur.span ? dur.span + '+' : 'running') : dur.label) + '</span><small>' + (dur.running ? 'Running so far' : 'Duration') + '</small></div>';
       html += '</div>';
-      if (partial) html += '<div class="ses-foot">* counted over the ' + fmtNum(d.obs.length) + ' observation' + (d.obs.length === 1 ? '' : 's') + ' loaded below' + (d.type || d.minImp ? ' with the current filter' : '') + '. Load more to widen it.</div>';
+      if (partial) html += '<div class="ses-foot">* counted over the ' + fmtNum(d.obs.length) + ' observation' + (d.obs.length === 1 ? '' : 's') + ' loaded in Events' + (d.type || d.minImp ? ' with the current filter' : '') + '. Load more to widen it.</div>';
 
       html += '<div class="mem-section"><div class="mem-section-title">Details</div><dl class="mem-meta">';
       html += '<dt>Id</dt><dd>' + idChip('session', id) + '</dd>';
@@ -6545,7 +6776,11 @@
         html += '<dt>Files</dt><dd class="tag-list" style="margin:0;">' + fileKeys.slice(0, 24).map(function(f) { return '<span class="tag file-tag" title="' + esc(f) + ' (' + stats.files[f] + '&times;)">' + esc(relPath(f, s.cwd)) + '</span>'; }).join('') + (fileKeys.length > 24 ? '<span class="ses-foot">+' + (fileKeys.length - 24) + ' more</span>' : '') + '</dd>';
       }
       html += '</dl></div>';
-      html += sessionSummaryHtml(s.summary);
+      html += '<div class="session-copy" role="group" aria-label="Copy session details"><span>Copy</span>';
+      html += copyBtn(id, 'session id').replace('>copy<', '>ID<');
+      html += copyBtn(curlGet('observations?sessionId=' + encodeURIComponent(id) + '&limit=50'), 'curl command').replace('>copy<', '>cURL<');
+      html += copyBtn('memory_timeline { "anchor": ' + JSON.stringify(s.startedAt || '') + ', "project": ' + JSON.stringify(s.project || '') + ', "after": 20 }', 'MCP call').replace('>copy<', '>MCP call<');
+      html += '</div>';
       return html;
     }
 
@@ -6555,6 +6790,7 @@
       if (!host || !d) return;
       var s = store.entities.session[d.id];
       if (!s) return;
+      setViewHtml(document.getElementById('ses-identity'), sessionIdentityHtml(s));
       setViewHtml(host, sessionHeadHtml(s, d));
     }
 
@@ -6576,10 +6812,12 @@
       var p = d.produced;
       var lessons = sessionLessons(d.id);
       var html = '<div class="mem-section"><div class="mem-section-title">Produced from this session ' + help('provenance') + '</div>';
-      if (p.loading) return html + skeleton(2) + '</div>';
+      if (p.loading) html += skeleton(2);
+      if (p.failed) html += '<div class="mem-note err" role="status">Could not load linked memories. <button type="button" class="btn" data-action="ses-retry-produced">Retry</button></div>';
       if (!p.memories.length && !lessons.length) {
+        if (p.loading || p.failed) return html + '</div>';
         var newest = d.obs[0];
-        html += '<div class="empty-step-label">Nothing links back here yet. A memory links to this session when it is distilled from its observations by consolidation (needs an LLM) or saved with <code>sourceObservationIds</code>; a lesson links here when it is crystallized from this session.' + (p.failed ? ' The lookup failed; reopen the session to retry.' : '') + '</div>';
+        html += '<div class="empty-step-label">No linked memories or lessons yet. Save a memory with <code>sourceObservationIds</code> or crystallize a lesson from this session to see it here.</div>';
         if (newest) html += cmdBlock(curlPost('remember', { content: 'What the agent learned in this session', type: 'fact', project: s.project || undefined, sourceObservationIds: [newest.id] }));
         return html + '</div>';
       }
@@ -6709,31 +6947,28 @@
     }
 
     function sessionObsControlsHtml(d) {
-      var html = '<div class="type-chips">';
-      html += '<span class="type-chip' + (!d.type ? ' active' : '') + '" role="button" tabindex="0" data-action="ses-obs-type" data-type-filter="">All' + (!d.type && !d.minImp ? ' (' + fmtNum(d.total) + ')' : '') + '</span>';
+      var html = '<div class="toolbar session-event-filters"><div><label for="ses-obs-type">Event type</label><select id="ses-obs-type"><option value="">All types</option>';
       Object.keys(d.types).sort().forEach(function(t) {
-        var color = OBS_TYPE_COLORS[t] || '#666666';
-        var on = d.type === t;
-        html += '<span class="type-chip' + (on ? ' active' : '') + '" role="button" tabindex="0" data-action="ses-obs-type" data-type-filter="' + esc(t) + '" style="' + (on ? 'background:' + color + ';border-color:' + color + ';' : 'border-color:' + color + ';color:' + color + ';') + '">' + esc(t.replace(/_/g, ' ')) + (on ? ' (' + fmtNum(d.total) + ')' : '') + '</span>';
+        html += '<option value="' + esc(t) + '"' + (d.type === t ? ' selected' : '') + '>' + esc(t.replace(/_/g, ' ')) + '</option>';
       });
-      html += '<select id="ses-obs-imp" aria-label="Minimum importance"><option value="0">Any importance</option>';
-      [4, 7].forEach(function(i) { html += '<option value="' + i + '"' + (d.minImp === i ? ' selected' : '') + '>importance ' + i + '+</option>'; });
-      return html + '</select></div>';
+      html += '</select></div><div><span><label for="ses-obs-imp">Importance</label> ' + help('importance') + '</span><select id="ses-obs-imp" aria-label="Minimum importance"><option value="0">Any</option>';
+      [4, 7].forEach(function(i) { html += '<option value="' + i + '"' + (d.minImp === i ? ' selected' : '') + '>' + i + ' or higher</option>'; });
+      return html + '</select></div></div>';
     }
 
     function sessionObsHtml(d) {
       var s = store.entities.session[d.id] || {};
-      var html = '<div class="mem-section"><div class="mem-section-title">Observations ' + help('observation') + ' <span class="ses-live-note">newest first · importance ' + help('importance') + ' · updates live</span></div>';
+      var html = '<div class="mem-section"><div class="mem-section-title">Observations <span id="ses-obs-count">' + (d.loading || d.failed ? '' : fmtNum(d.total)) + '</span>' + help('observation') + ' <span class="ses-live-note">Newest first</span></div>';
       html += sessionObsControlsHtml(d);
       if (d.loading) return html + skeleton(6) + '</div>';
-      if (!d.obs.length) {
+      if (!d.obs.length && !d.nextCursor) {
         if (d.type || d.minImp) {
           html += emptyState({
             compact: true,
             title: 'No observations match',
-            what: 'The type chips and the importance picker narrow this list on the server.',
+            what: 'The filters apply to every observation in this session.',
             why: 'No observation in this session is ' + (d.type ? 'of type <b>' + esc(d.type.replace(/_/g, ' ')) + '</b>' : '') + (d.type && d.minImp ? ' with ' : '') + (d.minImp ? 'importance ' + d.minImp + ' or higher' : '') + '.',
-            steps: [{ label: 'Pick All, or choose Any importance.' }]
+            steps: [{ label: 'Try All types or set importance to Any.' }]
           });
         } else {
           html += emptyState({
@@ -6766,15 +7001,20 @@
       if (host.__rev === d.rev && host.__detail === d) return;
       host.__rev = d.rev;
       host.__detail = d;
+      var focused = host.querySelector('select:focus');
       host.innerHTML = sessionObsHtml(d);
       host.__renderedHtml = null;
-      var sel = document.getElementById('ses-obs-imp');
-      if (sel) sel.addEventListener('change', function() { setSessionObsFilter(d.type, parseInt(this.value, 10) || 0); });
+      var type = document.getElementById('ses-obs-type');
+      var importance = document.getElementById('ses-obs-imp');
+      type.addEventListener('change', function() { setSessionObsFilter(this.value, d.minImp); });
+      importance.addEventListener('change', function() { setSessionObsFilter(d.type, Number(this.value)); });
+      if (focused) document.getElementById(focused.id).focus({ preventScroll: true });
     }
 
     function setSessionObsFilter(type, minImp) {
       var d = state.sessions.detail;
       if (!d) return;
+      d.focusObs = '';
       d.type = type;
       d.minImp = minImp;
       loadSessionObservations(d, false);
@@ -6794,20 +7034,29 @@
       var idx = d.obs.findIndex(function(x) { return x.id === o.id; });
       var list = document.getElementById('ses-obs-list');
       var inView = state.activeTab === 'sessions' && list && document.getElementById('ses-obs').__detail === d;
-      if (idx >= 0) {
-        d.obs[idx] = o.narrative || o.type ? o : Object.assign({}, d.obs[idx], o);
-        d.types[obsType(d.obs[idx])] = true;
-        var node = inView ? document.getElementById('obs-' + o.id) : null;
-        if (node) node.outerHTML = obsItemHtml(d.obs[idx], s.cwd, d.id);
+      if (idx >= 0 && !o.narrative && !o.type) o = Object.assign({}, d.obs[idx], o);
+      var matches = obsMatchesDetail(d, o);
+      if (idx < 0 && !matches) return;
+      var type = obsType(o);
+      var newType = !d.types[type];
+      d.types[type] = true;
+      if (!matches) {
+        d.obs.splice(idx, 1);
+        d.total = Math.max(d.obs.length, d.total - 1);
+        if (d.focusObs === o.id) d.focusObs = '';
+        d.rev++;
+      } else if (idx >= 0) {
+        d.obs[idx] = o;
+        var node = inView && !newType ? document.getElementById('obs-' + o.id) : null;
+        if (node) node.outerHTML = obsItemHtml(o, s.cwd, d.id);
         else d.rev++;
       } else {
-        if (!obsMatchesDetail(d, o)) return;
-        var newType = !d.types[obsType(o)];
-        d.types[obsType(o)] = true;
         d.obs.unshift(o);
         d.total++;
         if (inView && !newType) {
           list.insertAdjacentHTML('afterbegin', obsItemHtml(o, s.cwd, d.id).replace('class="obs-item', 'class="obs-item fresh'));
+          var count = document.getElementById('ses-obs-count');
+          if (count) count.textContent = fmtNum(d.total);
           var more = document.getElementById('ses-obs-more');
           if (more) more.innerHTML = sessionObsMoreHtml(d);
         } else {
@@ -6842,7 +7091,7 @@
     }
 
     function revealFocusObs(d) {
-      if (!d.focusObs || d.loading) return;
+      if (!d.focusObs || d.loading || state.sessions.selectedId !== d.id) return;
       var hit = d.obs.some(function(o) { return o.id === d.focusObs; });
       if (!hit) {
         if (d.nextCursor && !d.loadingMore && (d.focusPages || 0) < 40) {
@@ -6855,7 +7104,7 @@
         }
         return;
       }
-      if (state.activeTab !== 'sessions') return;
+      if (state.activeTab !== 'sessions' || inspectorState('sessions').index !== 1) return;
       var el = document.getElementById('obs-' + d.focusObs);
       if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' });
     }
@@ -6863,11 +7112,17 @@
     function focusSessionObservation(sid, obsId) {
       var s = state.sessions;
       if (s.detail && s.detail.id === sid) {
+        selectInspectorTab('sessions', 1, false);
         s.detail.focusObs = obsId;
         s.detail.focusPages = 0;
-        s.detail.rev++;
-        renderSessionObs();
-        revealFocusObs(s.detail);
+        if ((s.detail.type || s.detail.minImp) && !s.detail.obs.some(function(o) { return o.id === obsId; })) {
+          s.detail.type = '';
+          s.detail.minImp = 0;
+          loadSessionObservations(s.detail, false);
+        } else {
+          s.detail.rev++;
+          renderSessionObs();
+        }
       } else {
         s.pendingObs = { sid: sid, obs: obsId };
       }
@@ -6923,7 +7178,7 @@
       var res = await apiPost('summarize', { sessionId: id });
       state.sessions.summarizing = '';
       if (res && res.success !== false) {
-        state.sessions.notice = { id: id, html: 'Summary saved. It is shown under Details below.' };
+        state.sessions.notice = { id: id, html: 'Summary saved in Overview.' };
         if (res.summary && store.entities.session[id]) store.entities.session[id].summary = res.summary;
       } else {
         var code = res && res.error;
@@ -6942,9 +7197,9 @@
         return;
       }
       if (action === 'ses-clear-filters') { clearSessionFilters(); return; }
-      if (action === 'ses-obs-type') {
-        var d = state.sessions.detail;
-        if (d) setSessionObsFilter(target.getAttribute('data-type-filter') || '', d.minImp);
+      if (action === 'ses-retry-produced') {
+        var detail = state.sessions.detail;
+        if (detail && detail.produced.failed) return loadSessionProduced(detail);
         return;
       }
       if (action === 'ses-obs-more') {
@@ -9500,6 +9755,10 @@
       var action = target.getAttribute('data-action');
       if (!action) return;
 
+      if (action === 'inspector-tab') {
+        selectInspectorTab(target.parentElement.dataset.inspector, Number(target.dataset.inspectorTab), e.detail > 0);
+        return;
+      }
       if (action === 'toggle-theme') {
         toggleTheme();
         return;
@@ -9752,7 +10011,7 @@
       });
     }
 
-    function replayIcon(path) {
+    function viewerIcon(path) {
       return '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" fill="none"><path d="' + path + '"/></svg>';
     }
 
@@ -9761,21 +10020,21 @@
       if (id) {
         html += '<div class="replay-title"><h2 tabindex="-1" id="replay-current">' + esc(session && session.project ? sessionDisplayName(session) : 'Session') + '</h2>' +
           '<span class="replay-id" title="' + esc(id) + '">' + esc(shortId(id, 16)) + '</span></div>' +
-          '<button type="button" class="btn" data-action="replay-change">' + replayIcon('M8 5l-5 5 5 5M3 10h14') + 'Change session</button>' +
-          '<a class="btn" href="' + entityHref('session', id) + '">Open session' + replayIcon('M12 5l5 5-5 5M3 10h14') + '</a>';
+          '<button type="button" class="btn" data-action="replay-change">' + viewerIcon('M8 5l-5 5 5 5M3 10h14') + 'Change session</button>' +
+          '<a class="btn" href="' + entityHref('session', id) + '">Open session' + viewerIcon('M12 5l5 5-5 5M3 10h14') + '</a>';
       } else {
         html += '<div class="replay-title"><h2>Choose a session</h2>' + help('replay') + '</div>' +
           '<button type="button" class="btn" data-action="replay-import-toggle" aria-controls="replay-import" aria-expanded="' + state.replay.importOpen + '">' +
-          replayIcon('M10 13V2m-4 4 4-4 4 4M3 12v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4') + 'Import<span class="sr-only"> transcripts</span></button>';
+          viewerIcon('M10 13V2m-4 4 4-4 4 4M3 12v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4') + 'Import<span class="sr-only"> transcripts</span></button>';
       }
       return html + '</div>';
     }
 
     function replayPickerHtml() {
       return '<div class="replay-picker"><div class="replay-search">' +
-        replayIcon('M13.5 8a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0ZM12 12l5 5') +
+        viewerIcon('M13.5 8a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0ZM12 12l5 5') +
         '<input type="search" id="replay-search" placeholder="Search sessions" aria-label="Search sessions by project, prompt, agent or ID" aria-controls="replay-results" autocomplete="off">' +
-        '<button type="button" data-action="replay-clear" aria-label="Clear search" hidden>' + replayIcon('M5 5l10 10M15 5 5 15') + '</button>' +
+        '<button type="button" data-action="replay-clear" aria-label="Clear search" hidden>' + viewerIcon('M5 5l10 10M15 5 5 15') + '</button>' +
         '<span id="replay-count" role="status"></span></div><div id="replay-results"></div></div>';
     }
 
@@ -9789,7 +10048,7 @@
       var id = sessionId(session);
       var preview = sessionPreview(session);
       return '<button type="button" class="replay-row" data-action="replay-select" data-session-id="' + esc(id) + '">' +
-        '<span class="replay-play"><span class="sr-only">Replay </span>' + replayIcon('M6.5 4.5 15 10l-8.5 5.5z') + '</span>' +
+        '<span class="replay-play"><span class="sr-only">Replay </span>' + viewerIcon('M6.5 4.5 15 10l-8.5 5.5z') + '</span>' +
         '<span class="replay-summary"><span class="replay-project" title="' + esc(session.project) + '">' + esc(session.project ? sessionDisplayName(session) : 'Session') + '</span>' +
         (session.agentId ? '<span class="replay-agent" title="' + esc(session.agentId) + '">' + esc(session.agentId) + '</span>' : '') + '</span>' +
         '<span class="replay-preview' + (preview ? '' : ' none') + '">' + esc(preview || 'No prompt recorded') + '</span>' +
@@ -9812,7 +10071,7 @@
       var html = visible.map(replayRowHtml).join('');
       if (!rows.length) html = '<div class="replay-no-results">No sessions match your search.</div>';
       if (rows.length > visible.length) {
-        html += '<button type="button" class="replay-more" data-action="replay-more">Show ' + Math.min(REPLAY_PAGE_SIZE, rows.length - visible.length) + ' more' + replayIcon('M5 8l5 5 5-5') + '</button>';
+        html += '<button type="button" class="replay-more" data-action="replay-more">Show ' + Math.min(REPLAY_PAGE_SIZE, rows.length - visible.length) + ' more' + viewerIcon('M5 8l5 5 5-5') + '</button>';
       }
       setViewHtml(results, html);
     }
@@ -9922,10 +10181,10 @@
         var cursorEvent = tl.events[Math.min(r.cursor, tl.events.length - 1)];
         var progress = tl.totalDurationMs > 0 ? Math.min(100, (r.offsetAt / tl.totalDurationMs) * 100) : 0;
         html += '<div class="replay-controls" role="group" aria-label="Playback"><div class="replay-buttons">';
-        html += '<button type="button" data-action="replay-step" data-dir="-1" aria-label="Previous event" title="Previous event (Left arrow)">' + replayIcon('M5 4v12M15 4 7 10l8 6z') + '</button>';
-        html += '<button type="button" data-action="replay-toggle-play" title="Play or pause (Space)" aria-pressed="' + (r.playing ? 'true' : 'false') + '">' + (r.playing ? replayIcon('M7 5v10M13 5v10') + 'Pause' : replayIcon('M6 4l9 6-9 6z') + 'Play') + '</button>';
-        html += '<button type="button" data-action="replay-step" data-dir="1" aria-label="Next event" title="Next event (Right arrow)">' + replayIcon('M15 4v12M5 4l8 6-8 6z') + '</button>';
-        html += '<button type="button" data-action="replay-reset" aria-label="Back to the start" title="Back to the start">' + replayIcon('M3 8a7 7 0 1 1 1 6M3 3v5h5') + '</button></div><div class="replay-buttons"><span id="replay-speed-label">Speed</span>';
+        html += '<button type="button" data-action="replay-step" data-dir="-1" aria-label="Previous event" title="Previous event (Left arrow)">' + viewerIcon('M5 4v12M15 4 7 10l8 6z') + '</button>';
+        html += '<button type="button" data-action="replay-toggle-play" title="Play or pause (Space)" aria-pressed="' + (r.playing ? 'true' : 'false') + '">' + (r.playing ? viewerIcon('M7 5v10M13 5v10') + 'Pause' : viewerIcon('M6 4l9 6-9 6z') + 'Play') + '</button>';
+        html += '<button type="button" data-action="replay-step" data-dir="1" aria-label="Next event" title="Next event (Right arrow)">' + viewerIcon('M15 4v12M5 4l8 6-8 6z') + '</button>';
+        html += '<button type="button" data-action="replay-reset" aria-label="Back to the start" title="Back to the start">' + viewerIcon('M3 8a7 7 0 1 1 1 6M3 3v5h5') + '</button></div><div class="replay-buttons"><span id="replay-speed-label">Speed</span>';
         ['0.5', '1', '2', '4'].forEach(function(sp) {
           var on = Math.abs(r.speed - parseFloat(sp)) < 0.01;
           html += '<button type="button" data-action="replay-speed" data-speed="' + sp + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-describedby="replay-speed-label">' + sp + '&times;</button>';
