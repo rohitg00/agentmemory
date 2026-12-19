@@ -80,20 +80,36 @@ function isRelativeFile(path: string): boolean {
     && !path.split(/[\\/]/).includes("..");
 }
 
-async function readMemory(run: Command, id: string, project: string, now: string): Promise<Memory | null> {
+type CheckpointCommit = { sha: string; date: string; subject: string };
+
+async function checkpointCommits(run: Command, ids: Set<string>): Promise<Map<string, CheckpointCommit>> {
+  const commits = new Map<string, CheckpointCommit>();
+  if (!ids.size) return commits;
+
+  // A message can mention an ID without recording it. Use Git's parsed trailers to pick the newest match.
+  const history = await run("git", [
+    "log", "--no-show-signature", "--no-notes", "--fixed-strings", ...Array.from(ids, id => "--grep=" + id),
+    "--format=%H%x00%cI%x00%s%x00%(trailers:key=Entire-Checkpoint,valueonly,separator=%x00)", "HEAD",
+  ]);
+  for (const row of history.split("\n")) {
+    const [sha, date, subject, ...trailers] = row.split("\0");
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) continue;
+    for (const trailer of trailers) {
+      const id = trailer.trim();
+      if (ids.has(id) && !commits.has(id)) commits.set(id, { sha, date, subject: clean(subject) });
+    }
+  }
+  return commits;
+}
+
+async function readMemory(
+  run: Command, id: string, project: string, now: string, commit?: CheckpointCommit,
+): Promise<Memory | null> {
   const cp = await explain(run, ["--checkpoint", id, "--json"], checkpointSchema);
   if (cp.checkpoint_id !== id || cp.session_count !== cp.sessions.length) {
     throw new Error("Entire returned a mismatched or incomplete checkpoint for " + id);
   }
 
-  // The list message may contain a prompt. Trust only a matching Git trailer for commit metadata.
-  const git = await run("git", [
-    "log", "--no-show-signature", "-1", "--fixed-strings", "--grep=Entire-Checkpoint: " + id,
-    "--format=%H%x00%cI%x00%s%x00%(trailers:key=Entire-Checkpoint,valueonly,separator=%x2C)", "HEAD",
-  ]);
-  const [sha, date, subject, trailers] = git.trimEnd().split("\0");
-  const linked = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) && trailers?.split(",").includes(id);
-  const commit = linked ? clean(subject) : "";
   const touched = [...(cp.files_touched ?? []), ...cp.sessions.flatMap(s => s.files_touched ?? [])];
   const files = [...new Set(touched.map(clean).filter(isRelativeFile))].slice(0, 50);
 
@@ -112,11 +128,11 @@ async function readMemory(run: Command, id: string, project: string, now: string
       if (text) lines.add(text);
     }
   }
-  if (!commit && !lines.size && !files.length) return null;
-  const source = "Entire checkpoint " + id + (linked ? " (commit " + sha + ")" : "");
-  const title = (commit || lines.values().next().value || source).slice(0, 160);
-  const body = ([...lines].join("\n") || commit || "Changed files: " + files.join(", ")).slice(0, 8_000);
-  const timestamp = linked ? date : cp.sessions.find(s => s.created_at)?.created_at;
+  if (!commit?.subject && !lines.size && !files.length) return null;
+  const source = "Entire checkpoint " + id + (commit ? " (commit " + commit.sha + ")" : "");
+  const title = (commit?.subject || lines.values().next().value || source).slice(0, 160);
+  const body = ([...lines].join("\n") || commit?.subject || "Changed files: " + files.join(", ")).slice(0, 8_000);
+  const timestamp = commit?.date ?? cp.sessions.find(s => s.created_at)?.created_at;
   const createdAt = timestamp && Number.isFinite(Date.parse(timestamp)) ? new Date(timestamp).toISOString() : now;
 
   return {
@@ -160,13 +176,17 @@ export async function runEntireImport({
     const { values } = parseArgs({ args, options: {
       checkpoint: { type: "string" }, limit: { type: "string" }, project: { type: "string" },
       "dry-run": { type: "boolean" }, json: { type: "boolean" },
-      port: { type: "string" }, instance: { type: "string" },
+      port: { type: "string", multiple: true }, instance: { type: "string", multiple: true },
     } });
     const dryRun = !!values["dry-run"];
     if (!dryRun && (!isLoopbackUrl(base) || !secretTransportAllowed(base))) {
       throw new Error("Entire import only supports a local AgentMemory server.");
     }
-    if (values.port !== undefined && (!/^[1-9]\d{0,4}$/.test(values.port) || Number(values.port) > 65535)) {
+    if ((values.port?.length ?? 0) > 1 || (values.instance?.length ?? 0) > 1) {
+      throw new Error("Specify --port and --instance at most once each.");
+    }
+    const port = values.port?.[0];
+    if (port !== undefined && (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)) {
       throw new Error("Use a valid --port (1 to 65535).");
     }
     const id = values.checkpoint;
@@ -182,8 +202,10 @@ export async function runEntireImport({
       .slice(0, Number(limit)).map(row => row.checkpoint_id);
     const now = new Date().toISOString();
     const memories: Memory[] = [];
-    for (const checkpoint of new Set(ids)) {
-      const memory = await readMemory(run, checkpoint, project, now);
+    const unique = new Set(ids);
+    const commits = await checkpointCommits(run, unique);
+    for (const checkpoint of unique) {
+      const memory = await readMemory(run, checkpoint, project, now, commits.get(checkpoint));
       if (memory) memories.push(memory);
     }
 
