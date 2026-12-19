@@ -263,9 +263,11 @@ function isUntyped(observation: StoredObservation): boolean {
   return observation.origin?.detail === UNTYPED_PROMPT;
 }
 
-// Whether a text is a prompt that a person typed and that these observations still hold.
+// Whether a text is a prompt that a person typed and that these observations still hold. All of it has to match, because
+// another prompt can start in the same way.
 export function isTypedPromptOf(observations: StoredObservation[], text: string): boolean {
-  return Boolean(promptPreview(text)) && observations.some((observation) => observation && !isUntyped(observation) && isPromptOf(observation, text));
+  const told = promptPreview(text);
+  return Boolean(told) && observations.some((observation) => observation && !isUntyped(observation) && promptPreview(storedPrompt(observation)) === told);
 }
 
 function fromPrompts(observations: StoredObservation[]): Titled {

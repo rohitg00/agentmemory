@@ -243,6 +243,28 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: expect.stringContaining("expert code reviewer") }]);
   });
 
+  it("takes a forgotten prompt out of a crystal, also when another prompt of the session starts in the same way", async () => {
+    const start = "Please look at the cart page and the checkout flow of the shop, and tell me what is wrong with the totals: ";
+    const line = (minute: number, type: "user" | "assistant", content: unknown) => JSON.stringify({
+      type, uuid: `u${minute}`, sessionId: "sess-alike", timestamp: `2026-04-17T10:0${minute}:00.000Z`, cwd: tmpRoot, message: { role: type, content },
+    });
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const load = async (...lines: string[]) => {
+      writeFileSync(join(tmpRoot, "sess-alike.jsonl"), lines.join("\n") + "\n");
+      await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+      return (await kv.list<{ narrative: string }>(KV.crystals))[0].narrative;
+    };
+    const answer = line(3, "assistant", [{ type: "text", text: "The totals are fine." }]);
+    expect(await load(line(1, "user", `${start}call Ada`), line(2, "user", `${start}add tests`))).toContain("call Ada");
+    expect(await load(answer)).toContain("call Ada");
+    for (const row of await kv.list<{ id: string; narrative: string }>(KV.observations("sess-alike"))) {
+      if (row.narrative.includes("call Ada")) await kv.delete(KV.observations("sess-alike"), row.id);
+    }
+    expect(await load(answer)).toBe("The totals are fine.");
+  });
+
   it("makes the crystal of a transcript without prompts again when the transcript has grown", async () => {
     const said = (minute: number, text: string) => JSON.stringify({
       type: "assistant", uuid: `u${minute}`, sessionId: "sess-silent", timestamp: `2026-04-17T10:0${minute}:00.000Z`, cwd: tmpRoot,
