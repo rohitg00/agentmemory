@@ -143,7 +143,10 @@ describe("file imports", () => {
       const path = file("flag.md", "---\n" + key + "\n---\ncanary");
       expect((await r.invoke("markdown", [path])).output.selected).toBe(0);
     }
-    for (const value of ["private: true\ncanary", "private: [canary\n---\ncanary", "a: &flag false\nprivate: *flag\n---\ncanary"]) {
+    for (const value of [
+      "private: true\ncanary", "private: [canary\n---\ncanary", "a: &flag false\nprivate: *flag\n---\ncanary",
+      '# metadata\n{"private": true}\ncanary', "\n# metadata\nmeta: {private: true}\ncanary",
+    ]) {
       const { code, error } = await r.invoke("markdown", [file("bad.md", "---\n" + value)]);
       expect(code).toBe(1);
       expect(error).not.toContain("canary");
@@ -157,6 +160,15 @@ describe("file imports", () => {
       const path = file("guide.md", title + "\n\nNote: Retry once.\n\nMore.");
       const { output } = await r.invoke("markdown", [path, "--limit", "1", "--dry-run"]);
       expect(output).toMatchObject({ candidates: 2, memories: [{ content: "Note: Retry once." }] });
+    }
+  });
+
+  it("preserves block quotes, list items and indented examples before dividers", async () => {
+    const r = receiver();
+    for (const [line, rule] of [["> Backup", "---"], ["- Backup", "---"], ["    Backup", "---"], ["Backup", "    ---"]]) {
+      const path = file("guide.md", line + "\n" + rule + "\n\nCheck logs.");
+      const { output } = await r.invoke("markdown", [path, "--dry-run"]);
+      expect(output.memories.map((m: Memory) => m.content)).toEqual([line.trim().replace(/^- /, ""), "Check logs."]);
     }
   });
 

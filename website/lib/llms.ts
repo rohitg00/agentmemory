@@ -31,7 +31,7 @@ import { FEED_PATH, POSTS, RESEARCH_CATALOG, longDate, postUrl } from "./researc
 
 const SKILLS = `Run \`${SKILLS_CMD}\` to choose skills for your connected agent. Hermes, OpenClaw, Pi and Oh My Pi already include them through their native connectors.`;
 
-const IMPORTS = `With a [source build](${src.importGuide}), preview one local file offline using \`${importPreview(IMPORT_FILES[0].examples[0])}\`. Replace the format, path and project. Review the filtered text privately with the user. To save approved records to the local server, remove \`--dry-run\`. Configured cloud embeddings can send text to a provider. Use \`--require-on-device\` with a matching server build to restrict indexing during import to keyword search or local embeddings.`;
+const IMPORTS = `With a [source build](${src.importGuide}), preview one local file offline using \`${importPreview(IMPORT_FILES[0].examples[0])}\`. Replace the format, path and project. Review the filtered text privately with the user. Without selection flags, removing \`--dry-run\` saves every candidate. Edit a copy of the file or select a range with \`--offset\` and \`--limit\`. Preview again, then remove only \`--dry-run\` to save that selection. Configured cloud embeddings can send text to a provider. Use \`--require-on-device\` with a matching server build to restrict indexing during import to keyword search or local embeddings.`;
 
 const REPLAY = `[Choose an import path](${src.imports}). Use \`agentmemory import-jsonl\` to replay Claude Code sessions. The file importer copies current memory text from an AgentMemory backup. Restore the backup with authenticated \`POST /agentmemory/import\`.`;
 

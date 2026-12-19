@@ -22,9 +22,13 @@ export function restrictedMetadata(row: Row, restricted: (meta: Row) => boolean)
   return false;
 }
 
-export function filterImportText(text: string): string {
+export function scrubImportText(text: string): string {
   const normalized = text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").normalize("NFC");
-  const result = stripImportData(normalized).trim();
+  return stripImportData(normalized);
+}
+
+export function filterImportText(text: string): string {
+  const result = scrubImportText(text).trim();
   return result.replace(/\[REDACTED(?:_SECRET)?\]/g, "").trim() ? result : "";
 }
 

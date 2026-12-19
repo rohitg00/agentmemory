@@ -7,7 +7,7 @@ import type { Memory } from "../types.js";
 import { knownAgents } from "./connect/index.js";
 import { clean, importCommandEnv, importOptions, importProject, saveMemories, validateTarget } from "./import-common.js";
 import { conversationSources, parseConversation } from "./import-conversations.js";
-import { filterImportText, readImportFile } from "./import-input.js";
+import { filterImportText, readImportFile, scrubImportText } from "./import-input.js";
 import { parseRecords, recordSources } from "./import-records.js";
 
 const notes = ["markdown", "text"];
@@ -64,13 +64,18 @@ function markdownBody(text: string): string {
   const body = text.slice(start[0].length);
   const end = /^(?:---|\.\.\.)[ \t]*(?:\n|$)/m.exec(body);
   const header = body.slice(0, end?.index);
-  if (end && !/^[ \t]*[^#\s]/m.test(header)) return body.slice(end.index + end[0].length);
-  // A leading horizontal rule is also valid Markdown.
+  // A leading divider can precede ordinary Markdown. Never fall back to prose for an ambiguous private header.
+  if (!end) {
+    const firstField = /^[ \t]*[^#\s][^\n]*?:(?:\s|$)/.test(body);
+    const flowMap = /^[ \t]*(?:\[[ \t]*)?\{/m.test(body);
+    const privacyKey = /(?:^|[ \t{,])["']?(?:is[_-]?)?(?:private|sensitive|visibility|hidden|privacy|restricted)["']?[ \t]*:/im.test(body);
+    if (firstField || flowMap || privacyKey) throw new Error("Unclosed Markdown front matter.");
+    return body;
+  }
+  if (!/^[ \t]*[^#\s]/m.test(header)) return body.slice(end.index + end[0].length);
   if (!/^[ \t]*(?:\{|[^#\s][^\n]*?:)/m.test(header)) return body;
   if (/^[ \t]*(?:private|sensitive):(?:true|yes|1)\b/im.test(header)) return "";
-  if (!end && !/^[^\s#][^\n]*?:/.test(body) &&
-      !/^[ \t]*["']?(?:is[_-]?)?(?:private|sensitive|visibility|hidden|privacy|restricted)["']?\s*:/im.test(body)) return body;
-  if (!end || Buffer.byteLength(header) > 65_536) throw new Error("Expected closed Markdown front matter up to 64 KiB.");
+  if (Buffer.byteLength(header) > 65_536) throw new Error("Expected Markdown front matter up to 64 KiB.");
   try {
     const data = parseYaml(header, { maxAliasCount: 0, logLevel: "error" });
     if (privateHeader(data)) return "";
@@ -84,17 +89,17 @@ function parseNotes(input: string, markdown: boolean): string[] {
   let text = input.replace(/\r\n?/g, "\n");
   if (markdown) text = markdownBody(text);
   // Filter before splitting so a private block can cross paragraphs or list items.
-  text = filterImportText(text).replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  text = scrubImportText(text).replace(/<!--[\s\S]*?(?:-->|$)/g, "");
   const records: string[] = [];
   let paragraph: string[] = [];
   let fence = "";
-  let listItem = false;
+  let canUnderline = false;
   const flush = () => {
+    canUnderline = false;
     if (!paragraph.length) return;
     if (records.length >= 100_000) throw new Error("Split notes larger than 100,000 records before importing.");
     records.push(paragraph.join("\n"));
     paragraph = [];
-    listItem = false;
   };
   for (const [raw] of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     const line = raw.trim();
@@ -115,14 +120,17 @@ function parseNotes(input: string, markdown: boolean): string[] {
       paragraph.push(content);
       continue;
     }
-    if (markdown && !listItem && paragraph.length && /^(?:=+|-+)$/.test(line)) {
+    if (markdown && canUnderline && /^ {0,3}(?:=+|-+)[ \t]*\n?$/.test(raw)) {
+      canUnderline = false;
       paragraph = [];
       continue;
     }
     const separator = markdown && /^(?:#{1,6}(?:\s|$)|-{3,}$|\*{3,}$|_{3,}$)/.test(content);
     if (!markdown || bullet || !content || separator) flush();
-    if (bullet) listItem = true;
-    if (content && !separator) paragraph.push(content);
+    if (content && !separator) {
+      if (!paragraph.length) canUnderline = !bullet && !/^(?: {4}| {0,3}[\t>])/.test(raw);
+      paragraph.push(content);
+    }
   }
   flush();
   return records;
