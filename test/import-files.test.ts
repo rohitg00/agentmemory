@@ -154,6 +154,22 @@ describe("file imports", () => {
     expect(r.request).not.toHaveBeenCalled();
   });
 
+  it("distinguishes fenced JSON after a leading divider from private front matter", async () => {
+    const r = receiver();
+    for (const delimiter of ["```", "~~~~"]) {
+      const snippet = delimiter + 'json\n{\n  "region": "west"\n}\n' + delimiter;
+      const filePath = file("example.md", "---\n\n# Deploy\n\n" + snippet + "\n\nUse a queue.");
+      const { output } = await r.invoke("markdown", [filePath, "--dry-run"]);
+      expect(output.memories.map((m: Memory) => m.content)).toEqual([snippet, "Use a queue."]);
+      const divided = file("divided.md", "---\n\n# Deploy\n\n" + snippet + "\n\n---\nUse a queue.");
+      expect((await r.invoke("markdown", [divided, "--dry-run"])).output.memories).toEqual(output.memories.map((m: Memory) =>
+        expect.objectContaining({ id: m.id, content: m.content })));
+      const hidden = file("private.md", '---\n# metadata\n{"private": true}\n' + snippet);
+      expect((await r.invoke("markdown", [hidden])).code).toBe(1);
+    }
+    expect(r.request).not.toHaveBeenCalled();
+  });
+
   it("keeps a divider before prose and excludes underlined Markdown headings", async () => {
     const r = receiver();
     for (const title of ["---\n\n# Deploy", "Deployment\n====", "Deployment\n----"]) {
@@ -170,6 +186,27 @@ describe("file imports", () => {
       const { output } = await r.invoke("markdown", [path, "--dry-run"]);
       expect(output.memories.map((m: Memory) => m.content)).toEqual([line.trim().replace(/^- /, ""), "Check logs."]);
     }
+  });
+
+  it("keeps indented examples separate from a following underlined heading", async () => {
+    const r = receiver();
+    const path = file("guide.md", "    example\n    continuation\nTitle\n===\n\nKeep this private: use a local file.");
+    const { output } = await r.invoke("markdown", [path, "--dry-run"]);
+    expect(output.memories.map((m: Memory) => m.content)).toEqual(["example\ncontinuation", "Keep this private: use a local file."]);
+  });
+
+  it("can bind a save to the exact reviewed selection without storing preview state", async () => {
+    const r = receiver();
+    const path = file("growing.txt", "Initial");
+    const preview = await r.invoke("text", [path, "--dry-run"]);
+    const args = [path, "--expect-preview", preview.output.previewId];
+    expect(preview.output.previewId).toMatch(/^preview_[0-9a-f]+$/);
+    writeFileSync(path, "Initial\nNew turn");
+    expect((await r.invoke("text", args)).error).toContain("changed");
+    expect((await r.invoke("text", [...args, "--limit", "1", "--project", "other"])).code).toBe(1);
+    expect(r.request).not.toHaveBeenCalled();
+    expect((await r.invoke("text", [...args, "--limit", "1"])).output.imported).toBe(1);
+    expect([...r.saved.values()].map(m => m.content)).toEqual(["Initial"]);
   });
 
   it("tags the destination agent, checks isolated receivers before sending and keeps scoped IDs distinct", async () => {

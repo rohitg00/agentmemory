@@ -114,8 +114,7 @@ describe("import entire", () => {
     }
   }, 15_000);
 
-  it("preserves long project names when previewing Entire checkpoints", async () => {
-    const project = "p".repeat(257);
+  it.each(["p".repeat(257), "token=refresh"])("preserves existing Entire project labels", async project => {
     const f = fixture();
     expect(await f.invoke(["--project", project, "--dry-run", "--json"])).toBe(0);
     expect(JSON.parse(f.log.mock.calls[0][0])).toMatchObject({ project, memories: [{ project }] });

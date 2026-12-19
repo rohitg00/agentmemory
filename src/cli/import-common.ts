@@ -1,4 +1,4 @@
-import { stripImportData } from "../functions/privacy.js";
+import { stripImportData, stripPrivateData } from "../functions/privacy.js";
 import { resolveProject } from "../hooks/_project.js";
 import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
 import type { Memory } from "../types.js";
@@ -46,7 +46,9 @@ export function validateTarget(base: string, dryRun: boolean, portValues?: strin
 
 export function importProject(name: string | undefined, env: NodeJS.ProcessEnv): string {
   const project = (name ?? resolveProject(undefined, env)).trim();
-  if (!project || clean(project) !== project) throw new Error("Specify a valid --project name.");
+  if (!project || /[\x00-\x1f\x7f-\x9f]/.test(project) || stripPrivateData(project) !== project) {
+    throw new Error("Specify a valid --project name.");
+  }
   return project;
 }
 

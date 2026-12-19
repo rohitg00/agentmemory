@@ -34,6 +34,8 @@ agentmemory import json memories.json --project payments --dry-run --json
 
 Expect one candidate, one duplicate, one omitted record and zero writes. Check the actual text in `memories`. A preview cannot tell you which memories are already on the server.
 
+If the file might change, copy the `previewId` from the reviewed output and add `--expect-preview ID` to the save command, replacing `ID` with the copied value. The CLI checks the source, project, destination agent and ordered selection before contacting the server. A different selection stops the save. Without this flag, each invocation uses the current file.
+
 To save it, start `agentmemory` in another terminal. Run the following in the same directory as your file.
 
 ```sh

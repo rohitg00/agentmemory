@@ -31,6 +31,7 @@ export const IMPORT_HELP = `Usage: agentmemory import <source> <file> [options]
   --project NAME       Override the current project
   --offset N           Skip N unique candidates (default 0)
   --limit N            Select up to N candidates (default all)
+  --expect-preview ID  Stop before saving if the reviewed selection changed
   --require-on-device  Only save with keyword search or local embeddings
   --port N             Local AgentMemory REST port
   --instance N         Local AgentMemory instance
@@ -65,10 +66,13 @@ function markdownBody(text: string): string {
   const end = /^(?:---|\.\.\.)[ \t]*(?:\n|$)/m.exec(body);
   const header = body.slice(0, end?.index);
   // A leading divider can precede ordinary Markdown. Never fall back to prose for an ambiguous private header.
+  const fence = /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:`{3,}[^`\n]*$|~{3,})/m.exec(header);
+  const prefix = fence ? header.slice(0, fence.index) : header;
+  if (fence && !/^[ \t]*[^#\s]/m.test(prefix)) return body;
   if (!end) {
-    const firstField = /^[ \t]*[^#\s][^\n]*?:(?:\s|$)/.test(body);
-    const flowMap = /^[ \t]*(?:\[[ \t]*)?\{/m.test(body);
-    const privacyKey = /(?:^|[ \t{,])["']?(?:is[_-]?)?(?:private|sensitive|visibility|hidden|privacy|restricted)["']?[ \t]*:/im.test(body);
+    const firstField = /^[ \t]*[^#\s][^\n]*?:(?:\s|$)/.test(prefix);
+    const flowMap = /^[ \t]*(?:\[[ \t]*)?\{/m.test(prefix);
+    const privacyKey = /(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)["']?(?:is[_-]?)?(?:private|sensitive|visibility|hidden|privacy|restricted)["']?[ \t]*:/im.test(prefix);
     if (firstField || flowMap || privacyKey) throw new Error("Unclosed Markdown front matter.");
     return body;
   }
@@ -94,8 +98,10 @@ function parseNotes(input: string, markdown: boolean): string[] {
   let paragraph: string[] = [];
   let fence = "";
   let canUnderline = false;
+  let indented = false;
   const flush = () => {
     canUnderline = false;
+    indented = false;
     if (!paragraph.length) return;
     if (records.length >= 100_000) throw new Error("Split notes larger than 100,000 records before importing.");
     records.push(paragraph.join("\n"));
@@ -111,6 +117,8 @@ function parseNotes(input: string, markdown: boolean): string[] {
       }
       continue;
     }
+    const codeIndent = markdown && /^(?: {4}| {0,3}\t)/.test(raw);
+    if (indented && !codeIndent) flush();
     const bullet = markdown && /^(?:[-*+]|\d+[.)])\s+/.exec(line);
     const content = bullet ? line.slice(bullet[0].length) : line;
     const opening = markdown && /^(`{3,}|~{3,})/.exec(content);
@@ -128,7 +136,10 @@ function parseNotes(input: string, markdown: boolean): string[] {
     const separator = markdown && /^(?:#{1,6}(?:\s|$)|-{3,}$|\*{3,}$|_{3,}$)/.test(content);
     if (!markdown || bullet || !content || separator) flush();
     if (content && !separator) {
-      if (!paragraph.length) canUnderline = !bullet && !/^(?: {4}| {0,3}[\t>])/.test(raw);
+      if (!paragraph.length) {
+        indented = codeIndent && !bullet;
+        canUnderline = !bullet && !indented && !line.startsWith(">");
+      }
       paragraph.push(content);
     }
   }
@@ -210,7 +221,7 @@ export async function runFileImport({
     }
     const { values, positionals, tokens } = parseArgs({
       args, allowPositionals: true, tokens: true,
-      options: { ...importOptions, file: { type: "string" }, offset: { type: "string" } },
+      options: { ...importOptions, file: { type: "string" }, offset: { type: "string" }, "expect-preview": { type: "string" } },
     });
     const flags = tokens.flatMap(t => t.kind === "option" ? [t.name] : []);
     if (new Set(flags).size !== flags.length) throw new Error("Specify each option only once.");
@@ -223,6 +234,7 @@ export async function runFileImport({
     const offset = integer(values.offset, 0, "--offset") ?? 0;
     const limit = integer(values.limit, 1, "--limit");
     const project = importProject(values.project, importCommandEnv(shellEnv));
+    if (clean(project) !== project) throw new Error("Specify a valid --project name.");
     if (project.length > 256) throw new Error("File import project names are limited to 256 characters.");
     const agentId = getAgentId();
     if (agentId && (agentId === "*" || clean(agentId) !== agentId)) throw new Error("Specify a valid AGENT_ID.");
@@ -231,14 +243,19 @@ export async function runFileImport({
     const records = parseSource(source, path, input);
     const { memories: all, duplicates, omitted } = prepare(records, source, project, now, agentId);
     const memories = all.slice(offset, limit === undefined ? undefined : offset + limit);
+    const previewId = fingerprintId("preview", JSON.stringify([source, project, agentId, memories.map(m => m.id)]));
+    if (values["expect-preview"] !== undefined && values["expect-preview"] !== previewId) {
+      throw new Error("The selected memories changed. Run --dry-run again before saving. No memories sent.");
+    }
     const { imported, skipped } = dryRun || !memories.length ? { imported: 0, skipped: 0 }
       : await saveMemories(base, secret, memories, now, request, !!values["require-on-device"], true);
     if (values.json) {
       log(JSON.stringify({ source, project, agentId, dryRun, candidates: all.length, selected: memories.length,
-        duplicates, omitted, imported, skipped, ...(dryRun ? { memories } : {}) }));
+        duplicates, omitted, imported, skipped, ...(dryRun ? { memories, previewId } : {}) }));
     } else {
       if (dryRun) memories.forEach((memory, i) => log("[" + (offset + i + 1) + "] " + memory.content + "\n"));
       const summary = dryRun ? "preview only, nothing written" : imported + " saved, " + skipped + " already present";
+      if (dryRun) log("To verify the selection on save, add --expect-preview " + previewId);
       log(project + (agentId ? " (" + agentId + ")" : "") + ": " + memories.length + " of " + all.length + " selected, " + duplicates +
         " duplicates, " + omitted + " empty or redacted. " + summary + ".");
     }

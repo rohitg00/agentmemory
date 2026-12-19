@@ -581,7 +581,7 @@ agentmemory import markdown MEMORY.md --project shop --dry-run
 | [Claude Code session playback](#session-replay) | `import-jsonl` to populate Replay |
 | [Full AgentMemory restore](docs/reliability/state-storage.md#moving-between-backends) | Send the versioned export to authenticated `POST /agentmemory/import` |
 
-File previews run offline. Review the filtered text privately. Start a trusted local server from the same build, check `agentmemory status` and remove `--dry-run` to save. A configured cloud embedding provider can receive filtered text. Add `--require-on-device` for local indexing during import.
+File previews run offline. Review the filtered text privately. To prevent a changing file from adding unreviewed memories, pass `--expect-preview ID` when saving, using the `previewId` from the JSON preview. Start a trusted local server from the same build, check `agentmemory status` and remove `--dry-run` to save. A configured cloud embedding provider can receive filtered text. Add `--require-on-device` for local indexing during import.
 
 Repeated file imports skip identical filtered text in the same project and agent scope, even across formats. For isolated servers, set a matching `AGENT_ID` before previewing. Conversation imports save user messages as memories. Check old questions before saving them. See the [import guide](docs/import.md) for supported files, selection and retries.
 
