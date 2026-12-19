@@ -2559,7 +2559,9 @@
       var raw = String(session.firstPrompt || summaryText(session.summary));
       var wrapped = session.firstPrompt && /^\s*(?:\[Image #\d+\]|<(?:task-notification|pasted_content)(?:\s|>))/i.test(raw);
       var text = wrapped ? truncate(sessionPreview(session), 600) : raw;
-      return '<div class="' + className + '">' + esc(text) + '</div>' +
+      // The heading above already says a short prompt in full.
+      var repeats = text.replace(/\s+/g, ' ').trim() === sessionTitle(session);
+      return (repeats ? '' : '<div class="' + className + '">' + esc(text) + '</div>') +
         (wrapped ? '<details class="original-prompt"><summary>' + esc(label) + '</summary><pre class="obs-code">' + esc(raw) + '</pre></details>' : '');
     }
 
