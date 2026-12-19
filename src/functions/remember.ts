@@ -1,6 +1,6 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
-import { detachForgottenSources } from "./graph.js";
+import { deferForgetScan, detachForgottenSources, pendingGraphCleanup } from "./graph.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import type { Memory, Session, PendingForget } from "../types.js";
 import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
@@ -376,6 +376,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             if (!found.length) return;
             // Persist intent first. Recovery only detaches records actually deleted.
             await kv.set(KV.pendingForget, sessionId, { sessionId, ids: found });
+            pendingGraphCleanup.add(sessionId);
             for (const id of found) await attempt(id, () => forgetObservation(sessionId, id));
             await finishSelectiveForget(kv, sessionId);
           });
@@ -483,14 +484,29 @@ async function finishSelectiveForget(kv: StateKV, sessionId: string) {
     await kv.set(KV.sessions, sessionId, { ...session, observationCount: kept.length });
   }
   if (removed.size) {
-    await detachForgottenSources(kv, removed);
-    if (session && await kv.get(KV.summaries, sessionId)) await requestSummaryRefresh(kv, sessionId);
+    await detachForgottenSources(kv, removed, sessionId);
+    if (!kept.length) {
+      await kv.delete(KV.summaries, sessionId);
+      await kv.delete(KV.summaryRepairs, sessionId);
+    } else if (session && await kv.get(KV.summaries, sessionId)) {
+      await requestSummaryRefresh(kv, sessionId);
+    }
   }
   await kv.delete(KV.pendingForget, sessionId);
+  pendingGraphCleanup.delete(sessionId);
 }
 
 export async function resumeSelectiveForget(kv: StateKV) {
-  for (const { sessionId } of await collectAll<PendingForget>(kv, KV.pendingForget)) {
+  let intents: PendingForget[];
+  try {
+    intents = await collectAll<PendingForget>(kv, KV.pendingForget);
+  } catch (error) {
+    deferForgetScan();
+    logger.warn("Selective forget scan deferred", { error: String(error) });
+    return;
+  }
+  for (const item of intents) pendingGraphCleanup.add(item.sessionId);
+  for (const { sessionId } of intents) {
     try {
       await withKeyedLock(`obs:${sessionId}`, () => finishSelectiveForget(kv, sessionId));
     } catch (error) {

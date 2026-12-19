@@ -1,3 +1,4 @@
+import { invalidateGraphWork } from "./graph.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import { execFile } from "node:child_process";
@@ -224,6 +225,7 @@ export function registerSnapshotFunction(
           for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
             await withKeyedLock(`obs:${sessionId}`, async () => {
               for (const observation of observations) {
+                invalidateGraphWork(observation.id);
                 await kv.set(KV.observations(sessionId), observation.id, observation);
                 getSearchIndex().remove(observation.id);
                 vectorIndexRemove(observation.id);
