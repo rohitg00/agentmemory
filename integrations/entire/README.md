@@ -16,7 +16,9 @@ The preview covers the latest 10 checkpoints Entire lists for this repository. R
 
 **Check where checkpoint text goes.** The CLI sends the import to a loopback AgentMemory server. If that server uses cloud embeddings, it can send filtered titles, concepts and content to the configured provider for indexing. Cloud embeddings are off by default.
 
-To keep indexing on your machine, leave `EMBEDDING_PROVIDER` unset on the receiving server for keyword search, or set `EMBEDDING_PROVIDER=local` for on-device embeddings. Start `agentmemory` in a second terminal or restart the server after changing its configuration. Run `agentmemory status` against the same instance to check its embedding mode.
+To keep indexing on your machine, leave `EMBEDDING_PROVIDER` unset on the receiving server for keyword search, or set `EMBEDDING_PROVIDER=local` for on-device embeddings. Start `agentmemory` in a second terminal or restart the server after changing its configuration. Run `agentmemory status` against the same instance to check its embedding mode. If the mode is unknown, check the server address and credentials before continuing.
+
+Use a local server you trust. Before sending checkpoint text, the importer checks that the listener identifies itself as AgentMemory and that the local credential can read the embedding configuration. These checks catch a wrong port or a denied request. They cannot authenticate a malicious service pretending to be AgentMemory.
 
 If you usually connect to a remote `AGENTMEMORY_URL`, select a local server explicitly with `--port 3111` or a numbered instance such as `--instance 1`. Use the same option for `status`. When switching from a remote profile, these commands use credentials paired with the selected local URL or fall back to the stored local secret. Both flags target `http://localhost:<port>`. A credential for `127.0.0.1` or `[::1]` stays with that address. To select a specific address, set `AGENTMEMORY_URL` and its matching `AGENTMEMORY_SECRET` together in your shell and omit both flags.
 

@@ -40,12 +40,17 @@ function fixture(checkpoint = JSON.stringify(detail), history = commit) {
   });
   const request = vi.fn(async (_url: string | Request | URL, _init?: RequestInit) =>
     Response.json({ success: true, memories: 1, skipped: 0 }));
+  const probe = vi.fn(async (url: string | Request | URL, _init?: RequestInit) =>
+    String(url).endsWith("/livez")
+      ? Response.json({ status: "ok", service: "agentmemory" })
+      : Response.json({ flags: [], embeddingProvider: "none" }));
   const log = vi.fn();
   const error = vi.fn();
-  const invoke = (args: string[], url = base) => runEntireImport({
-    base: url, args, secret: "synthetic-credential", run, request, log, error,
+  const invoke = (args: string[], url = base, secret = "synthetic-credential") => runEntireImport({
+    base: url, args, secret, run, log, error,
+    request: (url, init) => init?.method === "POST" ? request(url, init) : probe(url, init),
   });
-  return { run, request, invoke, log, error };
+  return { run, request, probe, invoke, log, error };
 }
 
 describe("import entire", () => {
@@ -120,6 +125,7 @@ describe("import entire", () => {
     const f = fixture();
     expect(await f.invoke(["--dry-run", "--json"])).toBe(0);
     expect(f.request).not.toHaveBeenCalled();
+    expect(f.probe).not.toHaveBeenCalled();
     expect(f.run).toHaveBeenCalledWith("entire", ["checkpoint", "explain", "--json", "--limit", "10"]);
     expect(f.run).toHaveBeenCalledWith("entire", ["checkpoint", "explain", "--checkpoint", id, "--json"]);
     const output = f.log.mock.calls[0][0];
@@ -133,6 +139,44 @@ describe("import entire", () => {
     });
     expect(output).toContain(id);
     expect(output).not.toMatch(/canary|synthetic-credential/);
+  });
+
+  it("requires a local credential before contacting a listener", async () => {
+    const f = fixture();
+    expect(await f.invoke([], base, "")).toBe(1);
+    expect(f.probe).not.toHaveBeenCalled();
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  it("does not send a credential or content to an unrelated listener", async () => {
+    const f = fixture();
+    f.probe.mockResolvedValueOnce(Response.json({ status: "ok", service: "other" }));
+    expect(await f.invoke([])).toBe(1);
+    expect(f.probe).toHaveBeenCalledTimes(1);
+    const [url, init] = f.probe.mock.calls[0];
+    expect(url).toBe(base + "/agentmemory/livez");
+    expect(init?.redirect).toBe("error");
+    expect(new Headers(init?.headers).has("authorization")).toBe(false);
+    expect(init?.body).toBeUndefined();
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    Response.json({ error: "server-canary" }, { status: 401 }),
+    Response.json({ flags: [] }),
+    Response.redirect("https://example.invalid"),
+  ])("withholds checkpoint text when configuration cannot be verified (%#)", async response => {
+    const f = fixture();
+    f.probe.mockResolvedValueOnce(Response.json({ status: "ok", service: "agentmemory" }))
+      .mockResolvedValueOnce(response);
+    expect(await f.invoke([])).toBe(1);
+    const [url, init] = f.probe.mock.calls[1];
+    expect(url).toBe(base + "/agentmemory/config/flags");
+    expect(init?.redirect).toBe("error");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer synthetic-credential");
+    expect(init?.body).toBeUndefined();
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.error.mock.calls[0][0]).not.toMatch(/canary|synthetic-credential|already be saved/);
   });
 
   it("imports one checkpoint with authentication and a stable ID so a repeat can be skipped", async () => {

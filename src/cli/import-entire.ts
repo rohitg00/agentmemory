@@ -7,6 +7,7 @@ import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
 import { fingerprintId } from "../state/schema.js";
 import type { Memory } from "../types.js";
 import { VERSION } from "../version.js";
+import { embeddingStatusLabel } from "./embedding-status.js";
 
 export const ENTIRE_IMPORT_HELP = `Usage: agentmemory import entire [options]
        entire agentmemory [options]
@@ -161,12 +162,33 @@ async function readMemory(
 const unconfirmedImport = "Import not confirmed. Some checkpoints may already be saved. " +
   "Check Memories before retrying the same checkpoint IDs and project.";
 
+async function checkReceiver(base: string, secret: string | undefined, request: typeof fetch) {
+  if (!secret) throw new Error("No local AgentMemory credential. Check the selected server and its credentials.");
+  const headers = { Authorization: "Bearer " + secret };
+  const signal = AbortSignal.timeout(5000);
+  try {
+    const live = await request(base + "/agentmemory/livez", { redirect: "error", signal });
+    const worker = live.ok && await live.json();
+    if (worker?.service === "agentmemory" && worker.status === "ok") {
+      const config = await request(base + "/agentmemory/config/flags", { headers, redirect: "error", signal });
+      const body = config.ok && await config.json();
+      if (Array.isArray(body?.flags) && !body.error && embeddingStatusLabel(body.embeddingProvider) !== undefined) {
+        return headers;
+      }
+    }
+  } catch {
+    // A failed probe never sent checkpoint text. Keep server diagnostics out of CLI output.
+  }
+  throw new Error("Could not verify the local AgentMemory server and embedding mode. Check status and credentials. No checkpoints sent.");
+}
+
 async function save(base: string, secret: string | undefined, memories: Memory[], exportedAt: string, request: typeof fetch) {
+  const headers = await checkReceiver(base, secret, request);
   let response: Response;
   try {
     response = await request(base + "/agentmemory/import", {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
-      headers: { "Content-Type": "application/json", ...(secret ? { Authorization: "Bearer " + secret } : {}) },
+      headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
         strategy: "skip",
         exportData: { version: VERSION, exportedAt, sessions: [], observations: {}, summaries: [], memories },

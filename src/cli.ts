@@ -1899,6 +1899,7 @@ async function apiFetch<T = unknown>(base: string, path: string, timeoutMs = 500
       signal: AbortSignal.timeout(timeoutMs),
       headers,
     });
+    if (path === "config/flags" && !res.ok) return null;
     return (await res.json()) as T;
   } catch {
     return null;
@@ -2054,11 +2055,12 @@ async function runStatus() {
       lines.push(`  Injected:     ~${estInjectedTokens.toLocaleString()} tokens`);
     }
 
-    if (flagsRes) {
+    if (Array.isArray(flagsRes?.flags) && !flagsRes.error) {
       const provider = flagsRes.provider === "llm" ? pc.green("✓ llm") : pc.yellow("✗ noop (LLM features off)");
       const embedding = embeddingStatusLabel(flagsRes.embeddingProvider);
-      const embed = embedding ? pc.green(`✓ ${embedding}`) : pc.dim("bm25-only");
-      const flagRows = (flagsRes.flags || []).map((f: { key: string; enabled: boolean; label: string }) =>
+      const embed = embedding === undefined ? pc.yellow("unknown")
+        : embedding === null ? pc.dim("bm25-only") : pc.green(`✓ ${embedding}`);
+      const flagRows = flagsRes.flags.map((f: { key: string; enabled: boolean; label: string }) =>
         `  ${f.enabled ? pc.green("✓") : pc.dim("✗")} ${pc.bold(f.key.padEnd(32))} ${f.label}`
       );
       lines.push("");
@@ -2068,6 +2070,8 @@ async function runStatus() {
       if (typeof flagsRes.embeddingHint === "string") lines.push(pc.yellow(`  ${flagsRes.embeddingHint}`));
       lines.push(`Flags:`);
       flagRows.forEach((r: string) => lines.push(r));
+    } else {
+      lines.push("", `Embeddings:   ${pc.yellow("unknown (configuration unavailable)")}`);
     }
 
     if (followupRes && Number.isFinite(followupRes.agentInitiatedSearches)) {
@@ -2436,7 +2440,7 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
   );
   optional(
     "Embedding provider",
-    embeddingStatusLabel(flags.embeddingProvider) !== null,
+    typeof embeddingStatusLabel(flags.embeddingProvider) === "string",
     typeof flags.embeddingHint === "string"
       ? flags.embeddingHint
       : "Search matches words only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini or openrouter with that provider's key",
