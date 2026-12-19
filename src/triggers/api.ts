@@ -1250,6 +1250,7 @@ export function registerApiTriggers(
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
           titleAt: title ? undefined : existing?.titleAt,
+          agentTitleAt: title ? undefined : existing?.agentTitleAt,
           fallbackTitle: existing?.fallbackTitle,
           firstPrompt: freshSession.firstPrompt ?? existing?.firstPrompt,
           firstPromptAt: title ? undefined : existing?.firstPromptAt,

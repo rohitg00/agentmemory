@@ -260,19 +260,22 @@ describe("KV.sessions concurrent mutation races (finding 3)", () => {
     expect(finalSession.status).toBe("active");
   });
 
-  it("api::session::start keeps the title of a resumed session and ignores a placeholder title", async () => {
+  it.each(["titleAt", "agentTitleAt"])("api::session::start keeps the title of a resumed session and its %s over a placeholder, and neither over a real title", async (field) => {
     const kv = mockKV();
     const sdk = mockSdk();
     registerApiTriggers(sdk as never, kv as never);
     sdk.fns.set("mem::context", async () => ({ context: "" }));
+    const start = (title: string) => sdk.trigger("api::session::start", { body: { sessionId: "ses_resumed", project: "/repo", cwd: "/repo", title } });
+    const stored = () => kv.store.get(KV.sessions)?.get("ses_resumed");
     const row = {
-      title: "fix the cart total", titleAt: "2026-12-19T10:04:00.000Z", fallbackTitle: "Edited cart.ts",
+      title: "fix the cart total", [field]: "2026-12-19T10:04:00.000Z", fallbackTitle: "Edited cart.ts",
       firstPrompt: "status?", firstPromptAt: "2026-12-19T10:02:00.000Z", forgottenAt: "2026-12-19T10:06:00.000Z",
     };
     await kv.set(KV.sessions, "ses_resumed", { id: "ses_resumed", project: "/repo", cwd: "/repo", startedAt: "2026-12-19T10:00:00.000Z", status: "completed", observationCount: 3, ...row });
-    await sdk.trigger("api::session::start", {
-      body: { sessionId: "ses_resumed", project: "/repo", cwd: "/repo", title: "New session - 2026-12-19T10:00:00.000Z" },
-    });
-    expect(kv.store.get(KV.sessions)?.get("ses_resumed")).toMatchObject(row);
+    await start("New session - 2026-12-19T10:00:00.000Z");
+    expect(stored()).toMatchObject(row);
+    await start("fix the parser");
+    expect(stored()).toMatchObject({ title: "fix the parser" });
+    expect(stored()).not.toHaveProperty(field);
   });
 });

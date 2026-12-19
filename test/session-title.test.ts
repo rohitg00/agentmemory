@@ -288,6 +288,49 @@ async function store(rows: Record<string, (CompressedObservation | RawObservatio
   return kv;
 }
 
+// Live capture that keeps at most `cap` observations.
+function capture(kv: StateKV, cap?: number) {
+  const sdk = mockSdk();
+  registerObserveFunction(sdk as never, kv, undefined, cap);
+  const send = (hookType: string) => async (text: string, timestamp: string): Promise<string> => {
+    const result = await sdk.trigger("mem::observe", { sessionId: "s1", project: "app", cwd: "/src/app", hookType, timestamp, data: { title: text, prompt: text } });
+    return (result as { observationId: string }).observationId;
+  };
+  return { rename: send("session_updated"), ask: send("prompt_submit") };
+}
+
+describe("a session that its agent renames", () => {
+  const at = (minute: number): string => `2026-12-19T10:0${minute}:00.000Z`;
+  const read = (kv: StateKV) => kv.get<Session>(KV.sessions, "s1");
+
+  it("keeps the newest name after a full session has dropped the event that gave it", async () => {
+    const kv = mockKV() as unknown as StateKV;
+    const { rename, ask } = capture(kv, 1);
+    for (const [newest, sent] of [["Fix cart tax rounding", at(2)], ["Cart tax", at(5)]] as const) {
+      await rename(newest, sent);
+      await ask("status?", at(8));
+      expect(JSON.stringify(await kv.list(KV.observations("s1")))).not.toContain(newest);
+      await rename("Greeting", at(1));
+      expect(await read(kv)).toMatchObject({ title: newest, agentTitleAt: sent });
+    }
+  });
+
+  it.each([
+    ["is older", at(2), at(3), "Cart"],
+    ["is newer", at(4), at(3), "Greeting"],
+    ["has the same time", at(3), at(3), "Greeting"],
+    ["is older in another time zone", "2026-12-19T12:02:00+02:00", at(3), "Cart"],
+    ["meets a name without a time", at(2), undefined, "Greeting"],
+    ["has a time that cannot be read", "yesterday", at(3), "Cart"],
+    ["meets a name whose time cannot be read", at(2), "yesterday", "Greeting"],
+    ["cannot be compared at all", "today", "yesterday", "Greeting"],
+  ])("goes by the time of a name that %s", async (_, sent, agentTitleAt, title) => {
+    const kv = await store({ s1: [] }, { title: "Cart", agentTitleAt });
+    await capture(kv).rename("Greeting", sent);
+    expect(await read(kv)).toMatchObject({ title, agentTitleAt: title === "Cart" ? agentTitleAt : sent });
+  });
+});
+
 describe("sessions recorded before titles existed", () => {
   const at = (minute: number): string => `2026-12-19T10:0${minute}:00.000Z`;
   const read = (kv: StateKV, id = "s1") => kv.get<Session>(KV.sessions, id);
@@ -338,9 +381,10 @@ describe("sessions recorded before titles existed", () => {
     await kv.set(KV.sessions, "start", session({ id: "start", firstPrompt: "Cart tax", summary: "Cart tax" }));
     await kv.set(KV.observations("start"), asked.id, asked);
     expect(await nameOlderSessions(kv)).toBe(3);
-    for (const id of ["event", "raw", "start"]) {
-      expect((await read(kv, id))?.title, id).toBe("Cart tax");
+    for (const [id, agentTitleAt] of [["event", at(4)], ["raw", at(4)], ["start", undefined]]) {
+      expect(await read(kv, id), id).toMatchObject({ title: "Cart tax" });
       expect((await read(kv, id))?.titleAt, id).toBeUndefined();
+      expect((await read(kv, id))?.agentTitleAt, id).toBe(agentTitleAt);
     }
   });
 
@@ -579,8 +623,9 @@ describe("a session after one of its observations is forgotten", () => {
   describe("when the delete reports an error", () => {
     const words = { title: "call Ada on 555-0100", titleAt: at(0), firstPrompt: "call Ada on 555-0100", firstPromptAt: at(0) };
 
-    async function failing(fail: (kv: StateKV, remove: () => Promise<void>) => Promise<void>) {
-      const kv = await store({ s1: [prompt("call Ada on 555-0100", at(0)), prompt("add a cart page", at(2))] }, words);
+    async function failing(fail: (kv: StateKV, remove: () => Promise<void>) => Promise<void>, over: Partial<Session> = words) {
+      const row = over.agentTitleAt ? { ...renamed("call Ada on 555-0100", at(0)), id: at(0) } : prompt("call Ada on 555-0100", at(0));
+      const kv = await store({ s1: [row, prompt("add a cart page", at(2))] }, over);
       const remove = kv.delete.bind(kv);
       kv.delete = async (scope: string, key: string) => {
         if (scope !== KV.observations("s1")) return remove(scope, key);
@@ -592,13 +637,17 @@ describe("a session after one of its observations is forgotten", () => {
       return { kv, result };
     }
 
-    it("keeps its text while the observation is still there, and loses it with the next try", async () => {
-      const { kv, result } = await failing(async () => {});
+    it.each([
+      ["a prompt", words],
+      ["the agent", { title: "call Ada on 555-0100", agentTitleAt: at(0) }],
+    ])("keeps its text while the observation is still there, and loses it with the next try, when %s gave it", async (_, over) => {
+      const { kv, result } = await failing(async () => {}, over);
       expect(result).toMatchObject({ success: false, deleted: 0, failed: 1 });
-      expect(await read(kv)).toMatchObject(words);
+      expect(await read(kv)).toMatchObject(over);
       expect((await read(kv))?.forgottenAt).toBeUndefined();
       expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
       expect(await read(kv)).toMatchObject({ title: "add a cart page", titleAt: at(2) });
+      expect((await read(kv))?.agentTitleAt).toBeUndefined();
     });
 
     it("keeps its text when only the reply to the change of the session got lost", async () => {
@@ -641,13 +690,14 @@ describe("a session after one of its observations is forgotten", () => {
   });
 
   it("loses a name the agent gave it in the forgotten event, but none that came from elsewhere", async () => {
-    const agent = await store({ s1: [renamed("Call Ada", at(4)), renamed("Cart tax", at(3)), renamed("Cart", at(1)), prompt("add a cart page", at(2))] }, { title: "Call Ada" });
+    const agent = await store({ s1: [renamed("Call Ada", at(4)), renamed("Cart tax", at(3)), renamed("Cart", at(1)), prompt("add a cart page", at(2))] }, { title: "Call Ada", agentTitleAt: at(4) });
     await forget(agent, "Call Ada");
-    expect(await read(agent)).toMatchObject({ title: "Cart tax" });
+    expect(await read(agent)).toMatchObject({ title: "Cart tax", agentTitleAt: at(3) });
     expect((await read(agent))?.titleAt).toBeUndefined();
     await forget(agent, "Cart tax");
     await forget(agent, "Cart");
     expect(await read(agent)).toMatchObject({ title: "add a cart page", titleAt: at(2) });
+    expect((await read(agent))?.agentTitleAt).toBeUndefined();
 
     const dropped = { title: "fix the login redirect", titleAt: at(0), firstPrompt: "fix the login redirect" };
     const kept = await store({ s1: [observation({ id: "tool" }), prompt("pull the latest main", at(5))] }, dropped);
@@ -658,12 +708,7 @@ describe("a session after one of its observations is forgotten", () => {
 
   it("keeps the agent's newest name when an older one arrives late, until that event is forgotten", async () => {
     const kv = mockKV() as unknown as StateKV;
-    const sdk = mockSdk();
-    registerObserveFunction(sdk as never, kv);
-    const rename = async (name: string, timestamp: string): Promise<string> => {
-      const result = await sdk.trigger("mem::observe", { sessionId: "s1", project: "app", cwd: "/src/app", hookType: "session_updated", timestamp, data: { title: name } });
-      return (result as { observationId: string }).observationId;
-    };
+    const { rename } = capture(kv);
     await kv.set(KV.observations("s1"), at(9), prompt("status?", at(9)));
     await rename("Cart", at(1));
     const newest = await rename("Fix cart tax rounding", at(4));
@@ -680,6 +725,20 @@ describe("a session after one of its observations is forgotten", () => {
     const kv = await store({ s1: [event, prompt("add a cart page", at(2))] }, { title: "Call Ada" });
     await forget(kv, "event");
     expect(await read(kv)).toMatchObject({ title: "add a cart page", titleAt: at(2) });
+  });
+
+  it("goes by the time of an event that no longer holds its name", async () => {
+    const named = { title: "Call Ada", agentTitleAt: at(3) };
+    const agent = { channel: "agent" as const, capturedAt: at(0) };
+    for (const over of [{ title: "session_updated" }, { facts: ["The session was renamed"], origin: agent }]) {
+      const event = (minute: number) => observation({ ...over, id: at(minute), timestamp: at(minute) });
+      const kv = await store({ s1: [event(1), event(3), prompt("add a cart page", at(2))] }, named);
+      await forget(kv, at(1));
+      expect(await read(kv)).toMatchObject(named);
+      await forget(kv, at(3));
+      expect(await read(kv)).toMatchObject({ title: "add a cart page", titleAt: at(2) });
+      expect((await read(kv))?.agentTitleAt).toBeUndefined();
+    }
   });
 
   it("keeps the title that the agent sent at the start, unless the forgotten prompt says the same", async () => {

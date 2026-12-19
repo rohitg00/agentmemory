@@ -62,7 +62,7 @@ function isCompressedObservation(
 }
 
 // Recovery names a session that has no title yet. That is no new activity.
-function sessionRevision({ title: _title, titleAt: _titleAt, fallbackTitle: _fallbackTitle, ...rest }: Session): string {
+function sessionRevision({ title: _title, titleAt: _titleAt, agentTitleAt: _agentTitleAt, fallbackTitle: _fallbackTitle, ...rest }: Session): string {
   return JSON.stringify(rest);
 }
 

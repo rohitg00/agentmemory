@@ -180,7 +180,7 @@ describe("observe implicit session create", () => {
     await send("session_updated", 6, { title: "New session - 2026-12-19T10:00:00.000Z" });
     expect(session().title).toBe("open the cart page first");
     await send("session_updated", 7, { title: "Cart tax and totals" });
-    expect(session().title).toBe("Cart tax and totals");
+    expect(session()).toMatchObject({ title: "Cart tax and totals", agentTitleAt: "2026-12-19T10:07:00.000Z" });
     expect(session().titleAt).toBeUndefined();
     await send("prompt_submit", 8, { prompt: "fix the checkout page" });
     expect(session().title).toBe("Cart tax and totals");

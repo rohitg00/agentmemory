@@ -193,6 +193,7 @@ describe("mem::evict stale sessions", () => {
   it.each([
     ["a prompt", "title", { type: "conversation", title: "prompt_submit", narrative: "fix the login redirect", facts: [] }],
     ["an edit", "fallbackTitle", { type: "file_edit", title: "Edit", facts: [] }],
+    ["an event of its agent", "agentTitleAt", { type: "other", title: "session_updated", facts: [], source: { hookType: "session_updated" as never, originalBytes: 1, truncated: false, payload: { title: "Login redirect" } } }],
   ] as const)("deletes a stale session that its own stop event first names after %s", async (_, field, over) => {
     const sessionId = "ses_unnamed";
     const kv = mockKV(storeForObservations(sessionId, [{ ...makeObservation(sessionId), ...over }]));

@@ -46,7 +46,7 @@ export const UNTYPED_PROMPT = "jsonl-untyped";
 // What OpenCode calls a session until it has named it.
 const PLACEHOLDER = /^(?:New|Child) session - \d{4}-\d{2}-\d{2}T/;
 
-type Titled = Pick<Session, "title" | "titleAt" | "fallbackTitle" | "firstPrompt" | "firstPromptAt">;
+type Titled = Pick<Session, "title" | "titleAt" | "agentTitleAt" | "fallbackTitle" | "firstPrompt" | "firstPromptAt">;
 
 function fromHarness(text: string): boolean {
   return HARNESS_TEXT.test(text) || UNMARKED_HARNESS_TEXT.test(text);
@@ -187,6 +187,12 @@ export function takeFromPrompt(session: Titled, prompt: string, at: string): Tit
   return { ...titleFromPrompt(session, prompt, at), ...nextFirstPrompt(session, prompt, at) };
 }
 
+// Whether the agent has renamed the session since. Its events do not always arrive in the order it sent them, and the newer one
+// can be gone from a full session, so the session keeps its time. A time that cannot be read loses against any that can.
+export function isRenamedSince({ agentTitleAt }: Titled, at: string): boolean {
+  return timeOf(agentTitleAt ?? "") > timeOf(at);
+}
+
 // The title of a session's summary. A summary from before something was forgotten can still tell it, so that one gives none.
 export function summaryTitle(session: Session, summary?: SessionSummary | null): string | undefined {
   const isCurrent = !session.forgottenAt || Date.parse(summary?.createdAt ?? "") > Date.parse(session.forgottenAt);
@@ -288,8 +294,10 @@ function editedFiles(observations: StoredObservation[]): string | undefined {
 }
 
 function titleFromCapture({ firstPrompt, firstPromptAt, startedAt, summary }: Session, observations: StoredObservation[]): Titled {
+  const renamed = observations.filter(agentTitle).at(-1);
+  if (renamed) return { title: agentTitle(renamed), agentTitleAt: renamed.timestamp };
   // The title that the agent sent at the start of the session is kept as its summary.
-  const given = observations.map(agentTitle).filter(Boolean).at(-1) ?? givenTitle(summary);
+  const given = givenTitle(summary);
   if (given) return { title: given };
   // A full session drops its oldest observations, so its first prompt can be gone. It still names the session.
   const first = promptTitle(firstPrompt);
@@ -308,11 +316,6 @@ function timeOf(timestamp: string): number {
 async function capturedBy(kv: StateKV, id: string): Promise<StoredObservation[]> {
   const observations = (await kv.list<StoredObservation>(KV.observations(id))).filter(Boolean);
   return observations.sort((a, b) => timeOf(a.timestamp) - timeOf(b.timestamp));
-}
-
-// Whether the agent has renamed the session since. Its events do not always arrive in the order it sent them.
-export function hasNewerTitle(observations: StoredObservation[], at: string): boolean {
-  return observations.some((observation) => observation && timeOf(observation.timestamp) > timeOf(at) && agentTitle(observation));
 }
 
 // Names a session that has no title yet from everything it captured: the agent's own title, its prompts, or else the files it edited.
@@ -337,7 +340,7 @@ export async function nameSession(kv: StateKV, id: string): Promise<boolean | un
 // A text without a time also goes when the row no longer tells everything it held, because nothing can show then that
 // the text came from somewhere else.
 function textsToForget(forgotten: StoredObservation, session: Session): Record<"title" | "firstPrompt" | "summary" | "files", boolean> {
-  const { title, titleAt, fallbackTitle, firstPrompt, firstPromptAt, startedAt, summary } = session;
+  const { title, titleAt, agentTitleAt, fallbackTitle, firstPrompt, firstPromptAt, startedAt, summary } = session;
   const { hookType, truncated } = capturedFrom(forgotten);
   const words = wordsOf(forgotten);
   const gave = (text: string | undefined, at: string | undefined, hook: string): boolean => {
@@ -348,7 +351,7 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
     // The summary is the title that the agent sent at the start, so the same text came from no observation.
     return text !== summary && Boolean(truncated);
   };
-  const gaveTitle = gave(title, titleAt, titleAt ? "prompt_submit" : "session_updated");
+  const gaveTitle = titleAt ? gave(title, titleAt, "prompt_submit") : gave(title, agentTitleAt, "session_updated");
   const gaveFirstPrompt = gave(firstPrompt, firstPromptAt, "prompt_submit") || (!firstPromptAt && isPromptOf(forgotten, firstPrompt));
   // A title that says the same as the first prompt, or has its time, came from it, so one does not outlive the other.
   const isSame = Boolean(title && (title === promptTitle(firstPrompt) || (titleAt && titleAt === (firstPromptAt ?? startedAt))));
@@ -370,8 +373,8 @@ export async function forgetInSession(kv: StateKV, id: string, observationId: st
   const forgotten = await kv.get<StoredObservation>(KV.observations(id), observationId);
   if (!session || !forgotten) return { remove: async () => {}, putBack: async () => {} };
 
-  const { title, titleAt, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt } = session;
-  const before = { title, titleAt, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt };
+  const { title, titleAt, agentTitleAt, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt } = session;
+  const before = { title, titleAt, agentTitleAt, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt };
   const after: typeof before = { ...before, forgottenAt: new Date().toISOString() };
   const goes = textsToForget(forgotten, session);
   if (goes.summary) after.summary = undefined;
@@ -383,7 +386,7 @@ export async function forgetInSession(kv: StateKV, id: string, observationId: st
       Object.assign(after, { firstPrompt: left.firstPrompt, firstPromptAt: left.firstPromptAt });
     }
     if (goes.files) after.fallbackTitle = editedFiles(rest);
-    if (goes.title) Object.assign(after, { title: undefined, titleAt: undefined }, titleFromCapture({ ...session, ...after }, rest));
+    if (goes.title) Object.assign(after, { title: undefined, titleAt: undefined, agentTitleAt: undefined }, titleFromCapture({ ...session, ...after }, rest));
   }
 
   const write = async (texts: typeof before): Promise<void> => {
