@@ -195,12 +195,12 @@ describe("demo zero-hit diagnosis", () => {
       wait: timedOut,
       searchErrors: [],
       status,
-      invocation: "npx @agentmemory/agentmemory",
+      invocation: "npx -y @agentmemory/agentmemory@latest",
     });
     const text = lines.join("\n");
     expect(text).toContain("The server accepted none of the demo observations.");
     expect(text).toContain("server status could not be read (HTTP 401)");
-    expect(text).toContain("npx @agentmemory/agentmemory doctor");
+    expect(text).toContain("npx -y @agentmemory/agentmemory@latest doctor");
   });
 
   it("reports an incomplete keyword index and dead letters", () => {

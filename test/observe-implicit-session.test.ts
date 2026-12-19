@@ -141,4 +141,67 @@ describe("observe implicit session create", () => {
     expect(session.observationCount).toBe(8);
     expect(session.updatedAt).toBeTruthy();
   });
+
+  it("names the session after the person's words, not after a task notice or a one-word reply", async () => {
+    const { registerObserveFunction } = await import("../src/functions/observe.js");
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerObserveFunction(sdk as never, kv as never);
+    const session = () => kv.store.get("mem:sessions")!.get("ses_named") as Record<string, unknown>;
+    const send = (hookType: string, minute: number, data: Record<string, unknown>) =>
+      sdk.trigger("mem::observe", {
+        sessionId: "ses_named",
+        project: "shop",
+        cwd: "/src/shop",
+        hookType,
+        timestamp: `2026-12-19T10:0${minute}:00.000Z`,
+        data,
+      });
+
+    await send("prompt_submit", 1, { prompt: "<task-notification>\n<task-id>b9</task-id>\n</task-notification>" });
+    expect(session().firstPrompt).toContain("<task-notification>");
+    expect(session()).not.toHaveProperty("title");
+    await send("prompt_submit", 2, { prompt: "status?" });
+    expect(session()).toMatchObject({ firstPrompt: "status?" });
+    expect(session().title).toBeUndefined();
+    await send("prompt_submit", 4, { prompt: "[Image #1] fix the cart total" });
+    expect(session()).toMatchObject({ title: "fix the cart total", titleAt: "2026-12-19T10:04:00.000Z", firstPrompt: "status?" });
+    await send("prompt_submit", 5, { prompt: "now write the release notes" });
+    expect(session().title).toBe("fix the cart total");
+    await send("prompt_submit", 3, { prompt: "add tax to the cart", backfill: true });
+    expect(session().title).toBe("add tax to the cart");
+
+    await send("session_updated", 6, { title: "New session - 2026-12-19T10:00:00.000Z" });
+    expect(session().title).toBe("add tax to the cart");
+    await send("session_updated", 7, { title: "Cart tax and totals" });
+    expect(session().title).toBe("Cart tax and totals");
+    expect(session().titleAt).toBeUndefined();
+    await send("prompt_submit", 8, { prompt: "fix the checkout page" });
+    expect(session().title).toBe("Cart tax and totals");
+  });
+
+  it("does not name a session after text that was only pasted", async () => {
+    const { registerObserveFunction } = await import("../src/functions/observe.js");
+    const { sessionTitle } = await import("../src/functions/session-title.js");
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerObserveFunction(sdk as never, kv as never);
+    const session = () => kv.store.get("mem:sessions")!.get("ses_paste") as never;
+    const send = (minute: number, prompt: string) =>
+      sdk.trigger("mem::observe", {
+        sessionId: "ses_paste",
+        project: "shop",
+        cwd: "/src/shop",
+        hookType: "prompt_submit",
+        timestamp: `2026-12-19T10:0${minute}:00.000Z`,
+        data: { prompt },
+      });
+
+    await send(1, '<pasted_content id="a1">\nTypeError: x is not a function at cart.ts\n</pasted_content id="a1">');
+    expect(session()).toMatchObject({ firstPrompt: expect.stringContaining("TypeError: x is not a function") });
+    expect(sessionTitle(session())).toBeUndefined();
+    await send(2, "fix the checkout total");
+    expect(sessionTitle(session())).toBe("fix the checkout total");
+    expect(session()).toMatchObject({ firstPrompt: expect.stringContaining("TypeError") });
+  });
 });

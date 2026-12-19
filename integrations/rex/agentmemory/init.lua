@@ -154,7 +154,7 @@ local function request(opts, path, body)
   local payload, status = (result.stdout or ""):match("^(.*)\n(%d+)%s*$")
   status = tonumber(status) or 0
   if not result.ok or status == 0 then
-    fail("no answer from " .. url .. ". Start the server with: npx @agentmemory/agentmemory")
+    fail("no answer from " .. url .. ". Start the server with: npx -y @agentmemory/agentmemory@latest")
   end
   local answer = rex.json.decode(payload)
   if type(answer) ~= "table" then answer = {} end
@@ -365,14 +365,25 @@ end
 
 -- Handing a session over ----------------------------------------------------
 
+-- What an agent's harness writes in the person's turn: tags such as <task-notification> or <pasted_content>, and a few fixed lines.
+local HARNESS_PROMPTS = { "^<%a+[-_]", "^%[Request interrupted", "^This session is being continued from", "^Base directory for this skill:" }
+
+local function typed_prompt(session)
+  local prompt = filled(session.firstPrompt)
+  for _, pattern in ipairs(HARNESS_PROMPTS) do
+    if prompt ~= nil and prompt:match(pattern) then return nil end
+  end
+  return prompt
+end
+
 local function session_row(session)
   local summary = type(session.summary) == "table" and session.summary or {}
   local count = tonumber(session.observationCount) or 0
-  local title = first(summary.title, session.firstPrompt, type(session.summary) == "string" and session.summary or nil)
+  local title = first(session.title, summary.title, typed_prompt(session), type(session.summary) == "string" and session.summary or nil)
   if title == nil and count == 0 then return nil end
   return {
     id = session.id,
-    title = shorten(one_line(title or session.id), 100),
+    title = shorten(one_line(title or session.project or session.id), 100),
     subtitle = (filled(session.startedAt) or ""):gsub("^(%d+%-%d+%-%d+)T(%d+:%d+).*$", "%1 %2 UTC")
       .. " · " .. count .. " observations",
     icon = "clock",

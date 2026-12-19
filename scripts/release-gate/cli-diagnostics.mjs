@@ -114,7 +114,8 @@ try {
       else assert(embeddings.includes("bm25-only") && !embeddings.includes("✓"), `status must report bm25-only, got: ${embeddings}`);
       const doctor = await command(process.execPath, [cli, "doctor", "--dry-run"], { name: `doctor-${slug}`, env: cleanEnv(url) });
       const check = doctor.split("\n").find((line) => line.includes("Embedding provider")) ?? "";
-      assert(check.includes(entry.label ? "✓" : "✗"), `doctor must ${entry.label ? "pass" : "fail"} the embedding check, got: ${check}`);
+      if (entry.label) assert(check.includes("✓"), `doctor must pass the embedding check, got: ${check}`);
+      else assert(check.includes("○") && doctor.split(check)[0].includes("Optional, and off:"), `doctor must list embeddings as off, got: ${check}`);
       results.push({ name: entry.name, status: "pass", statusLine: embeddings.trim(), doctorLine: check.trim() });
       console.log(`PASS ${entry.name}`);
     } catch (error) {

@@ -14,10 +14,11 @@ These are selected fields from the response.
   "sessions": [
     {"id":"7f3a9c21","project":"app","cwd":"/Users/dev/app","status":"completed",
      "startedAt":"2026-06-07T09:00:00Z","observationCount":14,
+     "title":"Refresh rotation",
      "summary":{"title":"Refresh rotation","keyDecisions":["Rotate tokens on use."]}},
     {"id":"b21d004e","project":"app","cwd":"/Users/dev/app","status":"completed",
      "startedAt":"2026-06-05T14:00:00Z","observationCount":9,
-     "firstPrompt":"Audit rate limits."}
+     "title":"Audit rate limits","firstPrompt":"Audit rate limits."}
   ],
   "nextCursor": null
 }

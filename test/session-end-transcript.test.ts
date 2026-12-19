@@ -81,6 +81,10 @@ describe("session-end transcript prompt backfill", () => {
             content: [{ type: "text", text: "bare second prompt" }],
           },
         }),
+        JSON.stringify({
+          role: "user",
+          message: { content: [{ type: "text", text: "<user_query>\nBase directory for this skill: /skills/cart\n\nrun it on the cart page\n</user_query>" }] },
+        }),
         "",
       ].join("\n"),
     );
@@ -98,6 +102,7 @@ describe("session-end transcript prompt backfill", () => {
     expect(observes.map((p) => (p.body.data as { prompt: string }).prompt)).toEqual([
       "first prompt here",
       "bare second prompt",
+      "Base directory for this skill: /skills/cart\n\nrun it on the cart page",
     ]);
     for (const p of observes) {
       expect(p.body.hookType).toBe("prompt_submit");
