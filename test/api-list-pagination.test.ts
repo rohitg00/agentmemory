@@ -198,6 +198,23 @@ describe("paginated and filtered list endpoints", () => {
     expect((search.body.sessions as Array<{ id: string }>).map((s) => s.id)).toEqual(["s2"]);
   });
 
+  it("gives every session a title and finds it by that title", async () => {
+    const row = (id: string, over: Record<string, unknown>) => ({ id, startedAt: `2026-09-0${id}T00:00:00Z`, ...over });
+    const { handlers } = setup({
+      [KV.sessions]: {
+        1: row("1", { title: "Fix the cart total", titleAt: "2026-09-01T00:00:00Z", firstPrompt: "status?" }),
+        2: row("2", { firstPrompt: "[Image #1] add a cart page" }),
+        3: row("3", { title: "Login work", titleAt: "2026-09-03T00:00:00Z" }),
+        4: row("4", { firstPrompt: "<task-notification> <task-id>b9</task-id>" }),
+      },
+      [KV.summaries]: { 3: { sessionId: "3", title: "Login redirect fixed" } },
+    });
+    const titles = async (query: Record<string, string>) =>
+      Object.fromEntries(((await call(handlers, "api::sessions", query)).body.sessions as Array<{ id: string; title?: string }>).map((s) => [s.id, s.title]));
+    expect(await titles({})).toEqual({ 1: "Fix the cart total", 2: "add a cart page", 3: "Login redirect fixed", 4: undefined });
+    expect(await titles({ q: "cart total" })).toEqual({ 1: "Fix the cart total" });
+  });
+
   it("applies session time bounds before paging and rejects invalid ones", async () => {
     const sessions: Record<string, unknown> = {};
     for (let i = 0; i < 5; i++) {

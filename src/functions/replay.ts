@@ -27,6 +27,7 @@ import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
+import { nextFirstPrompt, titleFromPrompt } from "./session-title.js";
 
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
@@ -432,12 +433,9 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
-        const firstPromptObs = parsed.observations.find(
-          (o) => typeof o.userPrompt === "string" && o.userPrompt.trim().length > 0,
-        );
-        const firstPrompt = firstPromptObs?.userPrompt
-          ? firstPromptObs.userPrompt.replace(/\s+/g, " ").trim().slice(0, 200)
-          : undefined;
+        const prompts = parsed.observations.flatMap((obs) => obs.userPrompt ? [{ text: obs.userPrompt, at: obs.timestamp }] : []);
+        let firstPrompt: string | undefined;
+        for (const prompt of prompts) firstPrompt = nextFirstPrompt(firstPrompt, prompt.text) ?? firstPrompt;
 
         const incoming = parsed.observations.map((obs) => {
           const synthetic = buildSyntheticCompression(obs);
@@ -468,6 +466,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           if (sessionRow.status === "active") sessionRow.status = "completed";
           if (!sessionRow.tags?.includes("jsonl-import")) sessionRow.tags = [...(sessionRow.tags || []), "jsonl-import"];
           if (!sessionRow.firstPrompt && firstPrompt) sessionRow.firstPrompt = firstPrompt;
+          for (const prompt of prompts) Object.assign(sessionRow, titleFromPrompt(sessionRow, prompt.text, prompt.at));
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           for (let i = 0; i < planned.observations.length; i += 20) {
             const batch = planned.observations.slice(i, i + 20);

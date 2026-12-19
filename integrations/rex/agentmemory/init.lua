@@ -368,11 +368,13 @@ end
 local function session_row(session)
   local summary = type(session.summary) == "table" and session.summary or {}
   local count = tonumber(session.observationCount) or 0
-  local title = first(summary.title, session.firstPrompt, type(session.summary) == "string" and session.summary or nil)
+  local prompt = filled(session.firstPrompt)
+  if prompt ~= nil and prompt:match("^[<%[]") then prompt = nil end -- a notice from the agent's harness, not a prompt
+  local title = first(session.title, summary.title, prompt, type(session.summary) == "string" and session.summary or nil)
   if title == nil and count == 0 then return nil end
   return {
     id = session.id,
-    title = shorten(one_line(title or session.id), 100),
+    title = shorten(one_line(title or session.project or session.id), 100),
     subtitle = (filled(session.startedAt) or ""):gsub("^(%d+%-%d+%-%d+)T(%d+:%d+).*$", "%1 %2 UTC")
       .. " · " .. count .. " observations",
     icon = "clock",

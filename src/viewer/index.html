@@ -834,7 +834,7 @@
       align-items: center;
       margin-bottom: 4px;
     }
-    .session-item .session-project {
+    .session-item .session-name {
       font-weight: 700;
       color: var(--ink);
       font-size: 14px;
@@ -998,7 +998,7 @@
       display: flex; align-items: center; gap: 6px; min-width: 0;
     }
     .replay-title { flex: 1; }
-    .replay-title h2, .replay-project, .replay-agent, .replay-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .replay-title h2, .replay-name, .replay-agent, .replay-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .replay-title h2:focus { outline-offset: -1px; }
     .replay-heading.section-head .btn { margin-left: 0; text-decoration: none; justify-content: center; }
     #replay-import { overflow-wrap: anywhere; }
@@ -1031,8 +1031,8 @@
     }
     .replay-play svg { fill: currentColor; stroke-width: 1.2; }
     .replay-summary { grid-area: summary; gap: 10px; }
-    .replay-project { font-size: 15px; color: var(--ink); font-weight: 590; letter-spacing: -.015em; }
-    .replay-agent { max-width: 45%; font-size: 12px; }
+    .replay-name { font-size: 15px; color: var(--ink); font-weight: 590; letter-spacing: -.015em; }
+    .replay-agent { flex: none; max-width: 32%; font-size: 12px; }
     .replay-preview { grid-area: preview; color: var(--ink-secondary); }
     .replay-preview.none { color: var(--ink-faint); }
     .replay-meta { grid-area: meta; display: grid; gap: 5px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -1756,8 +1756,9 @@
     .session-item:first-child { border-radius: 10px 10px 0 0; }
     .session-item:last-child { border-radius: 0 0 10px 10px; }
     .session-item.selected { background: var(--selected); }
-    .session-item .session-top { gap: 8px; }
-    .session-item .session-project { font-weight: 580; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .session-item .session-top { gap: 8px; align-items: flex-start; }
+    .session-item .session-top .badge { flex: none; }
+    .session-item .session-name { font-weight: 580; overflow-wrap: anywhere; min-width: 0; }
     .ses-stats > div { border-radius: 8px; }
     .stat-card .sub, .mem-table th { overflow-wrap: anywhere; }
     .tab-group-label, .tab-count, .rel-time { font-family: var(--font-ui); }
@@ -2042,7 +2043,7 @@
       dashboard: { loaded: false, setup: 0 },
       graph: { loaded: false, loading: false, dirty: false, nodeMap: {}, edgeMap: {}, degrees: {}, rev: 0, localDegree: null, localDegreeRev: -1, stats: null, hidden: {}, search: '', searchOpen: false, searchIndex: 0, selectedId: null, detail: null, queryError: null, disabledInfo: null, warning: '', truncated: false, totalNodes: 0, totalEdges: 0, requestSeq: 0, searchRequestSeq: 0, resetSeq: 0, generation: undefined, fetches: 0, patches: 0, lastPatchAt: 0, fresh: {}, simStale: false, rebuildResult: '' },
       memories: { search: '', typeFilter: '', projectFilter: '', agentFilter: '', selectedId: null, nextCursor: null, loadingMore: false, searchIds: null, searchMode: '', searching: false, query: null, facets: null, checked: {}, editing: null, saving: false, pendingId: null, fetches: {}, diffId: null, error: '' },
-      sessions: { selectedId: null, autoSelected: false, closed: false, nextCursor: null, loadingMore: false, filters: { q: '', project: '', agent: '', status: '' }, query: null, facets: null, detail: null, pendingObs: null, notice: null, summarizing: '' },
+      sessions: { selectedId: null, autoSelected: false, closed: false, showEmpty: false, nextCursor: null, loadingMore: false, filters: { q: '', project: '', agent: '', status: '' }, query: null, facets: null, detail: null, pendingObs: null, notice: null, summarizing: '' },
       audit: { opFilter: '', selectedIdx: null, from: '', to: '', q: '', query: null, loadingMore: false, exhausted: {}, fresh: {} },
       activity: { loaded: false, observations: [], sessionCount: 0, typeFilter: '', fileFilter: '', day: '' },
       lessons: { search: '', selectedId: null, projectFilter: '', notice: null, busy: '' },
@@ -2199,15 +2200,22 @@
       var head = Math.max(2, max - tail - 1);
       return id.slice(0, head) + '…' + id.slice(-tail);
     }
-    function sessionDisplayName(s) {
-      var project = s && s.project ? String(s.project).split('/').pop() : '';
-      if (project) return project;
-      return shortSessionId(s, 8) || 'Unknown session';
+    // What a session is about: the agent's own title, the LLM summary, the prompt or the files it edited.
+    // The server sends it with every list. A live update carries only what is stored, so the order is the same here.
+    function sessionTitle(s) {
+      var summary = s.summary && typeof s.summary === 'object' ? s.summary.title : '';
+      var title = s.title && !s.titleAt ? s.title : summary || s.title || s.fallbackTitle;
+      return truncate(String(title || '').replace(/\s+/g, ' ').trim(), 80);
     }
-    function sessionLabel(s) {
-      var id = shortSessionId(s, 8);
-      var name = sessionDisplayName(s);
-      return id ? name + ' (' + id + ')' : name + ' (missing id)';
+    function sessionProject(s) {
+      return String(s.project || '').split('/').pop();
+    }
+    function sessionDisplayName(s) {
+      return sessionTitle(s) || sessionProject(s) || shortSessionId(s, 8) || 'Unknown session';
+    }
+    function sessionFullName(s) {
+      var project = sessionTitle(s) ? sessionProject(s) : '';
+      return sessionDisplayName(s) + (project ? ' · ' + project : '');
     }
     function stripPastedBanner(text) {
       var start = text.length;
@@ -2233,6 +2241,30 @@
         return text || summary || 'Pasted text';
       }
       return text || summary || (prompt ? 'Image attachment' : '');
+    }
+
+    // The prompt under a title, unless it would only repeat it.
+    function sessionSubtitle(s) {
+      var text = sessionPreview(s);
+      var start = function(v) { return v.slice(0, 24).toLowerCase(); };
+      return start(text) === start(sessionTitle(s)) ? '' : text;
+    }
+
+    // A session stays "active" when no end ever arrived, for example because the server was stopped.
+    function sessionWentQuiet(s) {
+      return Date.now() - new Date(s.updatedAt || s.startedAt).getTime() > 60 * 60 * 1000;
+    }
+    function sessionRunning(s) {
+      return s.status === 'active' && !sessionWentQuiet(s);
+    }
+    function sessionStatusBadge(s) {
+      var idle = s.status === 'active' && sessionWentQuiet(s);
+      var color = { active: 'badge-green', completed: 'badge-blue' }[idle ? '' : s.status] || 'badge-muted';
+      return '<span class="badge ' + color + '"' + (idle ? ' title="No end was recorded. The last event arrived ' + esc(timeAgo(s.updatedAt || s.startedAt)) + '."' : '') + '>' + esc(idle ? 'idle' : s.status || 'unknown') + '</span>';
+    }
+    // A run that recorded nothing. One that is still running may do so yet.
+    function isEmptySession(s) {
+      return !s.observationCount && !s.title && !s.firstPrompt && !s.summary && !sessionRunning(s);
     }
 
     function promptDetailHtml(session, className, label = 'Saved prompt excerpt') {
@@ -3045,7 +3077,7 @@
       html += '<div class="stats-grid">';
       html += statCard({ label: 'Memories', help: 'memory', tab: 'memories', value: fmtNum(c.latestMemories), sub: fmtNum(c.memories) + ' incl. older versions' });
       html += statCard({ label: 'Observations', help: 'observation', tab: 'sessions', value: fmtNum(c.observations), sub: 'across ' + fmtNum(c.sessions) + ' sessions' });
-      html += statCard({ label: 'Sessions', help: 'session', tab: 'sessions', value: fmtNum(c.sessions), sub: fmtNum(c.activeSessions) + ' running now' });
+      html += statCard({ label: 'Sessions', help: 'session', tab: 'sessions', value: fmtNum(c.sessions), sub: fmtNum(entityList('session').filter(sessionRunning).length) + ' running now' });
       var tokenBudget = parseInt(new URLSearchParams(window.location.search).get('tokenBudget') || '2000', 10) || 2000;
       var est = estimateTokenSavings(sessions, tokenBudget);
       html += statCard({ label: 'Context saved', help: 'contextSaved', tab: 'sessions', value: est.percent + '%', sub: '~' + fmtNum(est.saved) + ' tokens (estimate)' });
@@ -3065,13 +3097,14 @@
           steps: [{ label: 'Start one by hand to see it appear here instantly:', cmd: curlPost('session/start', { sessionId: 'demo-1', project: 'my-project', cwd: '/path/to/project' }) }]
         });
       } else {
-        html += '<table class="mini-table"><tr><th>Project</th><th>Status</th><th>Events</th><th>Started</th></tr>';
-        sessions.slice(0, 8).forEach(function(s) {
+        html += '<table class="mini-table"><tr><th>Session</th><th>Status</th><th>Events</th><th>Started</th></tr>';
+        var worked = sessions.filter(function(s) { return !isEmptySession(s); });
+        (worked.length ? worked : sessions).slice(0, 8).forEach(function(s) {
           var id = sessionId(s);
-          var statusBadge = s.status === 'active' ? 'badge-green' : s.status === 'completed' ? 'badge-blue' : 'badge-muted';
+          var detail = sessionTitle(s) ? sessionProject(s) : truncate(sessionPreview(s), 70);
           html += '<tr><td>' + (id ? '<a class="entity-link" href="' + entityHref('session', id) + '" style="font-family:var(--font-body);font-size:13px;">' + esc(sessionDisplayName(s)) + '</a>' : esc(sessionDisplayName(s))) +
-            (s.firstPrompt ? '<div style="font-size:11px;color:var(--ink-faint);">' + esc(truncate(s.firstPrompt, 70)) + '</div>' : '') + '</td>';
-          html += '<td><span class="badge ' + statusBadge + '">' + esc(s.status || 'unknown') + '</span></td>';
+            (detail ? '<div style="font-size:11px;color:var(--ink-faint);">' + esc(detail) + '</div>' : '') + '</td>';
+          html += '<td>' + sessionStatusBadge(s) + '</td>';
           html += '<td style="font-family:var(--font-mono);font-size:12px;">' + (s.observationCount || 0) + '</td>';
           html += '<td>' + relTime(s.startedAt) + '</td></tr>';
         });
@@ -4326,7 +4359,10 @@
         }
         if (p.sessions && p.sessions.length) {
           any = true;
-          html += '<dt>Sessions ' + help('session') + '</dt><dd>' + p.sessions.slice(0, 10).map(function(s) { return '<span class="id-chip">' + entityLink('session', s.id, (s.project ? s.project + ' · ' : '') + shortId(s.id, 16)) + copyBtn(s.id, 'session id') + '</span>'; }).join(' ') + (p.sessions.length > 10 ? ' +' + (p.sessions.length - 10) + ' more' : '') + '</dd>';
+          html += '<dt>Sessions ' + help('session') + '</dt><dd>' + p.sessions.slice(0, 10).map(function(s) {
+            var row = store.entities.session[s.id];
+            return '<span class="id-chip">' + entityLink('session', s.id, row ? sessionFullName(row) : (s.project ? s.project + ' · ' : '') + shortId(s.id, 16)) + copyBtn(s.id, 'session id') + '</span>';
+          }).join(' ') + (p.sessions.length > 10 ? ' +' + (p.sessions.length - 10) + ' more' : '') + '</dd>';
         }
         html += '</dl>';
         if (obs.length) {
@@ -5883,7 +5919,7 @@
         var list = sortByTimeDesc(days[act.day].sessions, ['startedAt']);
         html += '<div class="day-panel"><div class="mem-section-title">' + esc(new Date(act.day + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })) + ' · ' + list.length + ' session' + (list.length === 1 ? '' : 's') + ' <button type="button" class="linkish" data-action="activity-day" data-day="' + act.day + '" style="margin-left:auto;font-size:11px;">close</button></div><ul class="ses-links">';
         list.slice(0, 20).forEach(function(s) {
-          html += '<li><span class="badge ' + (s.status === 'active' ? 'badge-green' : 'badge-blue') + '">' + esc(s.status || 'unknown') + '</span>' + entityLink('session', sessionId(s), sessionDisplayName(s)) + '<span class="rel-time">' + esc(absTime(s.startedAt)) + ' · ' + fmtNum(s.observationCount || 0) + ' obs</span><span class="src-text">' + esc(s.firstPrompt || '') + '</span></li>';
+          html += '<li>' + sessionStatusBadge(s) + entityLink('session', sessionId(s), sessionFullName(s)) + '<span class="rel-time">' + esc(absTime(s.startedAt)) + ' · ' + fmtNum(s.observationCount || 0) + ' obs</span><span class="src-text">' + esc(sessionSubtitle(s)) + '</span></li>';
         });
         html += '</ul></div>';
       }
@@ -5916,7 +5952,7 @@
         var s = store.entities.session[o.sessionId] || { id: o.sessionId };
         if (o.sessionId !== last) {
           last = o.sessionId;
-          html += '<li class="feed-session" aria-hidden="false">' + entityLink('session', o.sessionId, sessionDisplayName(s)) + (s.agentId ? '<span>@' + esc(s.agentId) + '</span>' : '') + (s.firstPrompt ? '<span class="src-text" title="' + esc(s.firstPrompt) + '">' + esc(truncate(s.firstPrompt, 90)) + '</span>' : '') + '</li>';
+          html += '<li class="feed-session" aria-hidden="false">' + entityLink('session', o.sessionId, sessionFullName(s)) + (s.agentId ? '<span>@' + esc(s.agentId) + '</span>' : '') + '<span class="src-text">' + esc(truncate(sessionSubtitle(s), 90)) + '</span></li>';
         }
         html += obsItemHtml(o, s.cwd, o.sessionId);
       });
@@ -5988,7 +6024,7 @@
       }
       html += '<div class="mem-section-title" style="margin-top:14px;">Busiest recent sessions</div><ul class="ses-links">';
       busiest.forEach(function(s) {
-        html += '<li><span class="strength-num" style="min-width:48px;">' + fmtNum(s.observationCount || 0) + ' obs</span>' + entityLink('session', sessionId(s), sessionDisplayName(s)) + '<span class="src-text" title="' + esc(s.firstPrompt || '') + '">' + esc(s.firstPrompt || '') + '</span></li>';
+        html += '<li><span class="strength-num" style="min-width:48px;">' + fmtNum(s.observationCount || 0) + ' obs</span>' + entityLink('session', sessionId(s), sessionFullName(s)) + '<span class="src-text">' + esc(sessionSubtitle(s)) + '</span></li>';
       });
       html += '</ul></div>';
 
@@ -6058,7 +6094,8 @@
       if (f.status && s.status !== f.status) return false;
       var q = String(f.q || '').trim().toLowerCase();
       if (q) {
-        var hay = [sessionId(s), s.project, s.cwd, s.firstPrompt, s.agentId].map(function(v) { return String(v || '').toLowerCase(); }).join('\n');
+        var hay = [sessionId(s), s.project, s.cwd, sessionTitle(s), s.firstPrompt, s.agentId].map(function(v) { return String(v || '').toLowerCase(); }).join('\n');
+        if (sessionWentQuiet(s)) return { label: span || '-', title: 'No end was recorded. The last event arrived ' + timeAgo(s.updatedAt || s.startedAt) + '.' };
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -6184,7 +6221,7 @@
     function sessionToolbarHtml() {
       var f = state.sessions.filters;
       var html = '<div class="toolbar mem-filters">';
-      html += '<input type="search" id="ses-search" placeholder="Search sessions" value="' + esc(f.q) + '" aria-label="Search sessions by prompt, project, ID or agent">';
+      html += '<input type="search" id="ses-search" placeholder="Search sessions" value="' + esc(f.q) + '" aria-label="Search sessions by name, prompt, project, ID or agent">';
       html += sessionFilterSelect('project', 'projects', 'All projects', f.project, function(v) { return String(v).split('/').pop(); });
       html += sessionFilterSelect('agent', 'agents', 'All agents', f.agent);
       html += sessionFilterSelect('status', 'statuses', 'Any status', f.status);
@@ -6222,10 +6259,11 @@
       var selected = state.sessions.selectedId === id;
       var dur = sessionDuration(s);
       var html = '<div class="session-item' + (selected ? ' selected' : '') + '" data-action="select-session" data-session-id="' + esc(id) + '" role="button" tabindex="0" aria-current="' + (selected ? 'true' : 'false') + '">';
-      html += '<div class="session-top"><span class="session-project">' + esc(sessionDisplayName(s)) + '</span>';
-      html += '<span class="badge ' + (s.status === 'active' ? 'badge-green' : s.status === 'completed' ? 'badge-blue' : 'badge-muted') + '">' + esc(s.status || 'unknown') + '</span></div>';
-      var preview = sessionPreview(s);
-      html += preview ? '<div class="session-preview clamp-2">' + esc(preview) + '</div>' : '<div class="session-preview none">No prompt recorded</div>';
+      var title = sessionTitle(s);
+      html += '<div class="session-top"><span class="session-name">' + esc(sessionDisplayName(s)) + '</span>' + sessionStatusBadge(s) + '</div>';
+      var preview = sessionSubtitle(s);
+      if (preview) html += '<div class="session-preview clamp-2">' + esc(preview) + '</div>';
+      else if (!title) html += '<div class="session-preview none">No prompt recorded</div>';
       html += '<div class="mem-chips">';
       if (s.agentId) html += '<button type="button" class="mem-chip' + (f.agent === s.agentId ? ' on' : '') + '" data-action="ses-filter" data-dim="agent" data-value="' + esc(s.agentId) + '" title="Show only sessions of agent ' + esc(s.agentId) + '">@' + esc(s.agentId) + '</button>';
       html += '<span>' + fmtNum(s.observationCount || 0) + ' obs</span><span>&middot;</span>';
@@ -6235,7 +6273,13 @@
       return html + '</div></div>';
     }
 
-    function sessionListHtml(rows) {
+    function emptySessionsNoteHtml(count) {
+      if (!count) return '';
+      var shown = state.sessions.showEmpty;
+      return '<div class="mem-filter-note"><span>' + fmtNum(count) + ' session' + (count === 1 ? '' : 's') + ' recorded nothing' + (shown ? '' : ' and ' + (count === 1 ? 'is' : 'are') + ' hidden') + '</span><button type="button" class="btn" data-action="ses-toggle-empty" aria-pressed="' + (shown ? 'true' : 'false') + '">' + (shown ? 'Hide' : 'Show') + '</button></div>';
+    }
+
+    function sessionListHtml(rows, empties) {
       var s = state.sessions;
       var c = store.counts || {};
       var filtered = sessionFiltersActive();
@@ -6246,11 +6290,13 @@
         html += '<div class="mem-filter-note"><span>' + summary + ' for ' + sessionFilterDescription() + '</span><button type="button" class="btn" data-action="ses-clear-filters">Clear all</button></div>';
         if (q && q.failed) return html + '<div class="mem-note err" role="alert">Check your connection and try again. <button type="button" class="btn" id="retry-session-filter">Retry</button></div>';
       }
-      if (rows.length === 0) {
+      html += emptySessionsNoteHtml(empties);
+      if (rows.length === 0 && !empties) {
         if (filtered && s.query && s.query.loading) return html + skeleton(6);
         if (filtered) {
           html += emptyState({
             title: 'No sessions match',
+      if (title && s.project) html += '<button type="button" class="mem-chip' + (f.project === s.project ? ' on' : '') + '" data-action="ses-filter" data-dim="project" data-value="' + esc(s.project) + '" title="Show only sessions of ' + esc(s.project) + '">' + esc(sessionProject(s)) + '</button>';
             what: 'This list shows sessions that match the search box and the project, agent and status filters. The filters run on the server over every session, not only the loaded page.',
             why: 'No session matches ' + sessionFilterDescription() + '.',
             steps: [{ label: 'Run the same query from a terminal:', cmd: curlGet(sessionQueryPath().replace('limit=50', 'limit=20')) }]
@@ -6310,7 +6356,7 @@
         s.selectedId = sessionId(rows[0]);
         s.autoSelected = true;
       }
-      setViewHtml(document.getElementById('session-list'), sessionListHtml(rows));
+      setViewHtml(document.getElementById('session-list'), sessionListHtml(rows, empties));
       var retry = document.getElementById('retry-session-filter');
       if (retry) retry.onclick = applySessionFilters;
       renderSessionDetailPanel();
@@ -6326,6 +6372,8 @@
           s.closed = true;
         }
       } else {
+      var empties = rows.filter(isEmptySession).length;
+      if (!s.showEmpty) rows = rows.filter(function(r) { return !isEmptySession(r) || (sessionId(r) === s.selectedId && !s.autoSelected); });
         s.selectedId = id;
         s.closed = false;
       }
@@ -6503,12 +6551,15 @@
       var toolKeys = Object.keys(stats.tools).sort(function(a, b) { return stats.tools[b] - stats.tools[a]; });
       var fileKeys = Object.keys(stats.files).sort(function(a, b) { return stats.files[b] - stats.files[a]; });
       var partial = d.nextCursor || d.type || d.minImp;
-      var html = '<div class="mem-detail-head"><span class="badge ' + (s.status === 'active' ? 'badge-green' : 'badge-blue') + '">' + esc(s.status || 'unknown') + '</span>' + help('sessionStatus');
-      html += '<span>' + esc(sessionDisplayName(s)) + '</span>';
+      var title = sessionTitle(s);
+      var html = '<div class="mem-detail-head">' + sessionStatusBadge(s) + help('sessionStatus');
+      html += '<span>' + esc(title ? sessionProject(s) : sessionDisplayName(s)) + '</span>';
       if (s.agentId) html += '<span>· @' + esc(s.agentId) + '</span>';
       html += '<span>· started ' + relTime(s.startedAt) + '</span>' + sessionCloseBtn() + '</div>';
       var prompt = s.firstPrompt || summaryText(s.summary) || '';
-      html += prompt ? promptDetailHtml(s, 'mem-detail-content ses-prompt') : '<div class="mem-detail-content ses-prompt none">No first prompt was recorded for this session.</div>';
+      if (title) html += '<div class="mem-detail-content ses-prompt">' + esc(title) + '</div>';
+      if (sessionSubtitle(s) || sessionPreview(s).length > title.length) html += promptDetailHtml(s, title ? 'ses-summary' : 'mem-detail-content ses-prompt');
+      else if (!prompt && !title) html += '<div class="mem-detail-content ses-prompt none">No first prompt was recorded for this session.</div>';
       if (s.firstPrompt && s.firstPrompt.length === 200) html += '<div class="ses-foot">Session previews show up to 200 characters. Replay may include more.</div>';
 
       html += '<div class="mem-actions">';
@@ -6966,6 +7017,7 @@
       return pct >= 70 ? 'var(--green)' : pct >= 40 ? 'var(--yellow)' : 'var(--red)';
     }
 
+      if (action === 'ses-toggle-empty') { state.sessions.showEmpty = !state.sessions.showEmpty; renderSessions(); return; }
     function listDetailShell(el, kind, note) {
       if (!el.querySelector('#' + kind + '-list')) {
         el.innerHTML = '<div id="' + kind + '-note"></div><div id="' + kind + '-toolbar"></div><div class="list-detail" id="' + kind + '-layout"><div id="' + kind + '-list"></div><div class="ld-detail" id="' + kind + '-detail"></div></div>';
@@ -6979,7 +7031,7 @@
       var text = '';
       if (kind === 'session') {
         var s = store.entities.session[id];
-        text = s ? sessionDisplayName(s) + (s.firstPrompt ? ': ' + s.firstPrompt : '') : '';
+        text = s ? sessionFullName(s) : '';
       } else if (kind === 'memory') {
         var m = store.entities.memory[id];
         text = m ? memoryHeadline(m).head : '';
@@ -7659,7 +7711,7 @@
       if (kind === 'lesson' && (row = store.entities.lesson[id])) return row.content || '';
       if (kind === 'action' && (row = store.entities.action[id])) return row.title || '';
       if (kind === 'crystal' && (row = store.entities.crystal[id])) return row.narrative || '';
-      if (kind === 'session' && (row = store.entities.session[id])) return sessionDisplayName(row) + (row.firstPrompt ? ': ' + row.firstPrompt : '');
+      if (kind === 'session' && (row = store.entities.session[id])) return sessionFullName(row);
       return '';
     }
 
@@ -8210,7 +8262,7 @@
 
     function recordsCardHtml(c) {
       return '<div class="card"><div class="card-title">Stored records</div>' +
-        hrow('Sessions', esc(fmtNum(c.sessions) + ' (' + fmtNum(c.activeSessions) + ' running)'), 'session') +
+        hrow('Sessions', esc(fmtNum(c.sessions) + ' (' + fmtNum(entityList('session').filter(sessionRunning).length) + ' running)'), 'session') +
         hrow('Observations', esc(fmtNum(c.observations)), 'observation') +
         hrow('Memories', esc(fmtNum(c.latestMemories) + ' latest · ' + fmtNum(c.memories) + ' including older versions'), 'memory') +
         hrow('Lessons / crystals', esc(fmtNum(c.lessons) + ' / ' + fmtNum(c.crystals)), 'lesson') +
@@ -9725,7 +9777,7 @@
     }
 
     function replaySessions() {
-      return sortByTimeDesc(entityList('session').filter(function(s) { return sessionId(s); }), ['startedAt']);
+      return sortByTimeDesc(entityList('session').filter(function(s) { return sessionId(s) && !isEmptySession(s); }), ['startedAt']);
     }
 
     function replayImportHtml(expanded) {
@@ -9759,7 +9811,7 @@
     function replayHeadingHtml(id, session) {
       var html = '<div class="replay-heading section-head' + (id ? ' has-session' : '') + '">';
       if (id) {
-        html += '<div class="replay-title"><h2 tabindex="-1" id="replay-current">' + esc(session && session.project ? sessionDisplayName(session) : 'Session') + '</h2>' +
+        html += '<div class="replay-title"><h2 tabindex="-1" id="replay-current">' + esc(session && (sessionTitle(session) || sessionProject(session)) || 'Session') + '</h2>' +
           '<span class="replay-id" title="' + esc(id) + '">' + esc(shortId(id, 16)) + '</span></div>' +
           '<button type="button" class="btn" data-action="replay-change">' + replayIcon('M8 5l-5 5 5 5M3 10h14') + 'Change session</button>' +
           '<a class="btn" href="' + entityHref('session', id) + '">Open session' + replayIcon('M12 5l5 5-5 5M3 10h14') + '</a>';
@@ -9774,25 +9826,27 @@
     function replayPickerHtml() {
       return '<div class="replay-picker"><div class="replay-search">' +
         replayIcon('M13.5 8a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0ZM12 12l5 5') +
-        '<input type="search" id="replay-search" placeholder="Search sessions" aria-label="Search sessions by project, prompt, agent or ID" aria-controls="replay-results" autocomplete="off">' +
+        '<input type="search" id="replay-search" placeholder="Search sessions" aria-label="Search sessions by name, project, prompt, agent or ID" aria-controls="replay-results" autocomplete="off">' +
         '<button type="button" data-action="replay-clear" aria-label="Clear search" hidden>' + replayIcon('M5 5l10 10M15 5 5 15') + '</button>' +
         '<span id="replay-count" role="status"></span></div><div id="replay-results"></div></div>';
     }
 
     function replayMatches(session, query) {
-      return !query || [sessionId(session), session.project, session.agentId, session.firstPrompt, summaryText(session.summary)].some(function(value) {
+      return !query || [sessionId(session), session.project, session.agentId, sessionTitle(session), session.firstPrompt, summaryText(session.summary)].some(function(value) {
         return String(value || '').toLowerCase().includes(query);
       });
     }
 
     function replayRowHtml(session) {
       var id = sessionId(session);
-      var preview = sessionPreview(session);
+      var title = sessionTitle(session);
+      var preview = sessionSubtitle(session);
       return '<button type="button" class="replay-row" data-action="replay-select" data-session-id="' + esc(id) + '">' +
         '<span class="replay-play"><span class="sr-only">Replay </span>' + replayIcon('M6.5 4.5 15 10l-8.5 5.5z') + '</span>' +
-        '<span class="replay-summary"><span class="replay-project" title="' + esc(session.project) + '">' + esc(session.project ? sessionDisplayName(session) : 'Session') + '</span>' +
+        '<span class="replay-summary"><span class="replay-name" title="' + esc(title || session.project) + '">' + esc(title || sessionProject(session) || 'Session') + '</span>' +
+        (title && session.project ? '<span class="replay-agent" title="' + esc(session.project) + '">' + esc(sessionProject(session)) + '</span>' : '') +
         (session.agentId ? '<span class="replay-agent" title="' + esc(session.agentId) + '">' + esc(session.agentId) + '</span>' : '') + '</span>' +
-        '<span class="replay-preview' + (preview ? '' : ' none') + '">' + esc(preview || 'No prompt recorded') + '</span>' +
+        '<span class="replay-preview' + (preview ? '' : ' none') + '">' + esc(preview || (title ? '' : 'No prompt recorded')) + '</span>' +
         '<span class="replay-meta">' +
         (session.startedAt ? '<time datetime="' + esc(session.startedAt) + '" title="' + esc(formatTime(session.startedAt)) + '">' + esc(absTime(session.startedAt)) + '</time>' : '') +
         '<span class="replay-stats">' + fmtNum(session.observationCount || 0) + ' obs<span class="replay-id" title="' + esc(id) + '">' + esc(shortSessionId(session, 10)) + '</span></span>' +

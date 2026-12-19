@@ -380,7 +380,7 @@ describe("viewer session rendering", () => {
   it("restores only the same visible Replay row after the picker is replaced", () => {
     const { sandbox, getElement } = loadViewerSandbox();
     sandbox.store.loaded.session = true;
-    sandbox.replaceBucket("session", [{ id: "keep" }, { id: "other" }]);
+    sandbox.replaceBucket("session", [{ id: "keep", observationCount: 1 }, { id: "other", observationCount: 1 }]);
     sandbox.document.querySelector = () => getElement("replay-clear");
     sandbox.CSS = { escape: sandbox.cssEscape };
     const view = getElement("view-replay");
