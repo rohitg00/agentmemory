@@ -8,7 +8,7 @@ import {
   rmSync,
   existsSync,
 } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import {
   buildMergedHooks,
@@ -126,7 +126,7 @@ describe("buildMergedHooks", () => {
     ["a global install", "node", ["/opt/homebrew/lib/node_modules/@agentmemory/agentmemory/plugin/scripts/session-start.mjs"]],
     ["npx's cache", 'node "/home/me/.npm/_npx/0a1b/node_modules/@agentmemory/agentmemory/plugin/scripts/session-start.mjs"', undefined],
     ["Windows", 'node "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@agentmemory\\agentmemory\\plugin\\scripts\\session-start.mjs"', undefined],
-    ["an early release, without quotes", "node C:\\Users\\Ada Byron\\npm\\node_modules\\@agentmemory\\agentmemory\\plugin\\scripts\\session-start.mjs", undefined],
+    ["an early release, without quotes", "node C:\\npm\\node_modules\\@agentmemory\\agentmemory\\plugin\\scripts\\session-start.mjs", undefined],
     ["a checkout", "/usr/bin/node /home/me/agentmemory/plugin/scripts/session-start.mjs", undefined],
     ["a folder with an apostrophe", "node", ["/home/O'Connor/node_modules/@agentmemory/agentmemory/plugin/scripts/session-start.mjs"]],
   ])("replaces the hooks another install wrote from %s", (_, command, args) => {
@@ -144,7 +144,11 @@ describe("buildMergedHooks", () => {
     ["does more", 'node "SCRIPT" && ./notify.sh', undefined],
     ["passes it to another script", "node /home/me/run.mjs SCRIPT", undefined],
     ["passes it on as one of several arguments", "node", ["/home/me/run.mjs", "SCRIPT"]],
+    ["passes it on by a relative path", "node hooks/on-stop.mjs checkouts/agentmemory/plugin/scripts/session-start.mjs", undefined],
+    ["passes it on by a relative path to an absolute one", "node /home/me/run.mjs agentmemory/plugin/scripts/session-start.mjs", undefined],
     ["adds a flag", "node --inspect SCRIPT", undefined],
+    ["loads it with a flag", "node --import=SCRIPT", undefined],
+    ["loads it with a flag as an argument", "node", ["--import=SCRIPT"]],
   ])("keeps a command of the user's own that %s", (_, command, args) => {
     const fresh = buildMergedHooks(null, PLUGIN_ROOT).hooks["SessionStart"]!;
     for (const root of ["/opt/homebrew/lib/node_modules/@agentmemory/agentmemory/plugin", COMMAND_ROOT]) {
@@ -152,6 +156,17 @@ describe("buildMergedHooks", () => {
       const own = { hooks: [{ type: "command", command: fill(command), ...(args && { args: args.map(fill) }) }] };
       expect(buildMergedHooks({ hooks: { SessionStart: [own] } }, PLUGIN_ROOT).hooks["SessionStart"]).toEqual([own, ...fresh]);
     }
+  });
+
+  it("replaces what an early release wrote without quotes into a folder with a space", () => {
+    const root = join(mkdtempSync(join(tmpdir(), "Ada Byron-")), "plugin");
+    mkdirSync(join(root, "hooks"), { recursive: true });
+    copyFileSync(join(PLUGIN_ROOT, "hooks", "hooks.codex.json"), join(root, "hooks", "hooks.codex.json"));
+    const entry = (command: string) => ({ hooks: [{ type: "command", command }] });
+    const old = entry(`node ${root}/scripts/stop.mjs`);
+    const own = entry(`node ${root}/scripts/stop.mjs ${root}/scripts/stop.mjs`);
+    expect(buildMergedHooks({ hooks: { Stop: [old, own] } }, root).hooks["Stop"]).toEqual([own, ...buildMergedHooks(null, root).hooks["Stop"]!]);
+    rmSync(dirname(root), { recursive: true, force: true });
   });
 
   it("re-install preserves unrelated user entries", () => {

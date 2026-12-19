@@ -91,9 +91,7 @@ function withPluginRoot(value: string | undefined, pluginRoot: string): string |
 }
 
 const NODE = /(?:^|[\\/])node(?:\.exe)?$/i;
-const NODE_COMMAND = /^(?:"([^"]+)"|(\S+))\s+(?:"([^"]+)"|([^"'&|;<>`]+))$/;
-// Early releases wrote the script without quotes, so a space can belong to its path. A path or a flag after the space can't.
-const SECOND_ARGUMENT = /\s(?:[/~.$-]|[A-Za-z]:)/;
+const NODE_COMMAND = /^(?:"([^"]+)"|(\S+))\s+(?:"([^"]+)"|([^\s"'&|;<>`]+))$/;
 
 // Every release has written node and one script, in the command or as its only argument.
 function nodeScript({ command, args }: HookHandler): string | undefined {
@@ -102,20 +100,25 @@ function nodeScript({ command, args }: HookHandler): string | undefined {
     return NODE.test(command) && args.length === 1 && typeof args[0] === "string" ? args[0] : undefined;
   }
   const [, quotedNode, node = "", quoted, bare] = NODE_COMMAND.exec(command.trim()) ?? [];
-  if (!NODE.test(quotedNode ?? node)) return undefined;
-  return quoted ?? (bare && !SECOND_ARGUMENT.test(bare) ? bare : undefined);
+  return NODE.test(quotedNode ?? node) ? quoted ?? bare : undefined;
 }
 
 function withForwardSlashes(path: string): string {
   return path.replace(/\\/g, "/");
 }
 
+const SCRIPT_NAME = /^[\w-]+\.mjs$/;
+const PACKAGED_SCRIPT = /^(?:[A-Za-z]:)?\/(?:.*\/)?agentmemory\/plugin\/scripts\/[\w-]+\.mjs$/;
+
 // The agentmemory script a handler runs, from this install or another: a global one, npx's cache, a checkout. Two of them
 // would run every hook twice. A wrapper, or a command that does more, is the user's own and gives undefined.
 function agentmemoryScript(handler: HookHandler, scriptsDir: string): string | undefined {
-  const script = withForwardSlashes(nodeScript(handler) ?? "");
-  const dir = /^(.+)\/[\w-]+\.mjs$/.exec(script)?.[1];
-  return dir === withForwardSlashes(scriptsDir) || dir?.endsWith("/agentmemory/plugin/scripts") ? script : undefined;
+  const own = `${withForwardSlashes(scriptsDir)}/`;
+  const command = withForwardSlashes(String(handler.command));
+  // Early releases wrote the path without quotes. With a space in it, only this install's own folder is surely one path.
+  const script = command.startsWith(`node ${own}`) ? command.slice("node ".length) : withForwardSlashes(nodeScript(handler) ?? "");
+  const ours = script.startsWith(own) ? SCRIPT_NAME.test(script.slice(own.length)) : PACKAGED_SCRIPT.test(script);
+  return ours ? script : undefined;
 }
 
 /** Every agentmemory hook script a manifest runs, from any install. */

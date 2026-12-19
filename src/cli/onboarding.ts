@@ -26,6 +26,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as p from "@clack/prompts";
 import { appendFileSync, readFileSync } from "node:fs";
+import { detectLlmProviderKind } from "../config.js";
 import { readPrefs, writePrefs } from "./preferences.js";
 import { ADAPTERS, resolveAdapter, runAdapter } from "./connect/index.js";
 import type { ConnectResult } from "./connect/types.js";
@@ -243,7 +244,11 @@ export async function runOnboarding(): Promise<OnboardingResult> {
       );
     }
   } else if (providerWritten) {
-    lines.push("  No LLM provider chosen. LLM summaries and compression stay off.");
+    lines.push(
+      detectLlmProviderKind(process.env) === "llm"
+        ? "  No LLM provider chosen. AGENTMEMORY_ALLOW_AGENT_SDK=true is set, so the Claude Agent SDK writes summaries. Remove it to turn them off."
+        : "  No LLM provider chosen. LLM summaries and compression stay off.",
+    );
   } else {
     lines.push(`  ! Could not remove AGENTMEMORY_LLM_PROVIDER from ${envPath}. Delete that line to keep LLM features off.`);
   }
