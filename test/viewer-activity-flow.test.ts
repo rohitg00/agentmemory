@@ -7,7 +7,9 @@ const html = readFileSync("src/viewer/index.html", "utf8");
 const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)![1];
 const source = ts.createSourceFile("viewer.js", script, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const names = [
-  "activitySeries", "activityChart", "activityReadout", "overviewActivity", "bindActivityChart",
+  "activitySeries", "activityChart", "activityReadout", "overviewActivity", "bindActivityChart", "selectActivityRange",
+  "sessionId", "mergeSessionRows", "loadRecentObservations", "showTab", "tabNeeds", "loadActivity",
+  "routeWsMessage", "liveSessionObservation", "obsMatchesDetail", "newSessionDetail", "obsType",
   "replaceBucket", "entityKey", "sessionKey", "entityList", "latestMemories", "sortByTimeDesc", "fmtNum", "esc", "truncate",
   "graphFlowModel", "graphFlowLayout", "graphFlowHtml", "graphNodeList", "graphEdgeList", "graphNodeVisible",
   "graphTypeVisible", "graphDetailRelations", "graphNodeLabel", "stopGraphTrace", "traceGraphFlow", "setGraphMode",
@@ -23,10 +25,15 @@ function viewer() {
     mode: "network", loaded: true, flowHistory: [], hidden: {}, selectedId: null, detail: { flowStale: false },
     nodeMap: {}, edgeMap: {}, resetSeq: 0, requestSeq: 0, searchRequestSeq: 0, rev: 0,
   };
-  const state = { graph, activeTab: "graph", dashboard: { range: 30 }, memories: {}, sessions: {} };
+  const state = {
+    graph, activeTab: "graph", dashboard: { range: 30 }, memories: {}, sessions: {},
+    activity: { loaded: false, observations: [] },
+  };
   const context = {
-    state, store: { loaded: { memory: true, session: true }, entities: {} },
-    document: { hidden: false, getElementById: vi.fn(), querySelectorAll: vi.fn<() => unknown[]>(() => []) },
+    state, store: { loaded: { memory: true, session: true }, entities: { session: {} } },
+    ACTIVITY_SESSIONS: 10, LIVE_BUFFER_MAX: 200, markDirty: vi.fn(),
+    tabRendered: {}, tabDirty: {}, renderTab: vi.fn(), renderActivity: vi.fn(),
+    document: { hidden: false, getElementById: vi.fn(), querySelector: vi.fn(), querySelectorAll: vi.fn<() => unknown[]>(() => []) },
     window: { matchMedia: vi.fn(() => ({ matches: false })) },
     graphSim: {}, graphReloadTimer: null, setRouteEntity: vi.fn(), renderGraphOverview: vi.fn(),
     api: vi.fn(), mergeGraphRows: vi.fn(),
@@ -39,6 +46,77 @@ function viewer() {
 }
 
 describe("Overview activity", () => {
+  it("refreshes session headers and only fetches history for the session detail or loaded Activity", async () => {
+    const { ui, state, apiGet } = viewer();
+    const sessions = [{ id: "one" }, { id: "two / 2" }];
+    apiGet.mockImplementation(async (path: string) => {
+      if (path.startsWith("sessions?")) return { sessions };
+      const sessionId = new URLSearchParams(path.split("?")[1]).get("sessionId");
+      return { observations: [{ sessionId, id: "event-" + sessionId }] };
+    });
+
+    await ui.loadRecentObservations();
+    expect(ui.entityList("session")).toEqual(sessions);
+    expect(apiGet.mock.calls).toEqual([["sessions?limit=10"]]);
+
+    const detail = { ...ui.newSessionDetail("two / 2"), loading: false };
+    Object.assign(state.sessions, { detail });
+    apiGet.mockClear();
+    await ui.loadRecentObservations();
+    expect(apiGet.mock.calls).toEqual([["sessions?limit=10"], ["observations?sessionId=two%20%2F%202&limit=100"]]);
+    expect(detail.obs).toEqual([{ sessionId: "two / 2", id: "event-two / 2" }]);
+
+    state.activity.loaded = true;
+    await ui.loadRecentObservations();
+    expect(state.activity.observations).toHaveLength(2);
+    expect(detail.obs).toHaveLength(1);
+  });
+
+  it("shares the initial Activity load between tab navigation and connection sync", async () => {
+    const { ui, state, apiGet } = viewer();
+    state.activeTab = "activity";
+    ui.replaceBucket("session", [{ id: "one" }]);
+    apiGet.mockResolvedValue({ observations: [{ id: "event" }] });
+    await Promise.all([ui.showTab("activity"), ui.showTab("activity")]);
+    expect(apiGet).toHaveBeenCalledOnce();
+    expect(state.activity).toMatchObject({ loaded: true, observations: [{ id: "event" }] });
+    state.activity.loaded = false;
+    await ui.showTab("activity");
+    expect(apiGet).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps live observations and updates that arrive while Activity history is loading", async () => {
+    const { ui, state, apiGet } = viewer();
+    state.activeTab = "activity";
+    ui.replaceBucket("session", [{ id: "one" }]);
+    let resolve!: (result: unknown) => void;
+    apiGet.mockReturnValue(new Promise((done) => { resolve = done; }));
+    const loading = ui.showTab("activity");
+    const current = { id: "updated", sessionId: "one", type: "file_read" };
+    const latest = { id: "live", sessionId: "one" };
+    ui.routeWsMessage({ observation: current, fresh: true });
+    ui.routeWsMessage({ observation: latest, fresh: true });
+    resolve({ observations: [{ ...current, type: "other" }, { id: "history" }] });
+    await loading;
+    expect(state.activity.observations).toEqual([latest, current, { id: "history" }]);
+  });
+
+  it.each([true, false])("changes only the chart region, retaining focus and pointer motion (%s)", (animate) => {
+    const { ui, document } = viewer();
+    const pair = { outerHTML: "", classList: { add: vi.fn() } };
+    const target = { id: "activity-range-7", dataset: { days: "7" }, closest: () => pair };
+    const replacement = { focus: vi.fn() };
+    const dashboard = { innerHTML: "unchanged", __renderedHtml: "cached" };
+    Object.assign(document, { activeElement: target });
+    document.querySelector.mockReturnValue(pair);
+    document.getElementById.mockImplementation((id) => id === "view-dashboard" ? dashboard : id === target.id ? replacement : null);
+    ui.selectActivityRange(target, animate);
+    expect(pair.outerHTML).toContain("Memory saves in the last 7 days");
+    expect(dashboard).toEqual({ innerHTML: "unchanged", __renderedHtml: null });
+    expect(replacement.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(pair.classList.add.mock.calls).toEqual(animate ? [["range-change"]] : []);
+  });
+
   it("uses local calendar days, counts each latest version once and excludes invalid dates", () => {
     const { ui } = viewer();
     const local = (day: number, hour: number) => new Date(2026, 2, day, hour, 55).toISOString();
