@@ -37,7 +37,7 @@ function marker(value: unknown): string {
 
 const excluded = new Set([
   "delete", "deleted", "archive", "archived", "forgotten", "invalid", "invalidated", "superseded", "expired",
-  "inactive", "private", "sensitive", "outdated", "removed", "hidden",
+  "inactive", "private", "restricted", "sensitive", "outdated", "removed", "hidden",
 ]);
 
 function skip(row: Row, metadata = false): boolean {
@@ -164,7 +164,11 @@ export function parseRecords(source: string, input: string): string[] {
         out.push(entity + ": " + text);
       }
     } else {
-      let field = fields.find(name => row[name] != null);
+      // Select before redaction so a private value never reveals another column.
+      let field = fields.find(name => {
+        const value = row[name];
+        return value != null && (typeof value !== "string" || value.trim() !== "");
+      }) ?? fields.find(name => row[name] != null);
       if (!field && row.label != null) {
         if (!blockLabels.has(marker(row.label))) continue;
         field = "value";

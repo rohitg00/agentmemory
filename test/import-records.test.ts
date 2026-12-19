@@ -60,6 +60,7 @@ describe("portable memory exports", () => {
     const rejected = [
       { deleted: true }, { deleted_at: "2025-01-01" }, { archived: true }, { isForgotten: true }, { status: "expired" },
       { isLatest: false }, { invalid_at: "2025-01-01" }, { expiresAt: "2099-01-01" }, { event: "DELETE" },
+      { visibility: "restricted" }, { metadata: { visibility: "restricted" } },
       { privacy: "private" }, { privacy: { isSensitive: true } }, { visible: false }, { isVisible: false },
       { metadata: { privacy: { isSensitive: true } } }, { meta: { isPrivate: true } },
       { metadata: { expiration_date: "2099-02-18" } }, { visibility: "private" }, { metadata: { is_private: true } }, { is_active: 0 }, { is_deleted: "TRUE" },
@@ -84,6 +85,14 @@ describe("portable memory exports", () => {
     expect(parseRecords("csv", input)).toEqual(['Use "slow, safe"\r\nretries', "Kept"]);
     expect(parseRecords("csv", 'text,metadata\nexcluded,"{""private"":true}"\nkept,')).toEqual(["kept"]);
     expect(parseRecords("csv", 'role,text\nassistant,excluded\n,"ok"')).toEqual(["ok"]);
+  });
+
+  it("chooses the first populated column before filtering private text", () => {
+    const hidden = "<private>hidden</private>";
+    const input = `memory,text,summary\n,One,ignored\n"  ",,Two\n${hidden},${canary},\n,,`;
+    expect(parseRecords("csv", input)).toEqual(["One", "Two", hidden, ""]);
+    expect(json([{ memory: " ", content: "Three" }, { memory: hidden, text: canary }])).toEqual(["Three", hidden]);
+    expect(() => json({ memory: {}, text: canary })).toThrow("Invalid memory record");
   });
 
   it("rejects malformed or mismatched exports before returning records, without echoing input", () => {

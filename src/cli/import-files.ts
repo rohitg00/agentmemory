@@ -1,5 +1,6 @@
 import { extname } from "node:path";
 import { parseArgs } from "node:util";
+import { parse as parseYaml } from "yaml";
 import { fingerprintId } from "../state/schema.js";
 import type { Memory } from "../types.js";
 import { knownAgents } from "./connect/index.js";
@@ -43,18 +44,44 @@ A configured cloud embedding provider can receive filtered text. Repeated
 file imports skip identical filtered text in the same project. Use import-jsonl
 for Claude Code Replay or the restore API for a full AgentMemory backup.`;
 
+function privateHeader(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, item]) => {
+    const name = key.toLowerCase().replace(/[_-]/g, "");
+    const flag = typeof item === "object" ? "" : String(item).trim().toLowerCase();
+    if (/^(?:is)?(?:private|sensitive|hidden|restricted)$/.test(name) && !["false", "no", "0", "off"].includes(flag)) return true;
+    if (/^(?:visibility|privacy)$/.test(name) && /^(private|sensitive|hidden|restricted)$/.test(flag)) return true;
+    return privateHeader(item);
+  });
+}
+
+function markdownBody(text: string): string {
+  const start = /^---[ \t]*\n/.exec(text);
+  if (!start) return text;
+  const body = text.slice(start[0].length);
+  const end = /^(?:---|\.\.\.)[ \t]*(?:\n|$)/m.exec(body);
+  const header = body.slice(0, end?.index);
+  // A leading horizontal rule is also valid Markdown.
+  if (!/^[ \t]*(?:\{|[^#\s][^\n]*?:)/m.test(header)) return body;
+  if (/^[ \t]*(?:private|sensitive):(?:true|yes|1)\b/im.test(header)) return "";
+  if (!end || Buffer.byteLength(header) > 65_536) throw new Error("Expected closed Markdown front matter up to 64 KiB.");
+  try {
+    const data = parseYaml(header, { maxAliasCount: 0, logLevel: "error" });
+    if (privateHeader(data)) return "";
+  } catch {
+    throw new Error("Invalid Markdown front matter. Check the YAML before importing.");
+  }
+  return body.slice(end.index + end[0].length);
+}
+
 function parseNotes(input: string, markdown: boolean): string[] {
   let text = input.replace(/\r\n?/g, "\n");
-  if (markdown && /^---[ \t]*\n/.test(text)) {
-    const header = /^---[ \t]*\n([\s\S]*?)^---[ \t]*(?:\n|$)/m.exec(text);
-    if (!header) throw new Error("Unclosed Markdown front matter.");
-    if (/^\s*(?:(?:private|sensitive):\s*["']?(?:true|yes|1)|visibility:\s*["']?private)\b/im.test(header[1])) return [];
-    text = text.slice(header[0].length);
-  }
+  if (markdown) text = markdownBody(text);
   // Filter before splitting so a private block can cross paragraphs or list items.
   text = filterImportText(text).replace(/<!--[\s\S]*?(?:-->|$)/g, "");
   const records: string[] = [];
   let paragraph: string[] = [];
+  let fence = "";
   const flush = () => {
     if (!paragraph.length) return;
     if (records.length >= 100_000) throw new Error("Split notes larger than 100,000 records before importing.");
@@ -63,6 +90,23 @@ function parseNotes(input: string, markdown: boolean): string[] {
   };
   for (const [raw] of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     const line = raw.trim();
+    if (markdown) {
+      if (fence) {
+        paragraph.push(raw.replace(/\n$/, ""));
+        if (line.startsWith(fence) && /^`+$|^~+$/.test(line)) {
+          flush();
+          fence = "";
+        }
+        continue;
+      }
+      const opening = /^(`{3,}|~{3,})/.exec(line);
+      if (opening) {
+        flush();
+        fence = opening[0];
+        paragraph.push(line);
+        continue;
+      }
+    }
     const bullet = markdown && /^(?:[-*+]|\d+[.)])\s+/.exec(line);
     const heading = markdown && /^#{1,6}\s/.test(line);
     if (!markdown || bullet || !line || heading) flush();

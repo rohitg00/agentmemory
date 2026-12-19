@@ -16,9 +16,9 @@ function rows(value: unknown): Row[] {
 }
 
 function restricted(row: Row): boolean {
-  const excluded = (value: unknown) => typeof value === "string" && /^(private|deleted|hidden|removed|sensitive)$/i.test(value.trim());
+  const excluded = (value: unknown) => typeof value === "string" && /^(private|deleted|hidden|removed|sensitive|restricted)$/i.test(value.trim());
   return Boolean(row.isPrivate || row.is_private || row.private || row.isDeleted || row.is_deleted ||
-    row.sensitive || row.isSensitive || row.is_sensitive ||
+    row.sensitive || row.isSensitive || row.is_sensitive || row.restricted || row.isRestricted || row.is_restricted ||
     row.deleted || row.deleted_at || row.deletedAt || row.hidden || row.isHidden || row.is_hidden ||
     row.is_visually_hidden_from_conversation || row.visible === false || row.isVisible === false ||
     row.is_visible === false || excluded(row.visibility) || excluded(row.status));
@@ -39,8 +39,8 @@ function text(value: unknown): string {
     result = result.slice(request.index + request[0].length).trim();
   }
   // Some harnesses put their own instructions and notices in the user role.
-  if (HARNESS_TEXT.test(result) ||
-      /^(?:#\s*AGENTS\.md instructions\b|<(?:environment_context|instructions|session_context|hook_context|turn_aborted|subagent_notification|permissions instructions|app-context|collaboration_mode|skills_instructions|user_instructions|system-reminder|task-notification)\b|\[redacted:text:)/im.test(result)) return "";
+  if (HARNESS_TEXT.test(result) || /^<instructions\b/i.test(result) ||
+      /^(?:#\s*AGENTS\.md instructions\b|<(?:environment_context|session_context|hook_context|turn_aborted|subagent_notification|permissions instructions|app-context|collaboration_mode|skills_instructions|user_instructions|system-reminder|task-notification)\b|\[redacted:text:)/im.test(result)) return "";
   return result;
 }
 
@@ -73,7 +73,8 @@ function unwrap(content: string, tag: string): string {
 
 function userMessage(value: unknown): string {
   if (!object(value) || typeof value.role !== "string") invalid();
-  if (value.role !== "user" || hidden(value) || value.tool_call_id || value.tool_calls) return "";
+  if (value.role !== "user" || hidden(value) || value.tool_call_id) return "";
+  if (value.tool_calls != null && (!Array.isArray(value.tool_calls) || value.tool_calls.length > 0)) return "";
   if (!("content" in value)) invalid();
   return parts(value.content);
 }
@@ -212,9 +213,11 @@ function gemini(entries: Row[]): string[] {
     } else if ("$patch" in row) {
       const patch = row.$patch;
       if (!object(patch)) invalid();
-      // Patches contain augmented model inputs. Omit modified prompts without importing that text.
+      // Keep the rewind target and its position, but discard both the original and augmented input.
       for (const update of [patch, ...rows(patch.updates ?? [])]) {
-        if (typeof update.id === "string" && ("content" in update || hidden(update))) active.delete(update.id);
+        if (typeof update.id === "string" && active.has(update.id) && ("content" in update || hidden(update))) {
+          active.set(update.id, { hidden: true });
+        }
       }
       for (const key of ["removeIds", "orderIds"]) {
         const ids = patch[key] ?? [];

@@ -89,9 +89,36 @@ describe("file imports", () => {
     }
     const secrets = file("credentials.txt", 'API_TOKEN=canary\npassword="canary only"\nBearer token-canary');
     expect((await r.invoke("text", [secrets])).output.selected).toBe(0);
-    for (const flag of ["  private: true", 'visibility: "private"', "sensitive: yes"]) {
+    for (const flag of ["  private: true", 'visibility: "private"', "sensitive: yes", "private:true"]) {
       const path = file("flag.md", "---\n" + flag + "\n---\ncanary");
       expect((await r.invoke("markdown", [path])).output.selected).toBe(0);
+    }
+    expect(r.request).not.toHaveBeenCalled();
+  });
+
+  it("keeps fenced examples intact and recognizes leading Markdown dividers", async () => {
+    const r = receiver();
+    for (const fence of ["```", "~~~~"]) {
+      const snippet = [fence + "sh", "# Build", "  run test", "", "- literal", "API_KEY=canary", fence].join("\n");
+      const path = file("guide.md", "---\n\n# Deployment\nKeep retries bounded.\n" + snippet + "\n- Check logs.");
+      const { output } = await r.invoke("markdown", [path, "--dry-run"]);
+      expect(output.memories.map((m: Memory) => m.content)).toEqual([
+        "Keep retries bounded.", snippet.replace("API_KEY=canary", "[REDACTED_SECRET]"), "Check logs.",
+      ]);
+    }
+    expect(r.request).not.toHaveBeenCalled();
+  });
+
+  it("excludes private YAML even with quoted keys and rejects malformed headers without leaking text", async () => {
+    const r = receiver();
+    for (const key of ['"private": true', "'sensitive': yes", 'meta: {visibility: "private"}', 'is_private: true']) {
+      const path = file("flag.md", "---\n" + key + "\n---\ncanary");
+      expect((await r.invoke("markdown", [path])).output.selected).toBe(0);
+    }
+    for (const value of ["private: true\ncanary", "private: [canary\n---\ncanary", "a: &flag false\nprivate: *flag\n---\ncanary"]) {
+      const { code, error } = await r.invoke("markdown", [file("bad.md", "---\n" + value)]);
+      expect(code).toBe(1);
+      expect(error).not.toContain("canary");
     }
     expect(r.request).not.toHaveBeenCalled();
   });

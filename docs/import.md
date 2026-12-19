@@ -51,7 +51,7 @@ On the [Use cases page](https://www.agent-memory.dev/use-cases), open **Import h
 
 | What you have | Source | What becomes a memory |
 | --- | --- | --- |
-| Markdown notes or rules | `markdown` | Each paragraph or list item. Headings, HTML comments and leading YAML front matter are excluded. |
+| Markdown notes or rules | `markdown` | Each paragraph, list item or fenced code block. Headings, HTML comments and leading YAML front matter are excluded. |
 | Plain text | `text` | Each nonempty line |
 | Provider export | `json`, `jsonl`, `csv` | One supported text field per record |
 | AgentMemory backup | `agentmemory` | Current memory text copied into the selected project |
@@ -66,6 +66,8 @@ agentmemory import claude-code CLAUDE.md --project shop --dry-run
 agentmemory import openclaw MEMORY.md --project shop --dry-run
 agentmemory import cursor .cursor/rules/tests.mdc --project shop --dry-run
 ```
+
+Markdown notes marked private in YAML front matter are skipped as a whole. Keep front matter under 64 KiB and expand YAML aliases before importing.
 
 ### Provider exports
 

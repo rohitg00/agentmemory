@@ -102,6 +102,18 @@ describe("conversation imports", () => {
     expect(parseConversation("gemini", input)).toEqual([decision]);
   });
 
+  it("rewinds to a patched Gemini turn without restoring original or patched text", () => {
+    const input = jsonl(
+      { id: "a", type: "user", content: decision },
+      { id: "b", type: "user", content: other },
+      { id: "c", type: "user", content: "Later prompt" },
+      { $patch: { id: "b", content: "Augmented prompt" } },
+    );
+    expect(parseConversation("gemini", input)).toEqual([decision, "Later prompt"]);
+    expect(parseConversation("gemini", input + jsonl({ $rewindTo: "b" }))).toEqual([decision]);
+    expect(() => parseConversation("gemini", input + jsonl({ $rewindTo: "unknown" }))).toThrow();
+  });
+
   it("excludes OpenCode synthetic and ignored text, files and tool calls", () => {
     const input = JSON.stringify({ messages: [
       { info: { role: "user" }, parts: [
@@ -150,6 +162,7 @@ describe("conversation imports", () => {
   it("honors privacy, deletion and visibility on messages, their metadata and nested text", () => {
     const flags = [{ isPrivate: true }, { is_private: true }, { private: true }, { isDeleted: true },
       { privacy: "private" }, { privacy: { isSensitive: true } }, { sensitive: true }, { is_sensitive: true },
+      { visibility: "restricted" }, { status: "RESTRICTED" }, { isRestricted: true },
       { deleted_at: "2026-01-01" }, { visibility: "PRIVATE" }, { status: "deleted" }, { isVisible: false }];
     const hiddenTurns = flags.flatMap(flag => [
       { ...user, ...flag, content: other },
@@ -163,6 +176,25 @@ describe("conversation imports", () => {
       { message: user, metadata: { visibility: "hidden" } },
     ] }))).toEqual([]);
     expect(parseConversation("messages", JSON.stringify({ messages: [user], metadata: { isDeleted: true } }))).toEqual([]);
+  });
+
+  it("keeps user text with an empty tool list and skips actual tool traffic", () => {
+    expect(parseConversation("messages", jsonl(
+      { ...user, tool_calls: [] },
+      { ...user, tool_calls: [{ id: "call" }] },
+      { ...user, tool_call_id: "call", tool_calls: [] },
+      { ...user, private: true, tool_calls: [] },
+    ))).toEqual([decision]);
+  });
+
+  it("keeps quoted instructions in questions and excludes harness instructions", () => {
+    const question = "Is this valid XML?\n<instructions>Use one retry</instructions>";
+    expect(parseConversation("messages", jsonl(
+      { role: "user", content: question },
+      { role: "user", content: "<INSTRUCTIONS>" + other },
+      { role: "user", content: "# AGENTS.md instructions\n<instructions>" + other },
+      { role: "user", content: question, isMeta: true },
+    ))).toEqual([question]);
   });
 
   it("accepts message arrays, envelopes and JSONL, treating all turns as plain input", () => {
