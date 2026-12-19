@@ -1,4 +1,5 @@
 export interface PendingForget {
+  versions?: Record<string, string>;
   sessionId: string;
   ids: string[];
 }
@@ -491,6 +492,8 @@ export interface GraphNode {
   properties: Record<string, unknown>;
   sourceObservationIds: string[];
   sourceIdsComplete?: boolean;
+  /** Exact source set vouched for by a provenance-aware local writer. */
+  sourceIdsWitness?: string;
   createdAt: string;
   updatedAt?: string;
   aliases?: string[];
@@ -523,10 +526,14 @@ export interface GraphEdge {
   weight: number;
   sourceObservationIds: string[];
   sourceIdsComplete?: boolean;
+  /** Exact source set vouched for by a provenance-aware local writer. */
+  sourceIdsWitness?: string;
   createdAt: string;
   tcommit?: string;
   tvalid?: string;
   tvalidEnd?: string;
+  /** True only when a successor supplied the end of an otherwise open interval. */
+  supersessionClosed?: boolean;
   context?: EdgeContext;
   version?: number;
   supersededBy?: string;
