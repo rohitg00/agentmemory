@@ -2954,7 +2954,10 @@
         else if (state.graph.simStale) { syncGraphSim(false); requestGraphDraw(); }
       }
       if (tab === 'profile') ensureProfileData();
-      if (tab === 'activity' && !state.activity.loaded) await loadActivity();
+      if (tab === 'activity' && !state.activity.loaded) {
+        if (!state.activity.loading) state.activity.loading = loadActivity().finally(function() { state.activity.loading = null; });
+        await state.activity.loading;
+      }
       if (tab === 'replay' && state.activeTab === tab) {
         if (!state.replay.loaded) await loadReplay();
         var route = parseRoute(window.location.hash);
@@ -3417,7 +3420,22 @@
       return html + '</section></div>';
     }
 
-    function bindActivityChart() {
+    function selectActivityRange(target, animate) {
+      var range = Number(target.dataset.days);
+      if (range === state.dashboard.range) return;
+      state.dashboard.range = range;
+      var focus = document.activeElement;
+      target.closest('.activity-pair').outerHTML = overviewActivity(latestMemories(), entityList('session'));
+      document.getElementById('view-dashboard').__renderedHtml = null;
+      bindActivityChart(focus);
+      if (animate) document.querySelector('.activity-pair').classList.add('range-change');
+    }
+
+    function bindActivityChart(focus) {
+      if (focus && !focus.isConnected && /^activity-(days|range-7|range-30)$/.test(focus.id)) {
+        var replacement = document.getElementById(focus.id);
+        if (replacement) replacement.focus({ preventScroll: true });
+      }
       var chart = document.getElementById('activity-days');
       if (!chart) return;
       function inspect(index) {
@@ -3600,11 +3618,7 @@
       var expanded = Array.from(el.querySelectorAll('details[id][open]'));
       var focus = document.activeElement;
       setViewHtml(el, html);
-      if (!empty) bindActivityChart();
-      if (focus && !focus.isConnected && /^activity-(days|range-7|range-30)$/.test(focus.id)) {
-        var replacement = document.getElementById(focus.id);
-        if (replacement) replacement.focus({ preventScroll: true });
-      }
+      if (!empty) bindActivityChart(focus);
       expanded.forEach(function(previous) {
         var current = document.getElementById(previous.id);
         if (current) current.open = true;
@@ -6534,17 +6548,17 @@
 
     async function loadActivity() {
       var sessions = sortByTimeDesc(entityList('session'), ['startedAt']).filter(function(x) { return sessionId(x); }).slice(0, ACTIVITY_SESSIONS);
+      // Let live events fill the list first so older history cannot overwrite them.
+      var allObs = state.activity.observations = [];
       var results = await Promise.all(sessions.map(function(x) {
         return apiGet('observations?sessionId=' + encodeURIComponent(sessionId(x)) + '&limit=100');
       }));
-      var seen = {};
-      var allObs = [];
+      var seen = new Set(allObs.map(function(o) { return o.id; }));
       results.forEach(function(r) {
         ((r && r.observations) || []).forEach(function(o) {
-          if (o && o.id && !seen[o.id]) { seen[o.id] = true; allObs.push(o); }
+          if (o && o.id && !seen.has(o.id) && allObs.length < LIVE_BUFFER_MAX * 5) { seen.add(o.id); allObs.push(o); }
         });
       });
-      state.activity.observations = allObs;
       state.activity.sessionCount = sessions.length;
       state.activity.loaded = true;
       if (state.activeTab === 'activity') renderActivity();
@@ -9625,11 +9639,16 @@
     }
 
     var LIVE_BUFFER_MAX = 200;
-    var ACTIVITY_SESSIONS = 10;
     async function loadRecentObservations() {
       var sessionResult = await apiGet('sessions?limit=' + ACTIVITY_SESSIONS);
       var sessions = sortByTimeDesc((sessionResult && sessionResult.sessions) || [], ['startedAt']).filter(function(x) { return sessionId(x); }).slice(0, ACTIVITY_SESSIONS);
       mergeSessionRows(sessions);
+      // Historical observations only update a loaded Activity view or an open session.
+      if (!state.activity.loaded) {
+        var detail = state.sessions.detail;
+        if (!detail) return;
+        sessions = sessions.filter(function(x) { return sessionId(x) === detail.id; });
+      }
       var results = await Promise.all(sessions.map(function(x) {
         return apiGet('observations?sessionId=' + encodeURIComponent(sessionId(x)) + '&limit=100');
       }));
@@ -9897,14 +9916,14 @@
         markDirty(['dashboard']);
       }
       liveSessionObservation(o);
-      if (state.activity.loaded) {
+      if (state.activity.loaded || (state.activity.loading && msg.fresh)) {
         var idx = state.activity.observations.findIndex(function(x) { return x.id === o.id; });
         if (idx >= 0) state.activity.observations[idx] = o;
         else state.activity.observations.unshift(o);
         if (state.activity.observations.length > LIVE_BUFFER_MAX * 5) {
           state.activity.observations.length = LIVE_BUFFER_MAX * 5;
         }
-        markDirty(['activity']);
+        if (state.activity.loaded) markDirty(['activity']);
       }
     }
 
@@ -10317,11 +10336,7 @@
         return;
       }
       if (action === 'activity-range') {
-        var range = Number(target.dataset.days);
-        if (range === state.dashboard.range) return;
-        state.dashboard.range = range;
-        renderDashboard();
-        if (e.detail > 0) document.querySelector('.activity-pair').classList.add('range-change');
+        selectActivityRange(target, e.detail > 0);
         return;
       }
       if (action === 'activity-retry') {
@@ -10995,6 +11010,7 @@
       ];
       var CELL = 7;
       var t = 0;
+      var columns = [];
       var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
       function dotColor() {
@@ -11004,21 +11020,21 @@
       }
 
       function draw() {
-        var w = cv.width = Math.ceil(window.innerWidth / 2);
-        var h = cv.height = Math.ceil(window.innerHeight / 2);
+        var w = Math.ceil(window.innerWidth / 2);
+        var h = Math.ceil(window.innerHeight / 2);
+        if (cv.width !== w) cv.width = w;
+        if (cv.height !== h) cv.height = h;
         ctx.clearRect(0, 0, w, h);
         ctx.fillStyle = dotColor();
         var cols = Math.ceil(w / CELL) + 1;
         var rows = Math.ceil(h / CELL) + 1;
+        for (var i = 0; i < cols; i++) columns[i] = 0.5 * Math.sin(i * 0.11 + t * 0.013);
         for (var y = 0; y < rows; y++) {
+          var row = Math.cos(y * 0.13 - t * 0.011);
           for (var x = 0; x < cols; x++) {
             // Slow luminance swells drifting diagonally; the Bayer
             // threshold turns them into stable ordered-dither dots.
-            var v =
-              0.5 +
-              0.5 *
-                Math.sin(x * 0.11 + t * 0.013) *
-                Math.cos(y * 0.13 - t * 0.011);
+            var v = 0.5 + columns[x] * row;
             if (v * 16 > BAYER[y % 4][x % 4] + 6.5) {
               ctx.fillRect(x * CELL, y * CELL, 1.4, 1.4);
             }

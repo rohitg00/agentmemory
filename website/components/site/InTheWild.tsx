@@ -64,8 +64,8 @@ function OutletCard({ f, copy }: { f: Outlet; copy: boolean }) {
         aria-label={badge.alt}
         tabIndex={tabIndex}
       >
-        <img src={badge.light} alt="" width={250} height={54} className="theme-light-only" decoding="async" />
-        <img src={badge.dark} alt="" width={250} height={54} className="theme-dark-only" decoding="async" />
+        <img src={badge.light} alt="" width={250} height={54} className="theme-light-only" loading="lazy" decoding="async" />
+        <img src={badge.dark} alt="" width={250} height={54} className="theme-dark-only" loading="lazy" decoding="async" />
       </a>
     );
   }
@@ -79,6 +79,7 @@ function OutletCard({ f, copy }: { f: Outlet; copy: boolean }) {
           width={logo.wide ? 84 : 24}
           height={logo.wide ? 20 : 24}
           className={logo.wide ? s.markWide : s.mark}
+          loading="lazy"
           decoding="async"
         />
       )}
