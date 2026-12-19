@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, existsSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, platform } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -406,6 +406,25 @@ describe("connect: Droid (Factory.ai)", () => {
       expect(file("hooks.json").SessionStart).toEqual([{ hooks: [] }, { hooks: [expect.objectContaining({ command: expect.stringContaining("session-start.mjs") })] }]);
       expect(file("settings.json")).toEqual(settings);
     }
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("--with-hooks keeps our hooks in hooks.json when settings.json, where they belong now, cannot be written", async () => {
+    const { file, hook, connect } = droidHome(home);
+    file("settings.json", {});
+    await connect();
+    const before = file("hooks.json");
+    const dotfiles = join(home, "dotfiles");
+    mkdirSync(dotfiles);
+    writeFileSync(join(dotfiles, "settings.json"), JSON.stringify({ hooks: { SessionStart: [hook("greet")] } }));
+    rmSync(join(home, ".factory", "settings.json"));
+    symlinkSync(join(dotfiles, "settings.json"), join(home, ".factory", "settings.json"));
+    chmodSync(dotfiles, 0o500);
+    await expect(connect()).rejects.toThrow("EACCES");
+    expect(file("hooks.json")).toEqual(before);
+    chmodSync(dotfiles, 0o700);
+    await connect();
+    expect(file("settings.json").hooks.SessionStart).toEqual([hook("greet"), expect.anything()]);
+    expect(file("hooks.json")).not.toHaveProperty("SessionStart");
   });
 
   it("--with-hooks leaves an event in settings.json that has no hooks as it is", async () => {
