@@ -1,3 +1,4 @@
+import { stableStringify } from "../capture/event-id.js";
 import type { GraphEdge, GraphNode, GraphSnapshot, GraphMutationWrite, GraphIndexMembership } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
@@ -28,6 +29,8 @@ function emptySnapshot(): GraphSnapshot {
 function valid(row: unknown, edge: boolean): row is GraphNode | GraphEdge {
   if (!row || typeof row !== "object") return false;
   const value = row as Record<string, unknown>;
+  if (value.sourceObservationIds !== undefined && (!Array.isArray(value.sourceObservationIds)
+    || value.sourceObservationIds.some(id => typeof id !== "string" || !id.trim()))) return false;
   return typeof value.id === "string" && value.id.length > 0 && typeof value.type === "string" && value.type.length > 0 &&
     (edge ? typeof value.sourceNodeId === "string" && value.sourceNodeId.length > 0 && typeof value.targetNodeId === "string" && value.targetNodeId.length > 0
       : typeof value.name === "string" && typeof value.properties === "object" && value.properties !== null && !Array.isArray(value.properties));
@@ -141,7 +144,9 @@ export async function persistGraphRecords(
             result[`${count}Skipped`] += 1;
             continue;
           }
-          const row = bounded(incoming, options.localExtraction === true);
+          // Preserve proof only from an identical row already held locally.
+          const row = old && mode === "merge" && stableStringify(old) === stableStringify(incoming)
+            ? old : bounded(incoming, options.localExtraction === true);
           if (old && JSON.stringify(old) === JSON.stringify(row)) {
             // Still reconcile old imports whose raw row predates the indexes.
             const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(row)));
