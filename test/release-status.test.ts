@@ -44,6 +44,22 @@ describe("release status", () => {
     expect(await check({ ...row, retag: undefined, find: async () => undefined }, "1.9.0")).toMatchObject({ found: "missing", fix: "publish" });
   });
 
+  it("checks the latest Orca plugin version independently of the repository tag", async () => {
+    const orca = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "Orca directory")!;
+    const serve = (versions: string[]) => vi.stubGlobal("fetch", async () => Response.json({
+      plugins: [
+        { id: "someone.agentmemory", releases: [{ version: orca.want }] },
+        { id: "rohitg00.agentmemory", source: { ref: "v1.2.3" }, releases: versions.map((version) => ({ version })) },
+      ],
+    }));
+    serve([orca.want, "0.0.1"]);
+    expect(await check(orca, "1.2.3")).toMatchObject({ state: "ok", found: orca.want });
+    serve(["0.0.1"]);
+    expect(await check(orca, "1.2.3")).toMatchObject({ state: "behind", found: "0.0.1" });
+    serve([]);
+    expect(await check(orca, "1.2.3")).toMatchObject({ state: "behind", found: "missing" });
+  });
+
   it("keeps the advice for the Docker kit when it has a newer engine", async () => {
     const kit = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "Docker kit engine")!;
     vi.stubGlobal("fetch", async () => new Response("ARG III_VERSION=0.2.0\n"));
