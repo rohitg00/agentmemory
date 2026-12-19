@@ -69,15 +69,21 @@ describe("a title from a prompt", () => {
     }
   });
 
-  it("is the line a person typed when a transcript holds it as a command", () => {
+  it.each([
+    ["on its own", "", ""],
+    ["in the tags of a query", "<user_query>\n", "\n</user_query>"],
+    ["behind the open file of an editor", "<ide_opened_file>The user opened the file /src/cart.ts in the IDE.</ide_opened_file>\n", ""],
+  ])("is the line a person typed when a transcript holds it as a command %s", (_, before, after) => {
+    const held = (text: string) => `${before}${text}${after}`;
     const command = "<command-message>review</command-message>\n<command-name>/review</command-name>";
     const sent = `${command}\n<command-args>the checkout flow for races</command-args>`;
     const line = "/review the checkout flow for races";
-    expect(title(sent)).toBe(line);
-    expect(nextFirstPrompt({}, sent, "2026-12-19T10:00:00.000Z")?.firstPrompt).toBe(line);
-    expect(title(sent.slice(0, -20))).toBe("/review the checkout flow for");
-    expect(title(command)).toBeUndefined();
-    expect(promptPreview(command)).toBe("/review");
+    expect(title(held(sent))).toBe(line);
+    expect(nextFirstPrompt({}, held(sent), "2026-12-19T10:00:00.000Z")?.firstPrompt).toBe(line);
+    expect(title(`${before}${sent.slice(0, -20)}`)).toBe("/review the checkout flow for");
+    expect(title(held(command))).toBeUndefined();
+    expect(promptPreview(held(command))).toBe("/review");
+    expect(promptPreview(held("<command-name>/model</command-name>"))).toBe("");
   });
 
   it("shortens links and paths to the part that names something", () => {
@@ -146,7 +152,7 @@ describe("a title from a prompt", () => {
   });
 
   it("takes no time to speak of, whatever is pasted", async () => {
-    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "```", "https://", "https://a/", "/a", "a:\\",
+    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
       "<command-message>", "<command-message>a</command-message><command-name>/a</command-name><command-args>", "Another Claude session sent a message:", "[A"];
     const bodies = ["a", "A", "1", "a1", "a1B", " ", "\n", "/", "\\", ".", "-", "a.", "/a", "/a@", "a\\", "1 ", "A - ", ").", "\u4fee", "\u2026"];
     const fill = (text: string): string => text.repeat(Math.ceil(50_000 / text.length));

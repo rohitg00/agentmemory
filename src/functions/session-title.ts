@@ -54,12 +54,12 @@ function fromHarness(text: string): boolean {
 
 // What the person typed and what they pasted, or null when their agent's harness wrote the whole prompt.
 function readPrompt(prompt: unknown): { own: string; pasted: string } | null {
-  const text = typeof prompt === "string" ? prompt.trim().replace(TYPED_COMMAND, "$1 $2").trim() : "";
+  if (typeof prompt !== "string") return null;
+  // A typed command only counts at the start, so what a tool put around it goes first.
+  const text = prompt.replace(EDITOR_NOTE, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
   if (!text || fromHarness(text) || PLACEHOLDER.test(text)) return null;
   const pasted: string[] = [];
   const own = text
-    .replace(EDITOR_NOTE, " ")
-    .replace(WRAPPER, " ")
     .replace(PASTED, (_, paste: string) => {
       pasted.push(paste);
       return "\n";
