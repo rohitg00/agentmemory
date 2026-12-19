@@ -1616,11 +1616,15 @@ export function registerApiTriggers(
         );
         summaries.push(...results);
       }
-      const rows = filtered.map((s, i) => ({
-        ...s,
-        ...(summaries[i] ? { summary: summaries[i] } : {}),
-        title: sessionTitle(s, summaries[i]),
-      }));
+      const rows = filtered.map((s, i) => {
+        const summary = summaries[i];
+        return {
+          ...s,
+          // The viewer names a session after its summary, so that title is cleaned like the title of the row.
+          ...(summary ? { summary: { ...summary, title: givenTitle(summary.title) ?? "" } } : {}),
+          title: sessionTitle(s, summary),
+        };
+      });
       return {
         status_code: 200,
         body: { sessions: rows, nextCursor, ...(facets ? { facets } : {}) },

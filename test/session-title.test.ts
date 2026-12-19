@@ -87,28 +87,83 @@ describe("a title from a prompt", () => {
   });
 
   it("does not turn a pasted key into a heading", () => {
-    const key = "fixture0Value1That2Is3Long4And5Mixed6";
-    expect(title(`does this key work? ${key}`)).toBe("does this key work?");
-    expect(title(`use ${key} for the deploy`)).toBe("use … for the deploy");
-    expect(title("rename fix/first-run-session-titles to main")).toBe("rename fix/first-run-session-titles to main");
-    const letters = `hf_${"Qw".repeat(17)}`;
+    // The examples from the AWS docs and the nanoid readme, and other shapes put together from them.
+    const keys = [
+      "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+      "V1StGXR8_Z5jdHi6B-myT",
+      ["V1S8Q~tGXR8Z5jd", "Hi6BmyTUakgb", "J5m9g0JDMbcJqLJ"].join("."),
+      "wJalrXUtnFEMIK7MDENGbPxRfiCY",
+      "bRmWfPcLdHgNsJqXvTzK",
+      "x7Kora2Lim9Tede4Qua8Bu",
+      "Xkcd7Brtz2Plmn4Wqrst9",
+      "9f86d081884c7d659a2feaa0c55ad015",
+      "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    ];
+    for (const key of keys) {
+      expect(title(`does this key work? ${key}`), key).toBe("does this key work?");
+      expect(title(`use ${key} for the deploy`), key).toBe("use … for the deploy");
+      expect(givenTitle(`Deploy with ${key}`), key).toBe("Deploy with …");
+    }
+    const letters = `hf_${"Qwer".repeat(9)}`;
     expect(title(`use ${letters} to pull the model`)).toBe("use … to pull the model");
     expect(title("refund order 123456789012345678 before noon")).toBe("refund order … before noon");
     expect(givenTitle(`Pull the model with ${letters}`)).toBe("Pull the model with …");
     expect(givenTitle("019a2b3c-4d5e-7f80-9a1b-2c3d4e5f6a7b")).toBeUndefined();
   });
 
+  it("keeps the names of code, files and models, also with numbers in them", () => {
+    for (const name of [
+      "fix/first-run-session-titles",
+      "getS3ClientForRegion",
+      "useV2SessionTitleFromPrompt",
+      "src/App2Config/index",
+      "isValidIPv4OrIPv6Address",
+      "MySqlBigInt53Builder",
+      "V1beta1ServiceCIDRList",
+      "x509CertificateChainValidator",
+      "x86_64-PC-Windows-MSVC",
+      "src/v4/locales/zh-CN.ts",
+      "fs-npm-pkg-src-dst-tmp.sh",
+      "GPT-4.1-mini-2025-04-14",
+      "Qwen2.5-Coder-7B-Instruct-GGUF",
+      "Xenova/all-MiniLM-L6-v2",
+      "MAX_OBS_PER_SESSION_V2",
+      "IMPLEMENTATION_PLAN_V2.md",
+      "PROJECT1_PHASE2_NOTES.md",
+      "a11y-i18n-l10n-helpers",
+    ]) {
+      expect(title(`rename ${name} for me`), name).toBe(`rename ${name} for me`);
+    }
+  });
+
   it("cuts long prompts at a word and never reads past the start of a huge one", () => {
     const long = title(`explain ${"every module of the checkout service ".repeat(20)}`)!;
     expect(long.length).toBeLessThanOrEqual(80);
     expect(long).toMatch(/ \w+…$/);
-    const started = performance.now();
-    title("a".repeat(400_000));
-    title("<pasted_content ".repeat(25_000));
-    title("[Image #1".repeat(45_000));
-    title("<ide_selection>".repeat(25_000));
-    givenTitle("a".repeat(400_000));
-    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it("takes no time to speak of, whatever is pasted", async () => {
+    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "```", "https://", "https://a/", "/a", "a:\\",
+      "<command-message>", "<command-message>a</command-message><command-name>/a</command-name><command-args>", "Another Claude session sent a message:", "[A"];
+    const bodies = ["a", "A", "1", "a1", "a1B", " ", "\n", "/", "\\", ".", "-", "a.", "/a", "/a@", "a\\", "1 ", "A - ", ").", "\u4fee", "\u2026"];
+    const fill = (text: string): string => text.repeat(Math.ceil(50_000 / text.length));
+    const texts = openers.flatMap((opener) => [opener ? fill(opener) : "", ...bodies.map((body) => opener + fill(body))]).filter(Boolean);
+    for (const text of [...texts, fill("</pasted_content "), fill("</ide_a"), fill("</command-args>"), fill("01234567-0123-0123-0123-0123456789a")]) {
+      const started = performance.now();
+      takeFromPrompt({}, text, "2026-12-19T10:00:00.000Z");
+      givenTitle(text);
+      expect(performance.now() - started, JSON.stringify(text.slice(0, 120))).toBeLessThan(1_000);
+    }
+    // An import takes file names of any length, and any number of them.
+    const kv = await store({
+      long: ["a", "a1B", "1", "."].map((body, i) => edit(String(i), `/src/${fill(body)}`)),
+      many: Array.from({ length: 16_000 }, (_, i) => edit(String(i), `/src/module${i}/file${i}.ts`)),
+    });
+    for (const id of ["long", "many"]) {
+      const started = performance.now();
+      await nameSession(kv, id);
+      expect(performance.now() - started, id).toBeLessThan(1_000);
+    }
   });
 
   it("needs words that say something, in any script", () => {

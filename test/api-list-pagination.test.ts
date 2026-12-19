@@ -220,6 +220,26 @@ describe("paginated and filtered list endpoints", () => {
     expect(await titles({ q: "edited tax", limit: "1" })).toEqual({ 5: "Edited tax.ts" });
   });
 
+  it("cleans the title of a summary too, because the viewer names the session after that one", async () => {
+    const titles = {
+      s1: ["Refunded order 123456789012345678", "Refunded order …"],
+      s2: ["New session - 2026-09-01T10:00:00.000Z", ""],
+      s3: ["Login redirect fixed", "Login redirect fixed"],
+    };
+    const { handlers } = setup({
+      [KV.sessions]: Object.fromEntries(Object.keys(titles).map((id) => [id, { id, startedAt: "2026-09-01T00:00:00Z", firstPrompt: "refund the order" }])),
+      [KV.summaries]: Object.fromEntries(Object.entries(titles).map(([id, [title]]) => [id, { sessionId: id, title, narrative: "The order was refunded." }])),
+    });
+    for (const query of [{}, { q: "refund" }]) {
+      const rows = (await call(handlers, "api::sessions", query)).body.sessions as Array<{ id: keyof typeof titles; title?: string; summary: { title: string; narrative: string } }>;
+      expect(rows).toHaveLength(3);
+      for (const { id, title, summary } of rows) {
+        expect(summary).toMatchObject({ title: titles[id][1], narrative: "The order was refunded." });
+        expect(title).toBe(titles[id][1] || "refund the order");
+      }
+    }
+  });
+
   it("fails a session search that cannot read the summaries, instead of finding nothing", async () => {
     const { handlers, kv } = setup({ [KV.sessions]: { s1: { id: "s1", startedAt: "2026-09-01T00:00:00Z" } } });
     const list = kv.list;
