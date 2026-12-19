@@ -1,5 +1,5 @@
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
-import { queryGraphIndex } from "./graph-index-query.js";
+import { queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import type {
@@ -806,14 +806,7 @@ export function registerGraphFunction(
   );
 
   sdk.registerFunction("mem::graph-query",
-    async (data: {
-      startNodeId?: string;
-      nodeType?: string;
-      maxDepth?: number;
-      query?: string;
-      limit?: number;
-      offset?: number;
-    }): Promise<GraphQueryResult> => {
+    async (data: IndexedGraphQuery): Promise<GraphQueryResult> => {
       return queryGraphIndex(state, data);
     },
   );
