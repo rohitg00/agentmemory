@@ -856,7 +856,14 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
                   ? { type: "array", minItems: 1, items: { type: "string", pattern: "\\S" } }
                   : fieldSchema(field),
               ])),
-              ...(route.functionId === "api::forget" ? { dependentRequired: { observationIds: ["sessionId"] } } : {}),
+              ...(route.functionId === "api::forget" ? {
+                dependentSchemas: {
+                  observationIds: {
+                    required: ["sessionId"],
+                    properties: { sessionId: { type: "string", pattern: "\\S" } },
+                  },
+                },
+              } : {}),
               ...(required.length > 0 ? { required } : {}),
               ...choiceSchema(choices),
               additionalProperties: true,
