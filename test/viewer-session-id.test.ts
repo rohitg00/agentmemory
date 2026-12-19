@@ -326,7 +326,7 @@ describe("viewer session rendering", () => {
 
   it("copies the current API endpoint with hook setup on an empty Sessions page", () => {
     const { sandbox, getElement } = loadViewerSandbox();
-    const command = "npx @agentmemory/agentmemory connect claude-code --with-hooks";
+    const command = "npx -y @agentmemory/agentmemory@latest connect claude-code --with-hooks";
     sandbox.store.loaded.session = true;
     sandbox.store.snapshot = { restPort: 7531 };
     sandbox.renderSessions();

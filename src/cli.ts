@@ -89,6 +89,7 @@ import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from
 import { processStatIsRunning } from "./cli/process-state.js";
 import { classifyComposeProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
+import { outdatedGlobalInstall } from "./cli/global-install.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
 import { runOnboarding } from "./cli/onboarding.js";
 import { setBootVerbose } from "./logger.js";
@@ -287,13 +288,13 @@ Environment:
                                (default 30). Long values overcount, short values undercount.
 
 Quick start:
-  npx @agentmemory/agentmemory          # start pinned iii Worker Compose runtime
-  npx @agentmemory/agentmemory demo     # see semantic recall in 30 seconds
-  npx @agentmemory/agentmemory doctor   # diagnose config + feature flags
-  npx @agentmemory/agentmemory status   # health + memory count + flags
-  npx @agentmemory/agentmemory upgrade  # upgrade agentmemory + iii runtime
-  npx @agentmemory/agentmemory mcp      # standalone MCP server (no engine)
-  npx @agentmemory/mcp                  # same as above (shim package)
+  npx -y @agentmemory/agentmemory@latest          # start pinned iii Worker Compose runtime
+  npx -y @agentmemory/agentmemory@latest demo     # see semantic recall in 30 seconds
+  npx -y @agentmemory/agentmemory@latest doctor   # diagnose config + feature flags
+  npx -y @agentmemory/agentmemory@latest status   # health + memory count + flags
+  npx -y @agentmemory/agentmemory@latest upgrade  # upgrade agentmemory + iii runtime
+  npx -y @agentmemory/agentmemory@latest mcp      # standalone MCP server (no engine)
+  npx -y @agentmemory/mcp                         # same as above (shim package)
 `);
   process.exit(0);
 }
@@ -922,20 +923,31 @@ function isInvokedViaNpx(): boolean {
   return false;
 }
 
+function cliInvocation(): string {
+  return isInvokedViaNpx() ? DEFAULT_START_COMMAND : "agentmemory";
+}
+
 // First-run global-install prompt. Replaces the previous passive
 // `p.log.info` hint that users ignored — typing `agentmemory stop`
 // in a new shell would then 404 with `command not found`. We now
 // ask once, persist the answer in preferences, and never ask again.
+// A global copy older than this release gets its own question, once per
+// release: nothing else updates it, and `agentmemory` and npx without a
+// version keep running it.
 async function maybeOfferGlobalInstall(): Promise<void> {
   if (!isInvokedViaNpx()) return;
   if (!process.stdin.isTTY) return;
   if (process.env["CI"]) return;
   const prefs = readPrefs();
-  if (prefs.skipGlobalInstall || prefs.skipNpxHint) return;
+  const outdated = outdatedGlobalInstall(VERSION);
+  const declined = outdated ? prefs.skipGlobalUpdate === VERSION : prefs.skipGlobalInstall || prefs.skipNpxHint;
+  if (declined) return;
 
+  const manual = `npm install -g @agentmemory/agentmemory@${VERSION}`;
   const answer = await p.confirm({
-    message:
-      "Install agentmemory globally so the bare `agentmemory` command works in any shell? [Y/n]",
+    message: outdated
+      ? `Your global agentmemory is ${outdated}, and \`agentmemory\` still runs that one. Update it to ${VERSION}? [Y/n]`
+      : "Install agentmemory globally so the bare `agentmemory` command works in any shell? [Y/n]",
     initialValue: true,
   });
   if (p.isCancel(answer)) {
@@ -943,18 +955,14 @@ async function maybeOfferGlobalInstall(): Promise<void> {
     return;
   }
   if (answer === false) {
-    writePrefs({ skipGlobalInstall: true });
-    p.log.info(
-      "Skipped. Re-run via `npx @agentmemory/agentmemory` or install later with: npm install -g @agentmemory/agentmemory",
-    );
+    writePrefs(outdated ? { skipGlobalUpdate: VERSION } : { skipGlobalInstall: true });
+    p.log.info(`Skipped. Use \`${DEFAULT_START_COMMAND}\` for every command, or run later: ${manual}`);
     return;
   }
 
   const npmBin = whichBinary("npm");
   if (!npmBin) {
-    p.log.warn(
-      "npm not found on PATH. Install manually: npm install -g @agentmemory/agentmemory",
-    );
+    p.log.warn(`npm not found on PATH. Install manually: ${manual}`);
     return;
   }
   const ok = runCommand(
@@ -964,15 +972,15 @@ async function maybeOfferGlobalInstall(): Promise<void> {
   );
   if (ok) {
     p.log.success(
-      "Installed globally. `agentmemory stop` etc. will now work in new shells.",
+      outdated
+        ? `Updated the global agentmemory from ${outdated} to ${VERSION}.`
+        : "Installed globally. `agentmemory stop` etc. will now work in new shells.",
     );
     // Persist so we never re-prompt even if the user happens to npx
     // again from a CI-less TTY.
     writePrefs({ skipGlobalInstall: true });
   } else {
-    p.log.warn(
-      "Global install failed. Try manually: npm install -g @agentmemory/agentmemory",
-    );
+    p.log.warn(`Global install failed. Try manually: ${manual}`);
   }
 }
 
@@ -1540,9 +1548,9 @@ function installInstructions(): string[] {
       `     2. Download iii-x86_64-pc-windows-msvc.zip (or iii-aarch64-pc-windows-msvc.zip on ARM)`,
       verify,
       "     3. Extract iii.exe to %USERPROFILE%\\.agentmemory\\bin\\iii.exe (or add to PATH)",
-      "     4. Re-run: npx @agentmemory/agentmemory",
+      "     4. Re-run: npx -y @agentmemory/agentmemory@latest",
       "",
-      "Or skip the engine entirely (standalone MCP):  npx @agentmemory/agentmemory mcp",
+      "Or skip the engine entirely (standalone MCP):  npx -y @agentmemory/agentmemory@latest mcp",
       "",
       "Docs: https://iii.dev/docs",
     ];
@@ -1554,9 +1562,9 @@ function installInstructions(): string[] {
     `agentmemory needs iii-engine v${IIPINNED_VERSION}. Pick one:`,
     "",
     linuxInstall,
-    "     Then re-run: npx @agentmemory/agentmemory",
+    "     Then re-run: npx -y @agentmemory/agentmemory@latest",
     "",
-    "Or skip the engine entirely (standalone MCP):  npx @agentmemory/agentmemory mcp",
+    "Or skip the engine entirely (standalone MCP):  npx -y @agentmemory/agentmemory@latest mcp",
     "",
     "Docs: https://iii.dev/docs",
   ];
@@ -1572,7 +1580,6 @@ function printReadyHint(): void {
   const restUrl = getBaseUrl();
   const viewerUrl = getViewerUrl();
   const engineUrl = process.env["III_ENGINE_URL"] || `ws://localhost:${getEnginePort()}`;
-  const invocation = isInvokedViaNpx() ? "npx @agentmemory/agentmemory" : "agentmemory";
   const portFlags = portFlagSuffix(getRestPort(), selectedInstance);
 
   const lines = [
@@ -1590,7 +1597,7 @@ function printReadyHint(): void {
   // (unless they accepted the global-install prompt and the npm bin
   // dir was already on PATH in this shell), so we suggest the npx
   // form for them; everyone else gets the global form.
-  const demoCommand = `${invocation} demo${portFlags}`;
+  const demoCommand = `${cliInvocation()} demo${portFlags}`;
   process.stdout.write(`\n${c.dim("Try:")} ${c.cmd(demoCommand)}\n`);
 }
 
@@ -1743,7 +1750,7 @@ async function main() {
     // never sees this; only someone running their own iii does, and for them
     // "stop it, then run normally" is the fix. We do not suggest a different
     // engine version: agentmemory only supports v${IIPINNED_VERSION}.
-    const base = isInvokedViaNpx() ? "npx @agentmemory/agentmemory" : "agentmemory";
+    const base = cliInvocation();
     p.log.error(
       `Another iii-engine (${detectedLabel}) is running on port ${getEnginePort()}, and agentmemory needs its own pinned v${IIPINNED_VERSION}.`,
     );
@@ -1960,7 +1967,7 @@ async function runStatus() {
       if (failure) exitWithComposeFailure(savedState, failure, `REST is unavailable at ${base}`);
     }
     p.log.error(`Not running — no response at ${base}`);
-    p.log.info("Start with: npx @agentmemory/agentmemory");
+    p.log.info("Start with: npx -y @agentmemory/agentmemory@latest");
     process.exit(1);
   }
 
@@ -2400,7 +2407,7 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
     ok: serverUp,
     hint: serverUp
       ? undefined
-      : `Start with: npx @agentmemory/agentmemory (tried ${base})`,
+      : `Start with: npx -y @agentmemory/agentmemory@latest (tried ${base})`,
   });
   if (!serverUp) return checks;
 
@@ -2488,7 +2495,7 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
     hint: graphHas
       ? undefined
       : graphNodeCount === null
-        ? "Graph counts are unavailable. Run agentmemory graph-index status."
+        ? `Graph counts are unavailable. Run ${cliInvocation()} graph-index status.`
         : "Graph is empty. Run a session with GRAPH_EXTRACTION_ENABLED=true.",
   });
 
@@ -2851,8 +2858,8 @@ async function runInit() {
       "",
       "Common next steps:",
       "  1. Optional: to send session content to an LLM for summaries, set AGENTMEMORY_LLM_PROVIDER and that provider's key (for example ANTHROPIC_API_KEY)",
-      "  2. Run `npx @agentmemory/agentmemory doctor` to verify the daemon sees them",
-      "  3. Run `npx @agentmemory/agentmemory` to start the worker",
+      "  2. Run `npx -y @agentmemory/agentmemory@latest doctor` to verify the daemon sees them",
+      "  3. Run `npx -y @agentmemory/agentmemory@latest` to start the worker",
     ].join("\n"),
     "Next steps",
   );
@@ -2913,8 +2920,8 @@ async function runDemo() {
     p.log.error(
       `agentmemory worker not reachable on port ${port} (livez probe failed). Something may be on the port but it isn't serving /agentmemory/*.`,
     );
-    p.log.info("Start it with: npx @agentmemory/agentmemory");
-    p.log.info("Or run a one-command demo with: npx @agentmemory/agentmemory demo --serve");
+    p.log.info("Start it with: npx -y @agentmemory/agentmemory@latest");
+    p.log.info("Or run a one-command demo with: npx -y @agentmemory/agentmemory@latest demo --serve");
     process.exit(1);
   }
 
@@ -2980,7 +2987,7 @@ async function runDemoBody(base: string) {
         wait,
         searchErrors,
         status: await readDemoStatus(base, deps),
-        invocation: isInvokedViaNpx() ? "npx @agentmemory/agentmemory" : "agentmemory",
+        invocation: cliInvocation(),
       })
     : null;
 
@@ -3547,7 +3554,7 @@ async function runStop(): Promise<void> {
     p.log.error("One or more processes survived SIGKILL. Investigate with `ps`.");
     process.exit(1);
   }
-  p.outro("Stopped. Memories persisted to disk; restart anytime with: npx @agentmemory/agentmemory");
+  p.outro("Stopped. Memories persisted to disk; restart anytime with: npx -y @agentmemory/agentmemory@latest");
 }
 
 async function runMcp(): Promise<void> {
@@ -3622,7 +3629,7 @@ async function runImportJsonl(): Promise<void> {
   }
   if (!probeOk) {
     p.log.error(
-      `agentmemory livez probe failed on port ${port}: ${probeDetail}. Start it with \`npx @agentmemory/agentmemory\` in another terminal, then re-run this command.`,
+      `agentmemory livez probe failed on port ${port}: ${probeDetail}. Start it with \`npx -y @agentmemory/agentmemory@latest\` in another terminal, then re-run this command.`,
     );
     process.exit(1);
   }

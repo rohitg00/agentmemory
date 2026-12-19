@@ -154,7 +154,7 @@ local function request(opts, path, body)
   local payload, status = (result.stdout or ""):match("^(.*)\n(%d+)%s*$")
   status = tonumber(status) or 0
   if not result.ok or status == 0 then
-    fail("no answer from " .. url .. ". Start the server with: npx @agentmemory/agentmemory")
+    fail("no answer from " .. url .. ". Start the server with: npx -y @agentmemory/agentmemory@latest")
   end
   local answer = rex.json.decode(payload)
   if type(answer) ~= "table" then answer = {} end

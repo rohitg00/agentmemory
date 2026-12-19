@@ -2310,7 +2310,7 @@
       return p && p !== 3111;
     }
     function connectCmd(agent) {
-      var cmd = 'npx @agentmemory/agentmemory connect ' + (agent || 'claude-code --with-hooks');
+      var cmd = 'npx -y @agentmemory/agentmemory@latest connect ' + (agent || 'claude-code --with-hooks');
       return customPort() ? 'export AGENTMEMORY_URL=' + shellArg(agentUrl()) + '\n' + cmd : cmd;
     }
     function cmdBlock(cmd) {
@@ -2995,7 +2995,7 @@
             '</code> in the AgentMemory MCP environment in <code>' + option.config + '</code> and in <code>~/.agentmemory/.env</code> for hooks.</p>';
         }
       } else if (option.label === 'Demo') {
-        cmd = 'npx @agentmemory/agentmemory demo' + (customPort() ? ' --port ' + restPort() : '');
+        cmd = 'npx -y @agentmemory/agentmemory@latest demo' + (customPort() ? ' --port ' + restPort() : '');
       } else {
         var authenticated = !!getViewerToken();
         if (authenticated) note = '<p class="next-step">Set <code>AGENTMEMORY_SECRET</code> in your terminal to the secret you use to unlock this viewer.</p>';
@@ -4195,11 +4195,11 @@
           title: 'The knowledge graph is off',
           what: 'Entities and relations agentmemory pulls out of what agents do.',
           why: esc(g.disabledInfo.enableHow || 'Graph extraction is disabled on this server.'),
-          steps: [{ label: 'Turn it on and restart:', cmd: 'export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx @agentmemory/agentmemory' }],
+          steps: [{ label: 'Turn it on and restart:', cmd: 'export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx -y @agentmemory/agentmemory@latest' }],
           link: g.disabledInfo.docsHref ? { href: g.disabledInfo.docsHref, text: 'Knowledge graph docs' } : null
         });
       } else if (g.queryError && g.warning) {
-        var statusCommand = 'npx @agentmemory/agentmemory graph-index status' + (customPort() ? ' --port ' + restPort() : '');
+        var statusCommand = 'npx -y @agentmemory/agentmemory@latest graph-index status' + (customPort() ? ' --port ' + restPort() : '');
         html = '<div class="card graph-index-notice" role="status"><h2>Check the graph index</h2>' +
           '<p>' + esc(g.warning) + '</p>' + cmdBlock(statusCommand) +
           '<p>Even a new workspace can need initialization. The status check is read-only. If a migration is needed, plan for a full scan of the stored graph.</p>' +
@@ -6891,7 +6891,7 @@
       var body = '<h3>Summarize this session?</h3>' +
         '<p>An LLM reads the observations of <b>' + esc(sessionDisplayName(s)) + '</b> (' + fmtNum(s.observationCount || 0) + ') and writes a short summary: a title, what happened and the key decisions. The summary is shown here and in the session list, and later feeds consolidation into facts and procedures. Running it again replaces the old summary.</p>';
       if (!llm) {
-        body += '<div class="mem-note err">No LLM provider is configured, so Summarize would do nothing. Set a key and restart agentmemory:</div>' + cmdBlock('export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx @agentmemory/agentmemory');
+        body += '<div class="mem-note err">No LLM provider is configured, so Summarize would do nothing. Set a key and restart agentmemory:</div>' + cmdBlock('export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx -y @agentmemory/agentmemory@latest');
         body += '<div class="modal-actions" style="margin-top:14px;"><button class="btn" data-action="close-modal">Close</button></div>';
       } else {
         body += '<p style="font-size:11px;">Same call from a terminal: <code>' + esc(curlPost('summarize', { sessionId: id }).replace(/\s*\\\n\s*/g, ' ')) + '</code></p>';
@@ -7492,7 +7492,7 @@
             { label: 'Crystallize every finished action now:', cmd: curlPost('crystals/auto', {}) },
             { label: 'Or from an agent, for specific actions:', cmd: 'memory_crystallize { "actionIds": ["act_..."] }' }
           ] : [
-            { label: 'Set an LLM key and restart agentmemory:', cmd: 'export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx @agentmemory/agentmemory' },
+            { label: 'Set an LLM key and restart agentmemory:', cmd: 'export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx -y @agentmemory/agentmemory@latest' },
             { label: 'Then crystallize finished actions:', cmd: curlPost('crystals/auto', {}) }
           ],
           link: { href: 'https://github.com/rohitg00/agentmemory#crystals', text: 'How crystals are built' }
@@ -7989,7 +7989,7 @@
       }
       if (conn.state === 'reconnecting' || conn.state === 'offline') {
         return '<div class="hstale offline" id="health-live-state"><strong>Offline: live updates are paused.</strong> The viewer lost its connection to agentmemory' + (conn.lostAt ? ' at ' + esc(new Date(conn.lostAt).toLocaleTimeString()) : '') + '. Everything on this page is the last report' + (last ? ' from ' + esc(last) : '') + ' and may be out of date. It refreshes by itself when the connection returns.' +
-          '<div style="margin-top:6px;">Check that the server is running:</div>' + cmdBlock('npx @agentmemory/agentmemory status') +
+          '<div style="margin-top:6px;">Check that the server is running:</div>' + cmdBlock('npx -y @agentmemory/agentmemory@latest status') +
           '<button class="btn" data-action="reconnect-now" style="margin-top:6px;">Reconnect now</button></div>';
       }
       if (store.lastHealthAt && Date.now() - store.lastHealthAt > HEALTH_STALE_MS) {
@@ -8031,7 +8031,7 @@
       }
       html += '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;font-size:11px;color:var(--ink-faint);font-family:var(--font-ui);">' +
         '<button class="btn" data-action="refresh-health"' + (state.health.checking ? ' disabled' : '') + '>' + (state.health.checking ? 'Checking…' : 'Re-check now') + '</button>' +
-        '<span>Machine checks (keys, engine binary, pid files):</span>' + cmdBlock((customPort() ? 'AGENTMEMORY_URL=' + agentUrl() + ' ' : '') + 'npx @agentmemory/agentmemory doctor') +
+        '<span>Machine checks (keys, engine binary, pid files):</span>' + cmdBlock((customPort() ? 'AGENTMEMORY_URL=' + agentUrl() + ' ' : '') + 'npx -y @agentmemory/agentmemory@latest doctor') +
         '<a class="empty-link" href="' + esc(REST) + '/agentmemory/status" target="_blank" rel="noopener">same report as a plain page &rarr;</a>' + copyBtn('curl -s ' + apiBase() + '/status', 'curl command') + '</div>';
       return html + '</div>';
     }
@@ -8204,7 +8204,7 @@
         !spoolOn ? 'Turned off with AGENTMEMORY_CAPTURE_SPOOL=false, so hooks drop observations while the server is down.' :
         (waiting ? 'Sent on the next hook call or at the next start. To send now:' + cmdBlock(curlPost('capture/drain', {})) : esc('Hooks write here only while the server is unreachable.' + (drainedAt ? ' Last drained ' + timeAgo(drainedAt) + '.' : ''))) +
         (dropped ? '<div class="hnote" style="color:var(--accent);">' + esc(fmtNum(dropped) + ' dropped because the spool was full or too old. Raise AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.') + '</div>' : ''));
-      html += hrow('Inspect', esc('from a terminal'), null, 'Spool and inbox, with --drain to send the spool now:' + cmdBlock((customPort() ? 'AGENTMEMORY_URL=' + agentUrl() + ' ' : '') + 'npx @agentmemory/agentmemory capture') + 'Waiting and dead events as JSON:' + cmdBlock(curlGet('capture?status=dead')));
+      html += hrow('Inspect', esc('from a terminal'), null, 'Spool and inbox, with --drain to send the spool now:' + cmdBlock((customPort() ? 'AGENTMEMORY_URL=' + agentUrl() + ' ' : '') + 'npx -y @agentmemory/agentmemory@latest capture') + 'Waiting and dead events as JSON:' + cmdBlock(curlGet('capture?status=dead')));
       return html + '</div>';
     }
 
@@ -8620,7 +8620,7 @@
       banner.className = 'offline-banner' + (conn.state === 'offline' ? ' offline' : '');
       banner.innerHTML = '<strong>' + (conn.state === 'offline' ? 'agentmemory is unreachable.' : 'Live updates paused.') + '</strong>' +
         '<span>' + (asOf ? 'Showing data as of ' + esc(asOf) + '.' : 'No data loaded yet.') + ' ' + (secs ? 'Next reconnect attempt in ' + secs + 's.' : 'Reconnecting now.') + '</span>' +
-        (conn.state === 'offline' ? '<span style="color:var(--ink-muted);">Check that the server is running:</span>' + cmdBlock('npx @agentmemory/agentmemory status') : '') +
+        (conn.state === 'offline' ? '<span style="color:var(--ink-muted);">Check that the server is running:</span>' + cmdBlock('npx -y @agentmemory/agentmemory@latest status') : '') +
         '<button class="btn" data-action="reconnect-now">Reconnect now</button>';
     }
 
@@ -9178,7 +9178,7 @@
           title: 'No LLM provider',
           key: 'AGENTMEMORY_LLM_PROVIDER',
           desc: 'Compression, summaries, consolidation and graph extraction stay off until you choose an LLM provider. Memories, search and sessions still work.',
-          enable: 'export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\n# then restart: npx @agentmemory/agentmemory',
+          enable: 'export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\n# then restart: npx -y @agentmemory/agentmemory@latest',
           affects: ['Overview', 'Graph', 'Crystals']
         });
       }
