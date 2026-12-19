@@ -75,10 +75,9 @@ export function parseEnvContent(content: string): Record<string, string> {
   return vars;
 }
 
-// Test hook: clears the memoized .env so the next loadEnvFile() re-reads disk
-// within the same module instance. vi.resetModules() reloads this module and
-// resets the cache on its own; this exists for tests that mutate the file
-// without a module reload.
+// Clears the memoized .env so the next loadEnvFile() re-reads disk within the
+// same module instance. For code that edits the file: setup, and tests that
+// don't reload the module.
 export function __resetEnvFileCache(): void {
   envFileCache = undefined;
 }

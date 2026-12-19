@@ -26,7 +26,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as p from "@clack/prompts";
 import { appendFileSync, readFileSync } from "node:fs";
-import { detectLlmProviderKind } from "../config.js";
+import { __resetEnvFileCache, detectLlmProviderKind } from "../config.js";
 import { readPrefs, writePrefs } from "./preferences.js";
 import { ADAPTERS, resolveAdapter, runAdapter } from "./connect/index.js";
 import type { ConnectResult } from "./connect/types.js";
@@ -274,6 +274,8 @@ export function setLlmProviderInEnv(envPath: string | null, provider: string | n
       ? kept
       : `${kept}${kept.length > 0 && !kept.endsWith("\n") ? "\n" : ""}AGENTMEMORY_LLM_PROVIDER=${provider}\n`;
     if (next !== current) writeFileSync(envPath, next, { mode: 0o600 });
+    // The worker starts in this process and reads the settings again. The old copy would bring the provider back.
+    __resetEnvFileCache();
     return true;
   } catch {
     return false;

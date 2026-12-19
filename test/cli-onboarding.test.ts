@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const prompts = vi.hoisted(() => ({
   note: vi.fn(),
@@ -111,6 +111,25 @@ describe("cli onboarding", () => {
 
     const [summary] = prompts.note.mock.calls.find(([, title]) => title === "wire summary")!;
     expect(summary.split("\n")).toEqual(["Wired: rex, cursor.", "In a Rex terminal, run `rex config reload`."]);
+  });
+
+  it("keeps a provider off that somebody skipped, also for the worker that starts next", async () => {
+    setTTY(true);
+    vi.stubEnv("CI", "");
+    vi.stubEnv("AGENTMEMORY_LLM_PROVIDER", undefined);
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined);
+    const envFile = join(sandboxHome, ".agentmemory", ".env");
+    mkdirSync(dirname(envFile), { recursive: true });
+    writeFileSync(envFile, "AGENTMEMORY_LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=sk-ant-real-key-value\n");
+    prompts.multiselect.mockResolvedValueOnce([] as never);
+    prompts.select.mockResolvedValue("skip" as never);
+    const { runOnboarding } = await freshOnboarding();
+    const { hydrateProcessEnvFromFile } = await import("../src/config.js");
+    hydrateProcessEnvFromFile();
+    expect(process.env["AGENTMEMORY_LLM_PROVIDER"]).toBe("anthropic");
+    await runOnboarding();
+    hydrateProcessEnvFromFile();
+    expect(process.env["AGENTMEMORY_LLM_PROVIDER"]).toBeUndefined();
   });
 
   it.each([

@@ -942,7 +942,8 @@ function cliInvocation(): string {
 // version keep running it.
 async function maybeOfferGlobalInstall(): Promise<void> {
   if (!isInvokedViaNpx()) return;
-  if (!process.stdin.isTTY) return;
+  // With the output in a file, nobody would see the question that the start waits for.
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return;
   if (process.env["CI"]) return;
   const prefs = readPrefs();
   const outdated = outdatedGlobalInstall(VERSION);
@@ -976,18 +977,26 @@ async function maybeOfferGlobalInstall(): Promise<void> {
     ["install", "-g", `@agentmemory/agentmemory@${VERSION}`],
     { label: `Installing @agentmemory/agentmemory@${VERSION} globally` },
   );
-  if (ok) {
-    p.log.success(
-      outdated
-        ? `Updated the global agentmemory from ${outdated} to ${VERSION}.`
-        : "Installed globally. `agentmemory stop` etc. will now work in new shells.",
-    );
-    // Persist so we never re-prompt even if the user happens to npx
-    // again from a CI-less TTY.
-    writePrefs({ skipGlobalInstall: true });
-  } else {
+  // Persist so we never re-prompt even if the user happens to npx
+  // again from a CI-less TTY. An update is asked once per release, also
+  // when npm fails or another copy comes first on PATH.
+  writePrefs({ ...(ok && { skipGlobalInstall: true }), ...(outdated && { skipGlobalUpdate: VERSION }) });
+  if (!ok) {
     p.log.warn(`Global install failed. Try manually: ${manual}`);
+    return;
   }
+  const stillFirst = outdatedGlobalInstall(VERSION);
+  if (stillFirst) {
+    p.log.warn(
+      `npm installed ${VERSION}, but \`agentmemory\` still runs ${stillFirst}: the folder of another npm comes first on your PATH. Remove that copy with that npm, or use \`${DEFAULT_START_COMMAND}\`.`,
+    );
+    return;
+  }
+  p.log.success(
+    outdated
+      ? `Updated the global agentmemory from ${outdated} to ${VERSION}.`
+      : "Installed globally. `agentmemory stop` etc. will now work in new shells.",
+  );
 }
 
 async function runIiiInstaller(): Promise<{ ok: boolean; binPath: string | null }> {
@@ -2161,6 +2170,7 @@ function buildDoctorContext(): DoctorContext {
     pinnedVersion: IIPINNED_VERSION,
     startCommand: recoveryStartCommand(),
     targetArgs: recoveryTargetArgs(),
+    command: cliInvocation(),
   };
 }
 
@@ -2370,10 +2380,14 @@ function buildDoctorEffects(): DoctorEffects {
     },
     claudeHooks,
     installClaudeHooks: async () => {
-      const result = installClaudeHooks({ dryRun: false, force: false, withHooks: true });
-      return result.kind === "skipped"
-        ? { ok: false, message: result.reason }
-        : { ok: true, message: "Claude Code runs one set of agentmemory hooks. Restart it to load them." };
+      try {
+        const result = installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+        return result.kind === "skipped"
+          ? { ok: false, message: result.reason }
+          : { ok: true, message: "Claude Code runs one set of agentmemory hooks. Restart it to load them." };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
     },
   };
 }
@@ -2554,7 +2568,7 @@ async function runDoctor() {
       skipped++;
       if (!autoFixHintShown) {
         autoFixHintShown = true;
-        p.log.info("Not prompting in a non-interactive shell. Run `agentmemory doctor --all` to apply the fixes.");
+        p.log.info(`Not prompting in a non-interactive shell. Run \`${cliInvocation()} doctor --all\` to apply the fixes.`);
       }
       continue;
     }
