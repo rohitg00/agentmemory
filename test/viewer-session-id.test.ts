@@ -537,11 +537,18 @@ describe("viewer detail sections", () => {
     sandbox.apiGet = async (path: string) => {
       paths.push(path);
       if (path.startsWith("memories")) return { memories: [] };
-      return { observations: [{ id: "event1", type: "edit" }, { id: "event2", type: "read" }], total: 2 };
+      const params = new URLSearchParams(path.split("?")[1]);
+      const observations = [
+        { id: "event1", type: "edit", importance: 8 },
+        { id: "event2", type: "read", importance: 7 },
+        { id: "event3", type: "read", importance: 4 },
+      ].filter((o) => (!params.has("type") || params.get("type") === o.type) && o.importance >= Number(params.get("minImportance")));
+      return { observations, total: observations.length };
     };
     const revealed: string[] = [];
     for (const id of ["event1", "event2"]) getElement("obs-" + id).scrollIntoView = () => revealed.push(id);
     const open = async (id: string) => {
+      revealed.length = 0;
       const route = sandbox.parseRoute("#sessions/s1?obs=" + id);
       await sandbox.switchTab(route.tab, { ...route, skipRoute: true });
       await new Promise((resolve) => setImmediate(resolve));
@@ -555,8 +562,17 @@ describe("viewer detail sections", () => {
     await open("event2");
     expect(paths).toHaveLength(2);
     sandbox.setSessionObsFilter("read", 7);
+    await new Promise((resolve) => setImmediate(resolve));
     expect(paths.at(-1)).toContain("&type=read&minImportance=7");
+    const detail = sandbox.state.sessions.detail;
+    expect(detail.obs).toMatchObject([{ id: "event2" }]);
+    const filteredRequests = paths.length;
+    await open("event2");
+    expect(paths).toHaveLength(filteredRequests);
+    expect(detail).toMatchObject({ type: "read", minImp: 7 });
     await open("event1");
+    expect(paths).toHaveLength(filteredRequests + 1);
+    expect(detail).toMatchObject({ type: "", minImp: 0 });
     expect(paths.at(-1)).not.toContain("&type=");
     expect(paths.at(-1)).not.toContain("&minImportance=");
   });

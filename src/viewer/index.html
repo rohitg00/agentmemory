@@ -7103,7 +7103,7 @@
         selectInspectorTab('sessions', 1, false);
         s.detail.focusObs = obsId;
         s.detail.focusPages = 0;
-        if (s.detail.type || s.detail.minImp) {
+        if ((s.detail.type || s.detail.minImp) && !s.detail.obs.some(function(o) { return o.id === obsId; })) {
           s.detail.type = '';
           s.detail.minImp = 0;
           loadSessionObservations(s.detail, false);
