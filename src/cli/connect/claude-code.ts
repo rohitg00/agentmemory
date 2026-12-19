@@ -224,13 +224,14 @@ function fits(matcher: unknown, tool: string): boolean {
 }
 
 function runTogether(one: AgentmemoryHook, other: AgentmemoryHook): boolean {
-  if (one.event !== other.event || basename(one.script) !== basename(other.script)) return false;
+  // Claude Code runs a command only once for an event, however many entries have it.
+  if (one.event !== other.event || one.command === other.command || basename(one.script) !== basename(other.script)) return false;
   if (EVENTS_WITHOUT_MATCHER.includes(one.event)) return true;
   const matchers = [one.matcher, other.matcher];
   return [...matchers.flatMap(namesIn), ...TOOLS].some((tool) => matchers.every((matcher) => fits(matcher, tool)));
 }
 
-// Whether an event runs the same hook twice. A script that is there twice for different tools runs once.
+// Whether an event runs the same hook twice: from two installs, or from one whose script is written in two ways.
 function hasRepeats(hooks: AgentmemoryHook[]): boolean {
   return hooks.some((hook, at) => hooks.slice(at + 1).some((next) => runTogether(hook, next)));
 }

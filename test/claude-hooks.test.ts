@@ -135,13 +135,19 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     ["ok", "mcp__memory__.*", "Edit|Write"],
     ["ok", "(", "Read"],
     ["ok", "Read|", "Write|"],
-  ])("are %s when the same script is there for the tools %s and %s", (state, one, other) => {
-    const entry = handler(join(install("a"), "stop.mjs"));
-    const entries = [{ ...entry, matcher: one }, { ...entry, matcher: other }];
+  ])("are %s when two installs have a script for the tools %s and %s", (state, one, other) => {
+    const [a, b] = ["a", "b"].map((name) => handler(join(install(name), "stop.mjs")));
+    const entries = [{ ...a, matcher: one }, { ...b, matcher: other }];
     write({ hooks: { PreToolUse: entries } });
     expect(claudeHooks().state).toBe(state);
     write({ hooks: { Stop: entries } });
     expect(claudeHooks().state, "an event that ignores matchers").toBe("doubled");
+  });
+
+  it("are fine when two entries have the same command, which Claude Code runs once", () => {
+    const entry = handler(join(install("a"), "stop.mjs"));
+    write({ hooks: { Stop: [entry, entry], PreToolUse: [{ ...entry, matcher: "Read" }, { ...entry, matcher: "*" }] } });
+    expect(claudeHooks()).toMatchObject({ state: "ok" });
   });
 
   it("are fine when two installs each have other events", () => {

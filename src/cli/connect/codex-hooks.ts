@@ -160,8 +160,8 @@ function handlersOf(entry: HookEntry | null | undefined): HookHandler[] {
   return Array.isArray(entry?.hooks) ? entry.hooks.filter(Boolean) : [];
 }
 
-/** A hook of agentmemory in somebody's settings: the script, and the event and the tools it runs for. */
-export type AgentmemoryHook = { event: string; matcher?: string; script: string };
+/** A hook of agentmemory in somebody's settings: the event and the tools it runs for, its command, and the script in that. */
+export type AgentmemoryHook = { event: string; matcher?: string; command: string; script: string };
 
 /** Every agentmemory hook a manifest runs, from any install. */
 export function agentmemoryHooks(manifest: HookManifest): AgentmemoryHook[] {
@@ -170,7 +170,7 @@ export function agentmemoryHooks(manifest: HookManifest): AgentmemoryHook[] {
     [entries].flat().flatMap((entry) =>
       handlersOf(entry).flatMap((handler) => {
         const script = agentmemoryScript(handler, own);
-        return script ? { event, matcher: entry.matcher, script } : [];
+        return script ? { event, matcher: entry.matcher, command: JSON.stringify([handler.command, handler.args]), script } : [];
       }),
     ),
   );
