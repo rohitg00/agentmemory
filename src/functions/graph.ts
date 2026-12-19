@@ -286,19 +286,29 @@ function mergeEdge(existing: GraphEdge, incoming: GraphEdge): GraphEdge {
   };
 }
 
-function parseAttrs(raw: string): Record<string, string> {
+function parseAttrs(raw: string): Record<string, string> | null {
   const attrs: Record<string, string> = {};
-  const attrRegex = /([A-Za-z_][\w:-]*)="([^"]*)"/g;
-  let m;
-  while ((m = attrRegex.exec(raw)) !== null) {
-    attrs[m[1]] = m[2];
+  const attrRegex = /([A-Za-z_][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let offset = 0;
+  for (const match of raw.matchAll(attrRegex)) {
+    const [, key, doubleQuoted, singleQuoted] = match;
+    if (raw.slice(offset, match.index).trim() || Object.hasOwn(attrs, key)) return null;
+    attrs[key] = doubleQuoted ?? singleQuoted;
+    offset = match.index + match[0].length;
   }
-  return attrs;
+  return raw.slice(offset).trim() ? null : attrs;
 }
+
+const graphNodeTypes = new Set<GraphNode["type"]>([
+  "file", "function", "concept", "error", "decision", "pattern", "library",
+  "person", "project", "preference", "location", "organization", "event",
+]);
 
 function parseGraphXml(
   xml: string,
   observationIds: string[],
+  heuristicNodes: readonly GraphNode[] = [],
+  observations?: readonly CompressedObservation[],
 ): {
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -306,15 +316,49 @@ function parseGraphXml(
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const now = new Date().toISOString();
+  const idByRef = new Map(observationIds.map((id, index) => [String(index + 1), id]));
+  const occurrences = new Map<string, number>();
+  for (const id of observationIds) occurrences.set(id, (occurrences.get(id) ?? 0) + 1);
+
+  const citedSources = (attrs: Record<string, string>): string[] => {
+    // Stored IDs may contain CSV delimiters or whitespace. Only split the batch-local references.
+    if (attrs.source_observation_ids !== undefined) return [];
+    // Legacy single-observation responses have only one possible input source.
+    const citation = attrs.source_refs ?? (observationIds.length === 1 ? "1" : "");
+
+    const ids = new Set<string>();
+    for (const ref of citation.split(",")) {
+      const id = idByRef.get(ref.trim());
+      // The graph stores IDs without session addresses, so repeat IDs cannot identify a unique row.
+      if (typeof id !== "string" || id.length === 0 || occurrences.get(id) !== 1) return [];
+      ids.add(id);
+    }
+    return [...ids];
+  };
 
   const entitySelfClose = /<entity\b([^>]*?)\/>/g;
   const entityWithBody = /<entity\b([^>]*[^/])>([\s\S]*?)<\/entity>/g;
 
+  const uncitedTypes = new Map<string, Set<string>>();
+  const invalidCitations = new Set<string>();
   const addEntity = (rawAttrs: string, propsBlock = ""): void => {
     const attrs = parseAttrs(rawAttrs);
+    if (!attrs) return;
     const type = attrs["type"] as GraphNode["type"] | undefined;
-    const name = attrs["name"];
-    if (!type || !name) return;
+    const name = attrs["name"]?.trim();
+    if (!name) return;
+    const sourceObservationIds = citedSources(attrs);
+    const hasCitation = attrs.source_refs !== undefined || attrs.source_observation_ids !== undefined;
+    if (hasCitation && !sourceObservationIds.length) {
+      invalidCitations.add(name);
+      return;
+    }
+    if (!type) return;
+    if (!graphNodeTypes.has(type) || !sourceObservationIds.length) {
+      const types = uncitedTypes.get(name) ?? new Set<string>();
+      uncitedTypes.set(name, types.add(type));
+      return;
+    }
     const properties: Record<string, string> = {};
     const propRegex = /<property\s+key="([^"]+)">([^<]*)<\/property>/g;
     let propMatch;
@@ -326,7 +370,7 @@ function parseGraphXml(
       type,
       name,
       properties,
-      sourceObservationIds: observationIds,
+      sourceObservationIds,
       createdAt: now,
     });
   };
@@ -339,26 +383,82 @@ function parseGraphXml(
     addEntity(match[1], match[2]);
   }
 
+  // Use the same identity as persistence, without changing any node's own citations.
+  const sourcesByNode = new Map<string, Set<string>>();
+  const candidates = new Map<string, GraphNode>();
+  const addSource = (key: string, id: string) => {
+    const sources = sourcesByNode.get(key) ?? new Set<string>();
+    sources.add(id);
+    sourcesByNode.set(key, sources);
+  };
+  // Display nodes fold case. Read the original spellings for exact path and concept evidence.
+  for (const obs of observations ?? []) {
+    for (const file of obs.files ?? []) addSource(nameIndexKey("file", file.trim()), obs.id);
+    for (const concept of obs.concepts ?? []) addSource(nameIndexKey("concept", concept.trim()), obs.id);
+  }
+  for (const node of heuristicNodes) {
+    const key = nameIndexKey(node.type, node.name);
+    candidates.set(key, node);
+    if (!observations) sourcesByNode.set(key, new Set(node.sourceObservationIds));
+  }
+  for (const node of nodes) {
+    const key = nameIndexKey(node.type, node.name);
+    candidates.set(key, node);
+    for (const id of node.sourceObservationIds) addSource(key, id);
+  }
+
   const relRegex = /<relationship\b([^>]*?)\/>/g;
   while ((match = relRegex.exec(xml)) !== null) {
     const attrs = parseAttrs(match[1]);
+    if (!attrs) continue;
     const type = attrs["type"] as GraphEdge["type"] | undefined;
-    const sourceName = attrs["source"];
-    const targetName = attrs["target"];
-    if (!type || !sourceName || !targetName) continue;
+    const sourceName = attrs["source"]?.trim();
+    const targetName = attrs["target"]?.trim();
+    const sourceObservationIds = citedSources(attrs);
+    if (!type || !sourceName || !targetName || sourceObservationIds.length === 0) continue;
     const parsedWeight = parseFloat(attrs["weight"] ?? "");
     const weight = Number.isFinite(parsedWeight) ? parsedWeight : 0.5;
 
-    const sourceNode = nodes.find((n) => n.name === sourceName);
-    const targetNode = nodes.find((n) => n.name === targetName);
+    const endpoint = (name: string) => {
+      const overlaps = (node: GraphNode) =>
+        node.name === name &&
+        node.sourceObservationIds.some((id) => sourceObservationIds.includes(id));
+      const cited = nodes.filter(overlaps);
+      // Persistence merges repeated declarations with the same name and type.
+      if (cited.length) {
+        return cited.every(node => node.type === cited[0].type) ? cited[0] : undefined;
+      }
+
+      // A missing citation can identify the intended type separately from a
+      // namesake in another observation. Otherwise respect the declared types.
+      const types = uncitedTypes.get(name) ??
+        new Set(nodes.filter(node => node.name === name).map(node => node.type));
+      // An invalid reference alone cannot authorize a name-only fallback.
+      if (types.size > 1 || (!types.size && invalidCitations.has(name))) return undefined;
+      let match: GraphNode | undefined;
+      for (const [key, node] of candidates) {
+        if (node.name !== name || (types.size && !types.has(node.type))) continue;
+        const evidence = sourcesByNode.get(key);
+        if (!sourceObservationIds.some(id => evidence?.has(id))) continue;
+        if (match) return undefined;
+        match = node;
+      }
+      return match;
+    };
+    const sourceNode = endpoint(sourceName);
+    const targetNode = endpoint(targetName);
     if (!sourceNode || !targetNode) continue;
+    const from = sourcesByNode.get(nameIndexKey(sourceNode.type, sourceNode.name));
+    const to = sourcesByNode.get(nameIndexKey(targetNode.type, targetNode.name));
+    const shared = sourceObservationIds.filter(id => from?.has(id) && to?.has(id));
+    if (!shared.length) continue;
     edges.push({
       id: generateId("ge"),
       type,
       sourceNodeId: sourceNode.id,
       targetNodeId: targetNode.id,
       weight: Math.max(0, Math.min(1, weight)),
-      sourceObservationIds: observationIds,
+      sourceObservationIds: shared,
       createdAt: now,
     });
   }
@@ -713,6 +813,10 @@ export async function compactGraphProvenance(
   return result;
 }
 
+function graphNames(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter(name => typeof name === "string") : [];
+}
+
 export function registerGraphFunction(
   sdk: IIIClient,
   state: StateKV,
@@ -720,12 +824,20 @@ export function registerGraphFunction(
 ): void {
   const kv = state;
   sdk.registerFunction("mem::graph-extract",
-    async (data: { observations: CompressedObservation[] }) => {
+    async (input: { observations: CompressedObservation[] }) => {
       const kv = await pinGraphState(state);
-      if (!data.observations || data.observations.length === 0) {
+      if (!input.observations || input.observations.length === 0) {
         return { success: false, error: "No observations provided" };
       }
 
+      // Imported lists may contain non-strings. Keep the same input positions for all three passes.
+      const data = {
+        observations: input.observations.map(o => ({
+          ...o,
+          files: graphNames(o.files),
+          concepts: graphNames(o.concepts),
+        })),
+      };
       const obsIds = data.observations.map((o) => o.id);
 
       let nodes: GraphNode[] = [];
@@ -758,7 +870,7 @@ export function registerGraphFunction(
             GRAPH_EXTRACTION_SYSTEM,
             prompt,
           );
-          const parsed = parseGraphXml(response, obsIds);
+          const parsed = parseGraphXml(response, obsIds, nodes, data.observations);
           nodes = nodes.concat(parsed.nodes);
           edges = edges.concat(parsed.edges);
         } catch (err) {
