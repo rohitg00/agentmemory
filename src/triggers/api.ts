@@ -2536,7 +2536,8 @@ export function registerApiTriggers(
         const sessions = await kv.list<Session>(KV.sessions);
         let totalNodes = 0;
         let totalEdges = 0;
-        let batchesRun = 0;
+        let batchesAttempted = 0;
+        let batchesCompleted = 0;
         for (const session of sessions) {
           const sid = session?.id;
           if (typeof sid !== "string" || sid.length === 0) continue;
@@ -2545,16 +2546,16 @@ export function registerApiTriggers(
           if (compressed.length === 0) continue;
           for (let i = 0; i < compressed.length; i += batchSize) {
             const batch = compressed.slice(i, i + batchSize);
+            batchesAttempted++;
             try {
               const result = (await sdk.trigger({
                 function_id: "mem::graph-extract",
                 payload: { observations: batch },
               })) as { success?: boolean; nodesAdded?: number; edgesAdded?: number };
-              if (result?.success) {
-                totalNodes += Number(result.nodesAdded) || 0;
-                totalEdges += Number(result.edgesAdded) || 0;
-              }
-              batchesRun++;
+              if (result?.success !== true) throw new Error("Graph extraction did not complete");
+              totalNodes += Number(result.nodesAdded) || 0;
+              totalEdges += Number(result.edgesAdded) || 0;
+              batchesCompleted++;
             } catch (err) {
               logger.warn("graph-build batch failed", {
                 sessionId: sid,
@@ -2567,9 +2568,12 @@ export function registerApiTriggers(
         return {
           status_code: 200,
           body: {
-            success: true,
+            success: batchesAttempted === batchesCompleted,
             sessions: sessions.length,
-            batches: batchesRun,
+            batches: batchesCompleted,
+            batchesAttempted,
+            batchesCompleted,
+            batchesFailed: batchesAttempted - batchesCompleted,
             nodes: totalNodes,
             edges: totalEdges,
           },
