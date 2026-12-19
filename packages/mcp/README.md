@@ -40,12 +40,16 @@ Both commands do the same thing.
 
 ## Skills over MCP
 
-The personal server supplies `remember` and `recall` through the
-[MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview).
-Clients can load the instructions, examples and troubleshooting notes from
-the connection. The same skills are available over HTTP at `/agentmemory/mcp`.
-The workspace endpoint keeps its separate tool set. Automatic session capture
-still requires a native integration or hooks.
+Clients supporting the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
+can discover all 18 bundled skills with `skills/list` over personal stdio or
+HTTP at `/agentmemory/mcp`. Loading instructions grants no additional permissions.
+Automatic session capture still requires a native integration or hooks.
+
+Check `tools/list` for available tools. The daemon advertises 48 tools by default.
+Set `AGENTMEMORY_TOOLS=all` and `AGENTMEMORY_SLOTS=true` on the daemon for all
+54 tools, or `AGENTMEMORY_TOOLS=core` for 9 essentials. Restart the daemon and
+reconnect after changes. Workspace connections expose 14 workspace tools
+separately and do not serve personal skills.
 
 For a cross-agent check, start `npx -y @agentmemory/agentmemory@latest` in a
 separate terminal. Connect both clients to that daemon and set
@@ -65,7 +69,7 @@ OpenCode, use a version with MCP skills enabled and add the server with
 `opencode mcp add agentmemory -- npx -y @agentmemory/mcp`. Configure the
 environment in the client before doing the cross-agent check.
 
-See the [registry submission guide](https://github.com/rohitg00/agentmemory/blob/main/docs/mcp-registry.md)
+See the [registry submission guide](../../docs/mcp-registry.md)
 for generating and validating the official listing.
 
 ## Why does this package exist?

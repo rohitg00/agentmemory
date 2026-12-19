@@ -1,5 +1,6 @@
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { readHeader } from "../auth.js";
+import { logger } from "../logger.js";
 import { checkAuth } from "../triggers/api.js";
 import { VERSION } from "../version.js";
 import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
@@ -228,7 +229,14 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
       const resources = entries.filter(isObject);
       if (method === "resources/list") {
         const concrete = resources.filter((entry) => !isTemplate(entry));
-        if (deps.skills) concrete.push(...listSkillResources());
+        if (deps.skills) {
+          try {
+            concrete.push(...listSkillResources());
+          } catch {
+            logger.warn("MCP skill catalog unavailable, listing daemon resources only");
+            return succeed({ resources: concrete }, PRIVATE_LIVE);
+          }
+        }
         return succeed({ resources: concrete }, PUBLIC_LIST);
       }
       const resourceTemplates = resources

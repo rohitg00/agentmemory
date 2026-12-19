@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -10,8 +10,8 @@ const meta = {
   "io.modelcontextprotocol/protocolVersion": "2026-07-28",
   "io.modelcontextprotocol/clientCapabilities": { extensions: { [extension]: {} } },
 };
-const names = ["remember", "recall"];
-const files = ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"];
+const names = readdirSync("plugin/skills").filter((name) => existsSync(`plugin/skills/${name}/SKILL.md`)).sort();
+const files = (name: string) => readdirSync(`plugin/skills/${name}`).filter((file) => !file.startsWith("."));
 const uri = (name: string, file = "SKILL.md") => `skill://agentmemory/${name}/${file}`;
 
 function run(requests: [string, object?][], workspace = false) {
@@ -40,7 +40,7 @@ describe("packaged MCP skills over stdio", () => {
       ["resources/list"],
       ...names.flatMap((name) => [
         ["skills/get", { uri: uri(name) }] as [string, object],
-        ...files.map((file): [string, object] => ["resources/read", { uri: uri(name, file) }]),
+        ...files(name).map((file): [string, object] => ["resources/read", { uri: uri(name, file) }]),
       ]),
     ]);
     for (const response of [init, discovery]) {
@@ -53,11 +53,12 @@ describe("packaged MCP skills over stdio", () => {
       const skill = list.result.skills[i];
       expect(skill.uri).toBe(uri(name));
       expect(reads.shift().result.skill).toEqual(skill);
-      expect(skill.resources).toHaveLength(files.length);
+      expect(skill.resources).toHaveLength(files(name).length);
       expect(resources.result.resources[i]).toMatchObject({ uri: skill.uri, name, description: skill.frontmatter.description });
-      for (const file of files) {
+      for (const file of files(name)) {
         const text = readFileSync(`plugin/skills/${name}/${file}`, "utf8");
-        expect(reads.shift().result.contents).toEqual([{ uri: uri(name, file), text, mimeType: "text/markdown" }]);
+        const mimeType = file.endsWith(".json") ? "application/json" : file.endsWith(".mjs") ? "text/javascript" : "text/markdown";
+        expect(reads.shift().result.contents).toEqual([{ uri: uri(name, file), text, mimeType }]);
         if (file === "SKILL.md") expect(skill.frontmatter).toEqual(parse(text.split("---")[1]));
         expect(skill.resources).toContainEqual({
           uri: uri(name, file), digest: "sha256:" + createHash("sha256").update(text).digest("hex"),
@@ -85,7 +86,8 @@ describe("packaged MCP skills over stdio", () => {
       ["skills/list", { cursor: "unknown" }],
       ["skills/get", { uri: uri("remember", "EXAMPLES.md") }],
       ["skills/get", {}],
-      ["resources/read", { uri: uri("forget") }],
+      ["resources/read", { uri: uri("unknown") }],
+      ["resources/read", { uri: uri("_shared", "TROUBLESHOOTING.md") }],
       ["resources/read", { uri: uri("recall", "../remember/SKILL.md") }],
       ["resources/read", { uri: uri("recall", "%2e%2e/secret") }],
       ["resources/read", { uri: "file:///etc/passwd" }],

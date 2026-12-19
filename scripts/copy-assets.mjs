@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,10 +20,14 @@ for (const name of ['index.html', 'favicon.svg']) {
   copyFileSync(join(root, 'src', 'viewer', name), join(viewerDist, name));
 }
 
-for (const name of ['remember', 'recall']) {
+const skillFiles = JSON.parse(readFileSync(new URL('../src/mcp/skill-files.json', import.meta.url), 'utf8'));
+for (const [name, files] of Object.entries(skillFiles)) {
+  const source = join(root, 'plugin', 'skills', name);
+  if (!lstatSync(source).isDirectory()) throw new Error(`Invalid skill directory: ${name}`);
   const destination = join(dist, 'skills', name);
   mkdirSync(destination, { recursive: true });
-  for (const file of ['SKILL.md', 'EXAMPLES.md', 'TROUBLESHOOTING.md']) {
-    copyFileSync(join(root, 'plugin', 'skills', name, file), join(destination, file));
+  for (const file of files) {
+    if (!lstatSync(join(source, file)).isFile()) throw new Error(`Invalid skill asset: ${name}/${file}`);
+    copyFileSync(join(source, file), join(destination, file));
   }
 }

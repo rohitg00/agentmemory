@@ -111,7 +111,7 @@
   <a href="#benchmarks">Benchmarks</a> &bull;
   <a href="#vs-competitors">vs Competitors</a> &bull;
   <a href="#works-with-every-agent">Agents</a> &bull;
-  <a href="#native-skills-via-npx-skills-add">Skills</a> &bull;
+  <a href="#skills-over-mcp">Skills</a> &bull;
   <a href="#workspaces">Teams and bots</a> &bull;
   <a href="#programmatic-access">Languages</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
@@ -153,7 +153,7 @@ Without an embedding provider, `memory_recall` and `memory_smart_search` use BM2
 
 The API is at `http://localhost:3111` and the live viewer at `http://localhost:3113`. Both bind to loopback by default. Configuration lives in `~/.agentmemory/.env`; see [data storage](#data-storage) for memory locations and separate instances.
 
-Run the demo against a test store if you want sample history. For a host without bundled [skills](#native-skills-via-npx-skills-add), the second command lets you choose which to install.
+Run the demo against a test store if you want sample history. Use the second command only if your host gets no skills from a plugin or [Skills over MCP](#skills-over-mcp).
 
 ```bash
 npx -y @agentmemory/agentmemory@latest demo  # seed sample sessions + exercise recall
@@ -787,11 +787,13 @@ Start the memory server: `npx -y @agentmemory/agentmemory@latest`
 
 #### Skills over MCP
 
-If your client supports the MCP Skills extension, it can load `remember` and `recall` from your personal AgentMemory server over [stdio](#standard-mcp-block) or [Streamable HTTP](#mcp-over-streamable-http). You can [save a decision in Claude Code and recall it in OpenCode](packages/mcp/README.md#skills-over-mcp) without installing these skills separately. Automatic session capture still requires a native integration or hooks.
+Clients that support Skills over MCP can discover all 18 bundled skills over personal [stdio](#standard-mcp-block) or [Streamable HTTP](#mcp-over-streamable-http). Try [saving a decision in Claude Code and recalling it in OpenCode](packages/mcp/README.md#skills-over-mcp) without installing skills separately.
+
+`skills/list` lists workflows. [`tools/list`](#mcp-server) shows which tools the connection offers. Loading a skill grants no additional permissions. Automatic capture still requires a native integration or hooks.
 
 #### Native skills via `npx skills add`
 
-The repository includes 18 skills. Install them once per host. Skip the separate install when a plugin already supplies them or you used the Hermes, OpenClaw, Pi or Oh My Pi connector. To choose a host and skills interactively, run the first command. The second targets one host directly.
+Skip this step if MCP or a plugin already supplies the skills, or you used the Hermes, OpenClaw, Pi or Oh My Pi connector. Otherwise, install the skills once per host. The first command lets you choose a host and skills interactively. The second targets one host directly.
 
 ```bash
 npx skills add rohitg00/agentmemory
@@ -1129,7 +1131,7 @@ The personal daemon registry contains 54 tools, 6 resources, and 3 prompts. A se
 
 ### 54 Tools
 
-The daemon advertises 48 tools by default. Set `AGENTMEMORY_SLOTS=true` on the daemon to include `memory_slot_*` tools in `AGENTMEMORY_TOOLS=all`. Select `AGENTMEMORY_TOOLS=core` for 9 essentials (`memory_save`, `memory_recall`, `memory_consolidate`, `memory_smart_search`, `memory_sessions`, `memory_diagnose`, `memory_lesson_save`, `memory_lesson_recall`, `memory_reflect`). Restart the daemon and reconnect the host after changes.
+The daemon advertises 48 tools by default. To enable all 54 tools, including `memory_slot_*`, set `AGENTMEMORY_TOOLS=all` and `AGENTMEMORY_SLOTS=true` on the daemon. Select `AGENTMEMORY_TOOLS=core` for 9 essentials (`memory_save`, `memory_recall`, `memory_consolidate`, `memory_smart_search`, `memory_sessions`, `memory_diagnose`, `memory_lesson_save`, `memory_lesson_recall`, `memory_reflect`). Restart the daemon and reconnect the host after changes.
 
 <details>
 <summary>Base tools (14)</summary>
@@ -1199,7 +1201,7 @@ Slots hold editable, size-limited notes such as tool guidelines or user preferen
 
 ### 6 Resources · 3 Prompts · 18 Skills
 
-The daemon's Streamable HTTP transport and the bundled plugin bridge expose the resources and prompts below. The personal [stdio shim](#standalone-mcp) and HTTP endpoint also serve the [`remember` and `recall` skills](#skills-over-mcp). The full set of skills is available through native installation.
+The daemon's Streamable HTTP transport and the bundled plugin bridge expose the resources and prompts below. The personal [stdio shim](#standalone-mcp) and HTTP endpoint serve the [full skill catalog](#skills-over-mcp). The table shows a few skill examples.
 
 | Type | Name | Description |
 |------|------|-------------|
@@ -1266,7 +1268,7 @@ For a host that reads a config file, the shape depends on the host. Most take a 
 
 `<secret>` is the value of `AGENTMEMORY_SECRET`, or the generated secret in `~/.agentmemory/secret`.
 
-- The path accepts `POST` and returns `405` for `GET` and `DELETE`. It serves the daemon's tools, resources and prompts. Its tool list respects `AGENTMEMORY_TOOLS` and the same slot gating as the daemon-backed stdio shim.
+- The path accepts `POST` and returns `405` for `GET` and `DELETE`. It serves the daemon's tools, resources, prompts and skills. Its tool list respects `AGENTMEMORY_TOOLS` and the same slot gating as the daemon-backed stdio shim.
 - It accepts both protocol generations on the same path: the stateless requests of MCP revision `2026-07-28` (including `server/discover`), and the `initialize` handshake of revisions `2025-03-26` to `2025-11-25`. JSON-RPC batches are accepted only from `2025-03-26` clients, the one revision that allows them. The server keeps no MCP session, issues no session id and opens no server-to-client stream, so any worker can answer any request.
 - It uses the bearer secret and the `Origin` check of the REST API. A browser-based client needs its origin in `VIEWER_ALLOWED_ORIGINS`; `agentmemory start` also adds those origins to the HTTP worker's CORS allowlist. In the Docker image, put the origin in both `VIEWER_ALLOWED_ORIGINS` and `REST_ALLOWED_ORIGINS`.
 - Keep the stdio shim for a host that supports only stdio, or that cannot send an `Authorization` header.

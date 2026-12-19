@@ -536,18 +536,26 @@ function proxiedAgentIdentity(): ProxiedAgentIdentity {
   return { agentId: scope.agentId, agentScope: scope.mode };
 }
 
+interface ToolResult {
+  content: Array<{ type: string; text: string }>;
+  isError?: boolean;
+}
+
 async function handleProxyGeneric(
   toolName: string,
   args: Record<string, unknown>,
   handle: ProxyHandle,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+): Promise<ToolResult> {
   // The server validates arguments for tools outside the local fallback.
   const result = (await handle.call("/agentmemory/mcp/call", {
     method: "POST",
     body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity() }),
-  })) as { content?: Array<{ type: string; text: string }> } | null;
+  })) as Partial<ToolResult> | null;
   if (result && Array.isArray(result.content)) {
-    return { content: result.content };
+    return {
+      content: result.content,
+      ...(typeof result.isError === "boolean" && { isError: result.isError }),
+    };
   }
   return textResponse(result, true);
 }
@@ -577,7 +585,7 @@ export async function handleToolCall(
   toolName: string,
   args: Record<string, unknown>,
   kvInstance: InMemoryKV = kv,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+): Promise<ToolResult> {
   if (workspaceMode) return callWorkspace(toolName, args);
   const handle = await resolveHandle();
   announceMode(handle);

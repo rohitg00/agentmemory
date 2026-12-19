@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { describe, it, expect, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
@@ -6,6 +7,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerMcpEndpoints } from "../src/mcp/server.js";
+import * as skills from "../src/mcp/skills.js";
 import { getAllTools, getVisibleTools } from "../src/mcp/tools-registry.js";
 import { setRestOriginPorts } from "../src/triggers/api.js";
 import { VERSION } from "../src/version.js";
@@ -16,9 +18,11 @@ const SERVER_INFO = "io.modelcontextprotocol/serverInfo";
 const SKILLS = "io.modelcontextprotocol/skills";
 const RECALL_URI = "skill://agentmemory/recall/SKILL.md";
 const MODERN = "2026-07-28";
+const SKILL_NAMES = readdirSync("plugin/skills").filter((name) => existsSync(`plugin/skills/${name}/SKILL.md`));
+const DAEMON_URIS = ["agentmemory://status", "agentmemory://memories/latest", "agentmemory://graph/stats"];
 const CONCRETE_URIS = [
-  "agentmemory://status", "agentmemory://memories/latest", "agentmemory://graph/stats",
-  "skill://agentmemory/remember/SKILL.md", RECALL_URI,
+  ...DAEMON_URIS,
+  ...SKILL_NAMES.map((name) => `skill://agentmemory/${name}/SKILL.md`),
 ];
 const TEMPLATE_URIS = [
   "agentmemory://project/{name}/profile",
@@ -34,8 +38,8 @@ function expectConcreteResources(
   resources: Array<{ uri: string }>,
   skills: Array<{ uri: string; frontmatter: { name: string; description: string } }>,
 ) {
-  expect(resources.map((resource) => resource.uri)).toEqual(CONCRETE_URIS);
-  expect(skills).toHaveLength(2);
+  expect(resources.map((resource) => resource.uri).sort()).toEqual([...CONCRETE_URIS].sort());
+  expect(skills.map(({ frontmatter }) => frontmatter.name).sort()).toEqual([...SKILL_NAMES].sort());
   for (const { uri, frontmatter } of skills) {
     expect(resources).toContainEqual(expect.objectContaining({
       uri, name: frontmatter.name, description: frontmatter.description, mimeType: "text/markdown",
@@ -233,30 +237,56 @@ describe("streamable HTTP MCP endpoint: 2026-07-28 stateless requests", () => {
     });
   });
 
-  it("serves matching skill manifests and Markdown with public cache hints", async () => {
-    const { endpoint, calls } = setup();
-    const listed = (await endpoint(modernRequest("skills/list"))).body.result;
-    const entry = listed.skills.find((skill: { uri: string }) => skill.uri === RECALL_URI);
-    expect(entry).toMatchObject({ frontmatter: { name: "recall" } });
-    const params = { uri: RECALL_URI };
-    const lookup = await endpoint(modernRequest("skills/get", params, { headers: { "mcp-name": undefined } }));
-    expect(lookup.body.result.skill).toEqual(entry);
-    const read = (await endpoint(modernRequest("resources/read", params))).body.result;
-    for (const result of [listed, lookup.body.result, read]) {
-      expect(result).toMatchObject({
-        resultType: "complete", ttlMs: 300000, cacheScope: "public",
-        _meta: { [SERVER_INFO]: { name: "agentmemory", version: VERSION } },
-      });
+  it("keeps daemon resources discoverable and retries when the skill catalog cannot load", async () => {
+    const { endpoint } = setup();
+    const list = vi.spyOn(skills, "listSkillResources").mockImplementationOnce(() => {
+      throw new Error("Missing skill asset");
+    });
+    try {
+      const first = await endpoint(modernRequest("resources/list"));
+      expect(first.body.result).toMatchObject({ ttlMs: 0, cacheScope: "private" });
+      expect(first.body.result.resources.map(({ uri }: { uri: string }) => uri)).toEqual(DAEMON_URIS);
+      const next = await endpoint(modernRequest("resources/list"));
+      expect(next.body.result.resources).toContainEqual(expect.objectContaining({ uri: RECALL_URI }));
+    } finally {
+      list.mockRestore();
     }
-    const [file] = read.contents;
-    expect(file).toMatchObject({
-      uri: RECALL_URI, mimeType: "text/markdown", text: expect.stringContaining("memory_recall"),
-    });
-    expect(entry.resources).toContainEqual({
-      uri: RECALL_URI,
-      size: Buffer.byteLength(file.text),
-      digest: "sha256:" + createHash("sha256").update(file.text).digest("hex"),
-    });
+  });
+
+  it("serves the manifest and exact bytes for every bundled skill file with public cache hints", async () => {
+    const { endpoint, calls } = setup();
+    const cache = {
+      resultType: "complete", ttlMs: 300000, cacheScope: "public",
+      _meta: { [SERVER_INFO]: { name: "agentmemory", version: VERSION } },
+    };
+    const listed = (await endpoint(modernRequest("skills/list"))).body.result;
+    expect(listed).toMatchObject(cache);
+    for (const name of SKILL_NAMES) {
+      const base = `skill://agentmemory/${name}/`;
+      const uri = base + "SKILL.md";
+      const entry = listed.skills.find((skill: { uri: string }) => skill.uri === uri);
+      expect(entry).toMatchObject({ frontmatter: { name } });
+      const lookup = await endpoint(modernRequest("skills/get", { uri }, { headers: { "mcp-name": undefined } }));
+      expect(lookup.body.result).toMatchObject(cache);
+      expect(lookup.body.result.skill).toEqual(entry);
+      const dir = `plugin/skills/${name}`;
+      const files = readdirSync(dir).filter((file) => /\.(md|json|mjs)$/.test(file));
+      expect(entry.resources).toHaveLength(files.length);
+      for (const file of files) {
+        const resourceUri = base + file;
+        const text = readFileSync(`${dir}/${file}`, "utf8");
+        const mimeType = file.endsWith(".json") ? "application/json" :
+          file.endsWith(".mjs") ? "text/javascript" : "text/markdown";
+        expect(entry.resources).toContainEqual({
+          uri: resourceUri,
+          size: Buffer.byteLength(text),
+          digest: "sha256:" + createHash("sha256").update(text).digest("hex"),
+        });
+        const read = await endpoint(modernRequest("resources/read", { uri: resourceUri }));
+        expect(read.body.result).toMatchObject(cache);
+        expect(read.body.result.contents).toEqual([{ uri: resourceUri, mimeType, text }]);
+      }
+    }
     expect(calls).toHaveLength(0);
   });
 
@@ -290,6 +320,20 @@ describe("streamable HTTP MCP endpoint: 2026-07-28 stateless requests", () => {
     );
     expect(result).toMatchObject({ ttlMs: 300000, cacheScope: "public" });
     expect(result._meta[SERVER_INFO].name).toBe("agentmemory");
+  });
+
+  it("advertises the full personal tool schemas alongside the skills when slots are enabled", async () => {
+    vi.stubEnv("AGENTMEMORY_TOOLS", "all");
+    vi.stubEnv("AGENTMEMORY_SLOTS", "true");
+    try {
+      const { endpoint } = setup();
+      const tools = await endpoint(modernRequest("tools/list"));
+      expect(tools.body.result.tools).toEqual(getAllTools());
+      const catalog = await endpoint(modernRequest("skills/list"));
+      expect(catalog.body.result.skills).toHaveLength(SKILL_NAMES.length);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("lists resources, resource templates and prompts", async () => {

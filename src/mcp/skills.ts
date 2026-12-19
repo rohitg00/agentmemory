@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
+import skillFiles from "./skill-files.json" with { type: "json" };
 import { JsonRpcError } from "./transport.js";
 
 export const skillCapabilities = { extensions: { "io.modelcontextprotocol/skills": {} } };
@@ -10,11 +11,11 @@ const mimeType = "text/markdown";
 function loadCatalog() {
   const root = new URL(import.meta.url.endsWith(".ts") ? "../../plugin/skills/" : "./skills/", import.meta.url);
   const files = new Map<string, string>();
-  const skills = ["remember", "recall"].map((name) => {
+  const skills = Object.entries(skillFiles).map(([name, filenames]) => {
     const base = `skill://agentmemory/${name}/`;
     const uri = base + "SKILL.md";
     // Only reviewed package assets can become instructions. Never resolve a client URI as a path.
-    const resources = ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"].map((file) => {
+    const resources = filenames.map((file) => {
       const text = readFileSync(new URL(`${name}/${file}`, root), "utf8");
       files.set(base + file, text);
       return {
@@ -57,5 +58,6 @@ export function handleSkillRequest(method: string, params: Record<string, unknow
   }
   const text = files.get(uri);
   if (text === undefined) throw new JsonRpcError(-32602, "Unknown skill resource");
-  return { ...complete, contents: [{ uri, mimeType, text }] };
+  const type = uri.endsWith(".json") ? "application/json" : uri.endsWith(".mjs") ? "text/javascript" : mimeType;
+  return { ...complete, contents: [{ uri, mimeType: type, text }] };
 }
