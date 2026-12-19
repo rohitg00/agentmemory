@@ -377,6 +377,24 @@ describe("viewer session rendering", () => {
     expect(head("x".repeat(199))).not.toContain("up to 200 characters");
   });
 
+  it("hides runs that recorded nothing until asked, and says when a session has no end", () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const quiet = { id: "work", project: "/src/shop", title: "Fix the cart total", status: "active", startedAt: "2026-01-01T10:00:00Z", observationCount: 3 };
+    sandbox.store.loaded.session = true;
+    sandbox.replaceBucket("session", [quiet, { id: "empty", project: "/src/shop", status: "completed", startedAt: "2026-01-01T09:00:00Z" }]);
+    sandbox.renderSessions();
+    const list = getElement("session-list");
+    expect(list.innerHTML).toContain("Fix the cart total");
+    expect(list.innerHTML).toContain("1 session recorded nothing and is hidden");
+    expect(list.innerHTML).not.toContain('data-session-id="empty"');
+    sandbox.handleSessionAction("ses-toggle-empty", getElement("toggle"));
+    expect(list.innerHTML).toContain('data-session-id="empty"');
+
+    const head = (session: unknown) => sandbox.sessionHeadHtml(session, { obs: [] });
+    expect(head(quiet)).toContain("no end was recorded");
+    expect(head({ ...quiet, updatedAt: new Date().toISOString() })).toContain("still running; updates live");
+  });
+
   it("restores only the same visible Replay row after the picker is replaced", () => {
     const { sandbox, getElement } = loadViewerSandbox();
     sandbox.store.loaded.session = true;

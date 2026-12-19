@@ -9,8 +9,9 @@ const parsed = ts.createSourceFile("viewer.js", script, ts.ScriptTarget.Latest, 
 const names = [
   "esc", "copyBtn", "shortId", "entityHref", "entityLink", "idChip", "idKind", "anyIdLink",
   "apiBase", "shellArg", "curlGet", "tabNeeds", "crystalDetail", "resolveActionLinks",
-  "graphEdgeList", "graphLocalDegrees", "graphTypeVisible", "graphNodeVisible", "graphNeighborhood", "graphBounds", "fitGraph",
-  "sessionId", "sessionTitle", "sessionProject", "sessionDisplayName", "sessionSubtitle", "sessionWentQuiet", "sessionRunning", "sessionStatusBadge", "shortSessionId", "stripPastedBanner", "sessionPreview", "promptDetailHtml", "truncate", "summaryText", "sessionRowHtml", "sessionDuration",
+  "graphEdgeList", "graphLocalDegrees", "sessionTitle", "sessionProject", "sessionSubtitle", "sessionWentQuiet", "sessionRunning", "sessionStatusBadge",
+  "graphTypeVisible", "graphNodeVisible", "graphNeighborhood", "graphBounds", "fitGraph",
+  "sessionId", "sessionDisplayName", "shortSessionId", "stripPastedBanner", "sessionPreview", "promptDetailHtml", "truncate", "summaryText", "sessionRowHtml", "sessionDuration",
   "replayHeadingHtml", "replayPickerHtml", "replayIcon", "replayMatches", "replayRowHtml", "renderReplayResults", "replayEventLabel",
   "setViewHtml", "fmtNum", "absTime", "formatTime", "timeAgo", "replayPosition", "replayTrack", "replayDetailHtml",
   "selectReplaySession", "stopReplayTimer",
@@ -181,9 +182,8 @@ describe("viewer evidence navigation", () => {
     const { ui } = viewer();
     const session = { id: "1", project: "/src/shop", title: "Fix the cart total", titleAt: "2026-12-19T10:00:00Z", firstPrompt: "status?" };
     for (const render of [ui.replayRowHtml, ui.sessionRowHtml]) {
-      expect(render(session)).toMatch(/Fix the cart total<[\s\S]*>shop<[\s\S]*|Fix the cart total<[\s\S]*status\?/);
+      expect(render(session)).toMatch(/Fix the cart total<[\s\S]*status\?/);
       expect(render(session)).toContain(">shop<");
-      expect(render(session)).toContain("status?");
       expect(render({ ...session, firstPrompt: "Fix the cart total" }).match(/Fix the cart total</g)).toHaveLength(1);
       expect(render({ id: "2", project: "shop" })).toContain("No prompt recorded");
     }
