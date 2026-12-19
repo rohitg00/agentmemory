@@ -13,6 +13,11 @@ import type {
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import { boundSources } from "./graph.js";
+import {
+  countRejectedEntity,
+  rejectedEntityReason,
+  type RejectedEntityCounts,
+} from "./graph-entity-name.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
@@ -54,9 +59,10 @@ Rules:
 function parseTemporalGraphXml(
   xml: string,
   observationIds: string[],
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
+): { nodes: GraphNode[]; edges: GraphEdge[]; rejected: RejectedEntityCounts } {
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
+  const rejected: RejectedEntityCounts = {};
   const now = new Date().toISOString();
 
   const entityRegex =
@@ -65,6 +71,11 @@ function parseTemporalGraphXml(
   while ((match = entityRegex.exec(xml)) !== null) {
     const type = match[1] as GraphNode["type"];
     const name = match[2];
+    const reason = rejectedEntityReason(name, type);
+    if (reason) {
+      countRejectedEntity(rejected, reason);
+      continue;
+    }
     const propsBlock = match[3];
     const properties: Record<string, string> = {};
     const aliases: string[] = [];
@@ -77,7 +88,8 @@ function parseTemporalGraphXml(
 
     const aliasRegex = /<alias>([^<]+)<\/alias>/g;
     while ((propMatch = aliasRegex.exec(propsBlock)) !== null) {
-      aliases.push(propMatch[1]);
+      // An id alias would let a relationship to a rejected entity resolve here.
+      if (!rejectedEntityReason(propMatch[1], type)) aliases.push(propMatch[1]);
     }
 
     nodes.push({
@@ -152,7 +164,7 @@ function parseTemporalGraphXml(
     }
   }
 
-  return { nodes, edges };
+  return { nodes, edges, rejected };
 }
 
 export function registerTemporalGraphFunctions(
@@ -191,7 +203,7 @@ export function registerTemporalGraphFunctions(
         );
 
         const obsIds = data.observations.map((o) => o.id);
-        const { nodes, edges } = parseTemporalGraphXml(response, obsIds);
+        const { nodes, edges, rejected } = parseTemporalGraphXml(response, obsIds);
 
         await withKeyedLock("graph:persist", async () => {
           const idRemap = new Map<string, string>();
@@ -285,11 +297,13 @@ export function registerTemporalGraphFunctions(
         logger.info("Temporal graph extraction complete", {
           nodes: nodes.length,
           edges: edges.length,
+          nodesRejected: rejected,
         });
         return {
           success: true,
           nodesAdded: nodes.length,
           edgesAdded: edges.length,
+          nodesRejected: rejected,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
