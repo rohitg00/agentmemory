@@ -20,6 +20,14 @@ function record(plugins: unknown, root = join(dir, "plugins")): void {
   writeFileSync(join(root, "installed_plugins.json"), JSON.stringify({ version: 2, plugins }));
 }
 
+// An entry of that record, with the files of the plugin.
+function pluginFiles(): { scope: string; installPath: string }[] {
+  const installPath = join(dir, "plugin");
+  mkdirSync(join(installPath, "hooks"), { recursive: true });
+  writeFileSync(join(installPath, "hooks", "hooks.json"), "{}");
+  return [{ scope: "user", installPath }];
+}
+
 function install(name: string): string {
   const root = join(dir, name, "node_modules", "@agentmemory", "agentmemory");
   const scripts = join(root, "plugin", "scripts");
@@ -32,6 +40,7 @@ function install(name: string): string {
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "am claude hooks-"));
   vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+  vi.stubEnv("CLAUDE_CODE_PLUGIN_CACHE_DIR", undefined);
 });
 
 afterEach(() => {
@@ -70,7 +79,7 @@ describe("the hooks Claude Code runs for agentmemory", () => {
 
   it("come from the plugin only when it is installed", () => {
     write({ enabledPlugins: { [PLUGIN]: true } });
-    record({ [PLUGIN]: [{ scope: "user", installPath: dir }] });
+    record({ [PLUGIN]: pluginFiles() });
     expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${PLUGIN}` });
     write({ enabledPlugins: { "agentmemory@gone": true, [PLUGIN]: true } });
     expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${PLUGIN}` });
@@ -81,6 +90,7 @@ describe("the hooks Claude Code runs for agentmemory", () => {
 
   it.each([
     ["has no entry for it", () => record({})],
+    ["names a folder without its hooks", () => record({ [PLUGIN]: [{ scope: "user", installPath: dir }] })],
     ["is not there, as in a profile that was copied without its plugins", () => {}],
   ])("stay in the settings when the plugin is on but the record of plugins %s", (_, prepare) => {
     prepare();
@@ -92,11 +102,13 @@ describe("the hooks Claude Code runs for agentmemory", () => {
   });
 
   it("come from a plugin in the folder that CLAUDE_CODE_PLUGIN_CACHE_DIR names", () => {
-    const root = join(dir, "elsewhere");
-    vi.stubEnv("CLAUDE_CODE_PLUGIN_CACHE_DIR", root);
+    for (const home of ["HOME", "USERPROFILE"]) vi.stubEnv(home, dir);
     write({ enabledPlugins: { [PLUGIN]: true } });
-    record({ [PLUGIN]: [{ scope: "user", installPath: dir }] }, root);
-    expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${PLUGIN}` });
+    record({ [PLUGIN]: pluginFiles() }, join(dir, "elsewhere"));
+    for (const folder of [join(dir, "elsewhere"), "~/elsewhere"]) {
+      vi.stubEnv("CLAUDE_CODE_PLUGIN_CACHE_DIR", folder);
+      expect(claudeHooks(), folder).toEqual({ state: "ok", from: `the plugin ${PLUGIN}` });
+    }
   });
 
   it("are doubled when two releases wrote the same script from one folder in two ways", () => {
@@ -200,7 +212,7 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     expect(JSON.parse(readFileSync(settings(), "utf-8")).hooks.Stop[0]).toEqual(own);
 
     write({ ...JSON.parse(readFileSync(settings(), "utf-8")), enabledPlugins: { [PLUGIN]: true } });
-    record({ [PLUGIN]: [{ scope: "user", installPath: dir }] });
+    record({ [PLUGIN]: pluginFiles() });
     expect(claudeHooks()).toMatchObject({ state: "doubled", from: [`the plugin ${PLUGIN}`, expect.anything()] });
     expect(connect().kind).toBe("installed");
     expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${PLUGIN}` });
@@ -209,7 +221,7 @@ describe("the hooks Claude Code runs for agentmemory", () => {
 
   it.each([true, ["^0.9.0"]])("are already there when the plugin is on with %j", (on) => {
     write({ enabledPlugins: { [PLUGIN]: on } });
-    record({ [PLUGIN]: [{ scope: "user", installPath: dir }] });
+    record({ [PLUGIN]: pluginFiles() });
     const before = readFileSync(settings(), "utf-8");
     expect(connect()).toEqual({ kind: "already-wired", mutatedPath: settings() });
     expect(readFileSync(settings(), "utf-8")).toBe(before);

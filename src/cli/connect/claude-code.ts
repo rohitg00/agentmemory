@@ -187,11 +187,12 @@ function isPlainJson(path: string): boolean {
 
 // Settings only say that a plugin is wanted. Claude Code loads it from this record, so without an entry none of its hooks run.
 function pluginInstalled(dir: string, plugin: string): boolean {
-  const root = process.env["CLAUDE_CODE_PLUGIN_CACHE_DIR"] || join(dir, "plugins");
+  const folder = process.env["CLAUDE_CODE_PLUGIN_CACHE_DIR"]?.replace(/^~(?=[\\/]|$)/, () => homedir());
+  const root = folder || join(dir, "plugins");
   const record = readJsonSafe<{ plugins?: Record<string, unknown> }>(join(root, "installed_plugins.json"));
   return [record?.plugins?.[plugin]].flat().some((install) => {
     const path = (install as { installPath?: unknown } | undefined)?.installPath;
-    return typeof path === "string" && existsSync(path);
+    return typeof path === "string" && existsSync(join(path, "hooks", "hooks.json"));
   });
 }
 
