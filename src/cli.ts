@@ -87,11 +87,11 @@ import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from
 import { processStatIsRunning } from "./cli/process-state.js";
 import { classifyComposeProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
-import { globalInstallVersion, outdatedGlobalInstall, runProgram, whichBinary } from "./cli/global-install.js";
+import { hasAgentmemoryCommand, isOlder, outdatedGlobalInstall, runProgram, whichBinary } from "./cli/global-install.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
-import { runOnboarding } from "./cli/onboarding.js";
+import { runOnboarding, shouldSkipInteractiveOnboarding } from "./cli/onboarding.js";
 import { setBootVerbose } from "./logger.js";
-import { getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
+import { envFilePath, getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
 import { III_PINNED_VERSION, VERSION } from "./version.js";
 import { getAllTools, ESSENTIAL_TOOLS } from "./mcp/tools-registry.js";
 import { knownAgents } from "./cli/connect/index.js";
@@ -930,9 +930,10 @@ async function maybeOfferGlobalInstall(): Promise<void> {
   if (process.env["CI"]) return;
   const prefs = readPrefs();
   const outdated = outdatedGlobalInstall(VERSION);
-  // A global copy that is as new as this one needs nothing, and a newer one must not be replaced.
-  if (!outdated && globalInstallVersion()) return;
-  const declined = outdated ? prefs.skipGlobalUpdate === VERSION : prefs.skipGlobalInstall || prefs.skipNpxHint;
+  // The command works already, with a copy that is as new as this one or newer.
+  if (!outdated && hasAgentmemoryCommand()) return;
+  const askedFor = prefs.skipGlobalUpdate;
+  const declined = outdated ? askedFor && !isOlder(askedFor, VERSION) : prefs.skipGlobalInstall || prefs.skipNpxHint;
   if (declined) return;
 
   const manual = `npm install -g @agentmemory/agentmemory@${VERSION}`;
@@ -1279,7 +1280,7 @@ async function startIiiBin(iiiBin: string): Promise<boolean> {
     !["state", "http"].every((name) => existsSync(join(resolve(process.cwd(), workerBinDir), name))))) {
     throw new Error(`AGENTMEMORY_WORKER_BIN_DIR must contain executable state and http binaries: ${workerBinDir}`);
   }
-  const envPath = process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+  const envPath = envFilePath();
   const namespace = composeNamespace(getRestPort());
   const projectRoot = resolve(__dirname, "..");
   const ports = { restPort: getRestPort(), viewerPort: getConfiguredViewerPort(), enginePort: getEnginePort() };
@@ -1693,8 +1694,7 @@ async function main() {
     renderSplash(VERSION);
   }
 
-  const didSetup = firstRun || IS_RESET;
-  if (didSetup) {
+  if (firstRun || IS_RESET) {
     await runOnboarding();
   }
 
@@ -1710,7 +1710,7 @@ async function main() {
 
   if (await reconcilePersistedComposeEngine()) {
     await startWorkerForEngineState();
-    if (didSetup) {
+    if ((firstRun || IS_RESET) && !shouldSkipInteractiveOnboarding()) {
       const target = recoveryTargetArgs();
       p.log.warn(
         `agentmemory was already running and keeps the settings it started with. To use the new ones, run \`${cliInvocation()} stop${target}\`, then \`${cliInvocation()}${target}\`.`,
@@ -2150,7 +2150,7 @@ function checksTitle(checks: DoctorCheck[]): string {
 // inline, and re-checks only the affected diagnostic.
 
 function doctorEnvPath(): string {
-  return process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+  return envFilePath();
 }
 
 function buildDoctorContext(): DoctorContext {
@@ -2773,7 +2773,7 @@ function findEnvExample(): string | null {
 
 async function runInit() {
   p.intro("agentmemory init");
-  const target = join(homedir(), ".agentmemory", ".env");
+  const target = envFilePath();
   const template = findEnvExample();
   if (!template) {
     p.log.error(

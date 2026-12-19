@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { globalInstallVersion, outdatedGlobalInstall, runProgram, whichBinary } from "../src/cli/global-install.js";
+import { globalInstallVersion, hasAgentmemoryCommand, outdatedGlobalInstall, runProgram, whichBinary } from "../src/cli/global-install.js";
 
 describe("global install", () => {
   let root: string;
@@ -45,6 +45,21 @@ describe("global install", () => {
     for (const current of ["0.9.37", "0.9.38-rc.1", "0.9.38-rc.2"]) expect(outdatedGlobalInstall(current, path("prefix/bin"))).toBeUndefined();
     install("prefix/lib/node_modules", "0.9.38");
     expect(outdatedGlobalInstall("0.9.38-rc.2", path("prefix/bin"))).toBeUndefined();
+  });
+});
+
+describe("the agentmemory command", () => {
+  it("counts from any package manager, but not from npx or a project", () => {
+    const root = mkdtempSync(join(tmpdir(), "am-command-"));
+    const bin = (...folders: string[]) => {
+      const dir = join(root, ...folders);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, process.platform === "win32" ? "agentmemory.cmd" : "agentmemory"), "");
+      return dir;
+    };
+    expect(hasAgentmemoryCommand([root, bin("_npx", "0a1b", "node_modules", ".bin")].join(delimiter))).toBe(false);
+    expect(hasAgentmemoryCommand([root, bin(".bun", "bin")].join(delimiter))).toBe(true);
+    rmSync(root, { recursive: true, force: true });
   });
 });
 

@@ -158,8 +158,25 @@ describe("cli onboarding", () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(defaultEnvFile(), "AGENTMEMORY_LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=real-key-a\n", { mode: 0o400 });
     expect(await providerAfterSetup(defaultEnvFile(), "skip")).toBeUndefined();
-    expect(prompts.note.mock.calls.find(([, title]) => title === "ready")![0]).toContain("Delete that line");
+    const summary = prompts.note.mock.calls.find(([, title]) => title === "ready")![0];
+    expect(summary).toContain("Delete that line");
+    expect(summary).toContain(`! Could not change ${defaultEnvFile()}`);
     chmodSync(defaultEnvFile(), 0o600);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("uses a chosen provider in this run when the file cannot be made", async () => {
+    const dir = join(sandboxHome, "locked");
+    mkdirSync(dir, { mode: 0o500 });
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", join(dir, "settings.env"));
+    setTTY(true);
+    vi.stubEnv("CI", "");
+    vi.stubEnv("AGENTMEMORY_LLM_PROVIDER", "anthropic");
+    prompts.multiselect.mockResolvedValueOnce([] as never);
+    prompts.select.mockResolvedValue("openai" as never);
+    const { runOnboarding } = await freshOnboarding();
+    await runOnboarding();
+    expect(process.env["AGENTMEMORY_LLM_PROVIDER"]).toBe("openai");
+    chmodSync(dir, 0o700);
   });
 
   it.each([

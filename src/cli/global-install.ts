@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 const IS_WINDOWS = process.platform === "win32";
@@ -30,6 +30,15 @@ export function runProgram(command: string, args: string[], options: SpawnSyncOp
   return spawnSync(line, { ...options, shell: true });
 }
 
+/** Whether a bare `agentmemory` works already, whichever package manager installed it. npx's own copy doesn't count. */
+export function hasAgentmemoryCommand(path = process.env["PATH"] ?? ""): boolean {
+  const names = IS_WINDOWS ? ["agentmemory.cmd", "agentmemory.exe"] : ["agentmemory"];
+  return path
+    .split(delimiter)
+    .filter((dir) => dir && !/[\\/]node_modules[\\/]\.bin[\\/]?$/.test(dir))
+    .some((dir) => names.some((name) => existsSync(join(dir, name))));
+}
+
 export function globalInstallVersion(path = process.env["PATH"] ?? ""): string | undefined {
   for (const bin of path.split(delimiter).filter(Boolean)) {
     // npm keeps global packages beside the bin folder on Unix and inside it on Windows.
@@ -44,7 +53,7 @@ export function globalInstallVersion(path = process.env["PATH"] ?? ""): string |
 }
 
 // A pre-release such as 0.9.38-rc.1 comes before its release.
-function isOlder(version: string, than: string): boolean {
+export function isOlder(version: string, than: string): boolean {
   const [a, b] = [version, than].map((value) => /^([^-+]*)-?([^+]*)/.exec(value)!.slice(1));
   const compare = (x: string, y: string) => x.localeCompare(y, "en", { numeric: true });
   const numbers = compare(a[0], b[0]);

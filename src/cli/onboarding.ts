@@ -138,7 +138,7 @@ export interface OnboardingResult {
   provider: string | null;
 }
 
-function shouldSkipInteractiveOnboarding(): boolean {
+export function shouldSkipInteractiveOnboarding(): boolean {
   const ci = process.env["CI"];
   return (
     process.stdin.isTTY !== true ||
@@ -232,8 +232,10 @@ export async function runOnboarding(): Promise<OnboardingResult> {
 
   const prefsLocation = join(homedir(), ".agentmemory", "preferences.json");
   const lines = [`✓ Saved preferences to ${prefsLocation}`];
-  if (envPath) {
+  if (envPath && providerWritten) {
     lines.push(`✓ Wrote ${envPath} (edit to add your API key)`);
+  } else if (envPath) {
+    lines.push(`! Could not change ${envPath}`);
   } else {
     lines.push(`! Could not write ${envFilePath()} — run \`agentmemory init\` after this completes.`);
   }
@@ -268,6 +270,13 @@ export function setLlmProviderInEnv(envPath: string | null, provider: string | n
   // The worker starts in this process, so an older choice in its environment or in the cached file may not win.
   delete process.env["AGENTMEMORY_LLM_PROVIDER"];
   __resetEnvFileCache();
+  const written = writeLlmProvider(envPath, provider);
+  // The choice still counts for this run. An empty value stands for none, also when the old line is still in the file.
+  if (!written) process.env["AGENTMEMORY_LLM_PROVIDER"] = provider ?? "";
+  return written;
+}
+
+function writeLlmProvider(envPath: string | null, provider: string | null): boolean {
   if (!envPath || !existsSync(envPath)) return provider === null;
   try {
     const current = readFileSync(envPath, "utf-8");
@@ -281,8 +290,6 @@ export function setLlmProviderInEnv(envPath: string | null, provider: string | n
     if (next !== current) writeFileSync(envPath, next, { mode: 0o600 });
     return true;
   } catch {
-    // The old line is still in the file. An empty value keeps it out of this run.
-    process.env["AGENTMEMORY_LLM_PROVIDER"] = provider ?? "";
     return false;
   }
 }
@@ -327,7 +334,7 @@ async function maybePromptContextInjection(envPath: string | null): Promise<void
       p.log.success("Context injection enabled (AGENTMEMORY_INJECT_CONTEXT=true).");
     } else {
       p.log.warn(
-        "Could not update ~/.agentmemory/.env. Set AGENTMEMORY_INJECT_CONTEXT=true there to enable it.",
+        `Could not update ${envFilePath()}. Set AGENTMEMORY_INJECT_CONTEXT=true there to enable it.`,
       );
     }
   } else {
