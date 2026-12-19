@@ -11,7 +11,7 @@ const names = [
   "apiBase", "shellArg", "curlGet", "tabNeeds", "crystalDetail", "resolveActionLinks",
   "graphTypeVisible", "graphNodeVisible", "graphNeighborhood", "graphBounds", "fitGraph",
   "sessionId", "sessionDisplayName", "shortSessionId", "stripPastedBanner", "sessionPreview", "promptDetailHtml", "truncate", "summaryText", "sessionRowHtml", "sessionDuration",
-  "replayHeadingHtml", "replayPickerHtml", "replayIcon", "replayMatches", "replayRowHtml", "renderReplayResults", "replayEventLabel",
+  "replayHeadingHtml", "replayPickerHtml", "viewerIcon", "replayMatches", "replayRowHtml", "renderReplayResults", "replayEventLabel",
   "setViewHtml", "fmtNum", "absTime", "formatTime", "timeAgo", "replayPosition", "replayTrack", "replayDetailHtml",
   "selectReplaySession", "stopReplayTimer",
 ];
