@@ -217,7 +217,7 @@ describe("sessions recorded before titles existed", () => {
 
   it("get a name from their prompts, or from the files they edited, once per store", async () => {
     const kv = await store({
-      prompts: [prompt("status?", "2026-12-19T10:00:00.000Z"), prompt("fix the login redirect", "2026-12-19T10:02:00.000Z")],
+      prompts: [prompt("status?", "2026-12-19T10:00:00.000Z"), { ...prompt("fix the login redirect", "2026-12-19T10:02:00.000Z"), confidence: 0.8 }],
       edits: [prompt("status?", "2026-12-19T10:00:00.000Z"), edit("1", "/a/cart.ts"), edit("2", "/a/cart.ts"), edit("3", "/a/total.ts"), edit("4", "/a/tax.ts")],
       nothing: [observation({ id: "1" })],
     });
@@ -277,6 +277,15 @@ describe("sessions recorded before titles existed", () => {
     expect(await named(`/src/${"quarterly-report-".repeat(12)}.md`)).toMatch(/^Edited quarterly-report-.{40,61}…$/);
     expect(await named("/src/cart/index.ts", "C:\\shop\\tax\\index.ts")).toBe("Edited cart/index.ts and tax/index.ts");
     expect(await named("/src/cart/index.ts", "/src/total.ts", "/src/tax/index.ts", "src/total.ts")).toBe("Edited cart/index.ts, src/total.ts and 1 more file");
+  });
+
+  it("list only files that are text, whatever an import brought", async () => {
+    for (const [files, expected] of [[[null, { path: "/a/b.ts" }, 7, "/", "", "/a/cart.ts"], "Edited cart.ts"], ["src/cart.ts", undefined], [{ 0: "/a/cart.ts" }, undefined]] as const) {
+      const odd = observation({ id: "odd", type: "file_edit", files: files as never });
+      const kv = await store({ s1: [odd, prompt("status?", at(1))] });
+      await nameSession(kv, "s1");
+      expect((await read(kv))?.fallbackTitle, JSON.stringify(files)).toBe(expected);
+    }
   });
 
   it("get their names although one of them cannot be read", async () => {
@@ -366,6 +375,7 @@ describe("a session after one of its observations is forgotten", () => {
     ["cut inside a long gap", (sent: string) => prompt(`${sent.replace(/\n.*/, " ".repeat(350))}…`, at(0))],
     ["in the words of an LLM", () => rewritten()],
     ["in other words without a fact", () => rewritten({ type: "conversation", facts: [] })],
+    ["in other words and as another type, without a fact", () => rewritten({ facts: [], confidence: 0.45 })],
   ])("shows nothing of the first prompt of an older session that was stored %s", async (_, row) => {
     const sent = "[Image #1] call Ada about her salary\nher number is 555-0100";
     const kv = await store({ s1: [row(sent), prompt("add a cart page", at(2))] }, { startedAt: "2026-12-19T09:59:59.000Z", firstPrompt: sent.replace("\n", " ") });
@@ -374,6 +384,46 @@ describe("a session after one of its observations is forgotten", () => {
     expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
     expect(JSON.stringify(await read(kv))).not.toMatch(/Ada|555-/);
     expect(await read(kv)).toMatchObject({ title: "add a cart page", firstPrompt: "add a cart page" });
+  });
+
+  it("shows nothing of a first prompt that was redacted only in its observation", async () => {
+    const key = "abcdefghij0123456789";
+    const asked = `call Ada on 555-0100 with api_key="${key}" and tell her`;
+    const long = `call Ada on 555-0100 ${"and go through the cart with her ".repeat(5)} api_key="${key}"`;
+    const source = (userPrompt: string) => ({ hookType: "prompt_submit" as const, originalBytes: 100, truncated: false, userPrompt });
+    const redacted = (sent: string) => sent.replace(`api_key="${key}"`, "[REDACTED_SECRET]");
+    for (const sent of [asked, long, `<task-notification> Ada left api_key="${key}"`]) {
+      const plain = { ...prompt(sent, at(0)), source: source(redacted(sent)) };
+      for (const row of [plain, rewritten({ source: source(redacted(sent)) })]) {
+        for (const isNamed of [true, false]) {
+          const kv = await store({ s1: [row, prompt("add a cart page", at(2))] }, { startedAt: "2026-12-19T09:59:59.000Z", firstPrompt: sent.slice(0, 200) });
+          if (isNamed) await nameSession(kv, "s1");
+          expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
+          expect(JSON.stringify(await read(kv))).not.toMatch(/Ada|abcdefghij/);
+          expect((await read(kv))?.firstPrompt).toBe("add a cart page");
+        }
+      }
+    }
+  });
+
+  it("shows nothing of a first prompt that was kept with other tags than its observation", async () => {
+    const note = "<ide_opened_file>The user opened the file /src/cart.ts in the IDE.</ide_opened_file>";
+    const kv = await store({ s1: [prompt(`[Image #1] ${note}\ncall Ada on 555-0100`, at(0)), prompt("add a cart page", at(2))] }, { firstPrompt: `${note} call Ada on 555-0100` });
+    await forget(kv, at(0));
+    expect(JSON.stringify(await read(kv))).not.toContain("Ada");
+  });
+
+  it("loses a title that an earlier version made from the forgotten first prompt in another way", async () => {
+    const startedAt = "2026-12-19T09:59:59.000Z";
+    const kv = await store({ s1: [prompt("call Ada on 555-0100 about order 123456789012345678\nand tell her", at(0)), prompt("add a cart page", at(2))] },
+      { startedAt, title: "call Ada on 555-0100 about order 123456789012345678", titleAt: startedAt, firstPrompt: "call Ada on 555-0100 about order 123456789012345678 and tell her" });
+    await forget(kv, at(0));
+    expect(await read(kv)).toMatchObject({ title: "add a cart page", firstPrompt: "add a cart page" });
+    const own = { startedAt: undefined, title: "Cart tax", firstPrompt: "call Ada on 555-0100" };
+    const named = await store({ s1: [prompt("call Ada on 555-0100", at(0))] }, own);
+    await forget(named, at(0));
+    expect(await read(named)).toMatchObject({ title: "Cart tax" });
+    expect((await read(named))?.firstPrompt).toBeUndefined();
   });
 
   it("keeps the text of an older session that cannot have come from the forgotten observation", async () => {
@@ -387,7 +437,7 @@ describe("a session after one of its observations is forgotten", () => {
   });
 
   it("lists only the edited files that are left, also when an LLM rewrote the edit after it named the session", async () => {
-    for (const row of [edit("1", "/a/salaries.ts"), rewritten({ id: "1", files: ["/a/salaries.ts"] }), rewritten({ id: "1", type: "file_edit" })]) {
+    for (const row of [edit("1", "/a/salaries.ts"), rewritten({ id: "1", files: ["/a/salaries.ts"] }), rewritten({ id: "1", type: "file_edit" }), rewritten({ id: "1", facts: [], confidence: 0.6 })]) {
       const kv = await store({ s1: [row, edit("2", "/a/cart.ts")] }, { fallbackTitle: "Edited salaries.ts and cart.ts" });
       await forget(kv, "1");
       expect((await read(kv))?.fallbackTitle).toBe("Edited cart.ts");
@@ -403,7 +453,8 @@ describe("a session after one of its observations is forgotten", () => {
     large.list = async () => { throw new Error("the response is too large"); };
     const odd = await store({ s1: [prompt(secret, at(0)), raw("prompt_submit", { prompt: [{ type: "text", text: "status?" }] as never }, at(1))] }, words);
     const unnamed = await store({ s1: [prompt(secret, at(0))] }, { ...words, id: undefined });
-    for (const kv of [large, odd, unnamed]) {
+    const strange = await store({ s1: [prompt(secret, at(0))] }, { ...words, firstPrompt: { text: "from another tool" } as never, firstPromptAt: undefined });
+    for (const kv of [large, odd, unnamed, strange]) {
       expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
       expect(JSON.stringify(await read(kv))).not.toContain("Ada");
     }
@@ -446,6 +497,26 @@ describe("a session after one of its observations is forgotten", () => {
       expect((await read(kv))?.forgottenAt).toBeUndefined();
       expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
       expect(await read(kv)).toMatchObject({ title: "add a cart page", titleAt: at(2) });
+    });
+
+    it("keeps its text when only the reply to the change of the session got lost", async () => {
+      const kv = await store({ s1: [prompt("call Ada on 555-0100", at(0)), prompt("add a cart page", at(2))] }, words);
+      const update = kv.update.bind(kv);
+      let isLost = true;
+      kv.update = async <T>(scope: string, key: string, ops: Parameters<typeof update>[2]): Promise<T> => {
+        const result = await update<T>(scope, key, ops);
+        if (isLost && scope === KV.sessions) {
+          isLost = false;
+          throw new Error("the store did not answer");
+        }
+        return result;
+      };
+      expect(await forget(kv, at(0))).toMatchObject({ success: false, deleted: 0, failed: 1 });
+      expect(await kv.get(KV.observations("s1"), at(0))).not.toBeNull();
+      expect(await read(kv)).toMatchObject(words);
+      expect((await read(kv))?.forgottenAt).toBeUndefined();
+      expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
+      expect(JSON.stringify(await read(kv))).not.toContain("Ada");
     });
 
     it("does not bring the text back when the observation is gone", async () => {

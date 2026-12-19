@@ -5,6 +5,7 @@ import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { CompressedObservation, ObservationSource, Origin, Session, SessionSummary } from "../types.js";
 import type { StoredObservation } from "./compression-state.js";
+import { stripPrivateData } from "./privacy.js";
 
 const MAX_TITLE = 80;
 const MAX_PREVIEW = 200;
@@ -178,11 +179,12 @@ type Captured = Partial<Pick<ObservationSource, "userPrompt" | "payload" | "trun
 // The hook that can give a session a text, by the channel of an origin. A tool call gives none.
 const HOOK_BY_CHANNEL: Partial<Record<Origin["channel"], string>> = { user: "prompt_submit", agent: "session_updated", tool: "post_tool_use" };
 
-// Whether an LLM wrote over a row. The plain copy of an event has no facts, and the copy of a prompt is titled "prompt_submit".
+// Whether an LLM wrote over a row. The plain copy of an event has no facts and a confidence of 0.3, and that of a prompt is
+// titled "prompt_submit". Up to 0.9.29 a reply without facts was kept too, with a confidence that says how complete it was.
 function isRewritten(observation: StoredObservation): boolean {
   if ("hookType" in observation) return false;
-  const { facts, type, title } = observation;
-  return Boolean(facts?.length) || (type === "conversation" && title !== "prompt_submit");
+  const { facts, confidence, type, title } = observation;
+  return Boolean(facts?.length) || (title !== "prompt_submit" && (type === "conversation" || (confidence ?? 0.3) !== 0.3));
 }
 
 // What a row still tells about the event it was made from. It is truncated when the words of that event are not all there.
@@ -212,6 +214,20 @@ function wordsOf(observation: StoredObservation): (string | undefined)[] {
   return [agentTitle(observation), promptTitle(prompt), promptPreview(prompt), excerpt(prompt ?? "")];
 }
 
+// How a prompt starts, with its tags and without them.
+function startsOf(prompt: string): string[] {
+  return [excerpt(prompt), promptPreview(prompt)].filter(Boolean).map((start) => stripPrivateData(start).slice(0, MAX_PREVIEW / 2));
+}
+
+// Whether a first prompt is the prompt of an observation, also when the two were not kept in the same way: 0.9.30 could leave a
+// key in the first prompt that it redacted in the observation. Only the first half counts, because a key can be cut at the end.
+function isPromptOf(observation: StoredObservation, firstPrompt: unknown): boolean {
+  const prompt = storedPrompt(observation);
+  if (!prompt || typeof firstPrompt !== "string") return false;
+  const starts = startsOf(firstPrompt);
+  return startsOf(prompt).some((start) => starts.includes(start));
+}
+
 function fromPrompts(observations: StoredObservation[]): Titled {
   const found: Titled = {};
   for (const observation of observations) {
@@ -225,15 +241,22 @@ function isEdit(observation: StoredObservation): observation is CompressedObserv
   return "type" in observation && (observation.type === "file_edit" || observation.type === "file_write");
 }
 
+function countEach(values: string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+  return counts;
+}
+
 function editedFiles(observations: StoredObservation[]): string | undefined {
-  const edits = new Map<string, number>();
-  for (const { files } of observations.filter(isEdit)) {
-    for (const file of files ?? []) edits.set(file, (edits.get(file) ?? 0) + 1);
-  }
-  const paths = [...edits].sort((a, b) => b[1] - a[1]).map(([file]) => file.split(/[\\/]/).filter(Boolean).map(withoutOpaque));
+  // An imported row can hold anything in its files.
+  const files = observations.filter(isEdit).flatMap((edit): unknown[] => (Array.isArray(edit.files) ? edit.files : []));
+  const edits = countEach(files.filter((file) => typeof file === "string"));
+  const paths = [...edits].sort((a, b) => b[1] - a[1])
+    .map(([file]) => file.split(/[\\/]/).filter(Boolean).map(withoutOpaque))
+    .filter((path) => path.length > 0);
   // Files with the same name are told apart by their folder.
-  const isShared = (name: string | undefined): boolean => paths.filter((path) => path.at(-1) === name).length > 1;
-  const names = [...new Set(paths.map((path) => path.slice(isShared(path.at(-1)) ? -2 : -1).join("/")))];
+  const sameName = countEach(paths.map((path) => path.at(-1)!));
+  const names = [...new Set(paths.map((path) => path.slice(sameName.get(path.at(-1)!)! > 1 ? -2 : -1).join("/")))];
   if (names.length === 0) return undefined;
   if (names.length < 3) return shorten(`Edited ${names.join(" and ")}`);
   return shorten(`Edited ${names[0]}, ${names[1]} and ${names.length - 2} more ${names.length === 3 ? "file" : "files"}`);
@@ -245,7 +268,7 @@ function titleFromCapture({ firstPrompt, firstPromptAt, startedAt, summary }: Se
   if (given) return { title: given };
   // A full session drops its oldest observations, so its first prompt can be gone. It still names the session.
   const first = promptTitle(firstPrompt);
-  if (first && !observations.some((observation) => wordsOf(observation).includes(firstPrompt))) {
+  if (first && !observations.some((observation) => isPromptOf(observation, firstPrompt))) {
     return { title: first, titleAt: firstPromptAt ?? startedAt };
   }
   const { title, titleAt } = fromPrompts(observations);
@@ -280,7 +303,7 @@ export async function nameSession(kv: StateKV, id: string): Promise<boolean> {
 // A text without a time also goes when the row no longer tells everything it held, because nothing can show then that
 // the text came from somewhere else.
 function textsToForget(forgotten: StoredObservation, session: Session): Record<"title" | "firstPrompt" | "summary" | "files", boolean> {
-  const { title, titleAt, fallbackTitle, firstPrompt, firstPromptAt, summary } = session;
+  const { title, titleAt, fallbackTitle, firstPrompt, firstPromptAt, startedAt, summary } = session;
   const { hookType, truncated } = capturedFrom(forgotten);
   const words = wordsOf(forgotten);
   const gave = (text: string | undefined, at: string | undefined, hook: string): boolean => {
@@ -292,9 +315,9 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
     return text !== summary && Boolean(truncated);
   };
   const gaveTitle = gave(title, titleAt, titleAt ? "prompt_submit" : "session_updated");
-  const gaveFirstPrompt = gave(firstPrompt, firstPromptAt, "prompt_submit");
-  // A title that says the same as the first prompt came from it, so one does not outlive the other.
-  const isSame = Boolean(title) && title === promptTitle(firstPrompt);
+  const gaveFirstPrompt = gave(firstPrompt, firstPromptAt, "prompt_submit") || (!firstPromptAt && isPromptOf(forgotten, firstPrompt));
+  // A title that says the same as the first prompt, or has its time, came from it, so one does not outlive the other.
+  const isSame = Boolean(title && (title === promptTitle(firstPrompt) || (titleAt && titleAt === (firstPromptAt ?? startedAt))));
   return {
     title: gaveTitle || (isSame && gaveFirstPrompt),
     firstPrompt: gaveFirstPrompt || (isSame && gaveTitle),
@@ -306,12 +329,12 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
 
 // Text that a session took from an observation goes when somebody forgets that observation. The title, the first prompt
 // and the edited files are then worked out again from the rest. The session also keeps the time, because a summary from
-// before can still tell what was forgotten. The caller holds the session's lock, and calls the returned function to put
-// the text back when it cannot delete the observation after all.
-export async function forgetInSession(kv: StateKV, id: string, observationId: string): Promise<() => Promise<void>> {
+// before can still tell what was forgotten. The caller holds the session's lock. It gets the way back before anything is
+// written, for when that write or the delete of the observation fails.
+export async function forgetInSession(kv: StateKV, id: string, observationId: string): Promise<{ remove: () => Promise<void>; putBack: () => Promise<void> }> {
   const session = await kv.get<Session>(KV.sessions, id);
   const forgotten = await kv.get<StoredObservation>(KV.observations(id), observationId);
-  if (!session || !forgotten) return async () => {};
+  if (!session || !forgotten) return { remove: async () => {}, putBack: async () => {} };
 
   const { title, titleAt, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt } = session;
   const before = { title, titleAt, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt };
@@ -333,8 +356,7 @@ export async function forgetInSession(kv: StateKV, id: string, observationId: st
     await kv.update(KV.sessions, id, Object.entries(texts).map(([path, value]) =>
       value === undefined ? { type: "remove", path } : { type: "set", path, value }));
   };
-  await write(after);
-  return () => write(before);
+  return { remove: () => write(after), putBack: () => write(before) };
 }
 
 export const SESSION_TITLES_KEY = "session-titles:v1";
