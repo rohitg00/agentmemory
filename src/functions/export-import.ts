@@ -1,4 +1,5 @@
-import { invalidateGraphWork } from "./graph.js";
+import { filterGraphSources, retryPendingForget, trackGraphRestore } from "./graph.js";
+import { finishSelectiveForget } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
@@ -473,12 +474,20 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         row: Memory | CompressedObservation | Lesson,
         onWrite?: () => void | Promise<void>,
         source: unknown = row,
+        observationSession?: string,
       ) => {
         const { id } = row;
         const existing = strategy === "skip" ? await kv.get(scope, id) : null;
         if (existing) stats.skipped++;
         const write = async () => {
-          await kv.set(scope, id, row);
+          if (observationSession) {
+            await withKeyedLock("graph:persist", async () => {
+              await trackGraphRestore(kv, id, observationSession);
+              await kv.set(scope, id, row);
+            });
+          } else {
+            await kv.set(scope, id, row);
+          }
           await onWrite?.();
         };
         // A missing log alone cannot distinguish a partial import from local data.
@@ -525,6 +534,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const indexObs: CompressedObservation[] = [];
       const indexMems = new Map<Memory, SearchIndexRevision>();
       const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
+        for (const sessionId of obsBuckets) await finishSelectiveForget(kv, sessionId);
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
@@ -662,11 +672,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         for (const [sessionId, obs] of plannedObservations) {
           await runChunked(obs, (o, index) =>
             restoreTarget(KV.observations(sessionId), o, async () => {
-              invalidateGraphWork(o.id);
               await indexObservationSession(kv, o.id, sessionId).catch(() => {});
               stats.observations++;
               indexObs.push(o);
-            }, importData.observations[sessionId]![index]),
+            }, importData.observations[sessionId]![index], sessionId),
           );
         }
 
@@ -707,9 +716,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         );
 
         if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
-          const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
-            mode: strategy === "skip" ? "skip" : "merge",
-            replace: strategy === "replace",
+          await retryPendingForget(kv);
+          const graph = await withKeyedLock("graph:persist", async () => {
+            const nodes = importData.graphNodes ?? [];
+            const edges = importData.graphEdges ?? [];
+            await filterGraphSources(kv, nodes, edges, undefined, undefined, [], true);
+            return persistGraphRecords(kv, nodes, edges, {
+              mode: strategy === "skip" ? "skip" : "merge",
+              replace: strategy === "replace",
+            });
           });
           stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
         }

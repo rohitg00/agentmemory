@@ -1,4 +1,5 @@
-import { invalidateGraphWork } from "./graph.js";
+import { filterGraphSources, retryPendingForget, trackGraphRestore } from "./graph.js";
+import { finishSelectiveForget } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import { execFile } from "node:child_process";
@@ -224,9 +225,12 @@ export function registerSnapshotFunction(
           }
           for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
             await withKeyedLock(`obs:${sessionId}`, async () => {
+              await finishSelectiveForget(kv, sessionId);
               for (const observation of observations) {
-                invalidateGraphWork(observation.id);
-                await kv.set(KV.observations(sessionId), observation.id, observation);
+                await withKeyedLock("graph:persist", async () => {
+                  await trackGraphRestore(kv, observation.id, sessionId);
+                  await kv.set(KV.observations(sessionId), observation.id, observation);
+                });
                 getSearchIndex().remove(observation.id);
                 vectorIndexRemove(observation.id);
                 observationSessions.set(observation.id, sessionId);
@@ -234,7 +238,13 @@ export function registerSnapshotFunction(
             });
           }
           if (archive.graphNodes?.length || archive.graphEdges?.length) {
-            await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });
+            await retryPendingForget(kv);
+            await withKeyedLock("graph:persist", async () => {
+              const nodes = archive.graphNodes ?? [];
+              const edges = archive.graphEdges ?? [];
+              await filterGraphSources(kv, nodes, edges, undefined, undefined, [], true);
+              await persistGraphRecords(kv, nodes, edges, { mode: "merge" });
+            });
           }
           for (const log of archive.accessLogs ?? []) {
             await kv.set(KV.accessLog, log.memoryId, log);
