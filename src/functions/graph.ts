@@ -460,13 +460,13 @@ export async function persistGraphDelta(
   kv: StateKV,
   rawNodes: GraphNode[],
   rawEdges: GraphEdge[],
-  work?: { invalid: Set<string> },
+  work?: ReturnType<typeof beginGraphWork>,
 ): Promise<{ newNodeCount: number; newEdgeCount: number }> {
   kv = await pinGraphState(kv);
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
   return withKeyedLock("graph:persist", async () => {
-    await filterGraphSources(kv, nodes, edges, work?.invalid);
+    await filterGraphSources(kv, nodes, edges, work?.invalid, work?.modelStart);
     const snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
     const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
     const capturedAt = new Date().toISOString();
@@ -769,6 +769,7 @@ export function registerGraphFunction(
               prompt,
             );
             const parsed = parseGraphXml(response, obsIds);
+            work.modelStart = { nodes: nodes.length, edges: edges.length };
             nodes = nodes.concat(parsed.nodes);
             edges = edges.concat(parsed.edges);
           } catch (err) {
@@ -1051,7 +1052,7 @@ export function deferForgetScan() { retryForgetScan = true; }
 export function beginGraphWork() {
   const invalid = new Set<string>();
   graphWork.add(invalid);
-  return { invalid, finish: () => graphWork.delete(invalid) };
+  return { invalid, modelStart: { nodes: Infinity, edges: Infinity }, finish: () => graphWork.delete(invalid) };
 }
 
 export function invalidateGraphWork(id: string) {
@@ -1060,6 +1061,7 @@ export function invalidateGraphWork(id: string) {
 
 export async function filterGraphSources(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], invalid = new Set<string>(),
+  modelStart = { nodes: Infinity, edges: Infinity },
 ) {
   // Recover graph writes before looking up existing merge targets or copying history.
   // Never acquire a session lock while holding graph:persist.
@@ -1093,6 +1095,12 @@ export async function filterGraphSources(
     }
     if (restored) await kv.delete(KV.forgottenObservations, id);
     else invalid.add(id);
+  }
+  // Model rows cite the entire prompt. A surviving ID cannot vouch for any
+  // particular detail. Only heuristic rows have per-observation attribution.
+  if ([...ids].some(id => invalid.has(id))) {
+    nodes.splice(modelStart.nodes);
+    edges.splice(modelStart.edges);
   }
   const dropped = new Set<string>();
   for (const rows of [nodes, edges]) {

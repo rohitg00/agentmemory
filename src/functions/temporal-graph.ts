@@ -195,7 +195,7 @@ export function registerTemporalGraphFunctions(
         const { nodes, edges } = parseTemporalGraphXml(response, obsIds);
 
         await withKeyedLock("graph:persist", async () => {
-          await filterGraphSources(kv, nodes, edges, work.invalid);
+          await filterGraphSources(kv, nodes, edges, work.invalid, { nodes: 0, edges: 0 });
           const idRemap = new Map<string, string>();
           for (const node of nodes) {
             const reader = await createGraphIndexReader(kv);
