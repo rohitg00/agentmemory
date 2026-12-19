@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { IIIClient } from "iii-sdk";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { registerRememberFunction, resumeSelectiveForget } from "../src/functions/remember.js";
-import { beginGraphWork, deferForgetScan, persistGraphDelta } from "../src/functions/graph.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { registerTemporalGraphFunctions } from "../src/functions/temporal-graph.js";
+import { registerGraphFunction, beginGraphWork, deferForgetScan, persistGraphDelta } from "../src/functions/graph.js";
 import { KV } from "../src/state/schema.js";
 import type { StateKV } from "../src/state/kv.js";
 import type { GraphNode, GraphEdge } from "../src/types.js";
@@ -18,7 +21,7 @@ async function fixture() {
   await kv.set(KV.observations("other"), "c", { id: "c", sessionId: "other" });
   const forget = (...observationIds: string[]) =>
     sdk.trigger("mem::forget", { sessionId: "s", observationIds });
-  return { kv, forget };
+  return { kv, forget, sdk };
 }
 
 const createdAt = new Date().toISOString();
@@ -30,6 +33,36 @@ function edge(id: string, targetNodeId: string, ...sourceObservationIds: string[
 }
 
 describe("selective mem::forget", () => {
+  it.each(["graph", "temporal-graph"])("discards stale %s model output but keeps independent evidence", async kind => {
+    const { kv, forget, sdk } = await fixture();
+    await initializeGraphIndex(kv, { status: "ready" });
+    const previous = process.env.GRAPH_EXTRACTION_ENABLED;
+    process.env.GRAPH_EXTRACTION_ENABLED = "true";
+    try {
+      let called = false;
+      const provider = { name: "test", compress: async () => {
+        called = true;
+        await forget("a");
+        return '<entities><entity type="person" name="ForgottenOnly"><property key="role">dev</property></entity></entities>';
+      } };
+      const register = kind === "graph" ? registerGraphFunction : registerTemporalGraphFunctions;
+      register(sdk as never, kv, provider as never);
+      const result = await sdk.trigger("mem::" + kind + "-extract", {
+        observations: ["a", "b"].map(id => ({ id, title: id, type: "discovery", files: [],
+          timestamp: createdAt, narrative: id === "a" ? "ForgottenOnly" : "lint",
+          concepts: id === "b" ? ["LiveLint"] : [] })),
+      });
+      expect(called).toBe(true);
+      const rows = await kv.list<GraphNode>(KV.graphNodes);
+      expect(rows.map(row => row.name)).not.toContain("ForgottenOnly");
+      if (kind === "graph") expect(rows.map(row => row.name)).toContain("LiveLint");
+      else expect(result).toMatchObject({ success: false, error: "Graph input was forgotten" });
+    } finally {
+      if (previous === undefined) delete process.env.GRAPH_EXTRACTION_ENABLED;
+      else process.env.GRAPH_EXTRACTION_ENABLED = previous;
+    }
+  });
+
   it("filters stale rows and dangling edges without rejecting live rows", async () => {
     const { kv, forget } = await fixture();
     await forget("a");
@@ -51,6 +84,28 @@ describe("selective mem::forget", () => {
     expect(await kv.get(KV.graphNodes, "x")).toMatchObject({ sourceObservationIds: ["b"] });
     expect(await kv.get(KV.pendingForget, "s")).toBeTruthy();
     await resumeSelectiveForget(kv);
+  });
+
+  it("accepts freshly imported observations while rejecting work started during deletion", async () => {
+    const { sdk, kv, forget } = await fixture();
+    registerExportImportFunction(sdk as never, kv);
+    registerGraphFunction(sdk as never, kv, { name: "noop" } as never);
+    const obs = { id: "a", sessionId: "s", title: "Restored", narrative: "example",
+      concepts: ["Imported"], files: [], facts: [], type: "file_edit", timestamp: createdAt, importance: 2 };
+    await forget("a");
+    const work = beginGraphWork();
+    try {
+      const result = await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+        version: "0.3.0", exportedAt: createdAt, sessions: [], observations: { s: [obs] },
+        memories: [], summaries: [],
+      } });
+      expect(result).toMatchObject({ success: true, observations: 1 });
+      expect(await sdk.trigger("mem::graph-extract", { observations: [obs] })).toMatchObject({ success: true });
+      expect(await kv.get(KV.forgottenObservations, "a")).toBeNull();
+      await expect(persistGraphDelta(kv, [node("late", "a")], [], work)).rejects.toThrow(/forgotten/);
+    } finally {
+      work.finish();
+    }
   });
 
   it("expires work started before a restore and accepts fresh extraction", async () => {
