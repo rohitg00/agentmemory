@@ -32,7 +32,8 @@ describe("viewer live events", () => {
       new_value: { id: "s1", status: "active", observationCount: 3 },
     });
     expect(sent.map((e) => e.type)).toEqual(["session.updated", "session.activity"]);
-    expect(sent[0].data.session).toMatchObject({ id: "s1", observationCount: 3 });
+    // The viewer puts this row in the place of its own, so it has to be whole.
+    expect(sent[0].data.session).toEqual({ id: "s1", status: "active", observationCount: 3 });
     expect(sent[1].data).toMatchObject({ sessionId: "s1", observationCount: 3, delta: 1 });
   });
 

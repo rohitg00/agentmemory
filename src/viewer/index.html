@@ -9794,16 +9794,11 @@
         delete bucket[id];
         return true;
       }
-      var next = Object.assign({}, bucket[id] || {}, row);
-      if (kind === 'session') {
-        // A session row always comes whole, apart from the LLM summary, which only a list carries.
-        // A name or prompt that is missing in it was forgotten, so it must not stay on screen.
-        ['title', 'titleAt', 'fallbackTitle', 'firstPrompt', 'firstPromptAt'].forEach(function(key) {
-          if (!(key in row)) delete next[key];
-        });
-        if (!('summary' in row) && typeof next.summary === 'string') delete next.summary;
-      }
-      bucket[id] = next;
+      var old = bucket[id] || {};
+      // A session row always comes whole, so a field that is missing in it is gone, like a forgotten name.
+      // Only the LLM summary stays, because a live row never carries it.
+      if (kind === 'session') old = old.summary && typeof old.summary === 'object' ? { summary: old.summary } : {};
+      bucket[id] = Object.assign({}, old, row);
       return true;
     }
 

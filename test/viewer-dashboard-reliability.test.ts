@@ -179,7 +179,7 @@ describe("viewer live event reducer", () => {
   it("takes a forgotten name off the screen, and keeps the LLM summary that only a list carries", () => {
     const reduce = reducer();
     const s = emptyStore();
-    const named = { id: "a", title: "call Ada", titleAt: "t", fallbackTitle: "Edited ada.ts", firstPrompt: "call Ada", firstPromptAt: "t" };
+    const named = { id: "a", title: "call Ada", titleAt: "t", fallbackTitle: "Edited ada.ts", firstPrompt: "call Ada", firstPromptAt: "t", endedAt: "t" };
     s.entities.session.a = { ...named, summary: { title: "Cart fixed" } };
     reduce(s, "session.updated", { session: { id: "a", status: "active" } });
     expect(s.entities.session.a).toEqual({ id: "a", status: "active", summary: { title: "Cart fixed" } });

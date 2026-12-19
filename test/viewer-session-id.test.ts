@@ -421,6 +421,19 @@ describe("viewer session rendering", () => {
     expect(sandbox.tabDirty.sessions).toBe(true);
   });
 
+  it("shows the name of the summary again when the server could not forget after all", () => {
+    const { sandbox } = loadViewerSandbox();
+    const stored = { id: "s1", title: "call Ada", titleAt: "2026-12-19T09:00:00Z" };
+    sandbox.replaceBucket("session", [{ ...stored, summary: { title: "Cart fixed", createdAt: "2026-12-19T10:00:00Z" } }]);
+    const nameAfter = (session: unknown) => {
+      sandbox.handleLiveEvent("session.updated", { session });
+      return sandbox.sessionDisplayName(sandbox.store.entities.session.s1);
+    };
+    expect(nameAfter(stored)).toBe("Cart fixed");
+    expect(nameAfter({ ...stored, forgottenAt: "2026-12-19T11:00:00Z" })).toBe("call Ada");
+    expect(nameAfter(stored)).toBe("Cart fixed");
+  });
+
   it("says which sessions it counted as running when more are stored than loaded", () => {
     const { sandbox } = loadViewerSandbox();
     sandbox.replaceBucket("session", [
