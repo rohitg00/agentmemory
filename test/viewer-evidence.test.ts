@@ -177,7 +177,12 @@ describe("viewer evidence navigation", () => {
     }
     expect(session.firstPrompt).toBe(firstPrompt);
     const detail = ui.replayDetailHtml({ kind: "prompt", body: firstPrompt });
-    expect(detail).toContain("<summary>Original prompt</summary>");
+    expect(detail).toContain("<summary>Recorded prompt</summary>");
+    const saved = { firstPrompt: ('<pasted_content id="x">' + "a".repeat(250)).slice(0, 200) };
+    const excerpt = ui.promptDetailHtml(saved, "ses-prompt");
+    expect(excerpt).toContain("<summary>Saved prompt excerpt</summary>");
+    expect(excerpt).toContain("&lt;pasted_content");
+    expect(ui.promptDetailHtml({ summary: saved.firstPrompt }, "ses-prompt")).not.toContain("<details");
     expect(detail).toContain("&lt;pasted_content");
     expect(detail).toContain('class="replay-narrative">Use &lt;button&gt; and &amp; in the example</div>');
     expect(ui.replayDetailHtml({ kind: "prompt", body: "x\n  y" })).toContain("x\n  y");

@@ -2226,12 +2226,12 @@
       return text || summary || (prompt ? 'Image attachment' : '');
     }
 
-    function promptDetailHtml(session, className) {
+    function promptDetailHtml(session, className, label = 'Saved prompt excerpt') {
       var raw = String(session.firstPrompt || summaryText(session.summary));
-      var wrapped = /^\s*(?:\[Image #\d+\]|<(?:task-notification|pasted_content)(?:\s|>))/i.test(raw);
+      var wrapped = session.firstPrompt && /^\s*(?:\[Image #\d+\]|<(?:task-notification|pasted_content)(?:\s|>))/i.test(raw);
       var text = wrapped ? truncate(sessionPreview(session), 600) : raw;
       return '<div class="' + className + '">' + esc(text) + '</div>' +
-        (wrapped ? '<details class="original-prompt"><summary>Original prompt</summary><pre class="obs-code">' + esc(raw) + '</pre></details>' : '');
+        (wrapped ? '<details class="original-prompt"><summary>' + esc(label) + '</summary><pre class="obs-code">' + esc(raw) + '</pre></details>' : '');
     }
 
     function help(key) {
@@ -9863,7 +9863,7 @@
       if (!ev) return '<div class="empty-step-label">Pick an event to inspect.</div>';
       var narrative = ev.body && (ev.kind === 'prompt' || ev.kind === 'response');
       var html = '<div class="mem-detail-head"><span class="badge ' + ({ prompt: 'badge-blue', response: 'badge-green', tool_call: 'badge-orange', tool_error: 'badge-red' }[ev.kind] || 'badge-muted') + '">' + esc(String(ev.kind || '').replace(/_/g, ' ')) + '</span>' + (narrative ? '' : '<span>' + esc(ev.label || '') + '</span>') + (ev.ts ? '<span>· ' + esc(formatTime(ev.ts)) + '</span>' : '') + '</div>';
-      if (narrative && ev.kind === 'prompt') html += promptDetailHtml({ firstPrompt: ev.body }, 'replay-narrative');
+      if (narrative && ev.kind === 'prompt') html += promptDetailHtml({ firstPrompt: ev.body }, 'replay-narrative', 'Recorded prompt');
       else if (narrative) html += '<p class="replay-narrative">' + esc(ev.body) + '</p>';
       else if (ev.body) html += obsCodeHtml(ev.body, 'Text');
       if (ev.toolName) html += '<dl class="obs-fields"><dt>tool</dt><dd><code>' + esc(ev.toolName) + '</code></dd></dl>';
