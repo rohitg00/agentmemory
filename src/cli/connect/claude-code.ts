@@ -168,21 +168,38 @@ type ClaudeSettings = {
 
 export type ClaudeHooks =
   | { state: "no-claude" | "off" | "disabled" }
+  | { state: "unreadable"; reason: string }
+  | { state: "plugin-missing"; plugin: string }
   | { state: "ok" | "missing"; from: string }
   | { state: "doubled"; from: string[]; plugin: boolean };
+
+// Settings only say that a plugin is wanted. This record says that it is there. Without a record, nothing says it is not.
+function pluginInstalled(dir: string, plugin: string): boolean {
+  const record = readJsonSafe<{ plugins?: Record<string, unknown> }>(join(dir, "plugins", "installed_plugins.json"));
+  if (!record) return true;
+  return [record.plugins?.[plugin]].flat().some((install) => {
+    const path = (install as { installPath?: unknown } | undefined)?.installPath;
+    return typeof path === "string" && existsSync(path);
+  });
+}
 
 /** Where Claude Code runs agentmemory's hooks from: the plugin, or the installs that its settings name. */
 export function claudeHooks(): ClaudeHooks {
   const { dir, settings } = claudeConfigPaths();
   if (!existsSync(dir)) return { state: "no-claude" };
-  const { hooks = {}, enabledPlugins = {}, disableAllHooks } = readJsonSafe<ClaudeSettings>(settings) ?? {};
+  const read = tryReadJsonForUpdate<ClaudeSettings>(settings);
+  if (!read.ok) return { state: "unreadable", reason: read.reason };
+  const { hooks, enabledPlugins, disableAllHooks } = read.value ?? {};
   if (disableAllHooks === true) return { state: "disabled" };
-  const plugin = Object.keys(enabledPlugins).find((name) => name.startsWith("agentmemory@") && enabledPlugins[name] === true);
-  const scripts = agentmemoryScripts({ hooks });
-  const from = [...new Set(scripts.map((script) => script.split("/plugin/scripts/")[0]))];
+
+  const wanted = Object.entries(enabledPlugins ?? {}).find(([name, on]) => name.startsWith("agentmemory@") && on === true)?.[0];
+  const plugin = wanted && pluginInstalled(dir, wanted) ? wanted : undefined;
+  const scripts = agentmemoryScripts({ hooks: hooks ?? {} });
+  const from = [...new Set(scripts.map((script) => script.replace(/(?:\/plugin)?\/scripts\/[^/]+$/, "")))];
   if (plugin) from.unshift(`the plugin ${plugin}`);
-  if (from.length > 1) return { state: "doubled", from, plugin: Boolean(plugin) };
-  if (from.length === 0) return { state: "off" };
+  // Two releases in the same folder can have written the same script in two ways.
+  if (from.length > 1 || new Set(scripts).size < scripts.length) return { state: "doubled", from, plugin: Boolean(plugin) };
+  if (from.length === 0) return wanted ? { state: "plugin-missing", plugin: wanted } : { state: "off" };
   return { state: scripts.every((script) => existsSync(script)) ? "ok" : "missing", from: from[0] };
 }
 

@@ -55,6 +55,8 @@ export type DoctorContext = {
   pinnedVersion: string;
   startCommand?: string;
   targetArgs?: string;
+  /** How this person runs agentmemory: the bare command, or through npx. */
+  command?: string;
 };
 
 export type DoctorWorkerConnection = WorkerConnection | "managed-worker-down";
@@ -494,15 +496,24 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
         "Claude Code runs every hook it finds. Two sets, from two installs of agentmemory or from the plugin and " +
         "settings.json, do the same work twice, and the older one can behave differently. A set whose files are gone " +
         "records nothing. Restart Claude Code after a fix.",
-      check: async () => {
+      check: async (ctx) => {
         const hooks = effects.claudeHooks();
+        const connect = `${ctx.command ?? "agentmemory"} connect claude-code --with-hooks`;
         switch (hooks.state) {
           case "no-claude":
             return { ok: true, detail: "Claude Code is not set up here" };
           case "off":
             return {
               ok: true,
-              detail: "not installed, so sessions are not recorded automatically; turn them on with: agentmemory connect claude-code --with-hooks",
+              detail: `not installed, so sessions are not recorded automatically; turn them on with: ${connect}`,
+            };
+          case "unreadable":
+            return { ok: false, detail: "Claude Code's settings could not be read", manualFix: hooks.reason };
+          case "plugin-missing":
+            return {
+              ok: false,
+              detail: `the plugin ${hooks.plugin} is turned on but not installed, so sessions are not recorded automatically`,
+              manualFix: `Install it in Claude Code with /plugin install ${hooks.plugin}. Or turn it off there and run: ${connect}`,
             };
           case "disabled":
             return {
@@ -516,7 +527,7 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
           case "doubled":
             return {
               ok: false,
-              detail: `every hook runs ${hooks.from.length} times, from ${hooks.from.join(" and ")}`,
+              detail: `every hook runs ${Math.max(hooks.from.length, 2)} times, from ${hooks.from.join(" and ")}`,
               ...(hooks.plugin && {
                 manualFix: "The plugin already has the hooks. Remove the agentmemory entries under \"hooks\" in Claude Code's settings.json, then restart Claude Code.",
               }),

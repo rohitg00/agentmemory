@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import {
   buildMergedHooks,
   findPluginRoot,
+  HOOK_SCRIPTS,
   type HookManifest,
 } from "../src/cli/connect/codex-hooks.js";
 
@@ -129,6 +130,7 @@ describe("buildMergedHooks", () => {
     ["an early release, without quotes", "node C:\\npm\\node_modules\\@agentmemory\\agentmemory\\plugin\\scripts\\session-start.mjs", undefined],
     ["a checkout", "/usr/bin/node /home/me/agentmemory/plugin/scripts/session-start.mjs", undefined],
     ["a folder with an apostrophe", "node", ["/home/O'Connor/node_modules/@agentmemory/agentmemory/plugin/scripts/session-start.mjs"]],
+    ["the copy a plugin keeps", 'node "/home/me/.codex/plugins/cache/agentmemory/agentmemory/0.9.22/scripts/session-start.mjs"', undefined],
   ])("replaces the hooks another install wrote from %s", (_, command, args) => {
     const mine = { type: "command", command: "echo mine" };
     const merged = buildMergedHooks(
@@ -158,6 +160,41 @@ describe("buildMergedHooks", () => {
     }
   });
 
+  it("knows a checkout by its package, whatever the folder is called, and no other script beside ours", () => {
+    const home = mkdtempSync(join(tmpdir(), "checkouts-"));
+    const fresh = buildMergedHooks(null, PLUGIN_ROOT).hooks["Stop"]!;
+    const keeps = (folder: string, name: string | null, script = "stop.mjs"): boolean => {
+      const root = join(home, folder);
+      mkdirSync(root, { recursive: true });
+      if (name) writeFileSync(join(root, "package.json"), JSON.stringify({ name }));
+      const entry = { hooks: [{ type: "command", command: "node", args: [join(root, "plugin", "scripts", script)] }] };
+      const merged = buildMergedHooks({ hooks: { Stop: [entry] } }, PLUGIN_ROOT).hooks["Stop"]!;
+      const kept = merged.length > fresh.length;
+      expect(merged).toEqual(kept ? [entry, ...fresh] : fresh);
+      return kept;
+    };
+    expect(keeps("agentmemory-main", "@agentmemory/agentmemory")).toBe(false);
+    expect(keeps("gone/agentmemory", null)).toBe(false);
+    expect(keeps("other/agentmemory", "somebody-elses-package")).toBe(true);
+    expect(keeps("gone/elsewhere", null)).toBe(true);
+    expect(keeps("mine/agentmemory", "@agentmemory/agentmemory", "post-to-slack.mjs")).toBe(true);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("lists every script that a manifest registers", () => {
+    const registered = ["hooks.json", "hooks.codex.json", "hooks.droid.json", "hooks.devin.json"].flatMap((file) =>
+      [...readFileSync(join(PLUGIN_ROOT, "hooks", file), "utf-8").matchAll(/\/scripts\/([\w-]+)\.mjs/g)].map(([, name]) => name));
+    expect([...new Set(registered)].sort()).toEqual([...HOOK_SCRIPTS].sort());
+  });
+
+  it("leaves parts of the settings that it cannot read as they are", () => {
+    const odd = { hooks: { Stop: null, SessionStart: [{ matcher: "Bash" }, { hooks: [null] }] } } as unknown as HookManifest;
+    const merged = buildMergedHooks(odd, PLUGIN_ROOT);
+    const fresh = buildMergedHooks(null, PLUGIN_ROOT);
+    expect(merged.hooks["Stop"]).toEqual(fresh.hooks["Stop"]);
+    expect(merged.hooks["SessionStart"]).toEqual([{ matcher: "Bash" }, { hooks: [null] }, ...fresh.hooks["SessionStart"]!]);
+  });
+
   it("replaces what an early release wrote without quotes into a folder with a space", () => {
     const root = join(mkdtempSync(join(tmpdir(), "Ada Byron-")), "plugin");
     mkdirSync(join(root, "hooks"), { recursive: true });
@@ -165,7 +202,15 @@ describe("buildMergedHooks", () => {
     const entry = (command: string) => ({ hooks: [{ type: "command", command }] });
     const old = entry(`node ${root}/scripts/stop.mjs`);
     const own = entry(`node ${root}/scripts/stop.mjs ${root}/scripts/stop.mjs`);
-    expect(buildMergedHooks({ hooks: { Stop: [old, own] } }, root).hooks["Stop"]).toEqual([own, ...buildMergedHooks(null, root).hooks["Stop"]!]);
+    const fresh = buildMergedHooks(null, root).hooks["Stop"]!;
+    expect(buildMergedHooks({ hooks: { Stop: [old, own] } }, root).hooks["Stop"]).toEqual([own, ...fresh]);
+
+    const other = join(dirname(root), "agentmemory", "plugin", "scripts");
+    const elsewhere = entry(`node ${other}/stop.mjs`);
+    expect(buildMergedHooks({ hooks: { Stop: [elsewhere] } }, root).hooks["Stop"]).toEqual([elsewhere, ...fresh]);
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "stop.mjs"), "");
+    expect(buildMergedHooks({ hooks: { Stop: [elsewhere] } }, root).hooks["Stop"]).toEqual(fresh);
     rmSync(dirname(root), { recursive: true, force: true });
   });
 

@@ -1,7 +1,10 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
+  statSync,
   writeFileSync,
   copyFileSync,
   renameSync,
@@ -209,9 +212,12 @@ export function writeJsonAtomic(path: string, value: unknown): void {
 
 export function writeTextAtomic(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+  // A settings file can be a link into a dotfiles folder. Write the file it points to, and leave who may read it.
+  const target = existsSync(path) ? realpathSync(path) : path;
+  const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
   writeFileSync(tmp, content, "utf-8");
-  renameSync(tmp, path);
+  if (existsSync(target)) chmodSync(tmp, statSync(target).mode);
+  renameSync(tmp, target);
 }
 
 export function logInstalled(label: string, target: string): void {

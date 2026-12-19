@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { toCommandPath } from "./util.js";
+import { readJsonSafe, toCommandPath } from "./util.js";
 
 type HookHandler = { type: string; command?: string; args?: string[]; [key: string]: unknown };
 type HookEntry = { matcher?: string; hooks: HookHandler[] };
@@ -57,11 +57,12 @@ export function buildMergedHooks(
 
   if (existing?.hooks) {
     for (const [event, entries] of Object.entries(existing.hooks)) {
-      const kept = entries.flatMap((entry) => {
-        const hooks = entry.hooks.filter(
+      const kept = [entries ?? []].flat().flatMap((entry) => {
+        const handlers = handlersOf(entry);
+        const hooks = handlers.filter(
           (handler) => agentmemoryScript(handler, scriptsDir) === undefined,
         );
-        if (hooks.length === entry.hooks.length) return [entry];
+        if (hooks.length === handlers.length) return [entry];
         return hooks.length > 0 ? [{ ...entry, hooks }] : [];
       });
       if (kept.length > 0) out.hooks[event] = kept;
@@ -107,25 +108,46 @@ function withForwardSlashes(path: string): string {
   return path.replace(/\\/g, "/");
 }
 
-const SCRIPT_NAME = /^[\w-]+\.mjs$/;
-const PACKAGED_SCRIPT = /^(?:[A-Za-z]:)?\/(?:.*\/)?agentmemory\/plugin\/scripts\/[\w-]+\.mjs$/;
+/** Every script a release has registered as a hook. Another file beside them is the user's own. */
+export const HOOK_SCRIPTS = [
+  "notification", "post-tool-failure", "post-tool-use", "pre-compact", "pre-tool-use", "prompt-submit",
+  "session-end", "session-start", "stop", "subagent-start", "subagent-stop", "task-completed",
+];
+const HOOK_SCRIPT = new RegExp(`^((?:[A-Za-z]:)?/.*)/(?:${HOOK_SCRIPTS.join("|")})\\.mjs$`);
+// Older guides told people to point their settings at the copy that a plugin install keeps.
+const PLUGIN_CACHE = /\/plugins\/cache\/agentmemory\/agentmemory\/[^/]+\/scripts$/;
+
+// A checkout can have any folder name, so its package.json decides. Once the folder is gone, only its name is left.
+function isAgentmemoryRoot(root: string): boolean {
+  const manifest = readJsonSafe<{ name?: unknown }>(join(root, "package.json"));
+  return manifest ? manifest.name === "@agentmemory/agentmemory" : root.endsWith("/agentmemory");
+}
 
 // The agentmemory script a handler runs, from this install or another: a global one, npx's cache, a checkout. Two of them
 // would run every hook twice. A wrapper, or a command that does more, is the user's own and gives undefined.
 function agentmemoryScript(handler: HookHandler, scriptsDir: string): string | undefined {
-  const own = `${withForwardSlashes(scriptsDir)}/`;
-  const command = withForwardSlashes(String(handler.command));
-  // Early releases wrote the path without quotes. With a space in it, only this install's own folder is surely one path.
-  const script = command.startsWith(`node ${own}`) ? command.slice("node ".length) : withForwardSlashes(nodeScript(handler) ?? "");
-  const ours = script.startsWith(own) ? SCRIPT_NAME.test(script.slice(own.length)) : PACKAGED_SCRIPT.test(script);
-  return ours ? script : undefined;
+  const own = withForwardSlashes(scriptsDir);
+  // Early releases wrote the path without quotes. With a space in it, it is surely one path, and not a script and its
+  // argument, only in this install's own folder or when that file is there.
+  const unquoted = /^node (\S.*)$/.exec(withForwardSlashes(String(handler.command)))?.[1] ?? "";
+  const isOnePath = unquoted.startsWith(`${own}/`) || (unquoted.includes(" ") && existsSync(unquoted));
+  const script = isOnePath ? unquoted : withForwardSlashes(nodeScript(handler) ?? "");
+  const dir = HOOK_SCRIPT.exec(script)?.[1];
+  if (!dir) return undefined;
+  if (dir === own || PLUGIN_CACHE.test(dir)) return script;
+  return dir.endsWith("/plugin/scripts") && isAgentmemoryRoot(dir.slice(0, -"/plugin/scripts".length)) ? script : undefined;
+}
+
+// Settings are the user's file, so any part of them can be missing or have another shape.
+function handlersOf(entry: HookEntry | null | undefined): HookHandler[] {
+  return Array.isArray(entry?.hooks) ? entry.hooks.filter(Boolean) : [];
 }
 
 /** Every agentmemory hook script a manifest runs, from any install. */
 export function agentmemoryScripts(manifest: HookManifest): string[] {
   const own = join(findPluginRoot(), "scripts");
-  return Object.values(manifest.hooks)
+  return Object.values(manifest.hooks ?? {})
     .flat()
-    .flatMap((entry) => entry.hooks ?? [])
+    .flatMap(handlersOf)
     .flatMap((handler) => agentmemoryScript(handler, own) ?? []);
 }
