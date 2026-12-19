@@ -373,8 +373,8 @@ describe("viewer session rendering", () => {
   it("identifies capped previews without claiming every prompt was cut off", () => {
     const { sandbox } = loadViewerSandbox();
     const head = (firstPrompt: string) => sandbox.sessionHeadHtml({ id: "test", firstPrompt }, { obs: [] });
-    expect(head("x".repeat(200))).toContain("first 200 characters");
-    expect(head("x".repeat(199))).not.toContain("first 200 characters");
+    expect(head("x".repeat(200))).toContain("up to 200 characters");
+    expect(head("x".repeat(199))).not.toContain("up to 200 characters");
   });
 
   it("restores only the same visible Replay row after the picker is replaced", () => {

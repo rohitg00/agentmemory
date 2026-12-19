@@ -6509,7 +6509,7 @@
       html += '<span>· started ' + relTime(s.startedAt) + '</span>' + sessionCloseBtn() + '</div>';
       var prompt = s.firstPrompt || summaryText(s.summary) || '';
       html += prompt ? promptDetailHtml(s, 'mem-detail-content ses-prompt') : '<div class="mem-detail-content ses-prompt none">No first prompt was recorded for this session.</div>';
-      if (s.firstPrompt && s.firstPrompt.length === 200) html += '<div class="ses-foot">Preview limited to the first 200 characters. Open Replay to check the recording.</div>';
+      if (s.firstPrompt && s.firstPrompt.length === 200) html += '<div class="ses-foot">Session previews show up to 200 characters. Replay may include more.</div>';
 
       html += '<div class="mem-actions">';
       html += copyBtn(id, 'session id').replace('>copy<', '>copy id<');
