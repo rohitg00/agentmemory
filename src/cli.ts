@@ -9,9 +9,7 @@ import {
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
-  readlinkSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -89,6 +87,7 @@ import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from
 import { processStatIsRunning } from "./cli/process-state.js";
 import { classifyComposeProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
+import { outdatedGlobalInstall } from "./cli/global-install.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
 import { runOnboarding } from "./cli/onboarding.js";
 import { setBootVerbose } from "./logger.js";
@@ -96,6 +95,7 @@ import { getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue
 import { III_PINNED_VERSION, VERSION } from "./version.js";
 import { getAllTools, ESSENTIAL_TOOLS } from "./mcp/tools-registry.js";
 import { knownAgents } from "./cli/connect/index.js";
+import { claudeHooks, installClaudeHooks } from "./cli/connect/claude-code.js";
 
 const ALL_TOOLS_COUNT = getAllTools().length;
 const CORE_TOOLS_COUNT = getAllTools().filter((t) => ESSENTIAL_TOOLS.has(t.name)).length;
@@ -287,13 +287,13 @@ Environment:
                                (default 30). Long values overcount, short values undercount.
 
 Quick start:
-  npx @agentmemory/agentmemory          # start pinned iii Worker Compose runtime
-  npx @agentmemory/agentmemory demo     # see semantic recall in 30 seconds
-  npx @agentmemory/agentmemory doctor   # diagnose config + feature flags
-  npx @agentmemory/agentmemory status   # health + memory count + flags
-  npx @agentmemory/agentmemory upgrade  # upgrade agentmemory + iii runtime
-  npx @agentmemory/agentmemory mcp      # standalone MCP server (no engine)
-  npx @agentmemory/mcp                  # same as above (shim package)
+  npx -y @agentmemory/agentmemory@latest          # start pinned iii Worker Compose runtime
+  npx -y @agentmemory/agentmemory@latest demo     # see semantic recall in 30 seconds
+  npx -y @agentmemory/agentmemory@latest doctor   # diagnose config + feature flags
+  npx -y @agentmemory/agentmemory@latest status   # health + memory count + flags
+  npx -y @agentmemory/agentmemory@latest upgrade  # upgrade agentmemory + iii runtime
+  npx -y @agentmemory/agentmemory@latest mcp      # standalone MCP server (no engine)
+  npx -y @agentmemory/mcp                         # same as above (shim package)
 `);
   process.exit(0);
 }
@@ -922,20 +922,31 @@ function isInvokedViaNpx(): boolean {
   return false;
 }
 
+function cliInvocation(): string {
+  return isInvokedViaNpx() ? DEFAULT_START_COMMAND : "agentmemory";
+}
+
 // First-run global-install prompt. Replaces the previous passive
 // `p.log.info` hint that users ignored — typing `agentmemory stop`
 // in a new shell would then 404 with `command not found`. We now
 // ask once, persist the answer in preferences, and never ask again.
+// A global copy older than this release gets its own question, once per
+// release: nothing else updates it, and `agentmemory` and npx without a
+// version keep running it.
 async function maybeOfferGlobalInstall(): Promise<void> {
   if (!isInvokedViaNpx()) return;
   if (!process.stdin.isTTY) return;
   if (process.env["CI"]) return;
   const prefs = readPrefs();
-  if (prefs.skipGlobalInstall || prefs.skipNpxHint) return;
+  const outdated = outdatedGlobalInstall(VERSION);
+  const declined = outdated ? prefs.skipGlobalUpdate === VERSION : prefs.skipGlobalInstall || prefs.skipNpxHint;
+  if (declined) return;
 
+  const manual = `npm install -g @agentmemory/agentmemory@${VERSION}`;
   const answer = await p.confirm({
-    message:
-      "Install agentmemory globally so the bare `agentmemory` command works in any shell? [Y/n]",
+    message: outdated
+      ? `Your global agentmemory is ${outdated}, and \`agentmemory\` still runs that one. Update it to ${VERSION}? [Y/n]`
+      : "Install agentmemory globally so the bare `agentmemory` command works in any shell? [Y/n]",
     initialValue: true,
   });
   if (p.isCancel(answer)) {
@@ -943,18 +954,14 @@ async function maybeOfferGlobalInstall(): Promise<void> {
     return;
   }
   if (answer === false) {
-    writePrefs({ skipGlobalInstall: true });
-    p.log.info(
-      "Skipped. Re-run via `npx @agentmemory/agentmemory` or install later with: npm install -g @agentmemory/agentmemory",
-    );
+    writePrefs(outdated ? { skipGlobalUpdate: VERSION } : { skipGlobalInstall: true });
+    p.log.info(`Skipped. Use \`${DEFAULT_START_COMMAND}\` for every command, or run later: ${manual}`);
     return;
   }
 
   const npmBin = whichBinary("npm");
   if (!npmBin) {
-    p.log.warn(
-      "npm not found on PATH. Install manually: npm install -g @agentmemory/agentmemory",
-    );
+    p.log.warn(`npm not found on PATH. Install manually: ${manual}`);
     return;
   }
   const ok = runCommand(
@@ -964,15 +971,15 @@ async function maybeOfferGlobalInstall(): Promise<void> {
   );
   if (ok) {
     p.log.success(
-      "Installed globally. `agentmemory stop` etc. will now work in new shells.",
+      outdated
+        ? `Updated the global agentmemory from ${outdated} to ${VERSION}.`
+        : "Installed globally. `agentmemory stop` etc. will now work in new shells.",
     );
     // Persist so we never re-prompt even if the user happens to npx
     // again from a CI-less TTY.
     writePrefs({ skipGlobalInstall: true });
   } else {
-    p.log.warn(
-      "Global install failed. Try manually: npm install -g @agentmemory/agentmemory",
-    );
+    p.log.warn(`Global install failed. Try manually: ${manual}`);
   }
 }
 
@@ -1540,9 +1547,9 @@ function installInstructions(): string[] {
       `     2. Download iii-x86_64-pc-windows-msvc.zip (or iii-aarch64-pc-windows-msvc.zip on ARM)`,
       verify,
       "     3. Extract iii.exe to %USERPROFILE%\\.agentmemory\\bin\\iii.exe (or add to PATH)",
-      "     4. Re-run: npx @agentmemory/agentmemory",
+      "     4. Re-run: npx -y @agentmemory/agentmemory@latest",
       "",
-      "Or skip the engine entirely (standalone MCP):  npx @agentmemory/agentmemory mcp",
+      "Or skip the engine entirely (standalone MCP):  npx -y @agentmemory/agentmemory@latest mcp",
       "",
       "Docs: https://iii.dev/docs",
     ];
@@ -1554,9 +1561,9 @@ function installInstructions(): string[] {
     `agentmemory needs iii-engine v${IIPINNED_VERSION}. Pick one:`,
     "",
     linuxInstall,
-    "     Then re-run: npx @agentmemory/agentmemory",
+    "     Then re-run: npx -y @agentmemory/agentmemory@latest",
     "",
-    "Or skip the engine entirely (standalone MCP):  npx @agentmemory/agentmemory mcp",
+    "Or skip the engine entirely (standalone MCP):  npx -y @agentmemory/agentmemory@latest mcp",
     "",
     "Docs: https://iii.dev/docs",
   ];
@@ -1572,7 +1579,6 @@ function printReadyHint(): void {
   const restUrl = getBaseUrl();
   const viewerUrl = getViewerUrl();
   const engineUrl = process.env["III_ENGINE_URL"] || `ws://localhost:${getEnginePort()}`;
-  const invocation = isInvokedViaNpx() ? "npx @agentmemory/agentmemory" : "agentmemory";
   const portFlags = portFlagSuffix(getRestPort(), selectedInstance);
 
   const lines = [
@@ -1590,7 +1596,7 @@ function printReadyHint(): void {
   // (unless they accepted the global-install prompt and the npm bin
   // dir was already on PATH in this shell), so we suggest the npx
   // form for them; everyone else gets the global form.
-  const demoCommand = `${invocation} demo${portFlags}`;
+  const demoCommand = `${cliInvocation()} demo${portFlags}`;
   process.stdout.write(`\n${c.dim("Try:")} ${c.cmd(demoCommand)}\n`);
 }
 
@@ -1743,7 +1749,7 @@ async function main() {
     // never sees this; only someone running their own iii does, and for them
     // "stop it, then run normally" is the fix. We do not suggest a different
     // engine version: agentmemory only supports v${IIPINNED_VERSION}.
-    const base = isInvokedViaNpx() ? "npx @agentmemory/agentmemory" : "agentmemory";
+    const base = cliInvocation();
     p.log.error(
       `Another iii-engine (${detectedLabel}) is running on port ${getEnginePort()}, and agentmemory needs its own pinned v${IIPINNED_VERSION}.`,
     );
@@ -1960,7 +1966,7 @@ async function runStatus() {
       if (failure) exitWithComposeFailure(savedState, failure, `REST is unavailable at ${base}`);
     }
     p.log.error(`Not running — no response at ${base}`);
-    p.log.info("Start with: npx @agentmemory/agentmemory");
+    p.log.info("Start with: npx -y @agentmemory/agentmemory@latest");
     process.exit(1);
   }
 
@@ -2099,69 +2105,29 @@ async function runStatus() {
   }
 }
 
-type DoctorCheck = { name: string; ok: boolean; hint?: string };
+type DoctorCheck = { name: string; state: "ok" | "problem" | "off"; hint?: string };
 
 function formatChecks(checks: DoctorCheck[]): string {
-  return checks
-    .map((c) => `${c.ok ? pc.green("✓") : pc.red("✗")} ${c.name}${c.hint ? `\n   ${c.hint}` : ""}`)
-    .join("\n");
+  const marks = { ok: pc.green("✓"), problem: pc.red("✗"), off: pc.dim("○") };
+  const lines = (list: DoctorCheck[]) => list.map((c) => `${marks[c.state]} ${c.name}${c.hint ? `\n   ${c.hint}` : ""}`);
+  const off = checks.filter((c) => c.state === "off");
+  return [
+    ...lines(checks.filter((c) => c.state !== "off")),
+    ...(off.length > 0 ? ["", "Optional, and off:", ...lines(off)] : []),
+  ].join("\n");
 }
 
-type CCHooksCheck =
-  | { state: "loaded"; manifestPath?: string }
-  | { state: "not-loaded" }
-  | { state: "no-debug-log" }
-  | { state: "no-cc-dir" };
-
-function findLatestDebugLog(debugDir: string): string | undefined {
-  const latestLink = join(debugDir, "latest");
-  try {
-    if (existsSync(latestLink)) {
-      const target = readlinkSync(latestLink);
-      const resolved = target.startsWith("/") ? target : join(debugDir, target);
-      if (existsSync(resolved)) return resolved;
-    }
-  } catch {}
-
-  try {
-    const newest = readdirSync(debugDir)
-      .filter((f) => f.endsWith(".txt"))
-      .map((f) => ({ f, m: statSync(join(debugDir, f)).mtimeMs }))
-      .sort((a, b) => b.m - a.m)[0];
-    if (newest) return join(debugDir, newest.f);
-  } catch {}
-
-  return undefined;
-}
-
-function checkClaudeCodeHooks(): CCHooksCheck {
-  const debugDir = join(homedir(), ".claude", "debug");
-  if (!existsSync(debugDir)) return { state: "no-cc-dir" };
-
-  const logPath = findLatestDebugLog(debugDir);
-  if (!logPath) return { state: "no-debug-log" };
-
-  let content: string;
-  try {
-    content = readFileSync(logPath, "utf8");
-  } catch {
-    return { state: "no-debug-log" };
-  }
-
-  const match = content.match(
-    /Loaded hooks from standard location for plugin agentmemory:\s*(\S+)/
-  );
-  if (match) return { state: "loaded", manifestPath: match[1] };
-  if (content.includes("Loading hooks from plugin: agentmemory")) return { state: "loaded" };
-  return { state: "not-loaded" };
+function checksTitle(checks: DoctorCheck[]): string {
+  const problems = checks.filter((c) => c.state === "problem").length;
+  return `server: ${problems === 0 ? "no problems" : `${problems} problem${problems === 1 ? "" : "s"}`}`;
 }
 
 // ---------------------------------------------------------------------------
 // Doctor v2 — interactive fixer.
 //
-// The legacy passive check-list (server reachable, flags, knowledge-graph,
-// Claude Code hooks) still runs first as an informational summary because
-// those checks need a live engine and don't have a one-shot inline fix.
+// The passive check-list (server reachable, flags, knowledge graph) runs
+// first as an informational summary because those checks need a live engine
+// and don't have a one-shot inline fix.
 // Then we drive the new diagnostic catalog (see src/cli/doctor-diagnostics.ts)
 // which prompts Fix/Skip/More/Quit per failing check, applies the fix
 // inline, and re-checks only the affected diagnostic.
@@ -2387,6 +2353,13 @@ function buildDoctorEffects(): DoctorEffects {
       clearEnginePidfile();
       clearEngineState();
     },
+    claudeHooks,
+    installClaudeHooks: async () => {
+      const result = installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+      return result.kind === "skipped"
+        ? { ok: false, message: result.reason }
+        : { ok: true, message: "Claude Code runs one set of agentmemory hooks. Restart it to load them." };
+    },
   };
 }
 
@@ -2397,10 +2370,10 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
   const serverUp = await isEngineRunning();
   checks.push({
     name: "Server reachable",
-    ok: serverUp,
+    state: serverUp ? "ok" : "problem",
     hint: serverUp
       ? undefined
-      : `Start with: npx @agentmemory/agentmemory (tried ${base})`,
+      : `Start with: npx -y @agentmemory/agentmemory@latest (tried ${base})`,
   });
   if (!serverUp) return checks;
 
@@ -2410,87 +2383,56 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
     apiFetch<any>(base, "graph/stats", 3000),
   ]);
 
-  const hasLlm = flags?.provider === "llm";
-  const hasEmbed = embeddingStatusLabel(flags?.embeddingProvider) !== null;
-  const graphNodeCount = graph?.available === false ? null : graph?.totalNodes ?? graph?.nodes ?? graph?.nodeCount ?? null;
-  const graphHas = typeof graphNodeCount === "number" && graphNodeCount > 0;
+  const healthy = health?.status === "healthy";
+  checks.push({
+    name: "Health status",
+    state: healthy ? "ok" : "problem",
+    hint: healthy ? undefined : `Status: ${health?.status || "unknown"}`,
+  });
 
-  checks.push(
-    {
-      name: "Health status",
-      ok: health?.status === "healthy",
-      hint:
-        health?.status === "healthy"
-          ? undefined
-          : `Status: ${health?.status || "unknown"}`,
-    },
-    {
-      name: "LLM provider",
-      ok: hasLlm,
-      hint: hasLlm
-        ? undefined
-        : typeof flags?.providerHint === "string"
-          ? flags.providerHint
-          : "set AGENTMEMORY_LLM_PROVIDER and that provider's key (for example ANTHROPIC_API_KEY) in ~/.agentmemory/.env",
-    },
-    {
-      name: "Embedding provider",
-      ok: hasEmbed,
-      hint: hasEmbed
-        ? undefined
-        : typeof flags?.embeddingHint === "string"
-          ? flags.embeddingHint
-          : "Running BM25-only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini or openrouter with that provider's key",
-    },
-  );
-
-  for (const f of (flags?.flags || []) as {
-    label: string;
-    enabled: boolean;
-    enableHow: string;
-  }[]) {
+  const nodes = graph?.available === false ? null : graph?.totalNodes ?? graph?.nodes ?? graph?.nodeCount ?? null;
+  if (typeof nodes !== "number") {
     checks.push({
-      name: f.label,
-      ok: f.enabled,
-      hint: f.enabled ? undefined : f.enableHow,
+      name: "Knowledge graph",
+      state: "problem",
+      hint: `Its counts are unavailable. Run ${cliInvocation()} graph-index status.`,
+    });
+  } else {
+    checks.push({
+      name: "Knowledge graph",
+      state: "ok",
+      hint: nodes === 0 ? "Empty. Files and concepts are added when a session ends." : undefined,
     });
   }
 
-  const cc = checkClaudeCodeHooks();
-  const ccCheck = (() => {
-    switch (cc.state) {
-      case "loaded":
-        return {
-          ok: true,
-          hint: cc.manifestPath ? `manifest: ${cc.manifestPath}` : undefined,
-        };
-      case "not-loaded":
-        return {
-          ok: false,
-          hint:
-            "Plugin enabled but hooks not loaded by Claude Code. Try: /plugin uninstall agentmemory@agentmemory && /plugin install agentmemory@agentmemory, then restart the session.",
-        };
-      case "no-debug-log":
-        return {
-          ok: false,
-          hint:
-            'Cannot verify — no Claude Code debug log found. Run once with `claude --debug -p "x"`, then re-run doctor.',
-        };
-      case "no-cc-dir":
-        return undefined;
-    }
-  })();
-  if (ccCheck) checks.push({ name: "Claude Code plugin hooks registered", ...ccCheck });
+  if (!Array.isArray(flags?.flags)) {
+    checks.push({
+      name: "Optional features",
+      state: "problem",
+      hint: `The server did not say which ones are on (GET /agentmemory/config/flags). Run ${cliInvocation()} doctor again.`,
+    });
+    return checks;
+  }
+  const optional = (name: string, on: boolean, how: string) =>
+    checks.push({ name, state: on ? "ok" : "off", hint: on ? undefined : how });
 
-  checks.push({
-    name: "Knowledge graph populated",
-    ok: graphHas,
-    hint: graphHas
-      ? undefined
-      : graphNodeCount === null
-        ? "Graph counts are unavailable. Run agentmemory graph-index status."
-        : "Graph is empty. Run a session with GRAPH_EXTRACTION_ENABLED=true.",
-  });
+  optional(
+    "LLM provider",
+    flags.provider === "llm",
+    typeof flags.providerHint === "string"
+      ? flags.providerHint
+      : "Set AGENTMEMORY_LLM_PROVIDER and that provider's key (for example ANTHROPIC_API_KEY) in ~/.agentmemory/.env",
+  );
+  optional(
+    "Embedding provider",
+    embeddingStatusLabel(flags.embeddingProvider) !== null,
+    typeof flags.embeddingHint === "string"
+      ? flags.embeddingHint
+      : "Search matches words only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini or openrouter with that provider's key",
+  );
+  for (const f of flags.flags as { label: string; enabled: boolean; enableHow: string }[]) {
+    optional(f.label, f.enabled, f.enableHow);
+  }
 
   return checks;
 }
@@ -2541,8 +2483,7 @@ async function runDoctor() {
 
   // Passive server checks (informational).
   const passive = await passiveServerChecks();
-  const passivePassed = passive.filter((c) => c.ok).length;
-  p.note(formatChecks(passive), `server: ${passivePassed}/${passive.length} passing`);
+  p.note(formatChecks(passive), checksTitle(passive));
 
   // Doctor v2 interactive catalog.
   const ctx = buildDoctorContext();
@@ -2851,8 +2792,8 @@ async function runInit() {
       "",
       "Common next steps:",
       "  1. Optional: to send session content to an LLM for summaries, set AGENTMEMORY_LLM_PROVIDER and that provider's key (for example ANTHROPIC_API_KEY)",
-      "  2. Run `npx @agentmemory/agentmemory doctor` to verify the daemon sees them",
-      "  3. Run `npx @agentmemory/agentmemory` to start the worker",
+      "  2. Run `npx -y @agentmemory/agentmemory@latest doctor` to verify the daemon sees them",
+      "  3. Run `npx -y @agentmemory/agentmemory@latest` to start the worker",
     ].join("\n"),
     "Next steps",
   );
@@ -2913,8 +2854,8 @@ async function runDemo() {
     p.log.error(
       `agentmemory worker not reachable on port ${port} (livez probe failed). Something may be on the port but it isn't serving /agentmemory/*.`,
     );
-    p.log.info("Start it with: npx @agentmemory/agentmemory");
-    p.log.info("Or run a one-command demo with: npx @agentmemory/agentmemory demo --serve");
+    p.log.info("Start it with: npx -y @agentmemory/agentmemory@latest");
+    p.log.info("Or run a one-command demo with: npx -y @agentmemory/agentmemory@latest demo --serve");
     process.exit(1);
   }
 
@@ -2980,7 +2921,7 @@ async function runDemoBody(base: string) {
         wait,
         searchErrors,
         status: await readDemoStatus(base, deps),
-        invocation: isInvokedViaNpx() ? "npx @agentmemory/agentmemory" : "agentmemory",
+        invocation: cliInvocation(),
       })
     : null;
 
@@ -3547,7 +3488,7 @@ async function runStop(): Promise<void> {
     p.log.error("One or more processes survived SIGKILL. Investigate with `ps`.");
     process.exit(1);
   }
-  p.outro("Stopped. Memories persisted to disk; restart anytime with: npx @agentmemory/agentmemory");
+  p.outro("Stopped. Memories persisted to disk; restart anytime with: npx -y @agentmemory/agentmemory@latest");
 }
 
 async function runMcp(): Promise<void> {
@@ -3622,7 +3563,7 @@ async function runImportJsonl(): Promise<void> {
   }
   if (!probeOk) {
     p.log.error(
-      `agentmemory livez probe failed on port ${port}: ${probeDetail}. Start it with \`npx @agentmemory/agentmemory\` in another terminal, then re-run this command.`,
+      `agentmemory livez probe failed on port ${port}: ${probeDetail}. Start it with \`npx -y @agentmemory/agentmemory@latest\` in another terminal, then re-run this command.`,
     );
     process.exit(1);
   }

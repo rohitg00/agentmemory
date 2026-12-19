@@ -67,6 +67,7 @@ import { isValidEventId } from "../capture/event-id.js";
 import { getCaptureController, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
+import { givenTitle, sessionTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
@@ -301,6 +302,11 @@ export function buildConfigFlags() {
 
 function sessionSortKey(s: Session): string {
   return s.startedAt || "";
+}
+
+async function summariesBySession(kv: StateKV): Promise<Map<string, SessionSummary>> {
+  const summaries = await kv.list<SessionSummary>(KV.summaries);
+  return new Map(summaries.filter((summary) => summary?.sessionId).map((summary) => [summary.sessionId, summary]));
 }
 
 function observationSortKey(o: CompressedObservation): string {
@@ -1152,7 +1158,7 @@ export function registerApiTriggers(
       sessions.sort((a, b) =>
         (b.startedAt || "").localeCompare(a.startedAt || ""),
       );
-      return { status_code: 200, body: { success: true, sessions } };
+      return { status_code: 200, body: { success: true, sessions: sessions.map((session) => ({ ...session, title: sessionTitle(session) })) } };
     },
   );
   sdk.registerTrigger({
@@ -1223,7 +1229,7 @@ export function registerApiTriggers(
           },
         };
       }
-      const title = typeof body.title === "string" ? stripPrivateData(body.title.trim()) : undefined;
+      const title = typeof body.title === "string" ? givenTitle(stripPrivateData(body.title)) : undefined;
       // allow session/start to override AGENT_ID from request body
       // (multi-agent runtimes that route many roles through one server
       // process). Falls back to the AGENT_ID env on the server.
@@ -1239,8 +1245,7 @@ export function registerApiTriggers(
         startedAt: new Date().toISOString(),
         status: "active",
         observationCount: 0,
-        ...(title ? { summary: title.slice(0, 200) } : {}),
-        ...(title ? { firstPrompt: title.slice(0, 200) } : {}),
+        ...(title ? { title, summary: title, firstPrompt: title } : {}),
         ...(agentId ? { agentId } : {}),
       };
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
@@ -1248,6 +1253,9 @@ export function registerApiTriggers(
         const merged: Session = {
           ...freshSession,
           observationCount: existing?.observationCount ?? freshSession.observationCount,
+          title: title ?? existing?.title,
+          titleAt: title ? undefined : existing?.titleAt,
+          fallbackTitle: existing?.fallbackTitle,
           firstPrompt: freshSession.firstPrompt ?? existing?.firstPrompt,
           summary: freshSession.summary ?? existing?.summary,
           commitShas: existing?.commitShas ?? freshSession.commitShas,
@@ -1577,9 +1585,11 @@ export function registerApiTriggers(
           inTimeRange(s.startedAt, startedAfter, startedBefore) &&
           inTimeRange(s.endedAt, endedAfter, endedBefore),
       );
-      if (listQuery.q) {
+      // A session can be listed under the title of its summary, so a search reads all summaries first, in one call.
+      const allSummaries = listQuery.q ? await summariesBySession(kv) : undefined;
+      if (allSummaries) {
         filtered = filtered.filter((s) =>
-          matchesText(listQuery.q, s.id, s.project, s.cwd, s.firstPrompt, s.agentId),
+          matchesText(listQuery.q, s.id, s.project, s.cwd, s.title, sessionTitle(s, allSummaries.get(s.id)), s.firstPrompt, s.agentId),
         );
       }
       let nextCursor: string | null = null;
@@ -1604,17 +1614,19 @@ export function registerApiTriggers(
         const chunk = filtered.slice(batch, batch + 10);
         const results = await Promise.all(
           chunk.map((s) =>
-            kv.get<SessionSummary>(KV.summaries, s.id).catch(() => null),
+            allSummaries ? allSummaries.get(s.id) ?? null : kv.get<SessionSummary>(KV.summaries, s.id).catch(() => null),
           ),
         );
         summaries.push(...results);
       }
-      const withSummary = filtered.map((s, i) =>
-        summaries[i] ? { ...s, summary: summaries[i] } : s,
-      );
+      const rows = filtered.map((s, i) => ({
+        ...s,
+        ...(summaries[i] ? { summary: summaries[i] } : {}),
+        title: sessionTitle(s, summaries[i]),
+      }));
       return {
         status_code: 200,
-        body: { sessions: withSummary, nextCursor, ...(facets ? { facets } : {}) },
+        body: { sessions: rows, nextCursor, ...(facets ? { facets } : {}) },
       };
     },
   );

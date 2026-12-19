@@ -37,9 +37,9 @@ a real answer, not a prompt to invent activity.
    applying the time/count window. Sort by `startedAt` descending.
 3. Group survivors by local calendar date (YYYY-MM-DD).
 4. Per session, include its short ID, time, status and `observationCount`.
-   Prefer `summary.title` when a structured summary exists. Report
-   `summary.keyDecisions` if available. Otherwise use a short, safe excerpt of
-   `firstPrompt` to identify the task. A prompt alone does not prove completion.
+   Name it by `title`, or by `summary.title` or a short, safe excerpt of
+   `firstPrompt` when the server sends no `title`. Report `summary.keyDecisions`
+   if available. A title or prompt alone does not prove completion.
 5. Use `memory_recall` under the original project and agent filters for
    highlights. Only attribute a hit to its returned session. Skip unrelated
    results and disclose gaps when the selected window is incomplete.

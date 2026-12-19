@@ -835,7 +835,7 @@
       align-items: center;
       margin-bottom: 4px;
     }
-    .session-item .session-project {
+    .session-item .session-title {
       font-weight: 700;
       color: var(--ink);
       font-size: 14px;
@@ -1033,7 +1033,7 @@
     .replay-play svg { fill: currentColor; stroke-width: 1.2; }
     .replay-summary { grid-area: summary; gap: 10px; }
     .replay-project { font-size: 15px; color: var(--ink); font-weight: 590; letter-spacing: -.015em; }
-    .replay-agent { max-width: 45%; font-size: 12px; }
+    .replay-agent { flex: none; max-width: 32%; font-size: 12px; }
     .replay-preview { grid-area: preview; color: var(--ink-secondary); }
     .replay-preview.none { color: var(--ink-faint); }
     .replay-meta { grid-area: meta; display: grid; gap: 5px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -1753,8 +1753,9 @@
     .session-item:first-child { border-radius: 10px 10px 0 0; }
     .session-item:last-child { border-radius: 0 0 10px 10px; }
     .session-item.selected { background: var(--selected); }
-    .session-item .session-top { gap: 8px; }
-    .session-item .session-project { font-weight: 580; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .session-item .session-top { gap: 8px; align-items: flex-start; }
+    .session-item .session-top .badge { flex: none; }
+    .session-item .session-title { font-weight: 580; overflow-wrap: anywhere; min-width: 0; }
     .ses-stats > div { border-radius: 8px; }
     .stat-card .sub, .mem-table th { overflow-wrap: anywhere; }
     .tab-group-label, .tab-count, .rel-time { font-family: var(--font-ui); }
@@ -2253,7 +2254,7 @@
       action: { term: 'Action', text: 'A follow-up the agent tracked: a task, a decision to revisit, something blocked on input. Moves pending, active, done or blocked.' },
       frontier: { term: 'Frontier', text: 'Actions that are unblocked and ready to pick up next. Everything they depend on is done.' },
       session: { term: 'Session', text: 'One run of an agent in a project, from start to end. Observations belong to a session.' },
-      sessionStatus: { term: 'Session status', text: 'Active means the agent is still running and sending observations. Completed means the session ended.' },
+      sessionStatus: { term: 'Session status', text: 'Active means the agent is still running and sending observations. Idle means nothing arrived for an hour and no end was recorded, for example because the terminal was closed. Completed means the session ended.' },
       project: { term: 'Project', text: 'The working directory an agent ran in. Memories, sessions and lessons are grouped by project.' },
       agent: { term: 'Agent', text: 'Which agent or role wrote a record (for example coder or reviewer). Used to keep multi-agent memories apart.' },
       consolidation: { term: 'Consolidation', text: 'A background step that turns many raw observations into fewer, longer-lived records: semantic facts and procedures. It needs an LLM provider.' },
@@ -2283,11 +2284,11 @@
       graph: { term: 'Knowledge graph', text: 'Entities (files, functions, concepts, errors, decisions) and the relations between them. When a session ends, the files and concepts in its observations become nodes, and ones that appear in the same observation get a "related to" relation; no LLM is needed for that. With GRAPH_EXTRACTION_ENABLED=true and an LLM provider, an LLM also adds typed entities and relations such as "uses" or "fixes". A structural code graph can be imported with POST /graph/import-graphify.' },
       graphDegree: { term: 'Relations (degree)', text: 'How many relations touch this node. Nodes with more relations are drawn larger and get their labels first.' },
       graphProvenance: { term: 'Where it came from', text: 'The observations that mentioned this entity, the sessions and projects they belong to, and memories distilled from the same observations or naming this entity. Imported code-graph nodes show the import instead.' },
-      graphIsolated: { term: 'Unlinked nodes', text: 'Nodes with no relation yet. They sit in the dashed box under the graph until an observation mentions them together with another entity.' },
+      graphIsolated: { term: 'Unlinked nodes', text: 'Nodes with no relation yet. They are left out of the picture until an observation mentions them together with another entity. Show them to see them in a dashed box under the graph.' },
       graphNode: { term: 'Node', text: 'One entity in the knowledge graph, such as a file, a function, a library or a concept.' },
       graphEdge: { term: 'Edge', text: 'A relation between two entities, such as "uses", "fixes" or "depends on".' },
       circuitBreaker: { term: 'LLM circuit breaker', text: 'Protects against a failing LLM provider. Closed means calls go through normally. Open means too many recent failures, so calls are paused briefly. Half-open means it is testing whether the provider recovered.' },
-      functionCalls: { term: 'Function calls', text: 'How many times agentmemory functions (observe, search, remember, summarize and so on) ran since the worker started, with their failure counts.' },
+      functionCalls: { term: 'Function calls', text: 'How many times agentmemory functions (observe, search, remember, summarize and so on) ran on this store. The totals survive restarts, so old failures stay in them; the recent column says whether a function is failing now.' },
       contextSaved: { term: 'Context saved (estimate)', text: 'A rough estimate of prompt tokens saved by injecting a compact memory context instead of replaying every observation. It assumes about 80 tokens per observation and a 2,000 token budget per session.' },
       heap: { term: 'Heap', text: 'JavaScript memory the worker is using, compared with the limit it may grow to. Warnings only matter when the process is also large overall.' },
       rss: { term: 'RSS', text: 'Total memory the worker process holds from the operating system, including code and buffers.' },
@@ -2301,7 +2302,7 @@
       audit: { term: 'Audit log', text: 'A record of every change agentmemory made to stored data: saves, deletes, imports, consolidation runs. Use it to see who changed what and when.' },
       workers: { term: 'Workers', text: 'Application workers provide memory, storage and HTTP. Engine details lists the coordinator and internal runtime services; available means a service is registered, not that an optional feature is enabled.' },
       latency: { term: 'Average latency', text: 'Average time one call of the function took to finish.' },
-      failureRate: { term: 'Failure rate', text: 'Share of the last 10 calls that failed, or of all calls for records saved before the recent window existed. Calls and Failed are lifetime totals. Functions that need an LLM show as off, not failing, when no LLM provider is set.' },
+      failureRate: { term: 'Recent failures', text: 'How many of the last 10 calls failed. Calls and Failed are lifetime totals. Functions that need an LLM show as off, not failing, when no LLM provider is set.' },
       replay: { term: 'Replay', text: 'Plays back a past session step by step: prompts, responses and tool calls in the order they happened, with their real timing. Works for any session agentmemory recorded, from any connected agent.' },
       profile: { term: 'Project profile', text: 'What agentmemory has learned about one project: the concepts and files that come up most and the conventions it noticed.' },
       heatmap: { term: 'Activity heatmap', text: 'One square per day. The shade is how many observations the sessions that started that day recorded; darker means more. Only the sessions loaded in this viewer are counted, and the note under the grid says how many that is.' }
@@ -2310,9 +2311,9 @@
     var state = {
       activeTab: 'dashboard',
       dashboard: { loaded: false, setup: 0 },
-      graph: { loaded: false, loading: false, dirty: false, nodeMap: {}, edgeMap: {}, degrees: {}, rev: 0, localDegree: null, localDegreeRev: -1, stats: null, hidden: {}, search: '', searchOpen: false, searchIndex: 0, selectedId: null, detail: null, queryError: null, disabledInfo: null, warning: '', truncated: false, totalNodes: 0, totalEdges: 0, requestSeq: 0, searchRequestSeq: 0, resetSeq: 0, generation: undefined, fetches: 0, patches: 0, lastPatchAt: 0, fresh: {}, simStale: false, rebuildResult: '' },
+      graph: { loaded: false, loading: false, dirty: false, nodeMap: {}, edgeMap: {}, degrees: {}, rev: 0, localDegree: null, localDegreeRev: -1, stats: null, hidden: {}, search: '', searchOpen: false, searchIndex: 0, selectedId: null, detail: null, queryError: null, disabledInfo: null, warning: '', truncated: false, totalNodes: 0, totalEdges: 0, requestSeq: 0, searchRequestSeq: 0, resetSeq: 0, generation: undefined, fetches: 0, patches: 0, lastPatchAt: 0, fresh: {}, simStale: false, showUnlinked: false, fileNames: null, fileNameRev: -1, rebuildResult: '' },
       memories: { search: '', typeFilter: '', projectFilter: '', agentFilter: '', selectedId: null, nextCursor: null, loadingMore: false, searchIds: null, searchMode: '', searching: false, query: null, facets: null, checked: {}, editing: null, saving: false, pendingId: null, fetches: {}, diffId: null, error: '' },
-      sessions: { selectedId: null, autoSelected: false, closed: false, nextCursor: null, loadingMore: false, filters: { q: '', project: '', agent: '', status: '' }, query: null, facets: null, detail: null, pendingObs: null, notice: null, summarizing: '' },
+      sessions: { selectedId: null, autoSelected: false, closed: false, showEmpty: false, nextCursor: null, loadingMore: false, filters: { q: '', project: '', agent: '', status: '' }, query: null, facets: null, detail: null, pendingObs: null, notice: null, summarizing: '' },
       audit: { opFilter: '', selectedIdx: null, from: '', to: '', q: '', query: null, loadingMore: false, exhausted: {}, fresh: {} },
       activity: { loaded: false, observations: [], sessionCount: 0, typeFilter: '', fileFilter: '', day: '' },
       lessons: { search: '', selectedId: null, projectFilter: '', notice: null, busy: '' },
@@ -2472,15 +2473,22 @@
       var head = Math.max(2, max - tail - 1);
       return id.slice(0, head) + '…' + id.slice(-tail);
     }
-    function sessionDisplayName(s) {
-      var project = s && s.project ? String(s.project).split('/').pop() : '';
-      if (project) return project;
-      return shortSessionId(s, 8) || 'Unknown session';
+    // What a session is about: the agent's own title, the LLM summary, the prompt or the files it edited.
+    // The server sends it with every list. A live update carries only what is stored, so the order is the same here.
+    function sessionTitle(s) {
+      var summary = s.summary && typeof s.summary === 'object' ? s.summary.title : '';
+      var title = s.title && !s.titleAt ? s.title : summary || s.title || s.fallbackTitle;
+      return truncate(String(title || '').replace(/\s+/g, ' ').trim(), 80);
     }
-    function sessionLabel(s) {
-      var id = shortSessionId(s, 8);
-      var name = sessionDisplayName(s);
-      return id ? name + ' (' + id + ')' : name + ' (missing id)';
+    function sessionProject(s) {
+      return String(s.project || '').split('/').pop();
+    }
+    function sessionDisplayName(s) {
+      return sessionTitle(s) || sessionProject(s) || shortSessionId(s, 8) || 'Unknown session';
+    }
+    function sessionFullName(s) {
+      var project = sessionTitle(s) ? sessionProject(s) : '';
+      return sessionDisplayName(s) + (project ? ' · ' + project : '');
     }
     function stripPastedBanner(text) {
       var start = text.length;
@@ -2506,6 +2514,43 @@
         return text || summary || 'Pasted text';
       }
       return text || summary || (prompt ? 'Image attachment' : '');
+    }
+
+    // The prompt under a title, unless it would only repeat it.
+    function sessionSubtitle(s) {
+      var text = sessionPreview(s);
+      var start = function(v) { return v.slice(0, 24).toLowerCase(); };
+      return start(text) === start(sessionTitle(s)) ? '' : text;
+    }
+
+    // A session stays "active" when no end ever arrived, for example because the server was stopped.
+    function sessionWentQuiet(s) {
+      return Date.now() - new Date(s.updatedAt || s.startedAt).getTime() > 60 * 60 * 1000;
+    }
+    function sessionRunning(s) {
+      return s.status === 'active' && !sessionWentQuiet(s);
+    }
+    function sessionStatusBadge(s) {
+      var idle = s.status === 'active' && sessionWentQuiet(s);
+      var color = { active: 'badge-green', completed: 'badge-blue' }[idle ? '' : s.status] || 'badge-muted';
+      return '<span class="badge ' + color + '"' + (idle ? ' title="No end was recorded. The last event arrived ' + esc(timeAgo(s.updatedAt || s.startedAt)) + '."' : '') + '>' + esc(idle ? 'idle' : s.status || 'unknown') + '</span>';
+    }
+    // Only the loaded sessions can be checked for activity, so the text says so when there are more.
+    function runningSessionsText() {
+      var rows = entityList('session');
+      var total = (store.counts || {}).sessions || 0;
+      return fmtNum(rows.filter(sessionRunning).length) + ' running' + (rows.length < total ? ' in the latest ' + fmtNum(rows.length) : ' now');
+    }
+    // A session goes idle because time passes, so no event redraws it.
+    var idleSessions = '';
+    function redrawIdleSessions() {
+      var idle = entityList('session').filter(function(s) { return s.status === 'active' && sessionWentQuiet(s); }).map(sessionId).join(' ');
+      if (idle !== idleSessions) markDirty(KIND_TABS.session.concat('health'));
+      idleSessions = idle;
+    }
+    // A run that recorded nothing. One that is still running may do so yet.
+    function isEmptySession(s) {
+      return !s.observationCount && !s.title && !s.firstPrompt && !s.summary && !sessionRunning(s);
     }
 
     function promptDetailHtml(session, className, label = 'Saved prompt excerpt') {
@@ -2583,7 +2628,7 @@
       return p && p !== 3111;
     }
     function connectCmd(agent) {
-      var cmd = 'npx @agentmemory/agentmemory connect ' + (agent || 'claude-code --with-hooks');
+      var cmd = 'npx -y @agentmemory/agentmemory@latest connect ' + (agent || 'claude-code --with-hooks');
       return customPort() ? 'export AGENTMEMORY_URL=' + shellArg(agentUrl()) + '\n' + cmd : cmd;
     }
     function cmdBlock(cmd) {
@@ -2932,6 +2977,7 @@
         case 'sessions': return ['session'];
         case 'profile': return ['session', 'lesson', 'memory'];
         case 'activity': return ['session'];
+        case 'graph': return ['session'];
         case 'replay': return ['session'];
         default: return [];
       }
@@ -3279,7 +3325,7 @@
             '</code> in the AgentMemory MCP environment in <code>' + option.config + '</code> and in <code>~/.agentmemory/.env</code> for hooks.</p>';
         }
       } else if (option.label === 'Demo') {
-        cmd = 'npx @agentmemory/agentmemory demo' + (customPort() ? ' --port ' + restPort() : '');
+        cmd = 'npx -y @agentmemory/agentmemory@latest demo' + (customPort() ? ' --port ' + restPort() : '');
       } else {
         var authenticated = !!getViewerToken();
         if (authenticated) note = '<p class="next-step">Set <code>AGENTMEMORY_SECRET</code> in your terminal to the secret you use to unlock this viewer.</p>';
@@ -3490,7 +3536,7 @@
       html += '<div class="stats-grid">';
       html += statCard({ label: 'Memories', help: 'memory', tab: 'memories', value: fmtNum(c.latestMemories), sub: fmtNum(c.memories) + ' incl. older versions' });
       html += statCard({ label: 'Observations', help: 'observation', tab: 'sessions', value: fmtNum(c.observations), sub: 'across ' + fmtNum(c.sessions) + ' sessions' });
-      html += statCard({ label: 'Sessions', help: 'session', tab: 'sessions', value: fmtNum(c.sessions), sub: fmtNum(c.activeSessions) + ' running now' });
+      html += statCard({ label: 'Sessions', help: 'session', tab: 'sessions', value: fmtNum(c.sessions), sub: runningSessionsText() });
       var tokenBudget = parseInt(new URLSearchParams(window.location.search).get('tokenBudget') || '2000', 10) || 2000;
       var est = estimateTokenSavings(sessions, tokenBudget);
       html += statCard({ label: 'Context saved', help: 'contextSaved', tab: 'sessions', value: est.percent + '%', sub: '~' + fmtNum(est.saved) + ' tokens (estimate)' });
@@ -3512,13 +3558,14 @@
           steps: [{ label: 'Start one by hand to see it appear here instantly:', cmd: curlPost('session/start', { sessionId: 'demo-1', project: 'my-project', cwd: '/path/to/project' }) }]
         });
       } else {
-        html += '<table class="mini-table"><tr><th>Project</th><th>Status</th><th>Events</th><th>Started</th></tr>';
-        sessions.slice(0, 8).forEach(function(s) {
+        html += '<table class="mini-table"><tr><th>Session</th><th>Status</th><th>Events</th><th>Started</th></tr>';
+        var worked = sessions.filter(function(s) { return !isEmptySession(s); });
+        (worked.length ? worked : sessions).slice(0, 8).forEach(function(s) {
           var id = sessionId(s);
-          var statusBadge = s.status === 'active' ? 'badge-green' : s.status === 'completed' ? 'badge-blue' : 'badge-muted';
+          var detail = sessionTitle(s) ? sessionProject(s) : truncate(sessionPreview(s), 70);
           html += '<tr><td>' + (id ? '<a class="entity-link" href="' + entityHref('session', id) + '" style="font-family:var(--font-body);font-size:13px;">' + esc(sessionDisplayName(s)) + '</a>' : esc(sessionDisplayName(s))) +
-            (s.firstPrompt ? '<div style="font-size:11px;color:var(--ink-faint);">' + esc(truncate(s.firstPrompt, 70)) + '</div>' : '') + '</td>';
-          html += '<td><span class="badge ' + statusBadge + '">' + esc(s.status || 'unknown') + '</span></td>';
+            (detail ? '<div style="font-size:11px;color:var(--ink-faint);">' + esc(detail) + '</div>' : '') + '</td>';
+          html += '<td>' + sessionStatusBadge(s) + '</td>';
           html += '<td style="font-family:var(--font-mono);font-size:12px;">' + (s.observationCount || 0) + '</td>';
           html += '<td>' + relTime(s.startedAt) + '</td></tr>';
         });
@@ -3535,7 +3582,7 @@
       html += statCard({ label: 'Lessons', help: 'lesson', tab: 'lessons', value: fmtNum(c.lessons), sub: 'rules learned from past work' });
       html += statCard({ label: 'Crystals', help: 'crystal', tab: 'crystals', value: fmtNum(c.crystals), sub: 'summaries of finished work' });
       html += statCard({ label: 'Actions', help: 'action', tab: 'actions', value: fmtNum(c.actions), sub: 'tracked follow-ups' });
-      html += statCard({ label: 'Graph', help: 'graph', tab: 'graph', value: fmtNum(c.graphNodes), sub: c.graphEdges == null ? 'Open the graph to inspect' : fmtNum(c.graphEdges) + ' relations' });
+      html += statCard({ label: 'Graph', help: 'graph', tab: 'graph', value: fmtNum(c.graphNodes), sub: c.graphEdges == null ? 'Open the graph to inspect' : fmtNum(c.graphEdges) + (c.graphEdges === 1 ? ' relation' : ' relations') });
       html += '</div>';
       return html;
     }
@@ -3588,8 +3635,8 @@
       var liveMetrics = fMetrics.filter(function(m) { return !m.offWithoutLlm; });
       var offCount = fMetrics.length - liveMetrics.length;
       var totalCalls = liveMetrics.reduce(function(a, m) { return a + (m.totalCalls || 0); }, 0);
-      var totalFails = liveMetrics.reduce(function(a, m) { return a + (m.failureCount || 0); }, 0);
-      var callsSub = liveMetrics.length ? (totalFails ? fmtNum(totalFails) + ' failed' : 'no failures') + ' across ' + liveMetrics.length + ' function' + (liveMetrics.length === 1 ? '' : 's') : 'none recorded yet';
+      var recentFails = liveMetrics.reduce(function(a, m) { return a + recentFailures(m); }, 0);
+      var callsSub = liveMetrics.length ? (recentFails ? fmtNum(recentFails) + ' recent failure' + (recentFails === 1 ? '' : 's') : 'no recent failures') + ' across ' + liveMetrics.length + ' function' + (liveMetrics.length === 1 ? '' : 's') : 'none recorded yet';
       if (offCount) callsSub += ' · ' + offCount + ' off, no LLM';
       html += statCard({ label: 'Function calls', help: 'functionCalls', tab: 'health', value: fmtNum(totalCalls), sub: callsSub });
       var cbState = cb && cb.state ? cb.state : 'not in use';
@@ -3598,20 +3645,9 @@
       if (!empty) html += renderMemoryLayers(store.consolidationStatus, entityList('semantic'), entityList('procedural'));
 
       html += '<details id="runtime-functions" class="card" style="margin-top:16px;"><summary class="card-title" style="cursor:pointer;margin-bottom:0;border-bottom:none;">Function metrics ' + help('functionCalls') + '</summary>';
-      if (fMetrics.length > 0) {
-        var sorted = fMetrics.slice().sort(function(a, b) { return (b.totalCalls || 0) - (a.totalCalls || 0); });
-        html += '<div class="table-wrap" style="margin-top:10px;"><table class="metric-table"><tr><th>Function</th><th style="text-align:right">Calls</th><th style="text-align:right">Failed</th><th style="text-align:right">Avg latency ' + help('latency') + '</th></tr>';
-        sorted.forEach(function(m) {
-          var latencyColor = m.avgLatencyMs > 1000 ? 'var(--red)' : m.avgLatencyMs > 200 ? 'var(--yellow)' : 'var(--green)';
-          html += '<tr><td class="metric-fn">' + esc(m.functionId) + '</td>' +
-            '<td class="metric-num">' + fmtNum(m.totalCalls) + '</td>' +
-            '<td class="metric-num" style="color:' + (m.failureCount > 0 ? 'var(--red)' : 'var(--ink-faint)') + '">' + fmtNum(m.failureCount) + '</td>' +
-            '<td class="metric-num" style="color:' + latencyColor + '">' + Math.round(m.avgLatencyMs || 0) + ' ms</td></tr>';
-        });
-        html += '</table></div>';
-      } else {
-        html += '<p style="font-size:12px;color:var(--ink-muted);margin-top:10px;">No function has run since the worker started. Calls appear here as agents observe, search and save.</p>';
-      }
+      html += fMetrics.length > 0
+        ? '<div style="margin-top:10px;">' + functionTableHtml(fMetrics) + '</div>'
+        : '<p style="font-size:12px;color:var(--ink-muted);margin-top:10px;">No function has run yet. Calls appear here as agents observe, search and save.</p>';
       html += '<p class="hnote"><a href="#health">Worker status and engine details &rarr;</a></p>';
       html += '</details>';
 
@@ -3710,10 +3746,27 @@
       var i = GRAPH_TYPE_ORDER.indexOf(t);
       return i < 0 ? 99 : i;
     }
+    // A file shows its name, with its folder when another node has the same file name.
     function graphNodeLabel(n, max) {
       var name = String(n.name || n.id || '');
-      if (n.type === 'file' && name.indexOf('/') >= 0) name = name.replace(/\/+$/, '').split('/').pop() || name;
+      if (n.type === 'file' && name.indexOf('/') >= 0) {
+        var parts = name.split('/').filter(Boolean);
+        name = parts.slice(graphFileNameCounts()[parts[parts.length - 1]] > 1 ? -2 : -1).join('/') || name;
+      }
       return truncate(name, max || 28);
+    }
+    function graphFileNameCounts() {
+      var g = state.graph;
+      if (g.fileNameRev === g.rev && g.fileNames) return g.fileNames;
+      var counts = Object.create(null);
+      graphNodeList().forEach(function(n) {
+        if (n.type !== 'file') return;
+        var name = String(n.name || '').split('/').filter(Boolean).pop();
+        if (name) counts[name] = (counts[name] || 0) + 1;
+      });
+      g.fileNames = counts;
+      g.fileNameRev = g.rev;
+      return counts;
     }
     function graphNodeList() {
       var map = state.graph.nodeMap;
@@ -3745,6 +3798,10 @@
     }
     function graphNodeVisible(n) {
       return !!n && graphTypeVisible(n.type);
+    }
+    // The network leaves out a node without relations, unless somebody asks for it.
+    function graphNodeDrawn(n) {
+      return graphNodeVisible(n) && (state.graph.showUnlinked || n.id === state.graph.selectedId || !!graphLocalDegrees()[n.id]);
     }
     function graphSearchMatches(limit) {
       var q = state.graph.search.trim().toLowerCase();
@@ -4011,6 +4068,7 @@
         g.flowHistory = [];
         g.tracePending = false;
         if (!opts.keepRoute) setRouteEntity('graph', '');
+        renderGraphStage();
         renderGraphDetail();
         requestGraphDraw();
         return;
@@ -4024,6 +4082,7 @@
         renderGraphOverview();
       }
       g.selectedId = id;
+      renderGraphStage();
       if (!opts.keepRoute) setRouteEntity('graph', id);
       if (changed || !g.detail || g.detail.id !== id) fetchGraphDetail(id);
       else renderGraphDetail();
@@ -4205,7 +4264,7 @@
     function graphBounds(onlyVisible, subset) {
       var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       graphSim.nodes.forEach(function(s) {
-        if ((subset && !subset.has(s.id)) || (onlyVisible && !graphTypeVisible(s.type))) return;
+        if ((subset && !subset.has(s.id)) || (onlyVisible && !graphNodeDrawn(s))) return;
         minX = Math.min(minX, s.x - s.r); maxX = Math.max(maxX, s.x + s.r);
         minY = Math.min(minY, s.y - s.r); maxY = Math.max(maxY, s.y + s.r + 16);
       });
@@ -4264,7 +4323,7 @@
     function graphHit(sx, sy) {
       var best = null, bestD = Infinity;
       graphSim.nodes.forEach(function(s) {
-        if (!graphTypeVisible(s.type)) return;
+        if (!graphNodeDrawn(s)) return;
         var p = toScreen(s);
         var r = screenRadius(s) + 5;
         var d = (p.x - sx) * (p.x - sx) + (p.y - sy) * (p.y - sy);
@@ -4372,7 +4431,7 @@
         return false;
       }
 
-      var box = graphSim.isolatedBox;
+      var box = g.showUnlinked ? graphSim.isolatedBox : null;
       if (box) {
         var bx = box.x * graphSim.zoom + graphSim.panX, by = box.y * graphSim.zoom + graphSim.panY;
         var bw = box.w * graphSim.zoom, bh = box.h * graphSim.zoom;
@@ -4433,7 +4492,7 @@
         ctx.fill();
       });
 
-      var order = graphSim.nodes.filter(function(s) { return graphTypeVisible(s.type); });
+      var order = graphSim.nodes.filter(graphNodeDrawn);
       order.sort(function(p, q) { return (dimmed(q.id) ? 0 : 1) - (dimmed(p.id) ? 0 : 1) || p.r - q.r; });
       order.reverse();
       order.forEach(function(s) {
@@ -4548,6 +4607,7 @@
       graphSim.labeled = labeled;
     }
 
+    var GRAPH_LLM_SETUP = 'export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...';
     function graphLlmMode() {
       var flag = (store.flags || []).filter(function(f) { return f && f.key === 'GRAPH_EXTRACTION_ENABLED'; })[0];
       var llm = store.provider && store.provider !== 'noop';
@@ -4834,7 +4894,7 @@
       if (sum) {
         var t = graphTotals();
         var shown = graphNodeList().length;
-        var text = fmtNum(t.nodes) + ' nodes ' + help('graphNode') + ' · ' + fmtNum(t.edges) + ' relations ' + help('graphEdge');
+        var text = fmtNum(t.nodes) + ' nodes ' + help('graphNode') + ' · ' + fmtNum(t.edges) + (t.edges === 1 ? ' relation ' : ' relations ') + help('graphEdge');
         if (g.truncated && shown < t.nodes) text += ' · showing the ' + fmtNum(shown) + ' most connected';
         setViewHtml(sum, unavailable ? '' : text);
       }
@@ -4875,11 +4935,11 @@
           title: 'The knowledge graph is off',
           what: 'Entities and relations agentmemory pulls out of what agents do.',
           why: esc(g.disabledInfo.enableHow || 'Graph extraction is disabled on this server.'),
-          steps: [{ label: 'Turn it on and restart:', cmd: 'export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx @agentmemory/agentmemory' }],
+          steps: [{ label: 'Turn it on and restart:', cmd: 'export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx -y @agentmemory/agentmemory@latest' }],
           link: g.disabledInfo.docsHref ? { href: g.disabledInfo.docsHref, text: 'Knowledge graph docs' } : null
         });
       } else if (g.queryError && g.warning) {
-        var statusCommand = 'npx @agentmemory/agentmemory graph-index status' + (customPort() ? ' --port ' + restPort() : '');
+        var statusCommand = 'npx -y @agentmemory/agentmemory@latest graph-index status' + (customPort() ? ' --port ' + restPort() : '');
         html = '<div class="card graph-index-notice" role="status"><h2>Check the graph index</h2>' +
           '<p>' + esc(g.warning) + '</p>' + cmdBlock(statusCommand) +
           '<p>Even a new workspace can need initialization. The status check is read-only. If a migration is needed, plan for a full scan of the stored graph.</p>' +
@@ -4900,9 +4960,16 @@
           steps: [
             { label: 'Build it now from every stored observation (spends LLM tokens when extraction is on):', cmd: curlPost('graph/build', {}) },
             { label: 'Or import a structural code graph made by graphify (no LLM needed):', cmd: curlPost('graph/import-graphify', { cwd: '/path/to/repo' }) },
-            { label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: 'export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...' }
+            { label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }
           ]
         }) + '<div class="graph-msg-actions"><button type="button" class="btn btn-primary" data-action="rebuild-graph">Build from observations</button></div>';
+      } else if (!g.showUnlinked && !g.selectedId && graphIsolatedCount() === graphNodeList().length) {
+        html = emptyState({
+          title: 'Nothing is linked yet',
+          what: 'The graph shows how the files, concepts and decisions agents worked with belong together. agentmemory has noted ' + fmtNum(graphNodeList().length) + ' of them so far, but no relation between them.',
+          why: esc(graphLlmNote()),
+          steps: graphLlmMode() === 'llm' ? [] : [{ label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }]
+        }) + '<div class="graph-msg-actions"><button type="button" class="btn" data-action="graph-toggle-unlinked">Show the ' + fmtNum(graphNodeList().length) + ' names anyway</button></div>';
       }
       page.classList.toggle('is-empty', !!html && g.loaded);
       if (msg.__html !== html) { msg.innerHTML = html; msg.__html = html; }
@@ -5006,7 +5073,10 @@
         }
         if (p.sessions && p.sessions.length) {
           any = true;
-          html += '<dt>Sessions ' + help('session') + '</dt><dd>' + p.sessions.slice(0, 10).map(function(s) { return '<span class="id-chip">' + entityLink('session', s.id, (s.project ? s.project + ' · ' : '') + shortId(s.id, 16)) + copyBtn(s.id, 'session id') + '</span>'; }).join(' ') + (p.sessions.length > 10 ? ' +' + (p.sessions.length - 10) + ' more' : '') + '</dd>';
+          html += '<dt>Sessions ' + help('session') + '</dt><dd>' + p.sessions.slice(0, 10).map(function(s) {
+            var row = store.entities.session[s.id];
+            return '<span class="id-chip">' + entityLink('session', s.id, row ? sessionFullName(row) : (s.project ? s.project + ' · ' : '') + shortId(s.id, 16)) + copyBtn(s.id, 'session id') + '</span>';
+          }).join(' ') + (p.sessions.length > 10 ? ' +' + (p.sessions.length - 10) + ' more' : '') + '</dd>';
         }
         html += '</dl>';
         if (obs.length) {
@@ -5057,17 +5127,18 @@
       html += '<div class="go-intro"><strong>Knowledge graph ' + help('graph') + '</strong> Select a node to trace its connections and see where it came from.</div>';
       html += '<div class="go-stats"><div><b>' + fmtNum(t.nodes) + '</b><span>Nodes ' + help('graphNode') + '</span></div><div><b>' + fmtNum(t.edges) + '</b><span>Relations ' + help('graphEdge') + '</span></div><div><b>' + fmtNum(iso) + '</b><span>Unlinked ' + help('graphIsolated') + '</span></div></div>';
       if (shown >= 3 && (iso / shown > 0.4 || t.edges < shown / 2)) {
-        html += '<div class="mem-note go-sparse"><b>Sparse graph.</b> ' + fmtNum(iso) + ' of ' + fmtNum(shown) + ' nodes have no relations yet. ' + esc(graphLlmNote()) + (graphLlmMode() !== 'llm' ? cmdBlock('export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...') : '') + '</div>';
+        html += '<div class="mem-note go-sparse"><b>Sparse graph.</b> ' + fmtNum(iso) + ' of ' + fmtNum(shown) + ' nodes have no relations yet. ' + esc(graphLlmNote()) + (graphLlmMode() !== 'llm' ? cmdBlock(GRAPH_LLM_SETUP) : '') + '</div>';
       }
+      if (iso) html += '<button type="button" class="linkish" data-action="graph-toggle-unlinked" aria-pressed="' + (g.showUnlinked ? 'true' : 'false') + '">' + (g.showUnlinked ? 'Hide' : 'Show') + ' the ' + fmtNum(iso) + ' unlinked node' + (iso === 1 ? '' : 's') + '</button>';
       if (g.truncated && shown < t.nodes) html += '<div class="mem-note">Showing the ' + fmtNum(shown) + ' most connected of ' + fmtNum(t.nodes) + ' nodes. Search finds the rest on the server.</div>';
       if (g.warning) html += '<div class="mem-note">' + esc(g.warning) + '</div>';
 
-      var top = graphNodeList().filter(graphNodeVisible).sort(function(a, b) { return graphDegree(b.id) - graphDegree(a.id) || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b))); }).slice(0, 5);
+      var top = graphNodeList().filter(function(n) { return graphNodeVisible(n) && graphDegree(n.id) > 0; }).sort(function(a, b) { return graphDegree(b.id) - graphDegree(a.id) || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b))); }).slice(0, 5);
       html += '<div class="mem-section"><div class="mem-section-title">Most connected</div><ol class="go-top">';
       top.forEach(function(n) {
         html += '<li><button type="button" class="gd-neighbor" data-action="graph-select" data-node-id="' + esc(n.id) + '" aria-current="' + (n.id === g.selectedId ? 'true' : 'false') + '">' + shapeSvg(n.type, 11) + '<span>' + esc(graphNodeLabel(n, 40)) + '</span><span class="go-num">' + fmtNum(graphDegree(n.id)) + '</span></button></li>';
       });
-      html += '</ol></div>';
+      html += '</ol>' + (top.length ? '' : '<div class="empty-step-label">No relations yet.</div>') + '</div>';
       html += '<div class="mem-section"><div class="mem-section-title">Node types <span class="gd-count">Toggle visibility</span></div><ul class="go-legend">';
       graphTypeCounts().forEach(function(c) {
         var on = !g.hidden[c.type];
@@ -5393,6 +5464,12 @@
         afterGraphFilter();
         var again = document.querySelector('#graph-overview [data-action="graph-toggle-type"][data-type="' + cssEscape(type) + '"]');
         if (again) again.focus({ preventScroll: true });
+        return true;
+      }
+      if (action === 'graph-toggle-unlinked') {
+        g.showUnlinked = !g.showUnlinked;
+        renderGraphStage();
+        afterGraphFilter();
         return true;
       }
       if (action === 'graph-retry') { g.loaded = false; loadGraph(); return true; }
@@ -6665,7 +6742,7 @@
         var list = sortByTimeDesc(days[act.day].sessions, ['startedAt']);
         html += '<div class="day-panel"><div class="mem-section-title">' + esc(new Date(act.day + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })) + ' · ' + list.length + ' session' + (list.length === 1 ? '' : 's') + ' <button type="button" class="linkish" data-action="activity-day" data-day="' + act.day + '" style="margin-left:auto;font-size:11px;">close</button></div><ul class="ses-links">';
         list.slice(0, 20).forEach(function(s) {
-          html += '<li><span class="badge ' + (s.status === 'active' ? 'badge-green' : 'badge-blue') + '">' + esc(s.status || 'unknown') + '</span>' + entityLink('session', sessionId(s), sessionDisplayName(s)) + '<span class="rel-time">' + esc(absTime(s.startedAt)) + ' · ' + fmtNum(s.observationCount || 0) + ' obs</span><span class="src-text">' + esc(s.firstPrompt || '') + '</span></li>';
+          html += '<li>' + sessionStatusBadge(s) + entityLink('session', sessionId(s), sessionFullName(s)) + '<span class="rel-time">' + esc(absTime(s.startedAt)) + ' · ' + fmtNum(s.observationCount || 0) + ' obs</span><span class="src-text">' + esc(sessionSubtitle(s)) + '</span></li>';
         });
         html += '</ul></div>';
       }
@@ -6698,7 +6775,7 @@
         var s = store.entities.session[o.sessionId] || { id: o.sessionId };
         if (o.sessionId !== last) {
           last = o.sessionId;
-          html += '<li class="feed-session" aria-hidden="false">' + entityLink('session', o.sessionId, sessionDisplayName(s)) + (s.agentId ? '<span>@' + esc(s.agentId) + '</span>' : '') + (s.firstPrompt ? '<span class="src-text" title="' + esc(s.firstPrompt) + '">' + esc(truncate(s.firstPrompt, 90)) + '</span>' : '') + '</li>';
+          html += '<li class="feed-session" aria-hidden="false">' + entityLink('session', o.sessionId, sessionFullName(s)) + (s.agentId ? '<span>@' + esc(s.agentId) + '</span>' : '') + '<span class="src-text">' + esc(truncate(sessionSubtitle(s), 90)) + '</span></li>';
         }
         html += obsItemHtml(o, s.cwd, o.sessionId);
       });
@@ -6770,7 +6847,7 @@
       }
       html += '<div class="mem-section-title" style="margin-top:14px;">Busiest recent sessions</div><ul class="ses-links">';
       busiest.forEach(function(s) {
-        html += '<li><span class="strength-num" style="min-width:48px;">' + fmtNum(s.observationCount || 0) + ' obs</span>' + entityLink('session', sessionId(s), sessionDisplayName(s)) + '<span class="src-text" title="' + esc(s.firstPrompt || '') + '">' + esc(s.firstPrompt || '') + '</span></li>';
+        html += '<li><span class="strength-num" style="min-width:48px;">' + fmtNum(s.observationCount || 0) + ' obs</span>' + entityLink('session', sessionId(s), sessionFullName(s)) + '<span class="src-text">' + esc(sessionSubtitle(s)) + '</span></li>';
       });
       html += '</ul></div>';
 
@@ -6817,6 +6894,7 @@
       if (s.status === 'active' || !s.endedAt) {
         var last = new Date(s.updatedAt || s.startedAt).getTime();
         var span = isFinite(last) && last - start >= 1000 ? formatDuration(last - start) : '';
+        if (sessionWentQuiet(s)) return { label: span || '-', title: 'No end was recorded. The last event arrived ' + timeAgo(s.updatedAt || s.startedAt) + '.' };
         return { label: 'running', running: true, span: span, title: span ? 'Still running. The last observation arrived ' + span + ' after the start.' : 'Still running.' };
       }
       var end = new Date(s.endedAt).getTime();
@@ -6840,7 +6918,7 @@
       if (f.status && s.status !== f.status) return false;
       var q = String(f.q || '').trim().toLowerCase();
       if (q) {
-        var hay = [sessionId(s), s.project, s.cwd, s.firstPrompt, s.agentId].map(function(v) { return String(v || '').toLowerCase(); }).join('\n');
+        var hay = [sessionId(s), s.project, s.cwd, sessionTitle(s), s.firstPrompt, s.agentId].map(function(v) { return String(v || '').toLowerCase(); }).join('\n');
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -6966,7 +7044,7 @@
     function sessionToolbarHtml() {
       var f = state.sessions.filters;
       var html = '<div class="toolbar mem-filters">';
-      html += '<input type="search" id="ses-search" placeholder="Search sessions" value="' + esc(f.q) + '" aria-label="Search sessions by prompt, project, ID or agent">';
+      html += '<input type="search" id="ses-search" placeholder="Search sessions" value="' + esc(f.q) + '" aria-label="Search sessions by name, prompt, project, ID or agent">';
       html += sessionFilterSelect('project', 'projects', 'All projects', f.project, function(v) { return String(v).split('/').pop(); });
       html += sessionFilterSelect('agent', 'agents', 'All agents', f.agent);
       html += sessionFilterSelect('status', 'statuses', 'Any status', f.status);
@@ -7004,11 +7082,13 @@
       var selected = state.sessions.selectedId === id;
       var dur = sessionDuration(s);
       var html = '<div class="session-item' + (selected ? ' selected' : '') + '" data-action="select-session" data-session-id="' + esc(id) + '" role="button" tabindex="0" aria-current="' + (selected ? 'true' : 'false') + '">';
-      html += '<div class="session-top"><span class="session-project">' + esc(sessionDisplayName(s)) + '</span>';
-      html += '<span class="badge ' + (s.status === 'active' ? 'badge-green' : s.status === 'completed' ? 'badge-blue' : 'badge-muted') + '">' + esc(s.status || 'unknown') + '</span></div>';
-      var preview = sessionPreview(s);
-      html += preview ? '<div class="session-preview clamp-2">' + esc(preview) + '</div>' : '<div class="session-preview none">No prompt recorded</div>';
+      var title = sessionTitle(s);
+      html += '<div class="session-top"><span class="session-title">' + esc(sessionDisplayName(s)) + '</span>' + sessionStatusBadge(s) + '</div>';
+      var preview = sessionSubtitle(s);
+      if (preview) html += '<div class="session-preview clamp-2">' + esc(preview) + '</div>';
+      else if (!title) html += '<div class="session-preview none">No prompt recorded</div>';
       html += '<div class="mem-chips">';
+      if (title && s.project) html += '<button type="button" class="mem-chip' + (f.project === s.project ? ' on' : '') + '" data-action="ses-filter" data-dim="project" data-value="' + esc(s.project) + '" title="Show only sessions of ' + esc(s.project) + '">' + esc(sessionProject(s)) + '</button>';
       if (s.agentId) html += '<button type="button" class="mem-chip' + (f.agent === s.agentId ? ' on' : '') + '" data-action="ses-filter" data-dim="agent" data-value="' + esc(s.agentId) + '" title="Show only sessions of agent ' + esc(s.agentId) + '">@' + esc(s.agentId) + '</button>';
       html += '<span>' + fmtNum(s.observationCount || 0) + ' obs</span><span>&middot;</span>';
       html += '<span title="' + esc(formatTime(s.startedAt)) + '">' + esc(timeAgo(s.startedAt) || '-') + ' (' + esc(absTime(s.startedAt)) + ')</span><span>&middot;</span>';
@@ -7017,7 +7097,13 @@
       return html + '</div></div>';
     }
 
-    function sessionListHtml(rows) {
+    function emptySessionsNoteHtml(count) {
+      if (!count) return '';
+      var shown = state.sessions.showEmpty;
+      return '<div class="mem-filter-note"><span>' + fmtNum(count) + ' session' + (count === 1 ? '' : 's') + ' recorded nothing' + (shown ? '' : ' and ' + (count === 1 ? 'is' : 'are') + ' hidden') + '</span><button type="button" class="btn" data-action="ses-toggle-empty" aria-pressed="' + (shown ? 'true' : 'false') + '">' + (shown ? 'Hide' : 'Show') + '</button></div>';
+    }
+
+    function sessionListHtml(rows, empties) {
       var s = state.sessions;
       var c = store.counts || {};
       var filtered = sessionFiltersActive();
@@ -7028,7 +7114,8 @@
         html += '<div class="mem-filter-note"><span>' + summary + ' for ' + sessionFilterDescription() + '</span><button type="button" class="btn" data-action="ses-clear-filters">Clear all</button></div>';
         if (q && q.failed) return html + '<div class="mem-note err" role="alert">Check your connection and try again. <button type="button" class="btn" id="retry-session-filter">Retry</button></div>';
       }
-      if (rows.length === 0) {
+      html += emptySessionsNoteHtml(empties);
+      if (rows.length === 0 && !empties) {
         if (filtered && s.query && s.query.loading) return html + skeleton(6);
         if (filtered) {
           html += emptyState({
@@ -7084,6 +7171,8 @@
         return;
       }
       var rows = sessionRows();
+      var empties = rows.filter(isEmptySession).length;
+      if (!s.showEmpty) rows = rows.filter(function(r) { return !isEmptySession(r) || (sessionId(r) === s.selectedId && !s.autoSelected); });
       if (s.autoSelected && s.selectedId && !rows.some(function(r) { return sessionId(r) === s.selectedId; })) {
         s.selectedId = null;
         s.autoSelected = false;
@@ -7092,7 +7181,7 @@
         s.selectedId = sessionId(rows[0]);
         s.autoSelected = true;
       }
-      setViewHtml(document.getElementById('session-list'), sessionListHtml(rows));
+      setViewHtml(document.getElementById('session-list'), sessionListHtml(rows, empties));
       var retry = document.getElementById('retry-session-filter');
       if (retry) retry.onclick = applySessionFilters;
       renderSessionDetailPanel();
@@ -7329,7 +7418,7 @@
       html += '<dt>Agent ' + help('agent') + '</dt><dd>' + (s.agentId ? '<button type="button" class="mem-chip" data-action="ses-filter" data-dim="agent" data-value="' + esc(s.agentId) + '" title="Show only this agent">@' + esc(s.agentId) + '</button>' : '<span style="color:var(--ink-faint);">not recorded</span>') + '</dd>';
       html += '<dt>Started</dt><dd>' + relTime(s.startedAt) + ' <span style="color:var(--ink-faint);">(' + esc(formatTime(s.startedAt)) + ')</span></dd>';
       if (s.endedAt && s.status !== 'active') html += '<dt>Ended</dt><dd>' + relTime(s.endedAt) + ' <span style="color:var(--ink-faint);">(' + esc(formatTime(s.endedAt)) + ')</span></dd>';
-      else html += '<dt>Last activity</dt><dd>' + relTime(s.updatedAt || s.startedAt) + ' <span style="color:var(--ink-faint);">(still running; updates live)</span></dd>';
+      else html += '<dt>Last activity</dt><dd>' + relTime(s.updatedAt || s.startedAt) + ' <span style="color:var(--ink-faint);">(' + (sessionWentQuiet(s) ? 'no end was recorded' : 'still running; updates live') + ')</span></dd>';
       if (s.cwd) html += '<dt>Directory</dt><dd><code>' + esc(s.cwd) + '</code></dd>';
       if (s.model) html += '<dt>Model</dt><dd>' + esc(s.model) + '</dd>';
       if (asTags(s.tags).length) html += '<dt>Tags</dt><dd>' + asTags(s.tags).map(function(t) { return '<span class="tag">' + esc(t) + '</span>'; }).join(' ') + '</dd>';
@@ -7354,6 +7443,9 @@
       if (!s) return;
       setViewHtml(document.getElementById('ses-identity'), sessionIdentityHtml(s));
       setViewHtml(host, sessionHeadHtml(s, d));
+      // The header shows the stored status. This shows the one in the list, which knows idle.
+      var badge = document.querySelector('#session-detail .badge');
+      if (badge) badge.outerHTML = sessionStatusBadge(s);
     }
 
     function sessionLessons(id) {
@@ -7708,7 +7800,7 @@
       var body = '<h3>Summarize this session?</h3>' +
         '<p>An LLM reads the observations of <b>' + esc(sessionDisplayName(s)) + '</b> (' + fmtNum(s.observationCount || 0) + ') and writes a short summary: a title, what happened and the key decisions. The summary is shown here and in the session list, and later feeds consolidation into facts and procedures. Running it again replaces the old summary.</p>';
       if (!llm) {
-        body += '<div class="mem-note err">No LLM provider is configured, so Summarize would do nothing. Set a key and restart agentmemory:</div>' + cmdBlock('export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx @agentmemory/agentmemory');
+        body += '<div class="mem-note err">No LLM provider is configured, so Summarize would do nothing. Set a key and restart agentmemory:</div>' + cmdBlock('export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx -y @agentmemory/agentmemory@latest');
         body += '<div class="modal-actions" style="margin-top:14px;"><button class="btn" data-action="close-modal">Close</button></div>';
       } else {
         body += '<p style="font-size:11px;">Same call from a terminal: <code>' + esc(curlPost('summarize', { sessionId: id }).replace(/\s*\\\n\s*/g, ' ')) + '</code></p>';
@@ -7758,6 +7850,7 @@
         if (dim) setSessionFilter(dim, state.sessions.filters[dim] === value ? '' : value);
         return;
       }
+      if (action === 'ses-toggle-empty') { state.sessions.showEmpty = !state.sessions.showEmpty; renderSessions(); return; }
       if (action === 'ses-clear-filters') { clearSessionFilters(); return; }
       if (action === 'ses-retry-produced') {
         var detail = state.sessions.detail;
@@ -7796,7 +7889,7 @@
       var text = '';
       if (kind === 'session') {
         var s = store.entities.session[id];
-        text = s ? sessionDisplayName(s) + (s.firstPrompt ? ': ' + s.firstPrompt : '') : '';
+        text = s ? sessionFullName(s) : '';
       } else if (kind === 'memory') {
         var m = store.entities.memory[id];
         text = m ? memoryHeadline(m).head : '';
@@ -8309,7 +8402,7 @@
             { label: 'Crystallize every finished action now:', cmd: curlPost('crystals/auto', {}) },
             { label: 'Or from an agent, for specific actions:', cmd: 'memory_crystallize { "actionIds": ["act_..."] }' }
           ] : [
-            { label: 'Set an LLM key and restart agentmemory:', cmd: 'export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx @agentmemory/agentmemory' },
+            { label: 'Set an LLM key and restart agentmemory:', cmd: 'export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\nnpx -y @agentmemory/agentmemory@latest' },
             { label: 'Then crystallize finished actions:', cmd: curlPost('crystals/auto', {}) }
           ],
           link: { href: 'https://github.com/rohitg00/agentmemory#crystals', text: 'How crystals are built' }
@@ -8476,7 +8569,7 @@
       if (kind === 'lesson' && (row = store.entities.lesson[id])) return row.content || '';
       if (kind === 'action' && (row = store.entities.action[id])) return row.title || '';
       if (kind === 'crystal' && (row = store.entities.crystal[id])) return row.narrative || '';
-      if (kind === 'session' && (row = store.entities.session[id])) return sessionDisplayName(row) + (row.firstPrompt ? ': ' + row.firstPrompt : '');
+      if (kind === 'session' && (row = store.entities.session[id])) return sessionFullName(row);
       return '';
     }
 
@@ -8806,7 +8899,7 @@
       }
       if (conn.state === 'reconnecting' || conn.state === 'offline') {
         return '<div class="hstale offline" id="health-live-state"><strong>Offline: live updates are paused.</strong> The viewer lost its connection to agentmemory' + (conn.lostAt ? ' at ' + esc(new Date(conn.lostAt).toLocaleTimeString()) : '') + '. Everything on this page is the last report' + (last ? ' from ' + esc(last) : '') + ' and may be out of date. It refreshes by itself when the connection returns.' +
-          '<div style="margin-top:6px;">Check that the server is running:</div>' + cmdBlock('npx @agentmemory/agentmemory status') +
+          '<div style="margin-top:6px;">Check that the server is running:</div>' + cmdBlock('npx -y @agentmemory/agentmemory@latest status') +
           '<button class="btn" data-action="reconnect-now" style="margin-top:6px;">Reconnect now</button></div>';
       }
       if (store.lastHealthAt && Date.now() - store.lastHealthAt > HEALTH_STALE_MS) {
@@ -8848,7 +8941,7 @@
       }
       html += '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;font-size:11px;color:var(--ink-faint);font-family:var(--font-ui);">' +
         '<button class="btn" data-action="refresh-health"' + (state.health.checking ? ' disabled' : '') + '>' + (state.health.checking ? 'Checking…' : 'Re-check now') + '</button>' +
-        '<span>Machine checks (keys, engine binary, pid files):</span>' + cmdBlock((customPort() ? 'AGENTMEMORY_URL=' + agentUrl() + ' ' : '') + 'npx @agentmemory/agentmemory doctor') +
+        '<span>Machine checks (keys, engine binary, pid files):</span>' + cmdBlock((customPort() ? 'AGENTMEMORY_URL=' + agentUrl() + ' ' : '') + 'npx -y @agentmemory/agentmemory@latest doctor') +
         '<a class="empty-link" href="' + esc(REST) + '/agentmemory/status" target="_blank" rel="noopener">same report as a plain page &rarr;</a>' + copyBtn('curl -s ' + apiBase() + '/status', 'curl command') + '</div>';
       return html + '</div>';
     }
@@ -9021,13 +9114,13 @@
         !spoolOn ? 'Turned off with AGENTMEMORY_CAPTURE_SPOOL=false, so hooks drop observations while the server is down.' :
         (waiting ? 'Sent on the next hook call or at the next start. To send now:' + cmdBlock(curlPost('capture/drain', {})) : esc('Hooks write here only while the server is unreachable.' + (drainedAt ? ' Last drained ' + timeAgo(drainedAt) + '.' : ''))) +
         (dropped ? '<div class="hnote" style="color:var(--accent);">' + esc(fmtNum(dropped) + ' dropped because the spool was full or too old. Raise AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.') + '</div>' : ''));
-      html += hrow('Inspect', esc('from a terminal'), null, 'Spool and inbox, with --drain to send the spool now:' + cmdBlock((customPort() ? 'AGENTMEMORY_URL=' + agentUrl() + ' ' : '') + 'npx @agentmemory/agentmemory capture') + 'Waiting and dead events as JSON:' + cmdBlock(curlGet('capture?status=dead')));
+      html += hrow('Inspect', esc('from a terminal'), null, 'Spool and inbox, with --drain to send the spool now:' + cmdBlock((customPort() ? 'AGENTMEMORY_URL=' + agentUrl() + ' ' : '') + 'npx -y @agentmemory/agentmemory@latest capture') + 'Waiting and dead events as JSON:' + cmdBlock(curlGet('capture?status=dead')));
       return html + '</div>';
     }
 
     function recordsCardHtml(c) {
       return '<div class="card"><div class="card-title">Stored records</div>' +
-        hrow('Sessions', esc(fmtNum(c.sessions) + ' (' + fmtNum(c.activeSessions) + ' running)'), 'session') +
+        hrow('Sessions', esc(fmtNum(c.sessions) + ' (' + runningSessionsText() + ')'), 'session') +
         hrow('Observations', esc(fmtNum(c.observations)), 'observation') +
         hrow('Memories', esc(fmtNum(c.latestMemories) + ' latest · ' + fmtNum(c.memories) + ' including older versions'), 'memory') +
         hrow('Lessons / crystals', esc(fmtNum(c.lessons) + ' / ' + fmtNum(c.crystals)), 'lesson') +
@@ -9035,31 +9128,38 @@
         '</div>';
     }
 
+    // "recent" holds the last 10 results. Without it, nothing has called the function since an older version counted it.
+    function recentFailures(f) {
+      return String(f.recent || '').split('0').length - 1;
+    }
+
+    function functionTableHtml(list) {
+      var html = '<div class="table-wrap"><table class="metric-table"><tr><th>Function</th><th style="text-align:right">Calls</th><th style="text-align:right">Failed</th><th style="text-align:right">Recent failures ' + help('failureRate') + '</th><th style="text-align:right">Avg latency ' + help('latency') + '</th><th style="text-align:right">Last call</th></tr>';
+      list.slice().sort(function(a, b) { return (b.totalCalls || 0) - (a.totalCalls || 0); }).forEach(function(f) {
+        var off = !!f.offWithoutLlm;
+        var calls = String(f.recent || '').length;
+        var failed = recentFailures(f);
+        var recent = off ? 'off' : calls ? fmtNum(failed) + ' of the last ' + calls : 'no recent calls';
+        html += '<tr><td class="metric-fn">' + esc(f.functionId) + (off ? ' <span class="badge badge-muted">off, no LLM</span>' : '') + '</td>' +
+          '<td class="metric-num">' + fmtNum(f.totalCalls || 0) + '</td>' +
+          '<td class="metric-num" style="color:var(--ink-faint)">' + fmtNum(f.failureCount || 0) + '</td>' +
+          '<td class="metric-num" style="color:' + (!off && calls >= 5 && failed / calls >= 0.2 ? 'var(--red)' : 'var(--ink-muted)') + '">' + recent + '</td>' +
+          '<td class="metric-num">' + fmtNum(Math.round(f.avgLatencyMs || 0)) + ' ms</td>' +
+          '<td class="metric-num">' + (f.lastCallAt ? relTime(f.lastCallAt) : '<span title="Older versions did not record it">not recorded</span>') + '</td></tr>';
+      });
+      return html + '</table></div>';
+    }
+
     function functionsCardHtml(r) {
-      var fns = ((r && r.functions) || store.functionMetrics || []).slice().sort(function(a, b) { return (b.totalCalls || 0) - (a.totalCalls || 0); });
+      var fns = (r && r.functions) || store.functionMetrics || [];
       var html = '<div class="card" style="margin-top:16px;"><div class="card-title">Functions ' + help('functionCalls') + '</div>';
       if (!fns.length) {
-        return html + emptyState({ compact: true, title: 'No function has run since the worker started',
+        return html + emptyState({ compact: true, title: 'No function has run yet',
           what: 'Call counts, failures and latency for every agentmemory function (observe, search, remember, summarize).',
           why: 'Nothing has called the worker yet in this process. Rows appear here live as agents observe, search and save.',
           steps: [{ label: 'Make a first call from a terminal:', cmd: curlPost('smart-search', { query: 'test' }) }] }) + '</div>';
       }
-      html += '<div class="table-wrap"><table class="metric-table"><tr><th>Function</th><th style="text-align:right">Calls</th><th style="text-align:right">Failed</th><th style="text-align:right">Failure rate ' + help('failureRate') + '</th><th style="text-align:right">Avg latency ' + help('latency') + '</th></tr>';
-      fns.forEach(function(f) {
-        var total = f.totalCalls || 0;
-        var recent = typeof f.recent === 'string' ? f.recent : '';
-        var windowCalls = recent ? recent.length : total;
-        var windowFailed = recent ? recent.split('0').length - 1 : (f.failureCount || 0);
-        var rate = windowCalls > 0 ? windowFailed / windowCalls : 0;
-        var off = !!f.offWithoutLlm;
-        var bad = !off && windowCalls >= 5 && rate >= 0.2;
-        html += '<tr><td class="metric-fn">' + esc(f.functionId) + (off ? ' <span class="badge badge-muted">off, no LLM</span>' : '') + '</td>' +
-          '<td class="metric-num">' + fmtNum(total) + '</td>' +
-          '<td class="metric-num" style="color:' + ((f.failureCount || 0) > 0 && !off ? 'var(--red)' : 'var(--ink-faint)') + '">' + (off ? '-' : fmtNum(f.failureCount || 0)) + '</td>' +
-          '<td class="metric-num" style="color:' + (bad ? 'var(--red)' : 'var(--ink-muted)') + '">' + (off ? 'off' : Math.round(rate * 100) + '%' + (recent ? ' of the last ' + recent.length : '')) + '</td>' +
-          '<td class="metric-num">' + Math.round(f.avgLatencyMs || 0) + ' ms</td></tr>';
-      });
-      return html + '</table></div></div>';
+      return html + functionTableHtml(fns) + '</div>';
     }
 
     function consolidationResultText(name, res) {
@@ -9437,7 +9537,7 @@
       banner.className = 'offline-banner' + (conn.state === 'offline' ? ' offline' : '');
       banner.innerHTML = '<strong>' + (conn.state === 'offline' ? 'agentmemory is unreachable.' : 'Live updates paused.') + '</strong>' +
         '<span>' + (asOf ? 'Showing data as of ' + esc(asOf) + '.' : 'No data loaded yet.') + ' ' + (secs ? 'Next reconnect attempt in ' + secs + 's.' : 'Reconnecting now.') + '</span>' +
-        (conn.state === 'offline' ? '<span style="color:var(--ink-muted);">Check that the server is running:</span>' + cmdBlock('npx @agentmemory/agentmemory status') : '') +
+        (conn.state === 'offline' ? '<span style="color:var(--ink-muted);">Check that the server is running:</span>' + cmdBlock('npx -y @agentmemory/agentmemory@latest status') : '') +
         '<button class="btn" data-action="reconnect-now">Reconnect now</button>';
     }
 
@@ -10000,7 +10100,7 @@
           title: 'No LLM provider',
           key: 'AGENTMEMORY_LLM_PROVIDER',
           desc: 'Compression, summaries, consolidation and graph extraction stay off until you choose an LLM provider. Memories, search and sessions still work.',
-          enable: 'export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\n# then restart: npx @agentmemory/agentmemory',
+          enable: 'export AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...\n# then restart: npx -y @agentmemory/agentmemory@latest',
           affects: ['Overview', 'Graph', 'Crystals']
         });
       }
@@ -10560,7 +10660,7 @@
     }
 
     function replaySessions() {
-      return sortByTimeDesc(entityList('session').filter(function(s) { return sessionId(s); }), ['startedAt']);
+      return sortByTimeDesc(entityList('session').filter(function(s) { return sessionId(s) && !isEmptySession(s); }), ['startedAt']);
     }
 
     function replayImportHtml(expanded) {
@@ -10615,19 +10715,21 @@
     }
 
     function replayMatches(session, query) {
-      return !query || [sessionId(session), session.project, session.agentId, session.firstPrompt, summaryText(session.summary)].some(function(value) {
+      return !query || [sessionId(session), session.project, session.agentId, sessionTitle(session), session.firstPrompt, summaryText(session.summary)].some(function(value) {
         return String(value || '').toLowerCase().includes(query);
       });
     }
 
     function replayRowHtml(session) {
       var id = sessionId(session);
-      var preview = sessionPreview(session);
+      var title = sessionTitle(session);
+      var preview = sessionSubtitle(session);
       return '<button type="button" class="replay-row" data-action="replay-select" data-session-id="' + esc(id) + '">' +
         '<span class="replay-play"><span class="sr-only">Replay </span>' + viewerIcon('M6.5 4.5 15 10l-8.5 5.5z') + '</span>' +
         '<span class="replay-summary"><span class="replay-project" title="' + esc(session.project) + '">' + esc(session.project ? sessionDisplayName(session) : 'Session') + '</span>' +
+        (title && session.project ? '<span class="replay-agent" title="' + esc(session.project) + '">' + esc(sessionProject(session)) + '</span>' : '') +
         (session.agentId ? '<span class="replay-agent" title="' + esc(session.agentId) + '">' + esc(session.agentId) + '</span>' : '') + '</span>' +
-        '<span class="replay-preview' + (preview ? '' : ' none') + '">' + esc(preview || 'No prompt recorded') + '</span>' +
+        '<span class="replay-preview' + (preview ? '' : ' none') + '">' + esc(preview || (title ? '' : 'No prompt recorded')) + '</span>' +
         '<span class="replay-meta">' +
         (session.startedAt ? '<time datetime="' + esc(session.startedAt) + '" title="' + esc(formatTime(session.startedAt)) + '">' + esc(absTime(session.startedAt)) + '</time>' : '') +
         '<span class="replay-stats">' + fmtNum(session.observationCount || 0) + ' obs<span class="replay-id" title="' + esc(id) + '">' + esc(shortSessionId(session, 10)) + '</span></span>' +
@@ -10992,6 +11094,7 @@
         if (el.textContent !== text) el.textContent = text;
       });
       if (conn.state === 'live') renderConnection();
+      redrawIdleSessions();
     }, 15000);
 
     // Ambient background: an ordered-dither dot field that drifts very

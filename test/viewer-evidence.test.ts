@@ -9,6 +9,7 @@ const parsed = ts.createSourceFile("viewer.js", script, ts.ScriptTarget.Latest, 
 const names = [
   "esc", "copyBtn", "shortId", "entityHref", "entityLink", "idChip", "idKind", "anyIdLink",
   "apiBase", "shellArg", "curlGet", "tabNeeds", "crystalDetail", "resolveActionLinks",
+  "graphEdgeList", "graphLocalDegrees", "graphNodeDrawn", "sessionTitle", "sessionProject", "sessionSubtitle", "sessionWentQuiet", "sessionRunning", "sessionStatusBadge",
   "graphTypeVisible", "graphNodeVisible", "graphNeighborhood", "graphBounds", "fitGraph",
   "sessionId", "sessionDisplayName", "shortSessionId", "stripPastedBanner", "sessionPreview", "promptDetailHtml", "truncate", "summaryText", "sessionRowHtml", "sessionDuration",
   "replayHeadingHtml", "replayPickerHtml", "viewerIcon", "replayMatches", "replayRowHtml", "renderReplayResults", "replayEventLabel",
@@ -35,7 +36,12 @@ function viewer() {
     ],
   };
   const state = {
-    graph: { hidden: { concept: true }, nodeMap: Object.fromEntries(graphSim.nodes.map((n) => [n.id, n])) },
+    graph: {
+      rev: 1,
+      hidden: { concept: true },
+      nodeMap: Object.fromEntries(graphSim.nodes.map((n) => [n.id, n])),
+      edgeMap: Object.fromEntries(graphSim.edges.map((e, i) => [i, e])),
+    },
     sessions: { filters: {}, selectedId: null },
     replay: { selectedId: "", timeline: null, page: 1, search: "", requestSeq: 0 },
   };
@@ -170,6 +176,19 @@ describe("viewer evidence navigation", () => {
     ui.renderReplayResults(rows);
     expect(results.innerHTML).toContain("No sessions match");
     expect(results.innerHTML).not.toContain("replay-select");
+  });
+
+  it("leads with the title and keeps the project and prompt beside it", () => {
+    const { ui } = viewer();
+    const session = { id: "1", project: "/src/shop", title: "Fix the cart total", titleAt: "2026-12-19T10:00:00Z", firstPrompt: "status?" };
+    for (const render of [ui.replayRowHtml, ui.sessionRowHtml]) {
+      expect(render(session)).toMatch(/Fix the cart total<[\s\S]*status\?/);
+      expect(render(session)).toContain(">shop<");
+      expect(render({ ...session, firstPrompt: "Fix the cart total" }).match(/Fix the cart total</g)).toHaveLength(1);
+      expect(render({ id: "2", project: "shop" })).toContain("No prompt recorded");
+    }
+    expect(ui.replayHeadingHtml("1", session)).toContain(">Fix the cart total</h2>");
+    expect(ui.replayMatches(session, "cart total")).toBe(true);
   });
 
   it("keeps markup and paths out of previews without changing the original prompt or code", () => {

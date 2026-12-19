@@ -80,6 +80,7 @@ import { registerSmartSearchFunction } from "./functions/smart-search.js";
 import { registerRecentSearchesSweepFunction } from "./functions/recent-searches-sweep.js";
 import { registerSessionSweepFunction } from "./functions/session-sweep.js";
 import { FINALIZE_TICK_MS, registerSessionFinalizeFunction } from "./functions/session-finalize.js";
+import { nameOlderSessions } from "./functions/session-title.js";
 import { registerProfileFunction } from "./functions/profile.js";
 import { registerAutoForgetFunction } from "./functions/auto-forget.js";
 import { registerExportImportFunction } from "./functions/export-import.js";
@@ -321,6 +322,13 @@ async function main() {
     })
     .catch((err) => {
       console.warn(`[agentmemory] Failed to rebuild session index at boot:`, err);
+    })
+    .then(() => nameOlderSessions(kv))
+    .then((named) => {
+      if (named > 0) bootLog(`Named ${named} older sessions from their prompts`);
+    })
+    .catch((err) => {
+      console.warn(`[agentmemory] Failed to name older sessions at boot:`, err);
     });
   registerSummarizeFunction(sdk, kv, provider, metricsStore);
   registerMigrateFunction(sdk, kv);

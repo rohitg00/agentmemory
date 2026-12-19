@@ -326,7 +326,7 @@ describe("viewer session rendering", () => {
 
   it("copies the current API endpoint with hook setup on an empty Sessions page", () => {
     const { sandbox, getElement } = loadViewerSandbox();
-    const command = "npx @agentmemory/agentmemory connect claude-code --with-hooks";
+    const command = "npx -y @agentmemory/agentmemory@latest connect claude-code --with-hooks";
     sandbox.store.loaded.session = true;
     sandbox.store.snapshot = { restPort: 7531 };
     sandbox.renderSessions();
@@ -377,10 +377,82 @@ describe("viewer session rendering", () => {
     expect(head("x".repeat(199))).not.toContain("up to 200 characters");
   });
 
+  it("hides runs that recorded nothing until asked, and says when a session has no end", () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const quiet = { id: "work", project: "/src/shop", title: "Fix the cart total", status: "active", startedAt: "2026-01-01T10:00:00Z", observationCount: 3 };
+    sandbox.store.loaded.session = true;
+    sandbox.replaceBucket("session", [quiet, { id: "empty", project: "/src/shop", status: "completed", startedAt: "2026-01-01T09:00:00Z" }]);
+    sandbox.renderSessions();
+    const list = getElement("session-list");
+    expect(list.innerHTML).toContain("Fix the cart total");
+    expect(list.innerHTML).toContain("1 session recorded nothing and is hidden");
+    expect(list.innerHTML).not.toContain('data-session-id="empty"');
+    sandbox.handleSessionAction("ses-toggle-empty", getElement("toggle"));
+    expect(list.innerHTML).toContain('data-session-id="empty"');
+
+    const head = (session: unknown) => sandbox.sessionHeadHtml(session, { obs: [] });
+    expect(head(quiet)).toContain("no end was recorded");
+    expect(head({ ...quiet, updatedAt: new Date().toISOString() })).toContain("still running; updates live");
+  });
+
+  it("shows a quiet session as idle in its panel too, and redraws the lists when one goes quiet", () => {
+    const { sandbox } = loadViewerSandbox();
+    const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    const badge = { outerHTML: "" };
+    sandbox.document.querySelector = (selector: string) => (selector === "#session-detail .badge" ? badge : null);
+    sandbox.replaceBucket("session", [
+      { id: "quiet", status: "active", startedAt: hoursAgo(5), observationCount: 1 },
+      { id: "busy", status: "active", startedAt: hoursAgo(0), observationCount: 1 },
+    ]);
+    const open = (id: string) => {
+      sandbox.state.sessions.detail = sandbox.newSessionDetail(id);
+      sandbox.renderSessionHead();
+      return badge.outerHTML;
+    };
+    expect(open("quiet")).toContain(">idle</span>");
+    expect(open("busy")).toContain(">active</span>");
+
+    sandbox.redrawIdleSessions();
+    sandbox.tabDirty.sessions = false;
+    sandbox.redrawIdleSessions();
+    expect(sandbox.tabDirty.sessions).toBe(false);
+    sandbox.store.entities.session.busy.startedAt = hoursAgo(2);
+    sandbox.redrawIdleSessions();
+    expect(sandbox.tabDirty.sessions).toBe(true);
+  });
+
+  it("says which sessions it counted as running when more are stored than loaded", () => {
+    const { sandbox } = loadViewerSandbox();
+    sandbox.replaceBucket("session", [
+      { id: "busy", status: "active", startedAt: new Date().toISOString() },
+      { id: "old", status: "active", startedAt: "2026-01-01T00:00:00Z" },
+    ]);
+    sandbox.store.counts = { sessions: 2 };
+    expect(sandbox.runningSessionsText()).toBe("1 running now");
+    sandbox.store.counts = { sessions: 101 };
+    expect(sandbox.runningSessionsText()).toBe("1 running in the latest 2");
+  });
+
+  it("draws every relation a graph has, and explains a graph that has none", () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const graph = sandbox.state.graph;
+    sandbox.document.querySelector = () => getElement("graph-page");
+    graph.loaded = true;
+    graph.nodeMap = Object.fromEntries(["cart.ts", "tax.ts", "readme.md"].map((id) => [id, { id, name: id, type: "file" }]));
+    graph.edgeMap = { one: { id: "one", sourceNodeId: "cart.ts", targetNodeId: "tax.ts", type: "related_to" } };
+    sandbox.renderGraphStage();
+    expect(getElement("graph-stage-msg").innerHTML).toBe("");
+    graph.edgeMap = {};
+    graph.rev++;
+    sandbox.renderGraphStage();
+    expect(getElement("graph-stage-msg").innerHTML).toContain("Nothing is linked yet");
+    expect(getElement("graph-stage-msg").innerHTML).toContain("Show the 3 names anyway");
+  });
+
   it("restores only the same visible Replay row after the picker is replaced", () => {
     const { sandbox, getElement } = loadViewerSandbox();
     sandbox.store.loaded.session = true;
-    sandbox.replaceBucket("session", [{ id: "keep" }, { id: "other" }]);
+    sandbox.replaceBucket("session", [{ id: "keep", observationCount: 1 }, { id: "other", observationCount: 1 }]);
     sandbox.document.querySelector = () => getElement("replay-clear");
     sandbox.CSS = { escape: sandbox.cssEscape };
     const view = getElement("view-replay");
