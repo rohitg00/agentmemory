@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
+import { InMemoryKV, type DeferredMutation } from "./in-memory-kv.js";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { parse, resolve } from "node:path";
-import { InMemoryKV } from "./in-memory-kv.js";
 import { createStdioTransport } from "./transport.js";
 import { installCrashHandlers } from "./crash-log.js";
 import { getAllTools } from "./tools-registry.js";
@@ -16,12 +16,12 @@ import { parseSearchExpansionIds, type SearchExpansionId } from "./search-argume
 import { parseSessionArguments } from "./session-arguments.js";
 import { normalizeRememberFields, normalizeStringList, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
-import type { Memory, SearchResult, Session } from "../types.js";
+import type { AuditEntry, Memory, SearchResult, Session } from "../types.js";
 import { VERSION } from "../version.js";
 import { workspaceArguments } from "./workspace-tools.js";
 import { InsecureSecretTransportError, secretTransportAllowed } from "../secret-store.js";
 import { generateId } from "../state/schema.js";
-import { queryAudit, safeAudit } from "../functions/audit.js";
+import { notifyAuditRecorded, prepareAuditEntry, queryAudit, recordPreparedAudit, replayRecordedAuditSync } from "../functions/audit.js";
 import { resolveProject } from "../hooks/_project.js";
 import {
   resolveHandle,
@@ -372,22 +372,92 @@ function localFallbackNotice(persisted: boolean) {
   };
 }
 
+interface ExpiryRevision {
+  forgetAfter?: string;
+  updatedAt?: string;
+}
+
+function isExpiryRevision(value: unknown): value is ExpiryRevision {
+  return typeof value === "object" && value !== null;
+}
+
+function isUnchangedExpiredMemory(value: unknown, memory: Memory, now: number): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const current = value as Record<string, unknown>;
+  return current.id === memory.id
+    && current.forgetAfter === memory.forgetAfter
+    && current.updatedAt === memory.updatedAt
+    && typeof current.forgetAfter === "string"
+    && Date.parse(current.forgetAfter) <= now;
+}
+
 async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Promise<Memory[]> {
   const memories = await kvInstance.list<Memory>("mem:memories");
   const expired = memories.filter((memory) => memory.forgetAfter && Date.parse(memory.forgetAfter) <= now);
   if (expired.length === 0) return memories;
-  for (const memory of expired) {
-    if (!(await kvInstance.delete("mem:memories", memory.id))) continue;
-    await safeAudit(kvInstance as never, "delete", "mem::auto-forget", [memory.id], {
+  const auditEntries = new Map<string, AuditEntry>(expired.map((memory) => [
+    memory.id,
+    prepareAuditEntry("delete", "mem::auto-forget", [memory.id], {
       resource: "memory",
       reason: "auto-forget TTL",
       timestamp: memory.forgetAfter,
       storage: "local",
-    });
+    }),
+  ]));
+  const processed: Memory[] = [];
+  const renewed = new Map<string, Memory>();
+  const transaction = await kvInstance.transact(async (tx) => {
+    renewed.clear();
+    for (const memory of expired) {
+      const current = await tx.get<Memory>("mem:memories", memory.id);
+      if (!isUnchangedExpiredMemory(current, memory, now)) {
+        if (current && !(current.forgetAfter && Date.parse(current.forgetAfter) <= now)) renewed.set(memory.id, current);
+        continue;
+      }
+      await tx.delete("mem:memories", memory.id);
+      const auditEntry = auditEntries.get(memory.id);
+      if (auditEntry) await recordPreparedAudit(tx, auditEntry, { notify: false });
+      processed.push(memory);
+    }
+  });
+  if (transaction.committed) {
+    for (const memory of processed) {
+      const auditEntry = auditEntries.get(memory.id);
+      if (auditEntry) notifyAuditRecorded(auditEntry);
+    }
+  } else {
+    for (const memory of expired) {
+      const auditEntry = auditEntries.get(memory.id);
+      const mutation: DeferredMutation = {
+        scope: "mem:memories",
+        key: memory.id,
+        revision: {
+          forgetAfter: memory.forgetAfter,
+          updatedAt: memory.updatedAt,
+        } satisfies ExpiryRevision,
+        isEquivalentTo: (existing) => {
+          if (!isExpiryRevision(existing.revision)) return false;
+          return existing.revision.forgetAfter === memory.forgetAfter
+            && existing.revision.updatedAt === memory.updatedAt;
+        },
+        condition: (value) => isUnchangedExpiredMemory(value, memory, Date.now()),
+        apply: (tx) => {
+          tx.delete("mem:memories", memory.id);
+          if (auditEntry) replayRecordedAuditSync(tx, auditEntry);
+        },
+        onCommitted: () => {
+          if (auditEntry) notifyAuditRecorded(auditEntry);
+        },
+      };
+      kvInstance.deferMutation(mutation);
+    }
   }
-  kvInstance.persist();
-  const expiredSet = new Set(expired);
-  return memories.filter((memory) => !expiredSet.has(memory));
+  const expiredIds = new Set(expired.map((memory) => memory.id));
+  return memories.flatMap((memory) => {
+    if (!expiredIds.has(memory.id)) return [memory];
+    const current = renewed.get(memory.id);
+    return current ? [current] : [];
+  });
 }
 
 async function handleLocal(
