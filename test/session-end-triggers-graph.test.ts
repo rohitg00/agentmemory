@@ -53,7 +53,7 @@ describe("api::graph-build endpoint", () => {
   });
 
   it("response shape matches what the viewer expects (success + nodes)", () => {
-    expect(api).toMatch(/success:\s*true,\s*sessions:[\s\S]*?nodes:\s*totalNodes/);
+    expect(api).toMatch(/success:\s*batchesAttempted === batchesCompleted,\s*sessions:[\s\S]*?nodes:\s*totalNodes/);
   });
 });
 

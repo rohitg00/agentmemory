@@ -6,7 +6,8 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { registerGraphFunction } from "../src/functions/graph.js";
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { detachForgottenSources, registerGraphFunction } from "../src/functions/graph.js";
 import { pinGraphState } from "../src/state/graph-generation.js";
 import type {
   CompressedObservation,
@@ -101,6 +102,43 @@ describe("Graph Functions", () => {
     expect(edges[0].type).toBe("uses");
   });
 
+  it("does not let an older writer carry deletion authority across a source cap", async () => {
+    await sdk.trigger("mem::graph-extract", { observations: [testObs] });
+    const [edge] = await kv.list<GraphEdge>("mem:graph:edges");
+    expect(edge.sourceIdsComplete).toBe(true);
+    // A rollback spreads the newer fields but evicts obs_1, which is still live.
+    const retained = Array.from({ length: 32 }, (_, i) => `later_${i}`);
+    await kv.set("mem:graph:edges", edge.id, { ...edge, sourceObservationIds: retained });
+    await detachForgottenSources(kv, new Set(retained), testObs.sessionId);
+    expect(await kv.get<GraphEdge>("mem:graph:edges", edge.id)).toMatchObject({
+      sourceIdsComplete: false, sourceObservationIds: [],
+    });
+  });
+
+  it("invalidates imported completeness even if its witness matches the capped tail", async () => {
+    await sdk.trigger("mem::graph-extract", { observations: [testObs] });
+    const [edge] = await kv.list<GraphEdge>("mem:graph:edges");
+    const retained = Array.from({ length: 32 }, (_, i) => `archive_${i}`);
+    await persistGraphRecords(kv, [], [{
+      ...edge,
+      sourceObservationIds: [testObs.id, ...retained],
+      sourceIdsComplete: true,
+      sourceIdsWitness: JSON.stringify([...retained].sort()),
+    }], { mode: "merge" });
+    expect((await kv.get<GraphEdge>("mem:graph:edges", edge.id))?.sourceObservationIds).toEqual(retained);
+    await detachForgottenSources(kv, new Set(retained), testObs.sessionId);
+    expect(await kv.get<GraphEdge>("mem:graph:edges", edge.id)).toMatchObject({ sourceObservationIds: [] });
+  });
+
+  it("renews local evidence across partial detachment until the last source is gone", async () => {
+    await sdk.trigger("mem::graph-extract", { observations: [testObs, { ...testObs, id: "obs_2" }] });
+    await detachForgottenSources(kv, new Set([testObs.id]), testObs.sessionId);
+    const [edge] = await kv.list<GraphEdge>("mem:graph:edges");
+    expect(edge.sourceIdsWitness).toBe(JSON.stringify(["obs_2"]));
+    await detachForgottenSources(kv, new Set(["obs_2"]), testObs.sessionId);
+    expect(await kv.list<GraphEdge>("mem:graph:edges")).toHaveLength(0);
+  });
+
   it("graph-extract accepts self-closing entity tags", async () => {
     mockProvider.compress.mockResolvedValueOnce(`<entities>
 <entity type="file" name="src/index.ts"/>
@@ -128,8 +166,8 @@ describe("Graph Functions", () => {
   });
 
   it("graph-extract tolerates reordered attributes", async () => {
-    // Codex CLI's LLM tends to emit attribute order name→type and
-    // source→target→type rather than the hard-coded type-first /
+    // Codex CLI's LLM tends to emit attribute order nameв†’type and
+    // sourceв†’targetв†’type rather than the hard-coded type-first /
     // type/source/target/weight sequence the old parser required.
     mockProvider.compress.mockResolvedValueOnce(`<entities>
 <entity name="src/index.ts" type="file"/>
@@ -370,7 +408,7 @@ describe("Graph Functions", () => {
       limit: 10,
       offset: 0,
     })) as GraphQueryResult;
-    // The cross-page edge should not appear in the page response —
+    // The cross-page edge should not appear in the page response вЂ”
     // otherwise the viewer renders a dangling line to a node it
     // doesn't have.
     expect(page.edges.find((e) => e.id === "cross")).toBeUndefined();
@@ -460,7 +498,7 @@ describe("Graph Functions", () => {
         nodeType: "file",
       })) as GraphQueryResult;
       expect(fileQuery.fromSnapshot).toBe(false);
-      // 30 nodes, every 3rd is "file" → 10 files.
+      // 30 nodes, every 3rd is "file" в†’ 10 files.
       expect(fileQuery.totalNodes).toBe(10);
       for (const n of fileQuery.nodes) {
         expect(n.type).toBe("file");
@@ -590,7 +628,7 @@ describe("Graph Functions", () => {
   // CodeRabbit feedback: cover the timeout-budget fallback path and
   // the oversized-corpus rebuild refusal. The hot path never enumerates
   // any more, but the rebuild endpoint AND the BFS / query branches
-  // still call kv.list — both need explicit failure-mode tests.
+  // still call kv.list вЂ” both need explicit failure-mode tests.
   describe("snapshot write must not fail open", () => {
     async function seedSnapshot(totalNodes: number) {
       await kv.set("mem:graph:snapshot", "current", {

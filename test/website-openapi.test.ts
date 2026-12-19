@@ -44,7 +44,12 @@ describe("website OpenAPI description", () => {
     expect(schema.properties.observationIds).toEqual({
       type: "array", minItems: 1, items: { type: "string", pattern: "\\S" },
     });
-    expect(schema.dependentRequired.observationIds).toEqual(["sessionId"]);
+    expect(schema.dependentSchemas.observationIds).toEqual({
+      required: ["sessionId"],
+      properties: { sessionId: { type: "string", pattern: "\\S" } },
+    });
+    expect(schema.required ?? []).not.toContain("sessionId");
+    expect(schema.anyOf).toContainEqual({ required: ["memoryId"] });
   });
 
   it("has one operation for every registered HTTP route", () => {
