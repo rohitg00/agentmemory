@@ -12,7 +12,7 @@ export interface Session {
   // What the session is about, for lists. titleAt is the time of the prompt it came from; without it, the agent named the session itself.
   title?: string;
   titleAt?: string;
-  // When the agent sent that title in an event. Missing for a title from a prompt or from the start of the session, and in rows from before this field.
+  // When the agent sent that title in an event. Missing for a title from a prompt or from the start of the session.
   agentTitleAt?: string;
   // The files it edited, for a session whose prompts don't say what it is about.
   fallbackTitle?: string;
