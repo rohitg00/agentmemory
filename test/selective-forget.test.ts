@@ -354,4 +354,41 @@ describe("selective mem::forget", () => {
     expect(names).toContain("FreshEvidence");
     expect(names).not.toContain("OldEvidence");
   });
+
+  it.each([
+    ["non-array node sources", { graphNodes: [{ ...node("bad"), sourceObservationIds: {} }] }],
+    ["non-array edge sources", { graphNodes: [node("x"), node("y")],
+      graphEdges: [{ ...edge("xy", "y"), sourceObservationIds: "a" }] }],
+    ["cross-session observation collision", {
+      sessions: [{ id: "first" }, { id: "second" }],
+      observations: { first: [{ id: "dup", sessionId: "first" }], second: [{ id: "dup", sessionId: "second" }] },
+    }],
+  ] as const)("rejects %s before replacing any local data", async (_reason, invalid) => {
+    const { kv, sdk } = await fixture();
+    registerExportImportFunction(sdk as never, kv);
+    await kv.set(KV.memories, "keep", { id: "keep" });
+    await persistGraphDelta(kv, [node("local", "a")], []);
+    const result = await sdk.trigger("mem::import", { strategy: "replace", exportData: {
+      version: "0.3.0", exportedAt: createdAt, sessions: [], observations: {}, memories: [], summaries: [], ...invalid,
+    } });
+    expect(result).toMatchObject({ success: false });
+    expect(await kv.get(KV.sessions, "s")).toEqual({ id: "s", observationCount: 7 });
+    expect(await kv.get(KV.observations("s"), "a")).toEqual({ id: "a", sessionId: "s" });
+    expect(await kv.get(KV.memories, "keep")).toEqual({ id: "keep" });
+    expect(await kv.get(KV.graphNodes, "local")).toMatchObject({ sourceObservationIds: ["a"] });
+    expect(await kv.get(KV.sessions, "first")).toBeNull();
+  });
+
+  it("keeps verified provenance when merging an unchanged backup so forget removes the graph", async () => {
+    const { kv, sdk, forget } = await fixture();
+    registerExportImportFunction(sdk as never, kv);
+    await persistGraphDelta(kv, [node("x", "a"), node("y", "a")], [edge("xy", "y", "a")]);
+    const exportData = JSON.parse(JSON.stringify(await sdk.trigger("mem::export", {})));
+    expect(exportData.graphNodes).toHaveLength(2);
+    expect(exportData.graphEdges).toHaveLength(1);
+    expect(await sdk.trigger("mem::import", { strategy: "merge", exportData })).toMatchObject({ success: true });
+    expect(await forget("a")).toMatchObject({ success: true, deleted: 1 });
+    expect(await kv.list(KV.graphNodes)).toEqual([]);
+    expect(await kv.list(KV.graphEdges)).toEqual([]);
+  });
 });
