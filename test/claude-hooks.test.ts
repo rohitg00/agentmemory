@@ -35,10 +35,25 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     expect(claudeHooks()).toEqual({ state: "off" });
   });
 
+  it("are disabled when the settings turn every hook off", () => {
+    write({ hooks: { Stop: [handler(join(install("a"), "stop.mjs"))] }, disableAllHooks: true });
+    expect(claudeHooks()).toEqual({ state: "disabled" });
+  });
+
+  it("are found under a folder with an apostrophe, and repaired when they ran from a checkout that is gone", () => {
+    const scripts = join(install("O'Connor"), "stop.mjs");
+    write({ hooks: { Stop: [handler(scripts)] } });
+    expect(claudeHooks()).toMatchObject({ state: "ok" });
+    write({ hooks: { Stop: [handler(join(dir, "gone", "agentmemory", "plugin", "scripts", "stop.mjs"))] } });
+    expect(claudeHooks()).toMatchObject({ state: "missing" });
+    installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+    expect(claudeHooks()).toMatchObject({ state: "ok" });
+  });
+
   it("are missing once their files are gone", () => {
     const scripts = install("a");
     write({ hooks: { Stop: [handler(join(scripts, "stop.mjs"))] } });
-    expect(claudeHooks()).toEqual({ state: "ok", from: scripts.replace("/plugin/scripts", "") });
+    expect(claudeHooks()).toEqual({ state: "ok", from: scripts.replace(/\\/g, "/").replace("/plugin/scripts", "") });
     rmSync(join(scripts, "stop.mjs"));
     expect(claudeHooks()).toMatchObject({ state: "missing" });
   });

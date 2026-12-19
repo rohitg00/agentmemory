@@ -14,9 +14,18 @@ export function globalInstallVersion(path = process.env["PATH"] ?? ""): string |
   return undefined;
 }
 
+// A pre-release such as 0.9.38-rc.1 comes before its release.
+function isOlder(version: string, than: string): boolean {
+  const [a, b] = [version, than].map((value) => /^([^-+]*)-?([^+]*)/.exec(value)!.slice(1));
+  const compare = (x: string, y: string) => x.localeCompare(y, "en", { numeric: true });
+  const numbers = compare(a[0], b[0]);
+  if (numbers !== 0) return numbers < 0;
+  if (!a[1] || !b[1]) return Boolean(a[1]) && !b[1];
+  return compare(a[1], b[1]) < 0;
+}
+
 // npx runs the global copy when a command names no version, however old that copy is.
 export function outdatedGlobalInstall(current: string, path?: string): string | undefined {
   const installed = globalInstallVersion(path);
-  const older = installed !== undefined && installed.localeCompare(current, "en", { numeric: true }) < 0;
-  return older ? installed : undefined;
+  return installed !== undefined && isOlder(installed, current) ? installed : undefined;
 }

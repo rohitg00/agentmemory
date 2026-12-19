@@ -2405,24 +2405,32 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
     });
   }
 
+  if (!Array.isArray(flags?.flags)) {
+    checks.push({
+      name: "Optional features",
+      state: "problem",
+      hint: `The server did not say which ones are on (GET /agentmemory/config/flags). Run ${cliInvocation()} doctor again.`,
+    });
+    return checks;
+  }
   const optional = (name: string, on: boolean, how: string) =>
     checks.push({ name, state: on ? "ok" : "off", hint: on ? undefined : how });
 
   optional(
     "LLM provider",
-    flags?.provider === "llm",
-    typeof flags?.providerHint === "string"
+    flags.provider === "llm",
+    typeof flags.providerHint === "string"
       ? flags.providerHint
       : "Set AGENTMEMORY_LLM_PROVIDER and that provider's key (for example ANTHROPIC_API_KEY) in ~/.agentmemory/.env",
   );
   optional(
     "Embedding provider",
-    embeddingStatusLabel(flags?.embeddingProvider) !== null,
-    typeof flags?.embeddingHint === "string"
+    embeddingStatusLabel(flags.embeddingProvider) !== null,
+    typeof flags.embeddingHint === "string"
       ? flags.embeddingHint
       : "Search matches words only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini or openrouter with that provider's key",
   );
-  for (const f of (flags?.flags || []) as { label: string; enabled: boolean; enableHow: string }[]) {
+  for (const f of flags.flags as { label: string; enabled: boolean; enableHow: string }[]) {
     optional(f.label, f.enabled, f.enableHow);
   }
 

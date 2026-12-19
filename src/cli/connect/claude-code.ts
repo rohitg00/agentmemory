@@ -162,11 +162,12 @@ function runClaudeHooks(opts: ConnectOptions, suffix: string): HookState | undef
 type ClaudeSettings = {
   hooks?: HookManifest["hooks"];
   enabledPlugins?: Record<string, unknown>;
+  disableAllHooks?: boolean;
   [key: string]: unknown;
 };
 
 export type ClaudeHooks =
-  | { state: "no-claude" | "off" }
+  | { state: "no-claude" | "off" | "disabled" }
   | { state: "ok" | "missing"; from: string }
   | { state: "doubled"; from: string[]; plugin: boolean };
 
@@ -174,7 +175,8 @@ export type ClaudeHooks =
 export function claudeHooks(): ClaudeHooks {
   const { dir, settings } = claudeConfigPaths();
   if (!existsSync(dir)) return { state: "no-claude" };
-  const { hooks = {}, enabledPlugins = {} } = readJsonSafe<ClaudeSettings>(settings) ?? {};
+  const { hooks = {}, enabledPlugins = {}, disableAllHooks } = readJsonSafe<ClaudeSettings>(settings) ?? {};
+  if (disableAllHooks === true) return { state: "disabled" };
   const plugin = Object.keys(enabledPlugins).find((name) => name.startsWith("agentmemory@") && enabledPlugins[name] === true);
   const scripts = agentmemoryScripts({ hooks });
   const from = [...new Set(scripts.map((script) => script.split("/plugin/scripts/")[0]))];

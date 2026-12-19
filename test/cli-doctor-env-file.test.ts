@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -60,4 +62,28 @@ it("reports a chosen provider without its key when only the default env file is 
   const output = await doctorDryRun({});
   expect(output).toContain("Dry-run complete");
   expect(output).toContain("[no-llm-provider-key]");
+});
+
+it("calls a feature off only when the server says so", async () => {
+  let flags: object | null = { provider: "noop", flags: [] };
+  const server = createServer((request, response) => {
+    const body = { "/agentmemory/health": { status: "healthy" }, "/agentmemory/graph/stats": { totalNodes: 1 }, "/agentmemory/config/flags": flags }[request.url!];
+    response.writeHead(body ? 200 : 503, { "content-type": "application/json" });
+    response.end(JSON.stringify(body ?? {}));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const env = { AGENTMEMORY_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  try {
+    const answered = await doctorDryRun(env);
+    expect(answered).toContain("server: no problems");
+    expect(answered).toMatch(/Optional, and off:[\s\S]*○ LLM provider[\s\S]*○ Embedding provider/);
+    flags = null;
+    const silent = await doctorDryRun(env);
+    expect(silent).toContain("server: 1 problem");
+    expect(silent).toContain("✗ Optional features");
+    expect(silent).not.toContain("Optional, and off:");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });

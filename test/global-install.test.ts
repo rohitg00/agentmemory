@@ -37,4 +37,13 @@ describe("global install", () => {
     expect(outdatedGlobalInstall("0.9.9", path("prefix/bin"))).toBeUndefined();
     expect(outdatedGlobalInstall("0.9.8", path("prefix/bin"))).toBeUndefined();
   });
+
+  it("counts a pre-release as older than its release", () => {
+    install("prefix/lib/node_modules", "0.9.38-rc.2");
+    expect(outdatedGlobalInstall("0.9.38", path("prefix/bin"))).toBe("0.9.38-rc.2");
+    expect(outdatedGlobalInstall("0.9.38-rc.10", path("prefix/bin"))).toBe("0.9.38-rc.2");
+    for (const current of ["0.9.37", "0.9.38-rc.1", "0.9.38-rc.2"]) expect(outdatedGlobalInstall(current, path("prefix/bin"))).toBeUndefined();
+    install("prefix/lib/node_modules", "0.9.38");
+    expect(outdatedGlobalInstall("0.9.38-rc.2", path("prefix/bin"))).toBeUndefined();
+  });
 });

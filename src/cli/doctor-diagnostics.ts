@@ -504,6 +504,11 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
               ok: true,
               detail: "not installed, so sessions are not recorded automatically; turn them on with: agentmemory connect claude-code --with-hooks",
             };
+          case "disabled":
+            return {
+              ok: true,
+              detail: "Claude Code runs no hooks, because its settings turn all of them off (disableAllHooks), so sessions are not recorded automatically",
+            };
           case "ok":
             return { ok: true, detail: `from ${hooks.from}` };
           case "missing":

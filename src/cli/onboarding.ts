@@ -339,6 +339,7 @@ async function wireSelectedAgents(agents: string[]): Promise<void> {
   const wired: string[] = [];
   const manual: { name: string; docs?: string }[] = [];
   const failed: { name: string; reason: string }[] = [];
+  const next: string[] = [];
 
   for (const name of agents) {
     const adapter = resolveAdapter(name);
@@ -361,6 +362,7 @@ async function wireSelectedAgents(agents: string[]): Promise<void> {
       case "installed":
       case "already-wired":
         wired.push(name);
+        if (result.next) next.push(result.next);
         break;
       case "stub":
         manual.push({ name, docs: adapter.docs });
@@ -388,5 +390,6 @@ async function wireSelectedAgents(agents: string[]): Promise<void> {
   if (summary.length === 0) {
     summary.push("No agents were wired.");
   }
+  summary.push(...next);
   p.note(summary.join("\n"), "wire summary");
 }

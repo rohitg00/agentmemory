@@ -35,10 +35,10 @@ export function findPluginRoot(startUrl: string = import.meta.url): string {
 /**
  * Build the merged hooks.json content.
  *
- *   1. Strip every handler in `existing` that runs agentmemory's scripts,
- *      from this install or any other, and an entry only once nothing else is
- *      left in it. This lets us re-install idempotently without leaving stale
- *      references or dropping the user's own handlers.
+ *   1. Strip every handler in `existing` that only runs one of agentmemory's
+ *      scripts, from this install or any other, and an entry only once nothing
+ *      else is left in it. This lets us re-install idempotently without leaving
+ *      stale references or dropping the user's own handlers.
  *   2. Append fresh entries from the bundled Codex manifest with
  *      `${CLAUDE_PLUGIN_ROOT}` rewritten to the absolute plugin path.
  *      Matchers and the other handler fields from the bundled manifest are
@@ -59,7 +59,7 @@ export function buildMergedHooks(
     for (const [event, entries] of Object.entries(existing.hooks)) {
       const kept = entries.flatMap((entry) => {
         const hooks = entry.hooks.filter(
-          (handler) => !isAgentmemoryHandler(handler, scriptsDir),
+          (handler) => agentmemoryScript(handler, scriptsDir) === undefined,
         );
         if (hooks.length === entry.hooks.length) return [entry];
         return hooks.length > 0 ? [{ ...entry, hooks }] : [];
@@ -90,32 +90,39 @@ function withPluginRoot(value: string | undefined, pluginRoot: string): string |
   return value?.replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, () => toCommandPath(pluginRoot));
 }
 
-// A global install, npx's cache and each Node version keep their own copy. Two of them would run every hook twice.
-const PACKAGED_SCRIPTS = "/@agentmemory/agentmemory/plugin/scripts/";
+const NODE = /(?:^|[\\/])node(?:\.exe)?$/i;
+const NODE_COMMAND = /^(?:"([^"]+)"|(\S+))\s+(?:"([^"]+)"|([^"'&|;<>`]+))$/;
+// Early releases wrote the script without quotes, so a space can belong to its path. A path or a flag after the space can't.
+const SECOND_ARGUMENT = /\s(?:[/~.$-]|[A-Za-z]:)/;
 
-function isAgentmemoryHandler(handler: HookHandler, scriptsDir: string): boolean {
-  const parts = [handler.command, ...(Array.isArray(handler.args) ? handler.args : [])];
-  const ours = [normalizePathForCommandMatch(scriptsDir), PACKAGED_SCRIPTS];
-  return parts.some(
-    (part) =>
-      typeof part === "string" &&
-      ours.some((dir) => normalizePathForCommandMatch(part).includes(dir)),
-  );
+// Every release has written node and one script, in the command or as its only argument.
+function nodeScript({ command, args }: HookHandler): string | undefined {
+  if (typeof command !== "string") return undefined;
+  if (Array.isArray(args) && args.length > 0) {
+    return NODE.test(command) && args.length === 1 && typeof args[0] === "string" ? args[0] : undefined;
+  }
+  const [, quotedNode, node = "", quoted, bare] = NODE_COMMAND.exec(command.trim()) ?? [];
+  if (!NODE.test(quotedNode ?? node)) return undefined;
+  return quoted ?? (bare && !SECOND_ARGUMENT.test(bare) ? bare : undefined);
 }
 
-const SCRIPT_PATH = /(?:[A-Za-z]:)?\/[^"']*\/plugin\/scripts\/[\w-]+\.mjs/;
+function withForwardSlashes(path: string): string {
+  return path.replace(/\\/g, "/");
+}
+
+// The agentmemory script a handler runs, from this install or another: a global one, npx's cache, a checkout. Two of them
+// would run every hook twice. A wrapper, or a command that does more, is the user's own and gives undefined.
+function agentmemoryScript(handler: HookHandler, scriptsDir: string): string | undefined {
+  const script = withForwardSlashes(nodeScript(handler) ?? "");
+  const dir = /^(.+)\/[\w-]+\.mjs$/.exec(script)?.[1];
+  return dir === withForwardSlashes(scriptsDir) || dir?.endsWith("/agentmemory/plugin/scripts") ? script : undefined;
+}
 
 /** Every agentmemory hook script a manifest runs, from any install. */
 export function agentmemoryScripts(manifest: HookManifest): string[] {
-  const own = normalizePathForCommandMatch(join(findPluginRoot(), "scripts"));
+  const own = join(findPluginRoot(), "scripts");
   return Object.values(manifest.hooks)
     .flat()
     .flatMap((entry) => entry.hooks ?? [])
-    .flatMap(({ command, args }) => [command, ...(args ?? [])])
-    .flatMap((part) => (typeof part === "string" ? SCRIPT_PATH.exec(normalizePathForCommandMatch(part)) ?? [] : []))
-    .filter((script) => script.startsWith(own) || script.includes("agentmemory"));
-}
-
-function normalizePathForCommandMatch(value: string): string {
-  return value.replace(/\\/g, "/");
+    .flatMap((handler) => agentmemoryScript(handler, own) ?? []);
 }
