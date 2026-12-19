@@ -224,10 +224,33 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
     expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: "status?" }]);
 
+    const { firstPrompt: _forgotten, ...session } = (await kv.get<Record<string, unknown>>(KV.sessions, "sess-marked"))!;
+    await kv.set(KV.sessions, "sess-marked", session);
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: expect.stringContaining("expert code reviewer") }]);
+    await kv.set(KV.sessions, "sess-marked", { ...session, firstPrompt: "status?", firstPromptAt: "2026-04-17T10:02:00.000Z" });
+
     write(marked, line(3, "fix the login redirect"));
     await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
     expect(await kv.get(KV.sessions, "sess-marked")).toMatchObject({ firstPrompt: "status?" });
     expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: "fix the login redirect" }]);
+  });
+
+  it("makes the crystal of a transcript without prompts again when the transcript has grown", async () => {
+    const said = (minute: number, text: string) => JSON.stringify({
+      type: "assistant", uuid: `u${minute}`, sessionId: "sess-silent", timestamp: `2026-04-17T10:0${minute}:00.000Z`, cwd: tmpRoot,
+      message: { role: "assistant", content: [{ type: "text", text }] },
+    });
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const lines = [said(1, "Started the build.")];
+    for (const next of ["The build passed.", "Deployed it."]) {
+      lines.push(said(lines.length + 1, next));
+      writeFileSync(join(tmpRoot, "sess-silent.jsonl"), lines.join("\n") + "\n");
+      await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+      expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-silent", narrative: expect.stringContaining(next) }]);
+    }
   });
 
   it("makes the crystal from its transcript, without a prompt that is forgotten while the import runs", async () => {

@@ -192,10 +192,12 @@ async function deriveCrystalAndLessons(
 
   try {
     const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId);
+    // A subagent's transcript has the id of its session, but nobody typed a prompt in it. A crystal that tells the session's keeps it.
+    const session = firstPrompt ? null : await kv.get<Session>(KV.sessions, sessionId);
+    const sessionPrompt = existingCrystal?.narrative === session?.firstPrompt ? session?.firstPrompt : undefined;
     const crystal: Crystal = {
       id: crystalId,
-      // The transcript of a subagent has the id of its session, but nobody typed a prompt in it, so it does not rename the crystal.
-      narrative: (!firstPrompt && existingCrystal?.narrative) || narrativePreview || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
+      narrative: sessionPrompt || narrativePreview || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
       keyOutcomes: Array.from(tools).slice(0, 8),
       filesAffected: Array.from(files).slice(0, 20),
       lessons: lessonIds,
