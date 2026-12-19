@@ -3798,7 +3798,10 @@
                 "type": "object",
                 "properties": {
                   "memoryId": {},
-                  "observationIds": {},
+                  "observationIds": {
+                    "type": "array",
+                    "items": {}
+                  },
                   "sessionId": {}
                 },
                 "anyOf": [
