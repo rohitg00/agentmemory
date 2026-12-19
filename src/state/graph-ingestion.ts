@@ -8,6 +8,8 @@ import { withoutGraphRecovery } from "./graph-consistency.js";
 export interface GraphIngestionOptions {
   mode?: "merge" | "skip" | "lww";
   replace?: boolean;
+  /** Only for a local extraction, never for an imported archive or peer record. */
+  localExtraction?: boolean;
 }
 
 const TOP_N = 500;
@@ -38,9 +40,14 @@ export function validateGraphRecords(nodes: unknown, edges: unknown): void {
   }
 }
 
-function bounded<T extends GraphNode | GraphEdge>(record: T): T {
+function bounded<T extends GraphNode | GraphEdge>(record: T, localExtraction: boolean): T {
   const ids = Array.isArray(record.sourceObservationIds) ? record.sourceObservationIds : [];
-  return { ...record, sourceObservationIds: [...new Set(ids)].slice(-32) };
+  const row = { ...record, sourceObservationIds: [...new Set(ids)].slice(-32) };
+  if (!localExtraction || ids.length > 32) {
+    delete row.sourceIdsComplete;
+    delete row.sourceIdsWitness;
+  }
+  return row;
 }
 
 function changeCount(counts: Record<string, number>, type: string, amount: number): void {
@@ -134,7 +141,7 @@ export async function persistGraphRecords(
             result[`${count}Skipped`] += 1;
             continue;
           }
-          const row = bounded(incoming);
+          const row = bounded(incoming, options.localExtraction === true);
           if (old && JSON.stringify(old) === JSON.stringify(row)) {
             // Still reconcile old imports whose raw row predates the indexes.
             const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(row)));
