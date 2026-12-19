@@ -379,6 +379,23 @@ describe("selective mem::forget", () => {
     expect(await kv.get(KV.sessions, "first")).toBeNull();
   });
 
+  it("skips colliding existing observations while restoring unrelated records", async () => {
+    const { kv, sdk } = await fixture();
+    registerExportImportFunction(sdk as never, kv);
+    await kv.set(KV.sessions, "other", { id: "other", observationCount: 2 });
+    await kv.set(KV.observations("other"), "a", { id: "a", sessionId: "other" });
+    const archive = { version: "0.3.0", exportedAt: createdAt, sessions: [], summaries: [],
+      observations: { s: [{ id: "a", sessionId: "s" }], other: [{ id: "a", sessionId: "other" }] },
+      memories: [{ id: "extra", title: "Recovered", content: "example", type: "pattern",
+        sessionIds: [], files: [], concepts: [], createdAt, updatedAt: createdAt }] };
+    const restore = () => sdk.trigger("mem::import", { strategy: "skip", exportData: archive });
+    expect(await restore()).toMatchObject({ success: true, observations: 0, memories: 1 });
+    expect(await kv.get(KV.memories, "extra")).toMatchObject({ title: "Recovered" });
+    await kv.delete(KV.observations("other"), "a");
+    expect(await restore()).toMatchObject({ success: false });
+    expect(await kv.get(KV.observations("other"), "a")).toBeNull();
+  });
+
   it("keeps verified provenance when merging an unchanged backup so forget removes the graph", async () => {
     const { kv, sdk, forget } = await fixture();
     registerExportImportFunction(sdk as never, kv);
