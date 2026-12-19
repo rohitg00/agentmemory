@@ -1,3 +1,4 @@
+import { persistGraphRecords } from "../state/graph-ingestion.js";
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { queryGraphIndex } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
@@ -461,6 +462,7 @@ export async function persistGraphDelta(
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
   return withKeyedLock("graph:persist", async () => {
+    await rejectForgottenSources(kv, [...nodes, ...edges]);
     const snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
     const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
     const capturedAt = new Date().toISOString();
@@ -1016,5 +1018,80 @@ export function registerGraphFunction(
       message: "The active graph is empty. Previous graph storage is retained; this operation does not reclaim disk space.",
       tookMs,
     };
+  });
+}
+
+export async function rejectForgottenSources(kv: StateKV, rows: (GraphNode | GraphEdge)[]) {
+  const ids = new Set(rows.flatMap(row => row.sourceObservationIds ?? []));
+  for (const id of ids) {
+    if (await kv.get(KV.forgottenObservations, id)) {
+      throw new Error("Graph input includes a forgotten observation; retry with remaining sources");
+    }
+  }
+}
+
+export async function detachForgottenSources(state: StateKV, removed: Set<string>) {
+  await withKeyedLock("graph:persist", async () => {
+    const kv = await pinGraphState(state);
+    for (const id of removed) await kv.set(KV.forgottenObservations, id, { deleted: true });
+    const snapshot = await readSnapshotStrict(kv);
+    const [nodes, edges, history] = await Promise.all(
+      [
+        collectAll<GraphNode>(kv, KV.graphNodes),
+        collectAll<GraphEdge>(kv, KV.graphEdges),
+        collectAll<GraphEdge>(kv, KV.graphEdgeHistory),
+      ]
+    );
+    const touches = (row: GraphNode | GraphEdge) => row.sourceObservationIds?.some(id => removed.has(id));
+    const remaining = (row: GraphNode | GraphEdge) => row.sourceObservationIds.filter(id => !removed.has(id));
+    const exclusive = (row: GraphNode | GraphEdge) => touches(row) && !remaining(row).length;
+    const endpoints = new Set();
+    for (const edge of [...edges, ...history]) {
+      if (!exclusive(edge)) {
+        endpoints.add(edge.sourceNodeId);
+        endpoints.add(edge.targetNodeId);
+      }
+    }
+    // Preserve endpoints even when the last direct observation disappeared.
+    const dropNode = (row: GraphNode | GraphEdge) => exclusive(row) && !endpoints.has(row.id);
+    const lostEdges = new Set(edges.filter(exclusive).map(row => row.id));
+    const trimmed = <T extends GraphNode | GraphEdge>(row: T): T => {
+      const copy = { ...row };
+      if (touches(row)) copy.sourceObservationIds = remaining(row);
+      if ("supersededBy" in copy && copy.supersededBy && lostEdges.has(copy.supersededBy)) delete copy.supersededBy;
+      return copy;
+    };
+    const changes = <T extends GraphNode | GraphEdge>(rows: T[], drop: (row: T) => boolean) => rows
+      .filter(row => touches(row) || ("supersededBy" in row && row.supersededBy && lostEdges.has(row.supersededBy)))
+      .map(row => drop(row) ? { ...row, stale: true } : trimmed(row));
+    const ns = changes(nodes, dropNode), es = changes(edges, exclusive);
+    if ([...ns, ...es].some(row => (row.sourceObservationIds?.length ?? 0) > 32)) {
+      throw new Error("Refusing to truncate graph provenance");
+    }
+    if (ns.length || es.length) {
+      // Native writes maintain name, key, membership, degree and retrieval indexes.
+      const r = await persistGraphRecords(kv, ns, es);
+      if (r.nodesSkipped || r.edgesSkipped) throw new Error("Graph cleanup skipped records");
+    }
+    for (const edge of history) {
+      if (exclusive(edge)) await kv.delete(KV.graphEdgeHistory, edge.id);
+      else if (touches(edge) || (edge.supersededBy && lostEdges.has(edge.supersededBy))) {
+        await kv.set(KV.graphEdgeHistory, edge.id, trimmed(edge));
+      }
+    }
+    for (const id of lostEdges) await kv.delete(KV.graphEdges, id);
+    for (const node of nodes.filter(dropNode)) {
+      await kv.delete(KV.graphNodeDegree, node.id);
+      await kv.delete(KV.graphNodes, node.id);
+    }
+    if (snapshot || ns.length || es.length) {
+      const [afterNodes, afterEdges] = await Promise.all(
+        [collectAll<GraphNode>(kv, KV.graphNodes), collectAll<GraphEdge>(kv, KV.graphEdges)]
+      );
+      if (afterNodes.some(touches) || afterEdges.some(touches)) throw new Error("Incomplete source removal");
+      const next = buildSnapshotFromArrays(afterNodes, afterEdges);
+      if (snapshot?.resetAt) next.resetAt = snapshot.resetAt;
+      await kv.set(KV.graphSnapshot, "current", next);
+    }
   });
 }
