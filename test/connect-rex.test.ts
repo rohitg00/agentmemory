@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+
+const { log, outro } = vi.hoisted(() => ({
+  log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn(), message: vi.fn(), step: vi.fn() },
+  outro: vi.fn(),
+}));
+vi.mock("@clack/prompts", () => ({ log, outro, intro: vi.fn(), note: vi.fn() }));
 
 const options = { dryRun: false, force: false };
 const bundled = () => readFileSync("integrations/rex/agentmemory/init.lua", "utf8");
@@ -12,14 +18,30 @@ describe("connect: rex", () => {
   const plugin = () => join(dirname(config), "agentmemory", "init.lua");
   const read = () => readFileSync(config, "utf8");
   const write = (text: string) => { mkdirSync(dirname(config), { recursive: true }); writeFileSync(config, text); };
+  const fakeRex = (replies: { version?: string; reload?: string; actions?: string }) => {
+    mkdirSync(join(home, "bin"));
+    const reply = (text = "exit 1") => (text.startsWith("{") ? `echo '${text}'` : text);
+    writeFileSync(join(home, "bin", "rex"), `#!/bin/sh
+echo "$@" >> "${home}/calls"
+case "$1" in
+  version) ${reply(replies.version)} ;;
+  config) ${reply(replies.reload)} ;;
+  actions) ${reply(replies.actions)} ;;
+esac
+`);
+    chmodSync(join(home, "bin", "rex"), 0o755);
+  };
+  const rexCalls = () => (existsSync(join(home, "calls")) ? readFileSync(join(home, "calls"), "utf8").trim().split("\n") : []);
 
   beforeEach(async () => {
     home = mkdtempSync(join(tmpdir(), "am-rex-")); vi.resetModules();
     vi.stubEnv("HOME", home); vi.stubEnv("USERPROFILE", home); vi.stubEnv("APPDATA", join(home, "AppData"));
     vi.stubEnv("XDG_CONFIG_HOME", ""); vi.stubEnv("REX_CONFIG", ""); vi.stubEnv("REX_BLOCK", "");
+    // Keeps the tests away from a Rex that runs on this machine.
+    vi.stubEnv("PATH", join(home, "bin"));
     config = (await import("../src/cli/connect/rex.js")).rexConfigPath();
   });
-  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
+  afterEach(() => { vi.clearAllMocks(); vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
 
   it("detects a Rex config folder or a Rex terminal", async () => {
     const { adapter } = await import("../src/cli/connect/rex.js");
@@ -114,6 +136,65 @@ describe("connect: rex", () => {
     const { adapter } = await import("../src/cli/connect/rex.js");
     expect((await adapter.install({ ...options, dryRun: true })).kind).toBe("installed");
     expect(existsSync(dirname(config))).toBe(false);
+  });
+
+  const LOADED = {
+    version: '{"rex_version":"1.0.1"}',
+    reload: '{"generation":2,"diagnostics":[]}',
+    actions: '{"actions":[{"name":"agentmemory_status"}]}',
+  };
+
+  it.skipIf(process.platform === "win32")("makes a running Rex load the plugin, and says so last", async () => {
+    fakeRex(LOADED); write("");
+    const { runConnect } = await import("../src/cli/connect/index.js");
+    for (let run = 1; run <= 2; run++) {
+      await runConnect(["rex"]);
+      expect(outro).toHaveBeenLastCalledWith("Rex loaded the plugin. To use it, open Rex's command palette and type agentmemory.");
+      expect(rexCalls().filter((call) => call.startsWith("config reload"))).toHaveLength(run);
+    }
+    expect(rexCalls().every((call) => call.endsWith("--autostart=false"))).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    ["no Rex server runs", { ...LOADED, reload: "exit 4" }],
+    ["the config has an error", { ...LOADED, reload: `echo '{"diagnostics":[{"severity":"error"}]}'; exit 1` }],
+    ["Rex doesn't list the actions", { ...LOADED, actions: '{"actions":[]}' }],
+  ])("asks for a reload when %s", async (_, replies) => {
+    fakeRex(replies); write("");
+    const { runConnect } = await import("../src/cli/connect/index.js");
+    await runConnect(["rex"]);
+    expect(outro).toHaveBeenLastCalledWith("In a Rex terminal, run `rex config reload`. Then open Rex's command palette and type agentmemory.");
+  });
+
+  it("asks for a reload when rex isn't on PATH", async () => {
+    const { adapter } = await import("../src/cli/connect/rex.js");
+    expect(await adapter.install(options)).toMatchObject({ next: expect.stringContaining("rex config reload") });
+  });
+
+  it.skipIf(process.platform === "win32")("never sends a command to another tool called rex", async () => {
+    fakeRex({ ...LOADED, version: "echo 'No Rexfile found.'" });
+    const { adapter } = await import("../src/cli/connect/rex.js");
+    expect(await adapter.install(options)).toMatchObject({ next: expect.stringContaining("rex config reload") });
+    expect(rexCalls()).toEqual(["version --json --autostart=false"]);
+  });
+
+  it.skipIf(process.platform === "win32")("leaves a running Rex alone in a dry run", async () => {
+    fakeRex(LOADED);
+    const { adapter } = await import("../src/cli/connect/rex.js");
+    await adapter.install({ ...options, dryRun: true });
+    await adapter.install(options);
+    const calls = rexCalls().length;
+    await adapter.install({ ...options, dryRun: true });
+    expect(rexCalls()).toHaveLength(calls);
+  });
+
+  it.skipIf(process.platform === "win32")("still tells you to restart the agents wired with it", async () => {
+    fakeRex(LOADED);
+    write(""); mkdirSync(join(home, ".claude"));
+    const { runConnect } = await import("../src/cli/connect/index.js");
+    await runConnect(["--all", "--no-guidelines"]);
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining("open Rex's command palette"));
+    expect(outro).toHaveBeenLastCalledWith(expect.stringContaining("Restart any wired agent"));
   });
 
   it("follows REX_CONFIG", async () => {
