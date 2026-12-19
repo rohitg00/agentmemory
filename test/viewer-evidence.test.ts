@@ -10,7 +10,7 @@ const names = [
   "esc", "copyBtn", "shortId", "entityHref", "entityLink", "idChip", "idKind", "anyIdLink",
   "apiBase", "shellArg", "curlGet", "tabNeeds", "crystalDetail", "resolveActionLinks",
   "graphTypeVisible", "graphNodeVisible", "graphNeighborhood", "graphBounds", "fitGraph",
-  "sessionId", "sessionDisplayName", "shortSessionId", "sessionPreview", "promptDetailHtml", "truncate", "summaryText", "sessionRowHtml", "sessionDuration",
+  "sessionId", "sessionDisplayName", "shortSessionId", "stripPastedBanner", "sessionPreview", "promptDetailHtml", "truncate", "summaryText", "sessionRowHtml", "sessionDuration",
   "replayHeadingHtml", "replayPickerHtml", "replayIcon", "replayMatches", "replayRowHtml", "renderReplayResults", "replayEventLabel",
   "setViewHtml", "fmtNum", "absTime", "formatTime", "timeAgo", "replayPosition", "replayTrack", "replayDetailHtml",
   "selectReplaySession", "stopReplayTimer",
@@ -111,6 +111,17 @@ describe("viewer evidence navigation", () => {
     expect(ui.replayPosition({ events: [{}], totalDurationMs: 0 }, 0)).toBe(0);
   });
 
+  it("normalizes the recorded prompt before shortening the timeline and slider label", () => {
+    const { ui } = viewer();
+    const body = '<task-notification><output-file>' + "logs/".repeat(40) + '</output-file><summary>Tests & lint passed</summary></task-notification>';
+    const event = { kind: "prompt", label: body.slice(0, 79) + "…", body, offsetMs: 0 };
+    expect(ui.replayEventLabel(event)).toBe("Tests & lint passed");
+    expect(ui.replayTrack({ events: [event] }, 0, 0)).toContain('aria-valuetext="Tests &amp; lint passed"');
+    expect(ui.replayEventLabel({ ...event, body: "x".repeat(120) })).toBe("x".repeat(79) + "…");
+    expect(ui.replayEventLabel({ kind: "prompt", label: "[Image #1] Check logs" })).toBe("Check logs");
+    expect(ui.replayEventLabel({ ...event, kind: "response" })).toBe(event.label);
+  });
+
   it("links to a session outside the loaded page and lets the user change it", async () => {
     const { ui, apiGet, state, setRouteEntity } = viewer();
     const id = 'old<&"/id';
@@ -201,6 +212,8 @@ describe("viewer evidence navigation", () => {
     expect(ui.sessionPreview({ firstPrompt: block + 'Review ________ next' })).toBe("Review ________ next");
     expect(ui.sessionPreview({ firstPrompt: block + banner + ' in code' })).toBe(banner + " in code");
     expect(ui.sessionPreview({ firstPrompt: banner })).toBe(banner);
+    const plain = "Review " + "__ ".repeat(4000) + "the changelog";
+    expect(ui.sessionPreview({ firstPrompt: block + plain })).toBe(plain);
   });
 
   it("ignores a late recording when the same session was reopened", async () => {

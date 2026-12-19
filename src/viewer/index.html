@@ -1008,7 +1008,7 @@
     #replay-import summary { color: var(--ink-muted); font-size: 13px; }
     .replay-picker { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
     .replay-search { color: var(--ink-muted); gap: 12px; padding-inline: 20px; }
-    .replay-search:focus-within { box-shadow: inset 0 0 0 2px var(--accent); border-radius: 11px 11px 0 0; }
+    .replay-search:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 11px 11px 0 0; }
     .replay-search > svg { width: 18px; height: 18px; flex-shrink: 0; }
     #replay-search { flex: 1; min-width: 0; min-height: 48px; border: none; color: var(--ink); font: inherit; background: transparent; }
     #replay-search:focus { outline: none !important; }
@@ -2209,6 +2209,15 @@
       var name = sessionDisplayName(s);
       return id ? name + ' (' + id + ')' : name + ' (missing id)';
     }
+    function stripPastedBanner(text) {
+      var start = text.length;
+      while (start && /[_/\\| .-]/.test(text[start - 1])) start--;
+      var marker = start === 0 && text.startsWith('__') ? 0 : text.indexOf(' __', start);
+      if (marker < 0) return text;
+      var suffix = text.slice(marker).trimStart();
+      return suffix.length >= 12 && /[/\\|]/.test(suffix) ? text.slice(0, marker) : text;
+    }
+
     function sessionPreview(s) {
       var prompt = String(s.firstPrompt || '').replace(/\s+/g, ' ').trim();
       var summary = String(summaryText(s.summary)).replace(/\s+/g, ' ').trim();
@@ -2220,7 +2229,7 @@
       }
       if (/^<pasted_content(?:\s|>)/i.test(text)) {
         var pasted = text.replace(/^<pasted_content\b[^>]*(?:>|$)/i, '').split(/<\/pasted_content>/i);
-        text = (pasted[1] || '').trim() || pasted[0].replace(/(?:^|\s)__(?=.{10,}$)[_ .-]*[/\\|][_/\\| .-]*$/, '').trim();
+        text = (pasted[1] || '').trim() || stripPastedBanner(pasted[0]).trim();
         return text || summary || 'Pasted text';
       }
       return text || summary || (prompt ? 'Image attachment' : '');
@@ -6500,6 +6509,7 @@
       html += '<span>· started ' + relTime(s.startedAt) + '</span>' + sessionCloseBtn() + '</div>';
       var prompt = s.firstPrompt || summaryText(s.summary) || '';
       html += prompt ? promptDetailHtml(s, 'mem-detail-content ses-prompt') : '<div class="mem-detail-content ses-prompt none">No first prompt was recorded for this session.</div>';
+      if (s.firstPrompt && s.firstPrompt.length === 200) html += '<div class="ses-foot">Preview limited to the first 200 characters. Open Replay to check the recording.</div>';
 
       html += '<div class="mem-actions">';
       html += copyBtn(id, 'session id').replace('>copy<', '>copy id<');
@@ -9797,7 +9807,6 @@
       var query = r.search.trim().toLowerCase();
       var rows = sessions.filter(function(s) { return replayMatches(s, query); });
       var visible = rows.slice(0, r.page * REPLAY_PAGE_SIZE);
-      var activeId = document.activeElement && document.activeElement.getAttribute('data-session-id');
       document.getElementById('replay-count').textContent = (query ? fmtNum(rows.length) + ' of ' : '') + fmtNum(sessions.length) + ' loaded';
       document.querySelector('[data-action="replay-clear"]').hidden = !r.search;
       var html = visible.map(replayRowHtml).join('');
@@ -9806,10 +9815,6 @@
         html += '<button type="button" class="replay-more" data-action="replay-more">Show ' + Math.min(REPLAY_PAGE_SIZE, rows.length - visible.length) + ' more' + replayIcon('M5 8l5 5 5-5') + '</button>';
       }
       setViewHtml(results, html);
-      if (activeId) {
-        var active = results.querySelector('[data-session-id="' + CSS.escape(activeId) + '"]');
-        if (active) active.focus({ preventScroll: true });
-      }
     }
 
     function bindReplayPicker(sessions) {
@@ -9838,7 +9843,9 @@
     }
 
     function replayEventLabel(event) {
-      return event.kind === 'prompt' ? sessionPreview({ firstPrompt: event.label }) : event.label;
+      if (event.kind !== 'prompt') return event.label;
+      var text = sessionPreview({ firstPrompt: event.body || event.label });
+      return text.length > 80 ? text.slice(0, 79) + '…' : text;
     }
 
     function replayPosition(timeline, i) {
@@ -9883,6 +9890,7 @@
       var headingFocused = document.activeElement && document.activeElement.id === 'replay-current';
       var focusAction = document.activeElement && el.contains(document.activeElement) ? document.activeElement.getAttribute('data-action') : '';
       var focusKey = focusAction ? (document.activeElement.getAttribute('data-speed') || document.activeElement.getAttribute('data-dir') || '') : '';
+      var focusedSessionId = focusAction === 'replay-select' ? document.activeElement.getAttribute('data-session-id') : '';
       var sessions = r.selectedId ? null : replaySessions();
       var html = '';
       if (!r.selectedId) {
@@ -9933,7 +9941,13 @@
         html += '<p class="replay-keys"><kbd>Space</kbd> Play or pause &nbsp; <kbd>&larr;</kbd> <kbd>&rarr;</kbd> Step through events</p>';
       }
       setViewHtml(el, html);
-      if (!r.selectedId && sessions.length) bindReplayPicker(sessions);
+      if (!r.selectedId && sessions.length) {
+        bindReplayPicker(sessions);
+        if (focusedSessionId) {
+          var row = el.querySelector('.replay-row[data-session-id="' + CSS.escape(focusedSessionId) + '"]');
+          if (row && row !== document.activeElement) row.focus({ preventScroll: true });
+        }
+      }
       restoreSearchFocus(focus);
       if (headingFocused && r.selectedId) document.getElementById('replay-current').focus({ preventScroll: true });
       var imp = document.getElementById('replay-import-path');
