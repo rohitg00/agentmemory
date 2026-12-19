@@ -103,6 +103,19 @@ function isAgentmemoryHandler(handler: HookHandler, scriptsDir: string): boolean
   );
 }
 
+const SCRIPT_PATH = /(?:[A-Za-z]:)?\/[^"']*\/plugin\/scripts\/[\w-]+\.mjs/;
+
+/** Every agentmemory hook script a manifest runs, from any install. */
+export function agentmemoryScripts(manifest: HookManifest): string[] {
+  const own = normalizePathForCommandMatch(join(findPluginRoot(), "scripts"));
+  return Object.values(manifest.hooks)
+    .flat()
+    .flatMap((entry) => entry.hooks ?? [])
+    .flatMap(({ command, args }) => [command, ...(args ?? [])])
+    .flatMap((part) => (typeof part === "string" ? SCRIPT_PATH.exec(normalizePathForCommandMatch(part)) ?? [] : []))
+    .filter((script) => script.startsWith(own) || script.includes("agentmemory"));
+}
+
 function normalizePathForCommandMatch(value: string): string {
   return value.replace(/\\/g, "/");
 }

@@ -196,7 +196,7 @@ export async function runOnboarding(): Promise<OnboardingResult> {
   const providerPicked = await p.select<string>({
     message: "Which LLM provider should agentmemory use for compress/consolidate?",
     options: PROVIDERS.map(({ value, label }) => ({ value, label })),
-    initialValue: "anthropic",
+    initialValue: "skip",
   });
   if (p.isCancel(providerPicked)) {
     p.cancel("Setup cancelled. Re-run any time with: agentmemory --reset");

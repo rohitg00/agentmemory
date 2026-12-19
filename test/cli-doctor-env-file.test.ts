@@ -9,7 +9,7 @@ let home: string;
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "doctor-env-file-"));
   mkdirSync(join(home, ".agentmemory"));
-  writeFileSync(join(home, ".agentmemory", ".env"), "# no provider key here\n");
+  writeFileSync(join(home, ".agentmemory", ".env"), "AGENTMEMORY_LLM_PROVIDER=anthropic\n");
   writeFileSync(join(home, "custom.env"), "AGENTMEMORY_LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=sk-ant-real-key-value\n");
 });
 
@@ -56,7 +56,7 @@ it("never shows the Fix/Skip prompt when CI is set", async () => {
   expect(output).toContain("agentmemory doctor --all");
 });
 
-it("reports no provider key when only the default env file is read", async () => {
+it("reports a chosen provider without its key when only the default env file is read", async () => {
   const output = await doctorDryRun({});
   expect(output).toContain("Dry-run complete");
   expect(output).toContain("[no-llm-provider-key]");

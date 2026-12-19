@@ -9,9 +9,7 @@ import {
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
-  readlinkSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -97,6 +95,7 @@ import { getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue
 import { III_PINNED_VERSION, VERSION } from "./version.js";
 import { getAllTools, ESSENTIAL_TOOLS } from "./mcp/tools-registry.js";
 import { knownAgents } from "./cli/connect/index.js";
+import { claudeHooks, installClaudeHooks } from "./cli/connect/claude-code.js";
 
 const ALL_TOOLS_COUNT = getAllTools().length;
 const CORE_TOOLS_COUNT = getAllTools().filter((t) => ESSENTIAL_TOOLS.has(t.name)).length;
@@ -2106,69 +2105,29 @@ async function runStatus() {
   }
 }
 
-type DoctorCheck = { name: string; ok: boolean; hint?: string };
+type DoctorCheck = { name: string; state: "ok" | "problem" | "off"; hint?: string };
 
 function formatChecks(checks: DoctorCheck[]): string {
-  return checks
-    .map((c) => `${c.ok ? pc.green("✓") : pc.red("✗")} ${c.name}${c.hint ? `\n   ${c.hint}` : ""}`)
-    .join("\n");
+  const marks = { ok: pc.green("✓"), problem: pc.red("✗"), off: pc.dim("○") };
+  const lines = (list: DoctorCheck[]) => list.map((c) => `${marks[c.state]} ${c.name}${c.hint ? `\n   ${c.hint}` : ""}`);
+  const off = checks.filter((c) => c.state === "off");
+  return [
+    ...lines(checks.filter((c) => c.state !== "off")),
+    ...(off.length > 0 ? ["", "Optional, and off:", ...lines(off)] : []),
+  ].join("\n");
 }
 
-type CCHooksCheck =
-  | { state: "loaded"; manifestPath?: string }
-  | { state: "not-loaded" }
-  | { state: "no-debug-log" }
-  | { state: "no-cc-dir" };
-
-function findLatestDebugLog(debugDir: string): string | undefined {
-  const latestLink = join(debugDir, "latest");
-  try {
-    if (existsSync(latestLink)) {
-      const target = readlinkSync(latestLink);
-      const resolved = target.startsWith("/") ? target : join(debugDir, target);
-      if (existsSync(resolved)) return resolved;
-    }
-  } catch {}
-
-  try {
-    const newest = readdirSync(debugDir)
-      .filter((f) => f.endsWith(".txt"))
-      .map((f) => ({ f, m: statSync(join(debugDir, f)).mtimeMs }))
-      .sort((a, b) => b.m - a.m)[0];
-    if (newest) return join(debugDir, newest.f);
-  } catch {}
-
-  return undefined;
-}
-
-function checkClaudeCodeHooks(): CCHooksCheck {
-  const debugDir = join(homedir(), ".claude", "debug");
-  if (!existsSync(debugDir)) return { state: "no-cc-dir" };
-
-  const logPath = findLatestDebugLog(debugDir);
-  if (!logPath) return { state: "no-debug-log" };
-
-  let content: string;
-  try {
-    content = readFileSync(logPath, "utf8");
-  } catch {
-    return { state: "no-debug-log" };
-  }
-
-  const match = content.match(
-    /Loaded hooks from standard location for plugin agentmemory:\s*(\S+)/
-  );
-  if (match) return { state: "loaded", manifestPath: match[1] };
-  if (content.includes("Loading hooks from plugin: agentmemory")) return { state: "loaded" };
-  return { state: "not-loaded" };
+function checksTitle(checks: DoctorCheck[]): string {
+  const problems = checks.filter((c) => c.state === "problem").length;
+  return `server: ${problems === 0 ? "no problems" : `${problems} problem${problems === 1 ? "" : "s"}`}`;
 }
 
 // ---------------------------------------------------------------------------
 // Doctor v2 — interactive fixer.
 //
-// The legacy passive check-list (server reachable, flags, knowledge-graph,
-// Claude Code hooks) still runs first as an informational summary because
-// those checks need a live engine and don't have a one-shot inline fix.
+// The passive check-list (server reachable, flags, knowledge graph) runs
+// first as an informational summary because those checks need a live engine
+// and don't have a one-shot inline fix.
 // Then we drive the new diagnostic catalog (see src/cli/doctor-diagnostics.ts)
 // which prompts Fix/Skip/More/Quit per failing check, applies the fix
 // inline, and re-checks only the affected diagnostic.
@@ -2394,6 +2353,13 @@ function buildDoctorEffects(): DoctorEffects {
       clearEnginePidfile();
       clearEngineState();
     },
+    claudeHooks,
+    installClaudeHooks: async () => {
+      const result = installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+      return result.kind === "skipped"
+        ? { ok: false, message: result.reason }
+        : { ok: true, message: "Claude Code runs one set of agentmemory hooks. Restart it to load them." };
+    },
   };
 }
 
@@ -2404,7 +2370,7 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
   const serverUp = await isEngineRunning();
   checks.push({
     name: "Server reachable",
-    ok: serverUp,
+    state: serverUp ? "ok" : "problem",
     hint: serverUp
       ? undefined
       : `Start with: npx -y @agentmemory/agentmemory@latest (tried ${base})`,
@@ -2417,87 +2383,48 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
     apiFetch<any>(base, "graph/stats", 3000),
   ]);
 
-  const hasLlm = flags?.provider === "llm";
-  const hasEmbed = embeddingStatusLabel(flags?.embeddingProvider) !== null;
-  const graphNodeCount = graph?.available === false ? null : graph?.totalNodes ?? graph?.nodes ?? graph?.nodeCount ?? null;
-  const graphHas = typeof graphNodeCount === "number" && graphNodeCount > 0;
+  const healthy = health?.status === "healthy";
+  checks.push({
+    name: "Health status",
+    state: healthy ? "ok" : "problem",
+    hint: healthy ? undefined : `Status: ${health?.status || "unknown"}`,
+  });
 
-  checks.push(
-    {
-      name: "Health status",
-      ok: health?.status === "healthy",
-      hint:
-        health?.status === "healthy"
-          ? undefined
-          : `Status: ${health?.status || "unknown"}`,
-    },
-    {
-      name: "LLM provider",
-      ok: hasLlm,
-      hint: hasLlm
-        ? undefined
-        : typeof flags?.providerHint === "string"
-          ? flags.providerHint
-          : "set AGENTMEMORY_LLM_PROVIDER and that provider's key (for example ANTHROPIC_API_KEY) in ~/.agentmemory/.env",
-    },
-    {
-      name: "Embedding provider",
-      ok: hasEmbed,
-      hint: hasEmbed
-        ? undefined
-        : typeof flags?.embeddingHint === "string"
-          ? flags.embeddingHint
-          : "Running BM25-only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini or openrouter with that provider's key",
-    },
-  );
-
-  for (const f of (flags?.flags || []) as {
-    label: string;
-    enabled: boolean;
-    enableHow: string;
-  }[]) {
+  const nodes = graph?.available === false ? null : graph?.totalNodes ?? graph?.nodes ?? graph?.nodeCount ?? null;
+  if (typeof nodes !== "number") {
     checks.push({
-      name: f.label,
-      ok: f.enabled,
-      hint: f.enabled ? undefined : f.enableHow,
+      name: "Knowledge graph",
+      state: "problem",
+      hint: `Its counts are unavailable. Run ${cliInvocation()} graph-index status.`,
+    });
+  } else {
+    checks.push({
+      name: "Knowledge graph",
+      state: "ok",
+      hint: nodes === 0 ? "Empty. Files and concepts are added when a session ends." : undefined,
     });
   }
 
-  const cc = checkClaudeCodeHooks();
-  const ccCheck = (() => {
-    switch (cc.state) {
-      case "loaded":
-        return {
-          ok: true,
-          hint: cc.manifestPath ? `manifest: ${cc.manifestPath}` : undefined,
-        };
-      case "not-loaded":
-        return {
-          ok: false,
-          hint:
-            "Plugin enabled but hooks not loaded by Claude Code. Try: /plugin uninstall agentmemory@agentmemory && /plugin install agentmemory@agentmemory, then restart the session.",
-        };
-      case "no-debug-log":
-        return {
-          ok: false,
-          hint:
-            'Cannot verify — no Claude Code debug log found. Run once with `claude --debug -p "x"`, then re-run doctor.',
-        };
-      case "no-cc-dir":
-        return undefined;
-    }
-  })();
-  if (ccCheck) checks.push({ name: "Claude Code plugin hooks registered", ...ccCheck });
+  const optional = (name: string, on: boolean, how: string) =>
+    checks.push({ name, state: on ? "ok" : "off", hint: on ? undefined : how });
 
-  checks.push({
-    name: "Knowledge graph populated",
-    ok: graphHas,
-    hint: graphHas
-      ? undefined
-      : graphNodeCount === null
-        ? `Graph counts are unavailable. Run ${cliInvocation()} graph-index status.`
-        : "Graph is empty. Run a session with GRAPH_EXTRACTION_ENABLED=true.",
-  });
+  optional(
+    "LLM provider",
+    flags?.provider === "llm",
+    typeof flags?.providerHint === "string"
+      ? flags.providerHint
+      : "Set AGENTMEMORY_LLM_PROVIDER and that provider's key (for example ANTHROPIC_API_KEY) in ~/.agentmemory/.env",
+  );
+  optional(
+    "Embedding provider",
+    embeddingStatusLabel(flags?.embeddingProvider) !== null,
+    typeof flags?.embeddingHint === "string"
+      ? flags.embeddingHint
+      : "Search matches words only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini or openrouter with that provider's key",
+  );
+  for (const f of (flags?.flags || []) as { label: string; enabled: boolean; enableHow: string }[]) {
+    optional(f.label, f.enabled, f.enableHow);
+  }
 
   return checks;
 }
@@ -2548,8 +2475,7 @@ async function runDoctor() {
 
   // Passive server checks (informational).
   const passive = await passiveServerChecks();
-  const passivePassed = passive.filter((c) => c.ok).length;
-  p.note(formatChecks(passive), `server: ${passivePassed}/${passive.length} passing`);
+  p.note(formatChecks(passive), checksTitle(passive));
 
   // Doctor v2 interactive catalog.
   const ctx = buildDoctorContext();

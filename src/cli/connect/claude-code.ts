@@ -18,6 +18,7 @@ import {
   writeJsonAtomic,
 } from "./util.js";
 import {
+  agentmemoryScripts,
   buildMergedHooks,
   findPluginRoot,
   type HookManifest,
@@ -158,7 +159,32 @@ function runClaudeHooks(opts: ConnectOptions, suffix: string): HookState | undef
   return hookState(hookResult);
 }
 
-function installClaudeHooks(opts: ConnectOptions): ConnectResult {
+type ClaudeSettings = {
+  hooks?: HookManifest["hooks"];
+  enabledPlugins?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+
+export type ClaudeHooks =
+  | { state: "no-claude" | "off" }
+  | { state: "ok" | "missing"; from: string }
+  | { state: "doubled"; from: string[]; plugin: boolean };
+
+/** Where Claude Code runs agentmemory's hooks from: the plugin, or the installs that its settings name. */
+export function claudeHooks(): ClaudeHooks {
+  const { dir, settings } = claudeConfigPaths();
+  if (!existsSync(dir)) return { state: "no-claude" };
+  const { hooks = {}, enabledPlugins = {} } = readJsonSafe<ClaudeSettings>(settings) ?? {};
+  const plugin = Object.keys(enabledPlugins).find((name) => name.startsWith("agentmemory@") && enabledPlugins[name] === true);
+  const scripts = agentmemoryScripts({ hooks });
+  const from = [...new Set(scripts.map((script) => script.split("/plugin/scripts/")[0]))];
+  if (plugin) from.unshift(`the plugin ${plugin}`);
+  if (from.length > 1) return { state: "doubled", from, plugin: Boolean(plugin) };
+  if (from.length === 0) return { state: "off" };
+  return { state: scripts.every((script) => existsSync(script)) ? "ok" : "missing", from: from[0] };
+}
+
+export function installClaudeHooks(opts: ConnectOptions): ConnectResult {
   const { dir: CLAUDE_DIR, settings: CLAUDE_SETTINGS } = claudeConfigPaths();
   let pluginRoot: string;
   try {
@@ -170,7 +196,6 @@ function installClaudeHooks(opts: ConnectOptions): ConnectResult {
     };
   }
 
-  type ClaudeSettings = { hooks?: HookManifest["hooks"]; [key: string]: unknown };
   const settingsRead = tryReadJsonForUpdate<ClaudeSettings>(CLAUDE_SETTINGS);
   if (!settingsRead.ok) return { kind: "skipped", reason: settingsRead.reason };
   const existing = settingsRead.value ?? {};
