@@ -16,22 +16,28 @@ The preview covers the latest 10 checkpoints Entire lists for this repository. R
 
 **Check where checkpoint text goes.** The CLI sends the import to a loopback AgentMemory server. If that server uses cloud embeddings, it can send filtered titles, concepts and content to the configured provider for indexing. Cloud embeddings are off by default.
 
-To keep indexing on your machine, leave `EMBEDDING_PROVIDER` unset on the receiving server for keyword search, or set `EMBEDDING_PROVIDER=local` for on-device embeddings. Start `agentmemory` in a second terminal or restart the server after changing its configuration. Run `agentmemory status` against the same instance to check its embedding mode. If the mode is unknown, check the server address and credentials before continuing.
+Start `agentmemory` from the same build in a second terminal. Run `agentmemory status` against that instance to check its embedding mode. If the mode is unknown, check the server address and credentials before continuing.
+
+For on-device indexing, add `--require-on-device` to each save. Use keyword search (leave `EMBEDDING_PROVIDER` unset) or start a fresh instance with `EMBEDDING_PROVIDER=local`. The CLI checks for server support and rejects cloud providers before sending text. The receiving worker checks the provider again before saving. Use the same build throughout the import. This option applies to indexing during import. It cannot restrict later indexing if you reconfigure the server.
+
+Switching providers on an existing store can prevent startup if the old vectors have a different dimension. Back up the store first. Use keyword search to keep the existing vectors, or rebuild the index for the new provider and [verify vector recovery](../../docs/reliability/source-and-vector-recovery.md) before relying on semantic search.
 
 Use a local server you trust. Before sending checkpoint text, the importer checks that the listener identifies itself as AgentMemory and that the local credential can read the embedding configuration. These checks catch a wrong port or a denied request. They cannot authenticate a malicious service pretending to be AgentMemory.
 
 If you usually connect to a remote `AGENTMEMORY_URL`, select a local server explicitly with `--port 3111` or a numbered instance such as `--instance 1`. Use the same option for `status`. When switching from a remote profile, these commands use credentials paired with the selected local URL or fall back to the stored local secret. Both flags target `http://localhost:<port>`. A credential for `127.0.0.1` or `[::1]` stays with that address. To select a specific address, set `AGENTMEMORY_URL` and its matching `AGENTMEMORY_SECRET` together in your shell and omit both flags.
 
+With Docker Compose, set `AGENTMEMORY_URL` to the published REST address (default `http://127.0.0.1:3111`) and use the matching `AGENTMEMORY_SECRET`. The viewer on port 3113 requires authentication before it will forward the initial liveness check, so imports through that port stop before sending credentials or checkpoint text.
+
 Back in the repository, replace the example ID with a full checkpoint ID from the preview (12 hexadecimal characters or a 26-character ULID).
 
 ```bash
-agentmemory import entire --checkpoint a1b2c3d4e5f6
+agentmemory import entire --checkpoint a1b2c3d4e5f6 --require-on-device
 ```
 
 To import a batch, use `--limit` instead of `--checkpoint`. The limit can be 1 to 50. The importer uses the same project name as AgentMemory hooks. It respects `AGENTMEMORY_PROJECT_NAME` and groups Git worktrees under the main repository name. Use `--project` to override it.
 
 ```bash
-agentmemory import entire --limit 5 --project payments
+agentmemory import entire --limit 5 --project payments --require-on-device
 ```
 
 ## Verify storage and search

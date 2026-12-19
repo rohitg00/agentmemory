@@ -17,13 +17,14 @@ If configured, the server can send imported text to a cloud embedding provider.
 Saved counts confirm storage. Verify search separately.
 Requires Entire CLI with checkpoint explain --json support. Existing memories are skipped.
 
-  --dry-run          Preview without contacting AgentMemory
-  --json             Print JSON (includes full memory previews with --dry-run)
-  --limit N          Read up to N recent checkpoints (default 10, max 50)
-  --checkpoint ID    Read one full checkpoint ID instead of listing checkpoints
-  --project NAME     Override the project used by AgentMemory hooks
-  --port N           Local AgentMemory port
-  --instance N       Local AgentMemory instance`;
+  --dry-run            Preview without contacting AgentMemory
+  --require-on-device  Only save with keyword search or local embeddings
+  --json               Print JSON (includes full memory previews with --dry-run)
+  --limit N            Read up to N recent checkpoints (default 10, max 50)
+  --checkpoint ID      Read one full checkpoint ID instead of listing checkpoints
+  --project NAME       Override the project used by AgentMemory hooks
+  --port N             Local AgentMemory port
+  --instance N         Local AgentMemory instance`;
 
 const checkpointId = z.string().regex(/^(?:[a-f0-9]{12}|[0-7][0-9A-HJKMNP-TV-Z]{25})$/);
 const listSchema = z.array(z.object({ checkpoint_id: checkpointId }));
@@ -166,31 +167,45 @@ async function checkReceiver(base: string, secret: string | undefined, request: 
   if (!secret) throw new Error("No local AgentMemory credential. Check the selected server and its credentials.");
   const headers = { Authorization: "Bearer " + secret };
   const signal = AbortSignal.timeout(5000);
+  let live: Response | undefined;
   try {
-    const live = await request(base + "/agentmemory/livez", { redirect: "error", signal });
+    live = await request(base + "/agentmemory/livez", { redirect: "error", signal });
     const worker = live.ok && await live.json();
     if (worker?.service === "agentmemory" && worker.status === "ok") {
       const config = await request(base + "/agentmemory/config/flags", { headers, redirect: "error", signal });
       const body = config.ok && await config.json();
-      if (Array.isArray(body?.flags) && !body.error && embeddingStatusLabel(body.embeddingProvider) !== undefined) {
-        return headers;
+      const mode = embeddingStatusLabel(body?.embeddingProvider);
+      if (Array.isArray(body?.flags) && !body.error && mode !== undefined) {
+        return { headers, expectedEmbeddingProvider: mode ?? "none", supportsCheck: body.supportsImportEmbeddingCheck === true };
       }
     }
   } catch {
     // A failed probe never sent checkpoint text. Keep server diagnostics out of CLI output.
   }
+  if (live?.status === 401 || live?.status === 403) {
+    throw new Error("Liveness check denied. Use the direct AgentMemory REST port (Docker default 3111). No checkpoints sent.");
+  }
   throw new Error("Could not verify the local AgentMemory server and embedding mode. Check status and credentials. No checkpoints sent.");
 }
 
-async function save(base: string, secret: string | undefined, memories: Memory[], exportedAt: string, request: typeof fetch) {
-  const headers = await checkReceiver(base, secret, request);
+async function save(
+  base: string, secret: string | undefined, memories: Memory[], exportedAt: string, request: typeof fetch,
+  requireOnDevice: boolean,
+) {
+  const { headers, expectedEmbeddingProvider, supportsCheck } = await checkReceiver(base, secret, request);
+  if (requireOnDevice && !supportsCheck) {
+    throw new Error("Start the server from the same build to enforce --require-on-device. No checkpoints sent.");
+  }
+  if (requireOnDevice && !/^(none|local \(\d+ dims\))$/.test(expectedEmbeddingProvider)) {
+    throw new Error("--require-on-device needs keyword search or local embeddings. No checkpoints sent.");
+  }
   let response: Response;
   try {
     response = await request(base + "/agentmemory/import", {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        strategy: "skip",
+        strategy: "skip", expectedEmbeddingProvider,
         exportData: { version: VERSION, exportedAt, sessions: [], observations: {}, summaries: [], memories },
       }),
     });
@@ -202,6 +217,9 @@ async function save(base: string, secret: string | undefined, memories: Memory[]
     throw new Error("AgentMemory HTTP " + response.status + "." + (uncertain ? " " + unconfirmedImport : ""));
   }
   const result = await response.json().catch(() => null);
+  if (result?.success === false && result.error === "embedding_provider_changed") {
+    throw new Error("The embedding provider changed. No checkpoints saved. Check agentmemory status before retrying.");
+  }
   if (result?.success !== true || !Number.isInteger(result.memories) || !Number.isInteger(result.skipped)
     || result.memories < 0 || result.skipped < 0 || result.memories + result.skipped !== memories.length) {
     throw new Error(unconfirmedImport);
@@ -218,7 +236,7 @@ export async function runEntireImport({
   try {
     const { values } = parseArgs({ args, options: {
       checkpoint: { type: "string" }, limit: { type: "string" }, project: { type: "string" },
-      "dry-run": { type: "boolean" }, json: { type: "boolean" },
+      "dry-run": { type: "boolean" }, "require-on-device": { type: "boolean" }, json: { type: "boolean" },
       port: { type: "string", multiple: true }, instance: { type: "string", multiple: true },
     } });
     const dryRun = !!values["dry-run"];
@@ -255,7 +273,7 @@ export async function runEntireImport({
     }
 
     const { imported, skipped } = dryRun || !memories.length ? { imported: 0, skipped: 0 }
-      : await save(base, secret, memories, now, request);
+      : await save(base, secret, memories, now, request, !!values["require-on-device"]);
     const omitted = ids.length - memories.length;
     if (values.json) {
       log(JSON.stringify({ project, dryRun, imported, skipped, omitted, ...(dryRun ? { memories } : {}) }));

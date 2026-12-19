@@ -238,7 +238,7 @@ export async function llmsFullTxt(): Promise<string> {
     "",
     ENTIRE,
     "",
-    "With the user's approval, use `agentmemory import entire --checkpoint <full-id>` for one checkpoint. A configured cloud embedding provider can receive filtered text. Check Memories for the saved record and verify search separately.",
+    "With the user's approval, use `agentmemory import entire --checkpoint <full-id>` for one checkpoint. A configured cloud embedding provider can receive filtered text. For on-device indexing, use the same server build and add `--require-on-device` when saving. Check Memories for the saved record and verify search separately.",
     "",
     "## How it works",
     "",

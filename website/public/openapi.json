@@ -5217,7 +5217,7 @@
       "post": {
         "operationId": "postImport",
         "summary": "Import a versioned AgentMemory JSON export",
-        "description": "Import a versioned AgentMemory JSON export. Handled by the iii function `api::import`, which calls `mem::import`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "Import a versioned AgentMemory JSON export. Handled by the iii function `api::import`, which calls `mem::import`. Requires the bearer secret.",
         "tags": [
           "import"
         ],
@@ -5228,6 +5228,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "expectedEmbeddingProvider": {
+                    "type": "string"
+                  },
                   "exportData": {
                     "type": "object"
                   },

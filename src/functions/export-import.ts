@@ -42,6 +42,7 @@ import type { SearchIndexRevision } from "../state/search-index.js";
 import { VERSION } from "../version.js";
 import { recordAudit } from "./audit.js";
 import {
+  describeEmbeddingProvider,
   indexRecords,
   getSearchIndex,
   vectorIndexRemove,
@@ -310,7 +311,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
     async (data: {
       exportData: ExportData;
       strategy?: "merge" | "replace" | "skip";
+      expectedEmbeddingProvider?: string;
     }) => {
+      if (data?.expectedEmbeddingProvider !== undefined && data.expectedEmbeddingProvider !== describeEmbeddingProvider()) {
+        return { success: false, error: "embedding_provider_changed" };
+      }
       const kv = await pinGraphState(state);
       if (
         !data?.exportData ||

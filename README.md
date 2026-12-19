@@ -18,7 +18,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tools.svg"><img src="assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-hooks.svg"><img src="assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-deps.svg"><img src="assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="6,500+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="6,600+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -581,7 +581,7 @@ Use a [source build](#from-source) with Git and the Entire CLI on your `PATH`. F
 agentmemory import entire --dry-run --json
 ```
 
-Start a local AgentMemory server and check `agentmemory status` before saving. Imports require a loopback address. If you enabled cloud embeddings on that server, it can send filtered checkpoint text to the provider for indexing.
+Start a local AgentMemory server and check `agentmemory status` before saving. Imports require a loopback address. If you enabled cloud embeddings on that server, it can send filtered checkpoint text to the provider for indexing. To require keyword search or local embeddings during import, run the server from the same build and add `--require-on-device` to the save command.
 
 Replace the example ID with a full ID from the preview, or use `--limit 5` instead of `--checkpoint` to import a batch.
 
@@ -1602,7 +1602,7 @@ npm run skills:gen        # Refresh skill references
 npm run docs:sync         # Update derived documentation
 npm run skills:check      # Validate skills and generated content
 npm run docs:check        # Check documentation for drift
-npm test                  # 6,500+ tests
+npm test                  # 6,600+ tests
 npm run test:integration  # API tests (requires running services)
 npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned iii binary)
 ```

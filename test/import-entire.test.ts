@@ -148,10 +148,11 @@ describe("import entire", () => {
     expect(f.request).not.toHaveBeenCalled();
   });
 
-  it("does not send a credential or content to an unrelated listener", async () => {
+  it.each([200, 401, 403])("withholds credentials and content when liveness fails with HTTP %i", async status => {
     const f = fixture();
-    f.probe.mockResolvedValueOnce(Response.json({ status: "ok", service: "other" }));
+    f.probe.mockResolvedValueOnce(Response.json({ status: "ok", service: "other" }, { status }));
     expect(await f.invoke([])).toBe(1);
+    if (status !== 200) expect(f.error.mock.calls[0][0]).toContain("REST port");
     expect(f.probe).toHaveBeenCalledTimes(1);
     const [url, init] = f.probe.mock.calls[0];
     expect(url).toBe(base + "/agentmemory/livez");
@@ -179,6 +180,33 @@ describe("import entire", () => {
     expect(f.error.mock.calls[0][0]).not.toMatch(/canary|synthetic-credential|already be saved/);
   });
 
+  it.each(["none", "local (384 dims)", "openai (1536 dims)"])("checks the worker mode for %s", async embeddingProvider => {
+    const f = fixture();
+    f.probe.mockResolvedValueOnce(Response.json({ status: "ok", service: "agentmemory" }))
+      .mockResolvedValueOnce(Response.json({ flags: [], embeddingProvider, supportsImportEmbeddingCheck: true }));
+    if (embeddingProvider.startsWith("openai")) {
+      expect(await f.invoke(["--require-on-device"])).toBe(1);
+      expect(f.request).not.toHaveBeenCalled();
+      return;
+    }
+    expect(await f.invoke(["--require-on-device"])).toBe(0);
+    expect(JSON.parse(String(f.request.mock.calls[0][1]?.body)).expectedEmbeddingProvider).toBe(embeddingProvider);
+  });
+
+  it("requires server support for on-device enforcement", async () => {
+    const f = fixture();
+    expect(await f.invoke(["--require-on-device"])).toBe(1);
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  it("reports a rejected provider change without retrying", async () => {
+    const f = fixture();
+    f.request.mockResolvedValueOnce(Response.json({ success: false, error: "embedding_provider_changed" }));
+    expect(await f.invoke([])).toBe(1);
+    expect(f.request).toHaveBeenCalledTimes(1);
+    expect(f.error.mock.calls[0][0]).toContain("provider changed");
+  });
+
   it("imports one checkpoint with authentication and a stable ID so a repeat can be skipped", async () => {
     const f = fixture();
     const args = ["--checkpoint", id];
@@ -193,6 +221,7 @@ describe("import entire", () => {
       expect(String(init?.body)).not.toContain("canary");
       const body = JSON.parse(String(init?.body));
       expect(body.strategy).toBe("skip");
+      expect(body.expectedEmbeddingProvider).toBe("none");
       expect(body.exportData.memories).toHaveLength(1);
       return body.exportData.memories[0].id;
     });
