@@ -8,6 +8,9 @@ describe("portable memory exports", () => {
   it("reads common collections without flattening arbitrary metadata or source identifiers", () => {
     const memory = { id: canary, title: canary, memory: "Use a bounded queue.", metadata: { text: canary } };
     expect(json({ ...memory, entity_type: "user", data: [canary] })).toEqual([memory.memory]);
+    expect(json({ page_content: "Current", data: [] })).toEqual(["Current"]);
+    expect(json({ page_content: "Current", data: [canary] })).toEqual(["Current"]);
+    expect(json({ page_content: "Current", private: true, data: [canary] })).toEqual([]);
     expect(json({ results: [memory], next: canary })).toEqual([memory.memory]);
     expect(json({ data: { memories: [memory] } })).toEqual([memory.memory]);
     expect(json({ documents: ["One", { page_content: "Two" }, { document: "Three" }] })).toEqual(["One", "Two", "Three"]);

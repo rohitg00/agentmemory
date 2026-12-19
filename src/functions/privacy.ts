@@ -50,8 +50,9 @@ const SECRET_PATTERN_SOURCES = [
 const PRIVATE_KEY_BLOCK_RE =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
 
+// Match the scheme backwards from :// so a hyphenated word is scanned only once.
 const URL_CREDENTIALS_RE =
-  /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#@"'<>]+@/gi;
+  /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#@"'<>]+@/gi;
 
 export function stripPrivateData(input: string): string {
   return stripSecrets(redactPrivateBlocks(input));
@@ -67,7 +68,7 @@ export function stripSecrets(input: string): string {
 
 function redactSecrets(input: string, importing: boolean): string {
   let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), "[REDACTED_SECRET]");
-  result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "$1[REDACTED_SECRET]@");
+  result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "[REDACTED_SECRET]@");
   result = result.replace(JSON_CREDENTIAL_RE, '$1[REDACTED_SECRET]"');
   if (importing) {
     // Match the complete value before the general token patterns can mask just its prefix.

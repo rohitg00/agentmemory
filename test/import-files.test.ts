@@ -12,6 +12,7 @@ let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "am-file-import-"));
   vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "shop");
+  vi.stubEnv("AGENT_ID", "");
 });
 
 afterEach(() => {
@@ -25,13 +26,13 @@ function file(name: string, value: string | Buffer) {
   return path;
 }
 
-function receiver() {
+function receiver(isolatedImportAgentId: string | null = null) {
   const saved = new Map<string, Memory>();
   const batches: number[] = [];
   const request = vi.fn(async (url: Request | URL | string, init?: RequestInit) => {
     if (String(url).endsWith("/livez")) return Response.json({ service: "agentmemory", status: "ok" });
     if (String(url).endsWith("/config/flags")) {
-      return Response.json({ flags: [], embeddingProvider: "none", supportsImportEmbeddingCheck: true });
+      return Response.json({ flags: [], embeddingProvider: "none", supportsImportEmbeddingCheck: true, isolatedImportAgentId });
     }
     const body = JSON.parse(String(init?.body));
     const memories: Memory[] = body.exportData.memories;
@@ -128,6 +129,14 @@ describe("file imports", () => {
     }
   });
 
+  it("keeps inline code separate from later notes when selecting a single list item", async () => {
+    const r = receiver();
+    const note = "```Use `npm test` locally``` before pushing.";
+    const path = file("guide.md", "- " + note + "\n- Check logs.");
+    const { output } = await r.invoke("markdown", [path, "--limit", "1", "--dry-run"]);
+    expect(output).toMatchObject({ candidates: 2, memories: [{ content: note }] });
+  });
+
   it("excludes private YAML even with quoted keys and rejects malformed headers without leaking text", async () => {
     const r = receiver();
     for (const key of ['"private": true', "'sensitive': yes", 'meta: {visibility: "private"}', 'is_private: true']) {
@@ -140,6 +149,43 @@ describe("file imports", () => {
       expect(error).not.toContain("canary");
     }
     expect(r.request).not.toHaveBeenCalled();
+  });
+
+  it("keeps a divider before prose and excludes underlined Markdown headings", async () => {
+    const r = receiver();
+    for (const title of ["---\n\n# Deploy", "Deployment\n====", "Deployment\n----"]) {
+      const path = file("guide.md", title + "\n\nNote: Retry once.\n\nMore.");
+      const { output } = await r.invoke("markdown", [path, "--limit", "1", "--dry-run"]);
+      expect(output).toMatchObject({ candidates: 2, memories: [{ content: "Note: Retry once." }] });
+    }
+  });
+
+  it("tags the destination agent, checks isolated receivers before sending and keeps scoped IDs distinct", async () => {
+    const path = file("notes.json", JSON.stringify({ text: "Bound retries.", agentId: "foreign" }));
+    const unscoped = await receiver().invoke("json", [path, "--dry-run"]);
+    const client = receiver("alpha");
+    const denied = await client.invoke("json", [path]);
+    expect(denied.error).toContain("AGENT_ID");
+    expect(client.batches).toEqual([]);
+    vi.stubEnv("AGENT_ID", "alpha");
+    const preview = await client.invoke("json", [path, "--dry-run"]);
+    const memory = preview.output.memories[0];
+    expect(memory.agentId).toBe("alpha");
+    expect(memory.id).not.toBe(unscoped.output.memories[0].id);
+    expect((await client.invoke("json", [path])).output.imported).toBe(1);
+    expect(client.saved.get(memory.id)).toEqual(expect.objectContaining({ agentId: "alpha" }));
+    expect((await client.invoke("json", [path])).output.skipped).toBe(1);
+    vi.stubEnv("AGENT_ID", "beta");
+    expect((await client.invoke("json", [path])).error).toContain("AGENT_ID");
+    expect(client.batches).toEqual([1, 1]);
+    const second = receiver("beta");
+    expect((await second.invoke("json", [path])).output.imported).toBe(1);
+    expect(second.saved.has(memory.id)).toBe(false);
+    const legacy = receiver();
+    legacy.request.mockResolvedValueOnce(Response.json({ service: "agentmemory", status: "ok" }))
+      .mockResolvedValueOnce(Response.json({ flags: [], embeddingProvider: "none" }));
+    expect((await legacy.invoke("json", [path])).error).toContain("same build");
+    expect(legacy.batches).toEqual([]);
   });
 
   it("deduplicates across file names, provider IDs, formats and runs, but isolates projects", async () => {
@@ -162,7 +208,7 @@ describe("file imports", () => {
       expect(url).toBe(base + "/agentmemory/import");
       expect(String(init?.body)).not.toMatch(/canary|untrusted-/);
       expect(JSON.parse(String(init?.body))).toMatchObject({
-        strategy: "skip", expectedEmbeddingProvider: "none", exportData: { sessions: [], observations: {} },
+        strategy: "skip", expectedEmbeddingProvider: "none", fileImport: true, exportData: { sessions: [], observations: {} },
       });
     }
   });
@@ -219,7 +265,7 @@ describe("file imports", () => {
     const path = file("notes.txt", "example");
     const large = file("large.txt", "");
     truncateSync(large, 32 * 1024 * 1024 + 1);
-    for (const args of [[], [dir], [path, path], [path, "--file", path], [large], [file("binary", Buffer.from([0xff]))],
+    for (const args of [[], [path, "--project", "a".repeat(257)], [dir], [path, path], [path, "--file", path], [large], [file("binary", Buffer.from([0xff]))],
       [path, "--port=3211", "--port=3111"], [path, "--offset", "-1"], [path, "--limit", "0"], [path, "--project", ""]]) {
       expect((await r.invoke("text", args)).code).toBe(1);
     }

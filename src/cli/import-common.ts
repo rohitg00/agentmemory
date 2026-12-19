@@ -46,7 +46,7 @@ export function validateTarget(base: string, dryRun: boolean, portValues?: strin
 
 export function importProject(name: string | undefined, env: NodeJS.ProcessEnv): string {
   const project = (name ?? resolveProject(undefined, env)).trim();
-  if (!project || project.length > 256 || clean(project) !== project) throw new Error("Specify a valid --project name.");
+  if (!project || clean(project) !== project) throw new Error("Specify a valid --project name.");
   return project;
 }
 
@@ -66,7 +66,10 @@ async function checkReceiver(base: string, secret: string | undefined, request: 
       const body = config.ok && await config.json();
       const mode = embeddingStatusLabel(body?.embeddingProvider);
       if (Array.isArray(body?.flags) && !body.error && mode !== undefined) {
-        return { headers, expectedEmbeddingProvider: mode ?? "none", supportsCheck: body.supportsImportEmbeddingCheck === true };
+        return {
+          headers, expectedEmbeddingProvider: mode ?? "none", supportsCheck: body.supportsImportEmbeddingCheck === true,
+          isolatedAgent: body.isolatedImportAgentId as unknown,
+        };
       }
     }
   } catch {
@@ -80,9 +83,17 @@ async function checkReceiver(base: string, secret: string | undefined, request: 
 
 export async function saveMemories(
   base: string, secret: string | undefined, memories: Memory[], exportedAt: string, request: typeof fetch,
-  requireOnDevice: boolean,
+  requireOnDevice: boolean, fileImport = false,
 ) {
-  const { headers, expectedEmbeddingProvider, supportsCheck } = await checkReceiver(base, secret, request);
+  const { headers, expectedEmbeddingProvider, supportsCheck, isolatedAgent } = await checkReceiver(base, secret, request);
+  if (fileImport && isolatedAgent !== null) {
+    if (typeof isolatedAgent !== "string" || !isolatedAgent.trim()) {
+      throw new Error("Start the server from the same build to check agent isolation. No memories sent.");
+    }
+    if (memories.some(memory => memory.agentId !== isolatedAgent)) {
+      throw new Error("Set AGENT_ID to match the isolated server, then preview again. No memories sent.");
+    }
+  }
   if (requireOnDevice && !supportsCheck) {
     throw new Error("Start the server from the same build to enforce --require-on-device. No memories sent.");
   }
@@ -93,7 +104,7 @@ export async function saveMemories(
   let skipped = 0;
   for (let start = 0; start < memories.length; start += 50) {
     try {
-      const result = await saveBatch(base, headers, expectedEmbeddingProvider, memories.slice(start, start + 50), exportedAt, request);
+      const result = await saveBatch(base, headers, expectedEmbeddingProvider, memories.slice(start, start + 50), exportedAt, request, fileImport);
       imported += result.imported;
       skipped += result.skipped;
     } catch (err) {
@@ -107,7 +118,7 @@ export async function saveMemories(
 
 async function saveBatch(
   base: string, headers: Record<string, string>, expectedEmbeddingProvider: string,
-  memories: Memory[], exportedAt: string, request: typeof fetch,
+  memories: Memory[], exportedAt: string, request: typeof fetch, fileImport: boolean,
 ) {
   let response: Response;
   try {
@@ -115,7 +126,7 @@ async function saveBatch(
       method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
-        strategy: "skip", expectedEmbeddingProvider,
+        strategy: "skip", expectedEmbeddingProvider, ...(fileImport ? { fileImport: true } : {}),
         exportData: { version: VERSION, exportedAt, sessions: [], observations: {}, summaries: [], memories },
       }),
     });
@@ -127,6 +138,9 @@ async function saveBatch(
     throw new Error("AgentMemory HTTP " + response.status + "." + (uncertain ? " " + unconfirmedImport : ""));
   }
   const result = await response.json().catch(() => null);
+  if (result?.success === false && result.error === "import_agent_mismatch") {
+    throw new Error("The isolated server rejected this batch. Check AGENT_ID and preview again.");
+  }
   if (result?.success === false && result.error === "embedding_provider_changed") {
     throw new Error("The embedding provider changed. This batch was rejected. Check agentmemory status before retrying.");
   }

@@ -197,6 +197,19 @@ describe("conversation imports", () => {
     ))).toEqual([question]);
   });
 
+  it("keeps quoted tags in generic questions without importing actual notices or injected context", () => {
+    const question = "Can this notification be parsed?\n<task-notification>Ready</task-notification>";
+    const example = "Does this tag need an end?\n<system-reminder>Check</system-reminder>";
+    expect(parseConversation("messages", jsonl(
+      { role: "user", content: question },
+      { role: "user", content: [{ type: "text", text: example }] },
+      { role: "user", content: "<task-notification>" + other },
+      { role: "user", content: "  <system-reminder>" + other },
+      { role: "user", content: question, hidden: true },
+    ))).toEqual([question, example]);
+    expect(parseConversation("claude-code", jsonl({ type: "user", message: { content: example } }))).toEqual([]);
+  });
+
   it("accepts message arrays, envelopes and JSONL, treating all turns as plain input", () => {
     const rows = [user, assistant, { role: "user", content: other, private: true }, { role: "tool", content: other },
       { role: "user", content: [{ type: "text", text: "<private>" }, { type: "text", text: other + "</private>" }] }];

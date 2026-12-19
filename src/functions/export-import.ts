@@ -1,6 +1,6 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
-import { MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
+import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
@@ -312,6 +312,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       exportData: ExportData;
       strategy?: "merge" | "replace" | "skip";
       expectedEmbeddingProvider?: string;
+      fileImport?: boolean;
     }) => {
       if (data?.expectedEmbeddingProvider !== undefined && data.expectedEmbeddingProvider !== describeEmbeddingProvider()) {
         return { success: false, error: "embedding_provider_changed" };
@@ -360,6 +361,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       }
       if (!Array.isArray(importData.summaries)) {
         return { success: false, error: "summaries must be an array" };
+      }
+      const scope = data.fileImport === true ? loadAgentScope() : null;
+      if (scope?.mode === "isolated" && importData.memories.some(memory => memory?.agentId !== scope.agentId)) {
+        return { success: false, error: "import_agent_mismatch" };
       }
       const memoryIds = new Set<string>();
       for (const memory of importData.memories) {

@@ -123,7 +123,8 @@ function records(source: string, input: string): Iterable<unknown> {
   }
   if (Array.isArray(root)) return root;
   if (!object(root)) malformed();
-  if (fields.some(field => typeof root[field] === "string" && field !== "summary")) return [root];
+  const row = normalize(root);
+  if (fields.some(field => typeof row[field] === "string" && field !== "summary")) return [root];
   for (const envelope of [root, root.data, root.profile]) {
     if (!object(envelope)) continue;
     if (omitted(normalize(envelope))) return [];

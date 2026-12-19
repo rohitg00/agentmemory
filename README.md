@@ -583,7 +583,7 @@ agentmemory import markdown MEMORY.md --project shop --dry-run
 
 File previews run offline. Review the filtered text privately. Start a trusted local server from the same build, check `agentmemory status` and remove `--dry-run` to save. A configured cloud embedding provider can receive filtered text. Add `--require-on-device` for local indexing during import.
 
-Repeated file imports skip identical filtered text in the same project, even across formats. Conversation imports save user messages as memories. Check old questions before saving them. See the [import guide](docs/import.md) for supported files, selection and retries.
+Repeated file imports skip identical filtered text in the same project and agent scope, even across formats. For isolated servers, set a matching `AGENT_ID` before previewing. Conversation imports save user messages as memories. Check old questions before saving them. See the [import guide](docs/import.md) for supported files, selection and retries.
 
 ### Entire checkpoints
 

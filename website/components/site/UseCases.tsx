@@ -482,7 +482,7 @@ export function UseCases() {
         {CASES[active].id === "import" ? (
           <p className={s.importHelp}>
             Review the filtered text before removing <code>--dry-run</code> to save.
-            File imports skip duplicate text in the same project. Add <code>--require-on-device</code> for local indexing.{" "}
+            File imports skip duplicates within each project and agent scope. Add <code>--require-on-device</code> for local indexing.{" "}
             <a href={src.imports}>Compare import options</a>
           </p>
         ) : (

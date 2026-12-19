@@ -30,7 +30,7 @@ function hidden(row: Row): boolean {
   return restrictedMetadata(row, restricted);
 }
 
-function text(value: unknown): string {
+function text(value: unknown, generic = false): string {
   if (typeof value !== "string") invalid();
   let result = value.trim();
   if (/^# (?:Files mentioned by the user|Context from my IDE setup):/i.test(result)) {
@@ -38,26 +38,30 @@ function text(value: unknown): string {
     if (!request || /<private[\s>]/i.test(result.slice(0, request.index))) return "";
     result = result.slice(request.index + request[0].length).trim();
   }
-  // Some harnesses put their own instructions and notices in the user role.
+  // Native logs can embed harness context mid-turn. Generic messages can quote these tags.
+  const wrapper = generic ? result.split(/[\r\n]/, 1)[0] : result;
   if (HARNESS_TEXT.test(result) || /^<instructions\b/i.test(result) ||
-      /^(?:#\s*AGENTS\.md instructions\b|<(?:environment_context|session_context|hook_context|turn_aborted|subagent_notification|permissions instructions|app-context|collaboration_mode|skills_instructions|user_instructions|system-reminder|task-notification)\b|\[redacted:text:)/im.test(result)) return "";
+      /^(?:#\s*AGENTS\.md instructions\b|\[redacted:text:)/im.test(result) ||
+      /^<(?:environment_context|session_context|hook_context|turn_aborted|subagent_notification|permissions instructions|app-context|collaboration_mode|skills_instructions|user_instructions|system-reminder|task-notification)\b/im.test(wrapper)) return "";
   return result;
 }
 
-function parts(content: unknown, gemini = false): string {
-  if (typeof content === "string") return text(content);
+function parts(content: unknown, source?: "gemini" | "messages"): string {
+  const gemini = source === "gemini";
+  const generic = source === "messages";
+  if (typeof content === "string") return text(content, generic);
   if (content == null) return "";
   const blocks = gemini && object(content) ? [content] : content;
   if (!Array.isArray(blocks)) invalid();
   const chunks: string[] = [];
   for (const part of blocks) {
     if (typeof part === "string") {
-      chunks.push(text(part));
+      chunks.push(text(part, generic));
     } else if (!object(part)) {
       invalid();
     } else if (!hidden(part) && !part.thought && !part.functionResponse && !part.functionCall &&
       (part.type === "text" || part.type === "input_text" || (gemini && part.type === undefined && "text" in part))) {
-      chunks.push(text(part.text));
+      chunks.push(text(part.text, generic));
     }
   }
   return chunks.filter(Boolean).join("\n");
@@ -71,12 +75,12 @@ function unwrap(content: string, tag: string): string {
   return text(content.slice(begin + tag.length + 2, end));
 }
 
-function userMessage(value: unknown): string {
+function userMessage(value: unknown, source?: "messages"): string {
   if (!object(value) || typeof value.role !== "string") invalid();
   if (value.role !== "user" || hidden(value) || value.tool_call_id) return "";
   if (value.tool_calls != null && (!Array.isArray(value.tool_calls) || value.tool_calls.length > 0)) return "";
   if (!("content" in value)) invalid();
-  return parts(value.content);
+  return parts(value.content, source);
 }
 
 function codex(entries: Row[]): string[] {
@@ -183,7 +187,7 @@ function chatgpt(conversation: Row): string[] {
     if (hidden(content)) return "";
     if (content.content_type !== undefined && content.content_type !== "text" && content.content_type !== "multimodal_text") return "";
     if (!Array.isArray(content.parts)) invalid();
-    return content.parts.filter(part => typeof part === "string").map(text).filter(Boolean).join("\n");
+    return content.parts.filter(part => typeof part === "string").map(part => text(part)).filter(Boolean).join("\n");
   });
 }
 
@@ -238,7 +242,7 @@ function gemini(entries: Row[]): string[] {
     if (row.type !== "user" || hidden(row)) continue;
     const content = row.displayContent ?? row.content;
     if (content === undefined) invalid();
-    prompts.push(parts(content, true));
+    prompts.push(parts(content, "gemini"));
   }
   return prompts;
 }
@@ -285,7 +289,7 @@ export function parseConversation(source: string, input: string): string[] {
       turns = gemini(messages(input));
       break;
     case "messages":
-      turns = messages(input).map(userMessage);
+      turns = messages(input).map(row => userMessage(row, "messages"));
       break;
     case "opencode": case "continue": {
       const data = parseJson(input);

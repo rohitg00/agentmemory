@@ -241,7 +241,7 @@ export async function llmsFullTxt(): Promise<string> {
     "",
     IMPORTS,
     "",
-    "Use `agentmemory import <source> <file> --project <name> --dry-run --json` with a supported format. For conversations, review the user's messages for questions and outdated requests. File imports skip duplicate filtered text in the same project.",
+    "Use `agentmemory import <source> <file> --project <name> --dry-run --json` with a supported format. For conversations, review the user's messages for questions and outdated requests. File imports skip duplicate filtered text in the same project and agent scope. Match AGENT_ID to the isolated server before previewing.",
     "",
     ...IMPORT_FILES.flatMap(({ group, examples }) => [
       "### " + group,

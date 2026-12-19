@@ -1,10 +1,11 @@
 import { extname } from "node:path";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
+import { getAgentId } from "../config.js";
 import { fingerprintId } from "../state/schema.js";
 import type { Memory } from "../types.js";
 import { knownAgents } from "./connect/index.js";
-import { importCommandEnv, importOptions, importProject, saveMemories, validateTarget } from "./import-common.js";
+import { clean, importCommandEnv, importOptions, importProject, saveMemories, validateTarget } from "./import-common.js";
 import { conversationSources, parseConversation } from "./import-conversations.js";
 import { filterImportText, readImportFile } from "./import-input.js";
 import { parseRecords, recordSources } from "./import-records.js";
@@ -41,7 +42,8 @@ Examples:
 
 Review the preview privately. Remove --dry-run to save project memories.
 A configured cloud embedding provider can receive filtered text. Repeated
-file imports skip identical filtered text in the same project. Use import-jsonl
+file imports skip identical filtered text in the same project and agent scope.
+For isolated servers set AGENT_ID to match before previewing. Use import-jsonl
 for Claude Code Replay or the restore API for a full AgentMemory backup.`;
 
 function privateHeader(value: unknown): boolean {
@@ -66,6 +68,8 @@ function markdownBody(text: string): string {
   // A leading horizontal rule is also valid Markdown.
   if (!/^[ \t]*(?:\{|[^#\s][^\n]*?:)/m.test(header)) return body;
   if (/^[ \t]*(?:private|sensitive):(?:true|yes|1)\b/im.test(header)) return "";
+  if (!end && !/^[^\s#][^\n]*?:/.test(body) &&
+      !/^[ \t]*["']?(?:is[_-]?)?(?:private|sensitive|visibility|hidden|privacy|restricted)["']?\s*:/im.test(body)) return body;
   if (!end || Buffer.byteLength(header) > 65_536) throw new Error("Expected closed Markdown front matter up to 64 KiB.");
   try {
     const data = parseYaml(header, { maxAliasCount: 0, logLevel: "error" });
@@ -84,11 +88,13 @@ function parseNotes(input: string, markdown: boolean): string[] {
   const records: string[] = [];
   let paragraph: string[] = [];
   let fence = "";
+  let listItem = false;
   const flush = () => {
     if (!paragraph.length) return;
     if (records.length >= 100_000) throw new Error("Split notes larger than 100,000 records before importing.");
     records.push(paragraph.join("\n"));
     paragraph = [];
+    listItem = false;
   };
   for (const [raw] of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     const line = raw.trim();
@@ -103,14 +109,19 @@ function parseNotes(input: string, markdown: boolean): string[] {
     const bullet = markdown && /^(?:[-*+]|\d+[.)])\s+/.exec(line);
     const content = bullet ? line.slice(bullet[0].length) : line;
     const opening = markdown && /^(`{3,}|~{3,})/.exec(content);
-    if (opening) {
+    if (opening && (opening[0][0] === "~" || !content.includes("`", opening[0].length))) {
       flush();
       fence = opening[0];
       paragraph.push(content);
       continue;
     }
+    if (markdown && !listItem && paragraph.length && /^(?:=+|-+)$/.test(line)) {
+      paragraph = [];
+      continue;
+    }
     const separator = markdown && /^(?:#{1,6}(?:\s|$)|-{3,}$|\*{3,}$|_{3,}$)/.test(content);
     if (!markdown || bullet || !content || separator) flush();
+    if (bullet) listItem = true;
     if (content && !separator) paragraph.push(content);
   }
   flush();
@@ -145,7 +156,7 @@ function* chunks(records: string[]) {
   }
 }
 
-function prepare(records: string[], source: string, project: string, now: string) {
+function prepare(records: string[], source: string, project: string, now: string, agentId?: string) {
   const memories: Memory[] = [];
   const seen = new Set<string>();
   let duplicates = 0;
@@ -155,7 +166,7 @@ function prepare(records: string[], source: string, project: string, now: string
       omitted++;
       continue;
     }
-    const id = fingerprintId("mem", JSON.stringify(["file", project, content]));
+    const id = fingerprintId("mem", JSON.stringify(agentId ? ["file", project, agentId, content] : ["file", project, content]));
     if (seen.has(id)) {
       duplicates++;
       continue;
@@ -163,7 +174,7 @@ function prepare(records: string[], source: string, project: string, now: string
     seen.add(id);
     if (seen.size > 100_000) throw new Error("Split exports larger than 100,000 memories before importing.");
     memories.push({
-      id, project, type: "fact", title: content.replace(/\s+/g, " ").slice(0, 160), content,
+      id, project, ...(agentId ? { agentId } : {}), type: "fact", title: content.replace(/\s+/g, " ").slice(0, 160), content,
       concepts: [source], strength: 4, files: [], sessionIds: [], version: 1, isLatest: true,
       createdAt: now, updatedAt: now, origin: { channel: "import", detail: source, capturedAt: now },
     });
@@ -204,20 +215,23 @@ export async function runFileImport({
     const offset = integer(values.offset, 0, "--offset") ?? 0;
     const limit = integer(values.limit, 1, "--limit");
     const project = importProject(values.project, importCommandEnv(shellEnv));
+    if (project.length > 256) throw new Error("File import project names are limited to 256 characters.");
+    const agentId = getAgentId();
+    if (agentId && (agentId === "*" || clean(agentId) !== agentId)) throw new Error("Specify a valid AGENT_ID.");
     const now = new Date().toISOString();
     const input = await readImportFile(path);
     const records = parseSource(source, path, input);
-    const { memories: all, duplicates, omitted } = prepare(records, source, project, now);
+    const { memories: all, duplicates, omitted } = prepare(records, source, project, now, agentId);
     const memories = all.slice(offset, limit === undefined ? undefined : offset + limit);
     const { imported, skipped } = dryRun || !memories.length ? { imported: 0, skipped: 0 }
-      : await saveMemories(base, secret, memories, now, request, !!values["require-on-device"]);
+      : await saveMemories(base, secret, memories, now, request, !!values["require-on-device"], true);
     if (values.json) {
-      log(JSON.stringify({ source, project, dryRun, candidates: all.length, selected: memories.length,
+      log(JSON.stringify({ source, project, agentId, dryRun, candidates: all.length, selected: memories.length,
         duplicates, omitted, imported, skipped, ...(dryRun ? { memories } : {}) }));
     } else {
       if (dryRun) memories.forEach((memory, i) => log("[" + (offset + i + 1) + "] " + memory.content + "\n"));
       const summary = dryRun ? "preview only, nothing written" : imported + " saved, " + skipped + " already present";
-      log(project + ": " + memories.length + " of " + all.length + " selected, " + duplicates +
+      log(project + (agentId ? " (" + agentId + ")" : "") + ": " + memories.length + " of " + all.length + " selected, " + duplicates +
         " duplicates, " + omitted + " empty or redacted. " + summary + ".");
     }
     return 0;
