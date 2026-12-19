@@ -6965,8 +6965,9 @@
     // Applies what came since a list was asked for, so that an old row cannot bring back what was forgotten or deleted.
     function applySessionNews(since) {
       Object.keys(sessionNews).forEach(function(id) {
-        var entry = sessionNews[id];
-        if (entry.seq > since) reduceLiveEvent(store, entry.type, entry.data);
+        var news = sessionNews[id];
+        if (news.deletedSeq > since) delete store.entities.session[id];
+        if (news.entry.seq > since) reduceLiveEvent(store, news.entry.type, news.entry.data);
       });
     }
 
@@ -9968,7 +9969,9 @@
       if (eventLog.length > EVENT_LOG_MAX) eventLog.shift();
       if (type === 'session.updated' || type === 'session.deleted') {
         var sid = data && (data.sessionId || sessionKey(data.session));
-        if (sid) sessionNews[sid] = entry;
+        // An import can delete a session and write it again. The summary it had is gone then.
+        var deletedSeq = type === 'session.deleted' ? entry.seq : (sessionNews[sid] || { deletedSeq: 0 }).deletedSeq;
+        if (sid) sessionNews[sid] = { entry: entry, deletedSeq: deletedSeq };
       }
       return entry;
     }

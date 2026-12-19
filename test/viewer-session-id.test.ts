@@ -1009,18 +1009,20 @@ describe("viewer collection requests", () => {
     const summary = { title: "Called Ada", createdAt: "2026-12-19T10:00:00Z" };
     const named = (id: string) => ({ id, project: "shop", title: "call Ada", titleAt: "2026-12-19T09:00:00Z", firstPrompt: "call Ada", summary });
     const left = { id: "forgotten", project: "shop", forgottenAt: "2026-12-19T11:00:00Z" };
-    const sessions = [named("forgotten"), named("deleted"), named("other")];
+    const sessions = [named("forgotten"), named("deleted"), named("again"), named("other")];
     sandbox.replaceBucket("session", sessions);
     const shown = () => Object.values<any>(sandbox.store.entities.session).map((row) => [row.id, sandbox.sessionDisplayName(row), sandbox.sessionPreview(row)]);
 
     const answer = await slowRequest(sandbox, load);
     sandbox.handleLiveEvent("session.updated", { session: left });
     sandbox.handleLiveEvent("session.deleted", { sessionId: "deleted" });
+    sandbox.handleLiveEvent("session.deleted", { sessionId: "again" });
+    sandbox.handleLiveEvent("session.updated", { session: { id: "again", project: "shop" } });
     // So many other events that the log no longer holds the two above.
     for (let i = 0; i < sandbox.EVENT_LOG_MAX; i++) sandbox.recordEvent("health", {});
     expect(sandbox.eventLog).toHaveLength(sandbox.EVENT_LOG_MAX);
     await answer({ sessions });
-    expect(shown().sort()).toEqual([["forgotten", "shop", ""], ["other", "Called Ada", "call Ada"]]);
+    expect(shown().sort()).toEqual([["again", "shop", ""], ["forgotten", "shop", ""], ["other", "Called Ada", "call Ada"]]);
 
     sandbox.apiGet = async () => ({ sessions: [{ ...left, title: "add tests" }] });
     await load(sandbox);
