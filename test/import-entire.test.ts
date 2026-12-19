@@ -114,6 +114,12 @@ describe("import entire", () => {
     }
   }, 15_000);
 
+  it.each(["p".repeat(257), "token=refresh"])("preserves existing Entire project labels", async project => {
+    const f = fixture();
+    expect(await f.invoke(["--project", project, "--dry-run", "--json"])).toBe(0);
+    expect(JSON.parse(f.log.mock.calls[0][0])).toMatchObject({ project, memories: [{ project }] });
+  });
+
   it("deduplicates a list before import and keeps one memory per checkpoint", async () => {
     const f = fixture();
     f.run.mockResolvedValueOnce(JSON.stringify([{ checkpoint_id: id }, { checkpoint_id: id }]));

@@ -9,6 +9,7 @@ type Handler = (req: HttpRequest) => Promise<{ status_code: number; body: unknow
 let createEmbeddingProvider: typeof import("../src/providers/embedding/index.js").createEmbeddingProvider;
 let setEmbeddingProvider: typeof import("../src/functions/search.js").setEmbeddingProvider;
 let handlers: Map<string, Handler>;
+const trigger = vi.fn(async () => null);
 
 beforeEach(async () => {
   vi.resetModules();
@@ -21,10 +22,11 @@ beforeEach(async () => {
   ({ setEmbeddingProvider } = await import("../src/functions/search.js"));
   const { registerApiTriggers } = await import("../src/triggers/api.js");
   handlers = new Map();
+  trigger.mockClear();
   const sdk = {
     registerFunction: (id: string, handler: Handler) => handlers.set(id, handler),
     registerTrigger: () => {},
-    trigger: async () => null,
+    trigger,
   };
   const kv = { backend: "file", get: async () => null, list: async () => [] };
   registerApiTriggers(sdk as never, kv as never);
@@ -44,6 +46,30 @@ async function expectEmbeddingStatus(expected: string) {
   expect(status.status_code).toBe(200);
   expect.soft(status.body).toMatchObject({ provider: { embeddings: expected } });
 }
+
+describe("file import scope", () => {
+  it("advertises only an isolated worker's required destination", async () => {
+    const request = { method: "GET", headers: {}, query_params: {} } as HttpRequest;
+    const flags = () => handlers.get("api::config-flags")!(request);
+    vi.stubEnv("AGENT_ID", "  owner  ");
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "shared");
+    expect((await flags()).body).toMatchObject({ isolatedImportAgentId: null });
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    expect((await flags()).body).toMatchObject({ isolatedImportAgentId: "owner" });
+  });
+
+  it("forwards only an explicit file import and rejects malformed flags", async () => {
+    const send = (body: object) => handlers.get("api::import")!({
+      method: "POST", headers: {}, query_params: {}, body: { exportData: {}, ...body },
+    } as HttpRequest);
+    expect((await send({ fileImport: "true" })).status_code).toBe(400);
+    expect(trigger).not.toHaveBeenCalled();
+    await send({ fileImport: true, agentId: "ignored" });
+    expect(trigger).toHaveBeenCalledWith({ function_id: "mem::import", payload: { exportData: {}, fileImport: true } });
+    await send({});
+    expect(trigger).toHaveBeenLastCalledWith({ function_id: "mem::import", payload: { exportData: {} } });
+  });
+});
 
 describe("embedding provider API status", () => {
   it("reports none when an unsupported setting creates no runtime provider", async () => {
