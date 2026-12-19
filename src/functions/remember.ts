@@ -1,6 +1,8 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
-import type { Memory, Session } from "../types.js";
+import { deferForgetScan, detachForgottenSources, pendingGraphCleanup } from "./graph.js";
+import { requestSummaryRefresh } from "./summary-state.js";
+import type { Memory, Session, PendingForget } from "../types.js";
 import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -260,6 +262,11 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       observationIds?: string[];
       memoryId?: string;
     }) => {
+      if (data.observationIds !== undefined && (!Array.isArray(data.observationIds)
+        || !data.observationIds.length || !data.sessionId
+        || data.observationIds.some(id => typeof id !== "string" || !id.trim()))) {
+        return { success: false, deleted: 0, failed: 1, error: "Invalid selective deletion" };
+      }
       type ObservationRef = { id?: string; imageData?: string; imageRef?: string; captureKey?: string };
       let deleted = 0;
       const deletedMemoryIds: string[] = [];
@@ -357,10 +364,24 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         data.observationIds.length > 0
       ) {
         const sessionId = data.sessionId;
-        for (const obsId of data.observationIds) {
-          await attempt(obsId, () =>
-            withKeyedLock(`obs:${sessionId}`, () => forgetObservation(sessionId, obsId)),
-          );
+        const ids = [...new Set(data.observationIds)];
+        try {
+          await withKeyedLock(`obs:${sessionId}`, async () => {
+            await finishSelectiveForget(kv, sessionId);
+            const found: string[] = [];
+            for (const id of ids) {
+              if (await kv.get(KV.observations(sessionId), id)) found.push(id);
+              else notFound.push(id);
+            }
+            if (!found.length) return;
+            // Persist intent first. Recovery only detaches records actually deleted.
+            await kv.set(KV.pendingForget, sessionId, { sessionId, ids: found });
+            pendingGraphCleanup.add(sessionId);
+            for (const id of found) await attempt(id, () => forgetObservation(sessionId, id));
+            await finishSelectiveForget(kv, sessionId);
+          });
+        } catch (error) {
+          recordFailure(sessionId, error);
         }
       }
 
@@ -450,4 +471,47 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       };
     },
   );
+}
+
+async function finishSelectiveForget(kv: StateKV, sessionId: string) {
+  const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
+  if (!intent) return;
+  const kept = await collectAll<{ id: string }>(kv, KV.observations(sessionId));
+  const live = new Set(kept.map(row => row.id));
+  const removed = new Set(intent.ids.filter(id => !live.has(id)));
+  const session = await kv.get<Session>(KV.sessions, sessionId);
+  if (session && session.observationCount !== kept.length) {
+    await kv.set(KV.sessions, sessionId, { ...session, observationCount: kept.length });
+  }
+  if (removed.size) {
+    await detachForgottenSources(kv, removed, sessionId);
+    if (!kept.length) {
+      await kv.delete(KV.summaries, sessionId);
+      await kv.delete(KV.summaryRepairs, sessionId);
+    } else if (session && await kv.get(KV.summaries, sessionId)) {
+      await requestSummaryRefresh(kv, sessionId);
+    }
+  }
+  await kv.delete(KV.pendingForget, sessionId);
+  pendingGraphCleanup.delete(sessionId);
+}
+
+export async function resumeSelectiveForget(kv: StateKV) {
+  let intents: PendingForget[];
+  try {
+    intents = await collectAll<PendingForget>(kv, KV.pendingForget);
+  } catch (error) {
+    deferForgetScan();
+    logger.warn("Selective forget scan deferred", { error: String(error) });
+    return;
+  }
+  for (const item of intents) pendingGraphCleanup.add(item.sessionId);
+  for (const { sessionId } of intents) {
+    try {
+      await withKeyedLock(`obs:${sessionId}`, () => finishSelectiveForget(kv, sessionId));
+    } catch (error) {
+      // Keep the intent for retry without preventing unrelated sessions from starting.
+      logger.warn("Selective forget recovery pending", { sessionId, error: String(error) });
+    }
+  }
 }

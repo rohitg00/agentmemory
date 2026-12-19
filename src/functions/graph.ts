@@ -1,3 +1,4 @@
+import { persistGraphRecords } from "../state/graph-ingestion.js";
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { queryGraphIndex } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
@@ -5,6 +6,7 @@ import type { IIIClient } from "iii-sdk";
 import type {
   GraphNode,
   GraphEdge,
+  PendingForget,
   GraphQueryResult,
   GraphSnapshot,
   CompressedObservation,
@@ -267,6 +269,7 @@ function mergeNode(
 ): GraphNode {
   return {
     ...existing,
+    sourceIdsComplete: completeSources(incoming, existing),
     sourceObservationIds: boundSources(
       existing.sourceObservationIds ?? [],
       incoming.sourceObservationIds ?? [],
@@ -279,6 +282,7 @@ function mergeNode(
 function mergeEdge(existing: GraphEdge, incoming: GraphEdge): GraphEdge {
   return {
     ...existing,
+    sourceIdsComplete: completeSources(incoming, existing),
     sourceObservationIds: boundSources(
       existing.sourceObservationIds ?? [],
       incoming.sourceObservationIds ?? [],
@@ -456,11 +460,13 @@ export async function persistGraphDelta(
   kv: StateKV,
   rawNodes: GraphNode[],
   rawEdges: GraphEdge[],
+  work?: ReturnType<typeof beginGraphWork>,
 ): Promise<{ newNodeCount: number; newEdgeCount: number }> {
   kv = await pinGraphState(kv);
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
   return withKeyedLock("graph:persist", async () => {
+    await filterGraphSources(kv, nodes, edges, work?.invalid, work?.modelStart);
     const snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
     const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
     const capturedAt = new Date().toISOString();
@@ -505,6 +511,7 @@ export async function persistGraphDelta(
           snapMutated = true;
         }
       } else {
+        node.sourceIdsComplete = completeSources(node);
         node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
         await kv.set(KV.graphNodes, node.id, node);
         await kv.set(KV.graphNameIndex, indexKey, node.id);
@@ -554,6 +561,7 @@ export async function persistGraphDelta(
           snapMutated = true;
         }
       } else {
+        edge.sourceIdsComplete = completeSources(edge);
         edge.sourceObservationIds = boundSources([], edge.sourceObservationIds ?? []);
         await kv.set(KV.graphEdges, edge.id, edge);
         await kv.set(KV.graphEdgeKey, eKey, edge.id);
@@ -743,41 +751,44 @@ export function registerGraphFunction(
       const llmEnabled =
         isGraphExtractionEnabled() && !provider.name.includes("noop");
       let llmError: string | undefined;
-      if (llmEnabled) {
-        const prompt = buildGraphExtractionPrompt(
-          data.observations.map((o) => ({
-            title: o.title,
-            narrative: o.narrative,
-            concepts: o.concepts,
-            files: o.files,
-            type: o.type,
-          })),
-        );
-        try {
-          const response = await provider.compress(
-            GRAPH_EXTRACTION_SYSTEM,
-            prompt,
-          );
-          const parsed = parseGraphXml(response, obsIds);
-          nodes = nodes.concat(parsed.nodes);
-          edges = edges.concat(parsed.edges);
-        } catch (err) {
-          llmError = err instanceof Error ? err.message : String(err);
-          logger.error("LLM graph extraction failed", { error: llmError });
-        }
-      }
-
-      if (nodes.length === 0 && edges.length === 0) {
-        return llmError
-          ? { success: false, error: llmError }
-          : { success: true, nodesAdded: 0, edgesAdded: 0 };
-      }
-
+      const work = beginGraphWork();
       try {
+        if (llmEnabled) {
+          const prompt = buildGraphExtractionPrompt(
+            data.observations.map((o) => ({
+              title: o.title,
+              narrative: o.narrative,
+              concepts: o.concepts,
+              files: o.files,
+              type: o.type,
+            })),
+          );
+          try {
+            const response = await provider.compress(
+              GRAPH_EXTRACTION_SYSTEM,
+              prompt,
+            );
+            const parsed = parseGraphXml(response, obsIds);
+            work.modelStart = { nodes: nodes.length, edges: edges.length };
+            nodes = nodes.concat(parsed.nodes);
+            edges = edges.concat(parsed.edges);
+          } catch (err) {
+            llmError = err instanceof Error ? err.message : String(err);
+            logger.error("LLM graph extraction failed", { error: llmError });
+          }
+        }
+
+        if (nodes.length === 0 && edges.length === 0) {
+          return llmError
+            ? { success: false, error: llmError }
+            : { success: true, nodesAdded: 0, edgesAdded: 0 };
+        }
+
         const { newNodeCount, newEdgeCount } = await persistGraphDelta(
           kv,
           nodes,
           edges,
+          work,
         );
 
         await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
@@ -801,6 +812,8 @@ export function registerGraphFunction(
         const msg = err instanceof Error ? err.message : String(err);
         logger.error("Graph extraction failed", { error: msg });
         return { success: false, error: msg };
+      } finally {
+        work.finish();
       }
     },
   );
@@ -1017,4 +1030,170 @@ export function registerGraphFunction(
       tookMs,
     };
   });
+}
+
+// Only a complete, observation-only source list can prove exclusive ownership.
+// Legacy rows, imports and overflow must stay conservative across later merges.
+export function completeSources(incoming: GraphNode | GraphEdge, existing?: GraphNode | GraphEdge): boolean {
+  const ids = incoming.sourceObservationIds ?? [];
+  return ids.length > 0 && incoming.sourceIdsComplete !== false
+    && (!existing || existing.sourceIdsComplete === true)
+    && new Set([...(existing?.sourceObservationIds ?? []), ...ids]).size <= MAX_GRAPH_SOURCE_OBSERVATIONS;
+}
+
+// An import can restore an ID while an older provider request is still in flight.
+// Track only active requests, never persist observation text or an unbounded epoch map.
+const graphWork = new Set<Set<string>>();
+// The journal is durable. This hint avoids enumerating state on every extraction.
+export const pendingGraphCleanup = new Set<string>();
+let retryForgetScan = false;
+export function deferForgetScan() { retryForgetScan = true; }
+
+export function beginGraphWork() {
+  const invalid = new Set<string>();
+  graphWork.add(invalid);
+  return { invalid, modelStart: { nodes: Infinity, edges: Infinity }, finish: () => graphWork.delete(invalid) };
+}
+
+export function invalidateGraphWork(id: string) {
+  for (const work of graphWork) work.add(id);
+}
+
+export async function filterGraphSources(
+  kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], invalid = new Set<string>(),
+  modelStart = { nodes: Infinity, edges: Infinity },
+) {
+  // Recover graph writes before looking up existing merge targets or copying history.
+  // Never acquire a session lock while holding graph:persist.
+  if (retryForgetScan) {
+    for (const item of await collectAll<PendingForget>(kv, KV.pendingForget)) pendingGraphCleanup.add(item.sessionId);
+    retryForgetScan = false;
+  }
+  for (const sessionId of pendingGraphCleanup) {
+    const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
+    if (!intent) continue;
+    const missing = new Set<string>();
+    for (const id of intent.ids) {
+      if (!await kv.get(KV.observations(intent.sessionId), id)) missing.add(id);
+    }
+    if (missing.size) await cleanGraphSources(kv, missing, intent.sessionId);
+  }
+  const ids = new Set([...nodes, ...edges].flatMap(row => row.sourceObservationIds ?? []));
+  let sessions: { id: string }[] | undefined;
+  for (const id of ids) {
+    const marker = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id);
+    if (!marker) continue;
+    const owners = marker.sessionId ? [{ id: marker.sessionId }]
+      : (sessions ??= await collectAll<{ id: string }>(kv, KV.sessions));
+    let restored = false;
+    for (const owner of owners) {
+      const row = await kv.get<{ id: string; sessionId: string }>(KV.observations(owner.id), id);
+      if (row?.id === id && row.sessionId === owner.id && await kv.get(KV.sessions, owner.id)) {
+        restored = true;
+        break;
+      }
+    }
+    if (restored) await kv.delete(KV.forgottenObservations, id);
+    else invalid.add(id);
+  }
+  // Model rows cite the entire prompt. A surviving ID cannot vouch for any
+  // particular detail. Only heuristic rows have per-observation attribution.
+  if ([...ids].some(id => invalid.has(id))) {
+    nodes.splice(modelStart.nodes);
+    edges.splice(modelStart.edges);
+  }
+  const dropped = new Set<string>();
+  for (const rows of [nodes, edges]) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      const sources = row.sourceObservationIds ?? [];
+      const live = sources.filter(id => !invalid.has(id));
+      if ((sources.length && !live.length) || ("sourceNodeId" in row
+          && (dropped.has(row.sourceNodeId) || dropped.has(row.targetNodeId)))) {
+        if (!("sourceNodeId" in row)) dropped.add(row.id);
+        rows.splice(i, 1);
+      } else if (live.length !== sources.length) {
+        row.sourceObservationIds = live;
+      }
+    }
+  }
+  if (ids.size && !nodes.length && !edges.length) throw new Error("Graph input was forgotten");
+}
+
+export async function detachForgottenSources(state: StateKV, removed: Set<string>, sessionId: string) {
+  await withKeyedLock("graph:persist", () => cleanGraphSources(state, removed, sessionId));
+}
+
+async function cleanGraphSources(state: StateKV, removed: Set<string>, sessionId: string) {
+  const kv = await pinGraphState(state);
+  for (const id of removed) {
+    invalidateGraphWork(id);
+    await kv.set(KV.forgottenObservations, id, { deleted: true, sessionId });
+  }
+  const snapshot = await readSnapshotStrict(kv);
+  const [nodes, edges, history] = await Promise.all(
+    [
+      collectAll<GraphNode>(kv, KV.graphNodes),
+      collectAll<GraphEdge>(kv, KV.graphEdges),
+      collectAll<GraphEdge>(kv, KV.graphEdgeHistory),
+    ]
+  );
+  const touches = (row: GraphNode | GraphEdge) => row.sourceObservationIds?.some(id => removed.has(id));
+  const remaining = (row: GraphNode | GraphEdge) => row.sourceObservationIds.filter(id => !removed.has(id));
+  const exclusive = (row: GraphNode | GraphEdge) => row.sourceIdsComplete === true && touches(row) && !remaining(row).length;
+  const endpoints = new Set<string>();
+  for (const edge of [...edges, ...history]) {
+    if (!exclusive(edge)) {
+      endpoints.add(edge.sourceNodeId);
+      endpoints.add(edge.targetNodeId);
+    }
+  }
+  // Preserve endpoints even when the last direct observation disappeared.
+  const dropNode = (row: GraphNode | GraphEdge) =>
+    (exclusive(row) || (row.sourceIdsComplete === true && !row.sourceObservationIds?.length))
+    && !endpoints.has(row.id);
+  const lostEdges = new Set(edges.filter(exclusive).map(row => row.id));
+  const trimmed = <T extends GraphNode | GraphEdge>(row: T): T => {
+    const copy = { ...row };
+    if (touches(row)) copy.sourceObservationIds = remaining(row);
+    if ("supersededBy" in copy && copy.supersededBy && lostEdges.has(copy.supersededBy)) delete copy.supersededBy;
+    return copy;
+  };
+  // Provenance-only changes do not alter degree or membership. StateKV maintains
+  // retrieval indexes. Avoid re-ingesting legacy rows through the 32-ID cap.
+  for (const row of nodes) {
+    if (touches(row) && !dropNode(row)) await kv.set(KV.graphNodes, row.id, trimmed(row));
+  }
+  for (const row of edges) {
+    if (!exclusive(row) && (touches(row) || (row.supersededBy && lostEdges.has(row.supersededBy)))) {
+      await kv.set(KV.graphEdges, row.id, trimmed(row));
+    }
+  }
+  const ns = nodes.filter(dropNode).map(row => ({ ...row, stale: true }));
+  const es = edges.filter(exclusive).map(row => ({ ...row, stale: true }));
+  if (ns.length || es.length) {
+    // Native writes maintain name, key, membership, degree and retrieval indexes.
+    const r = await persistGraphRecords(kv, ns, es);
+    if (r.nodesSkipped || r.edgesSkipped) throw new Error("Graph cleanup skipped records");
+  }
+  for (const edge of history) {
+    if (exclusive(edge)) await kv.delete(KV.graphEdgeHistory, edge.id);
+    else if (touches(edge) || (edge.supersededBy && lostEdges.has(edge.supersededBy))) {
+      await kv.set(KV.graphEdgeHistory, edge.id, trimmed(edge));
+    }
+  }
+  for (const id of lostEdges) await kv.delete(KV.graphEdges, id);
+  for (const node of nodes.filter(dropNode)) {
+    await kv.delete(KV.graphNodeDegree, node.id);
+    await kv.delete(KV.graphNodes, node.id);
+  }
+  if (snapshot || ns.length || nodes.some(touches) || edges.some(touches)) {
+    const [afterNodes, afterEdges] = await Promise.all(
+      [collectAll<GraphNode>(kv, KV.graphNodes), collectAll<GraphEdge>(kv, KV.graphEdges)]
+    );
+    if (afterNodes.some(touches) || afterEdges.some(touches)) throw new Error("Incomplete source removal");
+    const next = buildSnapshotFromArrays(afterNodes, afterEdges);
+    if (snapshot?.resetAt) next.resetAt = snapshot.resetAt;
+    await kv.set(KV.graphSnapshot, "current", next);
+  }
 }

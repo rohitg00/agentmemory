@@ -72,7 +72,7 @@ import { registerMigrateFunction } from "./functions/migrate.js";
 import { registerFileIndexFunction } from "./functions/file-index.js";
 import { registerConsolidateFunction } from "./functions/consolidate.js";
 import { registerPatternsFunction } from "./functions/patterns.js";
-import { registerRememberFunction } from "./functions/remember.js";
+import { registerRememberFunction, resumeSelectiveForget } from "./functions/remember.js";
 import { registerEvictFunction } from "./functions/evict.js";
 import { registerRelationsFunction } from "./functions/relations.js";
 import { registerTimelineFunction } from "./functions/timeline.js";
@@ -327,6 +327,7 @@ async function main() {
   registerFileIndexFunction(sdk, kv);
   registerConsolidateFunction(sdk, kv, provider);
   registerPatternsFunction(sdk, kv);
+  await resumeSelectiveForget(kv);
   registerRememberFunction(sdk, kv);
   registerEvictFunction(sdk, kv);
   registerSessionSweepFunction(sdk, kv);

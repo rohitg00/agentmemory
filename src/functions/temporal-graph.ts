@@ -12,7 +12,7 @@ import type {
   MemoryProvider,
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
-import { boundSources } from "./graph.js";
+import { boundSources, completeSources, beginGraphWork, filterGraphSources } from "./graph.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
@@ -184,6 +184,7 @@ export function registerTemporalGraphFunctions(
         )
         .join("\n\n");
 
+      const work = beginGraphWork();
       try {
         const response = await provider.compress(
           TEMPORAL_EXTRACTION_SYSTEM,
@@ -194,6 +195,7 @@ export function registerTemporalGraphFunctions(
         const { nodes, edges } = parseTemporalGraphXml(response, obsIds);
 
         await withKeyedLock("graph:persist", async () => {
+          await filterGraphSources(kv, nodes, edges, work.invalid, { nodes: 0, edges: 0 });
           const idRemap = new Map<string, string>();
           for (const node of nodes) {
             const reader = await createGraphIndexReader(kv);
@@ -211,6 +213,7 @@ export function registerTemporalGraphFunctions(
               const oldId = node.id;
               const merged = {
                 ...existing,
+                sourceIdsComplete: completeSources(node, existing),
                 sourceObservationIds: boundSources(
                   existing.sourceObservationIds ?? [],
                   node.sourceObservationIds ?? [],
@@ -229,6 +232,7 @@ export function registerTemporalGraphFunctions(
               node.id = existing.id;
               idRemap.set(oldId, existing.id);
             } else {
+              node.sourceIdsComplete = completeSources(node);
               node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
               await persistGraphRecords(kv, [node], []);
             }
@@ -264,6 +268,7 @@ export function registerTemporalGraphFunctions(
               cursor = page.cursor ?? undefined;
             } while (cursor && !reader.exhausted);
             if (cursor || reader.exhausted || !await reader.finish()) throw new Error("Temporal edge reconciliation exceeded the graph read budget or changed revision");
+            edge.sourceIdsComplete = completeSources(edge);
             edge.sourceObservationIds = boundSources([], edge.sourceObservationIds ?? []);
             if (existingEdge) {
               const updatedOld = {
@@ -295,6 +300,8 @@ export function registerTemporalGraphFunctions(
         const msg = err instanceof Error ? err.message : String(err);
         logger.error("Temporal graph extraction failed", { error: msg });
         return { success: false, error: msg };
+      } finally {
+        work.finish();
       }
     },
   );

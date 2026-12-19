@@ -1,3 +1,4 @@
+import { invalidateGraphWork } from "./graph.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
@@ -661,6 +662,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         for (const [sessionId, obs] of plannedObservations) {
           await runChunked(obs, (o, index) =>
             restoreTarget(KV.observations(sessionId), o, async () => {
+              invalidateGraphWork(o.id);
               await indexObservationSession(kv, o.id, sessionId).catch(() => {});
               stats.observations++;
               indexObs.push(o);

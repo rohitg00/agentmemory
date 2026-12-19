@@ -39,6 +39,14 @@ describe("website OpenAPI description", () => {
     expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(rendered);
   });
 
+  it("requires a nonempty list of nonblank IDs and a session for selective forget", () => {
+    const schema = JSON.parse(rendered).paths["/agentmemory/forget"].post.requestBody.content["application/json"].schema;
+    expect(schema.properties.observationIds).toEqual({
+      type: "array", minItems: 1, items: { type: "string", pattern: "\\S" },
+    });
+    expect(schema.dependentRequired.observationIds).toEqual(["sessionId"]);
+  });
+
   it("has one operation for every registered HTTP route", () => {
     const spec = JSON.parse(rendered) as Spec;
     const routes = ["triggers", "mcp"].flatMap((dir) => collectRestEndpointsInDirectory(join(root, "src", dir)));

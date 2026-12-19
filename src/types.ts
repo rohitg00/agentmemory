@@ -1,3 +1,8 @@
+export interface PendingForget {
+  sessionId: string;
+  ids: string[];
+}
+
 export interface Session {
   id: string;
   project: string;
@@ -485,6 +490,7 @@ export interface GraphNode {
   name: string;
   properties: Record<string, unknown>;
   sourceObservationIds: string[];
+  sourceIdsComplete?: boolean;
   createdAt: string;
   updatedAt?: string;
   aliases?: string[];
@@ -516,6 +522,7 @@ export interface GraphEdge {
   targetNodeId: string;
   weight: number;
   sourceObservationIds: string[];
+  sourceIdsComplete?: boolean;
   createdAt: string;
   tcommit?: string;
   tvalid?: string;
