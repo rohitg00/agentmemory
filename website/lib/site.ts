@@ -22,6 +22,7 @@ export const src = {
   evaluation: `${REPO_URL}/blob/main/eval/README.md`,
   recall: `${REPO_URL}/blob/main/docs/recall.md`,
   entire: `${REPO_URL}/tree/main/integrations/entire`,
+  imports: `${REPO_URL}#import-history`,
   tokens: `${REPO_URL}/blob/main/benchmark/REAL-EMBEDDINGS.md`,
   agentLife: `${REPO_URL}/blob/main/docs/benchmarks/2026-05-20-coding-agent-life-v1.md`,
   gate: `${REPO_URL}/tree/main/scripts/release-gate`,
@@ -307,8 +308,8 @@ export const FAQ = [
     a: "It depends on the integration. A capture plugin or supported hooks can record prompts, tool calls and parts of their output. An MCP connection alone gives your agent tools it must call to save and recall memories.",
   },
   {
-    q: "Can I use sessions from before I installed it?",
-    a: "For Claude Code, start the local server and choose Import past transcripts in Replay. Enter the path to a file or folder. For Entire, use the source build to preview checkpoints and save selected ones as project memories.",
+    q: "Can I import history from another agent?",
+    a: "Connecting an agent leaves its old chats where they are. For Claude Code, start the local server and choose Import past transcripts in Replay. If Entire recorded the work, use the source build to preview its checkpoints and save selected ones in Memories. For other formats, review the export and save individual decisions with memory_save.",
     guide: { label: "Import Entire checkpoints", href: src.entire },
   },
   {

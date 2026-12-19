@@ -213,7 +213,7 @@ For a terminal plugin, choose [Grok Build TUI](docs/plugins/terminal.md#grok-bui
 
 A successful MCP connection lets an agent call tools. Automatic capture needs a native integration or hooks. To verify capture separately, perform a supported action in a new session and look for it in the [viewer](#real-time-viewer).
 
-To bring in past work, [save Entire checkpoints as project memories](#entire-checkpoints) or [replay Claude Code transcripts](#session-replay).
+To bring in past work, [choose an import path for your history](#import-history).
 
 <table>
 <tr>
@@ -558,6 +558,18 @@ agentmemory connect <agent>    # connect another agent
 agentmemory doctor             # interactive diagnostics + fix prompts
 agentmemory remove --keep-data # review the uninstall plan after stopping the server
 ```
+
+### Import history
+
+Connecting an agent does not copy its past conversations. Choose a path based on what you have.
+
+| Source | What to do |
+| --- | --- |
+| [Entire checkpoints](#entire-checkpoints) | Preview with `agentmemory import entire --dry-run` from a source build. Save selected checkpoints as project memories. |
+| [Claude Code JSONL transcripts](#session-replay) | Use `agentmemory import-jsonl` to bring past sessions into Replay. |
+| [AgentMemory JSON export](docs/reliability/state-storage.md#moving-between-backends) | Send the export as `exportData` to authenticated `POST /agentmemory/import`. Use `strategy: "skip"` to keep existing records. |
+
+AgentMemory cannot directly import arbitrary exports from other agents or providers. For a decision you want to keep, review the text, remove sensitive details and save it with [`memory_save`](#mcp-server) or [authenticated `POST /agentmemory/remember`](#validate-a-fresh-install-and-restart-persistence). Include `project` and `content`. This creates a new memory without recreating the original session.
 
 ### Entire checkpoints
 
@@ -1533,7 +1545,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/enrich` | File context + memories + bugs |
 | `GET` | `/agentmemory/profile` | Project profile |
 | `GET` | `/agentmemory/export` | Export selected personal collections with paging for large stores |
-| `POST` | `/agentmemory/import` | Import from JSON |
+| `POST` | `/agentmemory/import` | Import a versioned AgentMemory JSON export |
 | `POST` | `/agentmemory/graph/query` | Knowledge graph query |
 | `POST` | `/agentmemory/graph/reset` | Start an empty graph generation; retain observations and memories |
 | `POST` | `/agentmemory/graph/compact` | Trim oversized graph provenance |

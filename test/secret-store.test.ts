@@ -247,9 +247,9 @@ describe("stored API secret", () => {
       { name: "matching shell and file pairs", shell: localShell, file: localFile, expected: "local-key" },
       { name: "remote shell URL only", shell: { AGENTMEMORY_URL: remote.AGENTMEMORY_URL }, file: localFile, expected: "file-key" },
       { name: "remote shell pair with matching .env", shell: remote, file: localFile, expected: "file-key" },
-      { name: "loopback IP in the shell", shell: localIp, file: null, expected: "ip-key" },
-      { name: "loopback IP in .env", shell: {}, file: localIp, expected: "ip-key" },
-      { name: "remote shell with loopback IP in .env", shell: remote, file: localIp, expected: "ip-key" },
+      { name: "a different shell host", shell: localIp, file: remote, expected: "stored-key" },
+      { name: "a different file host", shell: remote, file: localIp, expected: "stored-key" },
+      { name: "an IPv6 file host", shell: remote, file: { ...localIp, AGENTMEMORY_URL: "http://[::1]:3211" }, expected: "stored-key" },
       { name: "a different port in .env", shell: remote, file: otherPort, expected: "stored-key" },
       { name: "a different shell port", shell: otherPort, file: localFile, expected: "file-key" },
     ])("chooses the local credential for $name", ({ shell, file, expected }) => {

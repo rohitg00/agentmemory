@@ -450,7 +450,14 @@ export function UseCases() {
             ),
           )}
         </div>
-        <p className={`mono ${s.note}`}>These sessions use sample data. Adapt the prompts to your project.</p>
+        {CASES[active].id === "import" ? (
+          <p className={s.importHelp}>
+            Have an AgentMemory backup or another provider’s export?{" "}
+            <a href={src.imports}>Check supported formats</a>
+          </p>
+        ) : (
+          <p className={`mono ${s.note}`}>These sessions use sample data. Adapt the prompts to your project.</p>
+        )}
       </div>
     </section>
   );

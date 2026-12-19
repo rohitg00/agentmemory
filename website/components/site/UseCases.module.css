@@ -553,6 +553,13 @@
 
 .importActions .copy { min-width: 9.5em; }
 
+.importHelp {
+  margin-top: var(--s-4);
+  color: var(--muted);
+  font-size: var(--t-14);
+}
+
+.importHelp a,
 .importActions a {
   color: var(--accent-ink);
   text-decoration: underline;

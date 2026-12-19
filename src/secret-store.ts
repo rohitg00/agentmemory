@@ -132,9 +132,8 @@ export class InsecureSecretTransportError extends Error {
 
 function localEndpoint(url: string | undefined): string {
   if (!url || !isLoopbackUrl(url)) return "";
-  const parsed = new URL(url);
-  if (parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]") parsed.hostname = "localhost";
-  return parsed.href.replace(/\/+$/, "");
+  // IPv4 and IPv6 loopback listeners can serve different daemons on the same port.
+  return new URL(url).href.replace(/\/+$/, "");
 }
 
 export function cliClientEnv(baseUrl: string, shellEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
