@@ -499,6 +499,10 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
       check: async (ctx) => {
         const hooks = effects.claudeHooks();
         const connect = `${ctx.command ?? "agentmemory"} connect claude-code --with-hooks`;
+        // The repair adds a set to settings.json, which would run beside the plugin's.
+        const besidePlugin = {
+          manualFix: "The plugin already has the hooks. Remove the agentmemory entries under \"hooks\" in Claude Code's settings.json, then restart Claude Code.",
+        };
         switch (hooks.state) {
           case "no-claude":
             return { ok: true, detail: "Claude Code is not set up here" };
@@ -523,14 +527,12 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
           case "ok":
             return { ok: true, detail: `from ${hooks.from}` };
           case "missing":
-            return { ok: false, detail: `their files are gone from ${hooks.from}` };
+            return { ok: false, detail: `their files are gone from ${hooks.from.join(" and ")}`, ...(hooks.plugin && besidePlugin) };
           case "doubled":
             return {
               ok: false,
               detail: `every hook runs ${Math.max(hooks.from.length, 2)} times, from ${hooks.from.join(" and ")}`,
-              ...(hooks.plugin && {
-                manualFix: "The plugin already has the hooks. Remove the agentmemory entries under \"hooks\" in Claude Code's settings.json, then restart Claude Code.",
-              }),
+              ...(hooks.plugin && besidePlugin),
             };
         }
       },

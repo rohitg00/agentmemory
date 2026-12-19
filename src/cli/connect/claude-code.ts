@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, normalize, resolve } from "node:path";
 import * as p from "@clack/prompts";
@@ -170,8 +170,18 @@ export type ClaudeHooks =
   | { state: "no-claude" | "off" | "disabled" }
   | { state: "unreadable"; reason: string }
   | { state: "plugin-missing"; plugin: string }
-  | { state: "ok" | "missing"; from: string }
-  | { state: "doubled"; from: string[]; plugin: boolean };
+  | { state: "ok"; from: string }
+  | { state: "missing" | "doubled"; from: string[]; plugin: boolean };
+
+// Claude Code reads its settings as plain JSON. A comment or a trailing comma makes it ignore the whole file.
+function isPlainJson(path: string): boolean {
+  try {
+    JSON.parse(readFileSync(path, "utf-8").replace(/^\uFEFF/, ""));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // Settings only say that a plugin is wanted. This record says that it is there. Without a record, nothing says it is not.
 function pluginInstalled(dir: string, plugin: string): boolean {
@@ -189,18 +199,30 @@ export function claudeHooks(): ClaudeHooks {
   if (!existsSync(dir)) return { state: "no-claude" };
   const read = tryReadJsonForUpdate<ClaudeSettings>(settings);
   if (!read.ok) return { state: "unreadable", reason: read.reason };
+  if (read.value && !isPlainJson(settings)) {
+    return { state: "unreadable", reason: `${settings} has a comment or a trailing comma, so Claude Code ignores the whole file. Remove it, then restart Claude Code.` };
+  }
   const { hooks, enabledPlugins, disableAllHooks } = read.value ?? {};
   if (disableAllHooks === true) return { state: "disabled" };
 
-  const wanted = Object.entries(enabledPlugins ?? {}).find(([name, on]) => name.startsWith("agentmemory@") && on === true)?.[0];
-  const plugin = wanted && pluginInstalled(dir, wanted) ? wanted : undefined;
+  const wanted = Object.entries(enabledPlugins ?? {})
+    .filter(([name, on]) => name.startsWith("agentmemory@") && on === true)
+    .map(([name]) => name);
+  const plugin = wanted.find((name) => pluginInstalled(dir, name));
   const scripts = agentmemoryScripts({ hooks: hooks ?? {} });
-  const from = [...new Set(scripts.map((script) => script.replace(/(?:\/plugin)?\/scripts\/[^/]+$/, "")))];
+  const gone = scripts.filter((script) => !existsSync(script));
+  if (gone.length > 0) return { state: "missing", from: installsOf(gone), plugin: Boolean(plugin) };
+
+  const from = installsOf(scripts);
   if (plugin) from.unshift(`the plugin ${plugin}`);
   // Two releases in the same folder can have written the same script in two ways.
   if (from.length > 1 || new Set(scripts).size < scripts.length) return { state: "doubled", from, plugin: Boolean(plugin) };
-  if (from.length === 0) return wanted ? { state: "plugin-missing", plugin: wanted } : { state: "off" };
-  return { state: scripts.every((script) => existsSync(script)) ? "ok" : "missing", from: from[0] };
+  if (from.length === 1) return { state: "ok", from: from[0] };
+  return wanted.length > 0 ? { state: "plugin-missing", plugin: wanted[0] } : { state: "off" };
+}
+
+function installsOf(scripts: string[]): string[] {
+  return [...new Set(scripts.map((script) => script.replace(/(?:\/plugin)?\/scripts\/[^/]+$/, "")))];
 }
 
 export function installClaudeHooks(opts: ConnectOptions): ConnectResult {

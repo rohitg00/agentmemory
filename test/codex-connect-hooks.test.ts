@@ -20,6 +20,14 @@ import {
 const PLUGIN_ROOT = resolve(__dirname, "..", "plugin");
 const COMMAND_ROOT = PLUGIN_ROOT.split(sep).join("/");
 
+// A plugin folder somewhere else, with the manifest that buildMergedHooks reads.
+function pluginAt(...folders: string[]): string {
+  const root = join(...folders, "plugin");
+  mkdirSync(join(root, "hooks"), { recursive: true });
+  copyFileSync(join(PLUGIN_ROOT, "hooks", "hooks.codex.json"), join(root, "hooks", "hooks.codex.json"));
+  return root;
+}
+
 describe("findPluginRoot", () => {
   it("locates the bundled plugin/ directory from src/cli/connect/", () => {
     const root = findPluginRoot();
@@ -131,6 +139,8 @@ describe("buildMergedHooks", () => {
     ["a checkout", "/usr/bin/node /home/me/agentmemory/plugin/scripts/session-start.mjs", undefined],
     ["a folder with an apostrophe", "node", ["/home/O'Connor/node_modules/@agentmemory/agentmemory/plugin/scripts/session-start.mjs"]],
     ["the copy a plugin keeps", 'node "/home/me/.codex/plugins/cache/agentmemory/agentmemory/0.9.22/scripts/session-start.mjs"', undefined],
+    ["an older guide, with ~", "node ~/.codex/plugins/cache/agentmemory/agentmemory/0.9.22/scripts/session-start.mjs", undefined],
+    ["an older guide, with $HOME", 'node "$HOME/.claude/plugins/cache/agentmemory/agentmemory/0.9.22/scripts/session-start.mjs"', undefined],
   ])("replaces the hooks another install wrote from %s", (_, command, args) => {
     const mine = { type: "command", command: "echo mine" };
     const merged = buildMergedHooks(
@@ -151,13 +161,26 @@ describe("buildMergedHooks", () => {
     ["adds a flag", "node --inspect SCRIPT", undefined],
     ["loads it with a flag", "node --import=SCRIPT", undefined],
     ["loads it with a flag as an argument", "node", ["--import=SCRIPT"]],
+    ["passes it to itself", "node SCRIPT SCRIPT", undefined],
+    ["runs it between others", "node SCRIPT && ./notify.sh && node SCRIPT", undefined],
+    ["does more before it, without a space", 'true&&/usr/bin/node "SCRIPT"', undefined],
+    ["sets a variable for it", 'X=/usr/bin/node "SCRIPT"', undefined],
+    ["finds the folder with another command", 'node "$(dirname /x)/agentmemory/plugin/scripts/session-start.mjs"', undefined],
+    ["gives a whole command and arguments", "node SCRIPT", ["x"]],
   ])("keeps a command of the user's own that %s", (_, command, args) => {
-    const fresh = buildMergedHooks(null, PLUGIN_ROOT).hooks["SessionStart"]!;
-    for (const root of ["/opt/homebrew/lib/node_modules/@agentmemory/agentmemory/plugin", COMMAND_ROOT]) {
-      const fill = (text: string) => text.replace("SCRIPT", `${root}/scripts/session-start.mjs`);
+    const home = mkdtempSync(join(tmpdir(), "own-command-"));
+    const installed = pluginAt(home, "node_modules", "@agentmemory", "agentmemory");
+    for (const [scripts, pluginRoot] of [
+      ["/opt/homebrew/lib/node_modules/@agentmemory/agentmemory/plugin", PLUGIN_ROOT],
+      [COMMAND_ROOT, PLUGIN_ROOT],
+      [installed.split(sep).join("/"), installed],
+    ]) {
+      const fill = (text: string) => text.replaceAll("SCRIPT", `${scripts}/scripts/session-start.mjs`);
       const own = { hooks: [{ type: "command", command: fill(command), ...(args && { args: args.map(fill) }) }] };
-      expect(buildMergedHooks({ hooks: { SessionStart: [own] } }, PLUGIN_ROOT).hooks["SessionStart"]).toEqual([own, ...fresh]);
+      const fresh = buildMergedHooks(null, pluginRoot).hooks["SessionStart"]!;
+      expect(buildMergedHooks({ hooks: { SessionStart: [own] } }, pluginRoot).hooks["SessionStart"]).toEqual([own, ...fresh]);
     }
+    rmSync(home, { recursive: true, force: true });
   });
 
   it("knows a checkout by its package, whatever the folder is called, and no other script beside ours", () => {
@@ -177,6 +200,8 @@ describe("buildMergedHooks", () => {
     expect(keeps("gone/agentmemory", null)).toBe(false);
     expect(keeps("other/agentmemory", "somebody-elses-package")).toBe(true);
     expect(keeps("gone/elsewhere", null)).toBe(true);
+    mkdirSync(join(home, "not-a-package", "agentmemory", "plugin", "scripts"), { recursive: true });
+    expect(keeps("not-a-package/agentmemory", null)).toBe(true);
     expect(keeps("mine/agentmemory", "@agentmemory/agentmemory", "post-to-slack.mjs")).toBe(true);
     rmSync(home, { recursive: true, force: true });
   });
@@ -195,10 +220,15 @@ describe("buildMergedHooks", () => {
     expect(merged.hooks["SessionStart"]).toEqual([{ matcher: "Bash" }, { hooks: [null] }, ...fresh.hooks["SessionStart"]!]);
   });
 
+  it("keeps an event that somebody emptied, and a switch beside the events", () => {
+    const existing = { hooks: { Notification: [], Stop: [], hooksDisabled: true } } as unknown as HookManifest;
+    const { hooks } = buildMergedHooks(existing, PLUGIN_ROOT);
+    expect(hooks).toMatchObject({ Notification: [], hooksDisabled: true });
+    expect(hooks["Stop"]).toEqual(buildMergedHooks(null, PLUGIN_ROOT).hooks["Stop"]);
+  });
+
   it("replaces what an early release wrote without quotes into a folder with a space", () => {
-    const root = join(mkdtempSync(join(tmpdir(), "Ada Byron-")), "plugin");
-    mkdirSync(join(root, "hooks"), { recursive: true });
-    copyFileSync(join(PLUGIN_ROOT, "hooks", "hooks.codex.json"), join(root, "hooks", "hooks.codex.json"));
+    const root = pluginAt(mkdtempSync(join(tmpdir(), "Ada Byron-")));
     const entry = (command: string) => ({ hooks: [{ type: "command", command }] });
     const old = entry(`node ${root}/scripts/stop.mjs`);
     const own = entry(`node ${root}/scripts/stop.mjs ${root}/scripts/stop.mjs`);
@@ -210,6 +240,7 @@ describe("buildMergedHooks", () => {
     expect(buildMergedHooks({ hooks: { Stop: [elsewhere] } }, root).hooks["Stop"]).toEqual([elsewhere, ...fresh]);
     mkdirSync(other, { recursive: true });
     writeFileSync(join(other, "stop.mjs"), "");
+    writeFileSync(join(dirname(root), "agentmemory", "package.json"), '{ "name": "@agentmemory/agentmemory" }');
     expect(buildMergedHooks({ hooks: { Stop: [elsewhere] } }, root).hooks["Stop"]).toEqual(fresh);
     rmSync(dirname(root), { recursive: true, force: true });
   });
@@ -286,5 +317,9 @@ describe("connect codex --with-hooks on an already-wired config", () => {
     expect(result).toMatchObject({ kind: "already-wired", hooks: "installed" });
     const hooks = JSON.parse(readFileSync(hooksPath, "utf-8")) as HookManifest;
     expect(Object.keys(hooks.hooks)).toContain("SessionStart");
+
+    writeFileSync(hooksPath, JSON.stringify({ description: "mine", ...hooks }));
+    await adapter.install({ dryRun: false, force: false, withHooks: true });
+    expect(JSON.parse(readFileSync(hooksPath, "utf-8"))).toEqual({ description: "mine", ...hooks });
   });
 });

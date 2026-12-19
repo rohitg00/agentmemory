@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readJsonSafe, toCommandPath } from "./util.js";
@@ -48,6 +49,7 @@ export function buildMergedHooks(
   existing: HookManifest | null,
   pluginRoot: string,
   manifestFile = "hooks.codex.json",
+  wanted: (event: string) => boolean = () => true,
 ): HookManifest {
   const bundledManifestPath = join(pluginRoot, "hooks", manifestFile);
   const ours = JSON.parse(readFileSync(bundledManifestPath, "utf-8")) as HookManifest;
@@ -57,6 +59,11 @@ export function buildMergedHooks(
 
   if (existing?.hooks) {
     for (const [event, entries] of Object.entries(existing.hooks)) {
+      // An empty list turns an event off in Droid, and a switch such as hooksDisabled sits beside the events.
+      if (typeof entries !== "object" || (Array.isArray(entries) && entries.length === 0)) {
+        out.hooks[event] = entries;
+        continue;
+      }
       const kept = [entries ?? []].flat().flatMap((entry) => {
         const handlers = handlersOf(entry);
         const hooks = handlers.filter(
@@ -70,6 +77,7 @@ export function buildMergedHooks(
   }
 
   for (const [event, entries] of Object.entries(ours.hooks)) {
+    if (!wanted(event)) continue;
     const resolvedEntries: HookEntry[] = entries.map((entry) => {
       const next: HookEntry = {
         hooks: entry.hooks.map((handler) => {
@@ -81,7 +89,8 @@ export function buildMergedHooks(
       if (entry.matcher !== undefined) next.matcher = entry.matcher;
       return next;
     });
-    out.hooks[event] = [...(out.hooks[event] ?? []), ...resolvedEntries];
+    const kept = out.hooks[event];
+    out.hooks[event] = [...(Array.isArray(kept) ? kept : []), ...resolvedEntries];
   }
 
   return out;
@@ -92,17 +101,10 @@ function withPluginRoot(value: string | undefined, pluginRoot: string): string |
 }
 
 const NODE = /(?:^|[\\/])node(?:\.exe)?$/i;
-const NODE_COMMAND = /^(?:"([^"]+)"|(\S+))\s+(?:"([^"]+)"|([^\s"'&|;<>`]+))$/;
-
-// Every release has written node and one script, in the command or as its only argument.
-function nodeScript({ command, args }: HookHandler): string | undefined {
-  if (typeof command !== "string") return undefined;
-  if (Array.isArray(args) && args.length > 0) {
-    return NODE.test(command) && args.length === 1 && typeof args[0] === "string" ? args[0] : undefined;
-  }
-  const [, quotedNode, node = "", quoted, bare] = NODE_COMMAND.exec(command.trim()) ?? [];
-  return NODE.test(quotedNode ?? node) ? quoted ?? bare : undefined;
-}
+// Any other shell syntax means that the command does more than start one script. Only $HOME may begin the script's path.
+const NODE_COMMAND =
+  /^(?:"([^"$`]+)"|([^\s"'`&|;<>$()=]+))\s+(?:"((?:\$HOME|\$\{HOME\})?[^"$`]+)"|((?:\$HOME|\$\{HOME\})?[^\s"'`&|;<>$()]+))$/;
+const HOME = /^(?:~|\$HOME|\$\{HOME\})(?=[\\/])/;
 
 function withForwardSlashes(path: string): string {
   return path.replace(/\\/g, "/");
@@ -117,21 +119,33 @@ const HOOK_SCRIPT = new RegExp(`^((?:[A-Za-z]:)?/.*)/(?:${HOOK_SCRIPTS.join("|")
 // Older guides told people to point their settings at the copy that a plugin install keeps.
 const PLUGIN_CACHE = /\/plugins\/cache\/agentmemory\/agentmemory\/[^/]+\/scripts$/;
 
-// A checkout can have any folder name, so its package.json decides. Once the folder is gone, only its name is left.
+// A checkout can have any folder name, so its package.json decides. Once its scripts are gone, only the name is left.
 function isAgentmemoryRoot(root: string): boolean {
   const manifest = readJsonSafe<{ name?: unknown }>(join(root, "package.json"));
-  return manifest ? manifest.name === "@agentmemory/agentmemory" : root.endsWith("/agentmemory");
+  if (manifest) return manifest.name === "@agentmemory/agentmemory";
+  return root.endsWith("/agentmemory") && !existsSync(join(root, "plugin", "scripts"));
+}
+
+// Every release has written node and one script, in the command or as its only argument.
+function nodeScript({ command, args }: HookHandler, own: string): string | undefined {
+  if (typeof command !== "string") return undefined;
+  if (Array.isArray(args) && args.length > 0) {
+    return NODE.test(command) && args.length === 1 && typeof args[0] === "string" ? args[0] : undefined;
+  }
+  // Early releases wrote the path without quotes. With a space in it, it is surely one path, and not a script and its
+  // argument, only when it names a script of this install or a file that is there.
+  const unquoted = /^node (\S.*)$/.exec(command.trim())?.[1] ?? "";
+  if (HOOK_SCRIPT.exec(withForwardSlashes(unquoted))?.[1] === own) return unquoted;
+  if (unquoted.includes(" ") && existsSync(unquoted)) return unquoted;
+  const [, quotedNode, node = "", quoted, bare = ""] = NODE_COMMAND.exec(command.trim()) ?? [];
+  return NODE.test(quotedNode ?? node) ? (quoted ?? bare).replace(HOME, () => homedir()) : undefined;
 }
 
 // The agentmemory script a handler runs, from this install or another: a global one, npx's cache, a checkout. Two of them
 // would run every hook twice. A wrapper, or a command that does more, is the user's own and gives undefined.
 function agentmemoryScript(handler: HookHandler, scriptsDir: string): string | undefined {
   const own = withForwardSlashes(scriptsDir);
-  // Early releases wrote the path without quotes. With a space in it, it is surely one path, and not a script and its
-  // argument, only in this install's own folder or when that file is there.
-  const unquoted = /^node (\S.*)$/.exec(withForwardSlashes(String(handler.command)))?.[1] ?? "";
-  const isOnePath = unquoted.startsWith(`${own}/`) || (unquoted.includes(" ") && existsSync(unquoted));
-  const script = isOnePath ? unquoted : withForwardSlashes(nodeScript(handler) ?? "");
+  const script = withForwardSlashes(nodeScript(handler, own) ?? "");
   const dir = HOOK_SCRIPT.exec(script)?.[1];
   if (!dir) return undefined;
   if (dir === own || PLUGIN_CACHE.test(dir)) return script;

@@ -12,8 +12,10 @@ const write = (value: unknown) => writeFileSync(settings(), JSON.stringify(value
 const handler = (script: string) => ({ hooks: [{ type: "command", command: "node", args: [script] }] });
 
 function install(name: string): string {
-  const scripts = join(dir, name, "node_modules", "@agentmemory", "agentmemory", "plugin", "scripts");
+  const root = join(dir, name, "node_modules", "@agentmemory", "agentmemory");
+  const scripts = join(root, "plugin", "scripts");
   mkdirSync(scripts, { recursive: true });
+  writeFileSync(join(root, "package.json"), '{ "name": "@agentmemory/agentmemory" }');
   for (const script of ["stop.mjs", "session-start.mjs"]) writeFileSync(join(scripts, script), "");
   return scripts;
 }
@@ -43,9 +45,18 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     },
   );
 
-  it("are unreadable when the settings are not valid JSON", () => {
-    writeFileSync(settings(), '{ "hooks": ');
-    expect(claudeHooks()).toMatchObject({ state: "unreadable", reason: expect.stringContaining("not valid JSON") });
+  it.each([
+    ['{ "hooks": ', "not valid JSON"],
+    ['{ "model": "opus", }', "trailing comma"],
+    ['{ // mine\n "model": "opus" }', "comment"],
+  ])("are unreadable when Claude Code cannot read the settings: %s", (text, reason) => {
+    writeFileSync(settings(), text);
+    expect(claudeHooks()).toMatchObject({ state: "unreadable", reason: expect.stringContaining(reason) });
+  });
+
+  it.each(["", "\uFEFF{}"])("are off with settings that say nothing: %j", (text) => {
+    writeFileSync(settings(), text);
+    expect(claudeHooks()).toEqual({ state: "off" });
   });
 
   it("come from the plugin only when it is installed", () => {
@@ -58,6 +69,9 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     write({ enabledPlugins: { [name]: true } });
     record({ [name]: [{ scope: "user", installPath: dir }] });
     expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${name}` });
+    write({ enabledPlugins: { "agentmemory@gone": true, [name]: true } });
+    expect(claudeHooks()).toEqual({ state: "ok", from: `the plugin ${name}` });
+    write({ enabledPlugins: { [name]: true } });
     record({ [name]: [{ scope: "user", installPath: join(dir, "gone") }] });
     expect(claudeHooks()).toEqual({ state: "plugin-missing", plugin: name });
     record({});
@@ -83,6 +97,14 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     expect(JSON.parse(readFileSync(real, "utf-8"))).toMatchObject({ model: "opus", hooks: { SessionEnd: [expect.anything()] } });
   });
 
+  it.skipIf(process.platform === "win32")("are written through a link whose file is not there yet", () => {
+    const real = join(dir, "dotfiles", "claude.json");
+    symlinkSync(join("dotfiles", "claude.json"), settings());
+    installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+    expect(lstatSync(settings()).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(real, "utf-8"))).toHaveProperty("hooks.SessionEnd");
+  });
+
   it("are disabled when the settings turn every hook off", () => {
     write({ hooks: { Stop: [handler(join(install("a"), "stop.mjs"))] }, disableAllHooks: true });
     expect(claudeHooks()).toEqual({ state: "disabled" });
@@ -104,6 +126,12 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     expect(claudeHooks()).toEqual({ state: "ok", from: scripts.replace(/\\/g, "/").replace("/plugin/scripts", "") });
     rmSync(join(scripts, "stop.mjs"));
     expect(claudeHooks()).toMatchObject({ state: "missing" });
+
+    // Beside another set the hooks run once and fail once, so they are not doubled.
+    write({ hooks: { Stop: [handler(join(scripts, "stop.mjs")), handler(join(install("b"), "stop.mjs"))] } });
+    expect(claudeHooks()).toEqual({ state: "missing", from: [expect.stringContaining("/a/")], plugin: false });
+    write({ hooks: { Stop: [handler(join(scripts, "stop.mjs"))] }, enabledPlugins: { "agentmemory@agentmemory": true } });
+    expect(claudeHooks()).toMatchObject({ state: "missing", plugin: true });
   });
 
   it("are doubled when two installs or the plugin provide them, and one set is left after the fix", () => {
