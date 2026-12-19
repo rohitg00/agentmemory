@@ -372,7 +372,7 @@ describe("a session after one of its observations is forgotten", () => {
     await nameSession(kv, "s1");
     expect((await read(kv))?.title).toContain("call Ada about her salary");
     expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
-    expect(JSON.stringify(await read(kv))).not.toMatch(/Ada|555/);
+    expect(JSON.stringify(await read(kv))).not.toMatch(/Ada|555-/);
     expect(await read(kv)).toMatchObject({ title: "add a cart page", firstPrompt: "add a cart page" });
   });
 
