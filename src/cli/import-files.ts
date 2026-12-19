@@ -85,14 +85,23 @@ function markdownBody(text: string): string {
   try {
     const data: unknown = parseYaml(header, { maxAliasCount: 0, logLevel: "error" });
     if (privateHeader(data)) return "";
-    if (Array.isArray(data) || (data != null && typeof data !== "object")) return body;
+    if (Array.isArray(data)) {
+      const first = /^[ \t]*([^#\s].*)$/m.exec(header)?.[1];
+      if (first && /^-(?:[ \t]|$)/.test(first)) return body;
+    } else if (data != null && typeof data !== "object") return body;
   } catch {
     // A code example between dividers may itself contain YAML keys.
     if (codeBlock && !/^[ \t]*[^#\s]/m.test(prefix)) {
       const marker = /`{3,}|~{3,}/.exec(fence[0])![0];
-      const lines = header.slice(fence.index + fence[0].length).split("\n");
-      const close = lines.findIndex(line => closesFence(line.trim(), marker));
-      if (close >= 0 && !privacyKey.test(lines.slice(close + 1).join("\n"))) return body;
+      // A YAML example can contain its own document separator before the closing fence.
+      const from = fence.index + fence[0].length;
+      const example = body.slice(from);
+      for (const match of example.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+        if (!closesFence(match[0].trim(), marker)) continue;
+        const after = from + match.index + match[0].length;
+        if (!privacyKey.test(header.slice(after))) return body;
+        break;
+      }
     }
     throw new Error("Invalid Markdown front matter. Check the YAML before importing.");
   }

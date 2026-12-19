@@ -236,6 +236,18 @@ describe("file imports", () => {
     expect(r.request).not.toHaveBeenCalled();
   });
 
+  it("separates YAML flow metadata from examples containing YAML document markers", async () => {
+    const r = receiver();
+    const example = "```yaml\n---\nreplicas: 2\n```";
+    const path = file("deploy.md", "---\n# Deployment\n" + example + "\n\nMonitor.");
+    const result = await r.invoke("markdown", [path, "--dry-run"]);
+    expect(result.output.memories.map((m: Memory) => m.content)).toEqual([example, "Monitor."]);
+    const metadata = file("flow.md", "---\n[{title: Deployment}, {category: Operations}]\n\n---\nMonitor.");
+    expect((await r.invoke("markdown", [metadata, "--dry-run"])).output).toMatchObject({
+      candidates: 1, memories: [{ content: "Monitor." }],
+    });
+  });
+
   it("tags the destination agent, checks isolated receivers before sending and keeps scoped IDs distinct", async () => {
     const path = file("notes.json", JSON.stringify({ text: "Bound retries.", agentId: "foreign" }));
     const unscoped = await receiver().invoke("json", [path, "--dry-run"]);
