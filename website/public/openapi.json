@@ -3806,12 +3806,22 @@
                       "pattern": "\\S"
                     }
                   },
-                  "sessionId": {}
+                  "sessionId": {
+                    "type": "string"
+                  }
                 },
-                "dependentRequired": {
-                  "observationIds": [
-                    "sessionId"
-                  ]
+                "dependentSchemas": {
+                  "observationIds": {
+                    "required": [
+                      "sessionId"
+                    ],
+                    "properties": {
+                      "sessionId": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      }
+                    }
+                  }
                 },
                 "anyOf": [
                   {
