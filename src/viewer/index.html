@@ -3348,7 +3348,11 @@
       return !state.graph.hidden[type];
     }
     function graphNodeVisible(n) {
-      return !!n && graphTypeVisible(n.type) && (state.graph.showUnlinked || n.id === state.graph.selectedId || !!graphLocalDegrees()[n.id]);
+      return !!n && graphTypeVisible(n.type);
+    }
+    // The network leaves out a node without relations, unless somebody asks for it.
+    function graphNodeDrawn(n) {
+      return graphNodeVisible(n) && (state.graph.showUnlinked || n.id === state.graph.selectedId || !!graphLocalDegrees()[n.id]);
     }
     function graphSearchMatches(limit) {
       var q = state.graph.search.trim().toLowerCase();
@@ -3798,7 +3802,7 @@
     function graphBounds(onlyVisible, subset) {
       var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       graphSim.nodes.forEach(function(s) {
-        if ((subset && !subset.has(s.id)) || (onlyVisible && !graphNodeVisible(s))) return;
+        if ((subset && !subset.has(s.id)) || (onlyVisible && !graphNodeDrawn(s))) return;
         minX = Math.min(minX, s.x - s.r); maxX = Math.max(maxX, s.x + s.r);
         minY = Math.min(minY, s.y - s.r); maxY = Math.max(maxY, s.y + s.r + 16);
       });
@@ -3856,7 +3860,7 @@
     function graphHit(sx, sy) {
       var best = null, bestD = Infinity;
       graphSim.nodes.forEach(function(s) {
-        if (!graphNodeVisible(s)) return;
+        if (!graphNodeDrawn(s)) return;
         var p = toScreen(s);
         var r = screenRadius(s) + 5;
         var d = (p.x - sx) * (p.x - sx) + (p.y - sy) * (p.y - sy);
@@ -4022,7 +4026,7 @@
         ctx.fill();
       });
 
-      var order = graphSim.nodes.filter(graphNodeVisible);
+      var order = graphSim.nodes.filter(graphNodeDrawn);
       order.sort(function(p, q) { return (dimmed(q.id) ? 0 : 1) - (dimmed(p.id) ? 0 : 1) || p.r - q.r; });
       order.reverse();
       order.forEach(function(s) {

@@ -79,7 +79,7 @@ describe("the graph in the viewer", () => {
     ["/a/web/index.html", "/a/docs/index.html", "/a/web/cart.ts"].map((name) => [name, { id: name, name, type: "file" }]),
   );
   const state = { graph: { rev: 1, nodeMap, hidden: {}, showUnlinked: false, selectedId: "" } };
-  const graph = load<Record<string, (n: Row, max?: number) => unknown>>(["truncate", "graphNodeList", "graphFileNameCounts", "graphNodeLabel", "graphTypeVisible", "graphNodeVisible"], {
+  const graph = load<Record<string, (n: Row, max?: number) => unknown>>(["truncate", "graphNodeList", "graphFileNameCounts", "graphNodeLabel", "graphTypeVisible", "graphNodeVisible", "graphNodeDrawn"], {
     state,
     graphLocalDegrees: () => ({ "/a/web/cart.ts": 1 }),
   });
@@ -89,7 +89,7 @@ describe("the graph in the viewer", () => {
   });
 
   it("draws a node without relations only when asked, or when it is selected", () => {
-    const visible = () => Object.values(nodeMap).filter((n) => graph.graphNodeVisible(n)).length;
+    const visible = () => Object.values(nodeMap).filter((n) => graph.graphNodeDrawn(n)).length;
     expect(visible()).toBe(1);
     state.graph.selectedId = "/a/web/index.html";
     expect(visible()).toBe(2);
