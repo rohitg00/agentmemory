@@ -87,17 +87,23 @@ function installDroidHooks(opts: ConnectOptions): ConnectResult {
   const users = withoutOurs(events);
   const settings = settingsRead.value ?? {};
   const usersInSettings = withoutOurs(settings.hooks);
+  // Ours also stay in settings.json once they are there, so they only ever move to it.
   const joinsSettings = (event: string): boolean => {
-    const own = usersInSettings[event];
-    return !(event in users) && Array.isArray(own) && own.length > 0;
+    const entries = settings.hooks?.[event];
+    return !(event in users) && Array.isArray(entries) && entries.length > 0;
   };
-  const ourEvents = Object.keys(merge({}, () => true));
   // An empty list turns the same event in settings.json off. An empty group beside ours keeps it off.
-  for (const event of ourEvents) {
+  for (const event of Object.keys(merge({}, () => true))) {
     if (users[event]?.length === 0) users[event] = [{ hooks: [] }];
   }
 
+  // settings.json comes first. If it cannot be written, the hooks that move there still run from hooks.json.
   const changes = [
+    {
+      path: DROID_SETTINGS,
+      before: settings,
+      after: settings.hooks ? { ...settings, hooks: merge(usersInSettings, joinsSettings) } : settings,
+    },
     {
       path: DROID_HOOKS,
       before: hooksRead.value ?? {},
@@ -106,14 +112,7 @@ function installDroidHooks(opts: ConnectOptions): ConnectResult {
         ...(Object.keys(usersIgnored).length > 0 && { hooks: usersIgnored }),
       },
     },
-    {
-      path: DROID_SETTINGS,
-      before: settings,
-      after: settings.hooks ? { ...settings, hooks: merge(usersInSettings, joinsSettings) } : settings,
-    },
   ].filter(({ before, after }) => JSON.stringify(before) !== JSON.stringify(after));
-  // The file that our hooks move to is written first. If that fails, the old ones still run.
-  if (ourEvents.some(joinsSettings)) changes.reverse();
   if ([events, settings.hooks].some((file) => (file as { hooksDisabled?: unknown } | undefined)?.hooksDisabled === true)) {
     p.log.warn("Droid runs no hooks while hooksDisabled is true. Turn them on again with /hooks.");
   }

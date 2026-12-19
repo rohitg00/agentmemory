@@ -427,6 +427,24 @@ describe("connect: Droid (Factory.ai)", () => {
     expect(file("hooks.json")).not.toHaveProperty("SessionStart");
   });
 
+  it("--with-hooks leaves ours in settings.json when the user's own hooks beside them are gone", async () => {
+    const { file, hook, connect } = droidHome(home);
+    file("settings.json", { hooks: { SessionStart: [hook("greet")] } });
+    await connect();
+    const hooks = file("hooks.json");
+    const [, ours] = file("settings.json").hooks.SessionStart;
+    file("settings.json", { hooks: { SessionStart: [ours] } });
+    await connect();
+    expect(file("settings.json")).toEqual({ hooks: { SessionStart: [ours] } });
+    expect(file("hooks.json")).toEqual(hooks);
+
+    // An event that the user has in hooks.json never ran from settings.json.
+    file("hooks.json", { ...hooks, SessionStart: [hook("hello")] });
+    await connect();
+    expect(file("settings.json")).toEqual({ hooks: {} });
+    expect(file("hooks.json").SessionStart).toEqual([hook("hello"), ours]);
+  });
+
   it("--with-hooks leaves an event in settings.json that has no hooks as it is", async () => {
     const { file, connect } = droidHome(home);
     const settings = { hooks: { SessionStart: [] } };
