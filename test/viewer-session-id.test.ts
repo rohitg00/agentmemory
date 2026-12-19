@@ -508,6 +508,32 @@ function pendingResponse() {
   return { promise, resolve };
 }
 
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+// Starts a request and gives the way to answer it later.
+async function slowRequest(sandbox: any, start: (viewer: any) => unknown) {
+  const request = pendingResponse();
+  sandbox.apiGet = () => request.promise;
+  const pending = start(sandbox);
+  await settled();
+  return async (result: unknown) => {
+    request.resolve(result);
+    await pending;
+    await settled();
+  };
+}
+
+const sessionLists: Array<[string, (viewer: any) => Promise<unknown>]> = [
+  ["a filtered list", (viewer) => { viewer.state.sessions.filters.project = "shop"; return viewer.applySessionFilters(); }],
+  ["the next page", (viewer) => { viewer.state.sessions.nextCursor = "page-2"; return viewer.loadMoreSessions(); }],
+  ["the newest sessions", (viewer) => viewer.loadRecentObservations()],
+  ["the first list", (viewer) => {
+    viewer.store.loaded.session = false;
+    viewer.openBootGate();
+    return viewer.ensureLoaded("session");
+  }],
+];
+
 function memoryViewer() {
   const viewer = loadViewerSandbox();
   const { sandbox, getElement } = viewer;
@@ -976,6 +1002,73 @@ describe("viewer collection requests", () => {
     await getElement("retry-session-filter").onclick();
     expect(paths).toEqual(["sessions?limit=50&project=tools", "sessions?limit=50&project=tools"]);
     expect(list.innerHTML).toContain("No sessions match");
+  });
+
+  it.each(sessionLists)("does not bring back what was forgotten or deleted while it waited for %s", async (_, load) => {
+    const { sandbox } = loadViewerSandbox();
+    const summary = { title: "Called Ada", createdAt: "2026-12-19T10:00:00Z" };
+    const named = (id: string) => ({ id, project: "shop", title: "call Ada", titleAt: "2026-12-19T09:00:00Z", firstPrompt: "call Ada", summary });
+    const left = { id: "forgotten", project: "shop", forgottenAt: "2026-12-19T11:00:00Z" };
+    const sessions = [named("forgotten"), named("deleted"), named("other")];
+    sandbox.replaceBucket("session", sessions);
+    const shown = () => Object.values<any>(sandbox.store.entities.session).map((row) => [row.id, sandbox.sessionDisplayName(row), sandbox.sessionPreview(row)]);
+
+    const answer = await slowRequest(sandbox, load);
+    sandbox.handleLiveEvent("session.updated", { session: left });
+    sandbox.handleLiveEvent("session.deleted", { sessionId: "deleted" });
+    // So many other events that the log would no longer hold the two above.
+    for (let i = 0; i < sandbox.EVENT_LOG_MAX; i++) sandbox.recordEvent("health", {});
+    await answer({ sessions });
+    expect(shown().sort()).toEqual([["forgotten", "shop", ""], ["other", "Called Ada", "call Ada"]]);
+    sandbox.recordEvent("health", {});
+    expect(sandbox.eventLog).toHaveLength(sandbox.EVENT_LOG_MAX);
+
+    sandbox.apiGet = async () => ({ sessions: [{ ...left, title: "add tests" }] });
+    await load(sandbox);
+    expect(shown()).toContainEqual(["forgotten", "add tests", ""]);
+  });
+
+  it.each(sessionLists)("asks again for %s when the connection was lost in the meantime", async (_, load) => {
+    const { sandbox } = loadViewerSandbox();
+    const named = { id: "s1", project: "shop", title: "call Ada", titleAt: "2026-12-19T09:00:00Z", firstPrompt: "call Ada" };
+    const left = { id: "s1", project: "shop", forgottenAt: "2026-12-19T11:00:00Z" };
+    const reconnect = () => {
+      sandbox.apiGet = async (path: string) => (path.startsWith("sessions?") ? { sessions: [left] } : null);
+      sandbox.fetch = async () => ({ ok: true, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } });
+      sandbox.reconnectNow();
+      return settled();
+    };
+    await reconnect();
+    const answer = await slowRequest(sandbox, load);
+    await reconnect();
+    await answer({ sessions: [named] });
+    expect(sandbox.store.entities.session).toEqual({ s1: left });
+  });
+
+  it("says that a session is gone when it was deleted while or after its link was looked up", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    sandbox.document.querySelector = () => null;
+    sandbox.store.loaded.session = true;
+    sandbox.state.activeTab = "sessions";
+    const panel = getElement("session-detail");
+    const open = (id: string) => slowRequest(sandbox, () => {
+      sandbox.state.sessions.selectedId = id;
+      sandbox.renderSessions();
+      expect(panel.innerHTML).toContain("Loading session");
+    });
+    const answerFirst = await open("first");
+    sandbox.handleLiveEvent("session.deleted", { sessionId: "first" });
+    await answerFirst({ sessions: [{ id: "first" }] });
+    expect(panel.innerHTML).toContain("Session not found");
+
+    const answerSecond = await open("second");
+    await answerSecond({ sessions: [{ id: "second" }] });
+    expect(panel.innerHTML).toContain('data-detail-id="second"');
+    sandbox.handleLiveEvent("session.deleted", { sessionId: "second" });
+    sandbox.apiGet = async () => ({ sessions: [] });
+    sandbox.renderSessions();
+    await settled();
+    expect(panel.innerHTML).toContain("Session not found");
   });
 
   it.each([["memory", "memories"], ["session", "sessions"]])("retries a failed first %s load", async (kind, tab) => {

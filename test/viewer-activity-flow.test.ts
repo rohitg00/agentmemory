@@ -8,7 +8,7 @@ const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)![1];
 const source = ts.createSourceFile("viewer.js", script, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const names = [
   "activitySeries", "activityChart", "activityReadout", "overviewActivity", "bindActivityChart", "selectActivityRange",
-  "sessionId", "applyEntityEvent", "mergeSessionRows", "loadRecentObservations", "showTab", "tabNeeds", "loadActivity",
+  "sessionId", "applyEntityEvent", "replayEventsSince", "fetchSessions", "mergeSessionRows", "loadRecentObservations", "showTab", "tabNeeds", "loadActivity",
   "routeWsMessage", "liveSessionObservation", "obsMatchesDetail", "newSessionDetail", "obsType",
   "replaceBucket", "entityKey", "sessionKey", "entityList", "latestMemories", "sortByTimeDesc", "fmtNum", "esc", "truncate",
   "graphFlowModel", "graphFlowLayout", "graphFlowHtml", "graphNodeList", "graphEdgeList", "graphNodeVisible",
@@ -31,7 +31,7 @@ function viewer() {
   };
   const context = {
     state, store: { loaded: { memory: true, session: true }, entities: { session: {} } },
-    ACTIVITY_SESSIONS: 10, LIVE_BUFFER_MAX: 200, markDirty: vi.fn(),
+    ACTIVITY_SESSIONS: 10, LIVE_BUFFER_MAX: 200, eventLog: [], eventSeq: 0, connectedSeq: 0, sessionRequests: 0, markDirty: vi.fn(),
     tabRendered: {}, tabDirty: {}, renderTab: vi.fn(), renderActivity: vi.fn(),
     document: { hidden: false, getElementById: vi.fn(), querySelector: vi.fn(), querySelectorAll: vi.fn<() => unknown[]>(() => []) },
     window: { matchMedia: vi.fn(() => ({ matches: false })) },

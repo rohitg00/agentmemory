@@ -2372,6 +2372,8 @@
     var EVENT_LOG_MAX = 500;
     var eventLog = [];
     var eventSeq = 0;
+    var connectedSeq = 0;
+    var sessionRequests = 0;
 
     function esc(s) {
       if (!s) return '';
@@ -3117,6 +3119,9 @@
           var result;
           if (kind === 'crystal') {
             result = await apiGet('crystals?limit=' + state.crystals.limit);
+          } else if (kind === 'session') {
+            result = await fetchSessions(spec.path);
+            if (result) seqAtStart = result.since;
           } else if (spec.allPages) {
             result = await loadAllPages(spec, apiGet);
           } else {
@@ -6946,11 +6951,24 @@
       return p + (extra || '');
     }
 
-    function mergeSessionRows(rows) {
+    // Asks for a list of sessions. Live events with a higher number than its "since" are newer than its rows.
+    // Some events are missed while the connection is lost, so a list from before that is asked for again.
+    async function fetchSessions(path) {
+      var since = eventSeq;
+      sessionRequests++;
+      var res = await apiGet(path);
+      sessionRequests--;
+      if (since < connectedSeq) return fetchSessions(path);
+      return res && Object.assign(res, { since: since });
+    }
+
+    // The newer events are applied again on top, so that an old row cannot bring back what was forgotten or deleted.
+    function mergeSessionRows(rows, since) {
       (rows || []).forEach(function(row) {
         var id = sessionKey(row);
         if (id) applyEntityEvent(store.entities, 'session', 'updated', id, row);
       });
+      replayEventsSince(since, 'session');
     }
 
     async function applySessionFilters() {
@@ -6963,13 +6981,13 @@
       var path = sessionQueryPath();
       s.query = { path: path, loading: true, failed: false, nextCursor: null };
       renderSessions();
-      var res = await apiGet(path);
+      var res = await fetchSessions(path);
       if (!s.query || s.query.path !== path) return;
       s.query.loading = false;
       if (!res) {
         s.query.failed = true;
       } else {
-        mergeSessionRows(res.sessions);
+        mergeSessionRows(res.sessions, res.since);
         s.query.nextCursor = res.nextCursor || null;
       }
       renderSessions();
@@ -7004,10 +7022,10 @@
       if (!cursor || s.loadingMore) return;
       s.loadingMore = true;
       renderTab(state.activeTab);
-      var res = await apiGet(q ? q.path + '&cursor=' + encodeURIComponent(cursor) : 'sessions?limit=100&cursor=' + encodeURIComponent(cursor));
+      var res = await fetchSessions(q ? q.path + '&cursor=' + encodeURIComponent(cursor) : 'sessions?limit=100&cursor=' + encodeURIComponent(cursor));
       s.loadingMore = false;
       if (res) {
-        mergeSessionRows(res.sessions);
+        mergeSessionRows(res.sessions, res.since);
         if (q && s.query === q) q.nextCursor = res.nextCursor || null;
         else if (!q) s.nextCursor = res.nextCursor || null;
       }
@@ -7288,10 +7306,11 @@
     async function lookupSession(id) {
       if (sessionLookups[id]) return;
       sessionLookups[id] = 'loading';
-      var res = await apiGet('sessions?limit=20&q=' + encodeURIComponent(id));
+      var res = await fetchSessions('sessions?limit=20&q=' + encodeURIComponent(id));
       var hit = res && (res.sessions || []).find(function(r) { return sessionKey(r) === id; });
-      if (hit) mergeSessionRows([hit]);
-      sessionLookups[id] = hit ? 'found' : 'missing';
+      if (hit) mergeSessionRows([hit], res.since);
+      // A live event can have deleted it by now. If its row goes later, also with a reload, it is looked up again.
+      sessionLookups[id] = store.entities.session[id] ? '' : 'missing';
       if (state.activeTab === 'sessions') renderSessions();
     }
 
@@ -9646,6 +9665,8 @@
         var firstConnect = !wsHasConnected;
         wsHasConnected = true;
         wsOpenedAt = Date.now();
+        // A number of its own, so that a list from before is older even when no event came in between.
+        connectedSeq = ++eventSeq;
         setConnection('live');
         updateFooter();
         await resyncAfterConnect(firstConnect);
@@ -9748,9 +9769,10 @@
 
     var LIVE_BUFFER_MAX = 200;
     async function loadRecentObservations() {
-      var sessionResult = await apiGet('sessions?limit=' + ACTIVITY_SESSIONS);
-      var sessions = sortByTimeDesc((sessionResult && sessionResult.sessions) || [], ['startedAt']).filter(function(x) { return sessionId(x); }).slice(0, ACTIVITY_SESSIONS);
-      mergeSessionRows(sessions);
+      var sessionResult = await fetchSessions('sessions?limit=' + ACTIVITY_SESSIONS);
+      if (!sessionResult) return;
+      var sessions = sortByTimeDesc(sessionResult.sessions || [], ['startedAt']).filter(function(x) { return sessionId(x); }).slice(0, ACTIVITY_SESSIONS);
+      mergeSessionRows(sessions, sessionResult.since);
       // Historical observations only update a loaded Activity view or an open session.
       if (!state.activity.loaded) {
         var detail = state.sessions.detail;
@@ -9932,7 +9954,8 @@
       var dot = type.indexOf('.');
       var entry = { seq: ++eventSeq, type: type, kind: dot > 0 ? type.slice(0, dot) : type, data: data };
       eventLog.push(entry);
-      if (eventLog.length > EVENT_LOG_MAX) eventLog.shift();
+      // A list of sessions that is on its way needs all events since it was asked for, however many there are.
+      if (!sessionRequests && eventLog.length > EVENT_LOG_MAX) eventLog.splice(0, eventLog.length - EVENT_LOG_MAX);
       return entry;
     }
 
