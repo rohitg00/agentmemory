@@ -1793,6 +1793,139 @@
     @media (forced-colors: active) {
       .toolbar select, .graph-toolbar select, .mem-edit select { appearance: auto; background-image: none; padding-right: 8px; }
     }
+
+    .view-switch { display: inline-flex; align-items: center; padding: 3px; border-radius: 9px; background: var(--bg-alt); gap: 2px; }
+    .view-switch button {
+      background: transparent; border: 1px solid transparent; border-radius: 6px;
+      color: var(--ink-muted); min-height: 32px; min-width: 44px; padding: 0 10px;
+      font: 550 13px/1.25 var(--font-ui); cursor: pointer;
+    }
+    .view-switch button[aria-pressed="true"] { background: var(--panel); color: var(--ink); border-color: var(--border-light); box-shadow: 0 1px 2px #14150f10; }
+    .activity-pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 16px; font-variant-numeric: tabular-nums; }
+    .activity-pair .card { display: flex; flex-direction: column; }
+    .activity-pair .card-title { margin-bottom: 0; }
+    .activity-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -3px 0 8px; }
+    .activity-legend, .activity-legend > span { display: flex; align-items: center; }
+    .activity-legend { gap: 4px 20px; flex-wrap: wrap; font-size: 13px; color: var(--ink-secondary); }
+    .activity-legend > span { gap: 6px; }
+    .activity-legend i { width: 9px; height: 9px; border-radius: 2px; }
+    .activity-saves { background: var(--accent-light); }
+    .activity-starts { background: var(--cyan); }
+    .activity-pair strong { color: var(--ink); font-weight: 600; }
+    .activity-plot { margin: 22px 0 0 32px; position: relative; }
+    .activity-grid { position: absolute; inset: 0 0 24px; pointer-events: none; }
+    .activity-grid span { position: absolute; width: 100%; height: 1px; background: var(--border-light); font-size: 11px; line-height: 1px; text-indent: -32px; color: var(--ink-muted); }
+    .activity-grid span:first-child { background: var(--border-heavy); }
+    #activity-days { display: flex; position: relative; height: 134px; cursor: crosshair; touch-action: pan-y; user-select: none; }
+    .activity-day { flex: 1; display: flex; justify-content: center; align-items: flex-end; }
+    .activity-day.current { background: color-mix(in srgb, var(--ink) 6%, transparent); border-radius: 4px 4px 0 0; }
+    .activity-stack { width: 72%; max-width: 38px; display: flex; flex-direction: column; border-radius: 3px 3px 0 0; overflow: hidden; }
+    .activity-day.current .activity-stack { outline: 1px solid var(--ink-secondary); outline-offset: 1px; }
+    .activity-labels { display: flex; justify-content: space-between; height: 24px; padding-top: 6px; font-size: 11px; color: var(--ink-muted); }
+    #activity-readout { margin-top: 8px; color: var(--ink); font-size: 13px; font-weight: 550; }
+    .activity-scope, .activity-empty { color: var(--ink-muted); font-size: 12px; line-height: 1.45; margin-top: 4px; }
+    .activity-empty { margin: auto 0; padding: 24px 0; text-align: center; font-size: 13px; text-wrap: balance; }
+    @media (min-width: 821px) {
+      .project-chart .card-title { display: flex; align-items: center; min-height: 38px; margin-top: -3px; }
+    }
+    @media (min-width: 821px) and (pointer: coarse) {
+      .project-chart .card-title { min-height: 50px; }
+    }
+    .project-chart ol { list-style: none; margin: 18px 0 0; display: grid; gap: 14px; }
+    .project-chart li { display: grid; align-items: baseline; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 12px; font-size: 13px; }
+    .project-chart li span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; color: var(--ink); font-weight: 500; }
+    .project-chart li > div { grid-column: 1 / -1; background: var(--bg-alt); border-radius: 3px; }
+    .project-chart li > div > div { height: 6px; border-radius: inherit; background: var(--accent-light); }
+    @media (max-width: 820px) {
+      .activity-pair { grid-template-columns: minmax(0, 1fr); gap: 0; }
+      .project-chart ol { gap: 11px; }
+    }
+    @media (max-width: 460px) {
+      .activity-header .card-title { font-size: 15px; }
+      .activity-header .view-switch button { padding: 0 7px; }
+      .activity-legend { font-size: 12px; gap: 4px 10px; }
+      .activity-plot { margin-left: 24px; }
+      .activity-grid span { text-indent: -24px; }
+    }
+    @media (max-width: 720px), (pointer: coarse) {
+      .view-switch button, .activity-empty .btn { min-height: 44px; }
+    }
+    @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+      .activity-pair.range-change .activity-stack { transform-origin: bottom; animation: grow-stack 200ms cubic-bezier(.23, 1, .32, 1); }
+    }
+    @keyframes grow-stack { from { transform: scaleY(0); } }
+    @media (forced-colors: active) {
+      .view-switch button[aria-pressed="true"] { border-color: Highlight; }
+      .activity-starts, .activity-saves, .project-chart li > div > div { forced-color-adjust: none; background: CanvasText; }
+      .activity-saves { background: Highlight; }
+      .activity-day.current { outline: 1px dashed Highlight; }
+    }
+
+    .graph-stage { --flow-in: #137b73; --flow-out: #555dc0; }
+    html[data-theme="dark"] .graph-stage { --flow-in: #57cfc0; --flow-out: #a5acff; }
+    .graph-page.is-flow .graph-stage canvas, .graph-page.is-flow .graph-zoom, .graph-page.is-flow .graph-tooltip,
+    .graph-page.is-flow [data-action="graph-fit-neighbors"], .graph-page.is-flow [data-action="graph-center"],
+    .graph-page:not(.is-flow) #graph-flow, .graph-page.is-empty #graph-flow { display: none; }
+    #graph-flow {
+      position: absolute; inset: 0; overflow: auto; display: flex; flex-direction: column;
+      align-items: center; padding: 16px; gap: 24px; scrollbar-gutter: stable;
+    }
+    .flow-controls { display: flex; align-items: center; flex: none; gap: 10px; width: 100%; min-height: 36px; color: var(--ink-muted); font-size: 13px; }
+    .flow-controls .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; padding-inline: 11px; }
+    .flow-controls [data-action="graph-flow-trace"] { margin-left: auto; }
+    .flow-board { position: relative; margin-block: auto; flex: none; }
+    .flow-routes { position: absolute; top: 0; left: 0; pointer-events: none; overflow: visible; }
+    .flow-in { color: var(--flow-in); }
+    .flow-out { color: var(--flow-out); }
+    .flow-center { color: var(--accent); }
+    .flow-routes circle { fill: var(--panel); }
+    .flow-label { position: absolute; font: 550 13px/1.45 var(--font-ui); letter-spacing: -.012em; }
+    .flow-node {
+      position: absolute; display: flex; align-items: center; gap: 10px; cursor: pointer;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding-inline: 13px;
+      text-align: left; box-shadow: 0 2px 3px #14150f09; font: 14px/1.4 var(--font-ui);
+    }
+    .flow-node.flow-center { border-color: var(--accent-light); background: var(--selected); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 9%, transparent); }
+    .flow-node span { min-width: 0; }
+    .flow-node b, .flow-node small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .flow-node b { font-weight: 590; color: var(--ink); letter-spacing: -.015em; }
+    .flow-node small { font-size: 12px; margin-top: 2px; }
+    .flow-dot {
+      position: absolute; top: 0; left: 0; width: 8px; height: 8px; border-radius: 50%; opacity: 0;
+      background: currentColor; border: 1px solid var(--panel); pointer-events: none;
+      box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 16%, transparent);
+    }
+    .flow-empty { display: flex; align-items: center; gap: 12px; margin: auto; color: var(--ink-muted); font-size: 13px; }
+    @media (hover: hover) and (pointer: fine) {
+      .view-switch button:hover { color: var(--ink); }
+      .flow-node:hover { border-color: currentColor; }
+    }
+    @media (prefers-reduced-motion: reduce), (forced-colors: active) {
+      .flow-controls [data-action="graph-flow-trace"], .flow-dot { display: none; }
+    }
+    @media (max-width: 1240px) {
+      .graph-summary { order: 3; flex: 1 1 100%; margin-left: 0; }
+      .graph-search-wrap { max-width: none; flex-basis: 180px; }
+    }
+    @media (max-width: 820px), (pointer: coarse) {
+      .graph-summary .help { position: relative; margin: 13px 12px; }
+      .graph-summary .help::after { content: ''; position: absolute; inset: -16px; }
+      .graph-toolbar .graph-search, .graph-toolbar select, .graph-toolbar .btn, .graph-toolbar .view-switch button,
+      .graph-search-results .gs-hit, .graph-zoom button, #graph-flow .btn { min-height: 44px; }
+      .graph-zoom button { min-width: 44px; }
+    }
+    @media (max-width: 720px) {
+      .graph-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) 41%; }
+      .graph-toolbar .view-switch { justify-self: start; }
+      .graph-toolbar .graph-build { justify-self: end; grid-row: 1; grid-column: 2; }
+      .graph-toolbar select { min-width: 0; width: 100%; padding-left: 9px; font-size: 13px; }
+      .graph-summary { grid-column: 1 / -1; }
+      .graph-search-results { min-width: calc(100vw - 32px); }
+      .graph-page.is-flow:not(.is-empty) .graph-stage { height: auto; min-height: 340px; }
+      .graph-page.is-flow:not(.is-empty) #graph-flow { position: relative; overflow: visible; min-height: inherit; gap: 16px; }
+      .graph-page.is-flow #graph-detail, .graph-page.is-flow #graph-overview { overflow-anchor: none; }
+    }
+
     .mem-filters select { flex: 0 1 clamp(140px, 17%, 230px); }
     .toolbar input[type="search"]::placeholder { color: var(--ink-muted); }
     .ses-detail .mem-detail-head { overflow-wrap: anywhere; }
@@ -2191,6 +2324,9 @@
       flagsOpen: false,
       freshRows: {},
     };
+
+    Object.assign(state.dashboard, { range: 30, day: '', series: null });
+    Object.assign(state.graph, { mode: 'network', flowHistory: [], tracePending: false });
 
     var store = {
       snapshot: null,
@@ -2733,6 +2869,10 @@
     function switchTab(tab, opts) {
       opts = opts || {};
       tab = normalizeTab(tab);
+      if (state.activeTab === 'graph' && tab !== 'graph' && state.graph.mode === 'flow') {
+        state.graph.tracePending = false;
+        stopGraphTrace();
+      }
       if (state.activeTab === 'replay' && tab !== 'replay' && typeof stopReplayTimer === 'function') {
         stopReplayTimer();
       }
@@ -3169,8 +3309,154 @@
         '<button class="btn btn-primary" data-action="create-memory">Save your first memory</button></div></section>';
     }
 
-    function recentMemories() {
-      var rows = latestMemories().slice(0, 3);
+    function activitySeries(memories, sessions, range, today) {
+      var days = [], byDate = new Map(), projects = new Map();
+      var format = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+      for (var i = range - 1; i >= 0; i--) {
+        // Construct local calendar days rather than subtracting 24 hours across a clock change.
+        var date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
+        var day = { key: date.toDateString(), label: format.format(date), saves: 0, starts: 0 };
+        days.push(day);
+        byDate.set(day.key, day);
+      }
+      function bucket(value) {
+        if (!value || typeof value !== 'string') return;
+        var date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? value + 'T00:00:00' : value);
+        return byDate.get(date.toDateString());
+      }
+      var saves = 0, starts = 0;
+      memories.forEach(function(m) {
+        var day = bucket(m.updatedAt || m.createdAt);
+        if (!day) return;
+        day.saves++;
+        saves++;
+        var project = String(m.project || '').trim();
+        projects.set(project, (projects.get(project) || 0) + 1);
+      });
+      sessions.forEach(function(s) {
+        var day = bucket(s.startedAt);
+        if (!day) return;
+        day.starts++;
+        starts++;
+      });
+      var names = new Map();
+      var ranked = Array.from(projects, function(pair) {
+        var name = pair[0].split(/[\\/]/).filter(Boolean).pop() || pair[0] || 'Unassigned';
+        names.set(name, (names.get(name) || 0) + 1);
+        return { project: pair[0], name: name, saves: pair[1] };
+      }).sort(function(a, b) { return b.saves - a.saves || a.project.localeCompare(b.project); });
+      ranked.forEach(function(row) {
+        if (names.get(row.name) > 1 && row.project) row.name = row.project;
+      });
+      return { days: days, saves: saves, starts: starts, projects: ranked };
+    }
+
+    function activityReadout(day) {
+      return day.label + ' · ' + fmtNum(day.saves) + (day.saves === 1 ? ' save' : ' saves') + ' · ' + fmtNum(day.starts) + (day.starts === 1 ? ' start' : ' starts');
+    }
+
+    function activityChart(series) {
+      var days = series.days;
+      var peak = Math.max.apply(null, days.map(function(day) { return day.saves + day.starts; }));
+      if (!peak) return '<p class="activity-empty">No saves or session starts in the loaded records for these dates.</p>';
+      var intervals = Math.min(3, peak);
+      var step = Math.ceil(peak / intervals);
+      var limit = intervals * step;
+      var selected = days.findIndex(function(day) { return day.key === state.dashboard.day; });
+      if (selected < 0) selected = days.length - 1;
+      var scale = '', columns = '', labels = '';
+      for (var i = 0; i <= intervals; i++) {
+        scale += '<span style="bottom:' + (100 * i / intervals) + '%">' + fmtNum(step * i) + '</span>';
+      }
+      days.forEach(function(day, i) {
+        var sum = day.saves + day.starts;
+        columns += '<span class="activity-day' + (i === selected ? ' current' : '') + '">';
+        if (sum) columns += '<span class="activity-stack" style="height:' + (100 * sum / limit) + '%">' +
+          '<span class="activity-starts" style="flex:' + day.starts + '"></span><span class="activity-saves" style="flex:' + day.saves + '"></span></span>';
+        columns += '</span>';
+      });
+      var divisions = days.length === 7 ? 3 : 4;
+      for (var j = 0; j <= divisions; j++) labels += '<span>' + days[Math.round(j * (days.length - 1) / divisions)].label + '</span>';
+      var readout = activityReadout(days[selected]);
+      return '<div class="activity-plot"><div class="activity-grid" aria-hidden="true">' + scale + '</div>' +
+        '<div id="activity-days" role="slider" tabindex="0" aria-label="Daily memory saves and session starts" aria-valuemin="1" aria-valuemax="' + days.length + '" aria-valuenow="' + (selected + 1) + '" aria-valuetext="' + readout + '">' + columns + '</div>' +
+        '<div class="activity-labels" aria-hidden="true">' + labels + '</div></div><div id="activity-readout" aria-hidden="true">' + readout + '</div>';
+    }
+
+    function overviewActivity(memories, sessions) {
+      var dash = state.dashboard;
+      var range = dash.range;
+      var series = dash.series = activitySeries(memories, sessions, range, new Date());
+      var loadError = state.memories.loadError || state.sessions.loadError;
+      var loaded = store.loaded.memory && store.loaded.session;
+      var scope = 'Latest versions by last save · ' + fmtNum(memories.length) + ' loaded ' + (memories.length === 1 ? 'memory' : 'memories') + ' and ' + fmtNum(sessions.length) + (sessions.length === 1 ? ' session.' : ' sessions.');
+      if (state.memories.nextCursor || state.sessions.nextCursor) scope += ' Partial history.';
+      var html = '<div class="activity-pair"><section class="card activity-chart"><div class="activity-header"><h3 class="card-title">Memory activity</h3>' +
+        '<div class="view-switch" role="group" aria-label="Activity and project date range">' +
+        [7, 30].map(function(n) {
+          return '<button type="button" id="activity-range-' + n + '" data-action="activity-range" data-days="' + n + '" aria-label="Last ' + n + ' days" aria-pressed="' + (range === n) + '">' + n + 'D</button>';
+        }).join('') + '</div></div>';
+      if (loadError) html += '<p class="activity-empty">Could not load activity. <button class="btn" data-action="activity-retry">Retry</button></p>';
+      else if (!loaded) html += skeleton(4);
+      else {
+        html += '<div class="activity-legend"><span><i class="activity-saves"></i>Memories saved <strong>' + fmtNum(series.saves) + '</strong></span>' +
+          '<span><i class="activity-starts"></i>Sessions started <strong>' + fmtNum(series.starts) + '</strong></span></div>';
+        html += activityChart(series);
+        html += '<p class="activity-scope">' + scope + '</p>';
+      }
+      html += '</section><section class="card project-chart"><h3 class="card-title">Top projects</h3><p class="activity-scope">Memory saves in the last ' + range + ' days</p>';
+      if (loadError) html += '<p class="activity-empty">Project counts are unavailable.</p>';
+      else if (!loaded) html += skeleton(4);
+      else if (!series.projects.length) html += '<p class="activity-empty">No memories saved in the loaded records for these dates.</p>';
+      else {
+        html += '<ol>' + series.projects.slice(0, 5).map(function(row) {
+          return '<li><span title="' + esc(row.project || row.name) + '" aria-label="' + esc(row.project || row.name) + '">' + esc(row.name) + '</span><strong>' + fmtNum(row.saves) +
+            '</strong><div aria-hidden="true"><div style="width:' + (100 * row.saves / series.projects[0].saves) + '%"></div></div></li>';
+        }).join('') + '</ol>';
+      }
+      return html + '</section></div>';
+    }
+
+    function bindActivityChart() {
+      var chart = document.getElementById('activity-days');
+      if (!chart) return;
+      function inspect(index) {
+        var days = state.dashboard.series.days;
+        index = Math.max(0, Math.min(index, days.length - 1));
+        var current = Number(chart.getAttribute('aria-valuenow')) - 1;
+        if (index === current) return;
+        state.dashboard.day = days[index].key;
+        chart.children[current].classList.remove('current');
+        chart.children[index].classList.add('current');
+        var readout = activityReadout(days[index]);
+        chart.setAttribute('aria-valuenow', index + 1);
+        chart.setAttribute('aria-valuetext', readout);
+        document.getElementById('activity-readout').textContent = readout;
+      }
+      function point(e) {
+        var box = chart.getBoundingClientRect();
+        inspect(Math.floor((e.clientX - box.left) / box.width * chart.children.length));
+      }
+      chart.onpointerdown = function(e) {
+        if (e.button !== 0) return;
+        chart.setPointerCapture(e.pointerId);
+        point(e);
+      };
+      chart.onpointermove = function(e) { if (e.pointerType === 'mouse' || chart.hasPointerCapture(e.pointerId)) point(e); };
+      chart.onkeydown = function(e) {
+        var index = Number(chart.getAttribute('aria-valuenow')) - 1;
+        if (e.key === 'Home') index = 0;
+        else if (e.key === 'End') index = chart.children.length - 1;
+        else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') index++;
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') index--;
+        else return;
+        e.preventDefault();
+        inspect(index);
+      };
+    }
+
+    function recentMemories(memories) {
+      var rows = memories.slice(0, 3);
       if (!rows.length) return '';
       return '<section class="card recent-memories"><h3 class="card-title">Recently saved <a href="#memories">All memories &rarr;</a></h3>' +
         rows.map(function(mem) {
@@ -3192,7 +3478,9 @@
       html += statCard({ label: 'Context saved', help: 'contextSaved', tab: 'sessions', value: est.percent + '%', sub: '~' + fmtNum(est.saved) + ' tokens (estimate)' });
       html += '</div>';
 
-      html += recentMemories();
+      var memories = latestMemories();
+      html += overviewActivity(memories, sessions);
+      html += recentMemories(memories);
       html += '<div class="dash-cols">';
       html += '<div class="card"><div class="card-title">Recent sessions ' + help('session') + '</div><div class="card-scroll">';
       if (!store.loaded.session) {
@@ -3254,7 +3542,7 @@
       var sessions = sortByTimeDesc(entityList('session'), ['startedAt']);
       var html = '';
 
-      var empty = !sessions.length && !['sessions', 'memories', 'latestMemories', 'lessons', 'crystals', 'observations', 'actions', 'graphNodes'].some(function(key) { return c[key] > 0; }) &&
+      var empty = !state.memories.loadError && !state.sessions.loadError && !sessions.length && !['sessions', 'memories', 'latestMemories', 'lessons', 'crystals', 'observations', 'actions', 'graphNodes'].some(function(key) { return c[key] > 0; }) &&
         !entityList('memory').length && !entityList('semantic').length && !entityList('procedural').length;
 
       if (snap.alerts && snap.alerts.length > 0) {
@@ -3310,7 +3598,13 @@
       html += '</details>';
 
       var expanded = Array.from(el.querySelectorAll('details[id][open]'));
+      var focus = document.activeElement;
       setViewHtml(el, html);
+      if (!empty) bindActivityChart();
+      if (focus && !focus.isConnected && /^activity-(days|range-7|range-30)$/.test(focus.id)) {
+        var replacement = document.getElementById(focus.id);
+        if (replacement) replacement.focus({ preventScroll: true });
+      }
       expanded.forEach(function(previous) {
         var current = document.getElementById(previous.id);
         if (current) current.open = true;
@@ -3486,6 +3780,8 @@
     function clearGraphView() {
       var g = state.graph;
       g.resetSeq++;
+      g.flowHistory = [];
+      g.tracePending = false;
       g.requestSeq++;
       g.searchRequestSeq++;
       g.selectedId = null;
@@ -3536,6 +3832,7 @@
       (result.nodes || []).forEach(function(n) { if (n && n.id) nodeMap[n.id] = n; });
       (result.edges || []).forEach(function(e) { if (e && e.id && nodeMap[e.sourceNodeId] && nodeMap[e.targetNodeId]) edgeMap[e.id] = e; });
       if (g.selectedId && !nodeMap[g.selectedId] && g.nodeMap[g.selectedId]) nodeMap[g.selectedId] = g.nodeMap[g.selectedId];
+      if (g.detail) g.detail.flowStale = true;
       g.nodeMap = nodeMap;
       g.edgeMap = edgeMap;
       g.degrees = Object.assign({}, result.degrees || {});
@@ -3598,6 +3895,7 @@
     function applyGraphDelta(delta) {
       var g = state.graph;
       if (!delta || (!g.loaded && !delta.full)) return false;
+      if (g.detail && (delta.full || (delta.removedEdgeIds || []).length || (delta.removedNodeIds || []).length)) g.detail.flowStale = true;
       if (delta.full) {
         if (!(delta.nodes || []).length && (g.selectedId || g.detail || Object.keys(g.nodeMap).length)) clearGraphView();
         var keepNodes = {};
@@ -3636,7 +3934,11 @@
       noteGraphGeneration(data);
       if (data.source === 'snapshot') {
         if (data.delta && applyGraphDelta(data.delta)) {
-          if (graphSim.canvas && state.activeTab === 'graph') { syncGraphSim(false); requestGraphDraw(); setTimeout(requestGraphDraw, 4200); }
+          if (graphSim.canvas && state.activeTab === 'graph') {
+            syncGraphSim(false);
+            requestGraphDraw();
+            if (g.mode !== 'flow') setTimeout(requestGraphDraw, 4200);
+          }
           else g.simStale = true;
           return;
         }
@@ -3666,8 +3968,8 @@
       if (!res || res.error) {
         g.detail = { id: id, loading: false, data: null, error: res && res.error ? res.error : 'request failed', stale: false };
       } else {
-        g.detail = { id: id, loading: false, data: res, error: '', stale: false };
-        if (res.node && !g.nodeMap[id]) {
+        g.detail = { id: id, loading: false, data: res, error: '', stale: detail.stale, flowStale: detail.flowStale };
+        if (res.node && !g.nodeMap[id] && !detail.stale && !detail.flowStale) {
           var extraNodes = [res.node];
           var extraEdges = [];
           (res.relations || []).slice(0, 40).forEach(function(r) {
@@ -3692,12 +3994,15 @@
       if (!id) {
         g.selectedId = null;
         g.detail = null;
+        g.flowHistory = [];
+        g.tracePending = false;
         if (!opts.keepRoute) setRouteEntity('graph', '');
         renderGraphDetail();
         requestGraphDraw();
         return;
       }
       var changed = g.selectedId !== id;
+      if (changed && g.mode === 'flow') g.tracePending = true;
       var node = g.nodeMap[id];
       if (node && g.hidden[node.type]) {
         delete g.hidden[node.type];
@@ -3710,7 +4015,7 @@
       else renderGraphDetail();
       if (opts.center || opts.fromRoute) centerGraphOn(id);
       requestGraphDraw();
-      if (opts.focusDetail) {
+      if (opts.focusDetail && g.mode !== 'flow') {
         var panel = document.getElementById('graph-detail');
         if (panel) {
           if (panel.scrollIntoView && window.matchMedia('(max-width: 720px)').matches) panel.scrollIntoView({ block: 'nearest' });
@@ -3735,6 +4040,7 @@
 
     function syncGraphSim(fresh) {
       var g = state.graph;
+      if (g.mode === 'flow') { g.simStale = true; return; }
       var prev = fresh ? {} : graphSim.byId;
       var deg = graphLocalDegrees();
       var byId = {};
@@ -3866,13 +4172,14 @@
     }
     function graphFrame() {
       graphSim.raf = null;
-      if (!graphSim.canvas || !graphSim.canvas.isConnected) return;
+      if (!graphSim.canvas || !graphSim.canvas.isConnected || state.graph.mode === 'flow') return;
       graphTick();
       layoutIsolated();
       drawGraph();
       if (graphSim.alpha > 0.01 || graphSim.drag) graphSim.raf = requestAnimationFrame(graphFrame);
     }
     function requestGraphDraw() {
+      if (state.graph.mode === 'flow') { renderGraphFlow(); return; }
       if (graphSim.drawQueued || graphSim.raf) return;
       graphSim.drawQueued = true;
       requestAnimationFrame(function() {
@@ -3926,6 +4233,7 @@
       requestGraphDraw();
     }
     function centerGraphOn(id) {
+      if (state.graph.mode === 'flow') return;
       var s = graphSim.byId[id];
       if (!s || !graphSim.w) return;
       if (graphSim.zoom < 0.9) graphSim.zoom = 1.1;
@@ -4017,13 +4325,16 @@
     function drawGraph() {
       var ctx = graphSim.ctx;
       var canvas = graphSim.canvas;
-      if (!ctx || !canvas || !graphSim.w) return;
+      if (!ctx || !canvas || !graphSim.w || state.graph.mode === 'flow') return;
       var g = state.graph;
       var dpr = graphSim.dpr;
       var dark = isDarkMode();
       var ink = dark ? '#eef0f3' : '#111111';
       var muted = dark ? '#94979d' : '#5c5f66';
-      var bg = getComputedStyle(canvas.parentElement).backgroundColor || (dark ? '#16171a' : '#fbfaf7');
+      var palette = getComputedStyle(canvas.parentElement);
+      var bg = palette.backgroundColor || (dark ? '#16171a' : '#fbfaf7');
+      var incoming = palette.getPropertyValue('--flow-in');
+      var outgoing = palette.getPropertyValue('--flow-out');
       var edgeBase = dark ? 'rgba(200,204,212,' : 'rgba(40,44,52,';
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, graphSim.w, graphSim.h);
@@ -4090,10 +4401,10 @@
         var x1 = a.x + ux * (ra + 2), y1 = a.y + uy * (ra + 2);
         var x2 = b.x - ux * (rb + 3), y2 = b.y - uy * (rb + 3);
         if (len < ra + rb + 6) return;
-        var alpha = dim ? 0.09 : hot ? 0.9 : 0.33;
-        ctx.strokeStyle = edgeBase + alpha + ')';
-        ctx.fillStyle = edgeBase + alpha + ')';
-        ctx.lineWidth = hot ? 1.8 : 1.1 + Math.min(0.8, (e.weight || 0.5) * 0.6);
+        var line = hot ? (e.sourceNodeId === focus ? outgoing : incoming) : edgeBase + (dim ? 0.09 : 0.33) + ')';
+        ctx.strokeStyle = line;
+        ctx.fillStyle = line;
+        ctx.lineWidth = hot ? 2.3 : 1.1 + Math.min(0.8, (e.weight || 0.5) * 0.6);
         ctx.setLineDash(edgeDash(e.type));
         ctx.beginPath();
         ctx.moveTo(x1, y1);
@@ -4237,6 +4548,208 @@
       return 'An LLM provider is set but GRAPH_EXTRACTION_ENABLED is off, so only structural relations exist. Turn it on for typed entities and relations.';
     }
 
+    function graphFlowModel() {
+      var g = state.graph;
+      var visible = graphNodeList().filter(graphNodeVisible);
+      var subject = g.selectedId && g.nodeMap[g.selectedId];
+      if (!g.selectedId) {
+        // Server degrees include hidden types and links outside this preview.
+        var degrees = new Map(visible.map(function(n) { return [n.id, 0]; }));
+        var pairs = new Set();
+        graphEdgeList().forEach(function(edge) {
+          var a = edge.sourceNodeId, b = edge.targetNodeId;
+          if (a === b || !degrees.has(a) || !degrees.has(b)) return;
+          var key = JSON.stringify([a, b, edge.type]);
+          if (pairs.has(key)) return;
+          pairs.add(key);
+          degrees.set(a, degrees.get(a) + 1);
+          degrees.set(b, degrees.get(b) + 1);
+        });
+        visible.forEach(function(n) {
+          if (!subject || degrees.get(n.id) > degrees.get(subject.id) ||
+              (degrees.get(n.id) === degrees.get(subject.id) && n.id < subject.id)) subject = n;
+        });
+      }
+      if (!graphNodeVisible(subject)) return null;
+      var seen = new Set();
+      var model = { subject: subject, incoming: [], outgoing: [] };
+      var stale = g.detail && (g.detail.stale || g.detail.flowStale);
+      graphDetailRelations(subject.id, stale).forEach(function(row) {
+        var node = row.neighbor;
+        if (!node || !node.id || node.id === subject.id || !graphNodeVisible(node)) return;
+        if (row.direction !== 'in' && row.direction !== 'out') return;
+        var key = JSON.stringify([row.direction, node.id, row.type]);
+        if (seen.has(key)) return;
+        seen.add(key);
+        (row.direction === 'in' ? model.incoming : model.outgoing).push(row);
+      });
+      return model;
+    }
+
+    function graphFlowLayout(model, available) {
+      var stacked = available < 630;
+      var limit = stacked ? 3 : 4;
+      var left = model.incoming.slice(0, limit), right = model.outgoing.slice(0, limit);
+      var columns = 1 + Number(!!left.length) + Number(!!right.length);
+      var width = Math.min(available, stacked ? 440 : columns * 260 + (columns - 1) * 124);
+      var gap = Math.min(124, Math.floor(width / (columns === 3 ? 9 : 5)));
+      var card = stacked ? width - 38 : Math.floor((width - (columns - 1) * gap) / columns);
+      var centerX = stacked ? 38 : left.length ? card + gap : 0;
+      var pitch = stacked ? 66 : 94;
+      var rows = Math.max(left.length, right.length, 1);
+      var middle = stacked ? (left.length ? 42 + pitch * left.length : 0) + 68 : 78 + (rows - 1) * pitch / 2;
+      var board = { width: width, height: middle + 48, stacked: stacked, nodes: [], links: [], labels: [] };
+      function node(n, side, x, y, h, type) {
+        var item = { node: n, side: side, x: x, y: y, w: card, h: h, type: type };
+        board.nodes.push(item);
+        return item;
+      }
+      var center = node(model.subject, 'center', centerX, middle, 72, model.subject.type);
+      board.labels.push({ side: 'center', x: centerX, y: stacked ? middle - 66 : 0, label: state.graph.selectedId ? 'Selected' : columns > 1 ? 'Most connected' : 'Node' });
+      function branch(group, total, side) {
+        if (!group.length) return;
+        var incoming = side === 'in';
+        var x = stacked ? centerX : incoming ? 0 : centerX + card + gap;
+        var top = stacked ? (incoming ? 0 : middle + 58) : 0;
+        var count = group.length < total ? group.length + ' of ' + total : total;
+        board.labels.push({ side: side, x: x, y: top, label: (incoming ? 'Incoming' : 'Outgoing') + ' · ' + count });
+        group.forEach(function(row, i) {
+          var offset = i - (group.length - 1) / 2;
+          var y = stacked ? top + 58 + pitch * i : middle + offset * pitch;
+          var item = node(row.neighbor, side, x, y, stacked ? 56 : 64, row.type);
+          // Only the thin routing gutter is shared. Every arrow ends on its own port.
+          var port = center.y + (stacked ? (incoming ? -16 : 16) - offset * 10 : offset * 13);
+          var x1 = stacked ? x : (incoming ? item : center).x + card;
+          var x2 = (incoming ? center : item).x;
+          var y1 = incoming ? y : port, y2 = incoming ? port : y;
+          var lane = (Math.abs(offset) - (group.length > 2 ? 1 : 0.5)) * (incoming ? 10 : -10);
+          var bend = stacked ? 9 + (incoming ? i : group.length - i - 1) * 7 : (x1 + x2) / 2 + lane;
+          var d = 'M' + x1 + ' ' + y1;
+          if (y1 !== y2) {
+            var r = Math.min(12, Math.abs(y2 - y1) / 2, (x2 - bend) / 2);
+            var dy = Math.sign(y2 - y1) * r;
+            d += ' H' + (bend + (stacked ? r : -r)) + ' Q' + bend + ' ' + y1 + ' ' + bend + ' ' + (y1 + dy) +
+              ' V' + (y2 - dy) + ' Q' + bend + ' ' + y2 + ' ' + (bend + r) + ' ' + y2;
+          }
+          board.links.push({ side: side, d: d + ' H' + x2, x1: x1, y1: y1, x2: x2, y2: y2 });
+          board.height = Math.max(board.height, y + item.h / 2 + 12);
+        });
+      }
+      branch(left, model.incoming.length, 'in');
+      branch(right, model.outgoing.length, 'out');
+      return board;
+    }
+
+    function graphFlowHtml(model, width) {
+      var g = state.graph;
+      var back = g.flowHistory.length ? '<button type="button" class="btn" data-action="graph-flow-back">&larr; Back</button>' : '';
+      if (!model) {
+        var message = g.selectedId ? (g.detail && g.detail.loading ? 'Loading connections…' : 'This node is unavailable.') : 'No nodes match the visible types.';
+        return '<div class="flow-empty">' + back + message + '</div>';
+      }
+      var board = graphFlowLayout(model, width);
+      var total = model.incoming.length + model.outgoing.length;
+      var shown = board.links.length;
+      var heading = shown < total ? shown + ' of ' + total : String(shown);
+      var html = '<div class="flow-controls">' + back + '<span>' + heading + (g.truncated ? ' preview' : '') + (total === 1 ? ' link' : ' links') + '</span>';
+      if (shown) html += '<button type="button" class="btn" data-action="graph-flow-trace" aria-label="Trace flow">' +
+        '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M2 11h2c5 0 3-6 8-6h2m-3-3 3 3-3 3"/><circle cx="2.5" cy="11" r="1.5" fill="currentColor"/></svg>Trace</button>';
+      html += '</div><div class="flow-board" style="width:' + board.width + 'px;height:' + board.height + 'px">';
+      html += '<svg class="flow-routes" width="' + board.width + '" height="' + board.height + '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+      board.links.forEach(function(link) {
+        html += '<g class="flow-' + link.side + '"><path d="' + link.d + '"/>' +
+          '<path d="M' + (link.x2 - 12) + ' ' + (link.y2 - 4) + ' l5 4 -5 4"/>' +
+          '<circle cx="' + link.x1 + '" cy="' + link.y1 + '" r="3"/><circle cx="' + link.x2 + '" cy="' + link.y2 + '" r="3"/></g>';
+      });
+      html += '</svg>';
+      board.links.forEach(function(link) {
+        html += '<span aria-hidden="true" class="flow-dot flow-' + link.side + '" style="offset-path:path(\'' + link.d + '\')"></span>';
+      });
+      board.labels.forEach(function(label) {
+        html += '<strong class="flow-label flow-' + label.side + '" style="left:' + label.x + 'px;top:' + label.y + 'px">' + label.label + '</strong>';
+      });
+      board.nodes.forEach(function(item) {
+        var n = item.node;
+        var name = String(n.name || n.id);
+        var relation = String(item.type || '').replace(/_/g, ' ');
+        var describe = item.side === 'center' ? name + ', ' + relation : item.side === 'in' ? name + ' ' + relation + ' ' + model.subject.name : model.subject.name + ' ' + relation + ' ' + name;
+        html += '<button type="button" class="flow-node flow-' + item.side + '" data-action="graph-flow-node" data-node-id="' + esc(n.id) + '" title="' + esc(name) + '" aria-label="' + esc(describe) +
+          '" style="left:' + item.x + 'px;top:' + (item.y - item.h / 2) + 'px;width:' + item.w + 'px;height:' + item.h + 'px">' + shapeSvg(n.type, 18) +
+          '<span><b>' + esc(graphNodeLabel(n, 100)) + '</b><small>' + esc(relation) + '</small></span></button>';
+      });
+      html += '</div>';
+      if (!shown) html += '<p class="flow-empty">' + (g.detail && g.detail.loading ? 'Loading connections…' : 'No visible connections. Try another node or show more types.') + '</p>';
+      return html;
+    }
+
+    function stopGraphTrace() {
+      var host = document.getElementById('graph-flow');
+      if (host) host.querySelectorAll('.flow-dot').forEach(function(dot) {
+        dot.getAnimations().forEach(function(animation) { animation.cancel(); });
+      });
+    }
+
+    function traceGraphFlow() {
+      stopGraphTrace();
+      if (document.hidden || state.activeTab !== 'graph' || state.graph.mode !== 'flow' ||
+          window.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)').matches) return;
+      document.querySelectorAll('#graph-flow .flow-dot').forEach(function(dot, i) {
+        dot.animate([
+          { offset: 0, offsetDistance: '0%', opacity: 0 }, { offset: 0.1, offsetDistance: '10%', opacity: 1 },
+          { offset: 0.9, offsetDistance: '90%', opacity: 1 }, { offset: 1, offsetDistance: '100%', opacity: 0 }
+        ], { delay: (dot.classList.contains('flow-out') ? 420 : 0) + i * 65, duration: 1150, easing: 'linear' });
+      });
+    }
+
+    function renderGraphFlow() {
+      var g = state.graph;
+      var host = document.getElementById('graph-flow');
+      if (!host || state.activeTab !== 'graph') return;
+      if (g.mode !== 'flow' || !g.loaded || g.queryError || g.disabledInfo || !Object.keys(g.nodeMap).length) {
+        if (host.firstElementChild) setViewHtml(host, '');
+        return;
+      }
+      if (!host.clientWidth) return;
+      var focused = document.activeElement;
+      var restore = host.contains(focused);
+      var model = graphFlowModel();
+      setViewHtml(host, graphFlowHtml(model, Math.max(1, host.clientWidth - 32)));
+      if (restore && !focused.isConnected) {
+        var action = focused.getAttribute('data-action');
+        var next = action === 'graph-flow-node'
+          ? Array.from(host.querySelectorAll('.flow-node')).find(function(node) { return node.dataset.nodeId === focused.dataset.nodeId; })
+          : host.querySelector('[data-action="' + action + '"]');
+        if (!next) next = host.querySelector('.flow-node.flow-center') || host.querySelector('button');
+        if (next) next.focus({ preventScroll: true });
+      }
+      if (g.tracePending && !(g.detail && g.detail.loading)) {
+        g.tracePending = false;
+        traceGraphFlow();
+      }
+    }
+
+    function setGraphMode(mode) {
+      var g = state.graph;
+      if (mode === g.mode) return;
+      g.mode = mode;
+      g.tracePending = mode === 'flow';
+      if (mode === 'flow') {
+        if (graphSim.raf) cancelAnimationFrame(graphSim.raf);
+        graphSim.raf = null;
+        graphSim.hoverId = null;
+        graphSim.drag = null;
+      } else {
+        g.flowHistory = [];
+        stopGraphTrace();
+        if (g.simStale) syncGraphSim(false);
+      }
+      renderGraphView();
+      if (mode === 'network') {
+        if (graphSim.resize) graphSim.resize();
+        if (g.selectedId) centerGraphOn(g.selectedId);
+      }
+    }
+
     function renderGraphView() {
       var el = document.getElementById('view-graph');
       if (!el) return;
@@ -4244,7 +4757,10 @@
         el.innerHTML =
           '<div class="graph-page">' +
             '<div class="graph-toolbar" id="graph-toolbar">' +
-              '<div class="graph-search-wrap"><input type="search" id="graph-search" class="graph-search" placeholder="Find a node (press /)" aria-label="Find a node by name" autocomplete="off" aria-controls="graph-search-results"><div id="graph-search-results" class="graph-search-results" role="listbox" aria-label="Matching nodes" hidden></div></div>' +
+              '<div class="view-switch" role="group" aria-label="Graph layout">' +
+                '<button type="button" data-action="graph-mode" data-mode="network" aria-pressed="true">Network</button>' +
+                '<button type="button" data-action="graph-mode" data-mode="flow" aria-pressed="false">Flow</button></div>' +
+              '<div class="graph-search-wrap"><input type="search" id="graph-search" class="graph-search" placeholder="Find a node" title="Find a node (press /)" aria-label="Find a node by name" autocomplete="off" aria-controls="graph-search-results"><div id="graph-search-results" class="graph-search-results" role="listbox" aria-label="Matching nodes" hidden></div></div>' +
               '<select id="graph-type-filter" aria-label="Filter nodes by type"></select>' +
               '<span id="graph-summary" class="graph-summary"></span>' +
               '<button type="button" class="btn graph-build" data-action="rebuild-graph">Rebuild</button>' +
@@ -4257,6 +4773,7 @@
                   '<button type="button" data-action="zoom-graph" data-dir="-1" aria-label="Zoom out" title="Zoom out (-)">&minus;</button>' +
                   '<button type="button" data-action="recenter-graph" aria-label="Fit the graph to the view" title="Fit (0)">fit</button>' +
                 '</div>' +
+                '<div id="graph-flow" role="region" aria-label="Directed connections"></div>' +
                 '<div class="graph-tooltip" id="graph-tooltip" role="tooltip"></div>' +
                 '<div class="graph-stage-msg" id="graph-stage-msg" hidden></div>' +
               '</div>' +
@@ -4266,6 +4783,10 @@
         bindGraphChrome();
         mountGraphCanvas();
       }
+      el.querySelector('.graph-page').classList.toggle('is-flow', state.graph.mode === 'flow');
+      el.querySelectorAll('[data-action="graph-mode"]').forEach(function(button) {
+        button.setAttribute('aria-pressed', String(button.dataset.mode === state.graph.mode));
+      });
       renderGraphToolbar();
       renderGraphStage();
       renderGraphDetail();
@@ -4284,8 +4805,12 @@
         var hiddenCount = types.filter(function(t) { return g.hidden[t.type]; }).length;
         var visible = types.filter(function(t) { return !g.hidden[t.type]; });
         var value = hiddenCount === 0 ? '' : (visible.length === 1 ? visible[0].type : '__custom');
-        var html = '<option value="">All types' + (unavailable ? '' : ' (' + fmtNum(graphNodeList().length) + ')') + '</option>';
-        types.forEach(function(t) { html += '<option value="' + esc(t.type) + '">Only ' + esc(t.type) + ' (' + fmtNum(t.shown) + ')</option>'; });
+        var compact = window.matchMedia('(max-width: 720px)').matches;
+        var html = '<option value="">All types' + (unavailable || compact ? '' : ' (' + fmtNum(graphNodeList().length) + ')') + '</option>';
+        types.forEach(function(t) {
+          var label = compact ? esc(t.type) : 'Only ' + esc(t.type) + ' (' + fmtNum(t.shown) + ')';
+          html += '<option value="' + esc(t.type) + '">' + label + '</option>';
+        });
         if (value === '__custom') html += '<option value="__custom">' + visible.length + ' of ' + types.length + ' types</option>';
         if (sel.__html !== html) { sel.innerHTML = html; sel.__html = html; }
         sel.value = value;
@@ -4370,10 +4895,10 @@
       msg.hidden = !html;
     }
 
-    function graphDetailRelations(id) {
+    function graphDetailRelations(id, previewOnly) {
       var g = state.graph;
       var rows = {};
-      var d = g.detail && g.detail.id === id && g.detail.data ? g.detail.data : null;
+      var d = !previewOnly && g.detail && g.detail.id === id && g.detail.data ? g.detail.data : null;
       if (d && d.relations) d.relations.forEach(function(r) { rows[r.edgeId] = r; });
       graphEdgeList().forEach(function(e) {
         if (e.sourceNodeId !== id && e.targetNodeId !== id) return;
@@ -4565,6 +5090,7 @@
       graphSim.canvas = canvas;
       graphSim.ctx = canvas.getContext('2d');
       function resize() {
+        if (state.graph.mode === 'flow') { renderGraphFlow(); return; }
         var r = stage.getBoundingClientRect();
         if (!r.width || !r.height) return;
         var dpr = window.devicePixelRatio || 1;
@@ -4581,6 +5107,7 @@
         fitGraph(state.graph.selectedId ? graphNeighborhood(state.graph.selectedId) : null);
         drawGraph();
       }
+      graphSim.resize = resize;
       if (graphSim.ro) graphSim.ro.disconnect();
       if (window.ResizeObserver) {
         graphSim.ro = new ResizeObserver(resize);
@@ -4705,6 +5232,11 @@
     }
 
     function bindGraphChrome() {
+      var reduce = window.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
+      if (reduce.addEventListener) reduce.addEventListener('change', stopGraphTrace);
+      var narrow = window.matchMedia('(max-width: 720px)');
+      if (narrow.addEventListener) narrow.addEventListener('change', renderGraphToolbar);
+      document.addEventListener('visibilitychange', stopGraphTrace);
       var input = document.getElementById('graph-search');
       if (input) {
         bindImeSafeSearch(input, 120, function(v) {
@@ -4774,7 +5306,8 @@
       var g = state.graph;
       if (g.selectedId && g.nodeMap[g.selectedId] && g.hidden[g.nodeMap[g.selectedId].type]) selectGraphNode(null);
       graphSim.fitted = false;
-      fitGraph();
+      if (g.mode === 'flow') { g.simStale = true; renderGraphFlow(); }
+      else fitGraph();
       renderGraphToolbar();
       renderGraphOverview();
       if (g.selectedId) renderGraphDetail();
@@ -4804,6 +5337,21 @@
     function handleGraphAction(action, target) {
       var g = state.graph;
       var id = target.getAttribute('data-node-id');
+      if (action === 'graph-mode') { setGraphMode(target.dataset.mode); return true; }
+      if (action === 'graph-flow-trace') { traceGraphFlow(); return true; }
+      if (action === 'graph-flow-back') {
+        if (g.flowHistory.length) selectGraphNode(g.flowHistory.pop());
+        return true;
+      }
+      if (action === 'graph-flow-node' && id) {
+        var previous = graphFlowModel();
+        if (previous && previous.subject.id !== id) {
+          g.flowHistory.push(previous.subject.id);
+          if (g.flowHistory.length > 32) g.flowHistory.shift();
+        }
+        selectGraphNode(id);
+        return true;
+      }
       if (action === 'graph-select' && id) {
         g.searchOpen = false;
         renderGraphSearchResults();
@@ -4812,8 +5360,8 @@
       }
       if (action === 'graph-close') {
         selectGraphNode(null);
-        var canvas = document.getElementById('graph-canvas');
-        if (canvas) canvas.focus({ preventScroll: true });
+        var focus = g.mode === 'flow' ? document.querySelector('.flow-node.flow-center') : document.getElementById('graph-canvas');
+        if (focus) focus.focus({ preventScroll: true });
         return true;
       }
       if (action === 'graph-fit-neighbors' && id) {
@@ -9761,10 +10309,23 @@
       }
       if (action === 'toggle-theme') {
         toggleTheme();
+        if (state.activeTab === 'graph') renderGraphView();
         return;
       }
       if (action === 'find-memory') {
         findMemory();
+        return;
+      }
+      if (action === 'activity-range') {
+        var range = Number(target.dataset.days);
+        if (range === state.dashboard.range) return;
+        state.dashboard.range = range;
+        renderDashboard();
+        if (e.detail > 0) document.querySelector('.activity-pair').classList.add('range-change');
+        return;
+      }
+      if (action === 'activity-retry') {
+        showTab('dashboard');
         return;
       }
       if (action === 'toggle-nav') {
