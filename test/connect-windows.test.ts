@@ -370,7 +370,7 @@ describe("connect on Windows with a home directory that contains spaces", () => 
     const mcp = JSON.parse(readFileSync(join(home, ".factory", "mcp.json"), "utf-8"));
     expect(mcp.mcpServers.agentmemory).toMatchObject({ ...WINDOWS_MCP, type: "stdio" });
     const hooks = JSON.parse(readFileSync(join(home, ".factory", "hooks.json"), "utf-8"));
-    for (const command of hookCommands(hooks.hooks)) {
+    for (const command of hookCommands(hooks)) {
       expect(command).toMatch(QUOTED_NODE_COMMAND);
     }
   });
