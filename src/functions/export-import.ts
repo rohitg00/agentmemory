@@ -50,6 +50,7 @@ import {
   unindexMemory,
 } from "./search.js";
 import { lessonLockKey, resetLessonIndex } from "./lessons.js";
+import { nameSession } from "./session-title.js";
 import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 
@@ -692,6 +693,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       try {
         const preflightError = await writeSessions();
         if (preflightError) return preflightError;
+        // Sessions from an older version have no title, and the naming at start runs only once per store.
+        const imported = new Set([...obsBuckets, ...importData.sessions.map((session) => session.id)]);
+        await runChunked([...imported], async (id) => {
+          await nameSession(kv, id);
+        });
 
         await runChunked(importData.memories, memory =>
           withKeyedLock(`mem:memory:${memory.id}`, async () => {

@@ -26,7 +26,7 @@ import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
-import { givenTitle, takeFromPrompt } from "./session-title.js";
+import { givenTitle, hasNewerTitle, takeFromPrompt } from "./session-title.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -459,7 +459,7 @@ export function registerObserveFunction(
             updates.push({ type: "set", path: "status", value: "active" });
             updates.push({ type: "remove", path: "endedAt" });
           }
-          if (agentTitle) {
+          if (agentTitle && !hasNewerTitle(existing, raw.timestamp)) {
             updates.push({ type: "set", path: "title", value: agentTitle }, { type: "remove", path: "titleAt" });
           } else if (submittedPrompt) {
             for (const [path, value] of Object.entries(takeFromPrompt(session, submittedPrompt, raw.timestamp))) {

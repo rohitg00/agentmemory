@@ -179,6 +179,25 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     });
   });
 
+  it("names a session after the files it edited when its prompts say too little, and after a command as it was typed", async () => {
+    const line = (minute: number, type: "user" | "assistant", content: unknown) => JSON.stringify({
+      type, uuid: `u${minute}`, sessionId: "sess-files", timestamp: `2026-04-17T10:0${minute}:00.000Z`, cwd: tmpRoot, message: { role: type, content },
+    });
+    const write = (...lines: string[]) => writeFileSync(join(tmpRoot, "sess-files.jsonl"), lines.join("\n") + "\n");
+    const edited = [line(1, "user", "status?"), line(2, "assistant", [{ type: "tool_use", id: "t1", name: "Edit", input: { file_path: "/src/app/cart.ts" } }])];
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+
+    write(...edited);
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.get(KV.sessions, "sess-files")).toMatchObject({ firstPrompt: "status?", fallbackTitle: "Edited cart.ts" });
+
+    write(...edited, line(3, "user", "<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>the checkout flow for races</command-args>"));
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.get(KV.sessions, "sess-files")).toMatchObject({ title: "/review the checkout flow for races", titleAt: "2026-04-17T10:03:00.000Z" });
+  });
+
   it.each(["isMeta", "isSidechain", "isCompactSummary"])("never names a session after a line that the transcript marks with %s", async (flag) => {
     const line = (minute: number, text: string, marks = {}) => JSON.stringify({
       type: "user", uuid: `u${minute}`, sessionId: "sess-marked", timestamp: `2026-04-17T10:0${minute}:00.000Z`, cwd: tmpRoot,

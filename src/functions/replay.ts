@@ -27,7 +27,7 @@ import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
-import { UNTYPED_PROMPT, takeFromPrompt } from "./session-title.js";
+import { UNTYPED_PROMPT, nameSession, takeFromPrompt } from "./session-title.js";
 
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
@@ -480,6 +480,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         });
         if (!committed.success) return { ...committed, imported: sessionIds.length, sessionIds, observations: observationCount };
         const { sessionRow, observations: compressed } = committed;
+        // Prompts that say too little leave a session without a title. It is then named after the files it edited.
+        await nameSession(kv, parsed.sessionId);
         sourceTruncated += committed.sourceTruncated;
         sourceOmitted += committed.sourceOmitted;
         await addSessionToProjectIndex(kv, sessionRow.project, {

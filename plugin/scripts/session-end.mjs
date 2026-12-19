@@ -72,7 +72,7 @@ function truncateText(value, max) {
 }
 //#endregion
 //#region src/capture/harness-text.ts
-const HARNESS_TEXT = /^(?:<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|agent-message|system-reminder|ci-monitor-event|cross-session-message|scheduled-task)(?=[\s>])|\[Request interrupted)/;
+const HARNESS_TEXT = /^(?:<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|agent-message|teammate-message|system-reminder|ci-monitor-event|cross-session-message|scheduled-task)(?=[\s>])|Another Claude session sent a message(?: while you were working)?:\s*<|\[[A-Z -]+ - NOT USER INPUT\]|\[Request interrupted)/;
 //#endregion
 //#region src/hooks/_project.ts
 function resolveProject(cwd, gitEnv) {

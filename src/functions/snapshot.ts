@@ -22,6 +22,7 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
+import { nameSession } from "./session-title.js";
 import { VERSION } from "../version.js";
 import { logger } from "../logger.js";
 const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
@@ -237,6 +238,8 @@ export function registerSnapshotFunction(
           for (const log of archive.accessLogs ?? []) {
             await kv.set(KV.accessLog, log.memoryId, log);
           }
+          // Sessions from an older version have no title, and the naming at start runs only once per store.
+          for (const { id } of archive.sessions ?? []) await nameSession(kv, id);
         } catch (err) {
           restoreError = err;
         }
