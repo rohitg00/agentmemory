@@ -1016,12 +1016,11 @@ describe("viewer collection requests", () => {
     const answer = await slowRequest(sandbox, load);
     sandbox.handleLiveEvent("session.updated", { session: left });
     sandbox.handleLiveEvent("session.deleted", { sessionId: "deleted" });
-    // So many other events that the log would no longer hold the two above.
+    // So many other events that the log no longer holds the two above.
     for (let i = 0; i < sandbox.EVENT_LOG_MAX; i++) sandbox.recordEvent("health", {});
+    expect(sandbox.eventLog).toHaveLength(sandbox.EVENT_LOG_MAX);
     await answer({ sessions });
     expect(shown().sort()).toEqual([["forgotten", "shop", ""], ["other", "Called Ada", "call Ada"]]);
-    sandbox.recordEvent("health", {});
-    expect(sandbox.eventLog).toHaveLength(sandbox.EVENT_LOG_MAX);
 
     sandbox.apiGet = async () => ({ sessions: [{ ...left, title: "add tests" }] });
     await load(sandbox);

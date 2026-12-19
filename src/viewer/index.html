@@ -2373,7 +2373,8 @@
     var eventLog = [];
     var eventSeq = 0;
     var connectedSeq = 0;
-    var sessionRequests = 0;
+    // The last live event of each session that says all about it. The log can drop it while a list is still on its way.
+    var sessionNews = {};
 
     function esc(s) {
       if (!s) return '';
@@ -3149,7 +3150,8 @@
             if ((result[spec.key] || []).length < 100) state.audit.exhausted['|||'] = true;
             seedFeedFromAudit();
           }
-          replayEventsSince(seqAtStart, kind);
+          if (kind === 'session') applySessionNews(seqAtStart);
+          else replayEventsSince(seqAtStart, kind);
           store.loaded[kind] = true;
           if (kind === 'action') state.actions.loadError = false;
         } catch {
@@ -6955,21 +6957,26 @@
     // Some events are missed while the connection is lost, so a list from before that is asked for again.
     async function fetchSessions(path) {
       var since = eventSeq;
-      sessionRequests++;
       var res = await apiGet(path);
-      sessionRequests--;
       if (since < connectedSeq) return fetchSessions(path);
       return res && Object.assign(res, { since: since });
     }
 
-    // A row in a list is whole, with the LLM summary. The newer events are applied again on top, so that an old row
-    // cannot bring back what was forgotten or deleted.
+    // Applies what came since a list was asked for, so that an old row cannot bring back what was forgotten or deleted.
+    function applySessionNews(since) {
+      Object.keys(sessionNews).forEach(function(id) {
+        var entry = sessionNews[id];
+        if (entry.seq > since) reduceLiveEvent(store, entry.type, entry.data);
+      });
+    }
+
+    // A row in a list is whole, with the LLM summary.
     function mergeSessionRows(rows, since) {
       (rows || []).forEach(function(row) {
         var id = sessionKey(row);
         if (id) store.entities.session[id] = row;
       });
-      replayEventsSince(since, 'session');
+      applySessionNews(since);
     }
 
     async function applySessionFilters() {
@@ -9958,8 +9965,11 @@
       var dot = type.indexOf('.');
       var entry = { seq: ++eventSeq, type: type, kind: dot > 0 ? type.slice(0, dot) : type, data: data };
       eventLog.push(entry);
-      // A list of sessions that is on its way needs all events since it was asked for, however many there are.
-      if (!sessionRequests && eventLog.length > EVENT_LOG_MAX) eventLog.splice(0, eventLog.length - EVENT_LOG_MAX);
+      if (eventLog.length > EVENT_LOG_MAX) eventLog.shift();
+      if (type === 'session.updated' || type === 'session.deleted') {
+        var sid = data && (data.sessionId || sessionKey(data.session));
+        if (sid) sessionNews[sid] = entry;
+      }
       return entry;
     }
 
