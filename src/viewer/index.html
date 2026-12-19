@@ -1933,7 +1933,7 @@
     @media (max-width: 720px), (pointer: coarse) {
       .inspector-tabs button, .session-identity .btn, .session-copy .copy-btn, .ses-detail .load-more button,
       .session-event-filters select, #memory-detail .mem-actions button, .ses-detail .mem-actions .btn,
-      #mem-sources .entity-link, #mem-sources .id-chip .copy-btn, #ses-produced .ses-links .entity-link,
+      #mem-sources .entity-link, #mem-sources .id-chip .copy-btn, #ses-produced .ses-links .entity-link, #ses-produced .btn,
       .inspector-panel .ver-item button.linkish { min-height: 44px; }
       .mem-detail .icon-close, .ses-detail .icon-close { width: 44px; height: 44px; }
     }
@@ -6611,6 +6611,9 @@
     }
 
     async function loadSessionProduced(d) {
+      d.produced.loading = true;
+      d.produced.failed = false;
+      renderSessionProduced();
       var res = await apiGet('memories?latest=true&sessionId=' + encodeURIComponent(d.id) + '&limit=50');
       if (state.sessions.detail !== d) return;
       d.produced.loading = false;
@@ -6809,10 +6812,12 @@
       var p = d.produced;
       var lessons = sessionLessons(d.id);
       var html = '<div class="mem-section"><div class="mem-section-title">Produced from this session ' + help('provenance') + '</div>';
-      if (p.loading) return html + skeleton(2) + '</div>';
+      if (p.loading) html += skeleton(2);
+      if (p.failed) html += '<div class="mem-note err" role="status">Could not load linked memories. <button type="button" class="btn" data-action="ses-retry-produced">Retry</button></div>';
       if (!p.memories.length && !lessons.length) {
+        if (p.loading || p.failed) return html + '</div>';
         var newest = d.obs[0];
-        html += '<div class="empty-step-label">' + (p.failed ? 'Could not load linked memories. Reopen the session to retry.' : 'No linked memories or lessons yet. Save a memory with <code>sourceObservationIds</code> or crystallize a lesson from this session to see it here.') + '</div>';
+        html += '<div class="empty-step-label">No linked memories or lessons yet. Save a memory with <code>sourceObservationIds</code> or crystallize a lesson from this session to see it here.</div>';
         if (newest) html += cmdBlock(curlPost('remember', { content: 'What the agent learned in this session', type: 'fact', project: s.project || undefined, sourceObservationIds: [newest.id] }));
         return html + '</div>';
       }
@@ -6956,7 +6961,7 @@
       var html = '<div class="mem-section"><div class="mem-section-title">Observations <span id="ses-obs-count">' + (d.loading || d.failed ? '' : fmtNum(d.total)) + '</span>' + help('observation') + ' <span class="ses-live-note">Newest first</span></div>';
       html += sessionObsControlsHtml(d);
       if (d.loading) return html + skeleton(6) + '</div>';
-      if (!d.obs.length) {
+      if (!d.obs.length && !d.nextCursor) {
         if (d.type || d.minImp) {
           html += emptyState({
             compact: true,
@@ -7029,16 +7034,23 @@
       var idx = d.obs.findIndex(function(x) { return x.id === o.id; });
       var list = document.getElementById('ses-obs-list');
       var inView = state.activeTab === 'sessions' && list && document.getElementById('ses-obs').__detail === d;
-      if (idx >= 0) {
-        d.obs[idx] = o.narrative || o.type ? o : Object.assign({}, d.obs[idx], o);
-        d.types[obsType(d.obs[idx])] = true;
-        var node = inView ? document.getElementById('obs-' + o.id) : null;
-        if (node) node.outerHTML = obsItemHtml(d.obs[idx], s.cwd, d.id);
+      if (idx >= 0 && !o.narrative && !o.type) o = Object.assign({}, d.obs[idx], o);
+      var matches = obsMatchesDetail(d, o);
+      if (idx < 0 && !matches) return;
+      var type = obsType(o);
+      var newType = !d.types[type];
+      d.types[type] = true;
+      if (!matches) {
+        d.obs.splice(idx, 1);
+        d.total = Math.max(d.obs.length, d.total - 1);
+        if (d.focusObs === o.id) d.focusObs = '';
+        d.rev++;
+      } else if (idx >= 0) {
+        d.obs[idx] = o;
+        var node = inView && !newType ? document.getElementById('obs-' + o.id) : null;
+        if (node) node.outerHTML = obsItemHtml(o, s.cwd, d.id);
         else d.rev++;
       } else {
-        if (!obsMatchesDetail(d, o)) return;
-        var newType = !d.types[obsType(o)];
-        d.types[obsType(o)] = true;
         d.obs.unshift(o);
         d.total++;
         if (inView && !newType) {
@@ -7185,6 +7197,11 @@
         return;
       }
       if (action === 'ses-clear-filters') { clearSessionFilters(); return; }
+      if (action === 'ses-retry-produced') {
+        var detail = state.sessions.detail;
+        if (detail && detail.produced.failed) return loadSessionProduced(detail);
+        return;
+      }
       if (action === 'ses-obs-more') {
         if (state.sessions.detail) loadSessionObservations(state.sessions.detail, true);
         return;

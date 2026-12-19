@@ -592,9 +592,75 @@ describe("viewer detail sections", () => {
     getElement("ses-obs-list").insertAdjacentHTML = () => {};
     sandbox.liveSessionObservation({ id: "second", sessionId: "s1", type: "file_read" });
     expect(getElement("ses-obs-count").textContent).toBe("2");
-    sandbox.liveSessionObservation({ id: "third", sessionId: "s1", type: "read<unsafe>" });
+    const first = getElement("obs-first");
+    sandbox.liveSessionObservation({ id: "first", sessionId: "s1", type: "read<unsafe>" });
     expect(events.innerHTML).toContain('value="read&lt;unsafe&gt;"');
+    expect(events.innerHTML).toContain('id="ses-obs-count">2</span>');
+    sandbox.liveSessionObservation({ id: "first", sessionId: "s1", type: "file_read", title: "Updated title" });
+    expect(first.outerHTML).toContain("Updated title");
     expect(sessions.inspector.index).toBe(2);
+  });
+
+  it.each([
+    { reason: "type", type: "edit", importance: 9, section: 1 },
+    { reason: "importance", type: "read", importance: 4, section: 2 },
+  ])("removes a replaced event outside the $reason filter without losing the cursor", ({ type, importance, section }) => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const row = { id: "first", sessionId: "s1", type: "read", importance: 8 };
+    const detail = Object.assign(sandbox.newSessionDetail("s1"), {
+      loading: false, type: "read", minImp: 7, obs: [row], types: { read: true }, total: 3, nextCursor: "page-2",
+    });
+    Object.assign(sandbox.state.sessions, { selectedId: "s1", detail });
+    sandbox.state.activeTab = "sessions";
+    sandbox.selectInspectorTab("sessions", section, false);
+    sandbox.renderSessionObs();
+    const events = getElement("ses-obs");
+    expect(events.innerHTML).toContain('id="obs-first"');
+    const requests: string[] = [];
+    sandbox.apiGet = (path: string) => requests.push(path);
+
+    sandbox.liveSessionObservation({ ...row, type, importance });
+    expect(detail).toMatchObject({ obs: [], total: 2, nextCursor: "page-2", type: "read", minImp: 7 });
+    expect(events.innerHTML).not.toContain('id="obs-first"');
+    expect(events.innerHTML).toContain('id="ses-obs-count">2</span>');
+    expect(events.innerHTML).toContain('data-action="ses-obs-more"');
+    expect(events.innerHTML).toContain('value="' + type + '"');
+    expect(sandbox.state.sessions.inspector.index).toBe(section);
+    expect(requests).toEqual([]);
+  });
+
+  it("retries a failed memory lookup only on request and keeps linked lessons available", async () => {
+    const { sandbox, getElement } = loadViewerSandbox();
+    const detail = sandbox.newSessionDetail("s1");
+    Object.assign(sandbox.state.sessions, { selectedId: "s1", detail });
+    const outputs = getElement("ses-produced");
+    const retry = pendingResponse();
+    const requests: string[] = [];
+    sandbox.apiGet = async (path: string) => {
+      requests.push(path);
+      return requests.length === 1 ? null : retry.promise;
+    };
+    await sandbox.loadSessionProduced(detail);
+    expect(outputs.innerHTML).toContain('data-action="ses-retry-produced"');
+    sandbox.replaceBucket("lesson", [{ id: "l1", sourceIds: ["s1"], content: "Page by cursor" }]);
+    sandbox.ensureSessionDetail("s1");
+    sandbox.renderSessionProduced();
+    expect(outputs.innerHTML).toContain('href="#lessons/l1"');
+    expect(outputs.innerHTML).toContain('data-action="ses-retry-produced"');
+    expect(requests).toHaveLength(1);
+
+    const button = getElement("retry");
+    const pending = sandbox.handleSessionAction("ses-retry-produced", button);
+    sandbox.handleSessionAction("ses-retry-produced", button);
+    expect(detail.produced).toMatchObject({ loading: true, failed: false });
+    expect(outputs.innerHTML).toContain('href="#lessons/l1"');
+    expect(outputs.innerHTML).not.toContain('data-action="ses-retry-produced"');
+    retry.resolve({ memories: [{ id: "m1", content: "Save the cursor" }] });
+    await pending;
+    expect(requests).toEqual([requests[0], requests[0]]);
+    expect(detail.produced).toMatchObject({ loading: false, failed: false });
+    expect(outputs.innerHTML).toContain('href="#lessons/l1"');
+    expect(outputs.innerHTML).toContain('href="#memories/m1"');
   });
 });
 
