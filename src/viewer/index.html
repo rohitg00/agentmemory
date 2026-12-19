@@ -2014,11 +2014,11 @@
       graph: { term: 'Knowledge graph', text: 'Entities (files, functions, concepts, errors, decisions) and the relations between them. When a session ends, the files and concepts in its observations become nodes, and ones that appear in the same observation get a "related to" relation; no LLM is needed for that. With GRAPH_EXTRACTION_ENABLED=true and an LLM provider, an LLM also adds typed entities and relations such as "uses" or "fixes". A structural code graph can be imported with POST /graph/import-graphify.' },
       graphDegree: { term: 'Relations (degree)', text: 'How many relations touch this node. Nodes with more relations are drawn larger and get their labels first.' },
       graphProvenance: { term: 'Where it came from', text: 'The observations that mentioned this entity, the sessions and projects they belong to, and memories distilled from the same observations or naming this entity. Imported code-graph nodes show the import instead.' },
-      graphIsolated: { term: 'Unlinked nodes', text: 'Nodes with no relation yet. They sit in the dashed box under the graph until an observation mentions them together with another entity.' },
+      graphIsolated: { term: 'Unlinked nodes', text: 'Nodes with no relation yet. They are left out of the picture until an observation mentions them together with another entity. Show them to see them in a dashed box under the graph.' },
       graphNode: { term: 'Node', text: 'One entity in the knowledge graph, such as a file, a function, a library or a concept.' },
       graphEdge: { term: 'Edge', text: 'A relation between two entities, such as "uses", "fixes" or "depends on".' },
       circuitBreaker: { term: 'LLM circuit breaker', text: 'Protects against a failing LLM provider. Closed means calls go through normally. Open means too many recent failures, so calls are paused briefly. Half-open means it is testing whether the provider recovered.' },
-      functionCalls: { term: 'Function calls', text: 'How many times agentmemory functions (observe, search, remember, summarize and so on) ran since the worker started, with their failure counts.' },
+      functionCalls: { term: 'Function calls', text: 'How many times agentmemory functions (observe, search, remember, summarize and so on) ran on this store. The totals survive restarts, so old failures stay in them; the recent column says whether a function is failing now.' },
       contextSaved: { term: 'Context saved (estimate)', text: 'A rough estimate of prompt tokens saved by injecting a compact memory context instead of replaying every observation. It assumes about 80 tokens per observation and a 2,000 token budget per session.' },
       heap: { term: 'Heap', text: 'JavaScript memory the worker is using, compared with the limit it may grow to. Warnings only matter when the process is also large overall.' },
       rss: { term: 'RSS', text: 'Total memory the worker process holds from the operating system, including code and buffers.' },
@@ -2032,7 +2032,7 @@
       audit: { term: 'Audit log', text: 'A record of every change agentmemory made to stored data: saves, deletes, imports, consolidation runs. Use it to see who changed what and when.' },
       workers: { term: 'Workers', text: 'Application workers provide memory, storage and HTTP. Engine details lists the coordinator and internal runtime services; available means a service is registered, not that an optional feature is enabled.' },
       latency: { term: 'Average latency', text: 'Average time one call of the function took to finish.' },
-      failureRate: { term: 'Failure rate', text: 'Share of the last 10 calls that failed, or of all calls for records saved before the recent window existed. Calls and Failed are lifetime totals. Functions that need an LLM show as off, not failing, when no LLM provider is set.' },
+      failureRate: { term: 'Recent failures', text: 'How many of the last 10 calls failed. Calls and Failed are lifetime totals. Functions that need an LLM show as off, not failing, when no LLM provider is set.' },
       replay: { term: 'Replay', text: 'Plays back a past session step by step: prompts, responses and tool calls in the order they happened, with their real timing. Works for any session agentmemory recorded, from any connected agent.' },
       profile: { term: 'Project profile', text: 'What agentmemory has learned about one project: the concepts and files that come up most and the conventions it noticed.' },
       heatmap: { term: 'Activity heatmap', text: 'One square per day. The shade is how many observations the sessions that started that day recorded; darker means more. Only the sessions loaded in this viewer are counted, and the note under the grid says how many that is.' }
@@ -2041,7 +2041,7 @@
     var state = {
       activeTab: 'dashboard',
       dashboard: { loaded: false, setup: 0 },
-      graph: { loaded: false, loading: false, dirty: false, nodeMap: {}, edgeMap: {}, degrees: {}, rev: 0, localDegree: null, localDegreeRev: -1, stats: null, hidden: {}, search: '', searchOpen: false, searchIndex: 0, selectedId: null, detail: null, queryError: null, disabledInfo: null, warning: '', truncated: false, totalNodes: 0, totalEdges: 0, requestSeq: 0, searchRequestSeq: 0, resetSeq: 0, generation: undefined, fetches: 0, patches: 0, lastPatchAt: 0, fresh: {}, simStale: false, rebuildResult: '' },
+      graph: { loaded: false, loading: false, dirty: false, nodeMap: {}, edgeMap: {}, degrees: {}, rev: 0, localDegree: null, localDegreeRev: -1, stats: null, hidden: {}, search: '', searchOpen: false, searchIndex: 0, selectedId: null, detail: null, queryError: null, disabledInfo: null, warning: '', truncated: false, totalNodes: 0, totalEdges: 0, requestSeq: 0, searchRequestSeq: 0, resetSeq: 0, generation: undefined, fetches: 0, patches: 0, lastPatchAt: 0, fresh: {}, simStale: false, showUnlinked: false, fileNames: null, fileNameRev: -1, rebuildResult: '' },
       memories: { search: '', typeFilter: '', projectFilter: '', agentFilter: '', selectedId: null, nextCursor: null, loadingMore: false, searchIds: null, searchMode: '', searching: false, query: null, facets: null, checked: {}, editing: null, saving: false, pendingId: null, fetches: {}, diffId: null, error: '' },
       sessions: { selectedId: null, autoSelected: false, closed: false, showEmpty: false, nextCursor: null, loadingMore: false, filters: { q: '', project: '', agent: '', status: '' }, query: null, facets: null, detail: null, pendingObs: null, notice: null, summarizing: '' },
       audit: { opFilter: '', selectedIdx: null, from: '', to: '', q: '', query: null, loadingMore: false, exhausted: {}, fresh: {} },
@@ -2687,6 +2687,7 @@
         case 'sessions': return ['session'];
         case 'profile': return ['session', 'lesson', 'memory'];
         case 'activity': return ['session'];
+        case 'graph': return ['session'];
         case 'replay': return ['session'];
         default: return [];
       }
@@ -3121,7 +3122,7 @@
       html += statCard({ label: 'Lessons', help: 'lesson', tab: 'lessons', value: fmtNum(c.lessons), sub: 'rules learned from past work' });
       html += statCard({ label: 'Crystals', help: 'crystal', tab: 'crystals', value: fmtNum(c.crystals), sub: 'summaries of finished work' });
       html += statCard({ label: 'Actions', help: 'action', tab: 'actions', value: fmtNum(c.actions), sub: 'tracked follow-ups' });
-      html += statCard({ label: 'Graph', help: 'graph', tab: 'graph', value: fmtNum(c.graphNodes), sub: c.graphEdges == null ? 'Open the graph to inspect' : fmtNum(c.graphEdges) + ' relations' });
+      html += statCard({ label: 'Graph', help: 'graph', tab: 'graph', value: fmtNum(c.graphNodes), sub: c.graphEdges == null ? 'Open the graph to inspect' : fmtNum(c.graphEdges) + (c.graphEdges === 1 ? ' relation' : ' relations') });
       html += '</div>';
       return html;
     }
@@ -3174,8 +3175,8 @@
       var liveMetrics = fMetrics.filter(function(m) { return !m.offWithoutLlm; });
       var offCount = fMetrics.length - liveMetrics.length;
       var totalCalls = liveMetrics.reduce(function(a, m) { return a + (m.totalCalls || 0); }, 0);
-      var totalFails = liveMetrics.reduce(function(a, m) { return a + (m.failureCount || 0); }, 0);
-      var callsSub = liveMetrics.length ? (totalFails ? fmtNum(totalFails) + ' failed' : 'no failures') + ' across ' + liveMetrics.length + ' function' + (liveMetrics.length === 1 ? '' : 's') : 'none recorded yet';
+      var recentFails = liveMetrics.reduce(function(a, m) { return a + recentFailures(m); }, 0);
+      var callsSub = liveMetrics.length ? (recentFails ? fmtNum(recentFails) + ' recent failure' + (recentFails === 1 ? '' : 's') : 'no recent failures') + ' across ' + liveMetrics.length + ' function' + (liveMetrics.length === 1 ? '' : 's') : 'none recorded yet';
       if (offCount) callsSub += ' · ' + offCount + ' off, no LLM';
       html += statCard({ label: 'Function calls', help: 'functionCalls', tab: 'health', value: fmtNum(totalCalls), sub: callsSub });
       var cbState = cb && cb.state ? cb.state : 'not in use';
@@ -3184,20 +3185,9 @@
       if (!empty) html += renderMemoryLayers(store.consolidationStatus, entityList('semantic'), entityList('procedural'));
 
       html += '<details id="runtime-functions" class="card" style="margin-top:16px;"><summary class="card-title" style="cursor:pointer;margin-bottom:0;border-bottom:none;">Function metrics ' + help('functionCalls') + '</summary>';
-      if (fMetrics.length > 0) {
-        var sorted = fMetrics.slice().sort(function(a, b) { return (b.totalCalls || 0) - (a.totalCalls || 0); });
-        html += '<div class="table-wrap" style="margin-top:10px;"><table class="metric-table"><tr><th>Function</th><th style="text-align:right">Calls</th><th style="text-align:right">Failed</th><th style="text-align:right">Avg latency ' + help('latency') + '</th></tr>';
-        sorted.forEach(function(m) {
-          var latencyColor = m.avgLatencyMs > 1000 ? 'var(--red)' : m.avgLatencyMs > 200 ? 'var(--yellow)' : 'var(--green)';
-          html += '<tr><td class="metric-fn">' + esc(m.functionId) + '</td>' +
-            '<td class="metric-num">' + fmtNum(m.totalCalls) + '</td>' +
-            '<td class="metric-num" style="color:' + (m.failureCount > 0 ? 'var(--red)' : 'var(--ink-faint)') + '">' + fmtNum(m.failureCount) + '</td>' +
-            '<td class="metric-num" style="color:' + latencyColor + '">' + Math.round(m.avgLatencyMs || 0) + ' ms</td></tr>';
-        });
-        html += '</table></div>';
-      } else {
-        html += '<p style="font-size:12px;color:var(--ink-muted);margin-top:10px;">No function has run since the worker started. Calls appear here as agents observe, search and save.</p>';
-      }
+      html += fMetrics.length > 0
+        ? '<div style="margin-top:10px;">' + functionTableHtml(fMetrics) + '</div>'
+        : '<p style="font-size:12px;color:var(--ink-muted);margin-top:10px;">No function has run yet. Calls appear here as agents observe, search and save.</p>';
       html += '<p class="hnote"><a href="#health">Worker status and engine details &rarr;</a></p>';
       html += '</details>';
 
@@ -3294,10 +3284,27 @@
       var i = GRAPH_TYPE_ORDER.indexOf(t);
       return i < 0 ? 99 : i;
     }
+    // A file shows its name, with its folder when another node has the same file name.
     function graphNodeLabel(n, max) {
       var name = String(n.name || n.id || '');
-      if (n.type === 'file' && name.indexOf('/') >= 0) name = name.replace(/\/+$/, '').split('/').pop() || name;
+      if (n.type === 'file' && name.indexOf('/') >= 0) {
+        var parts = name.split('/').filter(Boolean);
+        name = parts.slice(graphFileNameCounts()[parts[parts.length - 1]] > 1 ? -2 : -1).join('/') || name;
+      }
       return truncate(name, max || 28);
+    }
+    function graphFileNameCounts() {
+      var g = state.graph;
+      if (g.fileNameRev === g.rev && g.fileNames) return g.fileNames;
+      var counts = Object.create(null);
+      graphNodeList().forEach(function(n) {
+        if (n.type !== 'file') return;
+        var name = String(n.name || '').split('/').filter(Boolean).pop();
+        if (name) counts[name] = (counts[name] || 0) + 1;
+      });
+      g.fileNames = counts;
+      g.fileNameRev = g.rev;
+      return counts;
     }
     function graphNodeList() {
       var map = state.graph.nodeMap;
@@ -3328,7 +3335,7 @@
       return !state.graph.hidden[type];
     }
     function graphNodeVisible(n) {
-      return !!n && graphTypeVisible(n.type);
+      return !!n && graphTypeVisible(n.type) && (state.graph.showUnlinked || n.id === state.graph.selectedId || !!graphLocalDegrees()[n.id]);
     }
     function graphSearchMatches(limit) {
       var q = state.graph.search.trim().toLowerCase();
@@ -3585,6 +3592,7 @@
         g.selectedId = null;
         g.detail = null;
         if (!opts.keepRoute) setRouteEntity('graph', '');
+        renderGraphStage();
         renderGraphDetail();
         requestGraphDraw();
         return;
@@ -3597,6 +3605,7 @@
         renderGraphOverview();
       }
       g.selectedId = id;
+      renderGraphStage();
       if (!opts.keepRoute) setRouteEntity('graph', id);
       if (changed || !g.detail || g.detail.id !== id) fetchGraphDetail(id);
       else renderGraphDetail();
@@ -3776,7 +3785,7 @@
     function graphBounds(onlyVisible, subset) {
       var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       graphSim.nodes.forEach(function(s) {
-        if ((subset && !subset.has(s.id)) || (onlyVisible && !graphTypeVisible(s.type))) return;
+        if ((subset && !subset.has(s.id)) || (onlyVisible && !graphNodeVisible(s))) return;
         minX = Math.min(minX, s.x - s.r); maxX = Math.max(maxX, s.x + s.r);
         minY = Math.min(minY, s.y - s.r); maxY = Math.max(maxY, s.y + s.r + 16);
       });
@@ -3834,7 +3843,7 @@
     function graphHit(sx, sy) {
       var best = null, bestD = Infinity;
       graphSim.nodes.forEach(function(s) {
-        if (!graphTypeVisible(s.type)) return;
+        if (!graphNodeVisible(s)) return;
         var p = toScreen(s);
         var r = screenRadius(s) + 5;
         var d = (p.x - sx) * (p.x - sx) + (p.y - sy) * (p.y - sy);
@@ -3939,7 +3948,7 @@
         return false;
       }
 
-      var box = graphSim.isolatedBox;
+      var box = g.showUnlinked ? graphSim.isolatedBox : null;
       if (box) {
         var bx = box.x * graphSim.zoom + graphSim.panX, by = box.y * graphSim.zoom + graphSim.panY;
         var bw = box.w * graphSim.zoom, bh = box.h * graphSim.zoom;
@@ -4000,7 +4009,7 @@
         ctx.fill();
       });
 
-      var order = graphSim.nodes.filter(function(s) { return graphTypeVisible(s.type); });
+      var order = graphSim.nodes.filter(graphNodeVisible);
       order.sort(function(p, q) { return (dimmed(q.id) ? 0 : 1) - (dimmed(p.id) ? 0 : 1) || p.r - q.r; });
       order.reverse();
       order.forEach(function(s) {
@@ -4115,6 +4124,7 @@
       graphSim.labeled = labeled;
     }
 
+    var GRAPH_LLM_SETUP = 'export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...';
     function graphLlmMode() {
       var flag = (store.flags || []).filter(function(f) { return f && f.key === 'GRAPH_EXTRACTION_ENABLED'; })[0];
       var llm = store.provider && store.provider !== 'noop';
@@ -4187,7 +4197,7 @@
       if (sum) {
         var t = graphTotals();
         var shown = graphNodeList().length;
-        var text = fmtNum(t.nodes) + ' nodes ' + help('graphNode') + ' · ' + fmtNum(t.edges) + ' relations ' + help('graphEdge');
+        var text = fmtNum(t.nodes) + ' nodes ' + help('graphNode') + ' · ' + fmtNum(t.edges) + (t.edges === 1 ? ' relation ' : ' relations ') + help('graphEdge');
         if (g.truncated && shown < t.nodes) text += ' · showing the ' + fmtNum(shown) + ' most connected';
         setViewHtml(sum, unavailable ? '' : text);
       }
@@ -4253,9 +4263,16 @@
           steps: [
             { label: 'Build it now from every stored observation (spends LLM tokens when extraction is on):', cmd: curlPost('graph/build', {}) },
             { label: 'Or import a structural code graph made by graphify (no LLM needed):', cmd: curlPost('graph/import-graphify', { cwd: '/path/to/repo' }) },
-            { label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: 'export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...' }
+            { label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }
           ]
         }) + '<div class="graph-msg-actions"><button type="button" class="btn btn-primary" data-action="rebuild-graph">Build from observations</button></div>';
+      } else if (!g.showUnlinked && !g.selectedId && graphNodeList().length - graphIsolatedCount() < 3) {
+        html = emptyState({
+          title: 'Nothing is linked yet',
+          what: 'The graph shows how the files, concepts and decisions agents worked with belong together. agentmemory has noted ' + fmtNum(graphNodeList().length) + ' of them so far, with ' + fmtNum(graphEdgeList().length) + ' relation' + (graphEdgeList().length === 1 ? '' : 's') + ' between them.',
+          why: esc(graphLlmNote()),
+          steps: graphLlmMode() === 'llm' ? [] : [{ label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }]
+        }) + '<div class="graph-msg-actions"><button type="button" class="btn" data-action="graph-toggle-unlinked">Show the ' + fmtNum(graphNodeList().length) + ' names anyway</button></div>';
       }
       page.classList.toggle('is-empty', !!html && g.loaded);
       if (msg.__html !== html) { msg.innerHTML = html; msg.__html = html; }
@@ -4413,17 +4430,18 @@
       html += '<div class="go-intro"><strong>Knowledge graph ' + help('graph') + '</strong> Select a node to trace its connections and see where it came from.</div>';
       html += '<div class="go-stats"><div><b>' + fmtNum(t.nodes) + '</b><span>Nodes ' + help('graphNode') + '</span></div><div><b>' + fmtNum(t.edges) + '</b><span>Relations ' + help('graphEdge') + '</span></div><div><b>' + fmtNum(iso) + '</b><span>Unlinked ' + help('graphIsolated') + '</span></div></div>';
       if (shown >= 3 && (iso / shown > 0.4 || t.edges < shown / 2)) {
-        html += '<div class="mem-note go-sparse"><b>Sparse graph.</b> ' + fmtNum(iso) + ' of ' + fmtNum(shown) + ' nodes have no relations yet. ' + esc(graphLlmNote()) + (graphLlmMode() !== 'llm' ? cmdBlock('export GRAPH_EXTRACTION_ENABLED=true\nexport AGENTMEMORY_LLM_PROVIDER=anthropic\nexport ANTHROPIC_API_KEY=sk-ant-...') : '') + '</div>';
+        html += '<div class="mem-note go-sparse"><b>Sparse graph.</b> ' + fmtNum(iso) + ' of ' + fmtNum(shown) + ' nodes have no relations yet. ' + esc(graphLlmNote()) + (graphLlmMode() !== 'llm' ? cmdBlock(GRAPH_LLM_SETUP) : '') + '</div>';
       }
+      if (iso) html += '<button type="button" class="linkish" data-action="graph-toggle-unlinked" aria-pressed="' + (g.showUnlinked ? 'true' : 'false') + '">' + (g.showUnlinked ? 'Hide' : 'Show') + ' the ' + fmtNum(iso) + ' unlinked node' + (iso === 1 ? '' : 's') + '</button>';
       if (g.truncated && shown < t.nodes) html += '<div class="mem-note">Showing the ' + fmtNum(shown) + ' most connected of ' + fmtNum(t.nodes) + ' nodes. Search finds the rest on the server.</div>';
       if (g.warning) html += '<div class="mem-note">' + esc(g.warning) + '</div>';
 
-      var top = graphNodeList().filter(graphNodeVisible).sort(function(a, b) { return graphDegree(b.id) - graphDegree(a.id) || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b))); }).slice(0, 5);
+      var top = graphNodeList().filter(function(n) { return graphNodeVisible(n) && graphDegree(n.id) > 0; }).sort(function(a, b) { return graphDegree(b.id) - graphDegree(a.id) || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b))); }).slice(0, 5);
       html += '<div class="mem-section"><div class="mem-section-title">Most connected</div><ol class="go-top">';
       top.forEach(function(n) {
         html += '<li><button type="button" class="gd-neighbor" data-action="graph-select" data-node-id="' + esc(n.id) + '" aria-current="' + (n.id === g.selectedId ? 'true' : 'false') + '">' + shapeSvg(n.type, 11) + '<span>' + esc(graphNodeLabel(n, 40)) + '</span><span class="go-num">' + fmtNum(graphDegree(n.id)) + '</span></button></li>';
       });
-      html += '</ol></div>';
+      html += '</ol>' + (top.length ? '' : '<div class="empty-step-label">No relations yet.</div>') + '</div>';
       html += '<div class="mem-section"><div class="mem-section-title">Node types <span class="gd-count">Toggle visibility</span></div><ul class="go-legend">';
       graphTypeCounts().forEach(function(c) {
         var on = !g.hidden[c.type];
@@ -4726,6 +4744,12 @@
         afterGraphFilter();
         var again = document.querySelector('#graph-overview [data-action="graph-toggle-type"][data-type="' + cssEscape(type) + '"]');
         if (again) again.focus({ preventScroll: true });
+        return true;
+      }
+      if (action === 'graph-toggle-unlinked') {
+        g.showUnlinked = !g.showUnlinked;
+        renderGraphStage();
+        afterGraphFilter();
         return true;
       }
       if (action === 'graph-retry') { g.loaded = false; loadGraph(); return true; }
@@ -6071,6 +6095,7 @@
       if (s.status === 'active' || !s.endedAt) {
         var last = new Date(s.updatedAt || s.startedAt).getTime();
         var span = isFinite(last) && last - start >= 1000 ? formatDuration(last - start) : '';
+        if (sessionWentQuiet(s)) return { label: span || '-', title: 'No end was recorded. The last event arrived ' + timeAgo(s.updatedAt || s.startedAt) + '.' };
         return { label: 'running', running: true, span: span, title: span ? 'Still running. The last observation arrived ' + span + ' after the start.' : 'Still running.' };
       }
       var end = new Date(s.endedAt).getTime();
@@ -6095,7 +6120,6 @@
       var q = String(f.q || '').trim().toLowerCase();
       if (q) {
         var hay = [sessionId(s), s.project, s.cwd, sessionTitle(s), s.firstPrompt, s.agentId].map(function(v) { return String(v || '').toLowerCase(); }).join('\n');
-        if (sessionWentQuiet(s)) return { label: span || '-', title: 'No end was recorded. The last event arrived ' + timeAgo(s.updatedAt || s.startedAt) + '.' };
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -6265,6 +6289,7 @@
       if (preview) html += '<div class="session-preview clamp-2">' + esc(preview) + '</div>';
       else if (!title) html += '<div class="session-preview none">No prompt recorded</div>';
       html += '<div class="mem-chips">';
+      if (title && s.project) html += '<button type="button" class="mem-chip' + (f.project === s.project ? ' on' : '') + '" data-action="ses-filter" data-dim="project" data-value="' + esc(s.project) + '" title="Show only sessions of ' + esc(s.project) + '">' + esc(sessionProject(s)) + '</button>';
       if (s.agentId) html += '<button type="button" class="mem-chip' + (f.agent === s.agentId ? ' on' : '') + '" data-action="ses-filter" data-dim="agent" data-value="' + esc(s.agentId) + '" title="Show only sessions of agent ' + esc(s.agentId) + '">@' + esc(s.agentId) + '</button>';
       html += '<span>' + fmtNum(s.observationCount || 0) + ' obs</span><span>&middot;</span>';
       html += '<span title="' + esc(formatTime(s.startedAt)) + '">' + esc(timeAgo(s.startedAt) || '-') + ' (' + esc(absTime(s.startedAt)) + ')</span><span>&middot;</span>';
@@ -6296,7 +6321,6 @@
         if (filtered) {
           html += emptyState({
             title: 'No sessions match',
-      if (title && s.project) html += '<button type="button" class="mem-chip' + (f.project === s.project ? ' on' : '') + '" data-action="ses-filter" data-dim="project" data-value="' + esc(s.project) + '" title="Show only sessions of ' + esc(s.project) + '">' + esc(sessionProject(s)) + '</button>';
             what: 'This list shows sessions that match the search box and the project, agent and status filters. The filters run on the server over every session, not only the loaded page.',
             why: 'No session matches ' + sessionFilterDescription() + '.',
             steps: [{ label: 'Run the same query from a terminal:', cmd: curlGet(sessionQueryPath().replace('limit=50', 'limit=20')) }]
@@ -6348,6 +6372,8 @@
         return;
       }
       var rows = sessionRows();
+      var empties = rows.filter(isEmptySession).length;
+      if (!s.showEmpty) rows = rows.filter(function(r) { return !isEmptySession(r) || (sessionId(r) === s.selectedId && !s.autoSelected); });
       if (s.autoSelected && s.selectedId && !rows.some(function(r) { return sessionId(r) === s.selectedId; })) {
         s.selectedId = null;
         s.autoSelected = false;
@@ -6372,8 +6398,6 @@
           s.closed = true;
         }
       } else {
-      var empties = rows.filter(isEmptySession).length;
-      if (!s.showEmpty) rows = rows.filter(function(r) { return !isEmptySession(r) || (sessionId(r) === s.selectedId && !s.autoSelected); });
         s.selectedId = id;
         s.closed = false;
       }
@@ -6993,6 +7017,7 @@
         return;
       }
       if (action === 'ses-clear-filters') { clearSessionFilters(); return; }
+      if (action === 'ses-toggle-empty') { state.sessions.showEmpty = !state.sessions.showEmpty; renderSessions(); return; }
       if (action === 'ses-obs-type') {
         var d = state.sessions.detail;
         if (d) setSessionObsFilter(target.getAttribute('data-type-filter') || '', d.minImp);
@@ -7017,7 +7042,6 @@
       return pct >= 70 ? 'var(--green)' : pct >= 40 ? 'var(--yellow)' : 'var(--red)';
     }
 
-      if (action === 'ses-toggle-empty') { state.sessions.showEmpty = !state.sessions.showEmpty; renderSessions(); return; }
     function listDetailShell(el, kind, note) {
       if (!el.querySelector('#' + kind + '-list')) {
         el.innerHTML = '<div id="' + kind + '-note"></div><div id="' + kind + '-toolbar"></div><div class="list-detail" id="' + kind + '-layout"><div id="' + kind + '-list"></div><div class="ld-detail" id="' + kind + '-detail"></div></div>';
@@ -8270,31 +8294,38 @@
         '</div>';
     }
 
+    // "recent" holds the last 10 results. Without it, nothing has called the function since an older version counted it.
+    function recentFailures(f) {
+      return String(f.recent || '').split('0').length - 1;
+    }
+
+    function functionTableHtml(list) {
+      var html = '<div class="table-wrap"><table class="metric-table"><tr><th>Function</th><th style="text-align:right">Calls</th><th style="text-align:right">Failed</th><th style="text-align:right">Recent failures ' + help('failureRate') + '</th><th style="text-align:right">Avg latency ' + help('latency') + '</th><th style="text-align:right">Last call</th></tr>';
+      list.slice().sort(function(a, b) { return (b.totalCalls || 0) - (a.totalCalls || 0); }).forEach(function(f) {
+        var off = !!f.offWithoutLlm;
+        var calls = String(f.recent || '').length;
+        var failed = recentFailures(f);
+        var recent = off ? 'off' : calls ? fmtNum(failed) + ' of the last ' + calls : 'no recent calls';
+        html += '<tr><td class="metric-fn">' + esc(f.functionId) + (off ? ' <span class="badge badge-muted">off, no LLM</span>' : '') + '</td>' +
+          '<td class="metric-num">' + fmtNum(f.totalCalls || 0) + '</td>' +
+          '<td class="metric-num" style="color:var(--ink-faint)">' + fmtNum(f.failureCount || 0) + '</td>' +
+          '<td class="metric-num" style="color:' + (!off && calls >= 5 && failed / calls >= 0.2 ? 'var(--red)' : 'var(--ink-muted)') + '">' + recent + '</td>' +
+          '<td class="metric-num">' + fmtNum(Math.round(f.avgLatencyMs || 0)) + ' ms</td>' +
+          '<td class="metric-num">' + (f.lastCallAt ? relTime(f.lastCallAt) : '<span title="Older versions did not record it">not recorded</span>') + '</td></tr>';
+      });
+      return html + '</table></div>';
+    }
+
     function functionsCardHtml(r) {
-      var fns = ((r && r.functions) || store.functionMetrics || []).slice().sort(function(a, b) { return (b.totalCalls || 0) - (a.totalCalls || 0); });
+      var fns = (r && r.functions) || store.functionMetrics || [];
       var html = '<div class="card" style="margin-top:16px;"><div class="card-title">Functions ' + help('functionCalls') + '</div>';
       if (!fns.length) {
-        return html + emptyState({ compact: true, title: 'No function has run since the worker started',
+        return html + emptyState({ compact: true, title: 'No function has run yet',
           what: 'Call counts, failures and latency for every agentmemory function (observe, search, remember, summarize).',
           why: 'Nothing has called the worker yet in this process. Rows appear here live as agents observe, search and save.',
           steps: [{ label: 'Make a first call from a terminal:', cmd: curlPost('smart-search', { query: 'test' }) }] }) + '</div>';
       }
-      html += '<div class="table-wrap"><table class="metric-table"><tr><th>Function</th><th style="text-align:right">Calls</th><th style="text-align:right">Failed</th><th style="text-align:right">Failure rate ' + help('failureRate') + '</th><th style="text-align:right">Avg latency ' + help('latency') + '</th></tr>';
-      fns.forEach(function(f) {
-        var total = f.totalCalls || 0;
-        var recent = typeof f.recent === 'string' ? f.recent : '';
-        var windowCalls = recent ? recent.length : total;
-        var windowFailed = recent ? recent.split('0').length - 1 : (f.failureCount || 0);
-        var rate = windowCalls > 0 ? windowFailed / windowCalls : 0;
-        var off = !!f.offWithoutLlm;
-        var bad = !off && windowCalls >= 5 && rate >= 0.2;
-        html += '<tr><td class="metric-fn">' + esc(f.functionId) + (off ? ' <span class="badge badge-muted">off, no LLM</span>' : '') + '</td>' +
-          '<td class="metric-num">' + fmtNum(total) + '</td>' +
-          '<td class="metric-num" style="color:' + ((f.failureCount || 0) > 0 && !off ? 'var(--red)' : 'var(--ink-faint)') + '">' + (off ? '-' : fmtNum(f.failureCount || 0)) + '</td>' +
-          '<td class="metric-num" style="color:' + (bad ? 'var(--red)' : 'var(--ink-muted)') + '">' + (off ? 'off' : Math.round(rate * 100) + '%' + (recent ? ' of the last ' + recent.length : '')) + '</td>' +
-          '<td class="metric-num">' + Math.round(f.avgLatencyMs || 0) + ' ms</td></tr>';
-      });
-      return html + '</table></div></div>';
+      return html + functionTableHtml(fns) + '</div>';
     }
 
     function consolidationResultText(name, res) {

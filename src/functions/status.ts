@@ -21,6 +21,7 @@ export interface FunctionMetricInput {
   failureCount: number;
   avgLatencyMs: number;
   recent?: string;
+  lastCallAt?: string;
 }
 
 export interface StatusFlag {

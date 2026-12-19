@@ -49,6 +49,7 @@ export class MetricsStore {
       m.failureCount += 1;
     }
     m.recent = `${m.recent ?? ""}${success ? "1" : "0"}`.slice(-RECENT_WINDOW);
+    m.lastCallAt = new Date().toISOString();
     if (qualityScore !== undefined) {
       const prevQualityCalls = this.qualityCallCounts.get(functionId) || 0;
       m.avgQualityScore =
