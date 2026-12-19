@@ -1,3 +1,8 @@
+export interface PendingForget {
+  sessionId: string;
+  ids: string[];
+}
+
 export interface Session {
   id: string;
   project: string;
