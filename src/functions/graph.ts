@@ -1097,6 +1097,23 @@ export async function retryPendingForget(kv: StateKV) {
 }
 
 const restoredOwners = "mem:selective-forget:restored";
+export async function validateRestoreOwners(kv: StateKV, buckets: Record<string, GraphInput[]>) {
+  const seen = new Map<string, string>();
+  for (const [sessionId, rows] of Object.entries(buckets)) {
+    for (const row of rows) {
+      if (row?.id == null || typeof row.id !== "string" || !row.id) continue; // validated by the importer
+      if ((row.sessionId !== undefined && row.sessionId !== sessionId)
+        || (seen.has(row.id) && seen.get(row.id) !== sessionId)) throw Error("Conflicting observation owner");
+      seen.set(row.id, sessionId);
+    }
+  }
+  for (const [id, sessionId] of seen) {
+    const owner = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id)
+      ?? await kv.get<{ sessionId: string }>(restoredOwners, id);
+    if (owner?.sessionId && owner.sessionId !== sessionId) throw Error("Ambiguous restored observation ID");
+  }
+}
+
 export async function trackGraphRestore(kv: StateKV, id: string, sessionId: string) {
   for (const pending of pendingGraphCleanup) {
     const intent = await kv.get<PendingForget>(KV.pendingForget, pending);

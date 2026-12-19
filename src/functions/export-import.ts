@@ -1,4 +1,4 @@
-import { filterGraphSources, retryPendingForget, trackGraphRestore } from "./graph.js";
+import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners } from "./graph.js";
 import { finishSelectiveForget } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
@@ -425,6 +425,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       }
       try {
         validateGraphRecords(importData.graphNodes ?? [], importData.graphEdges ?? []);
+        await validateRestoreOwners(kv, importData.observations ?? {});
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }

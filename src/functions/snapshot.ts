@@ -1,4 +1,4 @@
-import { filterGraphSources, retryPendingForget, trackGraphRestore } from "./graph.js";
+import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners } from "./graph.js";
 import { finishSelectiveForget } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -196,6 +196,7 @@ export function registerSnapshotFunction(
           accessLogs?: AccessLogExport[];
         };
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
+        await validateRestoreOwners(kv, archive.observations ?? {});
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         let restoreError: unknown;
