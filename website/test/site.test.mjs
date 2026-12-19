@@ -1065,6 +1065,24 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.doesNotMatch(install, /<details[^>]* open/);
   });
 
+  test("Entire checkpoint previews stay separate from published transcript imports", async () => {
+    const guide = "https://github.com/rohitg00/agentmemory/tree/main/integrations/entire";
+    const preview = "agentmemory import entire --dry-run";
+    const [home, cases] = await Promise.all(["/", "/use-cases"].map((path) => get(path).then((r) => r.text())));
+    assert.ok(home.includes(`href="${guide}"`), "homepage guide");
+    assert.ok(cases.includes(`href="${guide}"`), "use cases guide");
+    const examples = text(cases);
+    assert.match(examples, /@latest import-jsonl\b/);
+    assert.ok(examples.includes(preview));
+    assert.doesNotMatch(examples, /@latest import entire\b/);
+    for (const path of ["/llms.txt", "/llms-full.txt", "/index.md"]) {
+      const doc = await get(path).then((r) => r.text());
+      const paragraph = doc.split("\n\n").find((part) => part.includes(preview)) ?? "";
+      assert.ok(paragraph.includes(guide), path);
+      assert.match(paragraph, /source build|build from source/i, path);
+    }
+  });
+
   test("the homepage provides all five stages of the memory example without scroll scripting", async () => {
     const home = await (await get("/")).text();
     const demo = home.match(/<section id="how"[\s\S]*?<\/section>/)?.[0] ?? "";

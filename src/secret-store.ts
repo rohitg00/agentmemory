@@ -130,6 +130,26 @@ export class InsecureSecretTransportError extends Error {
   }
 }
 
+function localEndpoint(url: string | undefined): string {
+  if (!url || !isLoopbackUrl(url)) return "";
+  // IPv4 and IPv6 loopback listeners can serve different daemons on the same port.
+  return new URL(url).href.replace(/\/+$/, "");
+}
+
+export function cliClientEnv(baseUrl: string, shellEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const target = localEndpoint(baseUrl);
+  if (!target) return process.env;
+  const fileUrl = readEnvFileValue("AGENTMEMORY_URL");
+  if (![process.env.AGENTMEMORY_URL, fileUrl].some(url => url && localEndpoint(url) !== target)) return process.env;
+
+  // Keep each credential paired with its URL when a local override changes the destination.
+  let secret = localEndpoint(shellEnv.AGENTMEMORY_URL) === target ? usable(shellEnv[SECRET_KEY]) : "";
+  if (!secret && process.env.AGENTMEMORY_CREDENTIAL_MODE !== "explicit") {
+    secret = (localEndpoint(fileUrl) === target && readEnvFileSecret()) || readStoredSecret();
+  }
+  return { AGENTMEMORY_CREDENTIAL_MODE: "explicit", [SECRET_KEY]: secret };
+}
+
 export function resolveClientSecret(
   baseUrl: string,
   env: NodeJS.ProcessEnv = process.env,

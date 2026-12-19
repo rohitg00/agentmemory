@@ -146,6 +146,29 @@ describe("Export/Import Functions", () => {
     expect(result.summaries.length).toBe(1);
   });
 
+  it("rejects a changed embedding provider before writing or indexing a keyless import", async () => {
+    const memory = { ...testMemory, id: "mem_checkpoint" };
+    const request = {
+      expectedEmbeddingProvider: "none",
+      strategy: "skip",
+      exportData: { version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {}, memories: [memory], summaries: [] },
+    };
+    const write = vi.spyOn(kv, "set");
+    const original = search.getEmbeddingProvider();
+    search.setEmbeddingProvider({ name: "cloud", dimensions: 768, embed: vi.fn(), embedBatch: vi.fn() });
+    try {
+      expect(await sdk.trigger("mem::import", request)).toEqual({ success: false, error: "embedding_provider_changed" });
+      expect(write).not.toHaveBeenCalled();
+      expect(getSearchIndex().has(memory.id)).toBe(false);
+
+      search.setEmbeddingProvider(null);
+      expect(await sdk.trigger("mem::import", request)).toMatchObject({ success: true, memories: 1 });
+      expect(getSearchIndex().has(memory.id)).toBe(true);
+    } finally {
+      search.setEmbeddingProvider(original);
+    }
+  });
+
   it("import with merge strategy adds data", async () => {
     const exportData: ExportData = {
       version: "0.3.0",

@@ -18,7 +18,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tools.svg"><img src="assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-hooks.svg"><img src="assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-deps.svg"><img src="assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="6,500+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="6,600+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -212,6 +212,8 @@ Browse [agent and client setup guides](https://www.agent-memory.dev/agents) or u
 For a terminal plugin, choose [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui), [Kimi Code CLI](docs/plugins/terminal.md#kimi-code-cli), [Qwen Code](docs/plugins/terminal.md#qwen-code) or [legacy Gemini CLI](docs/plugins/terminal.md#legacy-gemini-cli). Choose one setup per client to avoid registering the same server twice.
 
 A successful MCP connection lets an agent call tools. Automatic capture needs a native integration or hooks. To verify capture separately, perform a supported action in a new session and look for it in the [viewer](#real-time-viewer).
+
+To bring in past work, [choose an import path for your history](#import-history).
 
 <table>
 <tr>
@@ -556,6 +558,38 @@ agentmemory connect <agent>    # connect another agent
 agentmemory doctor             # interactive diagnostics + fix prompts
 agentmemory remove --keep-data # review the uninstall plan after stopping the server
 ```
+
+### Import history
+
+Connecting an agent does not copy its past conversations. Choose a path based on what you have.
+
+| Source | What to do |
+| --- | --- |
+| [Entire checkpoints](#entire-checkpoints) | Preview with `agentmemory import entire --dry-run` from a source build. Save selected checkpoints as project memories. |
+| [Claude Code JSONL transcripts](#session-replay) | Use `agentmemory import-jsonl` to bring past sessions into Replay. |
+| [AgentMemory JSON export](docs/reliability/state-storage.md#moving-between-backends) | Send the export as `exportData` to authenticated `POST /agentmemory/import`. Use `strategy: "skip"` to keep existing records. |
+
+AgentMemory cannot directly import arbitrary exports from other agents or providers. For a decision you want to keep, review the text, remove sensitive details and save it with [`memory_save`](#mcp-server) or [authenticated `POST /agentmemory/remember`](#validate-a-fresh-install-and-restart-persistence). Include `project` and `content`. This creates a new memory without recreating the original session.
+
+### Entire checkpoints
+
+Save the reasoning behind a change so your next agent can pick it up. Each imported checkpoint becomes one project memory with the summary, changed file paths and matching Git commit when available. Raw transcripts, prompts and tool calls stay out of the import.
+
+Use a [source build](#from-source) with Git and the Entire CLI on your `PATH`. From your repository, run `node /path/to/agentmemory/dist/cli.mjs` in place of `agentmemory` below. The preview reads up to 10 recent checkpoints without contacting AgentMemory. Entire may fetch data from its remote.
+
+```bash
+agentmemory import entire --dry-run --json
+```
+
+Start a local AgentMemory server and check `agentmemory status` before saving. Imports require a loopback address. If you enabled cloud embeddings on that server, it can send filtered checkpoint text to the provider for indexing. To require keyword search or local embeddings during import, run the server from the same build and add `--require-on-device` to the save command.
+
+Replace the example ID with a full ID from the preview, or use `--limit 5` instead of `--checkpoint` to import a batch.
+
+```bash
+agentmemory import entire --checkpoint a1b2c3d4e5f6
+```
+
+Open **Memories** and filter by project to confirm storage. Check search separately. Repeating the import skips IDs already saved in that project. See the [Entire guide](integrations/entire/) for `entire agentmemory`, local credentials and indexing checks.
 
 ### Session Replay
 
@@ -1511,7 +1545,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/enrich` | File context + memories + bugs |
 | `GET` | `/agentmemory/profile` | Project profile |
 | `GET` | `/agentmemory/export` | Export selected personal collections with paging for large stores |
-| `POST` | `/agentmemory/import` | Import from JSON |
+| `POST` | `/agentmemory/import` | Import a versioned AgentMemory JSON export |
 | `POST` | `/agentmemory/graph/query` | Knowledge graph query |
 | `POST` | `/agentmemory/graph/reset` | Start an empty graph generation; retain observations and memories |
 | `POST` | `/agentmemory/graph/compact` | Trim oversized graph provenance |
@@ -1568,7 +1602,7 @@ npm run skills:gen        # Refresh skill references
 npm run docs:sync         # Update derived documentation
 npm run skills:check      # Validate skills and generated content
 npm run docs:check        # Check documentation for drift
-npm test                  # 6,500+ tests
+npm test                  # 6,600+ tests
 npm run test:integration  # API tests (requires running services)
 npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned iii binary)
 ```

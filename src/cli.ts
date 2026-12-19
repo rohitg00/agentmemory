@@ -104,7 +104,8 @@ import { runCaptureCommand } from "./cli/capture.js";
 import { spoolDir, spoolReadDirs } from "./capture/spool.js";
 import { runCompressionCommand } from "./cli/compression.js";
 import { runGraphIndexCommand } from "./cli/graph-index.js";
-import { bearerHeaders, resolveClientSecret } from "./secret-store.js";
+import { ENTIRE_IMPORT_HELP, runEntireImport } from "./cli/import-entire.js";
+import { bearerHeaders, cliClientEnv, isLoopbackUrl, resolveClientSecret } from "./secret-store.js";
 import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, composeStateRegistryFailure, composeWorkerFailureSummary, ownedComposeProject, readComposeLogFromOffset, startComposeDaemon, writeComposeState, type ComposeStatus } from "./cli/compose-control.js";
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
@@ -209,6 +210,10 @@ function wrapList(items: readonly string[], indent: number, width = 78): string 
 }
 
 if (args.includes("--help") || args.includes("-h")) {
+  if (args[0] === "import") {
+    console.log(ENTIRE_IMPORT_HELP);
+    process.exit(0);
+  }
   console.log(`
 agentmemory — persistent memory for AI coding agents
 
@@ -251,6 +256,8 @@ Commands:
   graph-index       Inspect bounded graph index status. --json for machine output.
                      migrate --allow-legacy-scan explicitly scans legacy graph data.
                      resume continues a sealed migration without another full scan.
+  import entire      Import Entire checkpoints from the current repository.
+                     Use --dry-run to preview or --help for all options.
   import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects)
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
@@ -1880,14 +1887,19 @@ async function main() {
   }
 }
 
+function diagnosticHeaders(base: string): Record<string, string> {
+  return bearerHeaders(base, args[0] === "status" ? cliClientEnv(base, shellEnv) : process.env);
+}
+
 async function apiFetch<T = unknown>(base: string, path: string, timeoutMs = 5000): Promise<T | null> {
   try {
-    const headers: Record<string, string> = bearerHeaders(base);
+    const headers = diagnosticHeaders(base);
     const res = await fetch(`${base}/agentmemory/${path}`, {
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
       headers,
     });
+    if (path === "config/flags" && !res.ok) return null;
     return (await res.json()) as T;
   } catch {
     return null;
@@ -1920,7 +1932,7 @@ function workerEnginePort(): number {
 
 function probeTargetWorker(base: string): Promise<WorkerConnection> {
   return probeWorkerConnection(base, {
-    headers: bearerHeaders(base),
+    headers: diagnosticHeaders(base),
     engineBusReachable: async () => tcpPortOpen(new URL(base).hostname.replace(/^\[|\]$/g, ""), workerEnginePort()),
   });
 }
@@ -2043,11 +2055,12 @@ async function runStatus() {
       lines.push(`  Injected:     ~${estInjectedTokens.toLocaleString()} tokens`);
     }
 
-    if (flagsRes) {
+    if (Array.isArray(flagsRes?.flags) && !flagsRes.error) {
       const provider = flagsRes.provider === "llm" ? pc.green("✓ llm") : pc.yellow("✗ noop (LLM features off)");
       const embedding = embeddingStatusLabel(flagsRes.embeddingProvider);
-      const embed = embedding ? pc.green(`✓ ${embedding}`) : pc.dim("bm25-only");
-      const flagRows = (flagsRes.flags || []).map((f: { key: string; enabled: boolean; label: string }) =>
+      const embed = embedding === undefined ? pc.yellow("unknown")
+        : embedding === null ? pc.dim("bm25-only") : pc.green(`✓ ${embedding}`);
+      const flagRows = flagsRes.flags.map((f: { key: string; enabled: boolean; label: string }) =>
         `  ${f.enabled ? pc.green("✓") : pc.dim("✗")} ${pc.bold(f.key.padEnd(32))} ${f.label}`
       );
       lines.push("");
@@ -2057,6 +2070,8 @@ async function runStatus() {
       if (typeof flagsRes.embeddingHint === "string") lines.push(pc.yellow(`  ${flagsRes.embeddingHint}`));
       lines.push(`Flags:`);
       flagRows.forEach((r: string) => lines.push(r));
+    } else {
+      lines.push("", `Embeddings:   ${pc.yellow("unknown (configuration unavailable)")}`);
     }
 
     if (followupRes && Number.isFinite(followupRes.agentInitiatedSearches)) {
@@ -2425,7 +2440,7 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
   );
   optional(
     "Embedding provider",
-    embeddingStatusLabel(flags.embeddingProvider) !== null,
+    typeof embeddingStatusLabel(flags.embeddingProvider) === "string",
     typeof flags.embeddingHint === "string"
       ? flags.embeddingHint
       : "Search matches words only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini or openrouter with that provider's key",
@@ -3873,6 +3888,19 @@ async function runGraphIndex(): Promise<void> {
   process.exit(await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base) }));
 }
 
+async function runImport(): Promise<void> {
+  if (args[1] !== "entire") {
+    console.error("Expected an import source. Run `agentmemory import entire --help` for usage.");
+    process.exit(2);
+  }
+  const url = process.env["AGENTMEMORY_URL"];
+  const base = url && !hasExplicitLocalPortOverride ? url.replace(/\/+$/, "") : getBaseUrl();
+  const secret = !args.includes("--dry-run") && isLoopbackUrl(base)
+    ? resolveClientSecret(base, cliClientEnv(base, shellEnv))
+    : undefined;
+  process.exitCode = await runEntireImport({ base, args: args.slice(2), secret, shellEnv });
+}
+
 const commands: Record<string, () => Promise<void>> = {
   init: runInit,
   connect: runConnectCmd,
@@ -3884,6 +3912,7 @@ const commands: Record<string, () => Promise<void>> = {
   stop: runStop,
   remove: runRemove,
   mcp: runMcp,
+  import: runImport,
   "import-jsonl": runImportJsonl,
   capture: runCapture,
   compression: runCompression,

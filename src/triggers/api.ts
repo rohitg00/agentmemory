@@ -26,7 +26,7 @@ import {
   getKeywordRebuildEpoch,
   isKeywordRebuildInProgress,
   getIndexPersistenceStatus,
-  getEmbeddingProvider,
+  describeEmbeddingProvider,
   getPendingVectorBackfillCount,
   getVectorBackfillState,
   getVectorBackfillReason,
@@ -358,12 +358,6 @@ function sessionFacets(
     agents: tally((s) => s.agentId),
     statuses: tally((s) => s.status),
   };
-}
-
-function describeEmbeddingProvider(): string {
-  const active = getEmbeddingProvider();
-  if (active) return `${active.name} (${active.dimensions} dims)`;
-  return "none";
 }
 
 const STATUS_CHECK_TIMEOUT_MS = 5000;
@@ -699,6 +693,7 @@ export function registerApiTriggers(
           providerHint: llmOptInHint(),
           embeddingProvider,
           embeddingHint: embeddingOptInHint(),
+          supportsImportEmbeddingCheck: true,
           flags,
         },
       };
@@ -2207,14 +2202,22 @@ export function registerApiTriggers(
       req: HttpRequest<{
         exportData: unknown;
         strategy?: "merge" | "replace" | "skip";
+        expectedEmbeddingProvider?: string;
       }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.exportData) {
+      if (!req.body?.exportData || typeof req.body.exportData !== "object") {
         return { status_code: 400, body: { error: "exportData is required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::import", payload: req.body });
+      const expectedEmbeddingProvider = req.body.expectedEmbeddingProvider;
+      if (expectedEmbeddingProvider !== undefined && typeof expectedEmbeddingProvider !== "string") {
+        return { status_code: 400, body: { error: "expectedEmbeddingProvider must be a string" } };
+      }
+      const result = await sdk.trigger({
+        function_id: "mem::import",
+        payload: { exportData: req.body.exportData, strategy: req.body.strategy, expectedEmbeddingProvider },
+      });
       return { status_code: 200, body: result };
     },
   );

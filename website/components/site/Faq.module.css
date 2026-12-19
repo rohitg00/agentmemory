@@ -38,6 +38,17 @@
 .questions details[open] summary::after { transform: translateY(3px) rotate(225deg); }
 .questions p { padding: 0 1.5rem 16px 0; font-size: var(--t-14); color: var(--ink-2); }
 
+.guide {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  min-height: 44px;
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .head a:hover, .questions summary:hover { color: var(--accent-ink); }
 }

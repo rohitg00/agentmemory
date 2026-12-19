@@ -120,6 +120,11 @@ export function getEmbeddingProvider(): EmbeddingProvider | null {
   return currentEmbeddingProvider
 }
 
+export function describeEmbeddingProvider(): string {
+  const active = getEmbeddingProvider()
+  return active ? `${active.name} (${active.dimensions} dims)` : "none"
+}
+
 const RANK_FUSION_K = 60
 
 export async function rankMemoryIds(
