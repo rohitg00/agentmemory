@@ -6945,7 +6945,7 @@
     function mergeSessionRows(rows) {
       (rows || []).forEach(function(row) {
         var id = sessionKey(row);
-        if (id) store.entities.session[id] = Object.assign({}, store.entities.session[id] || {}, row);
+        if (id) applyEntityEvent(store.entities, 'session', 'updated', id, row);
       });
     }
 
@@ -9790,7 +9790,16 @@
         delete bucket[id];
         return true;
       }
-      bucket[id] = Object.assign({}, bucket[id] || {}, row);
+      var next = Object.assign({}, bucket[id] || {}, row);
+      if (kind === 'session') {
+        // A session row always comes whole, apart from the LLM summary, which only a list carries.
+        // A name or prompt that is missing in it was forgotten, so it must not stay on screen.
+        ['title', 'titleAt', 'fallbackTitle', 'firstPrompt', 'firstPromptAt'].forEach(function(key) {
+          if (!(key in row)) delete next[key];
+        });
+        if (!('summary' in row) && typeof next.summary === 'string') delete next.summary;
+      }
+      bucket[id] = next;
       return true;
     }
 

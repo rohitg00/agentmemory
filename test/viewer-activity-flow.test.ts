@@ -8,7 +8,7 @@ const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)![1];
 const source = ts.createSourceFile("viewer.js", script, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const names = [
   "activitySeries", "activityChart", "activityReadout", "overviewActivity", "bindActivityChart", "selectActivityRange",
-  "sessionId", "mergeSessionRows", "loadRecentObservations", "showTab", "tabNeeds", "loadActivity",
+  "sessionId", "applyEntityEvent", "mergeSessionRows", "loadRecentObservations", "showTab", "tabNeeds", "loadActivity",
   "routeWsMessage", "liveSessionObservation", "obsMatchesDetail", "newSessionDetail", "obsType",
   "replaceBucket", "entityKey", "sessionKey", "entityList", "latestMemories", "sortByTimeDesc", "fmtNum", "esc", "truncate",
   "graphFlowModel", "graphFlowLayout", "graphFlowHtml", "graphNodeList", "graphEdgeList", "graphNodeVisible",
