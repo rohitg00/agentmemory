@@ -114,6 +114,15 @@ describe("the hooks Claude Code runs for agentmemory", () => {
     ["doubled", "Read", "Read"],
     ["doubled", "*", "Read"],
     ["doubled", undefined, "Read"],
+    ["doubled", ".*", "Edit|Write|Read|Glob|Grep"],
+    ["doubled", "^(Edit|Write)$", "Write"],
+    ["doubled", ".+", "^Not|Bash$"],
+    ["doubled", undefined, "^startup"],
+    ["doubled", "mcp__.*", "mcp__memory__.*"],
+    ["ok", "^(Edit|Write)$", "Read"],
+    ["ok", "mcp__memory__.*", "Edit|Write"],
+    ["ok", "(", "Read"],
+    ["ok", "Read|", "Write|"],
   ])("are %s when the same script is there for the tools %s and %s", (state, one, other) => {
     const entry = handler(join(install("a"), "stop.mjs"));
     write({ hooks: { PreToolUse: [{ ...entry, matcher: one }, { ...entry, matcher: other }] } });

@@ -200,16 +200,30 @@ function enabledPlugins({ enabledPlugins }: ClaudeSettings): string[] {
   return Object.entries(enabledPlugins ?? {}).flatMap(([name, on]) => (name.startsWith("agentmemory@") && on ? name : []));
 }
 
-// The tools a matcher names. Undefined stands for every tool, and a pattern counts as one name.
-function toolsOf(matcher: unknown): string[] | undefined {
-  if (typeof matcher !== "string" || matcher === "" || matcher === "*") return undefined;
-  return matcher.split(/[|,]/).map((tool) => tool.trim());
+// Claude Code's own tools, to compare patterns with.
+const TOOLS = ["Bash", "Edit", "Glob", "Grep", "Read", "Write"];
+
+// The names in a matcher, also in a pattern such as ^(Edit|Write)$.
+function namesIn(matcher: unknown): string[] {
+  if (typeof matcher !== "string") return [];
+  return matcher.replace(/[^\w|, -]/g, "").split(/[|,]/).map((name) => name.trim()).filter(Boolean);
+}
+
+// Reads a matcher as Claude Code does: without one or with a star it fits every tool, plain names are a list, and the rest is a pattern.
+function fits(matcher: unknown, tool: string): boolean {
+  if (typeof matcher !== "string" || matcher === "" || matcher === "*") return true;
+  if (/^[\w|, -]+$/.test(matcher)) return namesIn(matcher).includes(tool);
+  try {
+    return new RegExp(matcher).test(tool);
+  } catch {
+    return false;
+  }
 }
 
 function runTogether(one: AgentmemoryHook, other: AgentmemoryHook): boolean {
   if (one.event !== other.event || basename(one.script) !== basename(other.script)) return false;
-  const [tools, others] = [toolsOf(one.matcher), toolsOf(other.matcher)];
-  return !tools || !others || tools.some((tool) => others.includes(tool));
+  const matchers = [one.matcher, other.matcher];
+  return [...matchers.flatMap(namesIn), ...TOOLS].some((tool) => matchers.every((matcher) => fits(matcher, tool)));
 }
 
 // Whether an event runs the same hook twice. A script that is there twice for different tools runs once.
