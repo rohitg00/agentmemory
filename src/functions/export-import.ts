@@ -425,7 +425,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       }
       try {
         validateGraphRecords(importData.graphNodes ?? [], importData.graphEdges ?? []);
-        await validateRestoreOwners(kv, importData.observations ?? {});
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
@@ -535,6 +534,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const indexObs: CompressedObservation[] = [];
       const indexMems = new Map<Memory, SearchIndexRevision>();
       const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
+        try {
+          await validateRestoreOwners(kv, importData.observations, strategy === "skip");
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
         for (const sessionId of obsBuckets) await finishSelectiveForget(kv, sessionId);
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {

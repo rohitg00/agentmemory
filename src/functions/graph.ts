@@ -1097,17 +1097,22 @@ export async function retryPendingForget(kv: StateKV) {
 }
 
 const restoredOwners = "mem:selective-forget:restored";
-export async function validateRestoreOwners(kv: StateKV, buckets: Record<string, GraphInput[]>) {
+export async function validateRestoreOwners(kv: StateKV, buckets: Record<string, GraphInput[]>, skip = false) {
   const seen = new Map<string, string>();
+  const writes = new Map<string, string>();
+  const collisions = new Set<string>();
   for (const [sessionId, rows] of Object.entries(buckets)) {
     for (const row of rows) {
-      if (row?.id == null || typeof row.id !== "string" || !row.id) continue; // validated by the importer
-      if ((row.sessionId !== undefined && row.sessionId !== sessionId)
-        || (seen.has(row.id) && seen.get(row.id) !== sessionId)) throw Error("Conflicting observation owner");
+      if (row?.id == null || typeof row.id !== "string" || !row.id) continue;
+      if (seen.has(row.id) && seen.get(row.id) !== sessionId) collisions.add(row.id);
       seen.set(row.id, sessionId);
+      if (skip && await kv.get(KV.observations(sessionId), row.id)) continue;
+      if (row.sessionId !== undefined && row.sessionId !== sessionId) throw Error("Conflicting observation owner");
+      writes.set(row.id, sessionId);
     }
   }
-  for (const [id, sessionId] of seen) {
+  for (const [id, sessionId] of writes) {
+    if (collisions.has(id)) throw Error("Conflicting observation owner");
     const owner = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id)
       ?? await kv.get<{ sessionId: string }>(restoredOwners, id);
     if (owner?.sessionId && owner.sessionId !== sessionId) throw Error("Ambiguous restored observation ID");
