@@ -47,7 +47,8 @@ for Claude Code Replay or the restore API for a full AgentMemory backup.`;
 function privateHeader(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   return Object.entries(value).some(([key, item]) => {
-    const name = key.toLowerCase().replace(/[_-]/g, "");
+    if (item == null || (typeof item === "string" && !item.trim())) return false;
+    const name = key.trim().toLowerCase().replace(/[_-]/g, "");
     const flag = typeof item === "object" ? "" : String(item).trim().toLowerCase();
     if (/^(?:is)?(?:private|sensitive|hidden|restricted)$/.test(name) && !["false", "no", "0", "off"].includes(flag)) return true;
     if (/^(?:visibility|privacy)$/.test(name) && /^(private|sensitive|hidden|restricted)$/.test(flag)) return true;
@@ -61,6 +62,7 @@ function markdownBody(text: string): string {
   const body = text.slice(start[0].length);
   const end = /^(?:---|\.\.\.)[ \t]*(?:\n|$)/m.exec(body);
   const header = body.slice(0, end?.index);
+  if (end && !/^[ \t]*[^#\s]/m.test(header)) return body.slice(end.index + end[0].length);
   // A leading horizontal rule is also valid Markdown.
   if (!/^[ \t]*(?:\{|[^#\s][^\n]*?:)/m.test(header)) return body;
   if (/^[ \t]*(?:private|sensitive):(?:true|yes|1)\b/im.test(header)) return "";
@@ -90,27 +92,26 @@ function parseNotes(input: string, markdown: boolean): string[] {
   };
   for (const [raw] of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     const line = raw.trim();
-    if (markdown) {
-      if (fence) {
-        paragraph.push(raw.replace(/\n$/, ""));
-        if (line.startsWith(fence) && /^`+$|^~+$/.test(line)) {
-          flush();
-          fence = "";
-        }
-        continue;
-      }
-      const opening = /^(`{3,}|~{3,})/.exec(line);
-      if (opening) {
+    if (fence) {
+      paragraph.push(raw.replace(/\n$/, ""));
+      if (line.startsWith(fence) && /^(?:`+|~+)$/.test(line)) {
         flush();
-        fence = opening[0];
-        paragraph.push(line);
-        continue;
+        fence = "";
       }
+      continue;
     }
     const bullet = markdown && /^(?:[-*+]|\d+[.)])\s+/.exec(line);
-    const heading = markdown && /^#{1,6}\s/.test(line);
-    if (!markdown || bullet || !line || heading) flush();
-    if (line && !heading) paragraph.push(bullet ? line.slice(bullet[0].length) : line);
+    const content = bullet ? line.slice(bullet[0].length) : line;
+    const opening = markdown && /^(`{3,}|~{3,})/.exec(content);
+    if (opening) {
+      flush();
+      fence = opening[0];
+      paragraph.push(content);
+      continue;
+    }
+    const separator = markdown && /^(?:#{1,6}(?:\s|$)|-{3,}$|\*{3,}$|_{3,}$)/.test(content);
+    if (!markdown || bullet || !content || separator) flush();
+    if (content && !separator) paragraph.push(content);
   }
   flush();
   return records;

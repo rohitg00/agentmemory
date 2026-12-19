@@ -109,6 +109,25 @@ describe("file imports", () => {
     expect(r.request).not.toHaveBeenCalled();
   });
 
+  it("selects the first note after empty, commented and unmarked YAML headers", async () => {
+    const r = receiver();
+    for (const header of ["", "# comment\n", "private:\n", "sensitive: ''\n", "hidden: false\n"]) {
+      const path = file("guide.md", "---\n" + header + "---\n\nKeep retries bounded.\n\nNext.");
+      const { output } = await r.invoke("markdown", [path, "--limit", "1", "--dry-run"]);
+      expect(output).toMatchObject({ candidates: 2, memories: [{ content: "Keep retries bounded." }] });
+    }
+  });
+
+  it("closes fences that start inside list items before importing later notes", async () => {
+    const r = receiver();
+    for (const marker of ["- ", "1. "]) {
+      const snippet = "```sh\n  # Deploy\n  run test\n  ```";
+      const path = file("guide.md", marker + snippet + "\n# Rules\n- Build first\n\n---\n\nCheck logs.");
+      const { output } = await r.invoke("markdown", [path, "--dry-run"]);
+      expect(output.memories.map((m: Memory) => m.content)).toEqual([snippet, "Build first", "Check logs."]);
+    }
+  });
+
   it("excludes private YAML even with quoted keys and rejects malformed headers without leaking text", async () => {
     const r = receiver();
     for (const key of ['"private": true', "'sensitive': yes", 'meta: {visibility: "private"}', 'is_private: true']) {
