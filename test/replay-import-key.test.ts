@@ -8,6 +8,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerReplayFunctions } from "../src/functions/replay.js";
+import { nameSession } from "../src/functions/session-title.js";
 import { KV } from "../src/state/schema.js";
 import {
   getSearchIndex,
@@ -33,6 +34,11 @@ function mockKV() {
       }
       store.get(scope)!.set(key, value);
       return value;
+    },
+    update: async (scope: string, key: string, ops: Array<{ path: string; value?: unknown }>) => {
+      const row = { ...(store.get(scope)?.get(key) as Record<string, unknown>) };
+      for (const { path, value } of ops) row[path] = value;
+      store.get(scope)?.set(key, row);
     },
     delete: async (scope: string, key: string) => {
       store.get(scope)?.delete(key);
@@ -152,7 +158,51 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
       title: "Fix the login redirect",
       titleAt: "2026-04-17T10:00:00.000Z",
       firstPrompt: "Fix the login redirect Add a regression test",
+      firstPromptAt: "2026-04-17T10:00:00.000Z",
     });
+  });
+
+  it("gives a session that only saw a task notice the first prompt of its transcript", async () => {
+    writeFixture("sess-late", undefined, "Fix the login redirect");
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    await kv.set(KV.sessions, "sess-late", {
+      id: "sess-late", project: "proj", cwd: tmpRoot, startedAt: "2026-04-17T10:05:00.000Z", status: "active", observationCount: 1,
+      firstPrompt: "<task-notification> <task-id>b9</task-id>", firstPromptAt: "2026-04-17T10:05:00.000Z",
+    });
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.get(KV.sessions, "sess-late")).toMatchObject({
+      title: "Fix the login redirect",
+      firstPrompt: "Fix the login redirect",
+      firstPromptAt: "2026-04-17T10:00:00.000Z",
+    });
+  });
+
+  it.each(["isMeta", "isSidechain", "isCompactSummary"])("never names a session after a line that the transcript marks with %s", async (flag) => {
+    const line = (minute: number, text: string, marks = {}) => JSON.stringify({
+      type: "user", uuid: `u${minute}`, sessionId: "sess-marked", timestamp: `2026-04-17T10:0${minute}:00.000Z`, cwd: tmpRoot,
+      message: { role: "user", content: text }, ...marks,
+    });
+    const marked = line(1, "You are an expert code reviewer. Report every defect", { [flag]: true });
+    const write = (...lines: string[]) => writeFileSync(join(tmpRoot, "sess-marked.jsonl"), lines.join("\n") + "\n");
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+
+    write(marked, line(2, "status?"));
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    await nameSession(kv as never, "sess-marked");
+    expect(await kv.get(KV.sessions, "sess-marked")).toMatchObject({ firstPrompt: "status?" });
+    expect(await kv.get(KV.sessions, "sess-marked")).not.toHaveProperty("title");
+
+    write(marked, line(2, "status?"), line(3, "fix the login redirect"));
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.get(KV.sessions, "sess-marked")).toMatchObject({ title: "fix the login redirect", firstPrompt: "status?" });
+
+    write(marked);
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.list(KV.crystals)).toMatchObject([{ sessionId: "sess-marked", narrative: "status?" }]);
   });
 
   it("fresh import (no existing row) still writes session keyed by parsed.sessionId", async () => {

@@ -15,6 +15,10 @@ export interface Session {
   // The files it edited, for a session whose prompts don't say what it is about.
   fallbackTitle?: string;
   firstPrompt?: string;
+  // When that prompt was sent. Missing when nobody knows, and when the agent's title from the start of the session stands in for it.
+  firstPromptAt?: string;
+  // When an observation of this session was last forgotten. A summary from before can still tell what it said.
+  forgottenAt?: string;
   summary?: string;
   commitShas?: string[];
   agentId?: string;

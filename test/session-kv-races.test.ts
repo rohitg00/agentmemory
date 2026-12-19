@@ -254,6 +254,7 @@ describe("KV.sessions concurrent mutation races (finding 3)", () => {
     const finalSession = kv.store.get(KV.sessions)?.get("ses_race4") as Session;
     expect(finalSession.observationCount).toBe(1);
     expect(finalSession.firstPrompt).toBe("fix the parser");
+    expect(finalSession.firstPromptAt).toBeUndefined();
     expect(finalSession.title).toBe("fix the parser");
     expect(finalSession.titleAt).toBeUndefined();
     expect(finalSession.status).toBe("active");
@@ -264,7 +265,10 @@ describe("KV.sessions concurrent mutation races (finding 3)", () => {
     const sdk = mockSdk();
     registerApiTriggers(sdk as never, kv as never);
     sdk.fns.set("mem::context", async () => ({ context: "" }));
-    const row = { title: "fix the cart total", titleAt: "2026-12-19T10:04:00.000Z", fallbackTitle: "Edited cart.ts", firstPrompt: "status?" };
+    const row = {
+      title: "fix the cart total", titleAt: "2026-12-19T10:04:00.000Z", fallbackTitle: "Edited cart.ts",
+      firstPrompt: "status?", firstPromptAt: "2026-12-19T10:02:00.000Z", forgottenAt: "2026-12-19T10:06:00.000Z",
+    };
     await kv.set(KV.sessions, "ses_resumed", { id: "ses_resumed", project: "/repo", cwd: "/repo", startedAt: "2026-12-19T10:00:00.000Z", status: "completed", observationCount: 3, ...row });
     await sdk.trigger("api::session::start", {
       body: { sessionId: "ses_resumed", project: "/repo", cwd: "/repo", title: "New session - 2026-12-19T10:00:00.000Z" },

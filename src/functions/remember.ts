@@ -317,8 +317,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
           await kv.delete(KV.observations(sessionId), obsId);
         } catch (err) {
-          await putBack?.().catch(() => {});
-          throw err;
+          // An error can also mean that the row is gone and only the reply got lost. The text returns only with a row that is still there.
+          const row = await kv.get(KV.observations(sessionId), obsId).catch(() => undefined);
+          if (row) await putBack?.().catch(() => {});
+          if (row !== null) throw err;
         }
         deletedObservationIds.push(obsId);
         getSearchIndex().remove(obsId);

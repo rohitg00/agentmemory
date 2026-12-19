@@ -207,12 +207,13 @@ describe("paginated and filtered list endpoints", () => {
         3: row("3", { title: "Login work", titleAt: "2026-09-03T00:00:00Z" }),
         4: row("4", { firstPrompt: "<task-notification> <task-id>b9</task-id>" }),
         5: row("5", { firstPrompt: "status?", fallbackTitle: "Edited tax.ts" }),
+        6: row("6", { firstPrompt: { text: "from another tool" } }),
       },
       [KV.summaries]: { 3: { sessionId: "3", title: "Login redirect fixed" } },
     });
     const titles = async (query: Record<string, string>) =>
       Object.fromEntries(((await call(handlers, "api::sessions", query)).body.sessions as Array<{ id: string; title?: string }>).map((s) => [s.id, s.title]));
-    expect(await titles({})).toEqual({ 1: "Fix the cart total", 2: "add a cart page", 3: "Login redirect fixed", 4: undefined, 5: "Edited tax.ts" });
+    expect(await titles({})).toEqual({ 1: "Fix the cart total", 2: "add a cart page", 3: "Login redirect fixed", 4: undefined, 5: "Edited tax.ts", 6: undefined });
     expect(await titles({ q: "cart total", limit: "1" })).toEqual({ 1: "Fix the cart total" });
     expect(await titles({ q: "redirect fixed", limit: "1" })).toEqual({ 3: "Login redirect fixed" });
     expect(await titles({ q: "login work", limit: "1" })).toEqual({ 3: "Login redirect fixed" });

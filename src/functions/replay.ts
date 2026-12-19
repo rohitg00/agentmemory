@@ -27,7 +27,7 @@ import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
-import { firstPromptOf, titleFromPrompt } from "./session-title.js";
+import { UNTYPED_PROMPT, takeFromPrompt } from "./session-title.js";
 
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
@@ -294,6 +294,12 @@ async function findJsonlFiles(
   };
 }
 
+// A transcript marks the prompts that nobody typed: an expanded command, the task of a subagent, the summary of a resumed session.
+function isUntyped({ userPrompt, raw }: RawObservation): boolean {
+  const { isMeta, isSidechain, isCompactSummary } = raw as { isMeta?: boolean; isSidechain?: boolean; isCompactSummary?: boolean };
+  return Boolean(userPrompt && (isMeta || isSidechain || isCompactSummary));
+}
+
 export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction(
     "mem::replay::load",
@@ -433,12 +439,9 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
-        const prompts = parsed.observations.flatMap((obs) => obs.userPrompt ? [{ text: obs.userPrompt, at: obs.timestamp }] : []);
-        const firstPrompt = firstPromptOf(prompts);
-
         const incoming = parsed.observations.map((obs) => {
           const synthetic = buildSyntheticCompression(obs);
-          synthetic.origin = importOrigin(synthetic.origin, synthetic.timestamp, "jsonl");
+          synthetic.origin = importOrigin(synthetic.origin, synthetic.timestamp, isUntyped(obs) ? UNTYPED_PROMPT : "jsonl");
           return synthetic;
         });
         const committed = await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
@@ -463,9 +466,9 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           if (parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
           if (sessionRow.status === "active") sessionRow.status = "completed";
           if (!sessionRow.tags?.includes("jsonl-import")) sessionRow.tags = [...(sessionRow.tags || []), "jsonl-import"];
-          // The title comes first: a row that already has a first prompt counts as named by it.
-          for (const prompt of prompts) Object.assign(sessionRow, titleFromPrompt(sessionRow, prompt.text, prompt.at));
-          if (!sessionRow.firstPrompt && firstPrompt) sessionRow.firstPrompt = firstPrompt;
+          for (const obs of parsed.observations) {
+            if (obs.userPrompt && !isUntyped(obs)) Object.assign(sessionRow, takeFromPrompt(sessionRow, obs.userPrompt, obs.timestamp));
+          }
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           for (let i = 0; i < planned.observations.length; i += 20) {
             const batch = planned.observations.slice(i, i + 20);
@@ -503,7 +506,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           sessionRow.project || parsed.project,
           parsed.observations,
           compressed,
-          firstPrompt,
+          sessionRow.firstPrompt,
         );
       }
 

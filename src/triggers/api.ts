@@ -1252,6 +1252,8 @@ export function registerApiTriggers(
           titleAt: title ? undefined : existing?.titleAt,
           fallbackTitle: existing?.fallbackTitle,
           firstPrompt: freshSession.firstPrompt ?? existing?.firstPrompt,
+          firstPromptAt: title ? undefined : existing?.firstPromptAt,
+          forgottenAt: existing?.forgottenAt,
           summary: freshSession.summary ?? existing?.summary,
           commitShas: existing?.commitShas ?? freshSession.commitShas,
         };
