@@ -122,6 +122,20 @@ describe("buildMergedHooks", () => {
     }
   });
 
+  it.each([
+    ["a global install", "node", ["/opt/homebrew/lib/node_modules/@agentmemory/agentmemory/plugin/scripts/session-start.mjs"]],
+    ["npx's cache", 'node "/home/me/.npm/_npx/0a1b/node_modules/@agentmemory/agentmemory/plugin/scripts/session-start.mjs"', undefined],
+    ["Windows", 'node "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@agentmemory\\agentmemory\\plugin\\scripts\\session-start.mjs"', undefined],
+  ])("replaces the hooks another install wrote from %s", (_, command, args) => {
+    const mine = { type: "command", command: "echo mine" };
+    const merged = buildMergedHooks(
+      { hooks: { SessionStart: [{ hooks: [{ type: "command", command, ...(args && { args }) }, mine] }] } },
+      PLUGIN_ROOT,
+    );
+    const fresh = buildMergedHooks(null, PLUGIN_ROOT);
+    expect(merged.hooks["SessionStart"]).toEqual([{ hooks: [mine] }, ...fresh.hooks["SessionStart"]!]);
+  });
+
   it("re-install preserves unrelated user entries", () => {
     const userEntry = {
       hooks: [{ type: "command", command: "echo user-untouchable" }],

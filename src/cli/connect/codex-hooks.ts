@@ -35,9 +35,9 @@ export function findPluginRoot(startUrl: string = import.meta.url): string {
 /**
  * Build the merged hooks.json content.
  *
- *   1. Strip every handler in `existing` whose command points under
- *      `<pluginRoot>/scripts/`, and an entry only once nothing else is left
- *      in it. This lets us re-install idempotently without leaving stale
+ *   1. Strip every handler in `existing` that runs agentmemory's scripts,
+ *      from this install or any other, and an entry only once nothing else is
+ *      left in it. This lets us re-install idempotently without leaving stale
  *      references or dropping the user's own handlers.
  *   2. Append fresh entries from the bundled Codex manifest with
  *      `${CLAUDE_PLUGIN_ROOT}` rewritten to the absolute plugin path.
@@ -90,12 +90,16 @@ function withPluginRoot(value: string | undefined, pluginRoot: string): string |
   return value?.replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, () => toCommandPath(pluginRoot));
 }
 
+// A global install, npx's cache and each Node version keep their own copy. Two of them would run every hook twice.
+const PACKAGED_SCRIPTS = "/@agentmemory/agentmemory/plugin/scripts/";
+
 function isAgentmemoryHandler(handler: HookHandler, scriptsDir: string): boolean {
   const parts = [handler.command, ...(Array.isArray(handler.args) ? handler.args : [])];
+  const ours = [normalizePathForCommandMatch(scriptsDir), PACKAGED_SCRIPTS];
   return parts.some(
     (part) =>
       typeof part === "string" &&
-      normalizePathForCommandMatch(part).includes(normalizePathForCommandMatch(scriptsDir)),
+      ours.some((dir) => normalizePathForCommandMatch(part).includes(dir)),
   );
 }
 
