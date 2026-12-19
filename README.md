@@ -785,6 +785,10 @@ Run `agentmemory connect <agent>` for each agent you use in Rex. The optional `r
 
 Start the memory server: `npx -y @agentmemory/agentmemory@latest`
 
+#### Skills over MCP
+
+If your client supports the MCP Skills extension, it can load `remember` and `recall` from your personal AgentMemory server over [stdio](#standard-mcp-block) or [Streamable HTTP](#mcp-over-streamable-http). You can [save a decision in Claude Code and recall it in OpenCode](packages/mcp/README.md#skills-over-mcp) without installing these skills separately. Automatic session capture still requires a native integration or hooks.
+
 #### Native skills via `npx skills add`
 
 The repository includes 18 skills. Install them once per host. Skip the separate install when a plugin already supplies them or you used the Hermes, OpenClaw, Pi or Oh My Pi connector. To choose a host and skills interactively, run the first command. The second targets one host directly.
@@ -842,7 +846,7 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 | **Codex CLI (MCP only)** | `~/.codex/config.toml` | TOML shape: `codex mcp add agentmemory -- npx -y @agentmemory/mcp`, or add `[mcp_servers.agentmemory]` manually. |
 | **Codex CLI (skills, official listing)** | [OpenAI plugin directory](https://chatgpt.com/plugins/plugins_6ac50a1b89948191906ff15c72357972) | Skills only. Pair it with `agentmemory connect codex` for the MCP server. |
 | **Codex CLI (full plugin)** | Codex plugin marketplace | `codex plugin marketplace add rohitg00/agentmemory` then `codex plugin add agentmemory@agentmemory`. Registers MCP + 6 lifecycle hooks + 18 skills. Trust hooks and verify capture in your host; see [Codex setup and validation](docs/plugins/codex-local.md). |
-| **OpenCode (MCP only)** | `opencode.json` | Different shape: top-level `mcp` key, command as array: `{"mcp": {"agentmemory": {"type": "local", "command": ["npx", "-y", "@agentmemory/mcp"], "enabled": true}}}`. |
+| **OpenCode (MCP only)** | `opencode.json` | Run `opencode mcp add agentmemory -- npx -y @agentmemory/mcp`. OpenCode 2.6.5 stores the entry under `mcp.servers`. |
 | **OpenCode (full plugin)** | `plugin/opencode/` | 22 auto-capture hooks covering session lifecycle, messages, tools, errors. Project attribution is per-session, so one OpenCode process spanning several repositories files each session under its own project. Two slash commands (`/recall`, `/remember`). Copy `plugin/opencode/` into your OpenCode workspace and add the plugin entry to `opencode.json`. See [`plugin/opencode/README.md`](plugin/opencode/README.md) for the full hook table + gap analysis. |
 | **pi** | Active Pi agent directory, default `~/.pi/agent` | `agentmemory connect pi --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Or build `integrations/pi` and use `pi install ./integrations/pi`; after npm publication, `pi install npm:@agentmemory/pi`. Use one method and run `/reload`. See [setup and migration](integrations/pi/). |
 | **Oh My Pi (OMP)** | Active OMP agent directory, default `~/.omp/agent/config.yml` | `agentmemory connect omp --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Restart OMP and run `/agentmemory-status`. See [setup, profiles and commands](integrations/omp/). |
@@ -1195,7 +1199,7 @@ Slots hold editable, size-limited notes such as tool guidelines or user preferen
 
 ### 6 Resources · 3 Prompts · 18 Skills
 
-Resources and prompts are available through the daemon's Streamable HTTP transport and the bundled plugin bridge. The npm stdio shim described below advertises tools only.
+The daemon's Streamable HTTP transport and the bundled plugin bridge expose the resources and prompts below. The personal [stdio shim](#standalone-mcp) and HTTP endpoint also serve the [`remember` and `recall` skills](#skills-over-mcp). The full set of skills is available through native installation.
 
 | Type | Name | Description |
 |------|------|-------------|
@@ -1228,21 +1232,9 @@ For most hosts, use the [standard MCP block](#standard-mcp-block). Set `AGENTMEM
 
 The shim reports HTTP errors from the liveness probe and failed `memory_recall` or `memory_smart_search` calls. It checks the connection again on the next call. For HTTP 401 or 403, check the server URL and secret in the MCP client, then restart the client. For an interrupted search, wait for the worker to reconnect and try again. Use `/agentmemory/livez` for process liveness. A busy dependency can make `/agentmemory/health` return 503 while the process is still running.
 
-OpenCode (`opencode.json`):
-```json
-{
-  "mcp": {
-    "agentmemory": {
-      "type": "local",
-      "command": ["npx", "-y", "@agentmemory/mcp"],
-      "enabled": true
-    }
-  },
-  "plugin": ["./plugins/agentmemory-capture.ts"]
-}
-```
+For OpenCode, register the server with `opencode mcp add agentmemory -- npx -y @agentmemory/mcp`.
 
-Copy the plugin file from the repo:
+For automatic capture, [configure the OpenCode plugin](plugin/opencode/README.md) and copy its files from the repository.
 ```bash
 mkdir -p ~/.config/opencode/plugins ~/.config/opencode/commands
 cp plugin/opencode/agentmemory-capture.ts ~/.config/opencode/plugins/

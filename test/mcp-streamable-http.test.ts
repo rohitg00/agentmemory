@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { describe, it, expect, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
@@ -12,8 +13,13 @@ import { VERSION } from "../src/version.js";
 const PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
 const CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
 const SERVER_INFO = "io.modelcontextprotocol/serverInfo";
+const SKILLS = "io.modelcontextprotocol/skills";
+const RECALL_URI = "skill://agentmemory/recall/SKILL.md";
 const MODERN = "2026-07-28";
-const CONCRETE_URIS = ["agentmemory://status", "agentmemory://memories/latest", "agentmemory://graph/stats"];
+const CONCRETE_URIS = [
+  "agentmemory://status", "agentmemory://memories/latest", "agentmemory://graph/stats",
+  "skill://agentmemory/remember/SKILL.md", RECALL_URI,
+];
 const TEMPLATE_URIS = [
   "agentmemory://project/{name}/profile",
   "agentmemory://project/{name}/recent",
@@ -23,6 +29,19 @@ const TEMPLATE_URIS = [
 // JSON-RPC bodies are asserted field by field; typing every result shape adds nothing to these tests.
 type Response = { status_code: number; headers?: Record<string, string>; body: any };
 type Headers = Record<string, string | undefined>;
+
+function expectConcreteResources(
+  resources: Array<{ uri: string }>,
+  skills: Array<{ uri: string; frontmatter: { name: string; description: string } }>,
+) {
+  expect(resources.map((resource) => resource.uri)).toEqual(CONCRETE_URIS);
+  expect(skills).toHaveLength(2);
+  for (const { uri, frontmatter } of skills) {
+    expect(resources).toContainEqual(expect.objectContaining({
+      uri, name: frontmatter.name, description: frontmatter.description, mimeType: "text/markdown",
+    }));
+  }
+}
 
 function setup(secret?: string, engineDown = false) {
   const functions = new Map<string, Function>();
@@ -207,11 +226,58 @@ describe("streamable HTTP MCP endpoint: 2026-07-28 stateless requests", () => {
     expect(res.body.result).toEqual({
       resultType: "complete",
       supportedVersions: ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"],
-      capabilities: { tools: {}, resources: {}, prompts: {} },
+      capabilities: { tools: {}, resources: {}, prompts: {}, extensions: { [SKILLS]: {} } },
       ttlMs: 300000,
       cacheScope: "public",
       _meta: { [SERVER_INFO]: { name: "agentmemory", version: VERSION } },
     });
+  });
+
+  it("serves matching skill manifests and Markdown with public cache hints", async () => {
+    const { endpoint, calls } = setup();
+    const listed = (await endpoint(modernRequest("skills/list"))).body.result;
+    const entry = listed.skills.find((skill: { uri: string }) => skill.uri === RECALL_URI);
+    expect(entry).toMatchObject({ frontmatter: { name: "recall" } });
+    const params = { uri: RECALL_URI };
+    const lookup = await endpoint(modernRequest("skills/get", params, { headers: { "mcp-name": undefined } }));
+    expect(lookup.body.result.skill).toEqual(entry);
+    const read = (await endpoint(modernRequest("resources/read", params))).body.result;
+    for (const result of [listed, lookup.body.result, read]) {
+      expect(result).toMatchObject({
+        resultType: "complete", ttlMs: 300000, cacheScope: "public",
+        _meta: { [SERVER_INFO]: { name: "agentmemory", version: VERSION } },
+      });
+    }
+    const [file] = read.contents;
+    expect(file).toMatchObject({
+      uri: RECALL_URI, mimeType: "text/markdown", text: expect.stringContaining("memory_recall"),
+    });
+    expect(entry.resources).toContainEqual({
+      uri: RECALL_URI,
+      size: Buffer.byteLength(file.text),
+      digest: "sha256:" + createHash("sha256").update(file.text).digest("hex"),
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("applies authentication and request header checks before skill lookups", async () => {
+    const token = randomUUID();
+    const { endpoint } = setup(token);
+    for (const method of ["skills/list", "skills/get", "resources/read"]) {
+      const response = await endpoint(modernRequest(method, { uri: RECALL_URI }));
+      expect(response.status_code).toBe(401);
+    }
+    const headers = { authorization: "Bearer " + token, "mcp-name": "agentmemory://status" };
+    const mismatch = await endpoint(modernRequest("resources/read", { uri: RECALL_URI }, { headers }));
+    expect(mismatch).toMatchObject({ status_code: 400, body: { error: { code: -32020 } } });
+  });
+
+  it("rejects unknown skills and unlisted resources as invalid parameters", async () => {
+    const { endpoint } = setup();
+    for (const method of ["skills/get", "resources/read"]) {
+      const response = await endpoint(modernRequest(method, { uri: "skill://agentmemory/recall/unknown.md" }));
+      expect(response.body).toMatchObject({ id: 1, error: { code: -32602 } });
+    }
   });
 
   it("lists the same tools as the REST surface, with cache hints", async () => {
@@ -229,7 +295,8 @@ describe("streamable HTTP MCP endpoint: 2026-07-28 stateless requests", () => {
   it("lists resources, resource templates and prompts", async () => {
     const { endpoint } = setup();
     const resources = (await endpoint(modernRequest("resources/list"))).body.result;
-    expect(resources.resources.map((r: { uri: string }) => r.uri)).toEqual(CONCRETE_URIS);
+    const skills = (await endpoint(modernRequest("skills/list"))).body.result;
+    expectConcreteResources(resources.resources, skills.skills);
     expect(resources).toMatchObject({ resultType: "complete", ttlMs: 300000, cacheScope: "public" });
 
     const templates = (await endpoint(modernRequest("resources/templates/list"))).body.result;
@@ -418,9 +485,19 @@ describe("streamable HTTP MCP endpoint: initialize-based clients", () => {
         tools: { listChanged: false },
         resources: { subscribe: false, listChanged: false },
         prompts: { listChanged: false },
+        extensions: { [SKILLS]: {} },
       },
       serverInfo: { name: "agentmemory", version: VERSION },
     });
+  });
+
+  it("serves the same skill URIs to initialize-based clients", async () => {
+    const { endpoint } = setup();
+    const entry = (await endpoint(legacyRequest("skills/get", { uri: RECALL_URI }))).body.result.skill;
+    expect(entry.uri).toBe(RECALL_URI);
+    expect((await endpoint(legacyRequest("skills/list"))).body.result.skills).toContainEqual(entry);
+    const read = await endpoint(legacyRequest("resources/read", { uri: entry.uri }));
+    expect(read.body.result.contents[0]).toMatchObject({ uri: RECALL_URI, mimeType: "text/markdown" });
   });
 
   it("offers its newest initialize-based version when the requested one is unknown", async () => {
@@ -465,7 +542,8 @@ describe("streamable HTTP MCP endpoint: initialize-based clients", () => {
   it("splits concrete resources from resource templates", async () => {
     const { endpoint } = setup();
     const resources = (await endpoint(legacyRequest("resources/list"))).body.result;
-    expect(resources.resources.map((r: { uri: string }) => r.uri)).toEqual(CONCRETE_URIS);
+    const skills = (await endpoint(legacyRequest("skills/list"))).body.result;
+    expectConcreteResources(resources.resources, skills.skills);
     const templates = (await endpoint(legacyRequest("resources/templates/list"))).body.result;
     expect(templates.resourceTemplates.map((r: { uriTemplate: string }) => r.uriTemplate)).toEqual(TEMPLATE_URIS);
   });

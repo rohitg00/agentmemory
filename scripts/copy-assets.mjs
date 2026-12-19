@@ -19,3 +19,11 @@ mkdirSync(viewerDist, { recursive: true });
 for (const name of ['index.html', 'favicon.svg']) {
   copyFileSync(join(root, 'src', 'viewer', name), join(viewerDist, name));
 }
+
+for (const name of ['remember', 'recall']) {
+  const destination = join(dist, 'skills', name);
+  mkdirSync(destination, { recursive: true });
+  for (const file of ['SKILL.md', 'EXAMPLES.md', 'TROUBLESHOOTING.md']) {
+    copyFileSync(join(root, 'plugin', 'skills', name, file), join(destination, file));
+  }
+}

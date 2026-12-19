@@ -9,6 +9,13 @@ const roots: string[] = [];
 function fixtureRoot(withEnvExample: boolean): string {
   const root = mkdtempSync(join(tmpdir(), "copy-assets-"));
   roots.push(root);
+  for (const name of ["remember", "recall"]) {
+    const dir = join(root, "plugin", "skills", name);
+    mkdirSync(dir, { recursive: true });
+    for (const file of ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"]) {
+      writeFileSync(join(dir, file), name);
+    }
+  }
   mkdirSync(join(root, "src", "viewer"), { recursive: true });
   writeFileSync(join(root, "src", "viewer", "index.html"), "<html></html>");
   writeFileSync(join(root, "src", "viewer", "favicon.svg"), "<svg/>");
@@ -34,6 +41,7 @@ describe("build asset copy", () => {
     expect(copyAssets(root).status).toBe(0);
     expect(readFileSync(join(root, "dist", "viewer", "index.html"), "utf-8")).toBe("<html></html>");
     expect(existsSync(join(root, "dist", "viewer", "favicon.svg"))).toBe(true);
+    expect(readFileSync(join(root, "dist", "skills", "recall", "SKILL.md"), "utf8")).toBe("recall");
     expect(existsSync(join(root, "dist", ".env.example"))).toBe(true);
     for (const stale of ["iii-config.yaml", "iii-config.docker.yaml", "docker-compose.yml"]) {
       expect(existsSync(join(root, "dist", stale))).toBe(false);

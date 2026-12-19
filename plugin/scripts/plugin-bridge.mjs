@@ -156,9 +156,10 @@ function isClientDisconnectError(err) {
 	return code === "EPIPE" || code === "ERR_STREAM_DESTROYED";
 }
 var JsonRpcError = class extends Error {
-	constructor(code, message) {
+	constructor(code, message, data) {
 		super(message);
 		this.code = code;
+		this.data = data;
 		this.name = "JsonRpcError";
 	}
 };
@@ -228,7 +229,8 @@ async function processLine(line, handler, writeOut, writeErr = (msg) => process.
 			id: request.id,
 			error: {
 				code: err instanceof JsonRpcError ? err.code : -32603,
-				message: err instanceof Error ? err.message : String(err)
+				message: err instanceof Error ? err.message : String(err),
+				...err instanceof JsonRpcError && err.data !== void 0 && { data: err.data }
 			}
 		});
 	}

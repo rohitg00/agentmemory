@@ -2,6 +2,8 @@ import type { HttpRequest } from "@iii-dev/helpers/http";
 import { readHeader } from "../auth.js";
 import { checkAuth } from "../triggers/api.js";
 import { VERSION } from "../version.js";
+import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
+import { JsonRpcError } from "./transport.js";
 
 export const MCP_HTTP_PATH = "/agentmemory/mcp";
 export const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"];
@@ -47,6 +49,7 @@ type RestHandler = (req: HttpRequest<never>) => Promise<McpHttpResponse>;
 
 export type McpHttpDeps = {
   secret?: string;
+  skills?: boolean;
   isKnownTool: (name: string) => boolean;
   singleRequestTools?: ReadonlySet<string>;
   rest: Record<
@@ -165,7 +168,7 @@ function validateModernEnvelope(call: Call, meta: JsonObject, headerVersion: str
   return name === expected ? null : headerMismatch("Mcp-Name", name, expected);
 }
 
-function initializeResult(params: JsonObject): JsonObject {
+function initializeResult(params: JsonObject, skills = false): JsonObject {
   const requested = params["protocolVersion"];
   const protocolVersion =
     typeof requested === "string" && LEGACY_PROTOCOL_VERSIONS.includes(requested)
@@ -177,20 +180,26 @@ function initializeResult(params: JsonObject): JsonObject {
       tools: { listChanged: false },
       resources: { subscribe: false, listChanged: false },
       prompts: { listChanged: false },
+      ...(skills ? skillCapabilities : {}),
     },
     serverInfo: SERVER_INFO,
   };
 }
 
-function discoverResult(): JsonObject {
+function discoverResult(skills = false): JsonObject {
   return {
     supportedVersions: SUPPORTED_PROTOCOL_VERSIONS,
-    capabilities: { tools: {}, resources: {}, prompts: {} },
+    capabilities: { tools: {}, resources: {}, prompts: {}, ...(skills ? skillCapabilities : {}) },
   };
 }
 
 async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
   const { req, method, params, modern } = call;
+  if (deps.skills) {
+    const result = handleSkillRequest(method, params);
+    if (result) return succeed(result);
+  }
+
   const rest = (handler: RestHandler, body?: unknown) =>
     handler({ ...req, body } as HttpRequest<never>);
   const list = async (handler: RestHandler): Promise<Outcome> => {
@@ -200,10 +209,10 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
 
   switch (method) {
     case "server/discover":
-      return succeed(discoverResult(), PUBLIC_LIST);
+      return succeed(discoverResult(deps.skills), PUBLIC_LIST);
     case "initialize":
       if (modern) break;
-      return succeed(initializeResult(params));
+      return succeed(initializeResult(params, deps.skills));
     case "ping":
       if (modern) break;
       return succeed({});
@@ -218,7 +227,9 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
       const isTemplate = (entry: JsonObject) => typeof entry["uri"] === "string" && entry["uri"].includes("{");
       const resources = entries.filter(isObject);
       if (method === "resources/list") {
-        return succeed({ resources: resources.filter((entry) => !isTemplate(entry)) }, PUBLIC_LIST);
+        const concrete = resources.filter((entry) => !isTemplate(entry));
+        if (deps.skills) concrete.push(...listSkillResources());
+        return succeed({ resources: concrete }, PUBLIC_LIST);
       }
       const resourceTemplates = resources
         .filter(isTemplate)
@@ -378,8 +389,10 @@ async function handleMessage(
   let outcome: Outcome;
   try {
     outcome = await dispatch(deps, call);
-  } catch {
-    outcome = fail(INTERNAL_ERROR, "Internal error");
+  } catch (error) {
+    outcome = error instanceof JsonRpcError
+      ? fail(error.code, error.message)
+      : fail(INTERNAL_ERROR, "Internal error");
   }
   return outcome.ok ? resultResponse(id, outcome, modern) : errorResponse(id, outcome);
 }

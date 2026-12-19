@@ -34,7 +34,7 @@ export function isClientDisconnectError(err: unknown): boolean {
 }
 
 export class JsonRpcError extends Error {
-  constructor(public readonly code: number, message: string) {
+  constructor(public readonly code: number, message: string, public readonly data?: unknown) {
     super(message);
     this.name = "JsonRpcError";
   }
@@ -151,6 +151,7 @@ export async function processLine(
       error: {
         code: err instanceof JsonRpcError ? err.code : -32603,
         message: err instanceof Error ? err.message : String(err),
+        ...(err instanceof JsonRpcError && err.data !== undefined && { data: err.data }),
       },
     });
   }
