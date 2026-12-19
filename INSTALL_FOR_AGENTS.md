@@ -214,7 +214,12 @@ A workspace MCP client lists 14 workspace tools. The server verifies the caller'
 - `npx -y @agentmemory/agentmemory@latest stop` stops the engine this CLI started. If an older install was started with Docker, the CLI prints a command for stopping that existing container; it never starts or manages Docker containers.
 - `npx -y @agentmemory/agentmemory@latest upgrade` offers engine setup and can refresh dependencies in a recognized project. See the [upgrade guide](docs/upgrades/iii-0.25.md) for a global CLI update.
 - `npx -y @agentmemory/agentmemory@latest --reset` wipes onboarding preferences and re-runs the wizard.
-- `npx -y @agentmemory/agentmemory@latest import-jsonl <file>` imports prior Claude Code session logs as memories.
+- `npx -y @agentmemory/agentmemory@latest import-jsonl <file>` imports a Claude Code transcript for [Session Replay](README.md#session-replay).
+- For an [Entire checkpoint import](integrations/entire/), use the source build with Git and the Entire CLI. Run `agentmemory import entire --dry-run --json` in the target repository. The preview works with AgentMemory stopped, though Entire may fetch from its remote. Keep the preview private because it includes memory text.
+
+Before saving an Entire checkpoint, check `agentmemory status` on the intended loopback server. Use the same `--instance` or `--port` for both commands. If switching from a remote profile, use the stored local credential or set the local URL and its matching secret together. A configured cloud embedding provider can receive filtered text for indexing.
+
+For the requested checkpoint, run `agentmemory import entire --checkpoint <full-id> --json`. The `imported` count confirms storage. Verify search separately. Repeating the import skips saved IDs in the same project.
 
 ## Troubleshooting
 

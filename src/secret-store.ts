@@ -130,16 +130,24 @@ export class InsecureSecretTransportError extends Error {
   }
 }
 
-export function cliClientEnv(baseUrl: string, shellEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  if (!isLoopbackUrl(baseUrl)) return process.env;
-  const urls = [process.env.AGENTMEMORY_URL, readEnvFileValue("AGENTMEMORY_URL")];
-  if (!urls.some(url => url && !isLoopbackUrl(url))) return process.env;
+function localEndpoint(url: string | undefined): string {
+  if (!url || !isLoopbackUrl(url)) return "";
+  const parsed = new URL(url);
+  if (parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]") parsed.hostname = "localhost";
+  return parsed.href.replace(/\/+$/, "");
+}
 
-  // A local override changes the destination. Never borrow a remote profile's bearer,
-  // including through resolveClientSecret's fallback to the hydrated config file.
-  const localPair = shellEnv.AGENTMEMORY_URL && isLoopbackUrl(shellEnv.AGENTMEMORY_URL)
-    ? usable(shellEnv[SECRET_KEY]) : "";
-  const secret = localPair || (process.env.AGENTMEMORY_CREDENTIAL_MODE === "explicit" ? "" : readStoredSecret());
+export function cliClientEnv(baseUrl: string, shellEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const target = localEndpoint(baseUrl);
+  if (!target) return process.env;
+  const fileUrl = readEnvFileValue("AGENTMEMORY_URL");
+  if (![process.env.AGENTMEMORY_URL, fileUrl].some(url => url && localEndpoint(url) !== target)) return process.env;
+
+  // Keep each credential paired with its URL when a local override changes the destination.
+  let secret = localEndpoint(shellEnv.AGENTMEMORY_URL) === target ? usable(shellEnv[SECRET_KEY]) : "";
+  if (!secret && process.env.AGENTMEMORY_CREDENTIAL_MODE !== "explicit") {
+    secret = (localEndpoint(fileUrl) === target && readEnvFileSecret()) || readStoredSecret();
+  }
   return { AGENTMEMORY_CREDENTIAL_MODE: "explicit", [SECRET_KEY]: secret };
 }
 

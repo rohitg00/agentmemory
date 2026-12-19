@@ -29,6 +29,8 @@ import { FEED_PATH, POSTS, RESEARCH_CATALOG, longDate, postUrl } from "./researc
 
 const SKILLS = `Run \`${SKILLS_CMD}\` to choose skills for your connected agent. Hermes, OpenClaw, Pi and Oh My Pi already include them through their native connectors.`;
 
+const ENTIRE = `With a [source build](${src.entire}), run \`agentmemory import entire --dry-run\` in a repository with Entire checkpoints. Review the preview privately. Entire may fetch data from its remote. Check the local server's embedding provider with \`agentmemory status\` before saving selected checkpoints as project memories.`;
+
 const WORKSPACE = `For [private and team workspaces](${REPO_URL}/blob/main/docs/workspaces.md), use a separate bearer token per client at \`/agentmemory/workspace\` or \`/agentmemory/workspace/mcp\`. For MCP over stdio, set \`AGENTMEMORY_URL\` and \`AGENTMEMORY_WORKSPACE_TOKEN\`. Use HTTPS outside loopback. Use \`workspace_export\` and \`workspace_forget\` for workspace records.`;
 
 const SUMMARY =
@@ -120,6 +122,7 @@ export async function llmsTxt(): Promise<string> {
     `- Personal REST: call \`http://localhost:3111/agentmemory\` routes with \`Authorization: Bearer <secret>\`, where the secret is \`AGENTMEMORY_SECRET\` or the file \`~/.agentmemory/secret\`. For example \`POST /agentmemory/remember\` saves and \`POST /agentmemory/smart-search\` searches. The OpenAPI 3.1 description is at ${SITE_URL}/openapi.json; agent-memory.dev itself serves no API.`,
     `- ${WORKSPACE}`,
     `- ${SKILLS}`,
+    `- ${ENTIRE}`,
     `- Step-by-step install runbook for agents: ${REPO_URL}/blob/main/INSTALL_FOR_AGENTS.md`,
     "",
     `Contact: open a GitHub issue at ${CONTACT_URL}. Report vulnerabilities privately as described in ${SECURITY_POLICY_URL}.`,
@@ -225,6 +228,12 @@ export async function llmsFullTxt(): Promise<string> {
     "- `agentmemory stop` stops the runtime. Back up the store before uninstalling. Use `agentmemory remove --keep-data` to retain data and review the plan before confirming.",
     "- Local keyword recall needs no API key. LLMs and embeddings are opt-in. Check `AGENTMEMORY_LLM_PROVIDER`, `AGENTMEMORY_ALLOW_AGENT_SDK` and `EMBEDDING_PROVIDER` before sending sensitive data.",
     `- Run it as a background service with the systemd and launchd recipes in ${SITE_URL}/docs/deployment.`,
+    "",
+    "## Import Entire checkpoints",
+    "",
+    ENTIRE,
+    "",
+    "With the user's approval, use `agentmemory import entire --checkpoint <full-id>` for one checkpoint. A configured cloud embedding provider can receive filtered text. Check Memories for the saved record and verify search separately.",
     "",
     "## How it works",
     "",

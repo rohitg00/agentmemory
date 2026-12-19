@@ -11,9 +11,8 @@ Run `agentmemory status` to locate the daemon and active viewer. Use
 
 ## Why
 
-The daemon reads environment settings and `~/.agentmemory/.env` by default.
-A host launching hooks or a stdio bridge can have a different environment.
-Restart each affected process after changing its configuration.
+The daemon reads the environment and `~/.agentmemory/.env`. Hooks and stdio bridges
+can have different environments. Restart affected processes after a change.
 
 ## Workflow
 
@@ -54,8 +53,7 @@ Restart each affected process after changing its configuration.
 ## Optional features
 
 - Basic keyword recall requires no model key. Enable `EMBEDDING_PROVIDER=local`
-  for on-device embeddings after a model download. Remote embedding providers
-  can receive the text they embed.
+  for on-device embeddings after a model download. Remote providers receive the text they embed.
 - A key alone does not select an LLM. With no provider selected,
   `AGENTMEMORY_ALLOW_AGENT_SDK=true` enables the SDK unless a provider's
   first valid chat key is unclaimed by embeddings. An unclaimed key blocks
@@ -67,6 +65,8 @@ Restart each affected process after changing its configuration.
   Summaries, consolidation and reflection can send session excerpts to the
   configured provider. Per-observation LLM compression also needs
   `AGENTMEMORY_AUTO_COMPRESS=true`.
+- Preview Entire checkpoints from a source build with `agentmemory import entire --dry-run`.
+  Check the local server's embedding mode with `agentmemory status` before saving.
 - Hook context injection is off by default. Supply
   `AGENTMEMORY_INJECT_CONTEXT=true` to the host launching SessionStart,
   PreToolUse and PreCompact. Pi and OMP recall before prompts by default and

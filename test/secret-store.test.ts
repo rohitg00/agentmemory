@@ -224,15 +224,34 @@ describe("stored API secret", () => {
     const local = "http://localhost:3211";
     const remote = { AGENTMEMORY_URL: "https://memory.example.com", AGENTMEMORY_SECRET: "remote-key" };
     const localUrl = { AGENTMEMORY_URL: local };
+    const localFile = { AGENTMEMORY_URL: local + "/", AGENTMEMORY_SECRET: "file-key" };
+    const localShell = { ...localUrl, AGENTMEMORY_SECRET: "local-key" };
+    const localIp = { AGENTMEMORY_URL: "http://127.0.0.1:3211", AGENTMEMORY_SECRET: "ip-key" };
+    const otherPort = { AGENTMEMORY_URL: "http://localhost:3111", AGENTMEMORY_SECRET: "other-key" };
 
     afterEach(() => { vi.unstubAllEnvs(); });
 
+    it("keeps the credential when the CLI strips a trailing slash from a local base path", () => {
+      const base = local + "/proxy";
+      const shell = { ...localShell, AGENTMEMORY_URL: base + "/" };
+      Object.assign(process.env, shell);
+      expect(resolveClientSecret(base, cliClientEnv(base, shell))).toBe("local-key");
+    });
+
     it.each([
-      { name: "remote shell", shell: remote, file: false, expected: "stored-key" },
-      { name: "remote .env", shell: {}, file: true, expected: "stored-key" },
-      { name: "local URL overriding a remote .env", shell: localUrl, file: true, expected: "stored-key" },
-      { name: "explicit mode", shell: { ...remote, AGENTMEMORY_CREDENTIAL_MODE: "explicit" }, file: false, expected: "" },
-      { name: "local shell pair", shell: { ...localUrl, AGENTMEMORY_SECRET: "local-key" }, file: true, expected: "local-key" },
+      { name: "remote shell", shell: remote, file: null, expected: "stored-key" },
+      { name: "remote .env", shell: {}, file: remote, expected: "stored-key" },
+      { name: "local URL overriding a remote .env", shell: localUrl, file: remote, expected: "stored-key" },
+      { name: "explicit mode", shell: { ...remote, AGENTMEMORY_CREDENTIAL_MODE: "explicit" }, file: localFile, expected: "" },
+      { name: "local shell pair", shell: localShell, file: remote, expected: "local-key" },
+      { name: "matching shell and file pairs", shell: localShell, file: localFile, expected: "local-key" },
+      { name: "remote shell URL only", shell: { AGENTMEMORY_URL: remote.AGENTMEMORY_URL }, file: localFile, expected: "file-key" },
+      { name: "remote shell pair with matching .env", shell: remote, file: localFile, expected: "file-key" },
+      { name: "loopback IP in the shell", shell: localIp, file: null, expected: "ip-key" },
+      { name: "loopback IP in .env", shell: {}, file: localIp, expected: "ip-key" },
+      { name: "remote shell with loopback IP in .env", shell: remote, file: localIp, expected: "ip-key" },
+      { name: "a different port in .env", shell: remote, file: otherPort, expected: "stored-key" },
+      { name: "a different shell port", shell: otherPort, file: localFile, expected: "file-key" },
     ])("chooses the local credential for $name", ({ shell, file, expected }) => {
       const envPath = join(home, ".agentmemory", ".env");
       vi.stubEnv("AGENTMEMORY_ENV_FILE", envPath);
@@ -240,8 +259,8 @@ describe("stored API secret", () => {
       mkdirSync(join(home, ".agentmemory"), { recursive: true });
       writeFileSync(secretFilePath(), "stored-key\n");
       if (file) {
-        writeFileSync(envPath, `AGENTMEMORY_URL=${remote.AGENTMEMORY_URL}\nAGENTMEMORY_SECRET=${remote.AGENTMEMORY_SECRET}\n`);
-        Object.assign(process.env, remote);
+        writeFileSync(envPath, `AGENTMEMORY_URL=${file.AGENTMEMORY_URL}\nAGENTMEMORY_SECRET=${file.AGENTMEMORY_SECRET}\n`);
+        Object.assign(process.env, file);
       }
       Object.assign(process.env, shell);
       expect(resolveClientSecret(local, cliClientEnv(local, shell))).toBe(expected);

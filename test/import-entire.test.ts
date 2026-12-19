@@ -52,11 +52,16 @@ describe("import entire", () => {
   beforeEach(() => { vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "repo"); });
   afterEach(() => { vi.unstubAllEnvs(); });
 
-  it("passes only repository and runtime settings to the checkpoint commands", () => {
-    const safe = { Path: "/bin", HOME: "/test", GIT_DIR: "repo.git", SystemRoot: "C:\\Windows" };
+  it("preserves the shell's Git trust file but excludes inline config and credentials", () => {
+    const safe = {
+      Path: "/bin", HOME: "/test", GIT_DIR: "repo.git", SystemRoot: "C:\\Windows",
+      GIT_CONFIG_GLOBAL: "/test/runner gitconfig",
+    };
     expect(checkpointCommandEnv({
       ...safe, AGENTMEMORY_SECRET: "daemon-marker", AGENTMEMORY_ENV_FILE: "/test/.env",
-      OPENAI_API_KEY: "provider-marker", GIT_CONFIG_VALUE_0: "auth-header", NODE_OPTIONS: "--inspect",
+      OPENAI_API_KEY: "provider-marker", NODE_OPTIONS: "--inspect",
+      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: "auth-header",
+      GIT_CONFIG_PARAMETERS: "inline-config",
     })).toEqual(safe);
   });
 

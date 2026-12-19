@@ -213,6 +213,8 @@ For a terminal plugin, choose [Grok Build TUI](docs/plugins/terminal.md#grok-bui
 
 A successful MCP connection lets an agent call tools. Automatic capture needs a native integration or hooks. To verify capture separately, perform a supported action in a new session and look for it in the [viewer](#real-time-viewer).
 
+To bring in past work, [save Entire checkpoints as project memories](#entire-checkpoints) or [replay Claude Code transcripts](#session-replay).
+
 <table>
 <tr>
 <td align="center" width="20%">
@@ -559,7 +561,23 @@ agentmemory remove --keep-data # review the uninstall plan after stopping the se
 
 ### Entire checkpoints
 
-From a repository with Entire checkpoints, run `agentmemory import entire --dry-run --json` to preview the latest 10 without starting AgentMemory. Use the source build to [save selected checkpoints as project memories](integrations/entire/). The receiving server uses its configured embedding provider for imports, if enabled.
+Save the reasoning behind a change so your next agent can pick it up. Each imported checkpoint becomes one project memory with the summary, changed file paths and matching Git commit when available. Raw transcripts, prompts and tool calls stay out of the import.
+
+Use a [source build](#from-source) with Git and the Entire CLI on your `PATH`. From your repository, run `node /path/to/agentmemory/dist/cli.mjs` in place of `agentmemory` below. The preview reads up to 10 recent checkpoints without contacting AgentMemory. Entire may fetch data from its remote.
+
+```bash
+agentmemory import entire --dry-run --json
+```
+
+Start a local AgentMemory server and check `agentmemory status` before saving. Imports require a loopback address. If you enabled cloud embeddings on that server, it can send filtered checkpoint text to the provider for indexing.
+
+Replace the example ID with a full ID from the preview, or use `--limit 5` instead of `--checkpoint` to import a batch.
+
+```bash
+agentmemory import entire --checkpoint a1b2c3d4e5f6
+```
+
+Open **Memories** and filter by project to confirm storage. Check search separately. Repeating the import skips IDs already saved in that project. See the [Entire guide](integrations/entire/) for `entire agentmemory`, local credentials and indexing checks.
 
 ### Session Replay
 

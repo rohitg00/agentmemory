@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
-import { INSTALL_CMD } from "@/lib/site";
+import { INSTALL_CMD, src } from "@/lib/site";
 import { CopyButton } from "./client";
 import s from "./UseCases.module.css";
 
@@ -285,34 +285,38 @@ function WhyScene() {
   );
 }
 
-const FILES = ["-acme-api/3f1c….jsonl", "-acme-api/9b07….jsonl", "-acme-web/41de….jsonl", "-infra/c2a8….jsonl", "-acme-api/e6f3….jsonl"];
+const TRANSCRIPT_IMPORT = INSTALL_CMD + " import-jsonl";
+const CHECKPOINT_PREVIEW = "agentmemory import entire --dry-run";
 
 function ImportScene() {
   return (
     <div className={s.importGrid}>
-      <Win title="terminal">
-        <L i={0}>
-          <span className={s.ccPrompt}>$</span> {INSTALL_CMD} import-jsonl
-        </L>
-        <L i={1} className={s.muted}>
-          reading ~/.claude/projects
-        </L>
-        {FILES.map((f, n) => (
-          <L key={f} i={2 + n} className={s.ccOut}>
-            ✓ {f}
-          </L>
-        ))}
-        <L i={7}>past sessions are searchable and show up in the viewer&apos;s Replay tab</L>
+      <Win title="Claude Code · Session Replay">
+        <L i={0}><span className={s.ccPrompt}>$</span> {TRANSCRIPT_IMPORT}</L>
+        <div>
+          <L i={1} className={s.muted}>reading ~/.claude/projects</L>
+          <L i={2} className={s.ccOut}>✓ -acme-api/3f1c….jsonl</L>
+          <L i={3} className={s.ccOut}>✓ -acme-api/9b07….jsonl</L>
+        </div>
+        <div className={s.importActions}>
+          <span>Start the local server first.</span>
+          <CopyButton text={TRANSCRIPT_IMPORT} label="Copy Claude Code import command" className={s.copy}
+            labels={{ idle: "Copy command", done: "Copied" }} />
+        </div>
       </Win>
-      <figure className={`${s.step} ${s.quote}`} style={st(8)}>
-        <blockquote>&quot;I backfilled agent memory on my past month&apos;s Cursor agent transcripts. It was surprisingly accurate. Picked up on things that I moved away from.&quot;</blockquote>
-        <figcaption className="mono">
-          Peter Neyra ·{" "}
-          <a className="src" href="https://www.producthunt.com/p/agent-memory-dev/how-do-you-found-agentmemory-so-far-happy-to-help?comment=5379518" target="_blank" rel="noreferrer">
-            source
-          </a>
-        </figcaption>
-      </figure>
+      <Win title="Entire · Project memories">
+        <L i={0}><span className={s.ccPrompt}>$</span> {CHECKPOINT_PREVIEW}</L>
+        <div>
+          <L i={1}>Refresh tokens before expiry</L>
+          <L i={2} className={s.muted}>Entire checkpoint a1b2c3d4e5f6</L>
+          <L i={3} className={s.hookLine}>Preview only. Nothing saved.</L>
+        </div>
+        <div className={s.importActions}>
+          <a href={src.entire}>Source build guide</a>
+          <CopyButton text={CHECKPOINT_PREVIEW} label="Copy Entire preview command" className={s.copy}
+            labels={{ idle: "Copy preview", done: "Copied" }} />
+        </div>
+      </Win>
     </div>
   );
 }
@@ -321,7 +325,7 @@ interface UseCase {
   id: string;
   title: string;
   why: string;
-  prompt: string;
+  prompt?: string;
   scene: () => ReactNode;
 }
 
@@ -364,27 +368,27 @@ const CASES: UseCase[] = [
   {
     id: "import",
     title: "Import history",
-    why: "Import existing Claude Code transcripts from your machine so you can search past work and review it in Replay.",
-    prompt: INSTALL_CMD + " import-jsonl",
+    why: "Replay Claude Code sessions or save decisions from Entire checkpoints in Memories.",
     scene: () => <ImportScene />,
   },
 ];
 
 function PanelBody({ c }: { c: UseCase }) {
-  const kind = c.id === "import" ? "command" : "prompt";
   return (
     <>
       <p className={s.why}>{c.why}</p>
       <div className={s.stage}>{c.scene()}</div>
-      <div className={s.example}>
-        <code>{c.prompt}</code>
-        <CopyButton
-          text={c.prompt}
-          label={`Copy ${kind} for ${c.title}`}
-          className={s.copy}
-          labels={{ idle: "Copy " + kind, done: "Copied" }}
-        />
-      </div>
+      {c.prompt && (
+        <div className={s.example}>
+          <code>{c.prompt}</code>
+          <CopyButton
+            text={c.prompt}
+            label={`Copy prompt for ${c.title}`}
+            className={s.copy}
+            labels={{ idle: "Copy prompt", done: "Copied" }}
+          />
+        </div>
+      )}
     </>
   );
 }
