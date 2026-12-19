@@ -619,6 +619,32 @@ describe("streamable HTTP MCP endpoint: initialize-based clients", () => {
     }
   });
 
+  it("rejects a write mixed with skill payloads before dispatching any legacy batch entry", async () => {
+    const { endpoint, calls } = setup();
+    const save = legacyRequest("tools/call", { name: "memory_lesson_save", arguments: { content: "A lesson" } });
+    const send = (...entries: object[]) => endpoint({ ...save, body: entries });
+    for (const method of ["skills/list", "skills/get", "resources/list", "resources/read"]) {
+      const read = { ...legacyRequest(method, { uri: RECALL_URI }).body, id: 8 };
+      for (const batch of [[save.body, read], [read, save.body]]) {
+        const result = await send(...batch);
+        expect(result.status_code).toBe(400);
+        expect(result.body).toMatchObject({
+          id: null, error: { code: -32600, message: expect.stringContaining("memory_lesson_save") },
+        });
+      }
+    }
+    expect(calls).toHaveLength(0);
+
+    const list = { ...legacyRequest("skills/list").body, id: 8 };
+    const recall = legacyRequest("tools/call", { name: "memory_lesson_recall", arguments: { query: "lesson" } });
+    const reads = await send(recall.body, list);
+    expect(reads.body[1].result.skills).toHaveLength(SKILL_NAMES.length);
+    expect(reads.body[0].result.isError).toBe(false);
+    const ordinary = await send(save.body, { ...legacyRequest("ping").body, id: 8 });
+    expect(ordinary.body[0].result.isError).toBe(false);
+    expect(calls.filter((call) => call.function_id === "mem::lesson-save")).toHaveLength(1);
+  });
+
   it("answers a batch of notifications with 202", async () => {
     const { endpoint } = setup();
     const res = await endpoint({

@@ -4,6 +4,7 @@ import { logger } from "../logger.js";
 import { checkAuth } from "../triggers/api.js";
 import { VERSION } from "../version.js";
 import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
+import { READ_ONLY_TOOLS } from "./tools-registry.js";
 import { JsonRpcError } from "./transport.js";
 
 export const MCP_HTTP_PATH = "/agentmemory/mcp";
@@ -305,6 +306,14 @@ function resultResponse(id: string | number, success: Success, modern: boolean):
   return { status_code: 200, body: { jsonrpc: "2.0", id, result } };
 }
 
+function requestsSkillContent(entry: unknown): boolean {
+  if (!isObject(entry) || !("id" in entry)) return false;
+  const method = entry["method"];
+  if (method === "skills/list" || method === "skills/get" || method === "resources/list") return true;
+  const uri = isObject(entry["params"]) && entry["params"]["uri"];
+  return method === "resources/read" && typeof uri === "string" && uri.startsWith("skill:");
+}
+
 export function createMcpHttpHandler(deps: McpHttpDeps): (req: HttpRequest) => Promise<McpHttpResponse> {
   return async (req) => {
     const rejected = checkAuth(req, deps.secret);
@@ -333,12 +342,14 @@ export function createMcpHttpHandler(deps: McpHttpDeps): (req: HttpRequest) => P
       return errorResponse(undefined, fail(INVALID_REQUEST, "Invalid JSON-RPC message: empty batch", 400));
     }
     // A large sibling reply can overflow the frame after a write has committed and hide its receipt.
-    if (deps.singleRequestTools) {
+    const includesSkills = deps.skills && message.some(requestsSkillContent);
+    if (deps.singleRequestTools || includesSkills) {
       for (const entry of message) {
         if (!isObject(entry) || !("id" in entry) || entry["method"] !== "tools/call" || !isObject(entry["params"])) continue;
         const name = entry["params"]["name"];
-        if (typeof name === "string" && deps.singleRequestTools.has(name)) {
-          return errorResponse(null, fail(INVALID_REQUEST, `Send ${clip(name)} as a single request. Only read-only tools are allowed in a batch.`, 400));
+        if (typeof name !== "string") continue;
+        if (deps.singleRequestTools?.has(name) || (includesSkills && deps.isKnownTool(name) && !READ_ONLY_TOOLS.has(name))) {
+          return errorResponse(null, fail(INVALID_REQUEST, `Send ${clip(name)} as a single request. Only read-only tools are allowed in this batch.`, 400));
         }
       }
     }
