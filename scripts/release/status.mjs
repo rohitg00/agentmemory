@@ -92,7 +92,10 @@ export function surfaces(version, engine) {
     {
       name: "Orca directory",
       want: read("integrations/orca/orca-plugin.json").version,
-      find: async () => (await getJSON("https://raw.githubusercontent.com/stablyai/orca-community-plugins/HEAD/status.json")).repos?.[REPO]?.ref?.split("/").at(-1),
+      find: async () => {
+        const catalog = await getJSON("https://raw.githubusercontent.com/stablyai/orca-community-plugins/HEAD/orca-catalog.json");
+        return catalog.plugins?.find((plugin) => plugin.id === "rohitg00.agentmemory")?.releases?.[0]?.version;
+      },
       fix: "needs the orca-plugin topic and a release tag; its status.json explains a hold",
     },
     {
