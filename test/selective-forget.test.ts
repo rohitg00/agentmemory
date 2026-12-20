@@ -63,6 +63,63 @@ describe("selective mem::forget", () => {
     }
   });
 
+  it("accepts an empty temporal extraction from a live prompt", async () => {
+    const { kv, sdk } = await fixture();
+    await initializeGraphIndex(kv, { status: "ready" });
+    vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "true");
+    try {
+      const compress = vi.fn().mockResolvedValue("<entities></entities><relationships></relationships>");
+      registerTemporalGraphFunctions(sdk as never, kv, { name: "test", compress } as never);
+      const result = await sdk.trigger("mem::temporal-graph-extract", {
+        observations: [{ id: "b", title: "live", type: "discovery", files: [], timestamp: createdAt,
+          narrative: "Nothing to link", concepts: [] }],
+      });
+      expect(compress).toHaveBeenCalled();
+      expect(result).toMatchObject({ success: true, nodesAdded: 0, edgesAdded: 0 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps ID-only evidence after eviction but honors explicit deletion", async () => {
+    const { kv, forget } = await fixture();
+    const { trackGraphRestore } = await import("../src/functions/graph.js");
+    await trackGraphRestore(kv, "b", "s");
+    await kv.delete(KV.observations("s"), "b");
+    await forget("a");
+    await persistGraphDelta(kv, [node("gone", "a"), node("evicted", "b")], []);
+    expect(await kv.get(KV.graphNodes, "gone")).toBeNull();
+    expect(await kv.get(KV.graphNodes, "evicted")).toMatchObject({ sourceObservationIds: ["b"] });
+  });
+
+  it("isolates canonical nodes and edges while a marker write keeps failing", async () => {
+    const { kv } = await fixture();
+    await persistGraphDelta(kv, [node("x", "b"), node("y", "b"),
+      { ...node("private", "a"), properties: { role: "old" } }], [edge("old", "y", "a")]);
+    await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"] });
+    await kv.delete(KV.observations("s"), "a");
+    deferForgetScan();
+    const set = kv.set.bind(kv);
+    const fault = vi.spyOn(kv, "set").mockImplementation(async (scope, id, value) => {
+      if (scope === KV.forgottenObservations) throw Error("marker unavailable");
+      return set(scope, id, value);
+    });
+    try {
+      await persistGraphDelta(kv, [{ ...node("alias", "b"), name: "private" },
+        node("safe", "b"), { ...node("aliasY", "b"), name: "y" }],
+        [edge("new", "aliasY", "b"), edge("incident", "alias", "b")]);
+      expect(await kv.get(KV.graphNodes, "safe")).toBeTruthy();
+      expect(await kv.get(KV.graphNodes, "private")).toMatchObject({ sourceObservationIds: ["a"] });
+      expect(await kv.get(KV.graphEdges, "old")).toMatchObject({ sourceObservationIds: ["a"] });
+      expect(await kv.get(KV.graphEdges, "incident")).toBeNull();
+    } finally {
+      fault.mockRestore();
+      await resumeSelectiveForget(kv);
+    }
+    expect(await kv.get(KV.graphNodes, "private")).toBeNull();
+    expect(await kv.get(KV.graphEdges, "old")).toBeNull();
+  });
+
   it("filters stale rows and dangling edges without rejecting live rows", async () => {
     const { kv, forget } = await fixture();
     await forget("a");

@@ -1,0 +1,77 @@
+import { createHash } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
+import { registerSnapshotFunction } from "../src/functions/snapshot.js";
+import { pendingGraphCleanup, persistGraphDelta } from "../src/functions/graph.js";
+import { finishSelectiveForget, observationVersion } from "../src/functions/remember.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { KV } from "../src/state/schema.js";
+import type { StateKV } from "../src/state/kv.js";
+
+const archive = vi.hoisted(() => vi.fn<() => string>());
+vi.mock("node:child_process", async importOriginal => ({
+  ...await importOriginal<typeof import("node:child_process")>(),
+  execFile: (_cmd: string, _args: string[], _options: unknown, cb: (err: null, value: unknown) => void) =>
+    cb(null, { stdout: archive(), stderr: "" }),
+}));
+
+it("recounts a recovered snapshot and detaches legacy evidence before reusing an ID", async () => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerSnapshotFunction(sdk as never, kv, "unused");
+  const session = { id: "s", observationCount: 2 };
+  const row = { id: "b", sessionId: "s", title: "kept", type: "decision", facts: [], concepts: [], files: [],
+    timestamp: "2026-03-01T00:00:00Z", narrative: "original", importance: 5 };
+  await kv.set(KV.sessions, "s", session);
+  await kv.set(KV.observations("s"), "b", row);
+  await persistGraphDelta(kv, [{ id: "old", name: "old", type: "concept", properties: {},
+    sourceObservationIds: ["a"], createdAt: row.timestamp }], []);
+  await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"] });
+  archive.mockReturnValueOnce(JSON.stringify({ sessions: [session], observations: {
+    s: [row, { ...row, id: "a", sessionId: undefined, narrative: "replacement" }],
+  } }));
+
+  expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: true });
+  expect(await kv.get(KV.sessions, "s")).toMatchObject({ observationCount: 2 });
+  expect(await kv.get(KV.observations("s"), "a")).toMatchObject({ sessionId: "s", narrative: "replacement" });
+  expect(await kv.get(KV.graphNodes, "old")).toBeNull();
+  expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+});
+
+it("preserves a failed deletion recorded with a legacy raw JSON digest", async () => {
+  const kv = mockKV() as unknown as StateKV;
+  const row = { title: "unchanged", id: "a", sessionId: "s" };
+  const versions = { a: createHash("sha256").update(JSON.stringify(row)).digest("hex") };
+  await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"], versions });
+  await kv.set(KV.observations("s"), "a", row);
+  await finishSelectiveForget(kv, "s");
+  expect(await kv.get(KV.forgottenObservations, "a")).toBeNull();
+  expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+});
+
+it.each(["snapshot", "merge"])("retains only fingerprint-matching evidence during %s recovery", async kind => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerSnapshotFunction(sdk as never, kv, "unused");
+  registerExportImportFunction(sdk as never, kv);
+  const session = { id: "s", observationCount: 2 };
+  const rows = ["a", "b"].map(id => ({ id, sessionId: "s", title: id, type: "decision", facts: [],
+    concepts: [], files: [], timestamp: "2026-03-01T00:00:00Z", narrative: "original", importance: 5 }));
+  await kv.set(KV.sessions, "s", session);
+  await persistGraphDelta(kv, rows.map(row => ({ id: row.id, name: row.id, type: "concept" as const, properties: {},
+    sourceObservationIds: [row.id], createdAt: row.timestamp })), []);
+  const versions = Object.fromEntries(rows.map(row => [row.id, observationVersion(row)]));
+  await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a", "b"], versions });
+  pendingGraphCleanup.add("s");
+  const data = { version: "0.3.0", exportedAt: rows[0]!.timestamp, sessions: [session], memories: [],
+    summaries: [], observations: { s: [rows[0], { ...rows[1], narrative: "replacement" }] } };
+  if (kind === "snapshot") archive.mockReturnValueOnce(JSON.stringify(data));
+  const result = kind === "snapshot"
+    ? await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })
+    : await sdk.trigger("mem::import", { strategy: "merge", exportData: data });
+  expect(result).toMatchObject({ success: true });
+  expect(await kv.get(KV.graphNodes, "a")).toMatchObject({ sourceObservationIds: ["a"] });
+  expect(await kv.get(KV.graphNodes, "b")).toBeNull();
+  expect(await kv.get(KV.sessions, "s")).toMatchObject({ observationCount: 2 });
+  expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+});

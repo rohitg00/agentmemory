@@ -1,0 +1,54 @@
+import { expect, it } from "vitest";
+import { detachForgottenSources } from "../src/functions/graph.js";
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import type { StateKV } from "../src/state/kv.js";
+import { KV } from "../src/state/schema.js";
+import type { GraphEdge, GraphNode, GraphSnapshot } from "../src/types.js";
+import { mockKV } from "./helpers/mocks.js";
+
+const proof = {
+  sourceObservationIds: ["a"], sourceIdsComplete: true, sourceIdsWitness: '["a"]',
+  createdAt: new Date().toISOString(),
+};
+const node = (id: string): GraphNode => ({ ...proof, id, name: id, type: "concept", properties: {} });
+const edge: GraphEdge = {
+  ...proof, id: "xy", sourceNodeId: "x", targetNodeId: "y", type: "uses", weight: 1,
+};
+
+it("physically removes verified stale rows after an interrupted cleanup without trusting imports", async () => {
+  const kv = mockKV() as unknown as StateKV;
+  await persistGraphRecords(kv, [node("x"), node("y")], [edge], { localExtraction: true });
+  await persistGraphRecords(kv, [node("imported")], []);
+  const del = kv.delete.bind(kv);
+  kv.delete = async (scope, key) => {
+    if (scope === KV.graphEdges) throw new Error("physical delete interrupted");
+    return del(scope, key);
+  };
+  const clean = () => detachForgottenSources(kv, new Set(["a"]), "s");
+  await expect(clean()).rejects.toThrow("physical delete interrupted");
+  expect(await kv.get(KV.graphEdges, "xy")).toMatchObject({ stale: true });
+  kv.delete = del;
+  await clean();
+  expect(await kv.list(KV.graphEdges)).toEqual([]);
+  expect(await kv.list(KV.graphNodes)).toEqual([
+    expect.objectContaining({ id: "imported", sourceObservationIds: [] }),
+  ]);
+});
+
+it("bounds dense snapshots after provenance-only cleanup and leaves room for the next deletion", async () => {
+  const kv = mockKV() as unknown as StateKV;
+  await persistGraphRecords(kv, [node("x"), node("y"), node("exclusive")], [], { localExtraction: true });
+  const reasoning = "x".repeat(4300);
+  for (let i = 0; i < 2001; i++) {
+    const id = "shared-" + i;
+    await kv.set(KV.graphEdges, id, { ...edge, id, reasoning, sourceObservationIds: ["b", "c"] });
+  }
+  await detachForgottenSources(kv, new Set(["b"]), "s");
+  const snapshot = await kv.get<GraphSnapshot>(KV.graphSnapshot, "current");
+  expect(snapshot).toMatchObject({ sampleIncomplete: true, stats: { totalNodes: 3, totalEdges: 2001 } });
+  expect(snapshot!.topEdges.length).toBeLessThanOrEqual(2000);
+  expect(Buffer.byteLength(JSON.stringify(snapshot))).toBeLessThanOrEqual(2 * 1024 * 1024);
+  await detachForgottenSources(kv, new Set(["a"]), "s");
+  expect(await kv.get(KV.graphNodes, "exclusive")).toBeNull();
+  expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalNodes: 2, totalEdges: 2001 } });
+});
