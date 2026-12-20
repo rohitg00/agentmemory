@@ -142,6 +142,7 @@ describe("connect on Windows with a home directory that contains spaces", () => 
     const toml = readFileSync(join(home, ".codex", "config.toml"), "utf-8");
     expect(toml).toContain('command = "cmd"');
     expect(toml).toContain('args = ["/c", "npx", "-y", "@agentmemory/mcp"]');
+    expect(toml).not.toContain("AGENTMEMORY_URL =");
 
     const hooks = JSON.parse(readFileSync(join(home, ".codex", "hooks.json"), "utf-8"));
     for (const command of hookCommands(hooks.hooks)) {

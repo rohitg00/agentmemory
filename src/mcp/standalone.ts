@@ -28,6 +28,7 @@ import {
   resolveHandle,
   invalidateHandle,
   isProxyRequired,
+  McpEndpointError,
   ProxyCallError,
   type Handle,
   type ProxyHandle,
@@ -61,17 +62,6 @@ const workspaceMode = process.env.AGENTMEMORY_WORKSPACE_TOKEN !== undefined;
 const kv = new InMemoryKV(workspaceMode ? undefined : getStandalonePersistPath());
 let modeAnnounced = false;
 
-function displayAgentmemoryUrl(): string {
-  // Match the literal-placeholder guard in rest-proxy.ts so log lines
-  // don't show `${AGENTMEMORY_URL}` when an MCP host passed the
-  // placeholder through unexpanded.
-  const raw = process.env["AGENTMEMORY_URL"];
-  if (!raw || (raw.startsWith("${") && raw.endsWith("}"))) {
-    return "http://localhost:3111";
-  }
-  return raw;
-}
-
 function announceMode(handle: Handle): void {
   if (modeAnnounced) return;
   modeAnnounced = true;
@@ -82,7 +72,7 @@ function announceMode(handle: Handle): void {
   } else {
     const fullToolCount = getAllTools().length;
     process.stderr.write(
-      `[@agentmemory/mcp] no server reachable at ${displayAgentmemoryUrl()}; running reduced LOCAL FALLBACK with ${IMPLEMENTED_TOOLS.size} of ${fullToolCount} tools. Start 'npx -y @agentmemory/agentmemory@latest' and point AGENTMEMORY_URL at it to use the server's enabled tools.\n`,
+      `[@agentmemory/mcp] no server reachable at ${handle.baseUrl}; running reduced LOCAL FALLBACK with ${IMPLEMENTED_TOOLS.size} of ${fullToolCount} tools. Start 'npx -y @agentmemory/agentmemory@latest' and point AGENTMEMORY_URL at it to use the server's enabled tools.\n`,
     );
   }
 }
@@ -106,8 +96,8 @@ function textResponse(payload: unknown, pretty = false): {
   };
 }
 
-function isAuthenticationError(error: unknown): boolean {
-  return error instanceof InsecureSecretTransportError ||
+function isConfigurationError(error: unknown): boolean {
+  return error instanceof McpEndpointError || error instanceof InsecureSecretTransportError ||
     (error instanceof ProxyCallError && (error.status === 401 || error.status === 403));
 }
 
@@ -365,13 +355,13 @@ async function handleProxy(
   }
 }
 
-function localFallbackNotice(persisted: boolean) {
+function localFallbackNotice(persisted: boolean, baseUrl: string) {
   const store = persisted
     ? "the local fallback file, which the server does not read"
     : "this process's in-memory fallback store, which is lost when the process exits";
   return {
     storage: "local",
-    warning: `agentmemory server at ${displayAgentmemoryUrl()} did not confirm this call, so it ran against ${store}.`,
+    warning: `agentmemory server at ${baseUrl} did not confirm this call, so it ran against ${store}.`,
   };
 }
 
@@ -396,6 +386,7 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
 async function handleLocal(
   v: Validated,
   kvInstance: InMemoryKV,
+  baseUrl: string,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   switch (v.tool) {
     case "memory_save": {
@@ -420,7 +411,7 @@ async function handleLocal(
         ...((v.agentId ?? getAgentId()) !== undefined && { agentId: v.agentId ?? getAgentId() }),
       });
       const persisted = kvInstance.persist();
-      return textResponse({ saved: id, ...localFallbackNotice(persisted) });
+      return textResponse({ saved: id, ...localFallbackNotice(persisted, baseUrl) });
     }
 
     case "memory_recall":
@@ -503,7 +494,7 @@ async function handleLocal(
         deleted,
         requested: (v.memoryIds || []).length,
         reason: v.reason,
-        ...localFallbackNotice(persisted),
+        ...localFallbackNotice(persisted, baseUrl),
       });
     }
 
@@ -618,7 +609,7 @@ export async function handleToolCall(
         toolName === "memory_sessions" ||
         toolName === "memory_recall" ||
         toolName === "memory_smart_search" ||
-        isAuthenticationError(err) ||
+        isConfigurationError(err) ||
         isProxyRequired()
       ) {
         throw err;
@@ -628,7 +619,7 @@ export async function handleToolCall(
       );
     }
   }
-  return handleLocal(validated, kvInstance);
+  return handleLocal(validated, kvInstance, handle.baseUrl);
 }
 
 export async function handleToolsList(): Promise<{ tools: unknown[] }> {
@@ -670,7 +661,7 @@ export async function handleToolsList(): Promise<{ tools: unknown[] }> {
       );
     } catch (err) {
       invalidateHandle();
-      if (isAuthenticationError(err) || isProxyRequired()) throw err;
+      if (isConfigurationError(err) || isProxyRequired()) throw err;
       process.stderr.write(
         `[@agentmemory/mcp] tools/list proxy failed: ${err instanceof Error ? err.message : String(err)}; falling back to local list\n`,
       );

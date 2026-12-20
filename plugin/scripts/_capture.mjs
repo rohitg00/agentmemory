@@ -3,237 +3,6 @@ import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readF
 import { createHash } from "node:crypto";
 import { homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-//#region src/secret-store.ts
-const SECRET_KEY = "AGENTMEMORY_SECRET";
-function agentmemoryHomeDir() {
-	return process.env["AGENTMEMORY_DATA_DIR"] || join(homedir(), ".agentmemory");
-}
-function secretFilePath() {
-	return join(agentmemoryHomeDir(), "secret");
-}
-function usable(value) {
-	if (typeof value !== "string") return "";
-	const trimmed = value.trim();
-	if (!trimmed) return "";
-	if (trimmed.startsWith("${") && trimmed.endsWith("}")) return "";
-	return trimmed;
-}
-function unquote(value) {
-	const quote = value[0];
-	if ((quote === "\"" || quote === "'") && value.length > 1) {
-		const close = value.indexOf(quote, 1);
-		if (close !== -1) return value.slice(1, close);
-	}
-	const hash = value.indexOf(" #");
-	return hash === -1 ? value : value.slice(0, hash).trim();
-}
-function readEnvFileValue(name) {
-	let content;
-	try {
-		content = readFileSync(process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env"), "utf-8");
-	} catch {
-		return "";
-	}
-	if (typeof content !== "string") return "";
-	let found = "";
-	for (const line of content.split("\n")) {
-		const trimmed = line.trim();
-		if (trimmed.startsWith("#")) continue;
-		const eq = trimmed.indexOf("=");
-		if (eq === -1) continue;
-		if (trimmed.slice(0, eq).replace(/^export\s+/, "").trim() !== name) continue;
-		found = unquote(trimmed.slice(eq + 1).trim());
-	}
-	return found;
-}
-function readEnvFileSecret() {
-	return usable(readEnvFileValue(SECRET_KEY));
-}
-function readSecretFile(path) {
-	try {
-		return usable(readFileSync(path, "utf-8"));
-	} catch {
-		return "";
-	}
-}
-function legacyDataDirSecretPaths(env = process.env) {
-	const dataDir = env["AGENTMEMORY_DATA_DIR"];
-	if (!dataDir) return [];
-	const paths = [
-		join(dataDir, "secret"),
-		join(dataDir, ".hmac"),
-		join(dataDir, "..", ".hmac")
-	];
-	return [...new Set(paths.filter((path) => path !== secretFilePath()))];
-}
-function readStoredSecret(env = process.env) {
-	const canonicalPath = canonicalSecretPath();
-	const localPath = secretFilePath();
-	const legacyPaths = legacyDataDirSecretPaths(env);
-	return readSecretFile(canonicalPath) || (localPath === canonicalPath ? "" : readSecretFile(localPath)) || legacyPaths.map(readSecretFile).find(Boolean) || "";
-}
-function isLoopbackUrl(url) {
-	let hostname;
-	try {
-		hostname = new URL(url).hostname.toLowerCase();
-	} catch {
-		return false;
-	}
-	const bare = hostname.replace(/^\[|\]$/g, "");
-	return bare === "localhost" || bare === "::1" || /^127(?:\.\d{1,3}){3}$/.test(bare);
-}
-function secretTransportAllowed(url) {
-	try {
-		const parsed = new URL(url);
-		return !parsed.username && !parsed.password && (parsed.protocol === "https:" || parsed.protocol === "http:" && isLoopbackUrl(url));
-	} catch {
-		return false;
-	}
-}
-var InsecureSecretTransportError = class extends Error {
-	constructor(url) {
-		let target = "AGENTMEMORY_URL";
-		try {
-			target = new URL(url).origin;
-		} catch {}
-		super(`Refusing to send memory data or credentials over plain HTTP to ${target}. Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address (for example an SSH tunnel to http://localhost:3111).`);
-		this.name = "InsecureSecretTransportError";
-	}
-};
-function resolveClientSecret(baseUrl, env = process.env) {
-	if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
-	const fromEnv = usable(env[SECRET_KEY]);
-	if (fromEnv) return fromEnv;
-	if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
-	if (!isLoopbackUrl(baseUrl)) return "";
-	return readEnvFileSecret() || readStoredSecret(env);
-}
-function canonicalSecretPath() {
-	return join(homedir(), ".agentmemory", "secret");
-}
-//#endregion
-//#region src/hooks/_endpoint.ts
-const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
-const DEFAULT_URL = "http://localhost:3111";
-function filled(value) {
-	const trimmed = value?.trim();
-	if (!trimmed || trimmed.startsWith("${") && trimmed.endsWith("}")) return void 0;
-	return value;
-}
-function hookSetting(name, env = process.env) {
-	const optionKey = `${OPTION_PREFIX}${name}`;
-	const option = filled(env[optionKey])?.trim();
-	if (option) return option;
-	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
-	return filled(env[name]);
-}
-function resolveSettingSecret(url, env = process.env) {
-	const secretEnv = { ...env };
-	const explicit = hookSetting("AGENTMEMORY_SECRET", env);
-	if (explicit === void 0) delete secretEnv["AGENTMEMORY_SECRET"];
-	else secretEnv["AGENTMEMORY_SECRET"] = explicit;
-	return resolveClientSecret(url, secretEnv);
-}
-function resolveHookEndpoint(env = process.env) {
-	const url = hookSetting("AGENTMEMORY_URL", env) || filled(readEnvFileValue("AGENTMEMORY_URL"))?.trim() || DEFAULT_URL;
-	const blocked = !secretTransportAllowed(url);
-	return {
-		url,
-		secret: blocked ? "" : resolveSettingSecret(url, env),
-		blocked
-	};
-}
-let blockedNoticeShown = false;
-function reportBlockedTransport(endpoint) {
-	if (!endpoint.blocked) return false;
-	if (!blockedNoticeShown) {
-		blockedNoticeShown = true;
-		process.stderr.write("[agentmemory] AGENTMEMORY_URL must use HTTPS unless it is a loopback address. Nothing was sent.\n");
-	}
-	return true;
-}
-function hookAuthHeaders(endpoint) {
-	const h = { "Content-Type": "application/json" };
-	if (endpoint.secret) h["Authorization"] = `Bearer ${endpoint.secret}`;
-	return h;
-}
-//#endregion
-//#region src/capture/event-id.ts
-const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
-const HOST_ID_FIELDS = [
-	"event_id",
-	"eventId",
-	"tool_use_id",
-	"toolUseId",
-	"tool_call_id",
-	"toolCallId",
-	"call_id",
-	"callId",
-	...PROMPT_ID_FIELDS,
-	"message_id",
-	"messageId"
-];
-const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
-const HOST_TIME_FIELDS = [
-	"timestamp",
-	"ts",
-	"created_at",
-	"createdAt",
-	"event_time"
-];
-function stableStringify(value) {
-	if (value === void 0) return "null";
-	if (value === null || typeof value !== "object") {
-		const encoded = JSON.stringify(value);
-		return encoded === void 0 ? "null" : encoded;
-	}
-	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-	const obj = value;
-	return `{${Object.keys(obj).filter((k) => obj[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
-}
-function hostScalar(host, fields) {
-	for (const field of fields) {
-		const v = host[field];
-		if (typeof v === "string" && v.trim()) return v.trim();
-		if (typeof v === "number" && Number.isFinite(v)) return String(v);
-	}
-}
-function digest(parts) {
-	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
-}
-function promptText(host) {
-	const prompt = host["prompt"] ?? host["userPrompt"];
-	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
-}
-function hasHostIdentity(host) {
-	const source = host && typeof host === "object" ? host : {};
-	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
-}
-function deriveEventId(hookType, sessionId, host, content) {
-	const source = host && typeof host === "object" ? host : {};
-	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
-	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
-	if (hostId) return `evh_${digest([
-		"host",
-		sessionId,
-		hookType,
-		hostId
-	])}`;
-	if (promptId) return `evm_${digest([
-		"prompt",
-		sessionId,
-		promptId,
-		promptText(source)
-	])}`;
-	return `evc_${digest([
-		"content",
-		sessionId,
-		hookType,
-		hostScalar(source, HOST_TIME_FIELDS) ?? "",
-		stableStringify(content)
-	])}`;
-}
-//#endregion
 //#region src/cli-data-dir.ts
 function argValue(args, name) {
 	const equals = `${name}=`;
@@ -334,6 +103,289 @@ function resolveDataDir(options = {}) {
 		dataDir: legacyDir,
 		source: "legacy"
 	};
+}
+//#endregion
+//#region src/secret-store.ts
+const SECRET_KEY = "AGENTMEMORY_SECRET";
+function agentmemoryHomeDir() {
+	return process.env["AGENTMEMORY_DATA_DIR"] || join(homedir(), ".agentmemory");
+}
+function secretFilePath() {
+	return join(agentmemoryHomeDir(), "secret");
+}
+function usable(value) {
+	if (typeof value !== "string") return "";
+	const trimmed = value.trim();
+	if (!trimmed) return "";
+	if (trimmed.startsWith("${") && trimmed.endsWith("}")) return "";
+	return trimmed;
+}
+function unquote(value) {
+	const quote = value[0];
+	if ((quote === "\"" || quote === "'") && value.length > 1) {
+		const close = value.indexOf(quote, 1);
+		if (close !== -1) return value.slice(1, close);
+	}
+	const hash = value.indexOf(" #");
+	return hash === -1 ? value : value.slice(0, hash).trim();
+}
+function readEnvFile(path = process.env["AGENTMEMORY_ENV_FILE"]) {
+	try {
+		const content = readFileSync(path || join(homedir(), ".agentmemory", ".env"), "utf-8");
+		return typeof content === "string" ? content : "";
+	} catch {
+		return "";
+	}
+}
+function readEnvFileValue(name, content = readEnvFile()) {
+	let found = "";
+	for (const line of content.split("\n")) {
+		const trimmed = line.trim();
+		if (trimmed.startsWith("#")) continue;
+		const eq = trimmed.indexOf("=");
+		if (eq === -1) continue;
+		if (trimmed.slice(0, eq).replace(/^export\s+/, "").trim() !== name) continue;
+		found = unquote(trimmed.slice(eq + 1).trim());
+	}
+	return found;
+}
+function readClientFileSettings(path) {
+	const content = readEnvFile(path);
+	return {
+		url: usable(readEnvFileValue("AGENTMEMORY_URL", content)),
+		secret: usable(readEnvFileValue(SECRET_KEY, content))
+	};
+}
+function readEnvFileSecret() {
+	return usable(readEnvFileValue(SECRET_KEY));
+}
+function readSecretFile(path) {
+	try {
+		return usable(readFileSync(path, "utf-8"));
+	} catch {
+		return "";
+	}
+}
+function legacyDataDirSecretPaths(env = process.env) {
+	const dataDir = env["AGENTMEMORY_DATA_DIR"];
+	if (!dataDir) return [];
+	const paths = [
+		join(dataDir, "secret"),
+		join(dataDir, ".hmac"),
+		join(dataDir, "..", ".hmac")
+	];
+	return [...new Set(paths.filter((path) => path !== secretFilePath()))];
+}
+function readStoredSecret(env = process.env) {
+	const canonicalPath = canonicalSecretPath();
+	const localPath = secretFilePath();
+	const legacyPaths = legacyDataDirSecretPaths(env);
+	return readSecretFile(canonicalPath) || (localPath === canonicalPath ? "" : readSecretFile(localPath)) || legacyPaths.map(readSecretFile).find(Boolean) || "";
+}
+function isLoopbackUrl(url) {
+	let hostname;
+	try {
+		hostname = new URL(url).hostname.toLowerCase();
+	} catch {
+		return false;
+	}
+	const bare = hostname.replace(/^\[|\]$/g, "");
+	return bare === "localhost" || bare === "::1" || /^127(?:\.\d{1,3}){3}$/.test(bare);
+}
+function secretTransportAllowed(url) {
+	try {
+		const parsed = new URL(url);
+		return !parsed.username && !parsed.password && (parsed.protocol === "https:" || parsed.protocol === "http:" && isLoopbackUrl(url));
+	} catch {
+		return false;
+	}
+}
+var InsecureSecretTransportError = class extends Error {
+	constructor(url) {
+		let target = "AGENTMEMORY_URL";
+		try {
+			target = new URL(url).origin;
+		} catch {}
+		super(`Refusing to send memory data or credentials over plain HTTP to ${target}. Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address (for example an SSH tunnel to http://localhost:3111).`);
+		this.name = "InsecureSecretTransportError";
+	}
+};
+function localEndpoint(url) {
+	if (!url || !isLoopbackUrl(url)) return "";
+	return new URL(url).href.replace(/\/+$/, "");
+}
+function resolveClientSecret(baseUrl, env = process.env, file) {
+	if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
+	const fromEnv = usable(env[SECRET_KEY]);
+	if (fromEnv) return fromEnv;
+	if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
+	if (!isLoopbackUrl(baseUrl)) return "";
+	if (file) return (!file.url || localEndpoint(file.url) === localEndpoint(baseUrl)) && file.secret || readStoredSecret(env);
+	return readEnvFileSecret() || readStoredSecret(env);
+}
+function canonicalSecretPath() {
+	return join(homedir(), ".agentmemory", "secret");
+}
+function managedDaemonSecret(url) {
+	const restPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)\/*$/i.exec(url)?.[1]);
+	if (!restPort || restPort > 65535) return "";
+	const dirs = [join(homedir(), ".agentmemory")];
+	const instance = (restPort - 3111) / 100;
+	if (Number.isInteger(instance) && instance >= 1 && instance <= 50) {
+		const { APPDATA, XDG_DATA_HOME } = process.env;
+		dirs.push(resolveDataDir({
+			args: ["--instance", String(instance)],
+			env: {
+				APPDATA,
+				XDG_DATA_HOME
+			}
+		}).dataDir);
+	}
+	for (const dir of dirs) try {
+		const state = JSON.parse(readFileSync(join(dir, "engine-state.json"), "utf8"));
+		const { composePid } = state;
+		if (state.kind !== "compose" || state.restPort !== restPort || state.namespace !== `agentmemory-${restPort}` || !Number.isSafeInteger(composePid) || composePid <= 0) continue;
+		process.kill(composePid, 0);
+		return readSecretFile(canonicalSecretPath());
+	} catch {}
+	return "";
+}
+//#endregion
+//#region src/hooks/_endpoint.ts
+const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
+const DEFAULT_URL = "http://localhost:3111";
+function filled(value) {
+	const trimmed = value?.trim();
+	if (!trimmed || trimmed.startsWith("${") && trimmed.endsWith("}")) return void 0;
+	return value;
+}
+function hookSetting(name, env = process.env) {
+	const optionKey = `${OPTION_PREFIX}${name}`;
+	const option = filled(env[optionKey])?.trim();
+	if (option) return option;
+	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
+	return filled(env[name]);
+}
+function endpointSettings(env = process.env) {
+	const hostUrl = hookSetting("AGENTMEMORY_URL", env);
+	const file = env.AGENTMEMORY_CREDENTIAL_MODE === "explicit" ? void 0 : readClientFileSettings(env.AGENTMEMORY_ENV_FILE);
+	const url = hostUrl || file?.url || DEFAULT_URL;
+	const fromFile = !hostUrl && !!file?.url;
+	const inheritedUrl = filled(env.AGENTMEMORY_URL);
+	const secret = inheritedUrl && inheritedUrl.replace(/\/+$/, "") !== url.replace(/\/+$/, "") && !(`${OPTION_PREFIX}AGENTMEMORY_SECRET` in env) ? void 0 : hookSetting("AGENTMEMORY_SECRET", env);
+	return {
+		url,
+		fromFile,
+		resolveSecret: () => {
+			if (fromFile && new URL(url).href.replace(/\/+$/, "") !== DEFAULT_URL) {
+				if (!isLoopbackUrl(url) || !secretTransportAllowed(url)) return "";
+				return file.secret || managedDaemonSecret(url);
+			}
+			return resolveClientSecret(url, {
+				...env,
+				AGENTMEMORY_SECRET: secret
+			}, file);
+		}
+	};
+}
+function resolveHookEndpoint(env = process.env) {
+	const { url, resolveSecret } = endpointSettings(env);
+	const blocked = !secretTransportAllowed(url);
+	return {
+		url,
+		secret: blocked ? "" : resolveSecret(),
+		blocked
+	};
+}
+let blockedNoticeShown = false;
+function reportBlockedTransport(endpoint) {
+	if (!endpoint.blocked) return false;
+	if (!blockedNoticeShown) {
+		blockedNoticeShown = true;
+		process.stderr.write("[agentmemory] AGENTMEMORY_URL must use HTTPS unless it is a loopback address. Nothing was sent.\n");
+	}
+	return true;
+}
+function hookAuthHeaders(endpoint) {
+	const h = { "Content-Type": "application/json" };
+	if (endpoint.secret) h["Authorization"] = `Bearer ${endpoint.secret}`;
+	return h;
+}
+//#endregion
+//#region src/capture/event-id.ts
+const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
+const HOST_ID_FIELDS = [
+	"event_id",
+	"eventId",
+	"tool_use_id",
+	"toolUseId",
+	"tool_call_id",
+	"toolCallId",
+	"call_id",
+	"callId",
+	...PROMPT_ID_FIELDS,
+	"message_id",
+	"messageId"
+];
+const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
+const HOST_TIME_FIELDS = [
+	"timestamp",
+	"ts",
+	"created_at",
+	"createdAt",
+	"event_time"
+];
+function stableStringify(value) {
+	if (value === void 0) return "null";
+	if (value === null || typeof value !== "object") {
+		const encoded = JSON.stringify(value);
+		return encoded === void 0 ? "null" : encoded;
+	}
+	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+	const obj = value;
+	return `{${Object.keys(obj).filter((k) => obj[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
+}
+function hostScalar(host, fields) {
+	for (const field of fields) {
+		const v = host[field];
+		if (typeof v === "string" && v.trim()) return v.trim();
+		if (typeof v === "number" && Number.isFinite(v)) return String(v);
+	}
+}
+function digest(parts) {
+	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+}
+function promptText(host) {
+	const prompt = host["prompt"] ?? host["userPrompt"];
+	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
+}
+function hasHostIdentity(host) {
+	const source = host && typeof host === "object" ? host : {};
+	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
+}
+function deriveEventId(hookType, sessionId, host, content) {
+	const source = host && typeof host === "object" ? host : {};
+	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
+	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
+	if (hostId) return `evh_${digest([
+		"host",
+		sessionId,
+		hookType,
+		hostId
+	])}`;
+	if (promptId) return `evm_${digest([
+		"prompt",
+		sessionId,
+		promptId,
+		promptText(source)
+	])}`;
+	return `evc_${digest([
+		"content",
+		sessionId,
+		hookType,
+		hostScalar(source, HOST_TIME_FIELDS) ?? "",
+		stableStringify(content)
+	])}`;
 }
 //#endregion
 //#region src/functions/privacy.ts
@@ -778,9 +830,16 @@ function claimBytes(paths) {
 	return listClaims(paths).reduce((n, c) => n + c.bytes, 0);
 }
 const drainingClaims = /* @__PURE__ */ new Map();
-function retainedClaimBytes(paths) {
+function retentionBudget(paths, maxBytes) {
 	const draining = drainingClaims.get(paths.file);
-	return listClaims(paths).reduce((n, c) => draining?.has(c.file) ? n : n + c.bytes, 0);
+	let available = maxBytes - fileSize(paths.file) - sentBytes(paths);
+	let claimed = 0;
+	for (const claim of listClaims(paths)) if (draining?.has(claim.file)) claimed += claim.bytes;
+	else available -= claim.bytes;
+	return {
+		available,
+		claimed
+	};
 }
 function heldBytes(paths) {
 	return fileSize(paths.file) + sentBytes(paths) + claimBytes(paths);
@@ -806,6 +865,25 @@ function parseSentMark(body) {
 		durableAfterMs: Math.min(Math.ceil(after), MAX_DURABLE_AFTER_MS)
 	};
 }
+function recoveryCopy(eventId, body, now, maxRecordBytes, imageFallback) {
+	const record = {
+		v: 1,
+		eventId,
+		spooledAt: new Date(now).toISOString(),
+		reason: "sent",
+		attempts: 0,
+		body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true })
+	};
+	let compact = JSON.stringify(record) + "\n";
+	if (imageFallback && Buffer.byteLength(compact) > maxRecordBytes) {
+		record.body = imageFallback(record.body);
+		compact = JSON.stringify(record) + "\n";
+	}
+	return Buffer.byteLength(compact) <= maxRecordBytes ? {
+		record,
+		compact
+	} : null;
+}
 function retainSentOutcome(url, eventId, body, mark, options = {}) {
 	const policy = options.policy ?? spoolPolicy();
 	if (!policy.enabled || !BOOT_ID_RE.test(mark.bootId)) return "skipped";
@@ -813,26 +891,18 @@ function retainSentOutcome(url, eventId, body, mark, options = {}) {
 	const now = options.now ?? Date.now();
 	try {
 		ensureDir(paths.dir);
-		const record = {
-			v: 1,
-			eventId,
-			spooledAt: new Date(now).toISOString(),
-			reason: "sent",
-			attempts: 0,
-			body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true }),
-			bootId: mark.bootId
-		};
-		let line = JSON.stringify(record) + "\n";
-		if (Buffer.byteLength(line) > policy.maxRecordBytes) {
-			record.body = withoutImage(record.body);
-			line = JSON.stringify(record) + "\n";
-		}
-		const bytes = Buffer.byteLength(line);
-		if (bytes > policy.maxRecordBytes) return "skipped";
+		const copy = recoveryCopy(eventId, body, now, policy.maxRecordBytes, withoutImage);
+		if (!copy) return "skipped";
 		const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
 		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}.jsonl`);
+		const full = JSON.stringify({
+			...copy.record,
+			bootId: mark.bootId
+		}) + "\n";
 		return withLock(paths.lock, () => {
-			if (fileSize(paths.file) + sentBytes(paths) + retainedClaimBytes(paths) + bytes > policy.maxBytes) return "failed";
+			const { available, claimed } = retentionBudget(paths, policy.maxBytes);
+			const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, available - claimed) ? full : copy.compact;
+			if (Buffer.byteLength(line) > available) return "failed";
 			const fd = openSync(file, "a", 384);
 			try {
 				writeSync(fd, line);
@@ -955,6 +1025,13 @@ async function drainSpool(url, send, options = {}) {
 			dir: paths.dir,
 			policy
 		});
+		else if (options.readCaptureStatus && policy.enabled && listSent(paths).length) {
+			const mark = parseSentMark((await options.readCaptureStatus())?.capture?.durability);
+			if (mark) reconcileSent(url, mark.bootId, {
+				dir: paths.dir,
+				policy
+			});
+		}
 		const files = claimFiles(paths);
 		if (files.length === 0) return {
 			...result,
@@ -993,10 +1070,13 @@ async function drainSpool(url, send, options = {}) {
 				leftover.push(rec);
 				continue;
 			}
-			processed++;
 			let outcome;
 			try {
-				outcome = await send(rec);
+				if (policy.enabled && !recoveryCopy(rec.eventId, rec.body, now, policy.maxRecordBytes)) outcome = "deferred";
+				else {
+					processed++;
+					outcome = await send(rec);
+				}
 			} catch (err) {
 				outcome = "retry";
 				result.error = err instanceof Error ? err.message : String(err);

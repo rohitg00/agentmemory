@@ -54,6 +54,9 @@ describe("client secret resolution", () => {
     process.env.HOME = home;
     process.env.USERPROFILE = home;
     delete process.env[KEY];
+    vi.stubEnv("AGENTMEMORY_URL", undefined);
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", undefined);
+    vi.stubEnv("AGENTMEMORY_CREDENTIAL_MODE", undefined);
     mkdirSync(join(home, ".agentmemory"), { recursive: true });
   });
 
@@ -65,6 +68,7 @@ describe("client secret resolution", () => {
     else process.env[KEY] = saved.value;
     rmSync(home, { recursive: true, force: true });
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.resetModules();
   });
 
@@ -113,6 +117,143 @@ describe("client secret resolution", () => {
     await hooks.event?.({ event: { type: "session.status", properties: { sessionID: "ses_x", status: { type: "busy" } } } } as never);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen[0]?.Authorization).toBe("Bearer from-env-file");
+  });
+
+  async function captureOpenCode() {
+    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetch);
+    const { AgentmemoryCapturePlugin } = await import("../plugin/opencode/agentmemory-capture.ts");
+    const hooks = await AgentmemoryCapturePlugin({ worktree: home } as never);
+    const start = (id: string) => hooks.event?.({
+      event: { type: "session.created", properties: { info: { id } } },
+    } as never);
+    return { fetch, start, hooks };
+  }
+
+  it("OpenCode discards cached context from a previous daemon before the first prompt", async () => {
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4211\n");
+    const { fetch, start, hooks } = await captureOpenCode();
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ context: "old context" }) });
+    await start("moving");
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4212\n");
+    fetch.mockResolvedValue({ ok: true, json: async () => ({ context: "new context" }) });
+    const output = { system: [] as string[] };
+    await hooks["experimental.chat.system.transform"]?.({ sessionID: "moving" } as never, output);
+    expect(output.system).toContain("new context");
+    expect(output.system).not.toContain("old context");
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4212/agentmemory/context");
+  });
+
+  it("keeps file enrichment scoped to the OpenCode session project", async () => {
+    vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "current-repo");
+    const { fetch, start, hooks } = await captureOpenCode();
+    await start("files");
+    await hooks.event?.({ event: { type: "file.edited", properties: { sessionID: "files", file: "index.ts" } } } as never);
+    await hooks["experimental.chat.system.transform"]?.({ sessionID: "files" } as never, { system: [] });
+    const [url, init] = fetch.mock.calls.at(-1)!;
+    expect(url).toMatch(/\/enrich$/);
+    expect(JSON.parse(init.body)).toMatchObject({ project: "current-repo", files: ["index.ts"] });
+  });
+
+  it("OpenCode ignores an in-flight context response after the endpoint changes", async () => {
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4211\n");
+    const { fetch, start, hooks } = await captureOpenCode();
+    await start("in-flight");
+    fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => {
+        writeSecrets("AGENTMEMORY_URL=http://localhost:4212\n");
+        return { context: "previous daemon" };
+      },
+    });
+    const output = { system: [] as string[] };
+    await hooks["experimental.chat.system.transform"]?.({ sessionID: "in-flight" } as never, output);
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4211/agentmemory/context");
+    expect(output.system).not.toContain("previous daemon");
+    fetch.mockResolvedValue({ ok: true, json: async () => ({ context: "current daemon" }) });
+    const next = { system: [] as string[] };
+    await hooks["experimental.chat.system.transform"]?.({ sessionID: "in-flight" } as never, next);
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4212/agentmemory/context");
+    expect(next.system).toEqual(["current daemon"]);
+  });
+
+  it.each(["inherited", ""])("OpenCode keeps unpaired credentials off a discovered port (%s)", async (secret) => {
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4211\n");
+    vi.stubEnv("AGENTMEMORY_SECRET", secret);
+    const { fetch, start } = await captureOpenCode();
+    await start("discovery");
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBeUndefined();
+  });
+
+  it("OpenCode pairs the generated secret with the live Compose endpoint only", async () => {
+    writeSecrets("AGENTMEMORY_URL=http://127.0.0.1:4211\n");
+    writeFileSync(join(home, ".agentmemory", "engine-state.json"), JSON.stringify({
+      kind: "compose", restPort: 4211, namespace: "agentmemory-4211", composePid: process.pid,
+    }));
+    vi.stubEnv("AGENTMEMORY_SECRET", "inherited");
+    const { fetch, start } = await captureOpenCode();
+    await start("active");
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBe("Bearer generated-secret");
+    writeSecrets("AGENTMEMORY_URL=http://[::1]:4211\n");
+    await start("other");
+    expect(fetch.mock.calls.at(-1)?.[1].headers.Authorization).toBeUndefined();
+  });
+
+  it("keeps OpenCode writes on the session daemon and skips maintenance after a switch", async () => {
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4211\nAGENTMEMORY_SECRET=first\n");
+    const { fetch, start, hooks } = await captureOpenCode();
+    await start("active");
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4212\nAGENTMEMORY_SECRET=second\n");
+    await hooks.event?.({ event: { type: "session.status", properties: {
+      sessionID: "active", status: { type: "idle" },
+    } } } as never);
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, ended: true }) });
+    await hooks.event?.({ event: { type: "session.deleted", properties: { sessionID: "active" } } } as never);
+    expect(fetch.mock.calls.map(([url, init]) => [url, init.headers.Authorization])).toEqual(
+      ["session/start", "summarize", "observe", "session/end"].map(path =>
+        ["http://localhost:4211/agentmemory/" + path, "Bearer first"]),
+    );
+    await start("new");
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4212/agentmemory/session/start");
+  });
+
+  it("does not run maintenance when a session was not finalized", async () => {
+    const { fetch, start, hooks } = await captureOpenCode();
+    await start("missing");
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, ended: false, reason: "not_found" }) });
+    await hooks.event?.({ event: { type: "session.deleted", properties: { sessionID: "missing" } } } as never);
+    expect(fetch.mock.calls.at(-1)?.[0]).toMatch(/session\/end$/);
+  });
+
+  it("OpenCode reads the configured loopback URL and secret together, including after rotation", async () => {
+    const file = join(home, "agentmemory.env");
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", file);
+    writeFileSync(file, 'export AGENTMEMORY_URL="http://127.0.0.1:5011/"\nAGENTMEMORY_SECRET=first\n');
+    const { fetch, start } = await captureOpenCode();
+    await start("first");
+    writeFileSync(file, "AGENTMEMORY_URL=http://localhost:5012\nAGENTMEMORY_SECRET=second\n");
+    await start("second");
+    const starts = fetch.mock.calls.filter(([url]) => url.endsWith("/session/start"));
+    expect(starts.map(([url, init]) => [url, init.headers.Authorization])).toEqual([
+      ["http://127.0.0.1:5011/agentmemory/session/start", "Bearer first"],
+      ["http://localhost:5012/agentmemory/session/start", "Bearer second"],
+    ]);
+  });
+
+  it("OpenCode does not forward a file secret when the host overrides the port", async () => {
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4200\nAGENTMEMORY_SECRET=other-port\n");
+    vi.stubEnv("AGENTMEMORY_URL", LOCAL);
+    const { fetch, start } = await captureOpenCode();
+    await start("override");
+    expect(fetch.mock.calls[0][0]).toBe(LOCAL + "/agentmemory/session/start");
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBe("Bearer generated-secret");
+  });
+
+  it("OpenCode does not discover remote servers from the env file", async () => {
+    writeSecrets("AGENTMEMORY_URL=https://memory.example.org\nAGENTMEMORY_SECRET=private\n");
+    const { fetch, start } = await captureOpenCode();
+    await start("remote");
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.skipIf(!python)("hermes fails closed when scoped credential access is unavailable", () => {

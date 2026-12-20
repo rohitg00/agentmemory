@@ -27,9 +27,6 @@ const CODEX_HOOKS = join(CODEX_DIR, "hooks.json");
 const TOML_BLOCK = `[mcp_servers.agentmemory]
 command = ${JSON.stringify(AGENTMEMORY_MCP_BLOCK.command)}
 args = [${AGENTMEMORY_MCP_BLOCK.args.map((arg) => JSON.stringify(arg)).join(", ")}]
-
-[mcp_servers.agentmemory.env]
-AGENTMEMORY_URL = "http://localhost:3111"
 `;
 
 const SECTION_HEADER = "[mcp_servers.agentmemory]";
