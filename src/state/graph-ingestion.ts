@@ -55,6 +55,16 @@ function bounded<T extends GraphNode | GraphEdge>(record: T, localExtraction: bo
   return row;
 }
 
+// A retry can deliver the same row with previously quarantined sources.
+// Keep equal-timestamp LWW ties closed to payload edits and local proof loss.
+function addsSources(old: GraphNode | GraphEdge, incoming: GraphNode | GraphEdge) {
+  const row = bounded(incoming, false);
+  const ids = old.sourceObservationIds ?? [];
+  return row.sourceObservationIds.length > ids.length
+    && ids.every(id => row.sourceObservationIds.includes(id))
+    && stableStringify({ ...row, sourceObservationIds: ids }) === stableStringify(old);
+}
+
 function changeCount(counts: Record<string, number>, type: string, amount: number): void {
   const next = Math.max(0, (Object.hasOwn(counts, type) ? counts[type] : 0) + amount);
   if (next) Object.defineProperty(counts, type, { value: next, writable: true, enumerable: true, configurable: true });
@@ -142,7 +152,9 @@ export async function persistGraphRecords(
           const keyFor = item.edge ? (r: GraphNode | GraphEdge) => edgeKey(r as GraphEdge) : (r: GraphNode | GraphEdge) => nodeKey(r as GraphNode);
           const old = await get<GraphNode | GraphEdge>(scope, incoming.id);
           const oldTs = item.edge ? old?.createdAt : (old as GraphNode)?.updatedAt || old?.createdAt;
-          if ((mode === "skip" && old) || (mode === "lww" && old && Date.parse(oldTs ?? "") >= Date.parse(timestamp))) {
+          const priorTime = mode === "lww" && old ? Date.parse(oldTs ?? "") : NaN;
+          if ((mode === "skip" && old) || (mode === "lww" && old &&
+              (priorTime > Date.parse(timestamp) || (priorTime === Date.parse(timestamp) && !addsSources(old, incoming))))) {
             result[`${count}Skipped`] += 1;
             continue;
           }
