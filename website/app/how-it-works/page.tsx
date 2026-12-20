@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Nav } from "@/components/site/Nav";
 import { GuideHeader } from "@/components/site/GuideHeader";
+import { CircuitBoard } from "@/components/site/CircuitBoard";
+import { MemoryFlow } from "@/components/site/MemoryFlow";
 import { Layers } from "@/components/site/Layers";
 import { Runtime } from "@/components/site/Runtime";
 import { ContextFunnel } from "@/components/site/ContextFunnel";
@@ -25,6 +27,7 @@ export default function Page() {
       <main id="top">
         <GuideHeader
           eyebrow="How it works"
+          figure={<MemoryFlow><CircuitBoard /></MemoryFlow>}
           title="How memory reaches your next session"
           lede="Follow a tool call from capture to storage, then see how AgentMemory picks which details to return when space is tight."
         >
