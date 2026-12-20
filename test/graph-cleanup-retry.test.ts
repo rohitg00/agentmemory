@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { detachForgottenSources } from "../src/functions/graph.js";
+import { detachForgottenSources, persistGraphDelta } from "../src/functions/graph.js";
 import { persistGraphRecords } from "../src/state/graph-ingestion.js";
 import type { StateKV } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
@@ -14,6 +14,34 @@ const node = (id: string): GraphNode => ({ ...proof, id, name: id, type: "concep
 const edge: GraphEdge = {
   ...proof, id: "xy", sourceNodeId: "x", targetNodeId: "y", type: "uses", weight: 1,
 };
+
+it("reactivates native membership and degrees without truncating the predecessor on retry", async () => {
+  const kv = mockKV() as unknown as StateKV;
+  const ids = Array.from({ length: 40 }, (_, i) => "live-" + i);
+  const predecessor = { ...edge, id: "previous", isLatest: false, supersededBy: edge.id,
+    sourceObservationIds: ["a", ...ids], sourceIdsComplete: false };
+  await persistGraphRecords(kv, [node("x"), node("y")], [predecessor, edge], { localExtraction: true });
+  await kv.set(KV.graphEdges, predecessor.id, predecessor);
+  const del = kv.delete.bind(kv);
+  kv.delete = async (scope, key) => {
+    if (scope === KV.graphEdges) throw Error("interrupted successor removal");
+    return del(scope, key);
+  };
+  const clean = () => detachForgottenSources(kv, new Set(["a"]), "s");
+  await expect(clean()).rejects.toThrow("interrupted successor removal");
+  kv.delete = del;
+  await clean();
+  const key = "x|y|uses";
+  expect(await kv.get(KV.graphEdgeKey, key)).toBe(predecessor.id);
+  for (const id of ["x", "y"]) {
+    expect(await kv.get(KV.graphNodeDegree, id)).toBe(1);
+    expect(await kv.get(KV.graphMembership, JSON.stringify(["adjacency", id]))).toEqual({ ids: [predecessor.id] });
+  }
+  expect(await kv.get(KV.graphEdges, predecessor.id)).toMatchObject({ isLatest: true, sourceObservationIds: ids });
+  expect(await persistGraphDelta(kv, [], [{ ...edge, id: "another", sourceObservationIds: ["b"] }]))
+    .toMatchObject({ newEdgeCount: 0 });
+  expect(await kv.get(KV.graphEdges, "another")).toBeNull();
+});
 
 it("physically removes verified stale rows after an interrupted cleanup without trusting imports", async () => {
   const kv = mockKV() as unknown as StateKV;

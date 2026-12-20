@@ -393,6 +393,32 @@ describe("selective mem::forget", () => {
     }
   });
 
+  it.each(["merge", "skip", "replace", "stale", "reset", "missing"])(
+    "checks surviving canonical endpoints when a forgotten node is filtered (%s)", async mode => {
+      const { kv, sdk, forget } = await fixture();
+      registerExportImportFunction(sdk as never, kv);
+      await forget("a");
+      if (mode !== "missing") await kv.set(KV.graphNodes, "x", { ...node("x", "b"), stale: mode === "stale" });
+      if (mode === "reset") {
+        await persistGraphDelta(kv, [node("prior", "b")], []);
+        const snapshot = await kv.get<object>(KV.graphSnapshot, "current");
+        await kv.set(KV.graphSnapshot, "current", { ...snapshot, resetAt: "2999-01-01T00:00:00Z" });
+      }
+      const strategy = mode === "replace" || mode === "skip" ? mode : "merge";
+      const result = await sdk.trigger("mem::import", { strategy, exportData: {
+        version: "0.3.0", exportedAt: createdAt, sessions: [], observations: {}, memories: [], summaries: [],
+        graphNodes: [node("x", "a"), node("y", "b")], graphEdges: [edge("xy", "y", "b")],
+      } });
+      expect(result).toMatchObject({ success: true });
+      const current = await pinGraphState(kv);
+      const stored = await current.get(KV.graphEdges, "xy");
+      if (mode === "merge" || mode === "skip") {
+        expect(stored).toMatchObject({ sourceObservationIds: ["b"] });
+        expect(await current.get(KV.graphNodes, "x")).toMatchObject({ sourceObservationIds: ["b"] });
+      } else expect(stored).toBeNull();
+    },
+  );
+
   it("filters forgotten sources from a graph-only import while retaining independent evidence", async () => {
     const { kv, forget, sdk } = await fixture();
     registerExportImportFunction(sdk as never, kv);

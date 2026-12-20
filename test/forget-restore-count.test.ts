@@ -15,6 +15,54 @@ vi.mock("node:child_process", async importOriginal => ({
     cb(null, { stdout: archive(), stderr: "" }),
 }));
 
+it("recounts imports after preflight cleared an unrelated pending forget", async () => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerExportImportFunction(sdk as never, kv);
+  await kv.set(KV.sessions, "s", { id: "s", observationCount: 2 });
+  await kv.set(KV.observations("s"), "b", { id: "b", sessionId: "s" });
+  await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"], versions: { a: observationVersion({ id: "a" }) } });
+  const result = await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+    version: "0.3.0", exportedAt: new Date().toISOString(), sessions: [], memories: [], summaries: [],
+    observations: { s: [{ id: "c" }] },
+  } });
+  expect(result).toMatchObject({ success: true });
+  expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+  expect(await kv.list(KV.observations("s"))).toHaveLength(2);
+  expect(await kv.get(KV.sessions, "s")).toMatchObject({ observationCount: 2 });
+});
+
+it("serializes competing import ownership claims across snapshot preflight and writes", async () => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerSnapshotFunction(sdk as never, kv, "unused");
+  registerExportImportFunction(sdk as never, kv);
+  let entered!: () => void, release!: () => void;
+  const paused = new Promise<void>(resolve => { entered = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  const set = kv.set.bind(kv);
+  kv.set = async (scope, key, value) => {
+    if (scope === KV.sessions && key === "s") { entered(); await resume; }
+    return set(scope, key, value);
+  };
+  archive.mockReturnValueOnce(JSON.stringify({ sessions: [{ id: "s" }], observations: { s: [{ id: "a" }] } }));
+  const snapshot = sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+  await paused;
+  const competing = sdk.trigger("mem::import", { strategy: "merge", exportData: {
+    version: "0.3.0", exportedAt: new Date().toISOString(), sessions: [{ id: "t" }], memories: [], summaries: [],
+    observations: { t: [{ id: "a" }] },
+  } });
+  // Let the competing operation run through the in-memory KV's microtask queue.
+  await new Promise<void>(resolve => setImmediate(resolve));
+  release();
+  const [first, second] = await Promise.all([snapshot, competing]);
+  expect(first).toMatchObject({ success: true });
+  expect(second).toMatchObject({ success: false });
+  expect(await kv.get(KV.observations("s"), "a")).toMatchObject({ sessionId: "s" });
+  expect(await kv.get(KV.sessions, "t")).toBeNull();
+  expect(await kv.get(KV.observations("t"), "a")).toBeNull();
+});
+
 it("recounts a recovered snapshot and detaches legacy evidence before reusing an ID", async () => {
   const sdk = mockSdk({ looseTrigger: true });
   const kv = mockKV() as unknown as StateKV;
