@@ -356,3 +356,31 @@ it("recognizes published procedures after a store reorders object keys", async (
   await run();
   expect(summarize).toHaveBeenCalledOnce();
 });
+
+it.each([
+  { patterns: 6, observations: 8 },
+  { patterns: 22, observations: 0 },
+  { patterns: 80, observations: 0 },
+])("keeps ranking stable when a project with $patterns patterns shrinks past the source budget", async ({ patterns, observations }) => {
+  const { kv, run, procedures } = await fixture();
+  const ids = Array.from({ length: patterns }, (_, i) => String(i));
+  await kv.delete(KV.memories, "a");
+  await kv.delete(KV.memories, "b");
+  const sourceObservationIds = Array.from({ length: observations }, (_, i) => "obs" + i);
+  for (const id of ids) await kv.set(KV.memories, id, { ...pattern(id), sourceObservationIds });
+  await run();
+  const [first] = await procedures();
+  for (const id of ["0", "1"]) {
+    await kv.delete(KV.memories, id);
+    await run();
+    await run();
+    expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5, updatedAt: first.updatedAt }]);
+  }
+  await kv.set(KV.memories, "2", { ...pattern("2"), sourceObservationIds, content: "different workflow" });
+  await run();
+  await run();
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+  await kv.set(KV.memories, "new", pattern("new"));
+  await run();
+  expect(await procedures()).toMatchObject([{ frequency: 3, strength: 0.7 }]);
+});

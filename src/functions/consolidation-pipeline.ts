@@ -10,6 +10,7 @@ import { KV, fingerprintId, generateId, jaccardSimilarity } from "../state/schem
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { stableStringify } from "../capture/event-id.js";
 import {
   SEMANTIC_MERGE_SYSTEM,
   buildSemanticMergePrompt,
@@ -143,10 +144,8 @@ interface ProceduralRun {
 }
 
 function procedureDigest(rows: ProceduralMemory[]): string {
-  // Storage may reorder object keys. Only ordered fields participate in the receipt.
-  return fingerprintId("procedures", JSON.stringify(rows.map(p =>
-    [p.id, p.name, p.triggerCondition, p.steps,
-      p.patternEvidence?.batches, p.patternEvidence?.projects, p.patternEvidence?.sources],
+  return fingerprintId("procedures", stableStringify(rows.map(p =>
+    [p.id, p.name, p.triggerCondition, p.steps, p.patternEvidence],
   )));
 }
 
@@ -166,6 +165,7 @@ async function recurringPatterns(kv: StateKV, project?: string) {
 }
 
 type PatternEvidence = NonNullable<ProceduralMemory["patternEvidence"]>;
+type ProjectEvidence = PatternEvidence["projects"][number];
 type RecurringPatterns = Awaited<ReturnType<typeof recurringPatterns>>;
 
 function groupEvidence(patterns: RecurringPatterns) {
@@ -179,9 +179,15 @@ function groupEvidence(patterns: RecurringPatterns) {
   // Prefer complete small projects. A partial list of sources cannot prove coverage.
   let remaining = RECENT_SOURCE_LIMIT;
   return [...groups.values()].sort((a, b) => a.length - b.length).map(rows => {
-    const digest = fingerprintId("patterns", JSON.stringify(rows));
     const size = rows.reduce((n, p) => n + 1 + p.sessionIds.length + p.observationIds.length, 0);
-    if (size > remaining) return { digest };
+    const project: ProjectEvidence = {
+      scope: fingerprintId("scope", JSON.stringify(rows[0].project ?? null)),
+      digest: fingerprintId("patterns", JSON.stringify(rows)),
+      patterns: rows.length, sources: size,
+      frequency: rows.reduce((n, p) => n + p.frequency, 0),
+      complete: size <= remaining,
+    };
+    if (!project.complete) return { project };
     remaining -= size;
     const sources = new Map<string, number>();
     for (const { id, project, agentId, content, frequency, sessionIds, observationIds } of rows) {
@@ -190,18 +196,31 @@ function groupEvidence(patterns: RecurringPatterns) {
       for (const session of sessionIds) sources.set(fingerprintId("session", key + session), 1);
       for (const obs of observationIds) sources.set(fingerprintId("observation", key + obs), 1);
     }
-    return { digest, sources };
+    return { project, sources };
   });
+}
+
+function lostSupport(previous: ProjectEvidence, current: ProjectEvidence) {
+  // Without a complete source list, a smaller input alone cannot justify a ranking boost.
+  return (!previous.complete || !current.complete) &&
+    current.patterns <= previous.patterns && current.sources <= previous.sources && current.frequency <= previous.frequency &&
+    (current.patterns < previous.patterns || current.sources < previous.sources || current.frequency < previous.frequency);
 }
 
 function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>, prior?: PatternEvidence) {
   const batches = Array.isArray(prior?.batches) ? prior.batches : [];
-  const projects = Array.isArray(prior?.projects) ? prior.projects : [];
+  const projects = Array.isArray(prior?.projects) ? prior.projects.filter(p => typeof p?.digest === "string") : [];
   const previous = new Map(Array.isArray(prior?.sources) ? prior.sources.filter(Array.isArray) : []);
-  const known = new Set([...batches, ...projects]);
-  if (known.has(batch) || groups.every(({ digest, sources }) =>
-    known.has(digest) || (sources && [...sources].every(([id, count]) => (previous.get(id) ?? 0) >= count)),
-  )) return;
+  const known = new Set([...batches, ...projects.map(p => p.digest)]);
+  if (known.has(batch)) return;
+  const changed = groups.filter(({ project, sources }) =>
+    !known.has(project.digest) && !(sources && [...sources].every(([id, count]) => (previous.get(id) ?? 0) >= count)),
+  );
+  if (!changed.length) return;
+  const reinforce = changed.some(({ project }) => {
+    const last = projects.find(p => p.scope === project.scope);
+    return !last || !lostSupport(last, project);
+  });
 
   // Keep whole batches separately so one large extraction cannot evict every prior run.
   const support = new Map<string, number>();
@@ -212,11 +231,14 @@ function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>, p
     if (support.size >= RECENT_SOURCE_LIMIT) break;
     if (!support.has(id)) support.set(id, count);
   }
-  return {
+  const current = groups.map(g => g.project);
+  const digests = new Set(current.map(p => p.digest));
+  const patternEvidence: PatternEvidence = {
     batches: [batch, ...batches].slice(0, 8),
-    projects: [...new Set([...groups.map(g => g.digest), ...projects])].slice(0, 32),
+    projects: [...current, ...projects.filter(p => !digests.has(p.digest))].slice(0, 32),
     sources: [...support],
   };
+  return { patternEvidence, reinforce };
 }
 
 function procedureKey(name: string, trigger: string, steps: string[]): string {
@@ -285,16 +307,19 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
     const key = procedureKey(name, trigger, steps);
     if (published.has(key)) continue;
     const prior = byWorkflow.get(key);
-    const patternEvidence = nextEvidence(evidence, groups, prior?.patternEvidence);
-    if (prior && !patternEvidence) {
-      published.set(key, prior);
+    const change = nextEvidence(evidence, groups, prior?.patternEvidence);
+    if (!change) {
+      if (prior) published.set(key, prior);
       continue;
     }
+    const { patternEvidence, reinforce } = change;
     if (prior) {
       const updated = {
         ...prior, patternEvidence,
-        frequency: prior.frequency + 1,
-        strength: Math.min(1, prior.strength + 0.1), updatedAt: now,
+        ...(reinforce && {
+          frequency: prior.frequency + 1,
+          strength: Math.min(1, prior.strength + 0.1), updatedAt: now,
+        }),
       };
       await kv.set(KV.procedural, prior.id, updated);
       published.set(key, updated);

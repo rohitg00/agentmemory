@@ -667,7 +667,14 @@ export interface ProceduralMemory {
   frequency: number;
   patternEvidence?: {
     batches: string[];
-    projects: string[];
+    projects: {
+      scope: string;
+      digest: string;
+      patterns: number;
+      sources: number;
+      frequency: number;
+      complete: boolean;
+    }[];
     sources: [string, number][];
   };
   sourceSessionIds: string[];
