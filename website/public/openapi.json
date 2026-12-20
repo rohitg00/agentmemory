@@ -2382,6 +2382,7 @@
                   "budget": {
                     "type": "integer"
                   },
+                  "contextScope": {},
                   "project": {
                     "type": "string"
                   },
@@ -10223,6 +10224,7 @@
                   "agentId": {
                     "type": "string"
                   },
+                  "contextScope": {},
                   "cwd": {
                     "type": "string"
                   },

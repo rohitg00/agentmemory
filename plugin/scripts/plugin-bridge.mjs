@@ -1,9 +1,111 @@
 import { pathToFileURL } from "node:url";
-import { readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir, platform } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 //#region src/version.ts
 const VERSION = "0.9.38";
+//#endregion
+//#region src/cli-data-dir.ts
+function argValue(args, name) {
+	const equals = `${name}=`;
+	const inline = args.find((arg) => arg.startsWith(equals));
+	if (inline) return inline.slice(equals.length);
+	const idx = args.indexOf(name);
+	if (idx !== -1) return args[idx + 1];
+}
+function expandHome(pathValue, home) {
+	if (pathValue === "~") return home;
+	if (pathValue.startsWith("~/") || pathValue.startsWith("~\\")) return join(home, pathValue.slice(2));
+	return pathValue;
+}
+function isFullyQualifiedWindowsPath(pathValue) {
+	return /^[A-Za-z]:[\\/]/.test(pathValue) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(pathValue);
+}
+function absoluteDataDir(pathValue, cwd, home) {
+	const expanded = expandHome(pathValue, home);
+	if (platform() === "win32") return resolve(cwd, expanded);
+	return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
+}
+function platformDefaultDataDir(env, home, nodePlatform, useXdg = true) {
+	if (nodePlatform === "darwin") return join(home, "Library", "Application Support", "agentmemory");
+	if (nodePlatform === "win32") {
+		const appData = env["APPDATA"];
+		return appData && isFullyQualifiedWindowsPath(appData) ? join(appData, "agentmemory") : join(home, ".agentmemory");
+	}
+	const xdgDataHome = env["XDG_DATA_HOME"];
+	if (useXdg && xdgDataHome && isAbsolute(xdgDataHome)) return join(xdgDataHome, "agentmemory");
+	return join(home, ".local", "share", "agentmemory");
+}
+function nearestGitParent(pathValue) {
+	let current = pathValue;
+	while (true) {
+		if (existsSync(join(current, ".git"))) return current;
+		const parent = dirname(current);
+		if (parent === current) return void 0;
+		current = parent;
+	}
+}
+function isWithin(parent, child) {
+	const pathFromParent = relative(parent, child);
+	return pathFromParent === "" || pathFromParent !== ".." && !pathFromParent.startsWith(`..${sep}`) && !isAbsolute(pathFromParent);
+}
+const POPULATED_SCOPE_FILES = ["mem%3Asessions.bin", "mem%3Amemories.bin"];
+function hasLegacyStore(dir) {
+	return existsSync(join(dir, "state_store.db")) || existsSync(join(dir, "iii-config.yaml"));
+}
+function hasPopulatedStore(dir) {
+	return POPULATED_SCOPE_FILES.some((name) => {
+		try {
+			return statSync(join(dir, "state_store.db", name)).size > 0;
+		} catch {
+			return false;
+		}
+	});
+}
+function resolveDataDir(options = {}) {
+	const args = options.args ?? process.argv.slice(2);
+	const env = options.env ?? process.env;
+	const cwd = options.cwd ?? process.cwd();
+	const home = options.home ?? homedir();
+	const nodePlatform = options.platform ?? platform();
+	const parsedInstance = parseInt(argValue(args, "--instance") ?? "0", 10);
+	const instance = parsedInstance > 0 && parsedInstance <= 50 ? parsedInstance : 0;
+	const forInstance = (dataDir) => instance ? join(dataDir, `instance-${instance}`) : dataDir;
+	const flagValue = argValue(args, "--data-dir");
+	if (flagValue) return {
+		dataDir: forInstance(absoluteDataDir(flagValue, cwd, home)),
+		source: "flag"
+	};
+	const envValue = env["AGENTMEMORY_DATA_DIR"];
+	if (envValue) return {
+		dataDir: forInstance(absoluteDataDir(envValue, cwd, home)),
+		source: "env"
+	};
+	const defaultDir = platformDefaultDataDir(env, home, nodePlatform);
+	let defaultResolution = {
+		dataDir: forInstance(defaultDir),
+		source: "default"
+	};
+	const gitParent = nearestGitParent(cwd);
+	if (gitParent && isWithin(gitParent, defaultDir)) {
+		const relocated = platformDefaultDataDir(env, home, nodePlatform, false);
+		if (relocated !== defaultDir) defaultResolution = {
+			dataDir: forInstance(relocated),
+			source: "default",
+			relocatedFrom: defaultDir
+		};
+	}
+	const legacyDir = resolve(cwd, "data");
+	if (options.adoptLegacy === false || instance !== 0 || !hasLegacyStore(legacyDir)) return defaultResolution;
+	if (hasPopulatedStore(defaultResolution.dataDir)) return {
+		...defaultResolution,
+		ignoredLegacy: legacyDir
+	};
+	return {
+		dataDir: legacyDir,
+		source: "legacy"
+	};
+}
 //#endregion
 //#region src/secret-store.ts
 const SECRET_KEY = "AGENTMEMORY_SECRET";
@@ -29,14 +131,15 @@ function unquote(value) {
 	const hash = value.indexOf(" #");
 	return hash === -1 ? value : value.slice(0, hash).trim();
 }
-function readEnvFileValue(name) {
-	let content;
+function readEnvFile(path = process.env["AGENTMEMORY_ENV_FILE"]) {
 	try {
-		content = readFileSync(process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env"), "utf-8");
+		const content = readFileSync(path || join(homedir(), ".agentmemory", ".env"), "utf-8");
+		return typeof content === "string" ? content : "";
 	} catch {
 		return "";
 	}
-	if (typeof content !== "string") return "";
+}
+function readEnvFileValue(name, content = readEnvFile()) {
 	let found = "";
 	for (const line of content.split("\n")) {
 		const trimmed = line.trim();
@@ -47,6 +150,13 @@ function readEnvFileValue(name) {
 		found = unquote(trimmed.slice(eq + 1).trim());
 	}
 	return found;
+}
+function readClientFileSettings(path) {
+	const content = readEnvFile(path);
+	return {
+		url: usable(readEnvFileValue("AGENTMEMORY_URL", content)),
+		secret: usable(readEnvFileValue(SECRET_KEY, content))
+	};
 }
 function readEnvFileSecret() {
 	return usable(readEnvFileValue(SECRET_KEY));
@@ -102,20 +212,50 @@ var InsecureSecretTransportError = class extends Error {
 		this.name = "InsecureSecretTransportError";
 	}
 };
-function resolveClientSecret(baseUrl, env = process.env) {
+function localEndpoint(url) {
+	if (!url || !isLoopbackUrl(url)) return "";
+	return new URL(url).href.replace(/\/+$/, "");
+}
+function resolveClientSecret(baseUrl, env = process.env, file) {
 	if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
 	const fromEnv = usable(env[SECRET_KEY]);
 	if (fromEnv) return fromEnv;
 	if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
 	if (!isLoopbackUrl(baseUrl)) return "";
+	if (file) return (!file.url || localEndpoint(file.url) === localEndpoint(baseUrl)) && file.secret || readStoredSecret(env);
 	return readEnvFileSecret() || readStoredSecret(env);
 }
 function canonicalSecretPath() {
 	return join(homedir(), ".agentmemory", "secret");
 }
+function managedDaemonSecret(url) {
+	const restPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)\/*$/i.exec(url)?.[1]);
+	if (!restPort || restPort > 65535) return "";
+	const dirs = [join(homedir(), ".agentmemory")];
+	const instance = (restPort - 3111) / 100;
+	if (Number.isInteger(instance) && instance >= 1 && instance <= 50) {
+		const { APPDATA, XDG_DATA_HOME } = process.env;
+		dirs.push(resolveDataDir({
+			args: ["--instance", String(instance)],
+			env: {
+				APPDATA,
+				XDG_DATA_HOME
+			}
+		}).dataDir);
+	}
+	for (const dir of dirs) try {
+		const state = JSON.parse(readFileSync(join(dir, "engine-state.json"), "utf8"));
+		const { composePid } = state;
+		if (state.kind !== "compose" || state.restPort !== restPort || state.namespace !== `agentmemory-${restPort}` || !Number.isSafeInteger(composePid) || composePid <= 0) continue;
+		process.kill(composePid, 0);
+		return readSecretFile(canonicalSecretPath());
+	} catch {}
+	return "";
+}
 //#endregion
 //#region src/hooks/_endpoint.ts
 const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
+const DEFAULT_URL = "http://localhost:3111";
 function filled(value) {
 	const trimmed = value?.trim();
 	if (!trimmed || trimmed.startsWith("${") && trimmed.endsWith("}")) return void 0;
@@ -128,12 +268,27 @@ function hookSetting(name, env = process.env) {
 	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
 	return filled(env[name]);
 }
-function resolveSettingSecret(url, env = process.env) {
-	const secretEnv = { ...env };
-	const explicit = hookSetting("AGENTMEMORY_SECRET", env);
-	if (explicit === void 0) delete secretEnv["AGENTMEMORY_SECRET"];
-	else secretEnv["AGENTMEMORY_SECRET"] = explicit;
-	return resolveClientSecret(url, secretEnv);
+function endpointSettings(env = process.env) {
+	const hostUrl = hookSetting("AGENTMEMORY_URL", env);
+	const file = env.AGENTMEMORY_CREDENTIAL_MODE === "explicit" ? void 0 : readClientFileSettings(env.AGENTMEMORY_ENV_FILE);
+	const url = hostUrl || file?.url || DEFAULT_URL;
+	const fromFile = !hostUrl && !!file?.url;
+	const inheritedUrl = filled(env.AGENTMEMORY_URL);
+	const secret = inheritedUrl && inheritedUrl.replace(/\/+$/, "") !== url.replace(/\/+$/, "") && !(`${OPTION_PREFIX}AGENTMEMORY_SECRET` in env) ? void 0 : hookSetting("AGENTMEMORY_SECRET", env);
+	return {
+		url,
+		fromFile,
+		resolveSecret: () => {
+			if (fromFile && new URL(url).href.replace(/\/+$/, "") !== DEFAULT_URL) {
+				if (!isLoopbackUrl(url) || !secretTransportAllowed(url)) return "";
+				return file.secret || managedDaemonSecret(url);
+			}
+			return resolveClientSecret(url, {
+				...env,
+				AGENTMEMORY_SECRET: secret
+			}, file);
+		}
+	};
 }
 //#endregion
 //#region src/mcp/rest-proxy.ts
@@ -147,6 +302,21 @@ function callTimeoutMs() {
 }
 function resolveEnvOrEmpty(name) {
 	return hookSetting(name) ?? "";
+}
+var McpEndpointError = class extends Error {};
+function resolveMcpEndpoint() {
+	const { url: value, fromFile, resolveSecret } = endpointSettings();
+	try {
+		const parsed = new URL(value);
+		if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || /[?#\s]/.test(value)) throw new Error();
+	} catch {
+		throw new McpEndpointError("AGENTMEMORY_URL must be an HTTP(S) URL without credentials, query, or fragment");
+	}
+	if (fromFile && !isLoopbackUrl(value)) throw new McpEndpointError("Set an HTTPS AGENTMEMORY_URL explicitly in the MCP host to use a remote daemon. Only loopback URLs are discovered from the env file.");
+	return {
+		url: value.replace(/\/+$/, ""),
+		resolveSecret
+	};
 }
 //#endregion
 //#region src/mcp/transport.ts
@@ -372,14 +542,13 @@ const PROTOCOLS = [
 ];
 const SETUP = "Start Agent Memory, check `agentmemory status`, and verify AGENTMEMORY_URL and AGENTMEMORY_SECRET in the MCP host environment.";
 function createPluginBridge() {
-	const base = new URL(resolveEnvOrEmpty("AGENTMEMORY_URL") || "http://localhost:3111");
-	if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error("AGENTMEMORY_URL must be an HTTP(S) base URL without credentials, query, or fragment.");
-	resolveSettingSecret(base.href);
+	resolveMcpEndpoint().resolveSecret();
 	async function call(path, body) {
-		const secret = resolveSettingSecret(base.href);
+		const { url, resolveSecret } = resolveMcpEndpoint();
+		const secret = resolveSecret();
 		let response;
 		try {
-			response = await fetch(`${base.href.replace(/\/$/, "")}/agentmemory/mcp/${path}`, {
+			response = await fetch(`${url}/agentmemory/mcp/${path}`, {
 				method: body === void 0 ? "GET" : "POST",
 				headers: {
 					"content-type": "application/json",
@@ -465,7 +634,7 @@ function createPluginBridge() {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) try {
 	createStdioTransport(createPluginBridge()).start();
 } catch {
-	process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL; non-loopback URLs require HTTPS.\n");
+	process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL. Set remote URLs explicitly in the MCP host using HTTPS.\n");
 	process.exitCode = 1;
 }
 //#endregion

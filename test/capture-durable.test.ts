@@ -582,6 +582,96 @@ describe("acceptance durability across a restart", () => {
     }
   });
 
+  it("recovers every capture when both the endpoint queue and an individual record reach their byte limits", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-capacity-"));
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", root);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    const { appendSpool, endpointSpoolDir, spoolSummary } = await import("../src/capture/spool.js");
+    const url = "http://127.0.0.1:4817";
+    const dir = endpointSpoolDir(url);
+    const options = { restPort: 4817, durableAfterMs: 60000 };
+    const ids = Array.from({ length: 5 }, (_, i) => "evc_capacity000" + i);
+    try {
+      for (const [i, eventId] of ids.entries()) {
+        const body = { ...payload("kept" + i), eventId, pad: "" };
+        const line = { v: 1, eventId, spooledAt: body.timestamp, reason: "unreachable", attempts: 0, body };
+        body.pad = "x".repeat((i ? 12288 : 16384) - Buffer.byteLength(JSON.stringify(line)) - 1);
+        expect(appendSpool(url, eventId, body, line.reason, { dir }).spooled).toBe(true);
+      }
+      expect(spoolSummary(url, { dir }).bytes).toBe(65536);
+      // A fresh store on the second boot simulates a crash before checkpointing.
+      for (let bootNumber = 0; bootNumber < 2; bootNumber++) {
+        const kv = mockKV();
+        const { controller } = await boot(kv, options);
+        await controller.drainLocalSpool();
+        expect(observations(kv)).toHaveLength(ids.length);
+        expect(sentRecords(dir).map(r => r.eventId).sort()).toEqual(ids);
+        expect(spoolSummary(url, { dir }).retainedBytes).toBeLessThanOrEqual(65536);
+        expect((await controller.drainLocalSpool()).every(result => !result.claimed)).toBe(true);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("replaces a batch admitted under a larger budget without increasing its size", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-budget-"));
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", root);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
+    const { appendSpool, endpointSpoolDir, spoolSummary } = await import("../src/capture/spool.js");
+    const url = "http://127.0.0.1:4818";
+    const dir = endpointSpoolDir(url);
+    const kv = mockKV();
+    try {
+      const oversized = { ...payload("oversized"), pad: "x".repeat(17000) };
+      expect(appendSpool(url, "evc_oversized001", oversized, "unreachable", { dir }).spooled).toBe(true);
+      for (let i = 0; i < 5; i++) {
+        const body = { ...payload("kept" + i), pad: "x".repeat(14000) };
+        expect(appendSpool(url, "evc_budget00000" + i, body, "unreachable", { dir }).spooled).toBe(true);
+      }
+      const admitted = spoolSummary(url, { dir }).bytes;
+      expect(admitted).toBeGreaterThan(65536);
+      vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+      const { controller } = await boot(kv, { restPort: 4818, durableAfterMs: 60000 });
+      await controller.drainLocalSpool();
+      expect(observations(kv)).toHaveLength(6);
+      const after = spoolSummary(url, { dir });
+      expect(after).toMatchObject({ records: 0, retained: 6 });
+      expect(after.retainedBytes).toBeLessThanOrEqual(admitted);
+      const empty = mockKV();
+      const restarted = await boot(empty, { restPort: 4818, durableAfterMs: 60000 });
+      await restarted.controller.drainLocalSpool();
+      expect(observations(empty)).toHaveLength(6);
+      expect(spoolSummary(url, { dir }).retainedBytes).toBeLessThanOrEqual(after.retainedBytes);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers only the HTTP worker's exact endpoint after a crash, even without a new client request", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-endpoint-"));
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", root);
+    const { endpointSpoolDir, retainSent } = await import("../src/capture/spool.js");
+    const url = "http://127.0.0.1:4816";
+    const others = ["http://[::1]:4816", "http://localhost:4816", "https://127.0.0.1:4816", url + "/path"];
+    const old = { bootId: "previousBoot", durableAfterMs: 60000 };
+    const kv = mockKV();
+    const { controller } = await boot(kv, { restPort: 4816, durableAfterMs: 60000 });
+    try {
+      for (const [i, target] of [url, ...others].entries()) {
+        retainSent(target, "evc_endpoints000" + i, payload("kept" + i), old, { dir: endpointSpoolDir(target) });
+      }
+      await controller.drainLocalSpool();
+      expect(observations(kv)).toMatchObject([{ source: { toolOutput: "kept0" } }]);
+      expect(sentRecords(endpointSpoolDir(url))).toMatchObject([{ eventId: "evc_endpoints0000", bootId: controller.durability().bootId }]);
+      for (const target of others) expect(sentRecords(endpointSpoolDir(target))).toMatchObject([{ bootId: old.bootId }]);
+      expect((await controller.status()).durability).toEqual(controller.durability());
+      expect((await controller.drainLocalSpool()).every(result => !result.claimed)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("re-sends observations a client kept from the previous boot and keeps them under the new boot", async () => {
     const dir = join(mkdtempSync(join(tmpdir(), "am-cap-")), "capture-spool");
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);

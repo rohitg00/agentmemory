@@ -14,7 +14,7 @@
     "agentmemory_url": {
       "type": "string",
       "title": "agentmemory server URL",
-      "description": "Where the hooks and MCP server reach your agentmemory server. Leave empty to use AGENTMEMORY_URL from your environment when it is set, otherwise http://localhost:3111. A remote server must use https."
+      "description": "Leave empty to use AGENTMEMORY_URL from your environment, then a loopback URL in ~/.agentmemory/.env, then http://localhost:3111. For a remote server, set an HTTPS URL here or in the host environment."
     },
     "agentmemory_secret": {
       "type": "string",

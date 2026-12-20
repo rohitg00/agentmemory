@@ -22,6 +22,14 @@ Five seconds is a scheduling bound, not a disk-durability guarantee. Pending vec
 
 Status distinguishes active vector backfill from backfill waiting for explicit opt-in. Missing vectors do not silently trigger unlimited embedding calls. Keyword recovery remains independent of vector coverage.
 
+### Downgrading after offline deletions
+
+Older workers check vector widths before applying pending deletions. If the last vector from a previous model was deleted while embeddings were offline, the saved checkpoint can still contain it. Pinning the new width alone can leave the older worker unable to start.
+
+1. Back up the store and pause new writes. If recovery was interrupted, restart the current version with the intended embedding model available. Leave automatic index deletion disabled.
+2. Check `indexPersistence` in the authenticated `GET /agentmemory/status?format=json` response. After replay, wait for `vector.lastSavedAt` to show a successful save covering the deletions. Confirm `saving` is false, `pendingChanges` and `pendingLog` are zero, and both `vector.lastError` and `pendingLogError` are clear. Repair storage errors and retry on the current version if needed.
+3. Stop the worker cleanly and pin the verified width using `OPENAI_EMBEDDING_DIMENSIONS` or `OPENROUTER_EMBEDDING_DIMENSIONS` as appropriate. Verify that the older version starts against an isolated copy of the saved store before switching over.
+
 ### Reusing a completed capture embedding
 
 A worker can stop after the iii file store acknowledges a vector but before it writes that vector to disk. With local capture spooling enabled, AgentMemory keeps a short-lived encrypted copy of each eligible capture embedding in `<data dir>/capture-vectors`. Recovery first needs the observation from the state store or a replayed capture with the same event ID. A file alone cannot recreate a deleted observation. Existing vectors take precedence.

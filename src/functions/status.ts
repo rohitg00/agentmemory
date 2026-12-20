@@ -417,8 +417,8 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
     problems.push({
       level: "warn",
       code: "index-pending-log-failing",
-      message: `New vectors could not be written to the pending vector log: ${persistence.pendingLogError}. They are still kept by the next index save, but a crash before then means they are embedded again at the next start.`,
-      fix: "Check the server log for the failing state write. Each new vector retries the log write.",
+      message: `The vector journal reported an error (${persistence.pendingLogError}). The index may be missing recent additions or deletions.`,
+      fix: "Check the server log and verify that agentmemory can read and write the state store. If recovery is paused, fix the storage issue before you restart agentmemory and check status again.",
     });
   }
   if (persistence?.vectorCountShortfall) {
@@ -764,7 +764,7 @@ function legSummary(report: StatusReport, leg: IndexLegStatus): string {
 }
 
 const PENDING_LOG_EXPLAINER =
-  "Every new or removed vector is also written right away to this small log. After a crash or force-kill it is replayed at start, so vectors are not lost and nothing is embedded twice. Each index save empties it.";
+  "The vector journal records additions and deletions between index saves. At startup, agentmemory uses it to recover pending changes.";
 
 function indexPersistenceRows(report: StatusReport): string {
   const persistence = report.indexPersistence;

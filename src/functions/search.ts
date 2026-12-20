@@ -163,6 +163,7 @@ export async function rankMemoryIds(
 
 export function vectorIndexRemove(id: string): void {
   getSearchIndex().invalidateRevision(id);
+  if (!vectorIndex?.has(id)) indexPersistence?.removeWhileDisabled?.(id);
   vectorIndex?.remove(id);
 }
 
@@ -173,6 +174,7 @@ export function vectorIndexRemove(id: string): void {
 // until then so unit tests that exercise the delete paths in
 // isolation don't need to wire persistence.
 type IndexPersistenceHook = {
+  removeWhileDisabled?: (id: string) => void;
   scheduleSave: () => void;
   save: () => Promise<void>;
   status?: () => IndexPersistenceStatus;

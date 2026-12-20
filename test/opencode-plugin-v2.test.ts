@@ -37,7 +37,8 @@ async function harness(): Promise<Harness> {
     } catch {}
     if (path.startsWith("observe")) observed.push({ path, hook: body.hookType ?? "", body });
     else if (path) posts.push(path + (body.hookType ? ":" + body.hookType : ""));
-    return new Response(JSON.stringify({ ok: true, context: "MEMORIA" }), {
+    const response = path === "session/end" ? { success: true, ended: true } : { ok: true, context: "MEMORIA" };
+    return new Response(JSON.stringify(response), {
       status: 200,
       headers: { "content-type": "application/json" },
     });
@@ -111,6 +112,26 @@ async function harness(): Promise<Harness> {
 }
 const hooksOf = (h: Harness) => (name: string) => h.observed.filter((o) => o.hook === name).length;
 describe("OpenCode V2 capture — ciclo de vida e configuracao", () => {
+  it("captures the first event once when the daemon changes during registration", async () => {
+    vi.stubEnv("AGENTMEMORY_URL", "http://localhost:4211");
+    const h = await harness();
+    try {
+      vi.mocked(fetch).mockImplementationOnce(async () => {
+        vi.stubEnv("AGENTMEMORY_URL", "http://localhost:4212");
+        return Response.json({ context: "previous daemon" });
+      });
+      h.push({ type: "session.step.started", data: { sessionID: SID }, id: "e1" });
+      await vi.waitFor(() => expect(hooksOf(h)("step_start")).toBe(1));
+      expect(vi.mocked(fetch).mock.calls.every(([url]) => String(url).startsWith("http://localhost:4211/"))).toBe(true);
+      const event = { sessionID: SID, system: [] };
+      await h.fire("context", event);
+      expect(event.system).toContainEqual({ type: "text", text: "MEMORIA" });
+      expect(event.system).not.toContainEqual({ type: "text", text: "previous daemon" });
+    } finally {
+      await h.cleanup();
+      vi.unstubAllEnvs();
+    }
+  });
   it("registra a sessao no primeiro evento e envia config", async () => {
     const h = await harness();
     h.push({ type: "session.execution.started", data: { sessionID: SID }, id: "e1", location: {}, created: 1 });
@@ -393,6 +414,29 @@ describe("OpenCode V2 capture — eventos do stream", () => {
     expect(ev?.body.data.text).toBe("refresh devolve null");
     expect(ev?.body.data.messageID).toBe("m1");
     await h.cleanup();
+  });
+  it("ignores deletion of an unregistered session without starting maintenance", async () => {
+    const h = await harness();
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ sessions: [{ id: "unrelated-other" }] }));
+    h.push({ type: "session.deleted", data: { sessionID: "unrelated" }, id: "delete" });
+    await h.drain();
+    expect(h.posts).toEqual([]);
+    await h.cleanup();
+  });
+  it("finalizes a previously captured session after restart without a new session or maintenance", async () => {
+    const first = await harness();
+    first.push({ type: "session.created", data: { sessionID: SID }, id: "create" });
+    await vi.waitFor(() => expect(first.posts).toContain("session/start"));
+    await first.cleanup();
+    const resumed = await harness();
+    try {
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ sessions: [{ id: SID }] }));
+      resumed.push({ type: "session.deleted", data: { sessionID: SID }, id: "delete" });
+      await vi.waitFor(() => expect(resumed.posts).toEqual(["session/end"]));
+      expect(vi.mocked(fetch).mock.calls[0][0]).toContain(`/sessions?q=${SID}`);
+    } finally {
+      await resumed.cleanup();
+    }
   });
   it("session.deleted fecha a sessao e libera as chaves", async () => {
     const h = await harness();

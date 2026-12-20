@@ -6,7 +6,7 @@
  * - recalls relevant memories before the agent starts (before_prompt_build hook)
  * - captures completed conversation turns after the agent finishes (agent_end hook)
  *
- * Requires the agentmemory server on localhost:3111.
+ * Requires an agentmemory server (default localhost:3111).
  * Start it with: npx -y @agentmemory/agentmemory@latest
  */
 
@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 const DEFAULT_BASE_URL = "http://localhost:3111";
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -139,34 +139,38 @@ function boundedContext(block, budget) {
   return result;
 }
 
-function usableSecret(value) {
+function setting(value) {
   const trimmed = typeof value === "string" ? value.trim() : "";
   if (!trimmed || (trimmed.startsWith("${") && trimmed.endsWith("}"))) return "";
   return trimmed;
 }
 
-function readAgentmemoryFile(name, home = homedir()) {
+function readAgentmemoryFile(name, home, path) {
   try {
-    return readFileSync(join(home, ".agentmemory", name), "utf-8");
+    return readFileSync(path || join(home, ".agentmemory", name), "utf-8");
   } catch {
     return "";
   }
 }
 
-function envFileSecret(home) {
-  let found = "";
-  for (const line of readAgentmemoryFile(".env", home).split("\n")) {
+// OpenClaw installs this plugin as a standalone file. Read the pair in one snapshot.
+function fileSettings(home) {
+  const found = { url: "", secret: "" };
+  if (process.env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return found;
+  for (const line of readAgentmemoryFile(".env", home, process.env.AGENTMEMORY_ENV_FILE).split("\n")) {
     const trimmed = line.trim();
     if (trimmed.startsWith("#")) continue;
     const eq = trimmed.indexOf("=");
     if (eq === -1) continue;
-    if (trimmed.slice(0, eq).replace(/^export\s+/, "").trim() !== "AGENTMEMORY_SECRET") continue;
+    const key = trimmed.slice(0, eq).replace(/^export\s+/, "").trim();
+    if (key !== "AGENTMEMORY_SECRET" && key !== "AGENTMEMORY_URL") continue;
     let value = trimmed.slice(eq + 1).trim();
     const quote = value[0];
     const close = quote === '"' || quote === "'" ? value.indexOf(quote, 1) : -1;
     if (close > 0) value = value.slice(1, close);
     else if (value.includes(" #")) value = value.slice(0, value.indexOf(" #"));
-    found = usableSecret(value);
+    if (key === "AGENTMEMORY_URL") found.url = setting(value);
+    else found.secret = setting(value);
   }
   return found;
 }
@@ -180,15 +184,74 @@ function isLoopbackUrl(url) {
   }
 }
 
-export function resolveSecret(url, explicit, home = homedir()) {
-  const configured = usableSecret(explicit);
+function sameEndpoint(a, b) {
+  try {
+    return new URL(a).href.replace(/\/+$/, "") === new URL(b).href.replace(/\/+$/, "");
+  } catch {
+    return false;
+  }
+}
+
+// Standalone equivalent of managedDaemonSecret in src/secret-store.ts.
+function managedDaemonSecret(url, home) {
+  const restPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)\/*$/i.exec(url)?.[1]);
+  if (!restPort || restPort > 65535) return "";
+  const dirs = [join(home, ".agentmemory")];
+  // Only the CLI's standard --instance port identifies a named runtime directory.
+  const instance = (restPort - 3111) / 100;
+  if (Number.isInteger(instance) && instance >= 1 && instance <= 50) {
+    const { APPDATA, XDG_DATA_HOME } = process.env;
+    let root;
+    if (process.platform === "darwin") {
+      root = join(home, "Library", "Application Support", "agentmemory");
+    } else if (process.platform === "win32") {
+      root = APPDATA && (/^[A-Za-z]:[\\/]/.test(APPDATA) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(APPDATA))
+        ? join(APPDATA, "agentmemory") : dirs[0];
+    } else {
+      root = join(XDG_DATA_HOME && isAbsolute(XDG_DATA_HOME) ? XDG_DATA_HOME : join(home, ".local", "share"), "agentmemory");
+    }
+    dirs.push(join(root, `instance-${instance}`));
+  }
+  for (const dir of dirs) {
+    try {
+      const state = JSON.parse(readFileSync(join(dir, "engine-state.json"), "utf8"));
+      const { composePid } = state;
+      if (state.kind !== "compose" || state.restPort !== restPort || state.namespace !== `agentmemory-${restPort}` ||
+          !Number.isSafeInteger(composePid) || composePid <= 0) continue;
+      process.kill(composePid, 0);
+      return setting(readAgentmemoryFile("secret", home));
+    } catch {
+      // Missing, unreadable or stale metadata cannot authorize this endpoint.
+    }
+  }
+  return "";
+}
+
+export function resolveSecret(url, explicit, home = homedir(), file) {
+  const configured = setting(explicit);
   if (configured) return configured;
-  if (!isLoopbackUrl(url)) return "";
-  return envFileSecret(home) || usableSecret(readAgentmemoryFile("secret", home));
+  if (process.env.AGENTMEMORY_CREDENTIAL_MODE === "explicit" || !isLoopbackUrl(url)) return "";
+  file ??= fileSettings(home);
+  const matches = !file.url || sameEndpoint(file.url, url);
+  return (matches && file.secret) || setting(readAgentmemoryFile("secret", home));
 }
 
 function createClient(cfg, api) {
-  const baseUrl = String(cfg.base_url || DEFAULT_BASE_URL).replace(/\/+$/, "");
+  const credentialHome = homedir();
+  const endpoint = () => {
+    const host = setting(process.env.AGENTMEMORY_URL);
+    const override = setting(api.pluginConfig?.base_url) || host;
+    const file = fileSettings(credentialHome);
+    if (!override && file.url && !isLoopbackUrl(file.url)) {
+      throw new Error("agentmemory: set a remote HTTPS AGENTMEMORY_URL explicitly in OpenClaw. Only loopback URLs are discovered from the env file.");
+    }
+    const discovered = !override && file.url && !sameEndpoint(file.url, DEFAULT_BASE_URL);
+    if (discovered && cfg.secret_env) {
+      throw new Error("agentmemory: set base_url or AGENTMEMORY_URL explicitly before using a named credential with a custom daemon.");
+    }
+    return { url: (override || file.url || DEFAULT_BASE_URL).replace(/\/+$/, ""), host, file, discovered };
+  };
+  const baseUrl = endpoint().url;
   let parsed;
   try { parsed = new URL(baseUrl); } catch {}
   if (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || /[?#\s]/.test(baseUrl)) {
@@ -199,13 +262,15 @@ function createClient(cfg, api) {
   }
   const timeoutMs = Number(cfg.timeout_ms || DEFAULT_TIMEOUT_MS);
   const fallbackOnError = cfg.fallback_on_error !== false;
-  const credentialHome = homedir();
   const secret = () => {
-    const currentUrl = String(api.pluginConfig?.base_url || process.env.AGENTMEMORY_URL || DEFAULT_BASE_URL).replace(/\/+$/, "");
-    if (currentUrl !== baseUrl || api.pluginConfig?.secret_env !== cfg.secret_env) {
+    const { url, host, file, discovered } = endpoint();
+    if (url !== baseUrl || api.pluginConfig?.secret_env !== cfg.secret_env) {
       throw new Error("agentmemory: endpoint or credential configuration changed; reload the plugin before using its credentials");
     }
-    return cfg.secret_env ? usableSecret(process.env[cfg.secret_env]) : resolveSecret(baseUrl, process.env.AGENTMEMORY_SECRET, credentialHome);
+    if (cfg.secret_env) return setting(process.env[cfg.secret_env]);
+    if (discovered) return file.secret || managedDaemonSecret(file.url, credentialHome);
+    const changed = host && !sameEndpoint(host, baseUrl);
+    return resolveSecret(baseUrl, changed ? undefined : process.env.AGENTMEMORY_SECRET, credentialHome, file);
   };
 
   async function postJson(path, payload) {
@@ -245,7 +310,6 @@ const plugin = {
     const cfg = {
       enabled: api.pluginConfig?.enabled !== false,
       secret_env: api.pluginConfig?.secret_env,
-      base_url: api.pluginConfig?.base_url || process.env.AGENTMEMORY_URL || DEFAULT_BASE_URL,
       token_budget: api.pluginConfig?.token_budget ?? 2000,
       min_confidence: api.pluginConfig?.min_confidence ?? 0.5,
       fallback_on_error: api.pluginConfig?.fallback_on_error !== false,

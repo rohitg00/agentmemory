@@ -74,14 +74,14 @@ describe("file import scope", () => {
 describe("embedding provider API status", () => {
   it("reports none when an unsupported setting creates no runtime provider", async () => {
     vi.stubEnv("EMBEDDING_PROVIDER", "unsupported");
-    const provider = createEmbeddingProvider();
+    const provider = await createEmbeddingProvider();
     expect(provider).toBeNull();
     setEmbeddingProvider(provider);
     await expectEmbeddingStatus("none");
   });
 
   it("reports none when no embedding provider is configured", async () => {
-    const provider = createEmbeddingProvider();
+    const provider = await createEmbeddingProvider();
     expect(provider).toBeNull();
     setEmbeddingProvider(provider);
     await expectEmbeddingStatus("none");
@@ -89,7 +89,7 @@ describe("embedding provider API status", () => {
 
   it("reports the active provider and dimensions even if configuration changes", async () => {
     vi.stubEnv("EMBEDDING_PROVIDER", "local");
-    setEmbeddingProvider(createEmbeddingProvider());
+    setEmbeddingProvider(await createEmbeddingProvider());
     await expectEmbeddingStatus("local (384 dims)");
     vi.stubEnv("EMBEDDING_PROVIDER", "unsupported");
     await expectEmbeddingStatus("local (384 dims)");
@@ -97,14 +97,14 @@ describe("embedding provider API status", () => {
 
   it("stops reporting a configured provider after it is cleared", async () => {
     vi.stubEnv("EMBEDDING_PROVIDER", "local");
-    setEmbeddingProvider(createEmbeddingProvider());
+    setEmbeddingProvider(await createEmbeddingProvider());
     setEmbeddingProvider(null);
     await expectEmbeddingStatus("none");
   });
 
   it("does not report a provider whose construction failed", async () => {
     vi.stubEnv("EMBEDDING_PROVIDER", "openai");
-    expect(() => createEmbeddingProvider()).toThrow("API key is required");
+    await expect(createEmbeddingProvider()).rejects.toThrow("API key is required");
     await expectEmbeddingStatus("none");
   });
 });

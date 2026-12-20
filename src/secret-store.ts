@@ -12,6 +12,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { resolveDataDir } from "./cli-data-dir.js";
 
 const SECRET_KEY = "AGENTMEMORY_SECRET";
 
@@ -41,14 +42,16 @@ function unquote(value: string): string {
   return hash === -1 ? value : value.slice(0, hash).trim();
 }
 
-export function readEnvFileValue(name: string): string {
-  let content: unknown;
+function readEnvFile(path = process.env["AGENTMEMORY_ENV_FILE"]): string {
   try {
-    content = readFileSync(process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env"), "utf-8");
+    const content = readFileSync(path || join(homedir(), ".agentmemory", ".env"), "utf-8");
+    return typeof content === "string" ? content : "";
   } catch {
     return "";
   }
-  if (typeof content !== "string") return "";
+}
+
+export function readEnvFileValue(name: string, content = readEnvFile()): string {
   let found = "";
   for (const line of content.split("\n")) {
     const trimmed = line.trim();
@@ -60,6 +63,15 @@ export function readEnvFileValue(name: string): string {
     found = unquote(trimmed.slice(eq + 1).trim());
   }
   return found;
+}
+
+export function readClientFileSettings(path?: string) {
+  // Keep the URL and credential from the same snapshot during file rotation.
+  const content = readEnvFile(path);
+  return {
+    url: usable(readEnvFileValue("AGENTMEMORY_URL", content)),
+    secret: usable(readEnvFileValue(SECRET_KEY, content)),
+  };
 }
 
 export function readEnvFileSecret(): string {
@@ -153,17 +165,52 @@ export function cliClientEnv(baseUrl: string, shellEnv: NodeJS.ProcessEnv): Node
 export function resolveClientSecret(
   baseUrl: string,
   env: NodeJS.ProcessEnv = process.env,
+  file?: ReturnType<typeof readClientFileSettings>,
 ): string {
   if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
   const fromEnv = usable(env[SECRET_KEY]);
   if (fromEnv) return fromEnv;
   if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
   if (!isLoopbackUrl(baseUrl)) return "";
+  if (file) {
+    const matches = !file.url || localEndpoint(file.url) === localEndpoint(baseUrl);
+    return (matches && file.secret) || readStoredSecret(env);
+  }
   return readEnvFileSecret() || readStoredSecret(env);
 }
 
 function canonicalSecretPath(): string {
   return join(homedir(), ".agentmemory", "secret");
+}
+
+// Managed Compose binds REST to IPv4 loopback. Other listeners on the same
+// port, including IPv6, must not receive the generated credential.
+export function managedDaemonSecret(url: string): string {
+  const restPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)\/*$/i.exec(url)?.[1]);
+  if (!restPort || restPort > 65535) return "";
+  const dirs = [join(homedir(), ".agentmemory")];
+  // Only the CLI's standard --instance port identifies a named runtime directory.
+  const instance = (restPort - 3111) / 100;
+  if (Number.isInteger(instance) && instance >= 1 && instance <= 50) {
+    const { APPDATA, XDG_DATA_HOME } = process.env;
+    dirs.push(resolveDataDir({
+      args: ["--instance", String(instance)],
+      env: { APPDATA, XDG_DATA_HOME },
+    }).dataDir);
+  }
+  for (const dir of dirs) {
+    try {
+      const state = JSON.parse(readFileSync(join(dir, "engine-state.json"), "utf8"));
+      const { composePid } = state;
+      if (state.kind !== "compose" || state.restPort !== restPort || state.namespace !== `agentmemory-${restPort}` ||
+          !Number.isSafeInteger(composePid) || composePid <= 0) continue;
+      process.kill(composePid, 0);
+      return readSecretFile(canonicalSecretPath());
+    } catch {
+      // Missing, unreadable or stale metadata cannot authorize this endpoint.
+    }
+  }
+  return "";
 }
 
 function writeSecretFile(path: string, secret: string): void {

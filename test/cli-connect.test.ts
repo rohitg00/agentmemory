@@ -168,13 +168,8 @@ describe("agentmemory connect — claude-code adapter (mock filesystem)", () => 
     const config = JSON.parse(readFileSync(join(tmpHome, ".claude.json"), "utf-8"));
     const entry = config.mcpServers.agentmemory;
     expect(entry.env).toBeDefined();
-    // env interpolation must carry a default so Claude Code
-    // doesn't silently drop the server when the user hasn't exported
-    // AGENTMEMORY_URL / AGENTMEMORY_SECRET. Defaults match the
-    // documented runtime (localhost:3111, no auth, all tools).
-    expect(entry.env.AGENTMEMORY_URL).toBe(
-      "${AGENTMEMORY_URL:-http://localhost:3111}",
-    );
+    // Claude needs a default, but a hardcoded port would hide the daemon's .env.
+    expect(entry.env.AGENTMEMORY_URL).toBe("${AGENTMEMORY_URL:-}");
     expect(entry.env.AGENTMEMORY_SECRET).toBe("${AGENTMEMORY_SECRET:-}");
     expect(entry.env.AGENTMEMORY_TOOLS).toBe("${AGENTMEMORY_TOOLS:-all}");
   });
@@ -286,6 +281,53 @@ describe("agentmemory connect — opencode adapter", () => {
     expect(second.kind).toBe("already-wired");
   });
 
+  it("updates the effective OpenCode 2 server even when a legacy entry already looks wired", async () => {
+    require("node:fs").mkdirSync(join(tmpHome, ".config", "opencode"), { recursive: true });
+    const legacy = { type: "local", command: [EXPECTED_MCP_COMMAND, "-y", "@agentmemory/mcp"], enabled: true };
+    const other = { type: "local", command: ["other"], disabled: true };
+    const options = {
+      type: "local", environment: { AGENTMEMORY_URL: "http://127.0.0.1:43111" },
+      disabled: true, timeout: 5000,
+    };
+    const servers = { other, agentmemory: { ...options, command: ["missing"] } };
+    const before = JSON.stringify({ mcp: { servers, agentmemory: legacy } });
+    writeFileSync(cfgPath(), before);
+    const a = await loadOpencode();
+    await a.install({ dryRun: true, force: false });
+    expect(readFileSync(cfgPath(), "utf-8")).toBe(before);
+    expect((await a.install({ dryRun: false, force: false })).kind).toBe("installed");
+    const { mcp } = JSON.parse(readFileSync(cfgPath(), "utf-8"));
+    expect(mcp.agentmemory).toEqual(legacy);
+    expect(mcp.servers.other).toEqual(other);
+    expect(mcp.servers.agentmemory).toEqual({ ...options, command: expect.arrayContaining(["@agentmemory/mcp"]) });
+    expect((await a.install({ dryRun: false, force: false })).kind).toBe("already-wired");
+    await a.install({ dryRun: false, force: true });
+    const forced = JSON.parse(readFileSync(cfgPath(), "utf-8"));
+    expect(forced.mcp.servers.agentmemory).toEqual({ type: "local", command: expect.arrayContaining(["@agentmemory/mcp"]) });
+  });
+
+  it("keeps native launcher options when the old command has no type", async () => {
+    require("node:fs").mkdirSync(join(tmpHome, ".config", "opencode"), { recursive: true });
+    const options = { disabled: true, environment: { AGENTMEMORY_URL: "http://localhost:4211" } };
+    const agentmemory = { ...options, command: ["old-launcher"] };
+    writeFileSync(cfgPath(), JSON.stringify({ mcp: { servers: { agentmemory } } }));
+    const adapter = await loadOpencode();
+    await adapter.install({ dryRun: false, force: false });
+    const { mcp } = JSON.parse(readFileSync(cfgPath(), "utf-8"));
+    expect(mcp.servers.agentmemory).toEqual({ ...options, type: "local", command: expect.arrayContaining(["@agentmemory/mcp"]) });
+  });
+
+  it("adds only a native entry to an existing OpenCode 2 servers map", async () => {
+    require("node:fs").mkdirSync(join(tmpHome, ".config", "opencode"), { recursive: true });
+    writeFileSync(cfgPath(), JSON.stringify({ mcp: { servers: {} } }));
+    const a = await loadOpencode();
+    await a.install({ dryRun: false, force: false });
+    const { mcp } = JSON.parse(readFileSync(cfgPath(), "utf-8"));
+    expect(mcp.agentmemory).toBeUndefined();
+    expect(mcp.servers.agentmemory.command).toContain("@agentmemory/mcp");
+    expect(mcp.servers.agentmemory).not.toHaveProperty("enabled");
+  });
+
   it("dry-run does not mutate the file", async () => {
     require("node:fs").mkdirSync(join(tmpHome, ".config", "opencode"), {
       recursive: true,
@@ -359,7 +401,7 @@ describe("agentmemory connect — copilot-cli adapter (mock filesystem)", () => 
       type: "local",
       ...EXPECTED_COPILOT_MCP_COMMAND,
       env: {
-        AGENTMEMORY_URL: "${AGENTMEMORY_URL:-http://localhost:3111}",
+        AGENTMEMORY_URL: "${AGENTMEMORY_URL:-}",
         AGENTMEMORY_SECRET: "${AGENTMEMORY_SECRET:-}",
         AGENTMEMORY_TOOLS: "${AGENTMEMORY_TOOLS:-all}",
       },
@@ -420,9 +462,7 @@ describe("agentmemory connect — copilot-cli adapter (mock filesystem)", () => 
       readFileSync(join(tmpHome, ".copilot", "mcp-config.json"), "utf-8"),
     );
     const entry = config.mcpServers.agentmemory;
-    expect(entry.env.AGENTMEMORY_URL).toBe(
-      "${AGENTMEMORY_URL:-http://localhost:3111}",
-    );
+    expect(entry.env.AGENTMEMORY_URL).toBe("${AGENTMEMORY_URL:-}");
     expect(entry.env.AGENTMEMORY_SECRET).toBe("${AGENTMEMORY_SECRET:-}");
     expect(entry.env.AGENTMEMORY_TOOLS).toBe("${AGENTMEMORY_TOOLS:-all}");
   });
