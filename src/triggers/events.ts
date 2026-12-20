@@ -161,6 +161,8 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       old_value?: Memory;
       new_value?: Memory;
     }) => {
+      // The state worker can also receive writes from another SDK client.
+      kv.noteMemoryChange?.();
       const deleted = isStateDelete(payload);
       noteMemoryChange(payload.old_value, deleted ? null : payload.new_value);
       if (isOutOfAgentScope(payload.new_value ?? payload.old_value)) {

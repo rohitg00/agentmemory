@@ -1,5 +1,6 @@
 import type { IIIClient } from 'iii-sdk'
 import { withKeyedLock } from './keyed-mutex.js'
+import { KV } from './schema.js'
 import { decodeCursor, encodeCursor } from './list-query.js'
 import { resolveGraphScope, notifyGraphGenerationChange } from './graph-generation.js'
 import { ensureGraphConsistency, noteGraphSnapshotWrite } from './graph-consistency.js'
@@ -124,6 +125,17 @@ export async function collectAll<T = unknown>(kv: StateKV, scope: string): Promi
 
 export class StateKV {
   readonly backend: StateBackend
+  private memoryVersion = 0
+  private memoryWrites = 0
+
+  // An in-flight write can already be visible in the engine before its RPC returns.
+  get memoryRevision(): number | undefined {
+    return this.memoryWrites === 0 ? this.memoryVersion : undefined
+  }
+
+  noteMemoryChange(): void {
+    this.memoryVersion++
+  }
 
   constructor(
     private sdk: IIIClient,
@@ -151,9 +163,14 @@ export class StateKV {
     await ensureGraphConsistency(this, scope)
     const write = async () => {
       noteGraphSnapshotWrite(this, scope, key)
+      if (scope === KV.memories) this.memoryWrites++
       try {
         return await operation(scope)
       } finally {
+        if (scope === KV.memories) {
+          this.memoryWrites--
+          this.noteMemoryChange()
+        }
         noteGraphSnapshotWrite(this, scope, key)
       }
     }
