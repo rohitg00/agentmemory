@@ -1065,6 +1065,34 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.doesNotMatch(install, /<details[^>]* open/);
   });
 
+  test("file import examples in the source picker and agent guides agree", async () => {
+    const guide = "https://github.com/rohitg00/agentmemory/blob/main/docs/import.md";
+    const [home, cases, index, full, markdown] = await Promise.all(
+      ["/", "/use-cases", "/llms.txt", "/llms-full.txt", "/index.md"].map((path) => get(path).then((r) => r.text())),
+    );
+    for (const html of [home, cases]) assert.ok(html.includes(`href="${guide}"`));
+    assert.match(cases, /<label[^>]*for="uc-import-source"/);
+    const picker = cases.match(/<select[^>]*id="uc-import-source"[^>]*>[\s\S]*?<\/select>/)?.[0] ?? "";
+    const options = [...picker.matchAll(/<option[^>]*value="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(new Set(options).size, options.length);
+    for (const source of ["json", "jsonl", "csv", "agentmemory", "markdown", "text", "codex", "claude-code", "messages"]) {
+      assert.ok(options.includes(source), source);
+    }
+    assert.match(cases, /aria-label="Copy file preview command"/);
+    const preview = "agentmemory import json memories.json --project acme-api --dry-run --json";
+    assert.ok(text(cases).includes(preview));
+    assert.doesNotMatch(text(cases), /@latest import /);
+    for (const doc of [index, full, markdown]) {
+      assert.ok(doc.includes(guide) && doc.includes(preview));
+      assert.match(doc, /--require-on-device/);
+      assert.match(doc, /POST \/agentmemory\/import/);
+    }
+    for (const doc of [full, markdown]) {
+      const sources = [...doc.matchAll(/`agentmemory import ([a-z-]+) [^\s]+ --project acme-api --dry-run --json`/g)];
+      assert.deepEqual(new Set(sources.map((m) => m[1])), new Set(options));
+    }
+  });
+
   test("Entire checkpoint previews stay separate from published transcript imports", async () => {
     const guide = "https://github.com/rohitg00/agentmemory/tree/main/integrations/entire";
     const preview = "agentmemory import entire --dry-run";

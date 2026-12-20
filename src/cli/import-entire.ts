@@ -1,13 +1,11 @@
 import { execFile } from "node:child_process";
 import { parseArgs, promisify } from "node:util";
 import { z } from "zod";
-import { stripPrivateData } from "../functions/privacy.js";
-import { resolveProject } from "../hooks/_project.js";
-import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
 import { fingerprintId } from "../state/schema.js";
 import type { Memory } from "../types.js";
-import { VERSION } from "../version.js";
-import { embeddingStatusLabel } from "./embedding-status.js";
+import { clean, importCommandEnv, importOptions, importProject, saveMemories, validateTarget } from "./import-common.js";
+
+export { importCommandEnv as checkpointCommandEnv };
 
 export const ENTIRE_IMPORT_HELP = `Usage: agentmemory import entire [options]
        entire agentmemory [options]
@@ -53,18 +51,6 @@ const checkpointSchema = z.object({
 type Command = (file: string, args: string[]) => Promise<string>;
 const execute = promisify(execFile);
 
-// Only pass the shell settings needed to find the executables and resolve the repository.
-const toolEnvKeys = new Set([
-  "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "COMSPEC", "PATHEXT", "APPDATA", "LOCALAPPDATA",
-  "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
-  "XDG_DATA_HOME", "SSH_AUTH_SOCK", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
-  "GIT_CEILING_DIRECTORIES", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT",
-]);
-
-export function checkpointCommandEnv(shellEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(shellEnv).filter(([name]) => toolEnvKeys.has(name.toUpperCase())));
-}
-
 async function command(file: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   try {
     const { stdout } = await execute(file, args, { env, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
@@ -86,10 +72,6 @@ async function explain<T>(run: Command, args: string[], schema: z.ZodType<T>): P
   } catch {
     throw new Error("Entire returned invalid or incomplete checkpoint data.");
   }
-}
-
-function clean(text = ""): string {
-  return stripPrivateData(text).replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim();
 }
 
 function isRelativeFile(path: string): boolean {
@@ -160,73 +142,6 @@ async function readMemory(
   };
 }
 
-const unconfirmedImport = "Import not confirmed. Some checkpoints may already be saved. " +
-  "Check Memories before retrying the same checkpoint IDs and project.";
-
-async function checkReceiver(base: string, secret: string | undefined, request: typeof fetch) {
-  if (!secret) throw new Error("No local AgentMemory credential. Check the selected server and its credentials.");
-  const headers = { Authorization: "Bearer " + secret };
-  const signal = AbortSignal.timeout(5000);
-  let live: Response | undefined;
-  try {
-    live = await request(base + "/agentmemory/livez", { redirect: "error", signal });
-    const worker = live.ok && await live.json();
-    if (worker?.service === "agentmemory" && worker.status === "ok") {
-      const config = await request(base + "/agentmemory/config/flags", { headers, redirect: "error", signal });
-      const body = config.ok && await config.json();
-      const mode = embeddingStatusLabel(body?.embeddingProvider);
-      if (Array.isArray(body?.flags) && !body.error && mode !== undefined) {
-        return { headers, expectedEmbeddingProvider: mode ?? "none", supportsCheck: body.supportsImportEmbeddingCheck === true };
-      }
-    }
-  } catch {
-    // A failed probe never sent checkpoint text. Keep server diagnostics out of CLI output.
-  }
-  if (live?.status === 401 || live?.status === 403) {
-    throw new Error("Liveness check denied. Use the direct AgentMemory REST port (Docker default 3111). No checkpoints sent.");
-  }
-  throw new Error("Could not verify the local AgentMemory server and embedding mode. Check status and credentials. No checkpoints sent.");
-}
-
-async function save(
-  base: string, secret: string | undefined, memories: Memory[], exportedAt: string, request: typeof fetch,
-  requireOnDevice: boolean,
-) {
-  const { headers, expectedEmbeddingProvider, supportsCheck } = await checkReceiver(base, secret, request);
-  if (requireOnDevice && !supportsCheck) {
-    throw new Error("Start the server from the same build to enforce --require-on-device. No checkpoints sent.");
-  }
-  if (requireOnDevice && !/^(none|local \(\d+ dims\))$/.test(expectedEmbeddingProvider)) {
-    throw new Error("--require-on-device needs keyword search or local embeddings. No checkpoints sent.");
-  }
-  let response: Response;
-  try {
-    response = await request(base + "/agentmemory/import", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        strategy: "skip", expectedEmbeddingProvider,
-        exportData: { version: VERSION, exportedAt, sessions: [], observations: {}, summaries: [], memories },
-      }),
-    });
-  } catch {
-    throw new Error(unconfirmedImport);
-  }
-  if (!response.ok) {
-    const uncertain = response.status >= 500 || response.status === 408;
-    throw new Error("AgentMemory HTTP " + response.status + "." + (uncertain ? " " + unconfirmedImport : ""));
-  }
-  const result = await response.json().catch(() => null);
-  if (result?.success === false && result.error === "embedding_provider_changed") {
-    throw new Error("The embedding provider changed. No checkpoints saved. Check agentmemory status before retrying.");
-  }
-  if (result?.success !== true || !Number.isInteger(result.memories) || !Number.isInteger(result.skipped)
-    || result.memories < 0 || result.skipped < 0 || result.memories + result.skipped !== memories.length) {
-    throw new Error(unconfirmedImport);
-  }
-  return { imported: result.memories, skipped: result.skipped };
-}
-
 export async function runEntireImport({
   base, secret, args, shellEnv = process.env, run: customRun, request = fetch, log = console.log, error = console.error,
 }: {
@@ -235,31 +150,19 @@ export async function runEntireImport({
 }): Promise<number> {
   try {
     const { values } = parseArgs({ args, options: {
-      checkpoint: { type: "string" }, limit: { type: "string" }, project: { type: "string" },
-      "dry-run": { type: "boolean" }, "require-on-device": { type: "boolean" }, json: { type: "boolean" },
-      port: { type: "string", multiple: true }, instance: { type: "string", multiple: true },
+      ...importOptions, checkpoint: { type: "string" },
     } });
     const dryRun = !!values["dry-run"];
-    if (!dryRun && (!isLoopbackUrl(base) || !secretTransportAllowed(base))) {
-      throw new Error("Entire import only supports a local AgentMemory server.");
-    }
-    if ((values.port?.length ?? 0) > 1 || (values.instance?.length ?? 0) > 1) {
-      throw new Error("Specify --port and --instance at most once each.");
-    }
-    const port = values.port?.[0];
-    if (port !== undefined && (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)) {
-      throw new Error("Use a valid --port (1 to 65535).");
-    }
+    validateTarget(base, dryRun, values.port, values.instance);
     const id = values.checkpoint;
     if (id !== undefined && (values.limit !== undefined || !checkpointId.safeParse(id).success)) {
       throw new Error("Use a full --checkpoint ID without --limit.");
     }
     const limit = values.limit ?? "10";
     if (!/^[1-9]\d?$/.test(limit) || Number(limit) > 50) throw new Error("--limit must be between 1 and 50.");
-    const env = checkpointCommandEnv(shellEnv);
+    const env = importCommandEnv(shellEnv);
     const run: Command = customRun ?? ((file, args) => command(file, args, env));
-    const project = (values.project ?? resolveProject(undefined, env)).trim();
-    if (!project || clean(project) !== project) throw new Error("Specify a valid --project name.");
+    const project = importProject(values.project, env);
 
     const ids = id ? [id] : (await explain(run, ["--json", "--limit", limit], listSchema))
       .slice(0, Number(limit)).map(row => row.checkpoint_id);
@@ -273,7 +176,7 @@ export async function runEntireImport({
     }
 
     const { imported, skipped } = dryRun || !memories.length ? { imported: 0, skipped: 0 }
-      : await save(base, secret, memories, now, request, !!values["require-on-device"]);
+      : await saveMemories(base, secret, memories, now, request, !!values["require-on-device"]);
     const omitted = ids.length - memories.length;
     if (values.json) {
       log(JSON.stringify({ project, dryRun, imported, skipped, omitted, ...(dryRun ? { memories } : {}) }));

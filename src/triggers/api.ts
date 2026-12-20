@@ -694,6 +694,7 @@ export function registerApiTriggers(
           embeddingProvider,
           embeddingHint: embeddingOptInHint(),
           supportsImportEmbeddingCheck: true,
+          isolatedImportAgentId: isAgentScopeIsolated() ? getAgentId() : null,
           flags,
         },
       };
@@ -2203,6 +2204,7 @@ export function registerApiTriggers(
         exportData: unknown;
         strategy?: "merge" | "replace" | "skip";
         expectedEmbeddingProvider?: string;
+        fileImport?: boolean;
       }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
@@ -2214,9 +2216,16 @@ export function registerApiTriggers(
       if (expectedEmbeddingProvider !== undefined && typeof expectedEmbeddingProvider !== "string") {
         return { status_code: 400, body: { error: "expectedEmbeddingProvider must be a string" } };
       }
+      const fileImport = req.body.fileImport;
+      if (fileImport !== undefined && typeof fileImport !== "boolean") {
+        return { status_code: 400, body: { error: "fileImport must be a boolean" } };
+      }
       const result = await sdk.trigger({
         function_id: "mem::import",
-        payload: { exportData: req.body.exportData, strategy: req.body.strategy, expectedEmbeddingProvider },
+        payload: {
+          exportData: req.body.exportData, strategy: req.body.strategy, expectedEmbeddingProvider,
+          ...(fileImport === true && { fileImport: true }),
+        },
       });
       return { status_code: 200, body: result };
     },

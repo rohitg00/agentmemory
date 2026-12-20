@@ -65,8 +65,8 @@ can have different environments. Restart affected processes after a change.
   Summaries, consolidation and reflection can send session excerpts to the
   configured provider. Per-observation LLM compression also needs
   `AGENTMEMORY_AUTO_COMPRESS=true`.
-- Preview Entire checkpoints from a source build with `agentmemory import entire --dry-run`.
-  Check the local server's embedding mode with `agentmemory status` before saving.
+- Preview approved files or Entire checkpoints privately with a source build. Run `agentmemory import <source> <file> --dry-run` or `agentmemory import entire --dry-run`.
+  Check `agentmemory status` before saving. Use `--require-on-device` for local indexing.
 - Hook context injection is off by default. Supply
   `AGENTMEMORY_INJECT_CONTEXT=true` to the host launching SessionStart,
   PreToolUse and PreCompact. Pi and OMP recall before prompts by default and

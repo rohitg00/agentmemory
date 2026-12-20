@@ -204,8 +204,9 @@ Commands:
   graph-index       Inspect bounded graph index status. --json for machine output.
                      migrate --allow-legacy-scan explicitly scans legacy graph data.
                      resume continues a sealed migration without another full scan.
+  import <source>    Import project memories from notes, exports or user messages.
+                     Use import --help for formats and --dry-run for a private preview.
   import entire      Import Entire checkpoints from the current repository.
-                     Use --dry-run to preview or --help for all options.
   import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects)
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
