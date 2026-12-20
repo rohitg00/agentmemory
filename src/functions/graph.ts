@@ -1280,7 +1280,8 @@ export interface MeshGraphFilter {
 export async function filterGraphSources(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], invalid = new Set<string>(),
   modelStart = { nodes: Infinity, edges: Infinity }, inputs: GraphInput[] = [],
-  { allowEmpty = false, freshGeneration = false, journal, mesh, retryOnPending = false }: {
+  { allowEmpty = false, freshGeneration = false, journal, mesh, retryOnPending = false, plannedWrites }: {
+    plannedWrites?: ReadonlyMap<string, GraphInput[]>;
     retryOnPending?: boolean;
     mesh?: MeshGraphFilter;
     allowEmpty?: boolean; freshGeneration?: boolean; journal?: ReadonlyMap<string, PendingForget>;
@@ -1291,7 +1292,11 @@ export async function filterGraphSources(
   for (const sessionId of journal?.keys() ?? pendingGraphCleanup) {
     const intent = journal ? journal.get(sessionId) : await kv.get<PendingForget>(KV.pendingForget, sessionId);
     if (!intent) continue;
+    // Deferred identical restores finish after their observation writes.
+    // The preview must not clean the current graph or clear durable markers.
+    if (plannedWrites?.has(sessionId)) continue;
     for (const id of intent.ids) invalid.add(id);
+    if (plannedWrites) continue;
     // Restores take obs before graph:persist. Never wait for obs here, or
     // mistake a deferred identical restore for a permanently absent row.
     const cleanMissing = async () => {
@@ -1330,11 +1335,12 @@ export async function filterGraphSources(
     // Use preflight survivors and confirmed writes. A concurrent selective
     // forget evicts its ID under this lock, even after the write completed.
     if (marker && replacement) {
-      const owner = replacement.live.get(id);
+      const owner = replacement.live.get(id) ?? (plannedWrites && replacement.writes.get(id));
       if (!owner || (marker.sessionId && marker.sessionId !== owner) || invalid.has(id)) {
         invalid.add(id);
         continue;
       }
+      if (plannedWrites) continue;
       await kv.set(restoredOwners, id, { sessionId: owner });
       await kv.delete(KV.forgottenObservations, id);
       mirrorMarker(id, null);

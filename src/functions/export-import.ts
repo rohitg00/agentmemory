@@ -559,7 +559,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       }
       const indexObs: CompressedObservation[] = [];
       const indexMems = new Map<Memory, SearchIndexRevision>();
-      const publishGraph = async () => {
+      const reconcileGraph = async (plannedWrites?: ReadonlyMap<string, CompressedObservation[]>) => {
         if (!journal) await retryPendingForget(kv);
         const graph = await withKeyedLock("graph:persist", async () => {
           // Filtering can trim rows. Preserve the original archive for retry.
@@ -567,19 +567,20 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const edges = (importData.graphEdges ?? []).map(row => ({ ...row }));
           const replace = strategy === "replace";
           await filterGraphSources(kv, nodes, edges, undefined, undefined, [], {
-            allowEmpty: true, freshGeneration: replace, journal: journal?.intents, retryOnPending: !replace,
+            allowEmpty: true, freshGeneration: replace, journal: journal?.intents, retryOnPending: !replace, plannedWrites,
           });
           return persistGraphRecords(kv, nodes, edges, {
             mode: strategy === "skip" ? "skip" : "merge",
-            replace,
+            replace, preflightReplacement: !!plannedWrites,
           });
         });
-        stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
+        if (!plannedWrites) stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
       };
       const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
+        const retired = new Set(replaceSessions.map(session => session.id));
         try {
           await validateRestoreOwners(kv, importData.observations, strategy === "skip", graphRows,
-            strategy === "replace" ? new Set(replaceSessions.map(session => session.id)) : undefined);
+            strategy === "replace" ? retired : undefined);
         } catch (error) {
           return { success: false, error: error instanceof Error ? error.message : String(error) };
         }
@@ -596,8 +597,20 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         }
         for (const [sessionId, rows] of plannedObservations) await finishSelectiveForget(state, sessionId, rows);
 
+        const replacementCounts = new Map<string, number>();
+        let replacedMemories: Memory[] = [];
         if (strategy === "replace") {
           journal = await beginReplacementJournal(state);
+          // Registered buckets are cleared. Unregistered buckets survive, so
+          // count the union by storage key while all observation locks are held.
+          for (const { id } of importData.sessions) {
+            const ids = new Set((plannedObservations.get(id) ?? []).map(row => row.id));
+            if (!retired.has(id)) {
+              for (const row of await collectAll<{ id: string }>(kv, KV.observations(id))) ids.add(row.id);
+            }
+            replacementCounts.set(id, ids.size);
+          }
+          if (graphRows.length) await reconcileGraph(plannedObservations);
           const existing = replaceSessions;
           const obsBySession: Array<{ session: Session; obs: CompressedObservation[] }> = [];
           for (let i = 0; i < existing.length; i += IMPORT_CHUNK_SIZE) {
@@ -607,7 +620,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               obs: await collectAll<CompressedObservation>(kv, KV.observations(session.id)),
             })))));
           }
-          const memories = await collectAll<Memory>(kv, KV.memories);
+          replacedMemories = await collectAll<Memory>(kv, KV.memories);
           const summaries = await kv.list<SessionSummary>(KV.summaries);
           const actions = await kv.list<Action>(KV.actions);
           const actionEdges = await kv.list<ActionEdge>(KV.actionEdges);
@@ -647,12 +660,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             getSearchIndex().remove(d.obsId);
             vectorIndexRemove(d.obsId);
           });
-          await runChunked(memories, async (m) => {
-            await kv.delete(KV.memories, m.id);
-            getSearchIndex().remove(m.id);
-            vectorIndexRemove(m.id);
-          });
-          await flushIndexSave();
           await runChunked(summaries, (s) => kv.delete(KV.summaries, s.sessionId));
           await runChunked(actions, (a) =>
             kv.delete(KV.actions, a.id),
@@ -710,7 +717,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               return;
             }
           }
-          await kv.set(KV.sessions, session.id, session);
+          const count = replacementCounts.get(session.id);
+          await kv.set(KV.sessions, session.id, count === undefined ? session : { ...session, observationCount: count });
           writtenSessions.push(session.id);
           stats.sessions++;
           await addSessionToProjectIndex(kv, session.project, {
@@ -729,6 +737,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }, importData.observations[sessionId]![index], sessionId),
           );
           await finishSelectiveForget(state, sessionId, undefined, journal?.intents);
+          if (strategy === "replace") continue;
           const session = await kv.get<Session>(KV.sessions, sessionId);
           if (session) {
             const observationCount = (await collectAll(kv, KV.observations(sessionId))).length;
@@ -754,7 +763,16 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         // Publish while the replacement still holds its observation locks.
         // Otherwise a concurrent deletion could invalidate a confirmed write.
-        if (strategy === "replace") await publishGraph();
+        if (strategy === "replace") {
+          await reconcileGraph();
+          // A late graph failure must still leave consolidated memories intact.
+          await runChunked(replacedMemories, async (m) => {
+            await kv.delete(KV.memories, m.id);
+            getSearchIndex().remove(m.id);
+            vectorIndexRemove(m.id);
+          });
+          await flushIndexSave();
+        }
         return null;
       });
       try {
@@ -782,7 +800,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }),
         );
 
-        if (strategy !== "replace" && (importData.graphNodes || importData.graphEdges)) await publishGraph();
+        if (strategy !== "replace" && (importData.graphNodes || importData.graphEdges)) await reconcileGraph();
         if (importData.semanticMemories) {
           await runChunked(importData.semanticMemories, async (sem) => {
             if (strategy === "skip") {
