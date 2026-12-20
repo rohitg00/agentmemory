@@ -1,5 +1,5 @@
 import { pinGraphState } from "../state/graph-generation.js";
-import { filterGraphSources, retryPendingForget } from "./graph.js";
+import { filterGraphSources, retryPendingForget, setTemporalSuccessor, type MeshGraphFilter } from "./graph.js";
 import { isValidGraphRecord, persistGraphRecords } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
@@ -242,6 +242,7 @@ export function registerMeshFunction(
             continue;
           }
 
+          const batch = meshBatch();
           const syncStartedAt = new Date().toISOString();
           if (direction === "push" || direction === "both") {
             const pushData = await collectSyncData(kv, scopes, peer.lastSyncAt, peer.syncFilter);
@@ -257,7 +258,8 @@ export function registerMeshFunction(
                 redirect: "error",
               });
               if (response.ok) {
-                const body = (await response.json()) as { accepted: number };
+                const body = (await response.json()) as { accepted: number; retry?: boolean };
+                if (body.retry === true) batch.retry = true;
                 result.pushed = body.accepted || 0;
               } else {
                 result.errors.push(`push failed: HTTP ${response.status}`);
@@ -290,7 +292,7 @@ export function registerMeshFunction(
                   break;
                 }
                 const pullData = (await response.json()) as MeshSyncPayload & { nextCursor?: string };
-                pulled += await applySyncData(kv, pullData, scopes);
+                pulled += await applySyncData(kv, pullData, scopes, batch);
                 pages++;
                 const next = typeof pullData.nextCursor === "string" ? pullData.nextCursor : undefined;
                 if (next && next === cursor) {
@@ -307,6 +309,7 @@ export function registerMeshFunction(
                 }
               }
               if (!failed) {
+                await reconcileMeshVersions(kv, batch);
                 result.pulled = pulled;
               }
             } catch (err) {
@@ -315,7 +318,7 @@ export function registerMeshFunction(
           }
 
           peer.status = result.errors.length > 0 ? "error" : "connected";
-          if (result.errors.length === 0) {
+          if (result.errors.length === 0 && !batch.retry) {
             peer.lastSyncAt = syncStartedAt;
           }
         } catch (err) {
@@ -369,18 +372,21 @@ export function registerMeshFunction(
           });
         }
       }
+      const batch = meshBatch();
       const graph = await persistMeshGraph(
         kv,
         Array.isArray(data.graphNodes) ? data.graphNodes : [],
         Array.isArray(data.graphEdges) ? data.graphEdges : [],
+        batch,
       );
+      await reconcileMeshVersions(kv, batch);
       accepted += graph.nodesWritten + graph.edgesWritten;
       await recordAudit(kv, "mesh_sync", "mem::mesh-receive", [], {
         action: "mesh.receive",
         accepted,
       });
 
-      return { success: true, accepted };
+      return { success: true, accepted, ...(batch.retry ? { retry: true } : {}) };
     },
   );
 
@@ -466,15 +472,58 @@ async function collectSyncData(
   return result;
 }
 
-async function persistMeshGraph(kv: StateKV, incomingNodes: GraphNode[], incomingEdges: GraphEdge[]) {
+// Keep just the identifiers needed across pages. A valid successor may
+// already be local or arrive on a later page of the same pull.
+function meshBatch(): MeshGraphFilter & { predecessors: Map<string, string> } {
+  return { retry: false, droppedNodes: new Set(), removedVersions: new Map(), predecessors: new Map() };
+}
+
+type MeshBatch = ReturnType<typeof meshBatch>;
+
+async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
+  if (!batch.removedVersions.size || !batch.predecessors.size) return;
+  await withKeyedLock("graph:persist", async () => {
+    const repairs: GraphEdge[] = [];
+    for (const [id, next] of batch.predecessors) {
+      if (!batch.removedVersions.has(next)) continue;
+      const stored = await kv.get<GraphEdge>(KV.graphEdges, id);
+      if (!stored || stored.stale || stored.supersededBy !== next || stored.isLatest !== false) continue;
+      const seen = new Set([id]);
+      let successor: string | undefined = next;
+      let live: GraphEdge | null = null;
+      while (successor) {
+        if (seen.has(successor)) throw Error("Cycle in mesh temporal versions");
+        seen.add(successor);
+        live = await kv.get<GraphEdge>(KV.graphEdges, successor);
+        if (live && !live.stale) break;
+        if (!batch.removedVersions.has(successor)) break;
+        successor = batch.removedVersions.get(successor);
+      }
+      if (successor === next) continue;
+      const repaired = { ...stored };
+      setTemporalSuccessor(repaired, successor, successor ? live?.createdAt : undefined);
+      repairs.push(repaired);
+    }
+    // Rebuild canonical membership, adjacency and degrees through native ingestion.
+    if (repairs.length) await persistGraphRecords(kv, [], repairs, { localCleanup: true });
+  });
+}
+
+async function persistMeshGraph(kv: StateKV, incomingNodes: GraphNode[], incomingEdges: GraphEdge[], batch: MeshBatch) {
   // LWW skips malformed peer rows. Filter only validated copies since the
   // source filter edits the arrays and may trim a record's provenance.
-  const nodes = incomingNodes.filter(row => isValidGraphRecord(row, false)).map(row => ({ ...row }));
-  const edges = incomingEdges.filter(row => isValidGraphRecord(row, true)).map(row => ({ ...row }));
+  const validTime = (ts: string) => typeof ts === "string" && Number.isFinite(Date.parse(ts));
+  const nodes = incomingNodes.filter(row => isValidGraphRecord(row, false) && validTime(graphNodeTs(row)))
+    .map(row => ({ ...row }));
+  const edges = incomingEdges.filter(row => isValidGraphRecord(row, true) && validTime(row.createdAt))
+    .map(row => ({ ...row }));
   if (!nodes.length && !edges.length) return { nodesWritten: 0, edgesWritten: 0 };
   await retryPendingForget(kv);
   return withKeyedLock("graph:persist", async () => {
-    await filterGraphSources(kv, nodes, edges, undefined, undefined, [], { allowEmpty: true });
+    await filterGraphSources(kv, nodes, edges, undefined, undefined, [], { allowEmpty: true, mesh: batch });
+    for (const edge of edges) {
+      if (edge.supersededBy) batch.predecessors.set(edge.id, edge.supersededBy);
+    }
     return persistGraphRecords(kv, nodes, edges, { mode: "lww" });
   });
 }
@@ -483,6 +532,7 @@ async function applySyncData(
   kv: StateKV,
   data: MeshSyncPayload,
   scopes: string[],
+  batch: MeshBatch,
 ): Promise<number> {
   let applied = 0;
 
@@ -517,6 +567,7 @@ async function applySyncData(
     kv,
     scopes.includes("graph:nodes") && Array.isArray(data.graphNodes) ? data.graphNodes : [],
     scopes.includes("graph:edges") && Array.isArray(data.graphEdges) ? data.graphEdges : [],
+    batch,
   );
   applied += graph.nodesWritten + graph.edgesWritten;
 

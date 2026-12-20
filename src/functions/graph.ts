@@ -1091,20 +1091,41 @@ export async function retryPendingForget(kv: StateKV) {
 // state to pin the active graph under graph:persist when detaching sources.
 export async function withRestoreOwnership<T>(state: StateKV, restore: (kv: StateKV) => Promise<T>): Promise<T> {
   const kv = await pinGraphState(state);
-  return withKeyedLock("restore:ownership", async () => restore(await refreshRestorePin(kv)));
+  return withKeyedLock("restore:ownership", async () => {
+    try {
+      return await restore(await refreshRestorePin(kv));
+    } finally {
+      replacementOwners = undefined;
+    }
+  });
 }
 
 const restoredOwners = "mem:selective-forget:restored";
 
+// Only one restore holds restore:ownership. Its validated writes remain
+// serialized. Graph writers can still change markers under graph:persist,
+// so mirror those changes for the duration of the replacement.
+type Marker = { sessionId?: string };
+let replacementOwners: {
+  kv: StateKV;
+  writes: Map<string, string>;
+  markers: Map<string, Marker | null>;
+} | undefined;
+
+function mirrorMarker(id: string, marker: Marker | null) {
+  if (replacementOwners?.markers.has(id)) replacementOwners.markers.set(id, marker);
+}
+
 async function assertRestoreOwner(kv: StateKV, id: string, sessionId: string) {
   const marker = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id);
   const owner = marker ?? await kv.get<{ sessionId: string }>(restoredOwners, id);
-  if (!owner?.sessionId || owner.sessionId === sessionId) return;
+  if (!owner?.sessionId || owner.sessionId === sessionId) return marker;
   // A replacement can omit a previously restored row. Only its historical
   // hint expires with the row. A deletion marker survives until restoration.
   if (marker || await kv.get(KV.observations(owner.sessionId), id)) {
     throw Error("Ambiguous restored observation ID");
   }
+  return marker;
 }
 
 export async function validateRestoreOwners(
@@ -1138,15 +1159,24 @@ export async function validateRestoreOwners(
       }
     }
   }
-  if (!writes.size) return;
+  if (!writes.size && !replace) return;
   for (const intent of await collectAll<PendingForget>(kv, KV.pendingForget)) {
     for (const id of intent.ids) {
       if (writes.has(id) && writes.get(id) !== intent.sessionId) throw Error("Observation deletion still pending");
     }
   }
-  for (const [id, sessionId] of writes) {
-    await assertRestoreOwner(kv, id, sessionId);
+  if (replace) {
+    await withKeyedLock("graph:persist", async () => {
+      const markers = new Map<string, Marker | null>();
+      for (const [id, sessionId] of writes) markers.set(id, await assertRestoreOwner(kv, id, sessionId));
+      for (const id of cited) {
+        if (!markers.has(id)) markers.set(id, await kv.get<Marker>(KV.forgottenObservations, id));
+      }
+      replacementOwners = { kv, writes, markers };
+    });
+    return;
   }
+  for (const [id, sessionId] of writes) await assertRestoreOwner(kv, id, sessionId);
 }
 
 export async function trackGraphRestore(
@@ -1158,7 +1188,14 @@ export async function trackGraphRestore(
     if (pending !== sessionId || intent.sessionId !== sessionId || !restoringVersion
       || intent.versions?.[id] !== restoringVersion) throw Error("Observation deletion still pending");
   }
-  await assertRestoreOwner(kv, id, sessionId);
+  if (journal && replacementOwners?.kv === kv) {
+    const marker = replacementOwners.markers.get(id);
+    if (replacementOwners.writes.get(id) !== sessionId || (marker?.sessionId && marker.sessionId !== sessionId)) {
+      throw Error("Ambiguous restored observation ID");
+    }
+  } else {
+    await assertRestoreOwner(kv, id, sessionId);
+  }
   invalidateGraphWork(id);
   await kv.set(restoredOwners, id, { sessionId });
 }
@@ -1193,10 +1230,17 @@ async function isolatePendingTargets(kv: StateKV, pending: Set<string>, nodes: G
   }
 }
 
+export interface MeshGraphFilter {
+  retry: boolean;
+  droppedNodes: Set<string>;
+  removedVersions: Map<string, string | undefined>;
+}
+
 export async function filterGraphSources(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], invalid = new Set<string>(),
   modelStart = { nodes: Infinity, edges: Infinity }, inputs: GraphInput[] = [],
-  { allowEmpty = false, freshGeneration = false, journal }: {
+  { allowEmpty = false, freshGeneration = false, journal, mesh }: {
+    mesh?: MeshGraphFilter;
     allowEmpty?: boolean; freshGeneration?: boolean; journal?: ReadonlyMap<string, PendingForget>;
   } = {},
 ) {
@@ -1227,12 +1271,18 @@ export async function filterGraphSources(
     }
   }
   const ids = new Set([...nodes, ...edges].flatMap(row => row.sourceObservationIds ?? []));
+  // At this point invalid contains pending intents. Durable deletion markers
+  // are applied below and do not, by themselves, require a mesh retry.
+  const pending = mesh ? new Set(invalid) : undefined;
+  if (mesh && [...ids].some(id => invalid.has(id))) mesh.retry = true;
   for (const input of inputs) ids.add(input.id);
   let sessions: { id: string }[] | undefined;
   for (const id of ids) {
-    const marker = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id);
+    const marker = journal && replacementOwners?.kv === kv
+      ? replacementOwners.markers.get(id) : await kv.get<Marker>(KV.forgottenObservations, id);
+    if (!marker && !inputs.some(input => input.id === id)) continue;
     const ref = marker ?? await kv.get<{sessionId: string}>(restoredOwners, id);
-    if (!ref || (!marker && !inputs.some(input => input.id === id))) continue;
+    if (!ref) continue;
     const owners = ref.sessionId ? [{ id: ref.sessionId }]
       : (sessions ??= await collectAll<{ id: string }>(kv, KV.sessions));
     let restored = false;
@@ -1248,7 +1298,10 @@ export async function filterGraphSources(
       }
     }
     if (!restored) invalid.add(id);
-    else if (marker) await kv.delete(KV.forgottenObservations, id);
+    else if (marker) {
+      await kv.delete(KV.forgottenObservations, id);
+      mirrorMarker(id, null);
+    }
   }
   // Model rows cite the entire prompt. A surviving ID cannot vouch for any
   // particular detail. Only heuristic rows have per-observation attribution.
@@ -1257,7 +1310,7 @@ export async function filterGraphSources(
     nodes.splice(modelStart.nodes);
     edges.splice(modelStart.edges);
   }
-  const dropped = new Set<string>();
+  const dropped = mesh?.droppedNodes ?? new Set<string>();
   for (const rows of [nodes, edges]) {
     if (rows === edges && !freshGeneration && dropped.size && edges.length) {
       // Filtering an incoming copy does not remove a live node from the current generation.
@@ -1276,6 +1329,9 @@ export async function filterGraphSources(
       if ((sources.length && !live.length) || ("sourceNodeId" in row
           && (dropped.has(row.sourceNodeId) || dropped.has(row.targetNodeId)))) {
         if (!("sourceNodeId" in row)) dropped.add(row.id);
+        else if (mesh && sources.length && !live.length && !sources.some(id => pending?.has(id))) {
+          mesh.removedVersions.set(row.id, row.supersededBy);
+        }
         rows.splice(i, 1);
       } else if (live.length !== sources.length) {
         row.sourceObservationIds = live;
@@ -1285,8 +1341,22 @@ export async function filterGraphSources(
   if (!allowEmpty && invalidated && !nodes.length && !edges.length) throw new Error("Graph input was forgotten");
   // A replacement shares source restrictions but cannot merge into old canonical rows.
   if (!freshGeneration && failed.size && (nodes.length || edges.length)) {
+    const before = nodes.length + edges.length;
     await isolatePendingTargets(kv, failed, nodes, edges);
+    if (mesh && before !== nodes.length + edges.length) mesh.retry = true;
     if (!allowEmpty && !nodes.length && !edges.length) throw Error("Graph cleanup still pending");
+  }
+}
+
+export function setTemporalSuccessor(edge: GraphEdge, id?: string, createdAt?: string) {
+  if (id) {
+    edge.supersededBy = id;
+    if (edge.supersessionClosed && createdAt) edge.tvalidEnd = createdAt;
+  } else {
+    delete edge.supersededBy;
+    edge.isLatest = true;
+    if (edge.supersessionClosed) delete edge.tvalidEnd;
+    delete edge.supersessionClosed;
   }
 }
 
@@ -1299,6 +1369,7 @@ async function cleanGraphSources(state: StateKV, removed: Set<string>, sessionId
   for (const id of removed) {
     invalidateGraphWork(id);
     await kv.set(KV.forgottenObservations, id, { deleted: true, sessionId });
+    mirrorMarker(id, { sessionId });
   }
   const snapshot = await readSnapshotStrict(kv);
   const [nodes, edges, history] = await Promise.all(
@@ -1334,15 +1405,7 @@ async function cleanGraphSources(state: StateKV, removed: Set<string>, sessionId
       visited.add(id);
       id = versions.get(id)?.supersededBy;
     }
-    if (id) {
-      edge.supersededBy = id;
-      if (edge.supersessionClosed && versions.has(id)) edge.tvalidEnd = versions.get(id)!.createdAt;
-    } else {
-      delete edge.supersededBy;
-      edge.isLatest = true;
-      if (edge.supersessionClosed) delete edge.tvalidEnd;
-      delete edge.supersessionClosed;
-    }
+    setTemporalSuccessor(edge, id, id ? versions.get(id)?.createdAt : undefined);
   };
   const trimmed = <T extends GraphNode | GraphEdge>(row: T): T => {
     const copy = { ...row };

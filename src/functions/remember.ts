@@ -380,10 +380,13 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         const ids = [...new Set(data.observationIds)];
         try {
           await withKeyedLock(`obs:${sessionId}`, async () => {
-            deletedSummary = await finishSelectiveForget(kv, sessionId);
+            const finalize = () => finishSelectiveForget(kv, sessionId, undefined, undefined, () => {
+              deletedSummary = true;
+            });
+            await finalize();
             const found = await prepareSelectiveForget(kv, sessionId, ids, notFound);
             for (const id of found) await attempt(id, () => forgetObservation(sessionId, id));
-            if (await finishSelectiveForget(kv, sessionId)) deletedSummary = true;
+            await finalize();
           });
         } catch (error) {
           if (pendingGraphCleanup.has(sessionId)) scheduleForgetRecovery(kv);
@@ -538,6 +541,7 @@ async function storeIntent(kv: StateKV, intent: PendingForget) {
 
 export async function finishSelectiveForget(
   kv: StateKV, sessionId: string, restoring?: { id: string }[], journal?: ReadonlyMap<string, PendingForget>,
+  onSummaryDeleted?: () => void,
 ) {
   const intent = journal ? journal.get(sessionId) : await kv.get<PendingForget>(KV.pendingForget, sessionId);
   if (!intent) return false;
@@ -584,6 +588,8 @@ export async function finishSelectiveForget(
       if (await kv.get(KV.summaries, sessionId)) {
         await kv.delete(KV.summaries, sessionId);
         summaryDeleted = true;
+        // A later repair or journal failure must not erase this audit fact.
+        onSummaryDeleted?.();
       }
       await kv.delete(KV.summaryRepairs, sessionId);
     } else if (session && await kv.get(KV.summaries, sessionId)) {
