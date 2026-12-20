@@ -1,7 +1,7 @@
 import { persistGraphRecords } from "../state/graph-ingestion.js";
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
-import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
+import { isLegacyGraphState, pinGraphState, refreshRestorePin, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import type {
   GraphNode,
@@ -1091,7 +1091,7 @@ export async function retryPendingForget(kv: StateKV) {
 // state to pin the active graph under graph:persist when detaching sources.
 export async function withRestoreOwnership<T>(state: StateKV, restore: (kv: StateKV) => Promise<T>): Promise<T> {
   const kv = await pinGraphState(state);
-  return withKeyedLock("restore:ownership", () => restore(kv));
+  return withKeyedLock("restore:ownership", async () => restore(await refreshRestorePin(kv)));
 }
 
 const restoredOwners = "mem:selective-forget:restored";
