@@ -305,8 +305,13 @@ export class IndexPersistence {
   // history need neither a checkpoint scan nor a permanent log of deleted IDs.
   private async hasVectorHistory(): Promise<boolean> {
     const keys = await this.kv.listKeys(KV.bm25Index);
-    if (keys.some((key) => key === VECTOR_META_KEY || key === LEGACY_VECTOR_MANIFEST_KEY || key === LEGACY_VECTOR_KEY)) return true;
-    return (await this.kv.listKeys(KV.vectorPendingLog)).length > 0;
+    if (keys.includes(LEGACY_VECTOR_MANIFEST_KEY) || keys.includes(LEGACY_VECTOR_KEY)) return true;
+    if (keys.includes(VECTOR_META_KEY)) {
+      const meta = await this.kv.get<VectorMeta>(KV.bm25Index, VECTOR_META_KEY);
+      if (meta?.v !== 3 || meta.bucketCount !== 0 || meta.count !== 0) return true;
+    }
+    const pending = await this.kv.list<unknown>(KV.vectorPendingLog);
+    return pending.some((row) => isPendingVectorRow(row) && row.t !== 1 && row.c !== 1);
   }
 
   removeWhileDisabled(id: string): void {
@@ -359,7 +364,8 @@ export class IndexPersistence {
           if (vector.has(id) || this.bucketOfId.has(id)) result.removed++;
           // A capture receipt may survive without a checkpointed vector.
           vector.remove(id);
-          if (this.bucketOfId.has(id)) vector.markRemoved(id);
+          // Even an absent ID needs a save to retire its pending tombstone.
+          vector.markRemoved(id);
           continue;
         }
         let embedding: Float32Array;
@@ -382,7 +388,7 @@ export class IndexPersistence {
     if (result.skipped > 0) {
       try { await this.markBackfillSince(null); } catch (err) { this.pauseRecovery(err); }
     }
-    if (result.added + result.removed > 0 || result.cleared) this.scheduleSave();
+    if (result.entries > 0) this.scheduleSave();
     return result;
   }
 

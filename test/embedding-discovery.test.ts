@@ -165,7 +165,37 @@ describe("embedding width discovery", () => {
     offline.removeWhileDisabled("mem_first");
     offline.removeWhileDisabled("mem_second");
     await offline.save();
-    expect(kv.listKeys).toHaveBeenCalledTimes(2);
+    expect(kv.listKeys).toHaveBeenCalledTimes(1);
+    expect(await kv.list(KV.vectorPendingLog)).toEqual([]);
+  });
+
+  it("skips offline deletes for an empty checkpoint and retires old tombstones without new writes", async () => {
+    const store = mockKV();
+    const kv = {
+      ...store, listGroups: async () => [],
+      listKeys: async (scope: string) => [...(store.store.get(scope)?.keys() ?? [])],
+    };
+    const recover = async () => {
+      const persistence = new IndexPersistence(kv as never, new VectorIndex(), { requireRecoveryPlan: true });
+      active.push(persistence);
+      await persistence.prepareBackfill(await persistence.load());
+      await persistence.replayPendingLog(1024);
+      expect(await persistence.completeBackfill()).toBe(true);
+    };
+    await recover();
+    expect(await kv.get(KV.bm25Index, "vectors:meta")).toMatchObject({ bucketCount: 0, count: 0 });
+    const offline = new IndexPersistence(kv as never, null);
+    for (const id of ["mem_a", "mem_b", "mem_c"]) offline.removeWhileDisabled(id);
+    await offline.save();
+    expect.soft(await kv.list(KV.vectorPendingLog)).toEqual([]);
+
+    await kv.set(KV.vectorPendingLog, "mem_old", { q: 1, id: "mem_old", t: 1 });
+    await kv.set(KV.vectorPendingLog, "mem_pending", { q: 2, id: "mem_pending", e: "AAAAAA==" });
+    const disabled = new IndexPersistence(kv as never, null);
+    disabled.removeWhileDisabled("mem_pending");
+    await disabled.save();
+    expect(await kv.get(KV.vectorPendingLog, "mem_pending")).toMatchObject({ t: 1 });
+    await recover();
     expect(await kv.list(KV.vectorPendingLog)).toEqual([]);
   });
 
