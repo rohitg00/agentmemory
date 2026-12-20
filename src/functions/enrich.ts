@@ -42,8 +42,9 @@ function bugReader(sdk: IIIClient, kv: StateKV) {
     const keys = cached?.keys ?? await kv.listKeys(KV.memories);
     const rows = await kv.getMany<Memory>(KV.memories, keys).catch(() => null);
     // Compose can restore a different set of rows while a shared read is in flight.
-    if (await stateWorkerId(sdk) !== worker || kv.memoryRevision !== revision) {
-      candidates = undefined;
+    const currentWorker = await stateWorkerId(sdk);
+    if (currentWorker !== worker || kv.memoryRevision !== revision) {
+      if (currentWorker !== worker && candidates === cached) candidates = undefined;
       return scan();
     }
     if (!rows) return [];

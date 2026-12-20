@@ -134,6 +134,22 @@ describe("file enrichment reads", () => {
     expect(await run()).toContain("promoted");
   });
 
+  it("keeps the new revision's candidates when a previous read finishes last", async () => {
+    const { kv, run, reads } = setup();
+    await run();
+    const getMany = kv.getMany.bind(kv);
+    vi.spyOn(kv, "getMany").mockImplementationOnce(async (scope, keys) => {
+      const old = await getMany(scope, keys);
+      await kv.set(KV.memories, "d", memory("added"));
+      await run();
+      return old;
+    });
+    expect(await run()).toContain("added");
+    reads.length = 0;
+    expect(await run()).toContain("added");
+    expect(reads).toEqual(["b", "c", "d"]);
+  });
+
   it("shares an in-flight read while applying each request's own project and file filters", async () => {
     const { reads, run } = setup();
     const [app, other, missing] = await Promise.all([run(), run(["src/app.ts"], "other"), run(["unrelated.ts"])]);
