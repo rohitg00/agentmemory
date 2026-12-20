@@ -93,6 +93,22 @@ describe("file enrichment reads", () => {
     expect(await run()).toContain("restored");
   });
 
+  it("rescans for both callers when state restarts during a warm read", async () => {
+    const { run, kv, store, workers } = setup();
+    await run();
+    const getMany = kv.getMany.bind(kv);
+    let joined!: Promise<string>;
+    vi.spyOn(kv, "getMany").mockImplementationOnce(async (scope, keys) => {
+      workers[1].id = "replacement";
+      store.set("a", memory("restored"));
+      joined = run();
+      return getMany(scope, keys);
+    });
+    const first = await run();
+    expect(first).toContain("restored");
+    expect(await joined).toContain("restored");
+  });
+
   it("discards candidates while the state worker is unknown or another writer is present", async () => {
     const { run, store, workers } = setup();
     await run();

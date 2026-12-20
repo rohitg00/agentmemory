@@ -36,16 +36,17 @@ function bugReader(sdk: IIIClient, kv: StateKV) {
   let pending: { revision: number; result: Promise<Memory[]> } | undefined;
 
   async function read(revision: number): Promise<Memory[]> {
-    // Compose can restart state independently and restore a different set of rows.
-    const worker = await stateWorkerId(sdk);
-    if (!worker) {
+    const cached = candidates?.revision === revision ? candidates : undefined;
+    const worker = cached?.worker ?? await stateWorkerId(sdk);
+    if (!worker) return scan();
+    const keys = cached?.keys ?? await kv.listKeys(KV.memories);
+    const rows = await kv.getMany<Memory>(KV.memories, keys).catch(() => null);
+    // Compose can restore a different set of rows while a shared read is in flight.
+    if (await stateWorkerId(sdk) !== worker || kv.memoryRevision !== revision) {
       candidates = undefined;
       return scan();
     }
-    const cached = candidates?.revision === revision && candidates.worker === worker ? candidates.keys : undefined;
-    const keys = cached ?? await kv.listKeys(KV.memories);
-    const rows = await kv.getMany<Memory>(KV.memories, keys);
-    if (kv.memoryRevision !== revision) return scan();
+    if (!rows) return [];
     // Retain only keys. A partial read must never exclude a memory from later calls.
     if (!cached && !rows.includes(null)) {
       candidates = { revision, worker, keys: keys.filter((_, i) => currentBug(rows[i])) };
