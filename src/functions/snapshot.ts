@@ -176,8 +176,8 @@ export function registerSnapshotFunction(
     }
   });
 
-  sdk.registerFunction("mem::snapshot-restore", 
-    async (data: { commitHash: string } | undefined) => {
+  sdk.registerFunction("mem::snapshot-restore",
+    (data: { commitHash: string } | undefined) => withKeyedLock("restore:ownership", async () => {
       const kv = await pinGraphState(state);
       if (!data || typeof data.commitHash !== "string" || !data.commitHash.trim()) {
         return { success: false, error: "commitHash is required" };
@@ -315,6 +315,6 @@ export function registerSnapshotFunction(
         logger.error("Snapshot restore failed", { error: msg });
         return { success: false, error: msg };
       }
-    },
+    }),
   );
 }

@@ -310,13 +310,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
     },
   );
 
-  sdk.registerFunction("mem::import", 
-    async (data: {
+  // Observation IDs span sessions. Serialize both restore paths before pinning
+  // the graph or acquiring session locks so ownership cannot change after validation.
+  sdk.registerFunction("mem::import",
+    (data: {
       exportData: ExportData;
       strategy?: "merge" | "replace" | "skip";
       expectedEmbeddingProvider?: string;
       fileImport?: boolean;
-    }) => {
+    }) => withKeyedLock("restore:ownership", async () => {
       if (data?.expectedEmbeddingProvider !== undefined && data.expectedEmbeddingProvider !== describeEmbeddingProvider()) {
         return { success: false, error: "embedding_provider_changed" };
       }
@@ -697,6 +699,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }, importData.observations[sessionId]![index], sessionId),
           );
           await finishSelectiveForget(kv, sessionId);
+          const session = await kv.get<Session>(KV.sessions, sessionId);
+          if (session) {
+            const observationCount = (await collectAll(kv, KV.observations(sessionId))).length;
+            if (session.observationCount !== observationCount) {
+              await kv.set(KV.sessions, sessionId, { ...session, observationCount });
+            }
+          }
         }
 
         await runChunked(importData.summaries, async (summary) => {
@@ -911,6 +920,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         stats,
       });
       return { success: true, strategy, ...stats };
-    },
+    }),
   );
 }

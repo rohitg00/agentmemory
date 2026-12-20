@@ -15,7 +15,7 @@ import type {
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { tryWithKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import {
   GRAPH_EXTRACTION_SYSTEM,
   buildGraphExtractionPrompt,
@@ -1077,7 +1077,7 @@ export function invalidateGraphWork(id: string) {
   for (const work of graphWork) work.add(id);
 }
 
-// Graph traffic can refresh the quarantine, but never takes a session lock.
+// Graph traffic can refresh the quarantine without waiting on a session lock.
 export async function retryPendingForget(kv: StateKV) {
   if (!retryForgetScan) return;
   const intents = await collectAll<PendingForget>(kv, KV.pendingForget);
@@ -1185,12 +1185,21 @@ export async function filterGraphSources(
     const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
     if (!intent) continue;
     for (const id of intent.ids) invalid.add(id);
-    try {
+    // Restores take obs before graph:persist. Never wait for obs here, or
+    // mistake a deferred identical restore for a permanently absent row.
+    const cleanup = tryWithKeyedLock(`obs:${sessionId}`, async () => {
       const missing = new Set<string>();
       for (const id of intent.ids) {
         if (!await kv.get(KV.observations(sessionId), id)) missing.add(id);
       }
       if (missing.size) await cleanGraphSources(kv, missing, sessionId);
+    });
+    if (!cleanup) {
+      for (const id of intent.ids) failed.add(id);
+      continue;
+    }
+    try {
+      await cleanup;
     } catch (error) {
       for (const id of intent.ids) failed.add(id);
       logger.warn("Graph sources remain quarantined", { sessionId, error: String(error) });
@@ -1229,6 +1238,16 @@ export async function filterGraphSources(
   }
   const dropped = new Set<string>();
   for (const rows of [nodes, edges]) {
+    if (rows === edges && !freshGeneration && dropped.size && edges.length) {
+      // Filtering an incoming copy does not remove a live node from the current generation.
+      const resetAt = await isLegacyGraphState(kv) ? (await readSnapshotStrict(kv))?.resetAt : undefined;
+      const endpoints = new Set(edges.flatMap(edge => [edge.sourceNodeId, edge.targetNodeId]));
+      for (const id of endpoints) {
+        if (!dropped.has(id)) continue;
+        const stored = await kv.get<GraphNode>(KV.graphNodes, id);
+        if (stored?.id === id && !stored.stale && (!resetAt || stored.createdAt >= resetAt)) dropped.delete(id);
+      }
+    }
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i];
       const sources = row.sourceObservationIds ?? [];
@@ -1318,18 +1337,21 @@ async function cleanGraphSources(state: StateKV, removed: Set<string>, sessionId
   for (const row of nodes) {
     if (touches(row) && !dropNode(row)) await kv.set(KV.graphNodes, row.id, trimmed(row));
   }
+  const reactivated: GraphEdge[] = [];
   for (const row of edges) {
     if (!exclusive(row) && (touches(row) || (row.supersededBy && lostEdges.has(row.supersededBy)))) {
-      await kv.set(KV.graphEdges, row.id, trimmed(row));
+      const repaired = trimmed(row);
+      if (row.isLatest === false && repaired.isLatest && !row.stale) reactivated.push(repaired);
+      else await kv.set(KV.graphEdges, row.id, repaired);
     }
   }
   const ns = nodes.filter(dropNode).map(row => ({ ...row, stale: true }));
   const es = edges.filter(exclusive).map(row => ({ ...row, stale: true }));
   if (ns.length || es.length) {
     // Native writes maintain name, key, membership, degree and retrieval indexes.
-    // Only rows with verified local proof reach this point. A retry after the
-    // stale write still needs that proof to finish physical deletion.
-    const r = await persistGraphRecords(kv, ns, es, { localExtraction: true });
+    // Journal the live transition before deleting successors. Retries still
+    // need the stale rows' proof and the predecessors' full source lists.
+    const r = await persistGraphRecords(kv, ns, [...es, ...reactivated], { localCleanup: true });
     if (r.nodesSkipped || r.edgesSkipped) throw new Error("Graph cleanup skipped records");
   }
   for (const edge of history) {
