@@ -3,6 +3,7 @@ import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StateKV, applyUpdateOps } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
+import { payloadByteLength, SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
 import { setGraphGenerationListener } from "../src/state/graph-generation.js";
 import { pendingGraphCleanup, registerGraphFunction } from "../src/functions/graph.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
@@ -228,6 +229,55 @@ describe("raw graph import reconciliation", () => {
     expect(await r.kv.get(KV.graphNodes, "x")).toMatchObject(sources);
     expect(await r.kv.get(KV.forgottenObservations, "a")).toBeNull();
     await expectGraph(r, ["x"], 0);
+  });
+
+  it("rejects an oversized graph journal before replace deletes destination data, including on retry", async () => {
+    const r = await rig();
+    await r.call("mem::import", { exportData: exported([node("retained")], []) });
+    const generation = await r.kv.get(KV.graphControl, "generation");
+    const session = { id: "local-session", project: "fixture", startedAt: timestamp };
+    const memory = {
+      id: "local-memory", title: "Original", content: "Preserve me", type: "fact" as const,
+      sessionIds: [], createdAt: timestamp, updatedAt: timestamp, concepts: [], files: [],
+      strength: 1, version: 1, isLatest: true,
+    };
+    await r.kv.set(KV.sessions, session.id, session);
+    await r.kv.set(KV.memories, memory.id, memory);
+    // The backup fits the frame. The second batch journals both snapshots and its writes.
+    const data = "x".repeat(44 * 1024);
+    const nodes = Array.from({ length: 100 }, (_, i) => node(String(i), "Imported " + i, { properties: { data } }));
+    const archive = { ...exported(nodes, []), memories: [{ ...memory, content: "Archived" }] };
+    expect(payloadByteLength(archive)).toBeLessThan(SAFE_PAYLOAD_BYTES);
+    const deleted: string[] = [];
+    r.intercept(async (operation, payload) => {
+      if (operation === "state::delete" && [KV.sessions, KV.memories].includes(payload.scope)) deleted.push(payload.key);
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await r.call("mem::import", { strategy: "replace", exportData: archive })
+        .catch((error: Error) => ({ success: false, error: error.message }));
+      expect(result).toMatchObject({ success: false, error: expect.stringMatching(/8 MiB|graph.*budget/i) });
+      expect(deleted).toEqual([]);
+      expect(await r.kv.get(KV.memories, memory.id)).toEqual(memory);
+      expect(await r.kv.get(KV.sessions, session.id)).toEqual(session);
+      expect(await r.kv.get(KV.graphControl, "generation")).toBe(generation);
+      await expectGraph(r, ["retained"], 0);
+    }
+  });
+
+  it("retains consolidated memories when graph publication fails after preflight", async () => {
+    const r = await rig();
+    const original = { id: "local", content: "keep" };
+    await r.kv.set(KV.memories, original.id, original);
+    const generation = await r.kv.get(KV.graphControl, "generation");
+    r.intercept(async (operation, payload) => {
+      if (operation === "state::set" && payload.scope === KV.graphControl && payload.key === "generation") {
+        throw Error("publication unavailable");
+      }
+    });
+    await expect(r.call("mem::import", { strategy: "replace", exportData: exported([node("x")]) }))
+      .rejects.toThrow("publication unavailable");
+    expect(await r.kv.get(KV.memories, original.id)).toEqual(original);
+    expect(await r.kv.get(KV.graphControl, "generation")).toBe(generation);
   });
 
   it.each(["omitted", "empty", "new records"])("replace clears graph history and obsolete derived state with %s", async (kind) => {

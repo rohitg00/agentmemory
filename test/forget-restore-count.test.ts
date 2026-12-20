@@ -16,6 +16,76 @@ vi.mock("node:child_process", async importOriginal => ({
     cb(null, { stdout: archive(), stderr: "" }),
 }));
 
+it.each(["session lookup", "observation scan", "control"])(
+  "counts distinct replacement rows without a mandatory post-delete %s", async fault => {
+    const sdk = mockSdk({ looseTrigger: true });
+    const kv = mockKV() as unknown as StateKV;
+    registerExportImportFunction(sdk as never, kv);
+    await kv.set(KV.sessions, "old", { id: "old" });
+    await kv.set(KV.observations("old"), "retired", { id: "retired", sessionId: "old" });
+    // Observation-only imports can leave a bucket without a registered session.
+    for (const id of ["survivor", "overlap"]) {
+      await kv.set(KV.observations("orphan"), id, { id, sessionId: "orphan" });
+    }
+    const del = kv.delete.bind(kv), set = kv.set.bind(kv);
+    const get = kv.get.bind(kv), list = kv.list.bind(kv);
+    let deleting = false, published = false;
+    kv.delete = async (scope, id) => {
+      if (scope === KV.sessions && id === "old") deleting = true;
+      return del(scope, id);
+    };
+    // Exclude best-effort session naming after graph publication.
+    kv.set = async (scope, id, value) => {
+      const result = await set(scope, id, value);
+      if (scope === KV.graphControl && id === "generation") published = true;
+      return result;
+    };
+    kv.get = async <T>(scope: string, key: string) => {
+      if (deleting && !published && fault === "session lookup" && scope === KV.sessions) throw Error(fault);
+      return get<T>(scope, key);
+    };
+    kv.list = async <T>(scope: string) => {
+      if (deleting && !published && fault === "observation scan" &&
+          [KV.observations("old"), KV.observations("orphan")].includes(scope)) throw Error(fault);
+      return list<T>(scope);
+    };
+    const result = await sdk.trigger("mem::import", { strategy: "replace", exportData: {
+      version: "0.3.0", exportedAt: "2026-03-01T00:00:00Z", summaries: [], memories: [],
+      sessions: ["old", "orphan"].map(id => ({ id, observationCount: 99 })),
+      observations: {
+        old: [{ id: "new" }, { id: "new" }],
+        orphan: [{ id: "overlap" }, { id: "added" }, { id: "added" }],
+      },
+    } });
+    expect(result).toMatchObject({ success: true });
+    expect(deleting && published).toBe(true);
+    expect(await kv.get(KV.sessions, "old")).toMatchObject({ observationCount: 1 });
+    expect(await kv.get(KV.observations("old"), "retired")).toBeNull();
+    expect(await kv.get(KV.sessions, "orphan")).toMatchObject({ observationCount: 3 });
+    expect(await kv.get(KV.observations("orphan"), "survivor")).toBeTruthy();
+    expect(await kv.list(KV.observations("orphan"))).toHaveLength(3);
+  },
+);
+
+it("aborts before deletion if a surviving observation bucket cannot be counted", async () => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerExportImportFunction(sdk as never, kv);
+  await kv.set(KV.sessions, "old", { id: "old" });
+  const list = kv.list.bind(kv);
+  kv.list = async <T>(scope: string) => {
+    if (scope === KV.observations("orphan")) throw Error("bucket unavailable");
+    return list<T>(scope);
+  };
+  const del = vi.spyOn(kv, "delete");
+  await expect(sdk.trigger("mem::import", { strategy: "replace", exportData: {
+    version: "0.3.0", exportedAt: "2026-03-01T00:00:00Z", summaries: [], memories: [],
+    sessions: [{ id: "orphan" }], observations: {},
+  } })).rejects.toThrow("bucket unavailable");
+  expect(del).not.toHaveBeenCalled();
+  expect(await kv.get(KV.sessions, "old")).toEqual({ id: "old" });
+});
+
 it.each(["marker", "owner", "graph", "after delete"])("handles ownership read failure at %s during replace", async phase => {
   const sdk = mockSdk({ looseTrigger: true });
   const kv = mockKV() as unknown as StateKV;
