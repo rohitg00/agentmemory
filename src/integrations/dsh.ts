@@ -5,7 +5,7 @@ import { captureOutputMax, shouldCaptureTool, truncateCaptureOutput } from "../h
 import { resolveProject } from "../hooks/_project.js";
 import { stripPrivateData } from "../functions/privacy.js";
 import { deriveEventId } from "../capture/event-id.js";
-import { appendSpool, drainSpool, endpointSpoolDir, parseSentMark, reconcileSent, retainSent, sendOutcome, type SendOutcome } from "../capture/spool.js";
+import { appendSpool, drainSpool, endpointSpoolDir, parseSentMark, reconcileSent, retainSent, sendOutcome, spoolPolicy, type SendOutcome } from "../capture/spool.js";
 
 interface Session { id: string; header?: { cwd?: string } }
 interface Event { type: string; seq: number; time?: number; data: Record<string, unknown> }
@@ -115,14 +115,17 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     }
   }
 
-  async function deliver(body: Record<string, unknown>): Promise<SendOutcome> {
-    const result = await request("/observe", body);
+  async function deliver(body: Record<string, unknown>, queuedEventId?: string): Promise<SendOutcome> {
+    const eventId = queuedEventId ?? body.eventId;
+    const result = await request("/observe", queuedEventId ? { ...body, eventId } : body);
     const outcome = sendOutcome(result.status, result.body);
     if (outcome === "delivered" || outcome === "duplicate") {
       const mark = parseSentMark(result.body);
-      if (url && mark && typeof body.eventId === "string") {
-        reconcileSent(url, mark.bootId, { dir });
-        retainSent(url, body.eventId, body, mark, { dir });
+      if (url && mark && typeof eventId === "string") {
+        const policy = spoolPolicy();
+        reconcileSent(url, mark.bootId, { dir, policy });
+        const saved = retainSent(url, eventId, body, mark, { dir, policy });
+        if (queuedEventId && policy.enabled && !saved) return "retry";
       }
     }
     return outcome;
@@ -228,8 +231,8 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
 
   const drain = () => {
     if (!url || endpoint()?.url !== url) return;
-    draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), {
-      dir, maxRecords: 100, deadlineMs: 2000,
+    draining = drainSpool(url, item => deliver(item.body, item.eventId), {
+      dir, maxRecords: 100, deadlineMs: 2000, requireRecovery: true,
       readCaptureStatus: async () => {
         const result = await request("/capture?limit=1");
         if (result.status === 200 && endpoint()?.url === url) return result.body;

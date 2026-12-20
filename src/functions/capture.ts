@@ -486,7 +486,8 @@ export function registerCaptureFunctions(
       if (!payload) return "rejected";
       const outcome = await capture({ payload, eventId: record.eventId });
       if (outcome.status === "rejected") return outcome.retryable ? "retry" : "rejected";
-      retainSent(url, record.eventId, body, mark, { dir });
+      const policy = spoolPolicy();
+      if (policy.enabled && !retainSent(url, record.eventId, body, mark, { dir, policy })) return "retry";
       return outcome.status === "duplicate" ? "duplicate" : "delivered";
     };
   }
@@ -496,7 +497,7 @@ export function registerCaptureFunctions(
     for (const { url, dir } of spoolTargets()) {
       const settled = reconcileSent(url, mark.bootId, { dir });
       if (settled.requeued > 0 || spoolHasRecords(url, dir)) {
-        await drainSpool(url, spoolSender(url, dir), { dir, policy: spoolPolicy() });
+        await drainSpool(url, spoolSender(url, dir), { dir, requireRecovery: true });
         requeued += settled.requeued;
       }
     }
@@ -507,7 +508,7 @@ export function registerCaptureFunctions(
     const results: DrainResult[] = [];
     for (const { url, dir } of spoolTargets()) {
       reconcileSent(url, mark.bootId, { dir });
-      results.push(await drainSpool(url, spoolSender(url, dir), { dir, policy: spoolPolicy() }));
+      results.push(await drainSpool(url, spoolSender(url, dir), { dir, requireRecovery: true }));
     }
     const total = results.reduce<DrainResult>(
       (acc, r) => ({

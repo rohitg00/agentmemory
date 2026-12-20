@@ -830,9 +830,16 @@ function claimBytes(paths) {
 	return listClaims(paths).reduce((n, c) => n + c.bytes, 0);
 }
 const drainingClaims = /* @__PURE__ */ new Map();
-function retainedClaimBytes(paths) {
+function retentionBudget(paths, maxBytes) {
 	const draining = drainingClaims.get(paths.file);
-	return listClaims(paths).reduce((n, c) => draining?.has(c.file) ? n : n + c.bytes, 0);
+	let available = maxBytes - fileSize(paths.file) - sentBytes(paths);
+	let claimed = 0;
+	for (const claim of listClaims(paths)) if (draining?.has(claim.file)) claimed += claim.bytes;
+	else available -= claim.bytes;
+	return {
+		available,
+		claimed
+	};
 }
 function heldBytes(paths) {
 	return fileSize(paths.file) + sentBytes(paths) + claimBytes(paths);
@@ -874,17 +881,22 @@ function retainSentOutcome(url, eventId, body, mark, options = {}) {
 			body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true }),
 			bootId: mark.bootId
 		};
-		let line = JSON.stringify(record) + "\n";
-		if (Buffer.byteLength(line) > policy.maxRecordBytes) {
-			record.body = withoutImage(record.body);
-			line = JSON.stringify(record) + "\n";
-		}
-		const bytes = Buffer.byteLength(line);
-		if (bytes > policy.maxRecordBytes) return "skipped";
 		const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
 		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}.jsonl`);
+		let line = JSON.stringify(record) + "\n";
 		return withLock(paths.lock, () => {
-			if (fileSize(paths.file) + sentBytes(paths) + retainedClaimBytes(paths) + bytes > policy.maxBytes) return "failed";
+			const { available, claimed } = retentionBudget(paths, policy.maxBytes);
+			if (claimed && Buffer.byteLength(line) > Math.min(policy.maxRecordBytes, available - claimed)) {
+				delete record.bootId;
+				line = JSON.stringify(record) + "\n";
+			}
+			if (Buffer.byteLength(line) > policy.maxRecordBytes) {
+				record.body = withoutImage(record.body);
+				line = JSON.stringify(record) + "\n";
+			}
+			const bytes = Buffer.byteLength(line);
+			if (bytes > policy.maxRecordBytes) return "skipped";
+			if (bytes > available) return "failed";
 			const fd = openSync(file, "a", 384);
 			try {
 				writeSync(fd, line);
@@ -1052,10 +1064,13 @@ async function drainSpool(url, send, options = {}) {
 				leftover.push(rec);
 				continue;
 			}
-			processed++;
 			let outcome;
 			try {
-				outcome = await send(rec);
+				if (options.requireRecovery && policy.enabled && Buffer.byteLength(JSON.stringify(rec)) + 1 > policy.maxRecordBytes) outcome = "deferred";
+				else {
+					processed++;
+					outcome = await send(rec);
+				}
 			} catch (err) {
 				outcome = "retry";
 				result.error = err instanceof Error ? err.message : String(err);

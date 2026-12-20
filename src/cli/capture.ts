@@ -62,7 +62,6 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
 
   const drainDir = (target?: string, scoped = false): Promise<DrainResult> =>
     drainSpool(spoolUrl, async (record: SpoolRecord) => {
-      if (from >= 0 && Buffer.byteLength(JSON.stringify(record)) + 1 > policy.maxRecordBytes) return "deferred";
       const res = await fetch(`${options.base}/agentmemory/observe`, {
         redirect: "error",
         method: "POST",
@@ -79,13 +78,13 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
         } catch {}
         if (mark) {
           const saved = retainSentOutcome(options.base, record.eventId, record.body, mark, { dir: scoped ? target : dir, policy });
-          if (from >= 0 && saved !== "retained") return "deferred";
+          if ((from >= 0 || scoped) && policy.enabled && saved !== "retained") return "deferred";
           if (saved === "failed") return "retry";
         }
       }
       return outcome;
     }, {
-      dir: target, policy, replayRetained: from >= 0,
+      dir: target, policy, replayRetained: from >= 0, requireRecovery: from >= 0 || scoped,
       readCaptureStatus: scoped ? () => serverCapture(options.base, options.secret) : undefined,
     });
 

@@ -395,6 +395,55 @@ describe("bundled DSH plugin", () => {
     expect(JSON.stringify(h.warn.mock.calls)).not.toContain("remote-test-secret");
   });
 
+  it.each(["Harness restart", "capture --drain"])("defers oversized captures after a lower limit on %s", async mode => {
+    const { runCaptureCommand } = await import("../src/cli/capture.js");
+    const dir = endpointSpoolDir(url);
+    const drain = async () => {
+      if (mode === "Harness restart") await harness().stop();
+      else await runCaptureCommand({ base: url, args: ["--drain", "--json"], log: () => {} });
+    };
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
+    appendSpool(url, "large", { pad: "x".repeat(17000) }, "unreachable", { dir });
+    appendSpool(url, "small", {}, "unreachable", { dir });
+    const mark = { bootId: "syntheticBoot", durableAfterMs: 60000 };
+    reply = async path => path === "/capture" ? Response.json({ capture: { durability: mark } }) : Response.json(mark);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    await drain();
+    await drain();
+    expect(observations().map(r => r.eventId)).toEqual(["small"]);
+    expect(nativeSpool(url)).toMatchObject({ records: 1, retained: 1 });
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
+    await drain();
+    expect(observations().map(r => r.eventId)).toEqual(["small", "large"]);
+    expect(nativeSpool(url)).toMatchObject({ records: 0, retained: 2 });
+  });
+
+  it("keeps the original capture queued when the native drain cannot write a recovery copy", async () => {
+    const dir = endpointSpoolDir(url);
+    const eventId = "evc_drain0000001";
+    appendSpool(url, eventId, { eventId }, "unreachable", { dir });
+    const mark = { bootId: "syntheticBoot", durableAfterMs: 60000 };
+    reply = async path => path === "/capture"
+      ? Response.json({ capture: { durability: mark } })
+      : Response.json(mark, { status: observations().length === 1 ? 201 : 200 });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const due = Math.ceil((now + mark.durableAfterMs) / 1000) * 1000;
+      const blocked = join(dir, `local-43111.sent-${mark.bootId}-${due}.jsonl`);
+      mkdirSync(blocked);
+      await harness().stop();
+      expect(nativeSpool(url)).toMatchObject({ records: 1, retained: 0 });
+      rmSync(blocked, { recursive: true });
+      await harness().stop();
+      expect(nativeSpool(url)).toMatchObject({ records: 0, retained: 1 });
+      await harness().stop();
+      expect(observations().map(r => r.eventId)).toEqual([eventId, eventId]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("spools transient failures and replays the same event ID after restart", async () => {
     reply = async () => { throw new Error("offline"); };
     const h = harness();
