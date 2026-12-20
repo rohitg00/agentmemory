@@ -163,8 +163,8 @@ export async function rankMemoryIds(
 
 export function vectorIndexRemove(id: string): void {
   getSearchIndex().invalidateRevision(id);
-  if (vectorIndex) vectorIndex.remove(id);
-  else indexPersistence?.removeWhileDisabled?.(id);
+  if (!vectorIndex?.has(id)) indexPersistence?.removeWhileDisabled?.(id);
+  vectorIndex?.remove(id);
 }
 
 // Persistence sync hook. Without this, index removals only live in

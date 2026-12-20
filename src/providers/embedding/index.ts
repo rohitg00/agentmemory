@@ -59,7 +59,7 @@ async function initializeCompatibleProvider(
   if (dimensions === undefined) {
     try {
       const timeoutMs = Math.min(5_000, llmTimeoutBudgetMs());
-      const [sample] = await provider.embedBatch(["dimension check"], timeoutMs);
+      const [sample] = await provider.embedBatch(["dimension check"], { timeoutMs });
       dimensions = sample.length;
     } catch {
       const setting = `${provider.name.toUpperCase()}_EMBEDDING_DIMENSIONS`;

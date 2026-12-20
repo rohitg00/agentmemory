@@ -1,6 +1,6 @@
 import { getEnvVar } from "../../config.js";
 import { fetchWithTimeout } from "../_fetch.js";
-import { parseEmbeddings, resolveDimensions } from "./_dimensions.js";
+import { parseEmbeddings, readDimensionProbe, resolveDimensions } from "./_dimensions.js";
 
 const API_URL = "https://openrouter.ai/api/v1/embeddings";
 
@@ -28,7 +28,7 @@ export class OpenRouterEmbeddingProvider {
     return result;
   }
 
-  async embedBatch(texts: string[], timeoutMs?: number): Promise<Float32Array[]> {
+  async embedBatch(texts: string[], probe?: { timeoutMs: number }): Promise<Float32Array[]> {
     const response = await fetchWithTimeout(API_URL, {
       method: "POST",
       headers: {
@@ -39,8 +39,9 @@ export class OpenRouterEmbeddingProvider {
         model: this.model,
         input: texts,
       }),
-    }, timeoutMs);
+    }, probe?.timeoutMs);
 
+    if (probe) return readDimensionProbe(response);
     if (!response.ok) {
       const err = await response.text();
       throw new Error(

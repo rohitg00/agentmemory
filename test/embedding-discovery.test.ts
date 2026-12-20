@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  setEmbeddingProvider, setIndexPersistence, setVectorIndex, vectorIndexAddBatchGuarded, vectorIndexAddGuarded,
+  getSearchIndex, rebuildKeywordIndex, setEmbeddingProvider, setIndexPersistence, setVectorIndex,
+  vectorIndexAddBatchGuarded, vectorIndexAddGuarded,
 } from "../src/functions/search.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
 import { createEmbeddingProvider } from "../src/providers/embedding/index.js";
@@ -32,6 +33,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const persistence of active.splice(0)) persistence.stop();
+  getSearchIndex().clear();
   setVectorIndex(null);
   setIndexPersistence(null);
   setEmbeddingProvider(null);
@@ -243,6 +245,72 @@ describe("embedding width discovery", () => {
     expect(list).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])("journals live writes and forgets during a failed log read (retry write: %s)", async (retryWrite) => {
+    vi.stubEnv("AGENTMEMORY_VECTOR_BACKFILL", "");
+    const endpoint = mockEndpoint(1);
+    const store = mockKV();
+    for (const id of ["mem_pending", "mem_forget"]) {
+      await store.set(KV.memories, id, { id, title: id, content: id, type: "fact", sessionIds: [], concepts: [], files: [] });
+      await store.set(KV.vectorPendingLog, id, { q: 1, id, s: "memory", e: "AACAPw==" });
+    }
+    const priorDelete = { q: 2, id: "mem_deleted", t: 1 };
+    await store.set(KV.vectorPendingLog, priorDelete.id, priorDelete);
+    let failRead = true;
+    let liveWrites = 0;
+    const kv = {
+      ...store, listGroups: async () => [],
+      list: async (scope: string) => {
+        if (scope === KV.vectorPendingLog && failRead) {
+          failRead = false;
+          throw new Error("pending log unavailable");
+        }
+        return store.list(scope);
+      },
+      set: async (scope: string, id: string, value: unknown) => {
+        if (scope === KV.vectorPendingLog && id !== "mem_forget") {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          if (++liveWrites === 1 && retryWrite) throw new Error("journal temporarily unavailable");
+        }
+        return store.set(scope, id, value);
+      },
+    };
+    const sdk = mockSdk({ looseTrigger: true });
+    registerRememberFunction(sdk as never, kv as never);
+    const boot = async () => {
+      const provider = await createEmbeddingProvider();
+      const vector = new VectorIndex();
+      const persistence = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+      active.push(persistence);
+      setEmbeddingProvider(provider);
+      setVectorIndex(vector);
+      setIndexPersistence(persistence);
+      const loaded = await persistence.load();
+      const since = await persistence.prepareBackfill(loaded);
+      if (loaded.vector) vector.restoreFrom(loaded.vector);
+      await persistence.replayPendingLog(provider!.dimensions);
+      const scan = await rebuildKeywordIndex(kv as never, since);
+      return { persistence, vector, scan };
+    };
+    const paused = await boot();
+    expect(paused.persistence.isRecoveryPaused()).toBe(true);
+    expect(await sdk.trigger("mem::forget", { memoryId: "mem_forget" })).toMatchObject({ deleted: 1 });
+    const { memory } = await sdk.trigger("mem::remember", { content: "A new fact during interrupted recovery" }) as { memory: { id: string } };
+    expect(paused.vector.has(memory.id)).toBe(true);
+    paused.persistence.stop();
+    await paused.persistence.save();
+    expect(liveWrites).toBe(retryWrite ? 2 : 1);
+    expect(paused.persistence.isRecoveryPaused()).toBe(true);
+    expect(await kv.get(KV.bm25Index, "vectors:meta")).toBeNull();
+    expect(await kv.get(KV.vectorPendingLog, priorDelete.id)).toEqual(priorDelete);
+    expect.soft(await kv.get(KV.vectorPendingLog, "mem_forget")).toMatchObject({ t: 1 });
+    const recovered = await boot();
+    expect(recovered.vector.has(memory.id)).toBe(true);
+    expect(recovered.vector.has("mem_pending")).toBe(true);
+    expect(recovered.vector.size).toBe(2);
+    expect(recovered.scan).toMatchObject({ documents: 2, vectorJobs: [], fullBackfillPending: 0 });
+    expect(endpoint).toHaveBeenCalledTimes(3);
+  });
+
   it.each(["openai", "openrouter"])("keeps the %s guard pinned after discovery", async (name) => {
     vi.stubEnv("EMBEDDING_PROVIDER", name);
     const endpoint = mockEndpoint(1024);
@@ -278,6 +346,42 @@ describe("embedding width discovery", () => {
       endpoint.mockResolvedValueOnce(Response.json({ data: Array.isArray(data) ? data : [data] }));
       expect(await createEmbeddingProvider()).toBeNull();
     }
+  });
+
+  it.each(["openai", "openrouter"])("bounds streamed %s probe bodies without limiting ordinary requests", async (name) => {
+    vi.stubEnv("EMBEDDING_PROVIDER", name);
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const endpoint = mockEndpoint(1);
+    const json = '{"data":[{"embedding":[1]}]}';
+    const padding = new Uint8Array(64 * 1024).fill(32);
+    for (const status of [200, 400]) {
+      const cancel = vi.fn();
+      let chunks = 0;
+      const stream = new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode(json)); },
+        pull(controller) {
+          if (++chunks <= 16) controller.enqueue(padding);
+          else controller.close();
+        },
+        cancel,
+      });
+      endpoint.mockResolvedValueOnce(new Response(stream, { status }));
+      expect(await createEmbeddingProvider()).toBeNull();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(chunks).toBeLessThan(16);
+    }
+    const provider = await createEmbeddingProvider();
+    endpoint.mockResolvedValueOnce(new Response(json + " ".repeat(1024 * 1024)));
+    expect(await provider!.embed("normal request")).toEqual(new Float32Array([1]));
+  });
+
+  it("still retries transient responses within the probe deadline", async () => {
+    const endpoint = mockEndpoint(1024);
+    for (const status of [429, 503]) {
+      endpoint.mockResolvedValueOnce(new Response("busy", { status, headers: { "Retry-After": "0" } }));
+    }
+    expect((await createEmbeddingProvider())?.dimensions).toBe(1024);
+    expect(endpoint).toHaveBeenCalledTimes(3);
   });
 
   it("caps discovery at five seconds even if ordinary requests allow more time", async () => {

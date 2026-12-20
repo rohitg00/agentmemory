@@ -7,7 +7,7 @@ import {
   detectAzure,
   normalizeBaseUrl,
 } from "../_openai-shared.js";
-import { parseEmbeddings, resolveDimensions } from "./_dimensions.js";
+import { parseEmbeddings, readDimensionProbe, resolveDimensions } from "./_dimensions.js";
 
 const DEFAULT_MODEL = "text-embedding-3-small";
 
@@ -57,7 +57,7 @@ export class OpenAIEmbeddingProvider {
     return result;
   }
 
-  async embedBatch(texts: string[], timeoutMs?: number): Promise<Float32Array[]> {
+  async embedBatch(texts: string[], probe?: { timeoutMs: number }): Promise<Float32Array[]> {
     const url = buildEmbeddingUrl(
       this.baseUrl,
       this.isAzure,
@@ -70,8 +70,9 @@ export class OpenAIEmbeddingProvider {
         model: this.model,
         input: texts,
       }),
-    }, timeoutMs);
+    }, probe?.timeoutMs);
 
+    if (probe) return readDimensionProbe(response);
     if (!response.ok) {
       const err = await response.text();
       throw new Error(`OpenAI embedding failed (${response.status}): ${err}`);

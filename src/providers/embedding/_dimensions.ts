@@ -48,6 +48,35 @@ export function resolveDimensions(
 
 export { MODEL_DIMENSIONS };
 
+// One probe contains a single vector. Count decoded bytes even when the
+// server streams a compressed response or omits Content-Length.
+const MAX_PROBE_BYTES = 512 * 1024;
+
+export async function readDimensionProbe(response: Response): Promise<Float32Array[]> {
+  if (!response.ok || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error("Embedding dimension probe failed");
+  }
+  const reader = response.body.getReader();
+  const bytes = new Uint8Array(MAX_PROBE_BYTES);
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.byteLength > MAX_PROBE_BYTES) {
+        void reader.cancel().catch(() => {});
+        throw new Error("Embedding dimension probe response too large");
+      }
+      bytes.set(value, size);
+      size += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return parseEmbeddings(JSON.parse(new TextDecoder().decode(bytes.subarray(0, size))), 1);
+}
+
 // Float32Array would coerce strings, nulls and oversized numbers into unusable vectors.
 export function parseEmbeddings(payload: unknown, count: number): Float32Array[] {
   const data = (payload as { data?: unknown } | null)?.data;

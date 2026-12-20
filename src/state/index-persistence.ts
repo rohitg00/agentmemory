@@ -315,7 +315,11 @@ export class IndexPersistence {
   }
 
   removeWhileDisabled(id: string): void {
-    if (this.vector) return;
+    if (this.vector) {
+      // The failed startup read may hide an older add for this ID.
+      if (this.pendingLogUnknown) this.logChange(id, null);
+      return;
+    }
     this.offlineHistory ??= this.hasVectorHistory().catch(() => true);
     // A tombstone replaces an uncheckpointed add under the same key.
     void this.enqueueLog(id, async () => {
@@ -457,6 +461,7 @@ export class IndexPersistence {
         }
       } catch (err) {
         loaded.vector = null;
+        this.pendingLogUnknown = true;
         this.pendingLogError = errorMessage(err);
         this.pauseRecovery(err);
         return undefined;
@@ -544,7 +549,10 @@ export class IndexPersistence {
   }
 
   private logChange(id: string | null, entry: VectorEntry | null): void {
-    if (this.logSuppressed || !this.recoveryReady || this.recoveryError) return;
+    if (this.logSuppressed) return;
+    // An unreadable journal blocks checkpoints and global clears. Individual
+    // live writes can still update their own keys without replacing the index.
+    if (this.isRecoveryPaused() && (!this.pendingLogUnknown || id === null)) return;
     const key = id ?? PENDING_CLEAR_KEY;
     const q = this.nextSeq();
     let row: PendingVectorRow;
@@ -568,7 +576,7 @@ export class IndexPersistence {
       if (this.pendingLog.get(key) === q) this.acknowledgedLog.set(key, q);
     }).then(
       () => {
-        this.pendingLogError = null;
+        if (!this.pendingLogUnknown) this.pendingLogError = null;
       },
       (err) => {
         this.pendingLogError = errorMessage(err);
@@ -736,7 +744,14 @@ export class IndexPersistence {
       for (const id of this.failedOfflineRemovals) this.removeWhileDisabled(id);
       return this.flushPendingLog();
     }
-    if (this.isRecoveryPaused()) return;
+    if (this.isRecoveryPaused()) {
+      if (!this.pendingLogUnknown) return;
+      await this.flushPendingLog();
+      for (const [id, q] of this.pendingLog) {
+        if (this.acknowledgedLog.get(id) !== q) this.logChange(id, vector.get(id) ?? null);
+      }
+      return this.flushPendingLog();
+    }
     if (!vector.pendingChanges && !this.needsRecoveryCheckpoint()) return;
     const hasVectorChanges = vector.pendingChanges > 0;
     const epoch = this.dirtyEpoch;
