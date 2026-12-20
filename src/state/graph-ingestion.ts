@@ -9,7 +9,7 @@ import { withoutGraphRecovery } from "./graph-consistency.js";
 export interface GraphIngestionOptions {
   mode?: "merge" | "skip" | "lww";
   replace?: boolean;
-  /** Only for a local extraction, never for an imported archive or peer record. */
+  /** Only for local extraction or verified cleanup, never an archive or peer record. */
   localExtraction?: boolean;
 }
 
