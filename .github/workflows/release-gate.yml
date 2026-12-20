@@ -3,20 +3,37 @@ name: Release gate
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "website/**"
-      - "docs/**"
-      - "assets/**"
-      - "**/*.md"
-      - "**/*.mdx"
+    paths: &inputs
+      - ".github/workflows/release-gate.yml"
+      - "src/**"
+      - "bin/**"
+      - "packages/mcp/**"
+      - "plugin/**"
+      - "integrations/pi/**"
+      - "integrations/omp/**"
+      - "integrations/hermes/**"
+      - "integrations/openclaw/**"
+      - "integrations/rex/agentmemory/**"
+      - "!integrations/**/README*.md"
+      - "scripts/copy-assets.mjs"
+      - "scripts/plugins/prepare-native.mjs"
+      - "scripts/plugins/package-codex.mjs"
+      - "scripts/release-gate/**"
+      - "docs/plugins/codex-local.md"
+      - "test/compose-supervision-integration.test.ts"
+      - "test/compose-c1-integration.test.ts"
+      - "test/codex-live-daemon.test.ts"
+      - "package*.json"
+      - ".npmrc"
+      - ".npmignore"
+      - ".env.example"
+      - "LICENSE"
+      - "tsconfig*.json"
+      - "tsdown.config.*"
+      - "vitest.config.*"
   pull_request:
     branches: [main]
-    paths-ignore:
-      - "website/**"
-      - "docs/**"
-      - "assets/**"
-      - "**/*.md"
-      - "**/*.mdx"
+    paths: *inputs
   workflow_dispatch:
 
 concurrency:
