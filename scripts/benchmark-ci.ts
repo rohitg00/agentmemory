@@ -70,6 +70,12 @@ const dirty = Boolean(git("status", "--porcelain"));
 const output = resolve(values.out);
 mkdirSync(resolve("eval/reports"), { recursive: true });
 mkdirSync(output);
+writeFileSync(join(output, "summary.md"), [
+  "## Retrieval comparison incomplete",
+  "",
+  "See the failed step for the error. The artifact includes any evidence collected before the run stopped.",
+  "",
+].join("\n"));
 const source = mkdtempSync(resolve("eval/reports/release-"));
 
 async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
@@ -154,7 +160,7 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
   writeFileSync(join(output, "comparison-runs.json"), archive);
   console.log(report);
   if (values.base !== undefined && losses.length) {
-    throw new Error("Lost gold sources on " + losses.length + " questions. See lostSources in paired.json.");
+    throw new Error("Questions with lost gold sources: " + losses.length + ". See lostSources in paired.json.");
   }
 }
 
