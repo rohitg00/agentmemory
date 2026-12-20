@@ -130,6 +130,14 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     state.tail = state.tail.then(task).then(() => {}, warn);
   }
 
+  async function loadContext(path: "/session/start" | "/context", sessionId: string, state: State, signal?: AbortSignal) {
+    const result = await request(path, {
+      sessionId, project: state.project, agentId: "dsh", contextScope: "default",
+      ...(path === "/session/start" ? { cwd: state.cwd } : {}),
+    }, signal);
+    return result.status === 200 ? safe(result.body.context) : "";
+  }
+
   function sessionState(session: Session): State | undefined {
     if (closing || !session?.id || disposed.has(session)) return;
     let state = states.get(session.id);
@@ -139,8 +147,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
       states.set(session.id, state);
       const current = state;
       enqueue(current, async () => {
-        const result = await request("/session/start", { sessionId: session.id, cwd, project: current.project, agentId: "dsh" });
-        current.context = safe(result.body.context);
+        current.context = await loadContext("/session/start", session.id, current);
       });
       current.ready = current.tail;
     }
@@ -219,8 +226,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     if (signal.aborted || state.closing || closing) return decision;
     if (!state.context) {
       if (Date.now() < state.nextContextAttempt) return decision;
-      const result = await request("/context", { sessionId: agent.session.id, project: state.project }, signal);
-      state.context = safe(result.body.context);
+      state.context = await loadContext("/context", agent.session.id, state, signal);
       if (!state.context) state.nextContextAttempt = Date.now() + 10_000;
     }
     if (signal.aborted || state.closing || closing || state.injected || !state.context) return decision;
