@@ -284,7 +284,9 @@ function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>,
   if (!changed.length) return;
   const reinforce = changed.some(({ project, sources }) => {
     const last = projects.find(p => p.scope === project.scope);
-    return !last || (sources && history.has(last.digest)) || !lostSupport(last, project);
+    if (!last || !lostSupport(last, project)) return true;
+    // A smaller set can bring back sources from an evicted snapshot.
+    return sources && projects.every(p => p.scope !== project.scope || p.complete || history.has(p.digest));
   });
 
   // Keep whole batches separately so one large extraction cannot evict every prior run.

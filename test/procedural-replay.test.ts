@@ -470,3 +470,20 @@ it("keeps large source lists off skill records and never reads them on a hit", a
   const snapshots = saved.find(Array.isArray);
   expect(snapshots?.[0].sources).toHaveLength(156);
 });
+
+it("does not promote a previously counted source after its older snapshot is evicted", async () => {
+  const { kv, run, procedures } = await fixture();
+  // Two versions cannot both fit in the shared history.
+  const others = Array.from({ length: 4096 }, (_, i) => "obs-" + i);
+  await kv.set(KV.memories, "b", { ...pattern("b"), sourceObservationIds: others });
+  async function select(sourceObservationIds: string[]) {
+    await kv.set(KV.memories, "a", { ...pattern("a"), sourceObservationIds });
+    await run();
+  }
+  await select(["old", "kept", "other"]);
+  await select(["new", "kept", "other"]);
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+  await select(["old", "kept"]);
+  await run();
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+});
