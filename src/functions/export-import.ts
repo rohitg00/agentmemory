@@ -1,5 +1,5 @@
 import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners } from "./graph.js";
-import { finishSelectiveForget } from "./remember.js";
+import { finishSelectiveForget, observationVersion } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
@@ -494,7 +494,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         const write = async () => {
           if (observationSession) {
             await withKeyedLock("graph:persist", async () => {
-              await trackGraphRestore(kv, id, observationSession);
+              await trackGraphRestore(kv, id, observationSession, observationVersion(row));
               await kv.set(scope, id, row);
             });
           } else {
@@ -547,22 +547,23 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const indexMems = new Map<Memory, SearchIndexRevision>();
       const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
         try {
-          await validateRestoreOwners(kv, importData.observations, strategy === "skip");
+          await validateRestoreOwners(kv, importData.observations, strategy === "skip",
+            [...(importData.graphNodes ?? []), ...(importData.graphEdges ?? [])], strategy === "replace");
         } catch (error) {
           return { success: false, error: error instanceof Error ? error.message : String(error) };
         }
-        for (const sessionId of obsBuckets) await finishSelectiveForget(kv, sessionId);
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
           const planned = budgetImportedObservationSources(observations.map((row) => ({
-            ...row, origin: importOrigin(row.origin, row.timestamp),
+            ...row, sessionId, origin: importOrigin(row.origin, row.timestamp),
           })), existing, strategy);
           if (!planned.success) return planned;
           plannedObservations.set(sessionId, planned.observations);
           stats.sourceTruncated += planned.sourceTruncated;
           stats.sourceOmitted += planned.sourceOmitted;
         }
+        for (const [sessionId, rows] of plannedObservations) await finishSelectiveForget(kv, sessionId, rows);
 
         if (strategy === "replace") {
           const existing = replaceSessions;
@@ -695,6 +696,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               indexObs.push(o);
             }, importData.observations[sessionId]![index], sessionId),
           );
+          await finishSelectiveForget(kv, sessionId);
         }
 
         await runChunked(importData.summaries, async (summary) => {

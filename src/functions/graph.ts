@@ -1086,7 +1086,10 @@ export async function retryPendingForget(kv: StateKV) {
 }
 
 const restoredOwners = "mem:selective-forget:restored";
-export async function validateRestoreOwners(kv: StateKV, buckets: Record<string, GraphInput[]>, skip = false) {
+export async function validateRestoreOwners(
+  kv: StateKV, buckets: Record<string, GraphInput[]>, skip = false,
+  graphRows: (GraphNode | GraphEdge)[] = [], replace = false,
+) {
   const seen = new Map<string, string>();
   const writes = new Map<string, string>();
   const collisions = new Set<string>();
@@ -1100,18 +1103,39 @@ export async function validateRestoreOwners(kv: StateKV, buckets: Record<string,
       writes.set(row.id, sessionId);
     }
   }
+  const cited = new Set(graphRows.flatMap(row => row.sourceObservationIds ?? []));
+  if (!writes.size && !cited.size) return;
+  for (const id of collisions) {
+    if (writes.has(id) || cited.has(id)) throw Error("Conflicting observation owner");
+  }
+  if (!replace) {
+    for (const session of await collectAll<{ id: string }>(kv, KV.sessions)) {
+      for (const row of await collectAll<{ id: string }>(kv, KV.observations(session.id))) {
+        if (!writes.has(row.id) && !cited.has(row.id)) continue;
+        if (seen.has(row.id) && seen.get(row.id) !== session.id) throw Error("Ambiguous restored observation ID");
+        seen.set(row.id, session.id);
+      }
+    }
+  }
+  if (!writes.size) return;
+  for (const intent of await collectAll<PendingForget>(kv, KV.pendingForget)) {
+    for (const id of intent.ids) {
+      if (writes.has(id) && writes.get(id) !== intent.sessionId) throw Error("Observation deletion still pending");
+    }
+  }
   for (const [id, sessionId] of writes) {
-    if (collisions.has(id)) throw Error("Conflicting observation owner");
     const owner = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id)
       ?? await kv.get<{ sessionId: string }>(restoredOwners, id);
     if (owner?.sessionId && owner.sessionId !== sessionId) throw Error("Ambiguous restored observation ID");
   }
 }
 
-export async function trackGraphRestore(kv: StateKV, id: string, sessionId: string) {
+export async function trackGraphRestore(kv: StateKV, id: string, sessionId: string, restoringVersion?: string) {
   for (const pending of pendingGraphCleanup) {
     const intent = await kv.get<PendingForget>(KV.pendingForget, pending);
-    if (intent?.ids.includes(id)) throw Error("Observation deletion still pending");
+    if (!intent?.ids.includes(id)) continue;
+    if (pending !== sessionId || intent.sessionId !== sessionId || !restoringVersion
+      || intent.versions?.[id] !== restoringVersion) throw Error("Observation deletion still pending");
   }
   const owner = await kv.get<{sessionId?: string}>(KV.forgottenObservations, id)
     ?? await kv.get<{sessionId: string}>(restoredOwners, id);
@@ -1120,11 +1144,42 @@ export async function trackGraphRestore(kv: StateKV, id: string, sessionId: stri
   await kv.set(restoredOwners, id, { sessionId });
 }
 
+// A failed cleanup leaves old payloads in canonical rows. Match the writer's
+// name and edge aliases before allowing fresh evidence to extend those rows.
+async function isolatePendingTargets(kv: StateKV, pending: Set<string>, nodes: GraphNode[], edges: GraphEdge[]) {
+  const [storedNodes, storedEdges] = await Promise.all([
+    collectAll<GraphNode>(kv, KV.graphNodes), collectAll<GraphEdge>(kv, KV.graphEdges),
+  ]);
+  const affected = (row: GraphNode | GraphEdge) => row.sourceObservationIds?.some(id => pending.has(id));
+  const name = (row: GraphNode) => nameIndexKey(row.type, row.name);
+  const blocked = new Set(storedNodes.filter(affected).map(row => row.id));
+  const blockedNames = new Set(storedNodes.filter(affected).map(name));
+  const names = new Map(storedNodes.map(row => [row.id, name(row)]));
+  for (const node of nodes) {
+    if (blockedNames.has(name(node))) blocked.add(node.id);
+    if (!names.has(node.id)) names.set(node.id, name(node));
+  }
+  const key = (edge: GraphEdge) => edgeIndexKey(names.get(edge.sourceNodeId) ?? edge.sourceNodeId,
+    names.get(edge.targetNodeId) ?? edge.targetNodeId, edge.type);
+  const affectedEdges = storedEdges.filter(affected);
+  const blockedKeys = new Set(affectedEdges.map(key));
+  const blockedIds = new Set(affectedEdges.map(edge => edge.id));
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    if (blocked.has(nodes[i].id)) nodes.splice(i, 1);
+  }
+  for (let i = edges.length - 1; i >= 0; i--) {
+    const edge = edges[i];
+    if (blocked.has(edge.sourceNodeId) || blocked.has(edge.targetNodeId)
+      || blockedIds.has(edge.id) || blockedKeys.has(key(edge))) edges.splice(i, 1);
+  }
+}
+
 export async function filterGraphSources(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], invalid = new Set<string>(),
   modelStart = { nodes: Infinity, edges: Infinity }, inputs: GraphInput[] = [], allowEmpty = false,
 ) {
   // Quarantine sources from failed intents, not unrelated sessions.
+  const failed = new Set<string>();
   for (const sessionId of pendingGraphCleanup) {
     const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
     if (!intent) continue;
@@ -1136,6 +1191,7 @@ export async function filterGraphSources(
       }
       if (missing.size) await cleanGraphSources(kv, missing, sessionId);
     } catch (error) {
+      for (const id of intent.ids) failed.add(id);
       logger.warn("Graph sources remain quarantined", { sessionId, error: String(error) });
     }
   }
@@ -1145,7 +1201,7 @@ export async function filterGraphSources(
   for (const id of ids) {
     const marker = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id);
     const ref = marker ?? await kv.get<{sessionId: string}>(restoredOwners, id);
-    if (!ref) continue;
+    if (!ref || (!marker && !inputs.some(input => input.id === id))) continue;
     const owners = ref.sessionId ? [{ id: ref.sessionId }]
       : (sessions ??= await collectAll<{ id: string }>(kv, KV.sessions));
     let restored = false;
@@ -1165,7 +1221,8 @@ export async function filterGraphSources(
   }
   // Model rows cite the entire prompt. A surviving ID cannot vouch for any
   // particular detail. Only heuristic rows have per-observation attribution.
-  if ([...ids].some(id => invalid.has(id))) {
+  const invalidated = [...ids].some(id => invalid.has(id));
+  if (invalidated) {
     nodes.splice(modelStart.nodes);
     edges.splice(modelStart.edges);
   }
@@ -1184,7 +1241,11 @@ export async function filterGraphSources(
       }
     }
   }
-  if (!allowEmpty && ids.size && !nodes.length && !edges.length) throw new Error("Graph input was forgotten");
+  if (!allowEmpty && invalidated && !nodes.length && !edges.length) throw new Error("Graph input was forgotten");
+  if (failed.size && (nodes.length || edges.length)) {
+    await isolatePendingTargets(kv, failed, nodes, edges);
+    if (!allowEmpty && !nodes.length && !edges.length) throw Error("Graph cleanup still pending");
+  }
 }
 
 export async function detachForgottenSources(state: StateKV, removed: Set<string>, sessionId: string) {
@@ -1264,7 +1325,9 @@ async function cleanGraphSources(state: StateKV, removed: Set<string>, sessionId
   const es = edges.filter(exclusive).map(row => ({ ...row, stale: true }));
   if (ns.length || es.length) {
     // Native writes maintain name, key, membership, degree and retrieval indexes.
-    const r = await persistGraphRecords(kv, ns, es);
+    // Only rows with verified local proof reach this point. A retry after the
+    // stale write still needs that proof to finish physical deletion.
+    const r = await persistGraphRecords(kv, ns, es, { localExtraction: true });
     if (r.nodesSkipped || r.edgesSkipped) throw new Error("Graph cleanup skipped records");
   }
   for (const edge of history) {

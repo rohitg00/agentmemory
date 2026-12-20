@@ -1,5 +1,5 @@
 import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners } from "./graph.js";
-import { finishSelectiveForget } from "./remember.js";
+import { finishSelectiveForget, observationVersion } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import { execFile } from "node:child_process";
@@ -197,7 +197,8 @@ export function registerSnapshotFunction(
           accessLogs?: AccessLogExport[];
         };
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
-        await validateRestoreOwners(kv, archive.observations ?? {});
+        await validateRestoreOwners(kv, archive.observations ?? {}, false,
+          [...(archive.graphNodes ?? []), ...(archive.graphEdges ?? [])]);
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         let restoreError: unknown;
@@ -227,15 +228,24 @@ export function registerSnapshotFunction(
           }
           for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
             await withKeyedLock(`obs:${sessionId}`, async () => {
-              await finishSelectiveForget(kv, sessionId);
-              for (const observation of observations) {
+              const rows = observations.map(row => ({ ...row, sessionId }));
+              await finishSelectiveForget(kv, sessionId, rows);
+              for (const observation of rows) {
                 await withKeyedLock("graph:persist", async () => {
-                  await trackGraphRestore(kv, observation.id, sessionId);
+                  await trackGraphRestore(kv, observation.id, sessionId, observationVersion(observation));
                   await kv.set(KV.observations(sessionId), observation.id, observation);
                 });
                 getSearchIndex().remove(observation.id);
                 vectorIndexRemove(observation.id);
                 observationSessions.set(observation.id, sessionId);
+              }
+              await finishSelectiveForget(kv, sessionId);
+              const session = await kv.get<Session>(KV.sessions, sessionId);
+              if (session) {
+                const observationCount = (await collectAll(kv, KV.observations(sessionId))).length;
+                if (session.observationCount !== observationCount) {
+                  await kv.set(KV.sessions, sessionId, { ...session, observationCount });
+                }
               }
             });
           }

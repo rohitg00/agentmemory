@@ -1,6 +1,7 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
 import { createHash } from "node:crypto";
+import { stableStringify } from "../capture/event-id.js";
 import { deferForgetScan, detachForgottenSources, pendingGraphCleanup } from "./graph.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import type { Memory, Session, PendingForget } from "../types.js";
@@ -478,8 +479,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
   );
 }
 
-function observationVersion(row: unknown) {
-  return createHash("sha256").update(JSON.stringify(row)).digest("hex");
+export function observationVersion(row: unknown) {
+  // Import annotates provenance and may reorder keys without changing content.
+  const { origin: _origin, ...content } = row as Record<string, unknown>;
+  return createHash("sha256").update(stableStringify(content)).digest("hex");
 }
 
 // Graph IDs are global. Refuse ambiguous deletes before touching either session.
@@ -509,13 +512,30 @@ async function prepareSelectiveForget(kv: StateKV, sessionId: string, ids: strin
   });
 }
 
-export async function finishSelectiveForget(kv: StateKV, sessionId: string) {
+export async function finishSelectiveForget(kv: StateKV, sessionId: string, restoring?: { id: string }[]) {
   const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
   if (!intent) return;
+  // Keep identical restores quarantined until their writes actually succeed.
+  const deferred = new Set<string>();
+  const versions = intent.versions;
+  if (restoring && versions) {
+    const pending = new Set(intent.ids);
+    for (const row of restoring) {
+      if (pending.has(row.id) && Object.hasOwn(versions, row.id) && versions[row.id] === observationVersion(row)) {
+        deferred.add(row.id);
+      }
+    }
+  }
   const kept = await collectAll<{ id: string }>(kv, KV.observations(sessionId));
   const live = new Map(kept.map(row => [row.id, row]));
-  const removed = new Set(intent.ids.filter(id => !live.has(id) ||
-    (intent.versions && Object.hasOwn(intent.versions, id) && intent.versions[id] !== observationVersion(live.get(id)))));
+  const removed = new Set(intent.ids.filter(id => {
+    if (deferred.has(id)) return false;
+    const row = live.get(id);
+    if (!row) return true;
+    if (!versions || !Object.hasOwn(versions, id) || versions[id] === observationVersion(row)) return false;
+    // Older intents fingerprinted raw JSON, including origin and insertion order.
+    return versions[id] !== createHash("sha256").update(JSON.stringify(row)).digest("hex");
+  }));
   const session = await kv.get<Session>(KV.sessions, sessionId);
   if (session && session.observationCount !== kept.length) {
     await kv.set(KV.sessions, sessionId, { ...session, observationCount: kept.length });
@@ -528,6 +548,10 @@ export async function finishSelectiveForget(kv: StateKV, sessionId: string) {
     } else if (session && await kv.get(KV.summaries, sessionId)) {
       await requestSummaryRefresh(kv, sessionId);
     }
+  }
+  if (deferred.size) {
+    await kv.set(KV.pendingForget, sessionId, { ...intent, ids: intent.ids.filter(id => deferred.has(id)) });
+    return;
   }
   await kv.delete(KV.pendingForget, sessionId);
   pendingGraphCleanup.delete(sessionId);
