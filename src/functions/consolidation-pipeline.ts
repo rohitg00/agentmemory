@@ -133,7 +133,7 @@ async function decayAndWriteChanged<
   return { scanned: items.length, written: dirty.length };
 }
 
-const RECENT_EVIDENCE_LIMIT = 64;
+const RECENT_SOURCE_LIMIT = 64;
 const PROCEDURAL_RUN = "consolidation:lastProceduralExtraction";
 
 interface ProceduralRun {
@@ -143,8 +143,10 @@ interface ProceduralRun {
 }
 
 function procedureDigest(rows: ProceduralMemory[]): string {
+  // Storage may reorder object keys. Only ordered fields participate in the receipt.
   return fingerprintId("procedures", JSON.stringify(rows.map(p =>
-    [p.id, p.name, p.triggerCondition, p.steps, p.patternEvidence],
+    [p.id, p.name, p.triggerCondition, p.steps,
+      p.patternEvidence?.batches, p.patternEvidence?.projects, p.patternEvidence?.sources],
   )));
 }
 
@@ -163,8 +165,62 @@ async function recurringPatterns(kv: StateKV, project?: string) {
     .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+type PatternEvidence = NonNullable<ProceduralMemory["patternEvidence"]>;
+type RecurringPatterns = Awaited<ReturnType<typeof recurringPatterns>>;
+
+function groupEvidence(patterns: RecurringPatterns) {
+  const groups = new Map<string | undefined, RecurringPatterns>();
+  for (const pattern of patterns) {
+    const group = groups.get(pattern.project) ?? [];
+    group.push(pattern);
+    groups.set(pattern.project, group);
+  }
+
+  // Prefer complete small projects. A partial list of sources cannot prove coverage.
+  let remaining = RECENT_SOURCE_LIMIT;
+  return [...groups.values()].sort((a, b) => a.length - b.length).map(rows => {
+    const digest = fingerprintId("patterns", JSON.stringify(rows));
+    const size = rows.reduce((n, p) => n + 1 + p.sessionIds.length + p.observationIds.length, 0);
+    if (size > remaining) return { digest };
+    remaining -= size;
+    const sources = new Map<string, number>();
+    for (const { id, project, agentId, content, frequency, sessionIds, observationIds } of rows) {
+      const key = fingerprintId("pattern", JSON.stringify([id, project, agentId, content]));
+      sources.set(key, frequency);
+      for (const session of sessionIds) sources.set(fingerprintId("session", key + session), 1);
+      for (const obs of observationIds) sources.set(fingerprintId("observation", key + obs), 1);
+    }
+    return { digest, sources };
+  });
+}
+
+function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>, prior?: PatternEvidence) {
+  const batches = Array.isArray(prior?.batches) ? prior.batches : [];
+  const projects = Array.isArray(prior?.projects) ? prior.projects : [];
+  const previous = new Map(Array.isArray(prior?.sources) ? prior.sources.filter(Array.isArray) : []);
+  const known = new Set([...batches, ...projects]);
+  if (known.has(batch) || groups.every(({ digest, sources }) =>
+    known.has(digest) || (sources && [...sources].every(([id, count]) => (previous.get(id) ?? 0) >= count)),
+  )) return;
+
+  // Keep whole batches separately so one large extraction cannot evict every prior run.
+  const support = new Map<string, number>();
+  for (const { sources } of groups) {
+    for (const [id, count] of sources ?? []) support.set(id, Math.max(count, previous.get(id) ?? 0));
+  }
+  for (const [id, count] of previous) {
+    if (support.size >= RECENT_SOURCE_LIMIT) break;
+    if (!support.has(id)) support.set(id, count);
+  }
+  return {
+    batches: [batch, ...batches].slice(0, 8),
+    projects: [...new Set([...groups.map(g => g.digest), ...projects])].slice(0, 32),
+    sources: [...support],
+  };
+}
+
 function procedureKey(name: string, trigger: string, steps: string[]): string {
-  return JSON.stringify([name.trim().toLowerCase(), trigger.trim(), steps]);
+  return JSON.stringify([name.trim().toLowerCase(), trigger.trim().toLowerCase(), steps]);
 }
 
 async function publishedProceduresExist(kv: StateKV, request: string) {
@@ -207,16 +263,12 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
 
   const empty = /^<procedures>\s*<\/procedures>$/.test(response.trim());
   const existing = empty ? [] : await collectAll<ProceduralMemory>(kv, KV.procedural);
-  const byWorkflow = new Map(existing.map(p => [procedureKey(p.name, p.triggerCondition, p.steps), p]));
-  // Keep project fingerprints first so large global batches still cover a later scoped pass.
-  const groups = new Map<string | undefined, typeof patterns>();
-  for (const pattern of patterns) {
-    const group = groups.get(pattern.project) ?? [];
-    group.push(pattern);
-    groups.set(pattern.project, group);
+  const byWorkflow = new Map<string, ProceduralMemory>();
+  for (const row of existing) {
+    if (typeof row.name !== "string" || typeof row.triggerCondition !== "string" || !Array.isArray(row.steps)) continue;
+    byWorkflow.set(procedureKey(row.name, row.triggerCondition, row.steps), row);
   }
-  const projects = Array.from(groups.values(), rows => fingerprintId("patterns", JSON.stringify(rows)));
-  const revisions = patterns.slice(0, RECENT_EVIDENCE_LIMIT).map(p => fingerprintId("pattern", JSON.stringify(p)));
+  const groups = groupEvidence(patterns);
   const published = new Map<string, ProceduralMemory>();
   const now = new Date().toISOString();
   let newProcedures = 0;
@@ -233,15 +285,11 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
     const key = procedureKey(name, trigger, steps);
     if (published.has(key)) continue;
     const prior = byWorkflow.get(key);
-    const recent = new Set(Array.isArray(prior?.patternEvidence) ? prior.patternEvidence : []);
-    const covered = projects.every(id => recent.has(id)) ||
-      (patterns.length === revisions.length && revisions.every(id => recent.has(id)));
-    if (prior && (recent.has(evidence) || covered)) {
+    const patternEvidence = nextEvidence(evidence, groups, prior?.patternEvidence);
+    if (prior && !patternEvidence) {
       published.set(key, prior);
       continue;
     }
-
-    const patternEvidence = [...new Set([evidence, ...projects, ...revisions, ...recent])].slice(0, RECENT_EVIDENCE_LIMIT);
     if (prior) {
       const updated = {
         ...prior, patternEvidence,

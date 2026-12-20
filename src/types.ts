@@ -665,7 +665,11 @@ export interface ProceduralMemory {
   triggerCondition: string;
   expectedOutcome?: string;
   frequency: number;
-  patternEvidence?: string[];
+  patternEvidence?: {
+    batches: string[];
+    projects: string[];
+    sources: [string, number][];
+  };
   sourceSessionIds: string[];
   sourceObservationIds?: string[];
   tags?: string[];

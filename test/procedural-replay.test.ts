@@ -248,7 +248,9 @@ it("bounds the evidence digests carried by each procedure", async () => {
   }
   const [saved] = await procedures();
   expect(saved.frequency).toBe(40);
-  expect(saved.patternEvidence).toHaveLength(64);
+  expect(saved.patternEvidence?.batches).toHaveLength(8);
+  expect(saved.patternEvidence?.projects).toHaveLength(32);
+  expect(saved.patternEvidence?.sources).toHaveLength(64);
   expect(JSON.stringify(saved.patternEvidence)).not.toContain("revision");
 });
 
@@ -280,4 +282,77 @@ it("publishes the right workflow when two projects use the same skill name", asy
     { steps: ["npm test"], frequency: 1, strength: 0.5 },
     { steps: ["cargo test"], frequency: 1, strength: 0.5 },
   ]);
+});
+
+it("remembers alternating large batches without letting individual revisions evict them", async () => {
+  const { kv, run, procedures } = await fixture();
+  for (const project of ["app", "cli"]) {
+    for (let i = 0; i < 80; i++) {
+      const id = project + i;
+      await kv.set(KV.memories, id, { ...pattern(id), project });
+    }
+  }
+  for (const scope of ["app", "cli", "app", "cli", undefined]) await run(scope);
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+});
+
+it("treats trigger casing as equivalent and preserves case-sensitive steps", async () => {
+  const { run, procedures, summarize } = await fixture();
+  vi.stubEnv("AGENTMEMORY_EXTRACT_CACHE", "false");
+  await run();
+  summarize.mockResolvedValueOnce(procedure("Extracted").replace("testing", "Testing"));
+  await run();
+  expect(await procedures()).toMatchObject([{ triggerCondition: "testing", frequency: 1 }]);
+  summarize.mockResolvedValueOnce(procedure("extracted").replace("check", "Check"));
+  await run();
+  expect(await procedures()).toHaveLength(2);
+});
+
+it("does not treat losing supporting sessions, observations or saves as new evidence", async () => {
+  const { kv, run, procedures, summarize } = await fixture();
+  const original = { ...pattern("a"), sessionIds: ["s1", "s2", "s3"], recurrence: 4, sourceObservationIds: ["o1", "o2"] };
+  for (const row of [original, { ...original, recurrence: 3 }, { ...pattern("a"), sourceObservationIds: ["o1"] }]) {
+    await kv.set(KV.memories, "a", row);
+    await run();
+  }
+  expect(summarize).toHaveBeenCalledTimes(3);
+  expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5 }]);
+  await kv.set(KV.memories, "a", { ...pattern("a"), sourceObservationIds: ["o3"] });
+  await run();
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+});
+
+it("can match a whole project and a subset of another in the same pass", async () => {
+  const { kv, run, procedures } = await fixture();
+  for (let i = 0; i < 80; i++) {
+    const id = "00" + i;
+    await kv.set(KV.memories, id, { ...pattern(id), project: "other" });
+  }
+  await kv.set(KV.memories, "extra", pattern("extra"));
+  await run();
+  await kv.delete(KV.memories, "extra");
+  await run();
+  expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5 }]);
+});
+
+it("ignores incomplete imported procedures while reconciling other workflows", async () => {
+  const { kv, run, procedures } = await fixture();
+  await kv.set(KV.procedural, "old", { id: "old", name: "legacy", steps: ["old"] });
+  await run();
+  await run();
+  expect(await procedures()).toMatchObject([{ id: "old" }, { name: "extracted", frequency: 1 }]);
+});
+
+it("recognizes published procedures after a store reorders object keys", async () => {
+  const { kv, run, procedures, summarize } = await fixture();
+  await run();
+  const [saved] = await procedures();
+  const roundTrip = JSON.parse(JSON.stringify(saved, (_, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+      : value,
+  ));
+  await kv.set(KV.procedural, saved.id, roundTrip);
+  await run();
+  expect(summarize).toHaveBeenCalledOnce();
 });
