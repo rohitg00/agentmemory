@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveDataDir } from "../src/cli-data-dir.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Capability = {
@@ -323,6 +324,25 @@ describe("OpenClaw local endpoint discovery", () => {
   });
 
   const compose = { kind: "compose", restPort: 43111, namespace: "agentmemory-43111", composePid: process.pid };
+  it("checks named Compose instance metadata on every request", async () => {
+    vi.stubEnv("AGENTMEMORY_SECRET", "inherited");
+    vi.stubEnv("AGENTMEMORY_DATA_DIR", undefined);
+    vi.stubEnv("APPDATA", join(home, "AppData", "Roaming"));
+    vi.stubEnv("XDG_DATA_HOME", join(home, "xdg"));
+    const { dataDir } = resolveDataDir({ args: ["--instance", "2"], home });
+    mkdirSync(dataDir, { recursive: true });
+    const state = { ...compose, restPort: 3311, namespace: "agentmemory-3311" };
+    writeFileSync(join(home, ".agentmemory", ".env"), "AGENTMEMORY_URL=http://127.0.0.1:3311\n");
+    writeFileSync(join(home, ".agentmemory", "secret"), "generated");
+    writeFileSync(join(dataDir, "engine-state.json"), JSON.stringify(state));
+    const handler = await register();
+    const recall = handler("before_prompt_build");
+    await recall({ prompt: "live" }, ctx);
+    writeFileSync(join(dataDir, "engine-state.json"), JSON.stringify({ ...state, composePid: 0 }));
+    await recall({ prompt: "stopped" }, ctx);
+    expect(auth()).toEqual(["Bearer generated", null]);
+  });
+
   it("uses the generated key only while the discovered Compose daemon is registered and running", async () => {
     vi.stubEnv("AGENTMEMORY_SECRET", "inherited");
     const dir = join(home, ".agentmemory");

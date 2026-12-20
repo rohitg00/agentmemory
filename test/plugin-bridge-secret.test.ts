@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveDataDir } from "../src/cli-data-dir.js";
 import { createPluginBridge } from "../src/mcp/plugin-bridge.js";
 import { resetHandleForTests, resolveHandle } from "../src/mcp/rest-proxy.js";
 import { resolveHookEndpoint } from "../src/hooks/_endpoint.js";
@@ -166,6 +167,42 @@ describe("personal clients share the daemon URL and credential", () => {
     expect(resolveHookEndpoint().secret).toBe("");
     store("engine-state.json", JSON.stringify({ ...state, namespace: "other" }));
     expect(resolveHookEndpoint().secret).toBe("");
+  });
+
+  it("checks only the live instance matching a discovered Compose port", async () => {
+    vi.stubEnv("AGENTMEMORY_SECRET", "inherited");
+    vi.stubEnv("APPDATA", join(local.home, "AppData", "Roaming"));
+    vi.stubEnv("XDG_DATA_HOME", join(local.home, "xdg"));
+    const state = { kind: "compose", restPort: 3211, namespace: "agentmemory-3211", composePid: process.pid };
+    store("engine-state.json", JSON.stringify({ ...state, restPort: 3111, namespace: "agentmemory-3111" }));
+    store("secret", "generated-test-secret\n");
+    store(".env", "AGENTMEMORY_URL=http://127.0.0.1:3211\n");
+    const writeState = (instance: number, metadata: typeof state) => {
+      const { dataDir } = resolveDataDir({ args: ["--instance", String(instance)] });
+      mkdirSync(dataDir, { recursive: true });
+      writeFileSync(join(dataDir, "engine-state.json"), JSON.stringify(metadata));
+    };
+    writeState(2, state);
+    expect(resolveHookEndpoint().secret).toBe("");
+    writeState(1, state);
+    expect(resolveHookEndpoint().secret).toBe("generated-test-secret");
+    await resolveHandle();
+    expect(authorization()).toBe("Bearer generated-test-secret");
+    const bridge = createPluginBridge();
+    await bridge("tools/list", {});
+    expect(authorization()).toBe("Bearer generated-test-secret");
+    const { AgentmemoryCapturePlugin } = await import("../plugin/opencode/agentmemory-capture.ts");
+    const hooks = await AgentmemoryCapturePlugin({ worktree: local.home } as never);
+    const start = (id: string) => hooks.event?.({
+      event: { type: "session.created", properties: { info: { id } } },
+    } as never);
+    await start("live");
+    expect(new Headers(vi.mocked(fetch).mock.lastCall?.[1]?.headers).get("authorization")).toBe("Bearer generated-test-secret");
+    writeState(1, { ...state, namespace: "other" });
+    await bridge("tools/list", {});
+    expect(authorization()).toBeUndefined();
+    await start("invalid");
+    expect(new Headers(vi.mocked(fetch).mock.lastCall?.[1]?.headers).get("authorization")).toBeNull();
   });
 
   it("keeps a file credential paired to its own endpoint", async () => {

@@ -582,6 +582,30 @@ describe("acceptance durability across a restart", () => {
     }
   });
 
+  it("recovers only the HTTP worker's exact endpoint after a crash, even without a new client request", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-endpoint-"));
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", root);
+    const { endpointSpoolDir, retainSent } = await import("../src/capture/spool.js");
+    const url = "http://127.0.0.1:4816";
+    const others = ["http://[::1]:4816", "http://localhost:4816", "https://127.0.0.1:4816", url + "/path"];
+    const old = { bootId: "previousBoot", durableAfterMs: 60000 };
+    const kv = mockKV();
+    const { controller } = await boot(kv, { restPort: 4816, durableAfterMs: 60000 });
+    try {
+      for (const [i, target] of [url, ...others].entries()) {
+        retainSent(target, "evc_endpoints000" + i, payload("kept" + i), old, { dir: endpointSpoolDir(target) });
+      }
+      await controller.drainLocalSpool();
+      expect(observations(kv)).toMatchObject([{ source: { toolOutput: "kept0" } }]);
+      expect(sentRecords(endpointSpoolDir(url))).toMatchObject([{ eventId: "evc_endpoints0000", bootId: controller.durability().bootId }]);
+      for (const target of others) expect(sentRecords(endpointSpoolDir(target))).toMatchObject([{ bootId: old.bootId }]);
+      expect((await controller.status()).durability).toEqual(controller.durability());
+      expect((await controller.drainLocalSpool()).every(result => !result.claimed)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("re-sends observations a client kept from the previous boot and keeps them under the new boot", async () => {
     const dir = join(mkdtempSync(join(tmpdir(), "am-cap-")), "capture-spool");
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);

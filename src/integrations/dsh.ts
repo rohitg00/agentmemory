@@ -94,7 +94,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     warned = true;
   };
 
-  async function post(path: string, body: Record<string, unknown>, signal?: AbortSignal) {
+  async function request(path: string, body?: Record<string, unknown>, signal?: AbortSignal) {
     const finalizing = path === "/session/end";
     if (shutdown.signal.aborted && !finalizing) return { status: 0, body: {} as Record<string, unknown> };
     try {
@@ -102,7 +102,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
       if (!current || current.url !== url) throw new Error("Invalid or changed daemon URL");
       const secret = current.resolveSecret();
       const response = await fetch(`${url}/agentmemory${path}`, {
-        method: "POST", redirect: "error",
+        method: body ? "POST" : "GET", redirect: "error",
         headers: { "Content-Type": "application/json", ...(secret ? { Authorization: `Bearer ${secret}` } : {}) },
         body: JSON.stringify(body), signal: AbortSignal.any([AbortSignal.timeout(1500), ...(finalizing ? [] : [shutdown.signal]), ...(signal ? [signal] : [])]),
       });
@@ -116,7 +116,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   }
 
   async function deliver(body: Record<string, unknown>): Promise<SendOutcome> {
-    const result = await post("/observe", body);
+    const result = await request("/observe", body);
     const outcome = sendOutcome(result.status, result.body);
     if (outcome === "delivered" || outcome === "duplicate") {
       const mark = parseSentMark(result.body);
@@ -141,7 +141,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
       states.set(session.id, state);
       const current = state;
       enqueue(current, async () => {
-        const result = await post("/session/start", { sessionId: session.id, cwd, project: current.project, agentId: "dsh" });
+        const result = await request("/session/start", { sessionId: session.id, cwd, project: current.project, agentId: "dsh" });
         current.context = safe(result.body.context);
       });
       current.ready = current.tail;
@@ -161,7 +161,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   function finish(id: string, state: State) {
     if (state.closing) return state.tail;
     state.closing = true;
-    enqueue(state, () => post("/session/end", { sessionId: id }));
+    enqueue(state, () => request("/session/end", { sessionId: id }));
     return state.tail.finally(() => states.delete(id));
   }
 
@@ -209,7 +209,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     if (signal.aborted || state.closing || closing) return decision;
     if (!state.context) {
       if (Date.now() < state.nextContextAttempt) return decision;
-      const result = await post("/context", { sessionId: agent.session.id, project: state.project }, signal);
+      const result = await request("/context", { sessionId: agent.session.id, project: state.project }, signal);
       state.context = safe(result.body.context);
       if (!state.context) state.nextContextAttempt = Date.now() + 10_000;
     }
@@ -228,7 +228,13 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
 
   const drain = () => {
     if (!url || endpoint()?.url !== url) return;
-    draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), { dir, maxRecords: 100, deadlineMs: 2000 }).catch(warn);
+    draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), {
+      dir, maxRecords: 100, deadlineMs: 2000,
+      readCaptureStatus: async () => {
+        const result = await request("/capture?limit=1");
+        if (result.status === 200 && endpoint()?.url === url) return result.body;
+      },
+    }).catch(warn);
   };
   const timer = setInterval(drain, 10_000);
   timer.unref();

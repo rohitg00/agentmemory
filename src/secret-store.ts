@@ -12,6 +12,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { resolveDataDir } from "./cli-data-dir.js";
 
 const SECRET_KEY = "AGENTMEMORY_SECRET";
 
@@ -185,17 +186,31 @@ function canonicalSecretPath(): string {
 // Managed Compose binds REST to IPv4 loopback. Other listeners on the same
 // port, including IPv6, must not receive the generated credential.
 export function managedDaemonSecret(url: string): string {
-  try {
-    const state = JSON.parse(readFileSync(join(homedir(), ".agentmemory", "engine-state.json"), "utf8"));
-    const { restPort, composePid } = state;
-    if (state.kind !== "compose" || !Number.isInteger(restPort) || restPort <= 0 ||
-        state.namespace !== `agentmemory-${restPort}` || localEndpoint(url) !== `http://127.0.0.1:${restPort}` ||
-        !Number.isSafeInteger(composePid) || composePid <= 0) return "";
-    process.kill(composePid, 0);
-    return readSecretFile(canonicalSecretPath());
-  } catch {
-    return "";
+  const restPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)\/*$/i.exec(url)?.[1]);
+  if (!restPort || restPort > 65535) return "";
+  const dirs = [join(homedir(), ".agentmemory")];
+  // Only the CLI's standard --instance port identifies a named runtime directory.
+  const instance = (restPort - 3111) / 100;
+  if (Number.isInteger(instance) && instance >= 1 && instance <= 50) {
+    const { APPDATA, XDG_DATA_HOME } = process.env;
+    dirs.push(resolveDataDir({
+      args: ["--instance", String(instance)],
+      env: { APPDATA, XDG_DATA_HOME },
+    }).dataDir);
   }
+  for (const dir of dirs) {
+    try {
+      const state = JSON.parse(readFileSync(join(dir, "engine-state.json"), "utf8"));
+      const { composePid } = state;
+      if (state.kind !== "compose" || state.restPort !== restPort || state.namespace !== `agentmemory-${restPort}` ||
+          !Number.isSafeInteger(composePid) || composePid <= 0) continue;
+      process.kill(composePid, 0);
+      return readSecretFile(canonicalSecretPath());
+    } catch {
+      // Missing, unreadable or stale metadata cannot authorize this endpoint.
+    }
+  }
+  return "";
 }
 
 function writeSecretFile(path: string, secret: string): void {

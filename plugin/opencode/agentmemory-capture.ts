@@ -70,17 +70,38 @@ function secretTransportAllowed(url: string): boolean {
 
 // Standalone equivalent of managedDaemonSecret in src/secret-store.ts.
 function managedDaemonSecret(url: string): string {
-  try {
-    const state = JSON.parse(readAgentmemoryFile("engine-state.json"));
-    const { restPort, composePid } = state;
-    if (state.kind !== "compose" || !Number.isInteger(restPort) || restPort <= 0 ||
-        state.namespace !== `agentmemory-${restPort}` || new URL(url).href !== `http://127.0.0.1:${restPort}/` ||
-        !Number.isSafeInteger(composePid) || composePid <= 0) return "";
-    process.kill(composePid, 0);
-    return setting(readAgentmemoryFile("secret"));
-  } catch {
-    return "";
+  const restPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)\/*$/i.exec(url)?.[1]);
+  if (!restPort || restPort > 65535) return "";
+  const home = homedir();
+  const dirs = [join(home, ".agentmemory")];
+  // Only the CLI's standard --instance port identifies a named runtime directory.
+  const instance = (restPort - 3111) / 100;
+  if (Number.isInteger(instance) && instance >= 1 && instance <= 50) {
+    const { APPDATA, XDG_DATA_HOME } = process.env;
+    let root;
+    if (process.platform === "darwin") {
+      root = join(home, "Library", "Application Support", "agentmemory");
+    } else if (process.platform === "win32") {
+      root = APPDATA && (/^[A-Za-z]:[\\/]/.test(APPDATA) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(APPDATA))
+        ? join(APPDATA, "agentmemory") : dirs[0];
+    } else {
+      root = join(XDG_DATA_HOME && isAbsolute(XDG_DATA_HOME) ? XDG_DATA_HOME : join(home, ".local", "share"), "agentmemory");
+    }
+    dirs.push(join(root, `instance-${instance}`));
   }
+  for (const dir of dirs) {
+    try {
+      const state = JSON.parse(readFileSync(join(dir, "engine-state.json"), "utf8"));
+      const { composePid } = state;
+      if (state.kind !== "compose" || state.restPort !== restPort || state.namespace !== `agentmemory-${restPort}` ||
+          !Number.isSafeInteger(composePid) || composePid <= 0) continue;
+      process.kill(composePid, 0);
+      return setting(readAgentmemoryFile("secret"));
+    } catch {
+      // Missing, unreadable or stale metadata cannot authorize this endpoint.
+    }
+  }
+  return "";
 }
 
 let warned = false;
@@ -166,12 +187,30 @@ async function postJson(path: string, body: Record<string, unknown> & { sessionI
   }
 }
 
+// After a plugin restart a deletion may be the first event for a saved session.
+// Verify the exact ID on the selected daemon without registering a new session.
+async function hasSavedSession(target: Endpoint, sessionId: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${target.url}/agentmemory/sessions?q=${encodeURIComponent(sessionId)}&limit=10`, {
+      redirect: "error",
+      headers: target.headers,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return false;
+    const { sessions } = await response.json() as { sessions?: { id: string }[] };
+    return Array.isArray(sessions) && sessions.some(row => row.id === sessionId);
+  } catch {
+    return false;
+  }
+}
+
 async function endSession(sessionId: string) {
-  if (!sessionWriters.has(sessionId)) return;
-  const target = sessionWriter(sessionId);
+  const registered = sessionWriters.has(sessionId);
+  const target = registered ? sessionWriter(sessionId) : endpoint();
   if (!target) return;
+  if (!registered && (!await hasSavedSession(target, sessionId) || target.url !== endpoint()?.url)) return;
   const res = await post("/session/end", { sessionId, final: true }, target);
-  if (!res?.ok) return;
+  if (!registered || !res?.ok) return;
   const result = await res.json().catch(() => null) as { ended?: boolean } | null;
   if (result?.ended !== true || target.url !== endpoint()?.url) return;
   void post("/crystals/auto", { olderThanDays: 7 }, target, 30000);
@@ -267,6 +306,10 @@ const startContextCache = new Map<string, DaemonContext>();
 async function sessionContext(sid: string, cached?: DaemonContext) {
   if (cached && cached.url === endpoint()?.url) return cached;
   return postJson("/context", { sessionId: sid, project: projectFor(sid).name });
+}
+
+function currentContext(result: DaemonContext | null) {
+  if (result?.context && result.url === endpoint()?.url) return result.context;
 }
 
 function fileContext(sid: string, files: string[]) {
@@ -850,7 +893,7 @@ const v1Hooks: Plugin = async (ctx) => {
 
       const enrichResult = await fileContext(sid, files);
 
-      const enrichCtx = enrichResult?.context;
+      const enrichCtx = currentContext(enrichResult);
       if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
         if (Array.isArray(output.system)) {
           output.system.push(enrichCtx);
@@ -868,7 +911,7 @@ const v1Hooks: Plugin = async (ctx) => {
         sessionId: sid,
         project: projectFor(sid).name,
       });
-      const ctx = result?.context;
+      const ctx = currentContext(result);
       if (typeof ctx === "string" && ctx.length > 0) {
         if (Array.isArray(output.context)) {
           output.context.push(ctx);
@@ -948,7 +991,7 @@ async function v2Setup(ctx: any) {
     const result = await sessionContext(sid, cached ?? turnContextCache.get(sid));
     if (result?.context) turnContextCache.set(sid, result);
     else turnContextCache.delete(sid);
-    return result?.context;
+    return result;
   }
 
   function stashAdd(sid: string, paths: Iterable<string>): void {
@@ -1085,14 +1128,14 @@ async function v2Setup(ctx: any) {
 
     const cached = startContextCache.get(sid);
     startContextCache.delete(sid);
-    const ctxText = await turnContext(sid, cached);
+    const ctxText = currentContext(await turnContext(sid, cached));
     if (ctxText) event.system.push({ type: "text", text: ctxText });
 
     const stash = stashFor(sid);
     if (stash.size === 0) return;
     const files = [...stash].slice(0, 10);
     const enrichResult = await fileContext(sid, files);
-    const enrichCtx = enrichResult?.context;
+    const enrichCtx = currentContext(enrichResult);
     if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
       event.system.push({ type: "text", text: enrichCtx });
       for (const f of files) stash.delete(f);
@@ -1103,7 +1146,7 @@ async function v2Setup(ctx: any) {
     const sid = event?.sessionID || activeSessionId;
     if (!sid) return;
     if (!Array.isArray(event?.system)) return;
-    const ctxText = await turnContext(sid);
+    const ctxText = currentContext(await turnContext(sid));
     if (ctxText) event.system.push({ type: "text", text: ctxText });
   });
 

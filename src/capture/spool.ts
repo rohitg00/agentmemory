@@ -651,7 +651,14 @@ export function drainInProgress(url: string, dir?: string): boolean {
 export async function drainSpool(
   url: string,
   send: (record: SpoolRecord) => Promise<DrainOutcome>,
-  options: { policy?: SpoolPolicy; dir?: string; maxRecords?: number; deadlineMs?: number; replayRetained?: boolean } = {},
+  options: {
+    policy?: SpoolPolicy;
+    dir?: string;
+    maxRecords?: number;
+    deadlineMs?: number;
+    replayRetained?: boolean;
+    readCaptureStatus?: () => Promise<unknown>;
+  } = {},
 ): Promise<DrainResult> {
   const policy = options.policy ?? spoolPolicy();
   const result: DrainResult = { claimed: 0, delivered: 0, duplicates: 0, rejected: 0, expired: 0, corrupt: 0, unreadable: 0, remaining: 0 };
@@ -664,6 +671,11 @@ export async function drainSpool(
   try {
     // A new endpoint cannot confirm the previous server's writes. Replay with the original event IDs.
     if (options.replayRetained) reconcileSent(url, null, { dir: paths.dir, policy });
+    else if (options.readCaptureStatus && policy.enabled && listSent(paths).length) {
+      const status = await options.readCaptureStatus() as { capture?: { durability?: unknown } } | undefined;
+      const mark = parseSentMark(status?.capture?.durability);
+      if (mark) reconcileSent(url, mark.bootId, { dir: paths.dir, policy });
+    }
     const files = claimFiles(paths);
     if (files.length === 0) return { ...result, skipped: "empty" };
     const records: SpoolRecord[] = [];

@@ -60,7 +60,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
     return 1;
   }
 
-  const drainDir = (target?: string, recoveryDir = dir): Promise<DrainResult> =>
+  const drainDir = (target?: string, scoped = false): Promise<DrainResult> =>
     drainSpool(spoolUrl, async (record: SpoolRecord) => {
       if (from >= 0 && Buffer.byteLength(JSON.stringify(record)) + 1 > policy.maxRecordBytes) return "deferred";
       const res = await fetch(`${options.base}/agentmemory/observe`, {
@@ -78,13 +78,16 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
           mark = parseSentMark(JSON.parse(text));
         } catch {}
         if (mark) {
-          const saved = retainSentOutcome(options.base, record.eventId, record.body, mark, { dir: recoveryDir, policy });
+          const saved = retainSentOutcome(options.base, record.eventId, record.body, mark, { dir: scoped ? target : dir, policy });
           if (from >= 0 && saved !== "retained") return "deferred";
           if (saved === "failed") return "retry";
         }
       }
       return outcome;
-    }, { dir: target, policy, replayRetained: from >= 0 });
+    }, {
+      dir: target, policy, replayRetained: from >= 0,
+      readCaptureStatus: scoped ? () => serverCapture(options.base, options.secret) : undefined,
+    });
 
   const earlier: Array<{ drain?: DrainResult; spool: SpoolSummary }> = [];
   if (drain) output["drain"] = await drainDir(dir);
@@ -97,7 +100,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
     for (const root of [dir, ...earlierDirs]) {
       const target = endpointSpoolDir(spoolUrl, root);
       if (!existsSync(target)) continue;
-      const drained = drain ? await drainDir(target, target) : undefined;
+      const drained = drain ? await drainDir(target, true) : undefined;
       scoped.push({ drain: drained, spool: spoolSummary(spoolUrl, { dir: target }) });
     }
   }

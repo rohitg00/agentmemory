@@ -50,7 +50,7 @@ beforeEach(() => {
   reply = async path => Response.json(path === "/session/start" ? { context: "Saved project facts" } : {}, { status: path === "/observe" ? 201 : 200 });
   vi.stubGlobal("fetch", vi.fn(async (target: string, options: RequestInit) => {
     const path = new URL(target).pathname.replace("/agentmemory", "");
-    const body = JSON.parse(String(options.body));
+    const body = options.body ? JSON.parse(String(options.body)) : {};
     requests.push({ path, body, headers: new Headers(options.headers) });
     return reply(path, body, options.signal!);
   }));
@@ -182,6 +182,42 @@ describe("bundled DSH plugin", () => {
     expect((await capture(url, "--drain")).endpointSpools[0].spool).toMatchObject({ records: 0, retained: 1 });
     expect(spoolSummary(url).retained).toBe(0);
     expect(sent).toEqual([`${url}/agentmemory/observe`]);
+  });
+
+  it.each(["Harness restart", "capture --drain"])("recovers acknowledged captures after a crash on %s without another observation", async mode => {
+    const { runCaptureCommand } = await import("../src/cli/capture.js");
+    const base = "https://memory.example.test/profile";
+    const drain = async (target = base) => {
+      if (mode === "Harness restart") await harness({ url: target }).stop();
+      else await runCaptureCommand({ base: target, args: ["--drain", "--json"], log: () => {} });
+    };
+    let mark = { bootId: "originalBoot", durableAfterMs: 60000 };
+    reply = async path => path.endsWith("/capture")
+      ? Response.json({ capture: { durability: mark } })
+      : Response.json(mark, { status: 201 });
+    const h = harness({ url: base });
+    h.emit("user/message", 1, { content: "before crash" });
+    await h.stop();
+    const sent = () => requests.filter(r => r.path.endsWith("/observe")).map(r => r.body);
+    const [original] = sent();
+    expect(original.eventId).toBeTruthy();
+    expect(nativeSpool(base).retained).toBe(1);
+    await drain();
+    expect(sent()).toEqual([original]);
+    mark = { ...mark, bootId: "afterCrash" };
+    await drain("https://memory.example.test/other");
+    expect(sent()).toEqual([original]);
+    await drain();
+    expect(sent()).toEqual([original, original]);
+    expect(nativeSpool(base)).toMatchObject({ records: 0, retained: 1 });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 62000);
+    try {
+      await drain();
+      expect(sent()).toEqual([original, original]);
+      expect(nativeSpool(base).retained).toBe(0);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("refreshes a local file credential but stops before sending to a changed daemon", async () => {

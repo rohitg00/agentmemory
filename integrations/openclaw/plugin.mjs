@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 const DEFAULT_BASE_URL = "http://localhost:3111";
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -194,17 +194,37 @@ function sameEndpoint(a, b) {
 
 // Standalone equivalent of managedDaemonSecret in src/secret-store.ts.
 function managedDaemonSecret(url, home) {
-  try {
-    const state = JSON.parse(readAgentmemoryFile("engine-state.json", home));
-    const { restPort, composePid } = state;
-    if (state.kind !== "compose" || !Number.isInteger(restPort) || restPort <= 0 ||
-        state.namespace !== `agentmemory-${restPort}` || new URL(url).href !== `http://127.0.0.1:${restPort}/` ||
-        !Number.isSafeInteger(composePid) || composePid <= 0) return "";
-    process.kill(composePid, 0);
-    return setting(readAgentmemoryFile("secret", home));
-  } catch {
-    return "";
+  const restPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)\/*$/i.exec(url)?.[1]);
+  if (!restPort || restPort > 65535) return "";
+  const dirs = [join(home, ".agentmemory")];
+  // Only the CLI's standard --instance port identifies a named runtime directory.
+  const instance = (restPort - 3111) / 100;
+  if (Number.isInteger(instance) && instance >= 1 && instance <= 50) {
+    const { APPDATA, XDG_DATA_HOME } = process.env;
+    let root;
+    if (process.platform === "darwin") {
+      root = join(home, "Library", "Application Support", "agentmemory");
+    } else if (process.platform === "win32") {
+      root = APPDATA && (/^[A-Za-z]:[\\/]/.test(APPDATA) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(APPDATA))
+        ? join(APPDATA, "agentmemory") : dirs[0];
+    } else {
+      root = join(XDG_DATA_HOME && isAbsolute(XDG_DATA_HOME) ? XDG_DATA_HOME : join(home, ".local", "share"), "agentmemory");
+    }
+    dirs.push(join(root, `instance-${instance}`));
   }
+  for (const dir of dirs) {
+    try {
+      const state = JSON.parse(readFileSync(join(dir, "engine-state.json"), "utf8"));
+      const { composePid } = state;
+      if (state.kind !== "compose" || state.restPort !== restPort || state.namespace !== `agentmemory-${restPort}` ||
+          !Number.isSafeInteger(composePid) || composePid <= 0) continue;
+      process.kill(composePid, 0);
+      return setting(readAgentmemoryFile("secret", home));
+    } catch {
+      // Missing, unreadable or stale metadata cannot authorize this endpoint.
+    }
+  }
+  return "";
 }
 
 export function resolveSecret(url, explicit, home = homedir(), file) {

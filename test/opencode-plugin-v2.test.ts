@@ -417,10 +417,26 @@ describe("OpenCode V2 capture — eventos do stream", () => {
   });
   it("ignores deletion of an unregistered session without starting maintenance", async () => {
     const h = await harness();
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ sessions: [{ id: "unrelated-other" }] }));
     h.push({ type: "session.deleted", data: { sessionID: "unrelated" }, id: "delete" });
     await h.drain();
     expect(h.posts).toEqual([]);
     await h.cleanup();
+  });
+  it("finalizes a previously captured session after restart without a new session or maintenance", async () => {
+    const first = await harness();
+    first.push({ type: "session.created", data: { sessionID: SID }, id: "create" });
+    await vi.waitFor(() => expect(first.posts).toContain("session/start"));
+    await first.cleanup();
+    const resumed = await harness();
+    try {
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ sessions: [{ id: SID }] }));
+      resumed.push({ type: "session.deleted", data: { sessionID: SID }, id: "delete" });
+      await vi.waitFor(() => expect(resumed.posts).toEqual(["session/end"]));
+      expect(vi.mocked(fetch).mock.calls[0][0]).toContain(`/sessions?q=${SID}`);
+    } finally {
+      await resumed.cleanup();
+    }
   });
   it("session.deleted fecha a sessao e libera as chaves", async () => {
     const h = await harness();
