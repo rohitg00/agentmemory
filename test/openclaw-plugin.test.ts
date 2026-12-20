@@ -316,6 +316,18 @@ describe("OpenClaw local endpoint discovery", () => {
     expect(auth()).toEqual([null, null, "Bearer named"]);
   });
 
+  it.each([
+    ["https://memory.example.test", "Bearer same-host"],
+    ["https://memory.example.test:8443", null],
+    ["invalid", null],
+  ])("pairs a native HTTPS override with an equivalent host URL only (%s)", async (host, expected) => {
+    vi.stubEnv("AGENTMEMORY_URL", host);
+    vi.stubEnv("AGENTMEMORY_SECRET", "same-host");
+    const handler = await register({ base_url: "https://MEMORY.example.test:443/" });
+    await handler("before_prompt_build")({ prompt: "question" }, ctx);
+    expect(auth()).toEqual([expected]);
+  });
+
   it("reads the selected file on rotation and refuses a changed endpoint", async () => {
     const path = join(home, "custom.env");
     vi.stubEnv("AGENTMEMORY_ENV_FILE", path);

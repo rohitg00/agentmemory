@@ -103,6 +103,36 @@ describe("bundled DSH plugin", () => {
     expect(requests.every(r => !r.headers.has("authorization"))).toBe(true);
   });
 
+  it.each([
+    ["https://memory.example.test", "Bearer same-host"],
+    ["https://memory.example.test:8443", null],
+    ["invalid", null],
+  ])("pairs a native HTTPS override with an equivalent host URL only (%s)", async (host, expected) => {
+    vi.stubEnv("AGENTMEMORY_URL", host);
+    vi.stubEnv("AGENTMEMORY_SECRET", "same-host");
+    const h = harness({ url: "https://MEMORY.example.test:443/" });
+    await h.step();
+    await h.stop();
+    expect(requests[0].headers.get("authorization")).toBe(expected);
+  });
+
+  it("spools a pending capture for the original daemon when the endpoint changes", async () => {
+    const h = harness();
+    await h.step();
+    const replacement = "http://127.0.0.1:53111";
+    vi.stubEnv("AGENTMEMORY_URL", replacement);
+    h.emit("user/message", 1, { content: "pending capture" });
+    await h.stop();
+    expect(spoolSummary(url).records).toBe(1);
+    expect(spoolSummary(replacement).records).toBe(0);
+    await harness().stop();
+    expect(observations()).toEqual([]);
+    vi.stubEnv("AGENTMEMORY_URL", url);
+    await harness().stop();
+    expect(observations()).toMatchObject([{ data: { prompt: "pending capture" } }]);
+    expect(spoolSummary(url).records).toBe(0);
+  });
+
   it("refreshes a local file credential but stops before sending to a changed daemon", async () => {
     const path = join(home, "custom.env");
     vi.stubEnv("AGENTMEMORY_ENV_FILE", path);

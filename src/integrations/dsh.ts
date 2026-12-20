@@ -57,10 +57,18 @@ function safe(value: unknown, limit = 8000): string {
 
 export const name = "agentmemory";
 
+function sameEndpoint(a: string, b: string): boolean {
+  try {
+    return new URL(a).href.replace(/\/+$/, "") === new URL(b).href.replace(/\/+$/, "");
+  } catch {
+    return false;
+  }
+}
+
 export function apply(ctx: Context, config: { url?: string; secret?: string } = {}): void {
   function endpoint() {
     const host = process.env.AGENTMEMORY_URL;
-    const changed = config.url && host && config.url.replace(/\/+$/, "") !== host.replace(/\/+$/, "");
+    const changed = config.url && host && !sameEndpoint(config.url, host);
     const settings = endpointSettings({
       AGENTMEMORY_URL: config.url || host,
       AGENTMEMORY_SECRET: config.secret || (changed ? undefined : process.env.AGENTMEMORY_SECRET),
@@ -145,7 +153,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     const body = { eventId, hookType, sessionId: session.id, project: state.project, cwd: state.cwd,
       timestamp: new Date(event.time ?? Date.now()).toISOString(), data };
     enqueue(state, async () => {
-      if (await deliver(body) === "retry" && url && endpoint()?.url === url) appendSpool(url, eventId, body, "unreachable");
+      if (await deliver(body) === "retry" && url) appendSpool(url, eventId, body, "unreachable");
     });
   }
 

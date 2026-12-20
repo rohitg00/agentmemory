@@ -184,13 +184,20 @@ function isLoopbackUrl(url) {
   }
 }
 
+function sameEndpoint(a, b) {
+  try {
+    return new URL(a).href.replace(/\/+$/, "") === new URL(b).href.replace(/\/+$/, "");
+  } catch {
+    return false;
+  }
+}
+
 export function resolveSecret(url, explicit, home = homedir(), file) {
   const configured = setting(explicit);
   if (configured) return configured;
   if (process.env.AGENTMEMORY_CREDENTIAL_MODE === "explicit" || !isLoopbackUrl(url)) return "";
   file ??= fileSettings(home);
-  const matches = !file.url || (isLoopbackUrl(file.url) &&
-    new URL(file.url).href.replace(/\/+$/, "") === new URL(url).href.replace(/\/+$/, ""));
+  const matches = !file.url || sameEndpoint(file.url, url);
   return (matches && file.secret) || setting(readAgentmemoryFile("secret", home));
 }
 
@@ -222,7 +229,7 @@ function createClient(cfg, api) {
       throw new Error("agentmemory: endpoint or credential configuration changed; reload the plugin before using its credentials");
     }
     if (cfg.secret_env) return setting(process.env[cfg.secret_env]);
-    const changed = host && host.replace(/\/+$/, "") !== baseUrl;
+    const changed = host && !sameEndpoint(host, baseUrl);
     return resolveSecret(baseUrl, changed ? undefined : process.env.AGENTMEMORY_SECRET, credentialHome, file);
   };
 
