@@ -4,6 +4,7 @@ import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { registerRememberFunction, resumeSelectiveForget } from "../src/functions/remember.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { pinGraphState } from "../src/state/graph-generation.js";
 import { registerTemporalGraphFunctions } from "../src/functions/temporal-graph.js";
 import { registerGraphFunction, beginGraphWork, deferForgetScan, persistGraphDelta } from "../src/functions/graph.js";
 import { KV } from "../src/state/schema.js";
@@ -356,6 +357,40 @@ describe("selective mem::forget", () => {
     expect(await kv.get(KV.observations("s"), "b")).toBeTruthy();
     expect(await kv.get(KV.forgottenObservations, "a")).toBeNull();
     expect(await kv.get(KV.graphNodes, "shared")).toMatchObject({ sourceObservationIds: ["a"] });
+  });
+
+  it("keeps independent same-name nodes and edges in a fresh replacement after cleanup fails", async () => {
+    const { kv, sdk } = await fixture();
+    registerExportImportFunction(sdk as never, kv);
+    await persistGraphDelta(kv, [{ ...node("old", "a"), name: "Billing" }], []);
+    await kv.delete(KV.observations("s"), "a");
+    await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"] });
+    await kv.set(KV.forgottenObservations, "gone", { sessionId: "s", deleted: true });
+    deferForgetScan();
+    const set = kv.set.bind(kv);
+    const fault = vi.spyOn(kv, "set").mockImplementation(async (scope, id, value) => {
+      if (scope === KV.forgottenObservations) throw Error("marker unavailable");
+      return set(scope, id, value);
+    });
+    try {
+      const result = await sdk.trigger("mem::import", { strategy: "replace", exportData: {
+        version: "0.3.0", exportedAt: createdAt, sessions: [], observations: {}, memories: [], summaries: [],
+        graphNodes: [{ ...node("x", "live"), name: "Billing" }, node("y", "live"),
+          node("pending", "a"), node("deleted", "gone")],
+        graphEdges: [edge("xy", "y", "live"), edge("blocked", "y", "a"),
+          edge("dangling", "deleted", "live")],
+      } });
+      expect(result).toMatchObject({ success: true });
+      expect(fault).toHaveBeenCalledWith(KV.forgottenObservations, "a", expect.anything());
+      const fresh = await pinGraphState(kv);
+      expect(await fresh.get(KV.graphNodes, "x")).toMatchObject({ name: "Billing", sourceObservationIds: ["live"] });
+      expect(await fresh.get(KV.graphEdges, "xy")).toMatchObject({ sourceNodeId: "x", targetNodeId: "y" });
+      for (const id of ["old", "pending", "deleted"]) expect(await fresh.get(KV.graphNodes, id)).toBeNull();
+      for (const id of ["blocked", "dangling"]) expect(await fresh.get(KV.graphEdges, id)).toBeNull();
+    } finally {
+      fault.mockRestore();
+      await resumeSelectiveForget(kv);
+    }
   });
 
   it("filters forgotten sources from a graph-only import while retaining independent evidence", async () => {
