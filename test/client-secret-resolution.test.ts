@@ -144,6 +144,23 @@ describe("client secret resolution", () => {
     expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4212/agentmemory/context");
   });
 
+  it("OpenCode ignores an in-flight context response after the endpoint changes", async () => {
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4211\n");
+    const { fetch, start, hooks } = await captureOpenCode();
+    await start("in-flight");
+    fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => {
+        writeSecrets("AGENTMEMORY_URL=http://localhost:4212\n");
+        return { context: "previous daemon" };
+      },
+    });
+    const output = { system: [] as string[] };
+    await hooks["experimental.chat.system.transform"]?.({ sessionID: "in-flight" } as never, output);
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4211/agentmemory/context");
+    expect(output.system).not.toContain("previous daemon");
+  });
+
   it("OpenCode reads the configured loopback URL and secret together, including after rotation", async () => {
     const file = join(home, "agentmemory.env");
     vi.stubEnv("AGENTMEMORY_ENV_FILE", file);

@@ -128,6 +128,8 @@ async function postJson(path: string, body: Record<string, unknown>): Promise<Da
     if (!res.ok) return null;
     const data = await res.json() as { context?: unknown } | null;
     if (!data) return null;
+    // The configured daemon can change while the response body is in flight.
+    if (data.context && target.url !== endpoint()?.url) return null;
     return { url: target.url, context: typeof data.context === "string" ? data.context : "" };
   } catch (e) {
     if (DEBUG) console.error(`[agentmemory] POST ${path} failed:`, (e as Error).message);
