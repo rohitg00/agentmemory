@@ -451,9 +451,14 @@ describe("bundled DSH plugin", () => {
     await drain();
     expect(observations().filter(r => r.eventId === "image").map(r => r.data.image_data)).toEqual([image, image]);
     expect(spoolSummary(url, { dir }).retainedBytes).toBeLessThanOrEqual(kept.retainedBytes);
-    reconcileSent(url, mark.bootId, { dir, now: Date.now() + mark.durableAfterMs + 1000 });
-    expect(fresh().spooled).toBe(true);
-    expect(spoolSummary(url, { dir })).toMatchObject({ records: 1, retained: 0 });
+    reply = async () => { throw new Error("offline"); };
+    vi.mocked(fetch).mockClear();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + mark.durableAfterMs + 1000);
+    try {
+      expect(fresh().spooled).toBe(true);
+      expect(spoolSummary(url, { dir })).toMatchObject({ records: 1, retained: 0 });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
   });
 
   it("defers oversized images moving to a different spool folder until that folder can hold them", async () => {
@@ -475,6 +480,53 @@ describe("bundled DSH plugin", () => {
     expect(observations()[1].data.image_data).toBe(image);
     expect(spoolSummary(url, { dir: earlier }).records).toBe(0);
     expect(spoolSummary(url, { dir: current }).retained).toBe(2);
+  });
+
+  it("retains a fresh acknowledgement once an unrelated replay releases its claim", async () => {
+    const dir = endpointSpoolDir(url);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "524288");
+    appendSpool(url, "queued", { pad: "x".repeat(70 * 1024) }, "offline", { dir });
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    const mark = { bootId: "currentBoot", durableAfterMs: 60000 };
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    reply = async (path, body) => {
+      if (path === "/capture") return Response.json({ capture: { durability: mark } });
+      if (path !== "/observe") return Response.json({});
+      if (body.eventId === "queued") {
+        await gate;
+        return Response.json({}, { status: 201 });
+      }
+      return Response.json(mark, { status: 201 });
+    };
+    const h = harness();
+    h.emit("user/message", 1, { content: "fresh" });
+    try {
+      await vi.waitFor(() => expect(observations()).toHaveLength(2));
+      expect(nativeSpool(url)).toMatchObject({ records: 1, retained: 0 });
+    } finally { release(); }
+    await h.stop();
+    const fresh = observations()[1];
+    expect(observations().map(r => r.eventId)).toEqual(["queued", fresh.eventId]);
+    expect(h.warn).not.toHaveBeenCalled();
+    expect(nativeSpool(url)).toMatchObject({ records: 0, retained: 1 });
+    mark.bootId = "differentBoot";
+    await harness().stop();
+    expect(observations().slice(1)).toEqual([fresh, fresh]);
+  });
+
+  it("warns when fresh acknowledgements cannot be retained without resending them", async () => {
+    const h = harness();
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "524288");
+    appendSpool(url, "queued", { pad: "x".repeat(70 * 1024) }, "offline", { dir: endpointSpoolDir(url) });
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    reply = async () => Response.json({ bootId: "currentBoot", durableAfterMs: 60000 });
+    h.emit("user/message", 1, { content: "private prompt" });
+    await h.stop();
+    expect(observations()).toHaveLength(1);
+    expect(h.warn).toHaveBeenCalledWith(expect.stringMatching(/recovery copy/i));
+    expect(JSON.stringify(h.warn.mock.calls)).not.toContain("private prompt");
+    expect(nativeSpool(url)).toMatchObject({ records: 1, retained: 0 });
   });
 
   it("keeps the original capture queued when the native drain cannot write a recovery copy", async () => {

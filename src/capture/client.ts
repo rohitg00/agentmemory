@@ -1,4 +1,5 @@
-import { appendSpool, drainSpool, parseSentMark, reconcileSent, retainSent, sendOutcome, spoolSummary, type Delivery, type SpoolRecord } from "./spool.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { appendSpool, drainInProgress, drainSpool, parseSentMark, reconcileSent, retainSentOutcome, sendOutcome, spoolDir, spoolPolicy, spoolSummary, type Delivery, type SentMark, type SpoolRecord } from "./spool.js";
 import { scrubRecord, stripPrivateData } from "../functions/privacy.js";
 
 export function cleanCapture(value: unknown): unknown {
@@ -10,6 +11,19 @@ export function cleanCapture(value: unknown): unknown {
     /(?:password|passwd|secret|token|credential|authorization|apikey|secretkey|privatekey|accesskey)$/i.test(key.replace(/[_-]/g, "")) ? "[REDACTED_SECRET]" : cleanCapture(item),
   ])), { scrubKeys: true });
   return value;
+}
+
+export const RECOVERY_WARNING = "AgentMemory acknowledged the capture but could not save its recovery copy. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.";
+
+export async function retainLiveCapture(url: string, eventId: string, body: Record<string, unknown>, mark: SentMark, dir = spoolDir()): Promise<boolean> {
+  const save = () => retainSentOutcome(url, eventId, body, mark, { dir });
+  let saved = save();
+  if (saved === "failed" && drainInProgress(url, dir)) {
+    // The active drain still owns its claimed bytes. Retry only the local write once it releases them.
+    for (let i = 0; i < 40 && drainInProgress(url, dir); i++) await delay(50);
+    saved = save();
+  }
+  return saved === "retained" || (saved === "skipped" && !spoolPolicy().enabled);
 }
 
 type Response = { status: number; body: unknown };
@@ -42,7 +56,7 @@ export function createCapture(url: string, post: (body: Record<string, unknown>)
     enqueue(body: Record<string, unknown> & { eventId: string }) {
       track((async () => {
         const { outcome, mark } = await send({ eventId: body.eventId, body });
-        if (mark) retainSent(url, body.eventId, body, mark);
+        if (mark && !(await retainLiveCapture(url, body.eventId, body, mark))) error = RECOVERY_WARNING;
         if (outcome === "retry") {
           const result = appendSpool(url, body.eventId, body, "client-delivery-failed");
           if (!result.spooled) error = "Capture could not be queued; check /agentmemory-status.";

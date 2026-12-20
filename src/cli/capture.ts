@@ -82,7 +82,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
     }, {
       dir: target, policy, replayRetained: from >= 0,
       recovery: { url: options.base, dir: scoped ? target : dir },
-      readCaptureStatus: scoped ? () => serverCapture(options.base, options.secret) : undefined,
+      readCaptureStatus: scoped || from >= 0 ? () => serverCapture(options.base, options.secret) : undefined,
     });
 
   const earlier: Array<{ drain?: DrainResult; spool: SpoolSummary }> = [];

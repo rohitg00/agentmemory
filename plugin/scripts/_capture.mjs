@@ -496,6 +496,7 @@ const MAX_RECORD_BYTES = 256 * 1024;
 const DEFAULT_MAX_AGE_HOURS = 168;
 const LOCK_STALE_MS = 1e4;
 const DRAIN_LOCK_STALE_MS = 12e4;
+const DRAIN_SEND_WINDOW_MS = DRAIN_LOCK_STALE_MS - 2e4;
 const ORPHAN_CLAIM_MS = 12e4;
 const LOCK_WAIT_MS = 500;
 const IMAGE_PLACEHOLDER = "[image dropped from capture spool]";
@@ -755,7 +756,7 @@ function appendSpool(url, eventId, body, reason, options = {}) {
 			if (locked && fileSize(paths.file) + claimBytes(paths) + bytes > policy.maxBytes) expired = pruneExpiredLocked(paths, policy);
 			const held = heldBytes(paths);
 			const over = held + bytes - policy.maxBytes;
-			if (locked && held <= policy.maxBytes && over > 0 && over <= sentBytes(paths)) evictSent(paths, over);
+			if (locked && over > 0 && !drainInProgress(url, paths.dir)) evictSent(paths, over, policy.maxRecordBytes, held > policy.maxBytes);
 			if (heldBytes(paths) + bytes > policy.maxBytes) {
 				if (expired) writeStats(paths, (s) => void (s.expired += expired));
 				return note("full", bytes);
@@ -837,15 +838,26 @@ function claimBytes(paths) {
 function heldBytes(paths) {
 	return fileSize(paths.file) + sentBytes(paths) + claimBytes(paths);
 }
-function evictSent(paths, need) {
-	let freed = 0;
+function evictSent(paths, need, maxRecordBytes, dueOnly) {
+	const now = Date.now();
+	const files = [];
 	for (const seg of listSent(paths).sort((a, b) => a.dueAt - b.dueAt)) {
-		if (freed >= need) return;
-		try {
-			unlinkSync(seg.file);
-			freed += seg.bytes;
-		} catch {}
+		if (seg.dueAt > now) {
+			if (dueOnly) break;
+			if (seg.bytes > maxRecordBytes) try {
+				if (readFileSync(seg.file, "utf-8").split("\n").some((line) => Buffer.byteLength(line) + 1 > maxRecordBytes)) continue;
+			} catch {
+				continue;
+			}
+		}
+		files.push(seg.file);
+		need -= seg.bytes;
+		if (need <= 0) break;
 	}
+	if (need > 0) return;
+	for (const file of files) try {
+		unlinkSync(file);
+	} catch {}
 }
 function parseSentMark(body) {
 	if (!body || typeof body !== "object" || Array.isArray(body)) return null;
@@ -950,7 +962,7 @@ function reconcileSent(url, bootId, options = {}) {
 	}
 	return result;
 }
-function claimFiles(paths) {
+function claimFiles(paths, pendingFirst = false) {
 	const claimed = eligibleClaims(paths).map((claim) => claim.file);
 	if (fileSize(paths.file) > 0) {
 		const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${Date.now()}.jsonl`);
@@ -958,7 +970,8 @@ function claimFiles(paths) {
 			if (!locked) return;
 			try {
 				renameSync(paths.file, target);
-				claimed.push(target);
+				if (pendingFirst) claimed.unshift(target);
+				else claimed.push(target);
 			} catch {}
 		});
 	}
@@ -1024,7 +1037,8 @@ async function drainSpool(url, send, options = {}) {
 	};
 	const paths = spoolPaths(url, options.dir);
 	const target = options.recovery ? spoolPaths(options.recovery.url, options.recovery.dir) : paths;
-	const inPlace = !options.replayRetained && (!options.recovery || url === options.recovery.url && paths.file === target.file);
+	const sameFile = paths.file === target.file;
+	const migrating = options.replayRetained || options.recovery && url !== options.recovery.url;
 	if (!existsSync(paths.dir)) return {
 		...result,
 		skipped: "empty"
@@ -1032,24 +1046,30 @@ async function drainSpool(url, send, options = {}) {
 	try {
 		ensureDir(paths.dir);
 	} catch {}
+	const deadline = Date.now() + Math.min(options.deadlineMs || DRAIN_SEND_WINDOW_MS, DRAIN_SEND_WINDOW_MS);
 	if (!tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return {
 		...result,
 		skipped: "locked"
 	};
 	const ownsDrain = ownsFile(paths.drainLock, DRAIN_LOCK_STALE_MS);
 	try {
-		if (options.replayRetained) reconcileSent(url, null, {
+		if (options.replayRetained && !sameFile) reconcileSent(url, null, {
 			dir: paths.dir,
 			policy
 		});
-		else if (options.readCaptureStatus && policy.enabled && listSent(paths).length) {
-			const mark = parseSentMark((await options.readCaptureStatus())?.capture?.durability);
-			if (mark) reconcileSent(url, mark.bootId, {
+		else if ((options.readCaptureStatus || options.replayRetained) && policy.enabled && listSent(paths).length) {
+			const status = await options.readCaptureStatus?.();
+			if (!ownsDrain()) return {
+				...result,
+				skipped: "locked"
+			};
+			const mark = parseSentMark(status?.capture?.durability);
+			if (mark || options.replayRetained) reconcileSent(url, mark?.bootId ?? null, {
 				dir: paths.dir,
 				policy
 			});
 		}
-		const files = claimFiles(paths);
+		const files = claimFiles(paths, sameFile && options.replayRetained);
 		if (files.length === 0) return {
 			...result,
 			skipped: "empty"
@@ -1076,7 +1096,6 @@ async function drainSpool(url, send, options = {}) {
 		});
 		const seen = /* @__PURE__ */ new Set();
 		const now = Date.now();
-		const deadline = options.deadlineMs ? now + options.deadlineMs : Number.POSITIVE_INFINITY;
 		const maxRecords = options.maxRecords ?? Number.POSITIVE_INFINITY;
 		const leftover = [];
 		let stopped = false;
@@ -1091,7 +1110,7 @@ async function drainSpool(url, send, options = {}) {
 				result.expired++;
 				continue;
 			}
-			if (stopped || processed >= maxRecords || Date.now() > deadline) {
+			if (stopped || processed >= maxRecords || Date.now() >= deadline) {
 				leftover.push(rec);
 				continue;
 			}
@@ -1099,10 +1118,13 @@ async function drainSpool(url, send, options = {}) {
 			let outcome;
 			try {
 				const replacement = {
-					bytes: inPlace ? Math.min(bytes, MAX_RECORD_BYTES) : 0,
+					bytes: sameFile ? Math.min(bytes, MAX_RECORD_BYTES) : 0,
 					valid: () => ownsDrain() && valid()
 				};
-				const limit = inPlace ? Math.max(policy.maxRecordBytes, replacement.bytes) : Math.min(policy.maxRecordBytes, policy.maxBytes - heldBytes(target));
+				let limit = policy.maxRecordBytes;
+				if (!sameFile) limit = Math.min(limit, policy.maxBytes - heldBytes(target));
+				else if (migrating) limit = Math.min(limit, replacement.bytes);
+				else limit = Math.max(limit, replacement.bytes);
 				const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit);
 				if (policy.enabled && !copy) outcome = "deferred";
 				else {
@@ -1110,7 +1132,11 @@ async function drainSpool(url, send, options = {}) {
 					const sent = await send(rec);
 					outcome = typeof sent === "string" ? sent : sent.outcome;
 					if (copy && typeof sent !== "string" && sent.mark && (outcome === "delivered" || outcome === "duplicate")) {
-						if (saveRecoveryCopy(target, copy, sent.mark, policy, Date.now(), replacement) !== "retained") outcome = "deferred";
+						const writePolicy = sameFile && migrating ? {
+							...policy,
+							maxRecordBytes: limit
+						} : policy;
+						if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, Date.now(), replacement) !== "retained") outcome = "deferred";
 					}
 				}
 			} catch (err) {

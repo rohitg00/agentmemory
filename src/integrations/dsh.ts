@@ -5,7 +5,8 @@ import { captureOutputMax, shouldCaptureTool, truncateCaptureOutput } from "../h
 import { resolveProject } from "../hooks/_project.js";
 import { stripPrivateData } from "../functions/privacy.js";
 import { deriveEventId } from "../capture/event-id.js";
-import { appendSpool, drainSpool, endpointSpoolDir, parseSentMark, reconcileSent, retainSent, sendOutcome, type Delivery } from "../capture/spool.js";
+import { RECOVERY_WARNING, retainLiveCapture } from "../capture/client.js";
+import { appendSpool, drainSpool, endpointSpoolDir, parseSentMark, reconcileSent, sendOutcome, type Delivery } from "../capture/spool.js";
 
 interface Session { id: string; header?: { cwd?: string } }
 interface Event { type: string; seq: number; time?: number; data: Record<string, unknown> }
@@ -88,6 +89,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   const shutdown = new AbortController();
   let closing = false;
   let warned = false;
+  let warnedRecovery = false;
   let draining: Promise<unknown> = Promise.resolve();
   const warn = () => {
     if (!warned) ctx.logger.warn("AgentMemory is unavailable or rejected the request. Check the daemon URL and credentials. Set remote HTTPS URLs explicitly and restart Harness after changing the URL.");
@@ -150,7 +152,11 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
       timestamp: new Date(event.time ?? Date.now()).toISOString(), data };
     enqueue(state, async () => {
       const { outcome, mark } = await deliver(body);
-      if (url && mark) retainSent(url, eventId, body, mark, { dir });
+      if (url && mark) {
+        const retained = await retainLiveCapture(url, eventId, body, mark, dir);
+        if (!retained && !warnedRecovery) ctx.logger.warn(RECOVERY_WARNING);
+        warnedRecovery = !retained;
+      }
       if (url && outcome === "retry") appendSpool(url, eventId, body, "unreachable", { dir });
     });
   }
