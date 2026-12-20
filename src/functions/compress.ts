@@ -92,8 +92,10 @@ export function registerCompressFunction(
       if (!await matchesScope(data, stored)) return { skipped: true as const };
       if (data.expectedRevision && observationRevision(stored) !== data.expectedRevision) return { skipped: true as const };
       if (!needsCompression(stored) && !data.raw) return { skipped: true as const };
-      const rows = await kv.list<CompressedObservation>(KV.observations(sessionId));
-      const fallback = "title" in stored ? stored : budgetLiveObservationSource(buildSyntheticCompression(scrubRecord(stored)), rows);
+      const fallback = "title" in stored ? stored : budgetLiveObservationSource(
+        buildSyntheticCompression(scrubRecord(stored)),
+        await kv.list<CompressedObservation>(KV.observations(sessionId)),
+      );
       const raw = compressionRaw(fallback);
       if (!raw && !("title" in stored)) return { unavailable: true as const };
       const compression: ObservationCompression = {
