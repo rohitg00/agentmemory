@@ -4,7 +4,8 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { parse, resolve } from "node:path";
 import { InMemoryKV } from "./in-memory-kv.js";
-import { createStdioTransport } from "./transport.js";
+import { createStdioTransport, JsonRpcError } from "./transport.js";
+import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
 import { installCrashHandlers } from "./crash-log.js";
 import { getAllTools } from "./tools-registry.js";
 import { getAgentId, getStandalonePersistPath, isAgentScopeIsolated, loadAgentScope } from "../config.js";
@@ -42,12 +43,14 @@ const IMPLEMENTED_TOOLS = new Set([
   "memory_governance_delete",
 ]);
 
-const SUPPORTED_PROTOCOL_VERSIONS = [
+const MODERN_VERSION = "2026-07-28";
+const LEGACY_VERSIONS = [
   "2025-11-25",
   "2025-06-18",
   "2025-03-26",
   "2024-11-05",
 ];
+const supportedVersions = [MODERN_VERSION, ...LEGACY_VERSIONS];
 
 const SERVER_INFO = {
   name: "agentmemory",
@@ -533,18 +536,26 @@ function proxiedAgentIdentity(): ProxiedAgentIdentity {
   return { agentId: scope.agentId, agentScope: scope.mode };
 }
 
+interface ToolResult {
+  content: Array<{ type: string; text: string }>;
+  isError?: boolean;
+}
+
 async function handleProxyGeneric(
   toolName: string,
   args: Record<string, unknown>,
   handle: ProxyHandle,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+): Promise<ToolResult> {
   // The server validates arguments for tools outside the local fallback.
   const result = (await handle.call("/agentmemory/mcp/call", {
     method: "POST",
     body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity() }),
-  })) as { content?: Array<{ type: string; text: string }> } | null;
+  })) as Partial<ToolResult> | null;
   if (result && Array.isArray(result.content)) {
-    return { content: result.content };
+    return {
+      content: result.content,
+      ...(typeof result.isError === "boolean" && { isError: result.isError }),
+    };
   }
   return textResponse(result, true);
 }
@@ -574,7 +585,7 @@ export async function handleToolCall(
   toolName: string,
   args: Record<string, unknown>,
   kvInstance: InMemoryKV = kv,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+): Promise<ToolResult> {
   if (workspaceMode) return callWorkspace(toolName, args);
   const handle = await resolveHandle();
   announceMode(handle);
@@ -674,26 +685,40 @@ export async function handleToolsList(): Promise<{ tools: unknown[] }> {
   return { tools: fallback };
 }
 
-const transport = createStdioTransport(async (method, params) => {
+const capabilities = {
+  tools: { listChanged: false },
+  ...(!workspaceMode && { resources: {}, ...skillCapabilities }),
+};
+
+async function dispatch(method: string, params: Record<string, unknown>) {
+  if (!workspaceMode) {
+    const skill = handleSkillRequest(method, params);
+    if (skill) return skill;
+    if (method === "resources/list") return { resources: listSkillResources(), ttlMs: 300_000, cacheScope: "public" };
+    if (method === "resources/templates/list") return { resourceTemplates: [], ttlMs: 300_000, cacheScope: "public" };
+    if (method === "resources/read") throw new JsonRpcError(-32602, "Unknown resource");
+  }
   switch (method) {
+    case "server/discover":
+      return {
+        supportedVersions,
+        capabilities, ttlMs: 300_000, cacheScope: "public",
+      };
     case "initialize": {
-      const requested = (params as { protocolVersion?: unknown } | undefined)
-        ?.protocolVersion;
+      const requested = params.protocolVersion;
       const protocolVersion =
         typeof requested === "string" &&
-        SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+        LEGACY_VERSIONS.includes(requested)
           ? requested
-          : SUPPORTED_PROTOCOL_VERSIONS[0];
+          : LEGACY_VERSIONS[0];
       return {
         protocolVersion,
-        capabilities: { tools: { listChanged: false } },
-        serverInfo: {
-          name: SERVER_INFO.name,
-          version: SERVER_INFO.version,
-        },
+        capabilities,
+        serverInfo: SERVER_INFO,
       };
     }
 
+    case "ping":
     case "notifications/initialized":
       return {};
 
@@ -719,8 +744,35 @@ const transport = createStdioTransport(async (method, params) => {
     }
 
     default:
-      throw new Error(`Unknown method: ${method}`);
+      throw new JsonRpcError(-32601, `Unknown method: ${method}`);
   }
+}
+
+const transport = createStdioTransport(async (method, params = {}) => {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new JsonRpcError(-32602, "Expected object params");
+  }
+  const meta = params._meta as Record<string, unknown> | undefined;
+  const version = meta?.["io.modelcontextprotocol/protocolVersion"];
+  if (version === undefined && method !== "server/discover") return dispatch(method, params);
+  if (typeof version !== "string") throw new JsonRpcError(-32602, "Missing protocol version");
+  if (version !== MODERN_VERSION) {
+    throw new JsonRpcError(-32022, "Unsupported protocol version", {
+      supported: supportedVersions, requested: version.slice(0, 128),
+    });
+  }
+  const client = meta?.["io.modelcontextprotocol/clientCapabilities"];
+  if (!client || typeof client !== "object" || Array.isArray(client)) {
+    throw new JsonRpcError(-32602, "Missing client capabilities");
+  }
+  if (method === "initialize" || method === "ping") throw new JsonRpcError(-32601, "Legacy method");
+  const result = await dispatch(method, params);
+  return {
+    resultType: "complete",
+    ...result,
+    ...(method === "tools/list" && { ttlMs: 0, cacheScope: "private" }),
+    _meta: { "io.modelcontextprotocol/serverInfo": SERVER_INFO },
+  };
 }, {
   onDisconnect: () => {
     kv.persist();
