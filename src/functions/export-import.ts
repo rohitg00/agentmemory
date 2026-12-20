@@ -1,4 +1,4 @@
-import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners } from "./graph.js";
+import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners, withRestoreOwnership } from "./graph.js";
 import { finishSelectiveForget, observationVersion } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
@@ -310,19 +310,16 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
     },
   );
 
-  // Observation IDs span sessions. Serialize both restore paths before pinning
-  // the graph or acquiring session locks so ownership cannot change after validation.
   sdk.registerFunction("mem::import",
     (data: {
       exportData: ExportData;
       strategy?: "merge" | "replace" | "skip";
       expectedEmbeddingProvider?: string;
       fileImport?: boolean;
-    }) => withKeyedLock("restore:ownership", async () => {
+    }) => withRestoreOwnership(state, async (kv) => {
       if (data?.expectedEmbeddingProvider !== undefined && data.expectedEmbeddingProvider !== describeEmbeddingProvider()) {
         return { success: false, error: "embedding_provider_changed" };
       }
-      const kv = await pinGraphState(state);
       if (
         !data?.exportData ||
         typeof data.exportData !== "object" ||
@@ -565,7 +562,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           stats.sourceTruncated += planned.sourceTruncated;
           stats.sourceOmitted += planned.sourceOmitted;
         }
-        for (const [sessionId, rows] of plannedObservations) await finishSelectiveForget(kv, sessionId, rows);
+        for (const [sessionId, rows] of plannedObservations) await finishSelectiveForget(state, sessionId, rows);
 
         if (strategy === "replace") {
           const existing = replaceSessions;
@@ -698,7 +695,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               indexObs.push(o);
             }, importData.observations[sessionId]![index], sessionId),
           );
-          await finishSelectiveForget(kv, sessionId);
+          await finishSelectiveForget(state, sessionId);
           const session = await kv.get<Session>(KV.sessions, sessionId);
           if (session) {
             const observationCount = (await collectAll(kv, KV.observations(sessionId))).length;

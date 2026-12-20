@@ -1085,6 +1085,15 @@ export async function retryPendingForget(kv: StateKV) {
   retryForgetScan = false;
 }
 
+// Pin archive writes before queueing so a reset wins over an older request.
+// Keep validation and writes serialized across sessions. The forget journal
+// is shared across generations, so finishSelectiveForget needs the original
+// state to pin the active graph under graph:persist when detaching sources.
+export async function withRestoreOwnership<T>(state: StateKV, restore: (kv: StateKV) => Promise<T>): Promise<T> {
+  const kv = await pinGraphState(state);
+  return withKeyedLock("restore:ownership", () => restore(kv));
+}
+
 const restoredOwners = "mem:selective-forget:restored";
 export async function validateRestoreOwners(
   kv: StateKV, buckets: Record<string, GraphInput[]>, skip = false,

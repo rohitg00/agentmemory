@@ -1,4 +1,4 @@
-import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners } from "./graph.js";
+import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners, withRestoreOwnership } from "./graph.js";
 import { finishSelectiveForget, observationVersion } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -177,8 +177,7 @@ export function registerSnapshotFunction(
   });
 
   sdk.registerFunction("mem::snapshot-restore",
-    (data: { commitHash: string } | undefined) => withKeyedLock("restore:ownership", async () => {
-      const kv = await pinGraphState(state);
+    (data: { commitHash: string } | undefined) => withRestoreOwnership(state, async (kv) => {
       if (!data || typeof data.commitHash !== "string" || !data.commitHash.trim()) {
         return { success: false, error: "commitHash is required" };
       }
@@ -229,7 +228,7 @@ export function registerSnapshotFunction(
           for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
             await withKeyedLock(`obs:${sessionId}`, async () => {
               const rows = observations.map(row => ({ ...row, sessionId }));
-              await finishSelectiveForget(kv, sessionId, rows);
+              await finishSelectiveForget(state, sessionId, rows);
               for (const observation of rows) {
                 await withKeyedLock("graph:persist", async () => {
                   await trackGraphRestore(kv, observation.id, sessionId, observationVersion(observation));
@@ -239,7 +238,7 @@ export function registerSnapshotFunction(
                 vectorIndexRemove(observation.id);
                 observationSessions.set(observation.id, sessionId);
               }
-              await finishSelectiveForget(kv, sessionId);
+              await finishSelectiveForget(state, sessionId);
               const session = await kv.get<Session>(KV.sessions, sessionId);
               if (session) {
                 const observationCount = (await collectAll(kv, KV.observations(sessionId))).length;
