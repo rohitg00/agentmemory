@@ -219,7 +219,7 @@ async function main() {
       ? createFallbackProvider(config.provider, fallbackConfig)
       : createProvider(config.provider);
 
-  const embeddingProvider = createEmbeddingProvider();
+  const embeddingProvider = await createEmbeddingProvider();
   const imageEmbeddingProvider = createImageEmbeddingProvider();
 
   bootLog(`Starting worker v${VERSION}...`);

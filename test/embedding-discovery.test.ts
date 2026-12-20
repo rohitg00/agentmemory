@@ -1,0 +1,156 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  setEmbeddingProvider, setVectorIndex, vectorIndexAddBatchGuarded, vectorIndexAddGuarded,
+} from "../src/functions/search.js";
+import { createEmbeddingProvider } from "../src/providers/embedding/index.js";
+import { IndexPersistence } from "../src/state/index-persistence.js";
+import { VectorIndex } from "../src/state/vector-index.js";
+import { mockKV } from "./helpers/mocks.js";
+
+const model = "acme/custom-embed";
+const active: IndexPersistence[] = [];
+
+function mockEndpoint(width: number) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+    const { input } = JSON.parse(init!.body as string) as { input: string[] };
+    return Response.json({ data: input.map(() => ({ embedding: Array(width).fill(0.125) })) });
+  });
+}
+
+beforeEach(() => {
+  vi.stubEnv("EMBEDDING_PROVIDER", "openai");
+  vi.stubEnv("OPENAI_EMBEDDING_BASE_URL", "https://embedding.example.com");
+  for (const prefix of ["OPENAI", "OPENROUTER"]) {
+    vi.stubEnv(`${prefix}_API_KEY`, "test-key");
+    vi.stubEnv(`${prefix}_EMBEDDING_MODEL`, model);
+    vi.stubEnv(`${prefix}_EMBEDDING_DIMENSIONS`, "");
+  }
+  vi.stubEnv("OPENAI_EMBEDDING_API_KEY", "test-key");
+});
+
+afterEach(() => {
+  for (const persistence of active.splice(0)) persistence.stop();
+  setVectorIndex(null);
+  setEmbeddingProvider(null);
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe("embedding width discovery", () => {
+  it("never probes a custom model without opting into its provider", async () => {
+    const endpoint = mockEndpoint(1024);
+    for (const name of ["", "none", "local"]) {
+      vi.stubEnv("EMBEDDING_PROVIDER", name);
+      const provider = await createEmbeddingProvider();
+      expect(provider?.name).toBe(name === "local" ? name : undefined);
+    }
+    expect(endpoint).not.toHaveBeenCalled();
+  });
+
+  it("indexes single and batch writes and recovers both sides of an offline restart", async () => {
+    const endpoint = mockEndpoint(1024);
+    const kv = { ...mockKV(), listGroups: async () => [] };
+    const boot = async () => {
+      const provider = await createEmbeddingProvider();
+      const vector = provider ? new VectorIndex() : null;
+      setEmbeddingProvider(provider);
+      setVectorIndex(vector);
+      const persistence = new IndexPersistence(kv as never, vector);
+      active.push(persistence);
+      const loaded = await persistence.load();
+      if (loaded.vector) {
+        expect(loaded.vector.validateDimensions(provider!.dimensions).mismatches).toEqual([]);
+        vector!.restoreFrom(loaded.vector);
+      }
+      const replay = await persistence.replayPendingLog(provider?.dimensions);
+      return { provider, vector, persistence, replay };
+    };
+
+    const first = await boot();
+    expect(first.provider?.dimensions).toBe(1024);
+    expect(endpoint).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(endpoint.mock.calls[0][1]!.body as string)).toEqual({
+      model, input: ["dimension check"],
+    });
+    expect(await vectorIndexAddGuarded("mem_a", "session", "first", { kind: "memory", logId: "mem_a" })).toBe(true);
+    await first.persistence.save();
+    const batch = await vectorIndexAddBatchGuarded(["obs_b", "obs_c"].map((id) => ({
+      id, sessionId: "session", text: id, context: { kind: "observation" as const, logId: id },
+    })));
+    expect(batch).toEqual({ ok: 2, fail: 0, skipped: 0 });
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+    expect(endpoint).toHaveBeenCalledTimes(3);
+
+    const warning = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    endpoint.mockRejectedValueOnce(new Error("private-url/test-key"));
+    const offline = await boot();
+    expect(offline.provider).toBeNull();
+    await offline.persistence.save();
+    offline.persistence.stop();
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("OPENAI_EMBEDDING_DIMENSIONS"));
+    expect(warning.mock.calls.flat().join("")).not.toContain("test-key");
+
+    const recovered = await boot();
+    expect(recovered.replay).toMatchObject({ added: 2, skipped: 0 });
+    expect(recovered.vector?.size).toBe(3);
+    expect(recovered.vector?.validateDimensions(1024).mismatches).toEqual([]);
+    expect(endpoint).toHaveBeenCalledTimes(5);
+  });
+
+  it.each(["openai", "openrouter"])("keeps the %s guard pinned after discovery", async (name) => {
+    vi.stubEnv("EMBEDDING_PROVIDER", name);
+    const endpoint = mockEndpoint(1024);
+    const provider = await createEmbeddingProvider();
+    expect(provider?.dimensions).toBe(1024);
+    expect(endpoint).toHaveBeenCalledTimes(1);
+    endpoint.mockRestore();
+    mockEndpoint(768);
+    await expect(provider!.embed("one")).rejects.toThrow(/expected 1024, got 768/);
+    await expect(provider!.embedBatch(["two", "three"])).rejects.toThrow(/expected 1024, got 768/);
+  });
+
+  it.each(["openai", "openrouter"])("skips startup requests for known and explicit %s widths", async (name) => {
+    vi.stubEnv("EMBEDDING_PROVIDER", name);
+    const prefix = name.toUpperCase();
+    const endpoint = mockEndpoint(1024);
+    vi.stubEnv(`${prefix}_EMBEDDING_MODEL`, "openai/text-embedding-3-large:floor");
+    expect((await createEmbeddingProvider())?.dimensions).toBe(3072);
+    vi.stubEnv(`${prefix}_EMBEDDING_MODEL`, model);
+    vi.stubEnv(`${prefix}_EMBEDDING_DIMENSIONS`, "1024");
+    const provider = await createEmbeddingProvider();
+    expect(provider?.dimensions).toBe(1024);
+    expect(endpoint).not.toHaveBeenCalled();
+    await provider!.embed("hello");
+    expect(JSON.parse(endpoint.mock.calls[0][1]!.body as string)).toEqual({ model, input: ["hello"] });
+  });
+
+  it("rejects malformed, empty, nonnumeric and overflowing samples", async () => {
+    const endpoint = mockEndpoint(1024);
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    for (const data of [null, [], [{ embedding: [1] }, { embedding: [2] }], {}, { embedding: [] },
+      { embedding: [null] }, { embedding: ["1"] }, { embedding: [1e100] }]) {
+      endpoint.mockResolvedValueOnce(Response.json({ data: Array.isArray(data) ? data : [data] }));
+      expect(await createEmbeddingProvider()).toBeNull();
+    }
+  });
+
+  it("caps discovery at five seconds even if ordinary requests allow more time", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    vi.stubEnv("AGENTMEMORY_LLM_TIMEOUT_MS", "60000");
+    mockEndpoint(1024);
+    const provider = await createEmbeddingProvider();
+    expect(timeout).toHaveBeenCalledWith(5000);
+    await provider!.embed("hello");
+    expect(timeout).toHaveBeenLastCalledWith(60000);
+  });
+
+  it("respects a shorter configured timeout even while waiting for a response", async () => {
+    vi.stubEnv("AGENTMEMORY_LLM_TIMEOUT_MS", "25");
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    vi.spyOn(globalThis, "fetch").mockImplementation((_, init) => new Promise((_, reject) => {
+      init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+    }));
+    expect(await createEmbeddingProvider()).toBeNull();
+  }, 1000);
+});
