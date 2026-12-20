@@ -126,6 +126,22 @@ export async function resetGraphGeneration(kv: StateKV, snapshot: unknown): Prom
   await kv.set(CONTROL_SCOPE, CONTROL_KEY, id);
 }
 
+// A reset starts a new lineage. Replacements inherit it, including across
+// multiple queued imports. Older generations without metadata are roots.
+async function resetRoot(target: StateKV, id: string | null): Promise<string> {
+  if (id === null) return "legacy";
+  return (await target.get<string>(CONTROL_SCOPE, `reset-root:${id}`)) ?? id;
+}
+
+/** Follow replacements published while waiting, but never cross a reset. */
+export async function refreshRestorePin(initial: StateKV): Promise<StateKV> {
+  const { target, id } = views.get(initial)!;
+  const current = await generation(target);
+  if (current === id) return initial;
+  return await resetRoot(target, current) === await resetRoot(target, id)
+    ? graphView(target, current) : initial;
+}
+
 export async function replaceGraphGeneration<T>(kv: StateKV, initialize: (fresh: StateKV) => Promise<T>): Promise<T> {
   const pinnedState = await pinGraphState(kv);
   const { target, id: previous } = views.get(pinnedState)!;
@@ -135,6 +151,8 @@ export async function replaceGraphGeneration<T>(kv: StateKV, initialize: (fresh:
   const result = await initialize(fresh);
   // A delayed import cannot replace a reset that happened after it was pinned.
   if (await generation(target) === previous) {
+    // Publish the pointer last so readers always see the inherited root.
+    await target.set(CONTROL_SCOPE, `reset-root:${id}`, await resetRoot(target, previous));
     await target.set(CONTROL_SCOPE, CONTROL_KEY, id);
   }
   return result;
