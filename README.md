@@ -35,6 +35,47 @@
   <a href="https://www.agent-memory.dev/docs">Documentation</a>
 </p>
 
+<details>
+<summary>Read in another language</summary>
+
+<p align="center">
+  <a href="README.md">English</a> •
+  <a href="READMEs/README.zh-CN.md">简体中文</a> •
+  <a href="READMEs/README.zh-TW.md">繁體中文</a> •
+  <a href="READMEs/README.ja-JP.md">日本語</a> •
+  <a href="READMEs/README.ko-KR.md">한국어</a> •
+  <a href="READMEs/README.pt-PT.md">Português</a> •
+  <a href="READMEs/README.pt-BR.md">Português (Brasil)</a> •
+  <a href="READMEs/README.es-ES.md">Español</a> •
+  <a href="READMEs/README.de-DE.md">Deutsch</a> •
+  <a href="READMEs/README.fr-FR.md">Français</a> •
+  <a href="READMEs/README.it-IT.md">Italiano</a> •
+  <a href="READMEs/README.nl-NL.md">Nederlands</a> •
+  <a href="READMEs/README.pl-PL.md">Polski</a> •
+  <a href="READMEs/README.cs-CZ.md">Čeština</a> •
+  <a href="READMEs/README.ro-RO.md">Română</a> •
+  <a href="READMEs/README.hu-HU.md">Magyar</a> •
+  <a href="READMEs/README.el-GR.md">Ελληνικά</a> •
+  <a href="READMEs/README.sv-SE.md">Svenska</a> •
+  <a href="READMEs/README.da-DK.md">Dansk</a> •
+  <a href="READMEs/README.nb-NO.md">Norsk</a> •
+  <a href="READMEs/README.fi-FI.md">Suomi</a> •
+  <a href="READMEs/README.ru-RU.md">Русский</a> •
+  <a href="READMEs/README.uk-UA.md">Українська</a> •
+  <a href="READMEs/README.tr-TR.md">Türkçe</a> •
+  <a href="READMEs/README.he-IL.md">עברית</a> •
+  <a href="READMEs/README.ar-SA.md">العربية</a> •
+  <a href="READMEs/README.hi-IN.md">हिन्दी</a> •
+  <a href="READMEs/README.bn-BD.md">বাংলা</a> •
+  <a href="READMEs/README.ur-PK.md">اردو</a> •
+  <a href="READMEs/README.th-TH.md">ไทย</a> •
+  <a href="READMEs/README.vi-VN.md">Tiếng Việt</a> •
+  <a href="READMEs/README.id-ID.md">Bahasa Indonesia</a> •
+  <a href="READMEs/README.tl-PH.md">Tagalog</a>
+</p>
+
+</details>
+
 <p align="center">
   <strong>First in six local retrieval comparisons across HotpotQA and LoCoMo</strong><br/>
   With 400 tokens, AgentMemory retrieved every supporting sentence for <strong>175 of 200</strong> HotpotQA questions.<br/>
@@ -552,47 +593,6 @@ Keep lasting project rules in `CLAUDE.md` or `AGENTS.md`. Use AgentMemory for de
 ## Documentation and community
 
 [Documentation](https://www.agent-memory.dev/docs) · [Development](docs/getting-started.md#development) · [Troubleshooting](https://www.agent-memory.dev/docs/troubleshooting) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/rohitg00/agentmemory/issues) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
-
-<details>
-<summary>Read in another language</summary>
-
-<p align="center">
-  <a href="README.md">English</a> •
-  <a href="READMEs/README.zh-CN.md">简体中文</a> •
-  <a href="READMEs/README.zh-TW.md">繁體中文</a> •
-  <a href="READMEs/README.ja-JP.md">日本語</a> •
-  <a href="READMEs/README.ko-KR.md">한국어</a> •
-  <a href="READMEs/README.pt-PT.md">Português</a> •
-  <a href="READMEs/README.pt-BR.md">Português (Brasil)</a> •
-  <a href="READMEs/README.es-ES.md">Español</a> •
-  <a href="READMEs/README.de-DE.md">Deutsch</a> •
-  <a href="READMEs/README.fr-FR.md">Français</a> •
-  <a href="READMEs/README.it-IT.md">Italiano</a> •
-  <a href="READMEs/README.nl-NL.md">Nederlands</a> •
-  <a href="READMEs/README.pl-PL.md">Polski</a> •
-  <a href="READMEs/README.cs-CZ.md">Čeština</a> •
-  <a href="READMEs/README.ro-RO.md">Română</a> •
-  <a href="READMEs/README.hu-HU.md">Magyar</a> •
-  <a href="READMEs/README.el-GR.md">Ελληνικά</a> •
-  <a href="READMEs/README.sv-SE.md">Svenska</a> •
-  <a href="READMEs/README.da-DK.md">Dansk</a> •
-  <a href="READMEs/README.nb-NO.md">Norsk</a> •
-  <a href="READMEs/README.fi-FI.md">Suomi</a> •
-  <a href="READMEs/README.ru-RU.md">Русский</a> •
-  <a href="READMEs/README.uk-UA.md">Українська</a> •
-  <a href="READMEs/README.tr-TR.md">Türkçe</a> •
-  <a href="READMEs/README.he-IL.md">עברית</a> •
-  <a href="READMEs/README.ar-SA.md">العربية</a> •
-  <a href="READMEs/README.hi-IN.md">हिन्दी</a> •
-  <a href="READMEs/README.bn-BD.md">বাংলা</a> •
-  <a href="READMEs/README.ur-PK.md">اردو</a> •
-  <a href="READMEs/README.th-TH.md">ไทย</a> •
-  <a href="READMEs/README.vi-VN.md">Tiếng Việt</a> •
-  <a href="READMEs/README.id-ID.md">Bahasa Indonesia</a> •
-  <a href="READMEs/README.tl-PH.md">Tagalog</a>
-</p>
-
-</details>
 
 ## License
 
