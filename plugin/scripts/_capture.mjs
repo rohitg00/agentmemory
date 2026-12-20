@@ -27,14 +27,15 @@ function unquote(value) {
 	const hash = value.indexOf(" #");
 	return hash === -1 ? value : value.slice(0, hash).trim();
 }
-function readEnvFileValue(name) {
-	let content;
+function readEnvFile(path = process.env["AGENTMEMORY_ENV_FILE"]) {
 	try {
-		content = readFileSync(process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env"), "utf-8");
+		const content = readFileSync(path || join(homedir(), ".agentmemory", ".env"), "utf-8");
+		return typeof content === "string" ? content : "";
 	} catch {
 		return "";
 	}
-	if (typeof content !== "string") return "";
+}
+function readEnvFileValue(name, content = readEnvFile()) {
 	let found = "";
 	for (const line of content.split("\n")) {
 		const trimmed = line.trim();
@@ -45,6 +46,13 @@ function readEnvFileValue(name) {
 		found = unquote(trimmed.slice(eq + 1).trim());
 	}
 	return found;
+}
+function readClientFileSettings(path) {
+	const content = readEnvFile(path);
+	return {
+		url: usable(readEnvFileValue("AGENTMEMORY_URL", content)),
+		secret: usable(readEnvFileValue(SECRET_KEY, content))
+	};
 }
 function readEnvFileSecret() {
 	return usable(readEnvFileValue(SECRET_KEY));
@@ -100,12 +108,17 @@ var InsecureSecretTransportError = class extends Error {
 		this.name = "InsecureSecretTransportError";
 	}
 };
-function resolveClientSecret(baseUrl, env = process.env) {
+function localEndpoint(url) {
+	if (!url || !isLoopbackUrl(url)) return "";
+	return new URL(url).href.replace(/\/+$/, "");
+}
+function resolveClientSecret(baseUrl, env = process.env, file) {
 	if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
 	const fromEnv = usable(env[SECRET_KEY]);
 	if (fromEnv) return fromEnv;
 	if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
 	if (!isLoopbackUrl(baseUrl)) return "";
+	if (file) return (!file.url || localEndpoint(file.url) === localEndpoint(baseUrl)) && file.secret || readStoredSecret(env);
 	return readEnvFileSecret() || readStoredSecret(env);
 }
 function canonicalSecretPath() {
@@ -127,19 +140,27 @@ function hookSetting(name, env = process.env) {
 	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
 	return filled(env[name]);
 }
-function resolveSettingSecret(url, env = process.env) {
-	const secretEnv = { ...env };
-	const explicit = hookSetting("AGENTMEMORY_SECRET", env);
-	if (explicit === void 0) delete secretEnv["AGENTMEMORY_SECRET"];
-	else secretEnv["AGENTMEMORY_SECRET"] = explicit;
-	return resolveClientSecret(url, secretEnv);
+function endpointSettings(env = process.env) {
+	const hostUrl = hookSetting("AGENTMEMORY_URL", env);
+	const file = env.AGENTMEMORY_CREDENTIAL_MODE === "explicit" ? void 0 : readClientFileSettings(env.AGENTMEMORY_ENV_FILE);
+	const url = hostUrl || file?.url || DEFAULT_URL;
+	const inheritedUrl = filled(env.AGENTMEMORY_URL);
+	const secret = inheritedUrl && inheritedUrl.replace(/\/+$/, "") !== url.replace(/\/+$/, "") && !(`${OPTION_PREFIX}AGENTMEMORY_SECRET` in env) ? void 0 : hookSetting("AGENTMEMORY_SECRET", env);
+	return {
+		url,
+		fromFile: !hostUrl && !!file?.url,
+		resolveSecret: () => resolveClientSecret(url, {
+			...env,
+			AGENTMEMORY_SECRET: secret
+		}, file)
+	};
 }
 function resolveHookEndpoint(env = process.env) {
-	const url = hookSetting("AGENTMEMORY_URL", env) || filled(readEnvFileValue("AGENTMEMORY_URL"))?.trim() || DEFAULT_URL;
+	const { url, resolveSecret } = endpointSettings(env);
 	const blocked = !secretTransportAllowed(url);
 	return {
 		url,
-		secret: blocked ? "" : resolveSettingSecret(url, env),
+		secret: blocked ? "" : resolveSecret(),
 		blocked
 	};
 }

@@ -41,14 +41,16 @@ function unquote(value: string): string {
   return hash === -1 ? value : value.slice(0, hash).trim();
 }
 
-export function readEnvFileValue(name: string): string {
-  let content: unknown;
+function readEnvFile(path = process.env["AGENTMEMORY_ENV_FILE"]): string {
   try {
-    content = readFileSync(process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env"), "utf-8");
+    const content = readFileSync(path || join(homedir(), ".agentmemory", ".env"), "utf-8");
+    return typeof content === "string" ? content : "";
   } catch {
     return "";
   }
-  if (typeof content !== "string") return "";
+}
+
+export function readEnvFileValue(name: string, content = readEnvFile()): string {
   let found = "";
   for (const line of content.split("\n")) {
     const trimmed = line.trim();
@@ -60,6 +62,15 @@ export function readEnvFileValue(name: string): string {
     found = unquote(trimmed.slice(eq + 1).trim());
   }
   return found;
+}
+
+export function readClientFileSettings(path?: string) {
+  // Keep the URL and credential from the same snapshot during file rotation.
+  const content = readEnvFile(path);
+  return {
+    url: usable(readEnvFileValue("AGENTMEMORY_URL", content)),
+    secret: usable(readEnvFileValue(SECRET_KEY, content)),
+  };
 }
 
 export function readEnvFileSecret(): string {
@@ -153,12 +164,17 @@ export function cliClientEnv(baseUrl: string, shellEnv: NodeJS.ProcessEnv): Node
 export function resolveClientSecret(
   baseUrl: string,
   env: NodeJS.ProcessEnv = process.env,
+  file?: ReturnType<typeof readClientFileSettings>,
 ): string {
   if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
   const fromEnv = usable(env[SECRET_KEY]);
   if (fromEnv) return fromEnv;
   if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
   if (!isLoopbackUrl(baseUrl)) return "";
+  if (file) {
+    const matches = !file.url || localEndpoint(file.url) === localEndpoint(baseUrl);
+    return (matches && file.secret) || readStoredSecret(env);
+  }
   return readEnvFileSecret() || readStoredSecret(env);
 }
 

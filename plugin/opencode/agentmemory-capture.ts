@@ -3,9 +3,8 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-const API = process.env.AGENTMEMORY_URL || "http://localhost:3111";
 // OpenCode reports tool names in lowercase ("read", "edit", ...); matching is
 // case-insensitive at the call site so a future casing change cannot silently
 // kill file enrichment again.
@@ -14,34 +13,38 @@ const FILE_KEYS = ["filePath", "file_path", "path", "file", "pattern"];
 const MAX_STASHED_FILES = 20;
 
 const DEBUG = process.env.OPENCODE_AGENTMEMORY_DEBUG === "1";
-function usableSecret(value: unknown): string {
+function setting(value: unknown): string {
   const trimmed = typeof value === "string" ? value.trim() : "";
   if (!trimmed || (trimmed.startsWith("${") && trimmed.endsWith("}"))) return "";
   return trimmed;
 }
 
-function readAgentmemoryFile(name: string): string {
+function readAgentmemoryFile(name: string, path?: string): string {
   try {
-    return readFileSync(join(homedir(), ".agentmemory", name), "utf-8");
+    return readFileSync(path || join(homedir(), ".agentmemory", name), "utf-8");
   } catch {
     return "";
   }
 }
 
-function envFileSecret(): string {
-  let found = "";
-  for (const line of readAgentmemoryFile(".env").split("\n")) {
+// This plugin is installed as a single file. Read both settings from one snapshot.
+function fileSettings(): { url: string; secret: string } {
+  const found = { url: "", secret: "" };
+  if (process.env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return found;
+  for (const line of readAgentmemoryFile(".env", process.env.AGENTMEMORY_ENV_FILE).split("\n")) {
     const trimmed = line.trim();
     if (trimmed.startsWith("#")) continue;
     const eq = trimmed.indexOf("=");
     if (eq === -1) continue;
-    if (trimmed.slice(0, eq).replace(/^export\s+/, "").trim() !== "AGENTMEMORY_SECRET") continue;
+    const key = trimmed.slice(0, eq).replace(/^export\s+/, "").trim();
+    if (key !== "AGENTMEMORY_SECRET" && key !== "AGENTMEMORY_URL") continue;
     let value = trimmed.slice(eq + 1).trim();
     const quote = value[0];
     const close = quote === '"' || quote === "'" ? value.indexOf(quote, 1) : -1;
     if (close > 0) value = value.slice(1, close);
     else if (value.includes(" #")) value = value.slice(0, value.indexOf(" #"));
-    found = usableSecret(value);
+    if (key === "AGENTMEMORY_URL") found.url = setting(value);
+    else found.secret = setting(value);
   }
   return found;
 }
@@ -55,50 +58,52 @@ function isLoopbackUrl(url: string): boolean {
   }
 }
 
-function resolveSecret(url: string, explicit: string | undefined): string {
-  const configured = usableSecret(explicit);
-  if (configured) return configured;
-  if (!isLoopbackUrl(url)) return "";
-  return envFileSecret() || usableSecret(readAgentmemoryFile("secret"));
-}
-
 function secretTransportAllowed(url: string): boolean {
   try {
     const parsed = new URL(url);
-    return !parsed.username && !parsed.password &&
+    return !parsed.username && !parsed.password && !/[?#\s]/.test(url) &&
       (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopbackUrl(url)));
   } catch {
     return false;
   }
 }
 
-const SECRET = resolveSecret(API, process.env.AGENTMEMORY_SECRET);
-const TRANSPORT_REFUSED = !secretTransportAllowed(API);
-if (TRANSPORT_REFUSED) {
-  let target = "AGENTMEMORY_URL";
-  try {
-    target = new URL(API).origin;
-  } catch {}
-  console.error(
-    `[agentmemory] Refusing to send memory data or credentials over plain HTTP to ${target}. ` +
-      "Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address " +
-      "(for example an SSH tunnel to http://localhost:3111). Nothing will be sent.",
-  );
-}
-
-function authHeaders(): Record<string, string> {
+let warned = false;
+function endpoint() {
+  const host = setting(process.env.AGENTMEMORY_URL);
+  const file = fileSettings();
+  const url = (host || file.url || "http://localhost:3111").replace(/\/+$/, "");
+  const local = isLoopbackUrl(url);
+  if (!secretTransportAllowed(url) || (!host && !local)) {
+    if (!warned) {
+      warned = true;
+      let target = "AGENTMEMORY_URL";
+      try { target = new URL(url).origin; } catch {}
+      console.error(!host && !local
+        ? "[agentmemory] Only loopback URLs are discovered from the env file. Set a remote HTTPS URL explicitly in OpenCode."
+        : `[agentmemory] Refusing to send memory data or credentials over plain HTTP to ${target}. Use HTTPS or a loopback address.`);
+    }
+    return null;
+  }
+  let secret = setting(process.env.AGENTMEMORY_SECRET);
+  if (!secret && local && process.env.AGENTMEMORY_CREDENTIAL_MODE !== "explicit") {
+    const matches = !file.url || (isLoopbackUrl(file.url) &&
+      new URL(file.url).href.replace(/\/+$/, "") === new URL(url).href.replace(/\/+$/, ""));
+    secret = (matches && file.secret) || setting(readAgentmemoryFile("secret"));
+  }
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (SECRET) headers["Authorization"] = `Bearer ${SECRET}`;
-  return headers;
+  if (secret) headers["Authorization"] = `Bearer ${secret}`;
+  return { url, headers };
 }
 
 async function post(path: string, body: Record<string, unknown>, timeoutMs = 5000): Promise<void> {
-  if (TRANSPORT_REFUSED) return;
+  const target = endpoint();
+  if (!target) return;
   try {
-    await fetch(`${API}/agentmemory${path}`, {
+    await fetch(`${target.url}/agentmemory${path}`, {
       method: "POST",
       redirect: "error",
-      headers: authHeaders(),
+      headers: target.headers,
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -108,12 +113,13 @@ async function post(path: string, body: Record<string, unknown>, timeoutMs = 500
 }
 
 async function postJson(path: string, body: Record<string, unknown>): Promise<unknown | null> {
-  if (TRANSPORT_REFUSED) return null;
+  const target = endpoint();
+  if (!target) return null;
   try {
-    const res = await fetch(`${API}/agentmemory${path}`, {
+    const res = await fetch(`${target.url}/agentmemory${path}`, {
       method: "POST",
       redirect: "error",
-      headers: authHeaders(),
+      headers: target.headers,
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(5000),
     });
@@ -307,7 +313,9 @@ function extractErrorMessage(err: unknown): string {
 }
 
 const v1Hooks: Plugin = async (ctx) => {
-  defaultProjectCwd = ctx.worktree || ctx.project?.id || process.cwd();
+  // OpenCode can report "/" outside a repository and a commit hash as project.id.
+  defaultProjectCwd = [ctx.worktree, ctx.project?.worktree, ctx.directory, ctx.project?.id]
+    .find((path) => path && isAbsolute(path) && dirname(path) !== path) || process.cwd();
   defaultProjectName = resolveProjectName(defaultProjectCwd);
 
   return {

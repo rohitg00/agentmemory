@@ -30,19 +30,18 @@ can have different environments. Restart affected processes after a change.
 4. The full Codex plugin supplies MCP. The skills-only package needs a connection. `agentmemory connect codex` is the
    alternative for MCP-only installation. If both are configured, explain the
    duplicate and let the user choose which connection to retain.
-5. In Claude Code, the plugin asks for the server URL and secret through its
-   plugin options (`agentmemory_url`, and `agentmemory_secret`, which is stored
-   in the secure credential store). Leave both empty for the default local
-   server. Local authentication is automatic: the bridge first uses the
-   configured secret, then the secret in `~/.agentmemory/.env`, then the
-   daemon-generated `~/.agentmemory/secret`. For a custom port, pass
-   `AGENTMEMORY_URL` through the host environment and restart the MCP server.
-   Remote URLs require an explicit host secret; local files are never forwarded.
-   Authenticated bridge requests require HTTPS for non-loopback URLs; HTTP is
-   allowed for loopback URLs (`localhost`, `127.0.0.0/8`, or `[::1]`).
-   Configure the host's URL explicitly when it differs from the default.
-   The host does not automatically inherit the server's full environment.
-   `AGENTMEMORY_CREDENTIAL_MODE=explicit` disables local credential discovery.
+5. Personal MCP clients check Claude Code's `agentmemory_url` option, then
+   the host's `AGENTMEMORY_URL`, then a loopback URL in `~/.agentmemory/.env`
+   (or `AGENTMEMORY_ENV_FILE`). The default is `http://localhost:3111`.
+   For a custom port, check older MCP entries for a pinned default URL.
+   Remove that override and restart the MCP server.
+   For loopback URLs (`localhost`, `127.0.0.0/8`, or `[::1]`), clients use
+   the configured secret, then the matching env file secret, then the
+   daemon-generated `~/.agentmemory/secret`. Leave both Claude options empty
+   for local discovery. `AGENTMEMORY_CREDENTIAL_MODE=explicit` disables
+   local URL and credential discovery. For remote MCP, configure the HTTPS
+   URL and `AGENTMEMORY_SECRET` explicitly in the host or use Claude's URL
+   and secure `agentmemory_secret` options. Local credentials stay local.
 6. Describe the observed mode. Codex's bundled bridge requires the daemon and
    never silently saves into a fallback store. Other hosts using the standalone
    shim may expose only seven basic tools when the daemon is unavailable.

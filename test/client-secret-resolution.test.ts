@@ -54,6 +54,9 @@ describe("client secret resolution", () => {
     process.env.HOME = home;
     process.env.USERPROFILE = home;
     delete process.env[KEY];
+    vi.stubEnv("AGENTMEMORY_URL", undefined);
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", undefined);
+    vi.stubEnv("AGENTMEMORY_CREDENTIAL_MODE", undefined);
     mkdirSync(join(home, ".agentmemory"), { recursive: true });
   });
 
@@ -65,6 +68,7 @@ describe("client secret resolution", () => {
     else process.env[KEY] = saved.value;
     rmSync(home, { recursive: true, force: true });
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.resetModules();
   });
 
@@ -113,6 +117,48 @@ describe("client secret resolution", () => {
     await hooks.event?.({ event: { type: "session.status", properties: { sessionID: "ses_x", status: { type: "busy" } } } } as never);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen[0]?.Authorization).toBe("Bearer from-env-file");
+  });
+
+  async function captureOpenCode() {
+    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetch);
+    const { AgentmemoryCapturePlugin } = await import("../plugin/opencode/agentmemory-capture.ts");
+    const hooks = await AgentmemoryCapturePlugin({ worktree: home } as never);
+    const start = (id: string) => hooks.event?.({
+      event: { type: "session.created", properties: { info: { id } } },
+    } as never);
+    return { fetch, start };
+  }
+
+  it("OpenCode reads the configured loopback URL and secret together, including after rotation", async () => {
+    const file = join(home, "agentmemory.env");
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", file);
+    writeFileSync(file, 'export AGENTMEMORY_URL="http://127.0.0.1:5011/"\nAGENTMEMORY_SECRET=first\n');
+    const { fetch, start } = await captureOpenCode();
+    await start("first");
+    writeFileSync(file, "AGENTMEMORY_URL=http://localhost:5012\nAGENTMEMORY_SECRET=second\n");
+    await start("second");
+    const starts = fetch.mock.calls.filter(([url]) => url.endsWith("/session/start"));
+    expect(starts.map(([url, init]) => [url, init.headers.Authorization])).toEqual([
+      ["http://127.0.0.1:5011/agentmemory/session/start", "Bearer first"],
+      ["http://localhost:5012/agentmemory/session/start", "Bearer second"],
+    ]);
+  });
+
+  it("OpenCode does not forward a file secret when the host overrides the port", async () => {
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4200\nAGENTMEMORY_SECRET=other-port\n");
+    vi.stubEnv("AGENTMEMORY_URL", LOCAL);
+    const { fetch, start } = await captureOpenCode();
+    await start("override");
+    expect(fetch.mock.calls[0][0]).toBe(LOCAL + "/agentmemory/session/start");
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBe("Bearer generated-secret");
+  });
+
+  it("OpenCode does not discover remote servers from the env file", async () => {
+    writeSecrets("AGENTMEMORY_URL=https://memory.example.org\nAGENTMEMORY_SECRET=private\n");
+    const { fetch, start } = await captureOpenCode();
+    await start("remote");
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.skipIf(!python)("hermes fails closed when scoped credential access is unavailable", () => {

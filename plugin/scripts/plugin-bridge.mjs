@@ -29,14 +29,15 @@ function unquote(value) {
 	const hash = value.indexOf(" #");
 	return hash === -1 ? value : value.slice(0, hash).trim();
 }
-function readEnvFileValue(name) {
-	let content;
+function readEnvFile(path = process.env["AGENTMEMORY_ENV_FILE"]) {
 	try {
-		content = readFileSync(process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env"), "utf-8");
+		const content = readFileSync(path || join(homedir(), ".agentmemory", ".env"), "utf-8");
+		return typeof content === "string" ? content : "";
 	} catch {
 		return "";
 	}
-	if (typeof content !== "string") return "";
+}
+function readEnvFileValue(name, content = readEnvFile()) {
 	let found = "";
 	for (const line of content.split("\n")) {
 		const trimmed = line.trim();
@@ -47,6 +48,13 @@ function readEnvFileValue(name) {
 		found = unquote(trimmed.slice(eq + 1).trim());
 	}
 	return found;
+}
+function readClientFileSettings(path) {
+	const content = readEnvFile(path);
+	return {
+		url: usable(readEnvFileValue("AGENTMEMORY_URL", content)),
+		secret: usable(readEnvFileValue(SECRET_KEY, content))
+	};
 }
 function readEnvFileSecret() {
 	return usable(readEnvFileValue(SECRET_KEY));
@@ -102,12 +110,17 @@ var InsecureSecretTransportError = class extends Error {
 		this.name = "InsecureSecretTransportError";
 	}
 };
-function resolveClientSecret(baseUrl, env = process.env) {
+function localEndpoint(url) {
+	if (!url || !isLoopbackUrl(url)) return "";
+	return new URL(url).href.replace(/\/+$/, "");
+}
+function resolveClientSecret(baseUrl, env = process.env, file) {
 	if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
 	const fromEnv = usable(env[SECRET_KEY]);
 	if (fromEnv) return fromEnv;
 	if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
 	if (!isLoopbackUrl(baseUrl)) return "";
+	if (file) return (!file.url || localEndpoint(file.url) === localEndpoint(baseUrl)) && file.secret || readStoredSecret(env);
 	return readEnvFileSecret() || readStoredSecret(env);
 }
 function canonicalSecretPath() {
@@ -116,6 +129,7 @@ function canonicalSecretPath() {
 //#endregion
 //#region src/hooks/_endpoint.ts
 const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
+const DEFAULT_URL = "http://localhost:3111";
 function filled(value) {
 	const trimmed = value?.trim();
 	if (!trimmed || trimmed.startsWith("${") && trimmed.endsWith("}")) return void 0;
@@ -128,12 +142,20 @@ function hookSetting(name, env = process.env) {
 	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
 	return filled(env[name]);
 }
-function resolveSettingSecret(url, env = process.env) {
-	const secretEnv = { ...env };
-	const explicit = hookSetting("AGENTMEMORY_SECRET", env);
-	if (explicit === void 0) delete secretEnv["AGENTMEMORY_SECRET"];
-	else secretEnv["AGENTMEMORY_SECRET"] = explicit;
-	return resolveClientSecret(url, secretEnv);
+function endpointSettings(env = process.env) {
+	const hostUrl = hookSetting("AGENTMEMORY_URL", env);
+	const file = env.AGENTMEMORY_CREDENTIAL_MODE === "explicit" ? void 0 : readClientFileSettings(env.AGENTMEMORY_ENV_FILE);
+	const url = hostUrl || file?.url || DEFAULT_URL;
+	const inheritedUrl = filled(env.AGENTMEMORY_URL);
+	const secret = inheritedUrl && inheritedUrl.replace(/\/+$/, "") !== url.replace(/\/+$/, "") && !(`${OPTION_PREFIX}AGENTMEMORY_SECRET` in env) ? void 0 : hookSetting("AGENTMEMORY_SECRET", env);
+	return {
+		url,
+		fromFile: !hostUrl && !!file?.url,
+		resolveSecret: () => resolveClientSecret(url, {
+			...env,
+			AGENTMEMORY_SECRET: secret
+		}, file)
+	};
 }
 //#endregion
 //#region src/mcp/rest-proxy.ts
@@ -147,6 +169,21 @@ function callTimeoutMs() {
 }
 function resolveEnvOrEmpty(name) {
 	return hookSetting(name) ?? "";
+}
+var McpEndpointError = class extends Error {};
+function resolveMcpEndpoint() {
+	const { url: value, fromFile, resolveSecret } = endpointSettings();
+	try {
+		const parsed = new URL(value);
+		if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || /[?#\s]/.test(value)) throw new Error();
+	} catch {
+		throw new McpEndpointError("AGENTMEMORY_URL must be an HTTP(S) URL without credentials, query, or fragment");
+	}
+	if (fromFile && !isLoopbackUrl(value)) throw new McpEndpointError("Set an HTTPS AGENTMEMORY_URL explicitly in the MCP host to use a remote daemon. Only loopback URLs are discovered from the env file.");
+	return {
+		url: value.replace(/\/+$/, ""),
+		resolveSecret
+	};
 }
 //#endregion
 //#region src/mcp/transport.ts
@@ -372,14 +409,13 @@ const PROTOCOLS = [
 ];
 const SETUP = "Start Agent Memory, check `agentmemory status`, and verify AGENTMEMORY_URL and AGENTMEMORY_SECRET in the MCP host environment.";
 function createPluginBridge() {
-	const base = new URL(resolveEnvOrEmpty("AGENTMEMORY_URL") || "http://localhost:3111");
-	if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error("AGENTMEMORY_URL must be an HTTP(S) base URL without credentials, query, or fragment.");
-	resolveSettingSecret(base.href);
+	resolveMcpEndpoint().resolveSecret();
 	async function call(path, body) {
-		const secret = resolveSettingSecret(base.href);
+		const { url, resolveSecret } = resolveMcpEndpoint();
+		const secret = resolveSecret();
 		let response;
 		try {
-			response = await fetch(`${base.href.replace(/\/$/, "")}/agentmemory/mcp/${path}`, {
+			response = await fetch(`${url}/agentmemory/mcp/${path}`, {
 				method: body === void 0 ? "GET" : "POST",
 				headers: {
 					"content-type": "application/json",
@@ -465,7 +501,7 @@ function createPluginBridge() {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) try {
 	createStdioTransport(createPluginBridge()).start();
 } catch {
-	process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL; non-loopback URLs require HTTPS.\n");
+	process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL. Set remote URLs explicitly in the MCP host using HTTPS.\n");
 	process.exitCode = 1;
 }
 //#endregion
