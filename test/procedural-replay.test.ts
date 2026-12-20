@@ -198,7 +198,7 @@ it("checks output content without treating normal decay as an edit", async () =>
   await run();
   await run();
   expect(summarize).toHaveBeenCalledTimes(2);
-  expect(await procedures()).toEqual([edited]);
+  expect(await procedures()).toMatchObject([edited, { steps: ["check"], frequency: 1 }]);
 });
 
 it("keeps unrelated projects out of explicitly scoped inference", async () => {
@@ -242,12 +242,42 @@ it("caches an explicit empty result and retries blank or incomplete responses", 
 
 it("bounds the evidence digests carried by each procedure", async () => {
   const { kv, run, procedures } = await fixture();
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 40; i++) {
     await kv.set(KV.memories, "a", { ...pattern("a"), content: "revision " + i });
     await run();
   }
   const [saved] = await procedures();
-  expect(saved.frequency).toBe(12);
-  expect(saved.patternEvidence).toHaveLength(8);
+  expect(saved.frequency).toBe(40);
+  expect(saved.patternEvidence).toHaveLength(64);
   expect(JSON.stringify(saved.patternEvidence)).not.toContain("revision");
+});
+
+it.each([1, 80])("does not count a project again after a global pass with %i other patterns", async (n) => {
+  const { kv, run, procedures, summarize } = await fixture();
+  for (let i = 0; i < n; i++) {
+    const id = "000-" + i;
+    await kv.set(KV.memories, id, { ...pattern(id), project: "other" });
+  }
+  await run();
+  await run("app");
+  await run("app");
+  expect(summarize).toHaveBeenCalledTimes(2);
+  expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5 }]);
+});
+
+it("publishes the right workflow when two projects use the same skill name", async () => {
+  const { kv, run, procedures, summarize } = await fixture();
+  for (const id of ["cli-one", "cli-two"]) {
+    await kv.set(KV.memories, id, { ...pattern(id), project: "cli" });
+  }
+  summarize.mockResolvedValueOnce(procedure("Build").replace("check", "npm test"))
+    .mockResolvedValue(procedure("Build").replace("check", "cargo test"));
+  await run("app");
+  await run("cli");
+  await run("cli");
+  expect(summarize).toHaveBeenCalledTimes(2);
+  expect(await procedures()).toMatchObject([
+    { steps: ["npm test"], frequency: 1, strength: 0.5 },
+    { steps: ["cargo test"], frequency: 1, strength: 0.5 },
+  ]);
 });
