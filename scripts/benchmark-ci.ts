@@ -10,6 +10,8 @@ import { sessionText } from "../eval/runner/input.js";
 import { isolateQuestion, loadLongMemEval } from "../eval/runner/load.js";
 import { ensureDataset, LOCOMO10, LONGMEMEVAL_S } from "../eval/runner/qa/datasets.js";
 import { loadLocomo } from "../eval/runner/qa/locomo.js";
+import { runHandlerSmoke } from "../eval/runner/handler-smoke.js";
+import { longMemEvalSmoke, longMemEvalTable } from "../eval/runner/retrieval-guard.js";
 import { runEvaluation } from "../eval/runner/run.js";
 import type { Adapter, Question, Session } from "../eval/runner/types.js";
 import * as search from "../src/functions/search.js";
@@ -56,11 +58,15 @@ const sqlite: Adapter<DatabaseSync> = {
 };
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
-const tag = previousTag(git("tag", "--merged", "HEAD^1", "--sort=-version:refname").split("\n"));
-const baseline = git("rev-parse", tag + "^{commit}");
+const { values } = parseArgs({ options: {
+  base: { type: "string" }, full: { type: "boolean" }, out: { type: "string", default: "eval/reports/ci" },
+} });
+if (values.base !== undefined && !values.base.trim()) throw new Error("Missing base revision");
+const tag = values.base !== undefined ? "PR base" :
+  previousTag(git("tag", "--merged", "HEAD^1", "--sort=-version:refname").split("\n"));
+const baseline = git("rev-parse", "--verify", "--end-of-options", (values.base ?? tag) + "^{commit}");
 const candidate = git("rev-parse", "HEAD");
 const dirty = Boolean(git("status", "--porcelain"));
-const { values } = parseArgs({ options: { full: { type: "boolean" }, out: { type: "string", default: "eval/reports/ci" } } });
 const output = resolve(values.out);
 mkdirSync(resolve("eval/reports"), { recursive: true });
 mkdirSync(output);
@@ -71,6 +77,9 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
   if (process.env.RERANK_ENABLED === "true") throw new Error("Unset RERANK_ENABLED for deterministic retrieval");
   const lexicalAdapters = [lexical("previous", Index), lexical("candidate", SearchIndex), sqlite];
   const panels: Panel[] = [];
+  const losses: string[] = [];
+  let breakdown = "";
+  await runHandlerSmoke();
 
   async function run(id: string, name: string, questions: Question[], datasetFiles: string[], adapters: Adapter[] = lexicalAdapters) {
     const dir = join(output, id);
@@ -79,6 +88,8 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
         retrieval: id === "hotpot" ? "mem::search on one saved memory per article" : "SearchIndex on whole sessions" } });
     const paired = compareRuns(dir, "previous", dir, "candidate");
     const control = compareRuns(dir, "previous", dir, "sqlite");
+    if (id === "longmemeval") breakdown = longMemEvalTable(paired.byType);
+    for (const row of paired.lostSources) losses.push(id + "/" + row.id);
     panels.push(measuredPanel(name, tag, paired.totals, control.totals));
     if (id === "locomo") {
       panels.push(measuredPanel("LoCoMo multi-hop", tag, paired.byType["multi-hop"], control.byType["multi-hop"]));
@@ -102,9 +113,11 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
     savedMemory("previous", priorSearch), savedMemory("candidate", search), sqlite,
   ]);
 
-  if (values.full) {
+  if (values.full || values.base !== undefined) {
     const long = await ensureDataset(LONGMEMEVAL_S, LONGMEMEVAL_S.defaultPath, pin);
-    await run("longmemeval", "LongMemEval-S", loadLongMemEval(long.path), [long.path]);
+    const questions = loadLongMemEval(long.path);
+    await run("longmemeval", values.full ? "LongMemEval-S" : "LongMemEval-S smoke",
+      values.full ? questions : longMemEvalSmoke(questions), [long.path]);
   }
 
   const archive = readFileSync("website/public/comparison-runs.json", "utf8");
@@ -129,9 +142,20 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
   writeFileSync(join(output, "history.svg"), render(panels, history, tag, baseline, candidate, dirty).svg);
   const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched);
   writeFileSync(join(output, "benchmarks.svg"), svg);
-  writeFileSync(join(output, "summary.md"), summary);
+  const guard = values.base === undefined ? "" : [
+    "## Retrieval guard",
+    "Smart search, scoped context and skill matching passed.",
+    "Questions missing a previously retrieved gold source in the top five: " + losses.length,
+    ...losses.slice(0, 20).map(id => "- `" + id + "`"),
+    "",
+  ].join("\n");
+  const report = [summary, breakdown, guard].filter(Boolean).join("\n");
+  writeFileSync(join(output, "summary.md"), report);
   writeFileSync(join(output, "comparison-runs.json"), archive);
-  console.log(summary);
+  console.log(report);
+  if (values.base !== undefined && losses.length) {
+    throw new Error("Lost gold sources on " + losses.length + " questions. See lostSources in paired.json.");
+  }
 }
 
 try {

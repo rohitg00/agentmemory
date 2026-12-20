@@ -67,13 +67,14 @@ function loadRun(dir: string, adapter: string, at?: number) {
 
   const scores = index("scores.ndjson", score);
   const receipts = index("evidence.ndjson", evidence);
-  const cases = new Map<string, { type: string; gold: string[]; hit: boolean | null; "recall-all": boolean | null }>();
+  const cases = new Map<string, { type: string; gold: string[]; found: string[]; hit: boolean | null; "recall-all": boolean | null }>();
   for (const [questionId, row] of scores) {
     const { goldSessionIds: gold, returned } = receipts.get(questionId)!;
     const ranked = [...new Set(returned.map(doc => doc.sessionId))].slice(0, m.k);
     function measure(k: number) {
       const top = new Set(ranked.slice(0, k));
       return {
+        found: gold.filter(item => top.has(item)),
         hit: gold.length ? gold.some(item => top.has(item)) : null,
         "recall-all": gold.length ? gold.every(item => top.has(item)) : null,
       };
@@ -106,12 +107,14 @@ export function compareRuns(baseline: string, baselineAdapter: string, candidate
 
   const totals = counts();
   const groups = new Map<string, ReturnType<typeof counts>>();
+  const lostSources: Case[] = [];
   const gains: Case[] = [], regressions: Case[] = [], misses: Case[] = [];
   for (const id of [...a.cases.keys()].sort()) {
     const left = a.cases.get(id)!;
     const right = b.cases.get(id)!;
     const type = left.type;
     if (type !== right.type || !isDeepStrictEqual(left.gold, right.gold)) throw new Error("Question type or gold evidence changed");
+    if (left.found.some(item => !right.found.includes(item))) lostSources.push({ id, type });
     const group = groups.get(type) ?? counts();
     groups.set(type, group);
     const before = left[metric], after = right[metric];
@@ -137,5 +140,5 @@ export function compareRuns(baseline: string, baselineAdapter: string, candidate
   const overBudget = [...a.cases.values()].filter(row => row.gold.length > k).length;
   return { benchmark, datasetSha256, k, recordedK: a.m.k, metric, baselineAdapter, candidateAdapter,
     ...(metric === "recall-all" ? { maxPossible: totals.scored - overBudget } : {}),
-    totals, byType: Object.fromEntries(groups), gains, regressions, misses };
+    totals, byType: Object.fromEntries(groups), gains, regressions, misses, lostSources };
 }
