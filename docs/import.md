@@ -13,6 +13,16 @@ npm install -g @agentmemory/agentmemory@latest
 agentmemory import --help
 ```
 
+If your registry still serves an older CLI, build from the root of this repository.
+
+```sh
+npm install --legacy-peer-deps
+npm run build
+node dist/cli.mjs import --help
+```
+
+For a source build, replace `agentmemory` in the examples with `node /path/to/agentmemory/dist/cli.mjs`.
+
 The preview works with the server stopped. Before saving, restart any running daemon with the same version as your CLI.
 
 Save this example as `memories.json`.
