@@ -129,11 +129,11 @@ function buildSnapshotFromArrays(
   for (const n of ranked) {
     topDegrees[n.id] = degree.get(n.id) ?? 0;
   }
-  const nodesByType: Record<string, number> = {};
+  const nodesByType: Record<string, number> = Object.create(null);
   for (const n of liveNodes) {
     nodesByType[n.type] = (nodesByType[n.type] || 0) + 1;
   }
-  const edgesByType: Record<string, number> = {};
+  const edgesByType: Record<string, number> = Object.create(null);
   for (const e of liveEdges) {
     edgesByType[e.type] = (edgesByType[e.type] || 0) + 1;
   }
@@ -1095,6 +1095,18 @@ export async function withRestoreOwnership<T>(state: StateKV, restore: (kv: Stat
 }
 
 const restoredOwners = "mem:selective-forget:restored";
+
+async function assertRestoreOwner(kv: StateKV, id: string, sessionId: string) {
+  const marker = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id);
+  const owner = marker ?? await kv.get<{ sessionId: string }>(restoredOwners, id);
+  if (!owner?.sessionId || owner.sessionId === sessionId) return;
+  // A replacement can omit a previously restored row. Only its historical
+  // hint expires with the row. A deletion marker survives until restoration.
+  if (marker || await kv.get(KV.observations(owner.sessionId), id)) {
+    throw Error("Ambiguous restored observation ID");
+  }
+}
+
 export async function validateRestoreOwners(
   kv: StateKV, buckets: Record<string, GraphInput[]>, skip = false,
   graphRows: (GraphNode | GraphEdge)[] = [], replace = false,
@@ -1133,22 +1145,20 @@ export async function validateRestoreOwners(
     }
   }
   for (const [id, sessionId] of writes) {
-    const owner = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id)
-      ?? await kv.get<{ sessionId: string }>(restoredOwners, id);
-    if (owner?.sessionId && owner.sessionId !== sessionId) throw Error("Ambiguous restored observation ID");
+    await assertRestoreOwner(kv, id, sessionId);
   }
 }
 
-export async function trackGraphRestore(kv: StateKV, id: string, sessionId: string, restoringVersion?: string) {
-  for (const pending of pendingGraphCleanup) {
-    const intent = await kv.get<PendingForget>(KV.pendingForget, pending);
+export async function trackGraphRestore(
+  kv: StateKV, id: string, sessionId: string, restoringVersion?: string, journal?: ReadonlyMap<string, PendingForget>,
+) {
+  for (const pending of journal?.keys() ?? pendingGraphCleanup) {
+    const intent = journal ? journal.get(pending) : await kv.get<PendingForget>(KV.pendingForget, pending);
     if (!intent?.ids.includes(id)) continue;
     if (pending !== sessionId || intent.sessionId !== sessionId || !restoringVersion
       || intent.versions?.[id] !== restoringVersion) throw Error("Observation deletion still pending");
   }
-  const owner = await kv.get<{sessionId?: string}>(KV.forgottenObservations, id)
-    ?? await kv.get<{sessionId: string}>(restoredOwners, id);
-  if (owner?.sessionId && owner.sessionId !== sessionId) throw Error("Ambiguous restored observation ID");
+  await assertRestoreOwner(kv, id, sessionId);
   invalidateGraphWork(id);
   await kv.set(restoredOwners, id, { sessionId });
 }
@@ -1186,12 +1196,14 @@ async function isolatePendingTargets(kv: StateKV, pending: Set<string>, nodes: G
 export async function filterGraphSources(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], invalid = new Set<string>(),
   modelStart = { nodes: Infinity, edges: Infinity }, inputs: GraphInput[] = [],
-  { allowEmpty = false, freshGeneration = false }: { allowEmpty?: boolean; freshGeneration?: boolean } = {},
+  { allowEmpty = false, freshGeneration = false, journal }: {
+    allowEmpty?: boolean; freshGeneration?: boolean; journal?: ReadonlyMap<string, PendingForget>;
+  } = {},
 ) {
   // Quarantine sources from failed intents, not unrelated sessions.
   const failed = new Set<string>();
-  for (const sessionId of pendingGraphCleanup) {
-    const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
+  for (const sessionId of journal?.keys() ?? pendingGraphCleanup) {
+    const intent = journal ? journal.get(sessionId) : await kv.get<PendingForget>(KV.pendingForget, sessionId);
     if (!intent) continue;
     for (const id of intent.ids) invalid.add(id);
     // Restores take obs before graph:persist. Never wait for obs here, or

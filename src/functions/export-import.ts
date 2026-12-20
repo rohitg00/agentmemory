@@ -1,5 +1,5 @@
 import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners, withRestoreOwnership } from "./graph.js";
-import { finishSelectiveForget, observationVersion } from "./remember.js";
+import { beginReplacementJournal, finishSelectiveForget, observationVersion } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
@@ -480,6 +480,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       };
 
       const logsByTarget = new Map(importData.accessLogs?.map((log) => [log.memoryId, log]));
+      let journal: Awaited<ReturnType<typeof beginReplacementJournal>> | undefined;
       const restoreTarget = async (
         scope: string,
         row: Memory | CompressedObservation | Lesson,
@@ -493,7 +494,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         const write = async () => {
           if (observationSession) {
             await withKeyedLock("graph:persist", async () => {
-              await trackGraphRestore(kv, id, observationSession, observationVersion(row));
+              await trackGraphRestore(kv, id, observationSession, observationVersion(row), journal?.intents);
               await kv.set(scope, id, row);
             });
           } else {
@@ -565,6 +566,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         for (const [sessionId, rows] of plannedObservations) await finishSelectiveForget(state, sessionId, rows);
 
         if (strategy === "replace") {
+          journal = await beginReplacementJournal(state);
           const existing = replaceSessions;
           const obsBySession: Array<{ session: Session; obs: CompressedObservation[] }> = [];
           for (let i = 0; i < existing.length; i += IMPORT_CHUNK_SIZE) {
@@ -695,7 +697,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               indexObs.push(o);
             }, importData.observations[sessionId]![index], sessionId),
           );
-          await finishSelectiveForget(state, sessionId);
+          await finishSelectiveForget(state, sessionId, undefined, journal?.intents);
           const session = await kv.get<Session>(KV.sessions, sessionId);
           if (session) {
             const observationCount = (await collectAll(kv, KV.observations(sessionId))).length;
@@ -747,13 +749,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         );
 
         if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
-          await retryPendingForget(kv);
+          if (!journal) await retryPendingForget(kv);
           const graph = await withKeyedLock("graph:persist", async () => {
             const nodes = importData.graphNodes ?? [];
             const edges = importData.graphEdges ?? [];
             const replace = strategy === "replace";
             await filterGraphSources(kv, nodes, edges, undefined, undefined, [], {
-              allowEmpty: true, freshGeneration: replace,
+              allowEmpty: true, freshGeneration: replace, journal: journal?.intents,
             });
             return persistGraphRecords(kv, nodes, edges, {
               mode: strategy === "skip" ? "skip" : "merge",
@@ -891,6 +893,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           });
         }
       } finally {
+        journal?.close();
         // Keep slow embeddings behind all restore writes. runChunked settles
         // siblings before throwing, so these lists contain only committed rows.
         if (indexObs.length || indexMems.size) {

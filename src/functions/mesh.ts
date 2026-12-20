@@ -1,5 +1,6 @@
 import { pinGraphState } from "../state/graph-generation.js";
-import { persistGraphRecords } from "../state/graph-ingestion.js";
+import { filterGraphSources, retryPendingForget } from "./graph.js";
+import { isValidGraphRecord, persistGraphRecords } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
@@ -368,11 +369,10 @@ export function registerMeshFunction(
           });
         }
       }
-      const graph = await persistGraphRecords(
+      const graph = await persistMeshGraph(
         kv,
         Array.isArray(data.graphNodes) ? data.graphNodes : [],
         Array.isArray(data.graphEdges) ? data.graphEdges : [],
-        { mode: "lww" },
       );
       accepted += graph.nodesWritten + graph.edgesWritten;
       await recordAudit(kv, "mesh_sync", "mem::mesh-receive", [], {
@@ -466,6 +466,19 @@ async function collectSyncData(
   return result;
 }
 
+async function persistMeshGraph(kv: StateKV, incomingNodes: GraphNode[], incomingEdges: GraphEdge[]) {
+  // LWW skips malformed peer rows. Filter only validated copies since the
+  // source filter edits the arrays and may trim a record's provenance.
+  const nodes = incomingNodes.filter(row => isValidGraphRecord(row, false)).map(row => ({ ...row }));
+  const edges = incomingEdges.filter(row => isValidGraphRecord(row, true)).map(row => ({ ...row }));
+  if (!nodes.length && !edges.length) return { nodesWritten: 0, edgesWritten: 0 };
+  await retryPendingForget(kv);
+  return withKeyedLock("graph:persist", async () => {
+    await filterGraphSources(kv, nodes, edges, undefined, undefined, [], { allowEmpty: true });
+    return persistGraphRecords(kv, nodes, edges, { mode: "lww" });
+  });
+}
+
 async function applySyncData(
   kv: StateKV,
   data: MeshSyncPayload,
@@ -500,11 +513,10 @@ async function applySyncData(
       if (wrote) applied++;
     }
   }
-  const graph = await persistGraphRecords(
+  const graph = await persistMeshGraph(
     kv,
     scopes.includes("graph:nodes") && Array.isArray(data.graphNodes) ? data.graphNodes : [],
     scopes.includes("graph:edges") && Array.isArray(data.graphEdges) ? data.graphEdges : [],
-    { mode: "lww" },
   );
   applied += graph.nodesWritten + graph.edgesWritten;
 

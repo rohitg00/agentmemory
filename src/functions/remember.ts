@@ -380,10 +380,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         const ids = [...new Set(data.observationIds)];
         try {
           await withKeyedLock(`obs:${sessionId}`, async () => {
-            await finishSelectiveForget(kv, sessionId);
+            deletedSummary = await finishSelectiveForget(kv, sessionId);
             const found = await prepareSelectiveForget(kv, sessionId, ids, notFound);
             for (const id of found) await attempt(id, () => forgetObservation(sessionId, id));
-            await finishSelectiveForget(kv, sessionId);
+            if (await finishSelectiveForget(kv, sessionId)) deletedSummary = true;
           });
         } catch (error) {
           if (pendingGraphCleanup.has(sessionId)) scheduleForgetRecovery(kv);
@@ -506,33 +506,71 @@ async function prepareSelectiveForget(kv: StateKV, sessionId: string, ids: strin
         }
       }));
     }
-    await kv.set(KV.pendingForget, sessionId, { sessionId, ids: found, versions });
+    await storeIntent(kv, { sessionId, ids: found, versions });
     pendingGraphCleanup.add(sessionId);
     return found;
   });
 }
 
-export async function finishSelectiveForget(kv: StateKV, sessionId: string, restoring?: { id: string }[]) {
-  const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
-  if (!intent) return;
+// restore:ownership permits one replacement at a time. Read the durable
+// journal before deleting anything, then mirror successful mutations for
+// this worker until graph publication. Other requests still read durable state.
+const replacements = new WeakMap<StateKV, Map<string, PendingForget>>();
+
+export async function beginReplacementJournal(kv: StateKV) {
+  return withKeyedLock("graph:persist", async () => {
+    const intents = new Map<string, PendingForget>();
+    const sessions = new Set(pendingGraphCleanup);
+    for (const row of await collectAll<PendingForget>(kv, KV.pendingForget)) sessions.add(row.sessionId);
+    for (const sessionId of sessions) {
+      const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
+      if (intent) intents.set(sessionId, intent);
+    }
+    replacements.set(kv, intents);
+    return { intents, close: () => replacements.delete(kv) };
+  });
+}
+
+async function storeIntent(kv: StateKV, intent: PendingForget) {
+  await kv.set(KV.pendingForget, intent.sessionId, intent);
+  replacements.get(kv)?.set(intent.sessionId, intent);
+}
+
+export async function finishSelectiveForget(
+  kv: StateKV, sessionId: string, restoring?: { id: string }[], journal?: ReadonlyMap<string, PendingForget>,
+) {
+  const intent = journal ? journal.get(sessionId) : await kv.get<PendingForget>(KV.pendingForget, sessionId);
+  if (!intent) return false;
+  let summaryDeleted = false;
   // Keep identical restores quarantined until their writes actually succeed.
   const deferred = new Set<string>();
-  const versions = intent.versions;
+  let versions = intent.versions;
   if (restoring && versions) {
     const pending = new Set(intent.ids);
     for (const row of restoring) {
-      if (pending.has(row.id) && Object.hasOwn(versions, row.id) && versions[row.id] === observationVersion(row)) {
-        deferred.add(row.id);
+      if (!pending.has(row.id) || !Object.hasOwn(versions, row.id)) continue;
+      const version = observationVersion(row);
+      if (versions[row.id] !== version) {
+        // Legacy rows can omit the bucket owner. Both restore paths add it.
+        // Upgrade the deferred digest only if every other field still matches.
+        const { sessionId: owner, ...legacy } = row as { id: string; sessionId?: string };
+        if (owner !== sessionId || intent.sessionId !== sessionId || versions[row.id] !== observationVersion(legacy)) continue;
+        if (versions === intent.versions) versions = { ...versions };
+        versions[row.id] = version;
       }
+      deferred.add(row.id);
     }
   }
-  const kept = await collectAll<{ id: string }>(kv, KV.observations(sessionId));
+  const kept = await collectAll<{ id: string; sessionId?: string }>(kv, KV.observations(sessionId));
   const live = new Map(kept.map(row => [row.id, row]));
   const removed = new Set(intent.ids.filter(id => {
     if (deferred.has(id)) return false;
     const row = live.get(id);
     if (!row) return true;
     if (!versions || !Object.hasOwn(versions, id) || versions[id] === observationVersion(row)) return false;
+    // A crash after deferral can leave the original unnormalized row in place.
+    if (row.sessionId === undefined && intent.sessionId === sessionId &&
+        versions[id] === observationVersion({ ...row, sessionId })) return false;
     // Older intents fingerprinted raw JSON, including origin and insertion order.
     return versions[id] !== createHash("sha256").update(JSON.stringify(row)).digest("hex");
   }));
@@ -543,18 +581,23 @@ export async function finishSelectiveForget(kv: StateKV, sessionId: string, rest
   if (removed.size) {
     await detachForgottenSources(kv, removed, sessionId);
     if (!kept.length) {
-      await kv.delete(KV.summaries, sessionId);
+      if (await kv.get(KV.summaries, sessionId)) {
+        await kv.delete(KV.summaries, sessionId);
+        summaryDeleted = true;
+      }
       await kv.delete(KV.summaryRepairs, sessionId);
     } else if (session && await kv.get(KV.summaries, sessionId)) {
       await requestSummaryRefresh(kv, sessionId);
     }
   }
   if (deferred.size) {
-    await kv.set(KV.pendingForget, sessionId, { ...intent, ids: intent.ids.filter(id => deferred.has(id)) });
-    return;
+    await storeIntent(kv, { ...intent, versions, ids: intent.ids.filter(id => deferred.has(id)) });
+    return summaryDeleted;
   }
   await kv.delete(KV.pendingForget, sessionId);
+  replacements.get(kv)?.delete(sessionId);
   pendingGraphCleanup.delete(sessionId);
+  return summaryDeleted;
 }
 
 const scheduledForgetRecovery = new WeakSet<StateKV>();
