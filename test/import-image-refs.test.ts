@@ -563,7 +563,8 @@ it("reclaims an import pin left behind by a process that stopped, but not a fres
   await pinImageRef(f.kv as never, "import_pin_fresh", f.path);
   endImagePins("import_pin_fresh");
   expect(await f.cleanup()).toMatchObject({ evicted: 0 });
-  expect(await f.count()).toBe(1);
+  expect(await f.count()).toBe(0);
+  expect(existsSync(f.path)).toBe(true);
 
   for (const key of await f.kv.listKeys(KV.imageRefReleases)) {
     const release = await f.kv.get<Record<string, unknown>>(KV.imageRefReleases, key);
@@ -1205,50 +1206,68 @@ it("registers image owners during snapshot restore so a concurrent import overwr
   try {
     registerSnapshotFunction(f.sdk as never, f.kv as never, snapshotDir);
 
-    // Create a snapshot containing only a memory referencing f.path.
-    const restoredMemory: Memory = {
-      id: "mem_restored_img",
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      type: "fact",
-      title: "Restored image memory",
-      content: "References the shared image",
-      concepts: [],
-      files: [],
-      imageRef: f.path,
+    // Create a snapshot containing an observation in a separate session referencing f.path,
+    // so snapshot-restore can run concurrently while import holds mem:remember and obs:SESSION.
+    const otherSessionId = "ses_restored_other";
+    const now = new Date().toISOString();
+    const restoredObs: CompressedObservation = {
+      ...f.data.observations[SESSION][0],
+      id: "obs_restored_img",
+      sessionId: otherSessionId,
+      timestamp: now,
+      imageData: f.path,
     };
-    await f.kv.set(KV.memories, restoredMemory.id, restoredMemory);
-    const snap = await f.sdk.trigger("mem::snapshot-create", { message: "with-image-memory" }) as {
+    await f.kv.set(KV.sessions, otherSessionId, {
+      ...f.data.sessions[0],
+      id: otherSessionId,
+      startedAt: now,
+    });
+    await f.kv.set(KV.observations(otherSessionId), restoredObs.id, restoredObs);
+    const snap = await f.sdk.trigger("mem::snapshot-create", { message: "with-image-obs" }) as {
       success: boolean;
       snapshot?: { commitHash: string };
     };
     expect(snap.success).toBe(true);
     const commitHash = snap.snapshot!.commitHash;
-    // Remove the memory before the import starts so the import's imageScan does not see it,
-    // then seed an observation owning f.path.
-    await f.kv.delete(KV.memories, restoredMemory.id);
+    // Remove the observation before the import starts so the import's imageScan does not see it,
+    // then seed an observation in SESSION owning f.path.
+    await f.kv.delete(KV.observations(otherSessionId), restoredObs.id);
     await f.import();
+
+    // Seed a pending release for an unowned image so pre-import retry loads imageScan before
+    // the observation overwrite triggers snapshot-restore.
+    const { observationImageOwner, recordPendingRelease } = await import("../src/functions/image-refs.js");
+    const extraImage = await f.replacement();
+    await recordPendingRelease(f.kv as never, observationImageOwner(SESSION, "obs_preload_scan"), extraImage);
 
     const replacement = await f.replacement();
     const overwriteData = structuredClone(f.data);
     overwriteData.observations[SESSION][0].imageData = replacement;
 
-    // Intercept the observation overwrite so snapshot-restore runs after the import's scan is built
+    // Intercept the observation overwrite so snapshot-restore runs after the import's scan is loaded
     // and before the overwrite releases f.path.
     const baseSet = f.kv.set;
+    const baseList = f.kv.list;
+    let scanLoadedBeforeRestore = false;
     let restored = false;
     let restoreResult: unknown;
+    f.kv.list = async (scope) => {
+      if (!restored && scope === KV.memories) scanLoadedBeforeRestore = true;
+      return baseList(scope);
+    };
     f.kv.set = async (scope, key, value) => {
       const res = await baseSet(scope, key, value);
       if (!restored && scope === KV.observations(SESSION)) {
         restored = true;
         f.kv.set = baseSet;
+        f.kv.list = baseList;
         restoreResult = await f.sdk.trigger("mem::snapshot-restore", { commitHash });
       }
       return res;
     };
 
     await f.import(overwriteData, "merge");
+    expect(scanLoadedBeforeRestore).toBe(true);
     expect(restoreResult).toMatchObject({ success: true });
     expect(existsSync(f.path)).toBe(true);
     expect(await f.kv.list(KV.imageRefOwners(f.path))).toHaveLength(1);
@@ -1402,4 +1421,349 @@ it("avoids quadratic owner and legacy-row point reads when forgetting many obser
   expect(ownerListCalls).toBe(0);
   // Each forgetObservation reads its own row (or uses known) + ownerRowReferences once per release = O(N), not O(N^2).
   expect(obsPointReads).toBeLessThanOrEqual(count * 2);
+});
+
+it("pins incoming snapshot images so swapping images across rows never deletes a file claimed later", async () => {
+  const f = await fixture();
+  const { registerSnapshotFunction } = await import("../src/functions/snapshot.js");
+  const snapshotDir = mkdtempSync(join(tmpdir(), "am-snapshot-swap-"));
+  try {
+    registerSnapshotFunction(f.sdk as never, f.kv as never, snapshotDir);
+    const imgA = f.path;
+    const imgB = await f.replacement();
+    const now = new Date().toISOString();
+    const memA: Memory = {
+      id: "mem_swap_a",
+      createdAt: now,
+      updatedAt: now,
+      type: "fact",
+      title: "Memory A",
+      content: "Initially owns A",
+      concepts: [],
+      files: [],
+      sessionIds: [],
+      strength: 7,
+      version: 1,
+      isLatest: true,
+      imageRef: imgA,
+    };
+    const memB: Memory = { ...memA, id: "mem_swap_b", title: "Memory B", imageRef: imgB };
+    const snapData = structuredClone(f.data);
+    snapData.observations = {};
+    snapData.sessions = [];
+    snapData.memories = [memA, memB];
+    await f.import(snapData, "merge");
+
+    const snap = await f.sdk.trigger("mem::snapshot-create", { message: "before-swap" }) as {
+      success: boolean;
+      snapshot?: { commitHash: string };
+    };
+    expect(snap.success).toBe(true);
+
+    const swapped = structuredClone(snapData);
+    swapped.memories = [
+      { ...memA, imageRef: imgB },
+      { ...memB, imageRef: imgA },
+    ];
+    await f.import(swapped, "merge");
+
+    const restored = await f.sdk.trigger("mem::snapshot-restore", { commitHash: snap.snapshot!.commitHash });
+    expect(restored).toMatchObject({ success: true });
+    expect(existsSync(imgA)).toBe(true);
+    expect(existsSync(imgB)).toBe(true);
+    expect(await f.count(imgA)).toBe(1);
+    expect(await f.count(imgB)).toBe(1);
+    expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+    expect(await f.kv.list(KV.imageRefPins(imgA))).toEqual([]);
+    expect(await f.kv.list(KV.imageRefPins(imgB))).toEqual([]);
+  } finally {
+    rmSync(snapshotDir, { recursive: true, force: true });
+  }
+});
+
+it("avoids quadratic imageRefReleases scans during replace imports with many distinct images", async () => {
+  const f = await fixture();
+  const images = await import("../src/utils/image-store.js");
+  const total = 25;
+  const baseObs = f.data.observations[SESSION][0];
+  const bulk = structuredClone(f.data);
+  bulk.observations[SESSION] = [];
+  for (let i = 0; i < total; i++) {
+    const saved = await images.saveImageToDisk(`data:image/png;base64,${PNG}${"\n".repeat(i + 1)}`);
+    bulk.observations[SESSION].push({ ...baseObs, id: `obs_pin_${i}`, imageData: saved.filePath });
+  }
+  await f.import(bulk, "merge");
+
+  let releaseReads = 0;
+  const baseGet = f.kv.get;
+  f.kv.get = async (scope, key) => {
+    if (scope === KV.imageRefReleases) releaseReads++;
+    return baseGet(scope, key);
+  };
+  await f.import(bulk, "replace");
+  f.kv.get = baseGet;
+
+  // One read per unpin is O(N); scanning all pins on each release would be >= N^2 (625).
+  expect(releaseReads).toBeLessThan(total * 4);
+});
+
+it("preserves pinned unowned images during quota cleanup without repairing their ref count", async () => {
+  const f = await fixture();
+  const { endImagePins, pinImageRef } = await import("../src/functions/image-refs.js");
+  const pinOwner = "import_pin_no_repair";
+  await pinImageRef(f.kv as never, pinOwner, f.path);
+  try {
+    expect(await f.cleanup()).toMatchObject({ evicted: 0 });
+    expect(existsSync(f.path)).toBe(true);
+    expect(await f.count()).toBe(0);
+    await f.import(f.data, "merge");
+    expect(await f.count()).toBe(1);
+  } finally {
+    endImagePins(pinOwner);
+  }
+});
+
+it("clears unused image embeddings on unpin even when ref count is already zero", async () => {
+  const f = await fixture();
+  const { endImagePins, pinImageRef, unpinImageRef } = await import("../src/functions/image-refs.js");
+  const pinOwner = "import_pin_stale_emb";
+  await f.kv.set(KV.imageEmbeddings, f.path, { imageRef: f.path, vector: [1, 0], modelName: "m", dimensions: 2, updatedAt: new Date().toISOString() });
+  await pinImageRef(f.kv as never, pinOwner, f.path);
+  expect(await f.count()).toBe(0);
+  await unpinImageRef(f.kv as never, f.sdk as never, pinOwner, f.path);
+  endImagePins(pinOwner);
+  expect(await f.kv.get(KV.imageEmbeddings, f.path)).toBeNull();
+});
+
+it("runs onCommitted when a row write succeeds even if owner confirmation throws", async () => {
+  const f = await fixture();
+  const { observationImageOwner, writeOwnedImageRow } = await import("../src/functions/image-refs.js");
+  const row = f.data.observations[SESSION][0];
+  await f.import();
+
+  const baseGet = f.kv.get;
+  f.kv.get = async (scope, key) => {
+    if (scope === KV.imageRefReleases) throw new Error("confirm read failed");
+    return baseGet(scope, key);
+  };
+  let committed = 0;
+  await expect(
+    writeOwnedImageRow(f.kv as never, f.sdk as never, KV.observations(SESSION), row.id, observationImageOwner(SESSION, row.id), row, undefined, {
+      onCommitted: () => { committed++; },
+    }),
+  ).rejects.toThrow("confirm read failed");
+  f.kv.get = baseGet;
+  expect(committed).toBe(1);
+
+  const baseSet = f.kv.set;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.observations(SESSION)) throw new Error("row write failed");
+    return baseSet(scope, key, value);
+  };
+  let failedCommit = 0;
+  await expect(
+    writeOwnedImageRow(f.kv as never, f.sdk as never, KV.observations(SESSION), row.id, observationImageOwner(SESSION, row.id), row, undefined, {
+      onCommitted: () => { failedCommit++; },
+    }),
+  ).rejects.toThrow("row write failed");
+  f.kv.set = baseSet;
+  expect(failedCommit).toBe(0);
+});
+
+it("keeps outgoing image files on disk when a replace import fails before completing", async () => {
+  const f = await fixture();
+  await f.import();
+  const replacement = await f.replacement();
+  const nextData = structuredClone(f.data);
+  nextData.observations[SESSION][0].imageData = replacement;
+
+  const baseSet = f.kv.set;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.observations(SESSION)) throw new Error("replace write failed");
+    return baseSet(scope, key, value);
+  };
+  await expect(f.import(nextData, "replace")).rejects.toThrow("replace write failed");
+  f.kv.set = baseSet;
+
+  expect(existsSync(f.path)).toBe(true);
+  await f.import(f.data, "merge");
+  expect(await f.count(f.path)).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+});
+
+it("persists a removeOwnerOnly rollback when acquireImageRef fails count write and owner delete without touching legacy counts", async () => {
+  const f = await fixture();
+  const { acquireImageRef, observationImageOwner, retryImageRefReleases } = await import("../src/functions/image-refs.js");
+  await f.kv.set(KV.imageRefs, f.path, 1);
+
+  const baseSet = f.kv.set;
+  const baseDelete = f.kv.delete;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.imageRefs && key === f.path) throw new Error("count write failed");
+    return baseSet(scope, key, value);
+  };
+  f.kv.delete = async (scope, key) => {
+    if (scope === KV.imageRefOwners(f.path)) throw new Error("owner delete failed");
+    return baseDelete(scope, key);
+  };
+
+  await expect(acquireImageRef(f.kv as never, observationImageOwner(SESSION, "obs_orphan"), f.path)).rejects.toThrow("count write failed");
+  f.kv.set = baseSet;
+  f.kv.delete = baseDelete;
+
+  expect(await f.kv.list(KV.imageRefOwners(f.path))).toHaveLength(1);
+  expect(await f.kv.list(KV.imageRefReleases)).toHaveLength(1);
+
+  await retryImageRefReleases(f.kv as never, f.sdk as never);
+  expect(await f.kv.list(KV.imageRefOwners(f.path))).toEqual([]);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+  expect(await f.count()).toBe(1);
+});
+
+it("serializes snapshot restore memory writes with forget on mem:remember", async () => {
+  const f = await fixture();
+  const { registerSnapshotFunction } = await import("../src/functions/snapshot.js");
+  const snapshotDir = mkdtempSync(join(tmpdir(), "am-snapshot-lock-"));
+  try {
+    registerSnapshotFunction(f.sdk as never, f.kv as never, snapshotDir);
+    const imgA = f.path;
+    const imgB = await f.replacement();
+    const now = new Date().toISOString();
+    const memA: Memory = {
+      id: "mem_race",
+      createdAt: now,
+      updatedAt: now,
+      type: "fact",
+      title: "Race memory",
+      content: "Initial",
+      concepts: [],
+      files: [],
+      sessionIds: [],
+      strength: 7,
+      version: 1,
+      isLatest: true,
+      imageRef: imgA,
+    };
+    const memB: Memory = { ...memA, imageRef: imgB };
+    const snapData = structuredClone(f.data);
+    snapData.observations = {};
+    snapData.sessions = [];
+    snapData.memories = [memB];
+    await f.import(snapData, "merge");
+    const snap = await f.sdk.trigger("mem::snapshot-create", { message: "mem-b" }) as {
+      success: boolean;
+      snapshot?: { commitHash: string };
+    };
+    expect(snap.success).toBe(true);
+    await f.import({ ...snapData, memories: [memA] }, "replace");
+
+    const forget = await forgetter(f);
+    let enteredForget!: () => void;
+    let resumeForget!: () => void;
+    const forgetRead = new Promise<void>((r) => { enteredForget = r; });
+    const allowDelete = new Promise<void>((r) => { resumeForget = r; });
+    const baseGet = f.kv.get;
+    let paused = false;
+    f.kv.get = async (scope, key) => {
+      const value = await baseGet(scope, key);
+      if (!paused && scope === KV.memories && key === memA.id) {
+        paused = true;
+        enteredForget();
+        await allowDelete;
+      }
+      return value;
+    };
+
+    const forgetting = forget({ memoryId: memA.id });
+    await forgetRead;
+    const restoring = f.sdk.trigger("mem::snapshot-restore", { commitHash: snap.snapshot!.commitHash });
+    await new Promise((r) => setTimeout(r, 15));
+    resumeForget();
+    await Promise.all([forgetting, restoring]);
+    f.kv.get = baseGet;
+
+    const current = await f.kv.get<Memory>(KV.memories, memA.id);
+    if (current) {
+      expect(await f.kv.list(KV.imageRefOwners(imgB))).toHaveLength(1);
+      expect(await f.count(imgB)).toBe(1);
+    } else {
+      expect(await f.kv.list(KV.imageRefOwners(imgB))).toEqual([]);
+      expect(await f.count(imgB)).toBe(0);
+    }
+  } finally {
+    rmSync(snapshotDir, { recursive: true, force: true });
+  }
+});
+
+it("clears retired observation links from image embeddings when another owner keeps the file live", async () => {
+  const f = await fixture();
+  const obs1 = f.data.observations[SESSION][0];
+  const obs2 = { ...obs1, id: "obs_2" };
+  f.data.observations[SESSION] = [obs1, obs2];
+  await f.import();
+  await f.kv.set(KV.imageEmbeddings, f.path, {
+    imageRef: f.path,
+    vector: [1, 0],
+    modelName: "m",
+    dimensions: 2,
+    updatedAt: new Date().toISOString(),
+    sessionId: SESSION,
+    observationId: obs1.id,
+  });
+
+  const forget = await forgetter(f);
+  await forget({ sessionId: SESSION, observationIds: [obs1.id] });
+
+  const emb = await f.kv.get<{ sessionId?: string; observationId?: string }>(KV.imageEmbeddings, f.path);
+  expect(emb).not.toBeNull();
+  expect(emb?.sessionId).toBeUndefined();
+  expect(emb?.observationId).toBeUndefined();
+  expect(await f.count()).toBe(1);
+  expect(existsSync(f.path)).toBe(true);
+});
+
+it("continues keyword indexing later records when an earlier record fails embedding text formatting", async () => {
+  const { indexRecordKeywords, getSearchIndex, setEmbeddingProvider, setVectorIndex } = await import("../src/functions/search.js");
+  setVectorIndex({ add: vi.fn(), addBatch: vi.fn(), remove: vi.fn(), search: vi.fn(), save: vi.fn(), load: vi.fn(), size: () => 0 } as never);
+  setEmbeddingProvider({ name: "mock", dimensions: 2, embed: vi.fn(), embedBatch: vi.fn() } as never);
+  try {
+    const now = new Date().toISOString();
+    const badObs: CompressedObservation = {
+      id: "obs_bad_concepts",
+      sessionId: SESSION,
+      timestamp: now,
+      type: "discovery",
+      title: "Bad observation",
+      narrative: "Contains numeric concept",
+      facts: [],
+      files: [],
+      concepts: [123 as unknown as string],
+    };
+    const goodObs = { ...badObs, id: "obs_good_concepts", title: "Good observation", narrative: "Valid concepts", concepts: ["ok"] };
+    const badMem: Memory = {
+      id: "mem_bad_concepts",
+      createdAt: now,
+      updatedAt: now,
+      type: "fact",
+      title: "Bad memory",
+      content: "Contains numeric concept",
+      concepts: [123 as unknown as string],
+      files: [],
+      sessionIds: [],
+      strength: 7,
+      version: 1,
+      isLatest: true,
+    };
+    const goodMem: Memory = { ...badMem, id: "mem_good_concepts", title: "Good memory", content: "Valid memory", concepts: ["ok"] };
+
+    const prepared = await indexRecordKeywords([badObs, goodObs], [badMem, goodMem]);
+    expect(prepared.count).toBe(4);
+    expect(getSearchIndex().has("obs_good_concepts")).toBe(true);
+    expect(getSearchIndex().has("mem_good_concepts")).toBe(true);
+    expect(prepared.vectorJobs.map((j) => j.id)).toEqual(["mem_good_concepts", "obs_good_concepts"]);
+    for (const job of prepared.vectorJobs) job.revision?.release();
+  } finally {
+    setEmbeddingProvider(null);
+    setVectorIndex(null);
+  }
 });

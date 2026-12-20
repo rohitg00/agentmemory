@@ -63,6 +63,7 @@ import {
   pinImageRef,
   releaseImageRef,
   retryImageRefReleases,
+  unlinkUnusedImage,
   unpinImageRef,
   writeOwnedImageRow,
   type ImageReferenceScan,
@@ -535,11 +536,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         if (existing) stats.skipped++;
         const write = async () => {
           if (imageOwnerId) {
-            await writeOwnedImageRow(kv, sdk, scope, id, imageOwnerId, row, imageScan);
+            await writeOwnedImageRow(kv, sdk, scope, id, imageOwnerId, row, imageScan, { onCommitted: onWrite });
           } else {
             await kv.set(scope, id, row);
+            await onWrite?.();
           }
-          await onWrite?.();
         };
         // A missing log alone cannot distinguish a partial import from local data.
         const key = fingerprintId("import_access", stableStringify([scope, id]));
@@ -582,6 +583,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const indexMems: Memory[] = [];
       const vectorJobs: VectorBackfillJob[] = [];
       const imagePins: string[] = [];
+      const deferredUnlinks = new Set<string>();
       const memoryLockKeys = importData.memories.map((memory) => `mem:memory:${memory.id}`);
       const writeSessions = () => withKeyedLocks(["mem:remember", ...memoryLockKeys], async () => {
         const replaceSessions = strategy === "replace" ? await kv.list<Session>(KV.sessions) : [];
@@ -668,7 +670,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await runChunked(obsDeletes, async (d) => {
             await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey });
             await kv.delete(KV.observations(d.sessionId), d.obsId);
-            for (const path of d.images) await releaseImageRef(kv, sdk, observationImageOwner(d.sessionId, d.obsId), path, imageScan);
+            for (const path of d.images) {
+              deferredUnlinks.add(path);
+              await releaseImageRef(kv, sdk, observationImageOwner(d.sessionId, d.obsId), path, imageScan, {
+                unlinkUnused: false,
+                preserveEmbeddings: true,
+              });
+            }
             await unindexObservationSession(kv, d.obsId).catch(() => {});
             getSearchIndex().remove(d.obsId);
             vectorIndexRemove(d.obsId);
@@ -686,7 +694,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           });
           await runChunked(memories, async (m) => {
             await kv.delete(KV.memories, m.id);
-            for (const path of imageReferencePaths(m)) await releaseImageRef(kv, sdk, memoryImageOwner(m.id), path, imageScan);
+            for (const path of imageReferencePaths(m)) {
+              deferredUnlinks.add(path);
+              await releaseImageRef(kv, sdk, memoryImageOwner(m.id), path, imageScan, {
+                unlinkUnused: false,
+                preserveEmbeddings: true,
+              });
+            }
             getSearchIndex().remove(m.id);
             vectorIndexRemove(m.id);
           });
@@ -974,6 +988,19 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.insights, insight.id, insight);
+          });
+        }
+        if (deferredUnlinks.size > 0) {
+          const cleanupScan = createImageReferenceScan(kv);
+          await runChunked([...deferredUnlinks], async (path) => {
+            try {
+              await unlinkUnusedImage(kv, sdk, path, cleanupScan);
+            } catch (err) {
+              logger.warn("Could not unlink replaced image", {
+                imageRef: path,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
           });
         }
       } finally {

@@ -8,8 +8,8 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 import {
   createImageReferenceScan,
   getImageRefCount,
-  hasRemainingImageReference,
   imageRefKey,
+  inspectImageReference,
   retryImageRefReleases,
 } from "./image-refs.js";
 import { logger } from "../logger.js";
@@ -88,9 +88,9 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
               return;
             }
 
-            let stillReferenced = false;
+            let referenceState: "referenced" | "pinned" | "none" = "none";
             try {
-              stillReferenced = await hasRemainingImageReference(kv, fileRef, scan);
+              referenceState = await inspectImageReference(kv, fileRef, scan);
             } catch (err) {
               logger.error("Failed to reconcile image references; skipping eviction", {
                 filePath: fileRef,
@@ -98,7 +98,10 @@ export function registerImageQuotaCleanup(sdk: IIIClient, kv: StateKV): void {
               });
               return;
             }
-            if (stillReferenced) {
+            if (referenceState === "pinned") {
+              return;
+            }
+            if (referenceState === "referenced") {
               try {
                 await kv.set(KV.imageRefs, fileRef, 1);
               } catch (err) {

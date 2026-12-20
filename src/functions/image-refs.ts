@@ -172,6 +172,27 @@ async function countImageRefOwners(kv: StateKV, filePath: string): Promise<numbe
   return (await listOwnerKeys(kv, filePath)).length;
 }
 
+async function listPinKeys(kv: StateKV, filePath: string): Promise<string[]> {
+  const scope = KV.imageRefPins(filePath);
+  if (typeof kv.listKeys === "function") return kv.listKeys(scope);
+  return (await collectAll<ImageRefRelease>(kv, scope)).map((pin) => imageRefReleaseKey(pin.ownerId, filePath));
+}
+
+async function clearEmbeddingOwnerLink(kv: StateKV, filePath: string, releasedOwnerId?: string): Promise<void> {
+  if (!releasedOwnerId) return;
+  let owner: unknown;
+  try {
+    owner = JSON.parse(releasedOwnerId);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(owner) || owner[0] !== "observation" || owner.length !== 3) return;
+  const emb = await kv.get<{ sessionId?: string; observationId?: string }>(KV.imageEmbeddings, filePath);
+  if (!emb || emb.sessionId !== owner[1] || emb.observationId !== owner[2]) return;
+  const { sessionId: _sessionId, observationId: _observationId, ...rest } = emb;
+  await kv.set(KV.imageEmbeddings, filePath, rest);
+}
+
 export async function acquireImageRef(
   kv: StateKV,
   ownerId: string,
@@ -190,6 +211,7 @@ export async function acquireImageRef(
       return "existing";
     }
     let adopted = false;
+    let ownerWritten = false;
     let countIncremented = false;
     const owner: ImageRefOwner = {
       ownerId,
@@ -204,13 +226,33 @@ export async function acquireImageRef(
         adopted = current - recordedOwners > 0;
       }
       await kv.set(KV.imageRefOwners(path), ownerKey, owner);
+      ownerWritten = true;
       if (!adopted) {
         await kv.set(KV.imageRefs, path, current + 1);
         countIncremented = true;
       }
     } catch (error) {
-      if (!countIncremented) {
-        await kv.delete(KV.imageRefOwners(path), ownerKey).catch(() => {});
+      if (ownerWritten && !countIncremented) {
+        try {
+          await kv.delete(KV.imageRefOwners(path), ownerKey);
+        } catch (deleteError) {
+          logger.warn("Could not roll back failed image owner acquisition", {
+            imageRef: path,
+            ownerId,
+            error: deleteError instanceof Error ? deleteError.message : String(deleteError),
+          });
+          await recordPendingReleaseLocked(kv, ownerId, path, {
+            removeOwnerOnly: true,
+            ownerToken: owner.token,
+            unlinkUnused: false,
+          }).catch((recordError) => {
+            logger.warn("Could not record failed image owner rollback for retry", {
+              imageRef: path,
+              ownerId,
+              error: recordError instanceof Error ? recordError.message : String(recordError),
+            });
+          });
+        }
       }
       throw error;
     }
@@ -221,10 +263,10 @@ export async function acquireImageRef(
 
 async function hasImagePin(kv: StateKV, filePath: string, ignorePinOwnerId?: string): Promise<boolean> {
   const path = imageRefKey(filePath);
-  const releases = await collectAll<ImageRefRelease>(kv, KV.imageRefReleases);
-  return releases.some(
-    (release) => release.pin && imageRefKey(release.imageRef) === path && release.ownerId !== ignorePinOwnerId,
-  );
+  const pinKeys = await listPinKeys(kv, path);
+  if (!ignorePinOwnerId) return pinKeys.length > 0;
+  const ignoredKey = imageRefReleaseKey(ignorePinOwnerId, path);
+  return pinKeys.some((key) => key !== ignoredKey);
 }
 
 async function hasRemainingRowReference(
@@ -240,6 +282,19 @@ async function hasRemainingRowReference(
     scan.drop(ownerId, path);
   }
   return false;
+}
+
+export async function inspectImageReference(
+  kv: StateKV,
+  filePath: string,
+  scan: ImageReferenceScan = createImageReferenceScan(kv),
+  options?: { ignorePinOwnerId?: string },
+): Promise<"referenced" | "pinned" | "none"> {
+  const path = imageRefKey(filePath);
+  if ((await countImageRefOwners(kv, path)) > 0) return "referenced";
+  if (await hasRemainingRowReference(kv, path, scan)) return "referenced";
+  if (await hasImagePin(kv, path, options?.ignorePinOwnerId)) return "pinned";
+  return "none";
 }
 
 export async function hasRemainingImageReference(
@@ -259,7 +314,7 @@ async function decrementImageRefLocked(
   sdk: IIIClient,
   filePath: string,
   scan: ImageReferenceScan,
-  options: { unlinkUnused?: boolean; reconcileWhenUnowned?: boolean } = {},
+  options: { unlinkUnused?: boolean; preserveEmbeddings?: boolean; reconcileWhenUnowned?: boolean; releasedOwnerId?: string } = {},
 ): Promise<void> {
   const current = await getImageRefCount(kv, filePath);
   const ownerCount = await countImageRefOwners(kv, filePath);
@@ -268,6 +323,7 @@ async function decrementImageRefLocked(
   // reconcile against stored rows so an inflated count does not strand a file.
   if (current > 1 && (!options.reconcileWhenUnowned || ownerCount > 0)) {
     await kv.set(KV.imageRefs, filePath, Math.max(ownerCount || 1, current - 1));
+    await clearEmbeddingOwnerLink(kv, filePath, options.releasedOwnerId);
     return;
   }
   let hasNonPinReference: boolean;
@@ -288,6 +344,7 @@ async function decrementImageRefLocked(
     } else if (current > 0) {
       await kv.delete(KV.imageRefs, filePath);
     }
+    await clearEmbeddingOwnerLink(kv, filePath, options.releasedOwnerId);
     return;
   }
   if (options.unlinkUnused ?? true) {
@@ -300,8 +357,32 @@ async function decrementImageRefLocked(
       });
     }
   }
-  await kv.delete(KV.imageEmbeddings, filePath);
+  if (!options.preserveEmbeddings) {
+    await kv.delete(KV.imageEmbeddings, filePath);
+  }
   await kv.delete(KV.imageRefs, filePath);
+}
+
+export async function unlinkUnusedImage(
+  kv: StateKV,
+  sdk: IIIClient,
+  filePath: string,
+  scan: ImageReferenceScan = createImageReferenceScan(kv),
+): Promise<void> {
+  const path = imageRefKey(filePath);
+  await withKeyedLock(`imgRef:${path}`, async () => {
+    if ((await getImageRefCount(kv, path)) > 0) return;
+    if (await hasRemainingImageReference(kv, path, scan)) return;
+    const { deletedBytes } = await deleteImage(path);
+    if (deletedBytes > 0) {
+      sdk.trigger({
+        function_id: "mem::disk-size-delta",
+        payload: { deltaBytes: -deletedBytes },
+        action: TriggerAction.Void(),
+      });
+    }
+    await kv.delete(KV.imageEmbeddings, path);
+  });
 }
 
 export async function decrementImageRef(kv: StateKV, sdk: IIIClient, filePath: string): Promise<void> {
@@ -354,6 +435,7 @@ export async function releaseOwnedImageRef(
   filePath: string,
   options?: {
     unlinkUnused?: boolean;
+    preserveEmbeddings?: boolean;
     ownedOnly?: boolean;
     scan?: ImageReferenceScan;
     rowRemoved?: boolean;
@@ -394,7 +476,9 @@ export async function releaseOwnedImageRef(
     if (shouldDecrement) {
       await decrementImageRefLocked(kv, sdk, path, scan, {
         unlinkUnused: options?.unlinkUnused,
+        preserveEmbeddings: options?.preserveEmbeddings,
         reconcileWhenUnowned: true,
+        releasedOwnerId: ownerId,
       });
     }
     if (options?.pendingAttemptId !== undefined) {
@@ -410,7 +494,7 @@ export async function confirmImageRefOwner(kv: StateKV, ownerId: string, filePat
     const releaseKey = imageRefReleaseKey(ownerId, path);
     const pending = await kv.get<ImageRefRelease>(KV.imageRefReleases, releaseKey);
     if (!pending) return;
-    if (pending.adopted) {
+    if (pending.adopted || pending.removeOwnerOnly) {
       const ownerKey = imageRefOwnerKey(ownerId);
       const owner = await kv.get<ImageRefOwner>(KV.imageRefOwners(path), ownerKey);
       if (owner) await kv.set(KV.imageRefOwners(path), ownerKey, { ...owner, token: randomUUID() });
@@ -419,31 +503,50 @@ export async function confirmImageRefOwner(kv: StateKV, ownerId: string, filePat
   });
 }
 
+async function recordPendingReleaseLocked(
+  kv: StateKV,
+  ownerId: string,
+  path: string,
+  options: { pin?: boolean; adopted?: boolean; removeOwnerOnly?: boolean; ownerToken?: string; unlinkUnused?: boolean } = {},
+): Promise<string> {
+  const attemptId = randomUUID();
+  const ownerToken = options.ownerToken ?? (options.adopted
+    ? (await kv.get<ImageRefOwner>(KV.imageRefOwners(path), imageRefOwnerKey(ownerId)))?.token
+    : undefined);
+  const releaseKey = imageRefReleaseKey(ownerId, path);
+  const release: ImageRefRelease = {
+    ownerId,
+    imageRef: path,
+    createdAt: new Date().toISOString(),
+    attemptId,
+    ...(options.pin ? { pin: true } : {}),
+    ...(options.adopted ? { adopted: true } : {}),
+    ...(options.removeOwnerOnly ? { removeOwnerOnly: true } : {}),
+    ...(ownerToken ? { ownerToken } : {}),
+    ...(options.unlinkUnused === false ? { unlinkUnused: false } : {}),
+  };
+  if (options.pin) {
+    await kv.set(KV.imageRefPins(path), releaseKey, release);
+    try {
+      await kv.set(KV.imageRefReleases, releaseKey, release);
+    } catch (err) {
+      await kv.delete(KV.imageRefPins(path), releaseKey).catch(() => {});
+      throw err;
+    }
+    return attemptId;
+  }
+  await kv.set(KV.imageRefReleases, releaseKey, release);
+  return attemptId;
+}
+
 export async function recordPendingRelease(
   kv: StateKV,
   ownerId: string,
   filePath: string,
-  options: { pin?: boolean; adopted?: boolean; unlinkUnused?: boolean } = {},
+  options: { pin?: boolean; adopted?: boolean; removeOwnerOnly?: boolean; ownerToken?: string; unlinkUnused?: boolean } = {},
 ): Promise<string> {
   const path = imageRefKey(filePath);
-  return withKeyedLock(`imgRef:${path}`, async () => {
-    const attemptId = randomUUID();
-    const ownerToken = options.adopted
-      ? (await kv.get<ImageRefOwner>(KV.imageRefOwners(path), imageRefOwnerKey(ownerId)))?.token
-      : undefined;
-    const release: ImageRefRelease = {
-      ownerId,
-      imageRef: path,
-      createdAt: new Date().toISOString(),
-      attemptId,
-      ...(options.pin ? { pin: true } : {}),
-      ...(options.adopted ? { adopted: true } : {}),
-      ...(ownerToken ? { ownerToken } : {}),
-      ...(options.unlinkUnused === false ? { unlinkUnused: false } : {}),
-    };
-    await kv.set(KV.imageRefReleases, imageRefReleaseKey(ownerId, path), release);
-    return attemptId;
-  });
+  return withKeyedLock(`imgRef:${path}`, () => recordPendingReleaseLocked(kv, ownerId, path, options));
 }
 
 async function clearPendingReleaseLocked(
@@ -481,9 +584,21 @@ export async function releaseOwnedImageRefs(kv: StateKV, sdk: IIIClient, ownerId
   if (errors.length > 1) throw new AggregateError(errors, "Image reference cleanup failed");
 }
 
-export async function releaseImageRef(kv: StateKV, sdk: IIIClient, ownerId: string, filePath: string, scan?: ImageReferenceScan): Promise<void> {
+export async function releaseImageRef(
+  kv: StateKV,
+  sdk: IIIClient,
+  ownerId: string,
+  filePath: string,
+  scan?: ImageReferenceScan,
+  options?: { unlinkUnused?: boolean; preserveEmbeddings?: boolean },
+): Promise<void> {
   try {
-    await releaseOwnedImageRef(kv, sdk, ownerId, filePath, { scan, rowRemoved: true });
+    await releaseOwnedImageRef(kv, sdk, ownerId, filePath, {
+      scan,
+      rowRemoved: true,
+      unlinkUnused: options?.unlinkUnused,
+      preserveEmbeddings: options?.preserveEmbeddings,
+    });
   } catch (err) {
     logger.warn("Image reference release failed after delete", {
       ownerId,
@@ -521,12 +636,13 @@ export async function unpinImageRef(
     if (options?.attemptId !== undefined && (!pending || (pending.attemptId ?? null) !== options.attemptId)) {
       return;
     }
-    if ((await countImageRefOwners(kv, path)) === 0 && !(await hasRemainingImageReference(kv, path, scan, { ignorePinOwnerId: pinOwnerId }))) {
+    if (pending && (await countImageRefOwners(kv, path)) === 0 && !(await hasRemainingImageReference(kv, path, scan, { ignorePinOwnerId: pinOwnerId }))) {
+      await kv.delete(KV.imageEmbeddings, path);
       if ((await getImageRefCount(kv, path)) > 0) {
-        await kv.delete(KV.imageEmbeddings, path);
         await kv.delete(KV.imageRefs, path);
       }
     }
+    await kv.delete(KV.imageRefPins(path), releaseKey);
     await clearPendingReleaseLocked(kv, pinOwnerId, path, options?.attemptId);
   });
 }
@@ -539,6 +655,7 @@ export async function writeOwnedImageRow<T extends { id: string; imageData?: str
   ownerId: string,
   row: T,
   scan?: ImageReferenceScan,
+  options?: { onCommitted?: () => void | Promise<void> },
 ): Promise<void> {
   let rowWritten = false;
   let confirmError: unknown;
@@ -592,6 +709,7 @@ export async function writeOwnedImageRow<T extends { id: string; imageData?: str
   });
   if (rowWritten) {
     for (const path of stale) await releaseImageRef(kv, sdk, ownerId, path, scan);
+    await options?.onCommitted?.();
   }
   if (confirmError) throw confirmError;
 }
@@ -617,6 +735,26 @@ export async function retryImageRefReleases(
     try {
       if (release.pin) {
         await unpinImageRef(kv, sdk, release.ownerId, release.imageRef, { scan, attemptId });
+      } else if (release.removeOwnerOnly) {
+        const path = imageRefKey(release.imageRef);
+        await withImageOwnerLock(release.ownerId, () =>
+          withKeyedLock(`imgRef:${path}`, async () => {
+            const releaseKey = imageRefReleaseKey(release.ownerId, path);
+            const currentRelease = await kv.get<ImageRefRelease>(KV.imageRefReleases, releaseKey);
+            if (!currentRelease || (currentRelease.attemptId ?? null) !== attemptId || !currentRelease.removeOwnerOnly) return;
+            const ownerKey = imageRefOwnerKey(release.ownerId);
+            const owner = await kv.get<ImageRefOwner>(KV.imageRefOwners(path), ownerKey);
+            if (
+              owner
+              && currentRelease.ownerToken !== undefined
+              && owner.token === currentRelease.ownerToken
+              && !(await ownerRowReferences(kv, release.ownerId, path))
+            ) {
+              await kv.delete(KV.imageRefOwners(path), ownerKey);
+            }
+            await clearPendingReleaseLocked(kv, release.ownerId, path, attemptId);
+          }),
+        );
       } else if (release.adopted) {
         const path = imageRefKey(release.imageRef);
         await withImageOwnerLock(release.ownerId, () =>

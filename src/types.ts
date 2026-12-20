@@ -163,6 +163,7 @@ export interface ImageRefRelease {
   createdAt: string;
   pin?: boolean;
   adopted?: boolean;
+  removeOwnerOnly?: boolean;
   ownerToken?: string;
   unlinkUnused?: boolean;
   attemptId?: string;

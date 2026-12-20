@@ -448,13 +448,25 @@ export async function indexRecordKeywords(
     idx.add(memoryToObservation(memory), "memory", memory.project)
     count++
     if (vectorEnabled) {
-      vectorJobs.push({
-        id: memory.id,
-        revision: idx.watchRevision(memory.id),
-        sessionId: memory.sessionIds?.[0] ?? "memory",
-        text: observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }),
-        context: { kind: "memory", logId: memory.id },
-      })
+      let revision: SearchIndexRevision | undefined
+      try {
+        const text = observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts })
+        revision = idx.watchRevision(memory.id)
+        vectorJobs.push({
+          id: memory.id,
+          revision,
+          sessionId: memory.sessionIds?.[0] ?? "memory",
+          text,
+          context: { kind: "memory", logId: memory.id },
+        })
+      } catch (err) {
+        revision?.release()
+        logger.warn("Skipping vector job because embedding text failed", {
+          id: memory.id,
+          kind: "memory",
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
     }
   }
   for (const obs of observations) {
@@ -462,13 +474,25 @@ export async function indexRecordKeywords(
     idx.add(obs)
     count++
     if (vectorEnabled) {
-      vectorJobs.push({
-        id: obs.id,
-        revision: idx.watchRevision(obs.id),
-        sessionId: obs.sessionId,
-        text: observationEmbedText(obs),
-        context: { kind: "observation", logId: obs.id },
-      })
+      let revision: SearchIndexRevision | undefined
+      try {
+        const text = observationEmbedText(obs)
+        revision = idx.watchRevision(obs.id)
+        vectorJobs.push({
+          id: obs.id,
+          revision,
+          sessionId: obs.sessionId,
+          text,
+          context: { kind: "observation", logId: obs.id },
+        })
+      } catch (err) {
+        revision?.release()
+        logger.warn("Skipping vector job because embedding text failed", {
+          id: obs.id,
+          kind: "observation",
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
     }
   }
   if (count > 0) scheduleIndexSave()
