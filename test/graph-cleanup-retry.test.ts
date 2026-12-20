@@ -1,10 +1,12 @@
 import { expect, it } from "vitest";
-import { detachForgottenSources, persistGraphDelta } from "../src/functions/graph.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { finishSelectiveForget, observationVersion } from "../src/functions/remember.js";
+import { detachForgottenSources, pendingGraphCleanup, persistGraphDelta } from "../src/functions/graph.js";
 import { persistGraphRecords } from "../src/state/graph-ingestion.js";
 import type { StateKV } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import type { GraphEdge, GraphNode, GraphSnapshot } from "../src/types.js";
-import { mockKV } from "./helpers/mocks.js";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
 
 const proof = {
   sourceObservationIds: ["a"], sourceIdsComplete: true, sourceIdsWitness: '["a"]',
@@ -14,6 +16,32 @@ const node = (id: string): GraphNode => ({ ...proof, id, name: id, type: "concep
 const edge: GraphEdge = {
   ...proof, id: "xy", sourceNodeId: "x", targetNodeId: "y", type: "uses", weight: 1,
 };
+
+it("requires retry for a graph-only merge while a live source is quarantined", async () => {
+  const kv = mockKV() as unknown as StateKV;
+  const sdk = mockSdk({ looseTrigger: true });
+  registerExportImportFunction(sdk as never, kv);
+  const row = { id: "a", sessionId: "s" };
+  await kv.set(KV.sessions, "s", { id: "s", observationCount: 1 });
+  await kv.set(KV.observations("s"), "a", row);
+  await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"], versions: { a: observationVersion(row) } });
+  pendingGraphCleanup.add("s");
+  const exportData = { version: "0.3.0", exportedAt: proof.createdAt, sessions: [], observations: {},
+    summaries: [], memories: [], graphNodes: [node("x")] };
+  const merge = () => sdk.trigger("mem::import", { strategy: "merge", exportData });
+  try {
+    const first = await merge().catch((error: Error) => ({ success: false, error: error.message }));
+    expect(first).toMatchObject({ success: false, error: expect.stringMatching(/retry/i) });
+    expect(await kv.get(KV.graphNodes, "x")).toBeNull();
+    await finishSelectiveForget(kv, "s");
+    expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+    expect(await kv.get(KV.observations("s"), "a")).toEqual(row);
+    expect(await merge()).toMatchObject({ success: true });
+    expect(await kv.get(KV.graphNodes, "x")).toMatchObject({ sourceObservationIds: ["a"] });
+  } finally {
+    pendingGraphCleanup.delete("s");
+  }
+});
 
 it("rebuilds numeric counts for imported types that shadow object properties", async () => {
   const kv = mockKV() as unknown as StateKV;

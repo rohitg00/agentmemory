@@ -169,6 +169,67 @@ describe("raw graph import reconciliation", () => {
     await expectGraph(r, ["mixed"], 0);
   });
 
+  it("retains graph-only citations of a marked orphan when replace supplies its missing session", async () => {
+    const r = await rig();
+    const marker = { sessionId: "s", deleted: true };
+    await r.kv.set(KV.forgottenObservations, "a", marker);
+    expect(await r.call("mem::import", { strategy: "merge", exportData: {
+      ...exported(), observations: { s: [{ id: "a", sessionId: "s" }] },
+    } })).toMatchObject({ success: true });
+    expect(await r.kv.get(KV.sessions, "s")).toBeNull();
+    expect(await r.kv.get(KV.forgottenObservations, "a")).toEqual(marker);
+    const sources = { sourceObservationIds: ["a"] };
+    const result = await r.call("mem::import", { strategy: "replace", exportData: {
+      ...exported([node("x", "X", sources), node("y")], [edge("xy", "x", "y", sources)]),
+      sessions: [{ id: "s", observationCount: 1, title: "Restored" }],
+    } });
+    expect(result.success).toBe(true);
+    expect(await r.kv.get(KV.observations("s"), "a")).toMatchObject({ sessionId: "s" });
+    expect(await r.kv.get(KV.graphNodes, "x")).toMatchObject(sources);
+    expect(await r.kv.get(KV.graphEdges, "xy")).toMatchObject(sources);
+    expect(await r.kv.get(KV.forgottenObservations, "a")).toBeNull();
+    await expectGraph(r, ["x", "y"], 1);
+  });
+
+  it.each(["observation", "session"])("publishes a marked replacement without a late %s lookup", async kind => {
+    const r = await rig();
+    await r.kv.set(KV.sessions, "old", { id: "old" });
+    await r.kv.set(KV.forgottenObservations, "a", { sessionId: "s", deleted: true });
+    let deleted = false;
+    let publishing = false;
+    let lateReads = 0;
+    r.intercept(async (id, payload) => {
+      if (id === "state::delete" && payload.scope === KV.sessions && payload.key === "old") deleted = true;
+      // Summaries follow the session recount, immediately before graph publication.
+      if (id === "state::set" && payload.scope === KV.summaries && payload.key === "s") publishing = deleted;
+      if (id === "state::delete" && payload.scope === KV.forgottenObservations && payload.key === "a") {
+        expect(publishing).toBe(true);
+        publishing = false;
+      }
+      const matches = kind === "session" ? payload.scope === KV.sessions && payload.key === "s"
+        : payload.scope === KV.observations("s") && payload.key === "a";
+      if (publishing && id === "state::get" && matches) {
+        lateReads++;
+        throw Error("late " + kind + " lookup unavailable");
+      }
+    });
+    const sources = { sourceObservationIds: ["a"] };
+    const result = await r.call("mem::import", { strategy: "replace", exportData: {
+      ...exported([node("x", "X", sources)]),
+      sessions: [{ id: "s", observationCount: 1, title: "Restored" }],
+      observations: { s: [{ id: "a", sessionId: "s" }] },
+      summaries: [{ sessionId: "s" }],
+    } });
+    r.intercept();
+    expect(deleted).toBe(true);
+    expect(lateReads).toBe(0);
+    expect(result.success).toBe(true);
+    expect(await r.kv.get(KV.observations("s"), "a")).toMatchObject({ sessionId: "s" });
+    expect(await r.kv.get(KV.graphNodes, "x")).toMatchObject(sources);
+    expect(await r.kv.get(KV.forgottenObservations, "a")).toBeNull();
+    await expectGraph(r, ["x"], 0);
+  });
+
   it.each(["omitted", "empty", "new records"])("replace clears graph history and obsolete derived state with %s", async (kind) => {
     const r = await rig();
     await r.call("mem::import", { exportData: exported([node("old-a"), node("old-b")], [edge("old-e", "old-a", "old-b")]) });

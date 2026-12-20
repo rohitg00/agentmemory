@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { beginGraphWork, persistGraphDelta } from "../src/functions/graph.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
 import { indexObservationSession } from "../src/state/obs-index.js";
 import { KV } from "../src/state/schema.js";
@@ -18,6 +19,33 @@ async function fixture() {
     } });
   return { kv, restore, sdk };
 }
+
+it("accepts matching extraction inputs from a live observation-only import", async () => {
+  const { kv, restore } = await fixture();
+  const timestamp = "2026-03-01T00:00:00Z";
+  const row = { id: "a", title: "Current", timestamp };
+  expect(await restore("merge", { orphan: [row] })).toMatchObject({ success: true });
+  expect(await kv.get(KV.sessions, "orphan")).toBeNull();
+  const input = { ...row, sessionId: "orphan" };
+  expect(await kv.get(KV.observations("orphan"), "a")).toMatchObject(input);
+  const extract = async (source: typeof input) => {
+    const work = beginGraphWork([source]);
+    try {
+      return await persistGraphDelta(kv, [{ id: "x", name: "x", type: "concept", properties: {},
+        createdAt: timestamp, sourceObservationIds: ["a"] }], [], work);
+    } finally {
+      work.finish();
+    }
+  };
+  for (const stale of [{ title: "Old" }, { sessionId: "s" }, { timestamp: "2025-03-01T00:00:00Z" }]) {
+    await expect(extract({ ...input, ...stale })).rejects.toThrow("Graph input was forgotten");
+  }
+  expect(await kv.get(KV.graphNodes, "x")).toBeNull();
+  expect(await extract(input)).toMatchObject({ acceptedNodeCount: 1 });
+  expect(await kv.get(KV.graphNodes, "x")).toMatchObject({ sourceObservationIds: ["a"] });
+  await kv.delete(KV.observations("orphan"), "a");
+  await expect(extract(input)).rejects.toThrow("Graph input was forgotten");
+});
 
 it.each(["index", "restore"])("rejects selective forget when the %s points to a conflicting orphan bucket", async source => {
   const { kv, restore, sdk } = await fixture();
