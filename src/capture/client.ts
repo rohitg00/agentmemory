@@ -1,4 +1,5 @@
-import { appendSpool, drainSpool, parseSentMark, reconcileSent, retainSent, sendOutcome, spoolSummary, type SendOutcome, type SpoolRecord } from "./spool.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { appendSpool, drainInProgress, drainSpool, parseSentMark, reconcileSent, retainSentOutcome, sendOutcome, spoolDir, spoolPolicy, spoolSummary, type Delivery, type SentMark, type SpoolRecord } from "./spool.js";
 import { scrubRecord, stripPrivateData } from "../functions/privacy.js";
 
 export function cleanCapture(value: unknown): unknown {
@@ -12,6 +13,19 @@ export function cleanCapture(value: unknown): unknown {
   return value;
 }
 
+export const RECOVERY_WARNING = "AgentMemory acknowledged the capture but could not save its recovery copy. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.";
+
+export async function retainLiveCapture(url: string, eventId: string, body: Record<string, unknown>, mark: SentMark, dir = spoolDir()): Promise<boolean> {
+  const save = () => retainSentOutcome(url, eventId, body, mark, { dir });
+  let saved = save();
+  if (saved === "failed" && drainInProgress(url, dir)) {
+    // The active drain still owns its claimed bytes. Retry only the local write once it releases them.
+    for (let i = 0; i < 40 && drainInProgress(url, dir); i++) await delay(50);
+    saved = save();
+  }
+  return saved === "retained" || (saved === "skipped" && !spoolPolicy().enabled);
+}
+
 type Response = { status: number; body: unknown };
 export function createCapture(url: string, post: (body: Record<string, unknown>) => Promise<Response>) {
   const pending = new Set<Promise<unknown>>();
@@ -20,17 +34,12 @@ export function createCapture(url: string, post: (body: Record<string, unknown>)
   let stopped = false;
   let error: string | undefined;
 
-  async function send(record: Pick<SpoolRecord, "eventId" | "body">): Promise<SendOutcome> {
+  async function send(record: Pick<SpoolRecord, "eventId" | "body">): Promise<Delivery> {
     const result = await post(record.body);
     const outcome = sendOutcome(result.status, result.body);
-    if (outcome === "delivered" || outcome === "duplicate") {
-      const mark = parseSentMark(result.body);
-      if (mark) {
-        reconcileSent(url, mark.bootId);
-        retainSent(url, record.eventId, record.body, mark);
-      }
-    }
-    return outcome;
+    const mark = outcome === "delivered" || outcome === "duplicate" ? parseSentMark(result.body) : null;
+    if (mark) reconcileSent(url, mark.bootId);
+    return { outcome, mark };
   }
   function track(work: Promise<unknown>) {
     const safe = work.catch(() => { error = "Capture spool is unavailable; check disk space and permissions."; });
@@ -46,7 +55,8 @@ export function createCapture(url: string, post: (body: Record<string, unknown>)
   return {
     enqueue(body: Record<string, unknown> & { eventId: string }) {
       track((async () => {
-        const outcome = await send({ eventId: body.eventId, body });
+        const { outcome, mark } = await send({ eventId: body.eventId, body });
+        if (mark && !(await retainLiveCapture(url, body.eventId, body, mark))) error = RECOVERY_WARNING;
         if (outcome === "retry") {
           const result = appendSpool(url, body.eventId, body, "client-delivery-failed");
           if (!result.spooled) error = "Capture could not be queued; check /agentmemory-status.";
