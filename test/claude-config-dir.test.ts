@@ -1,0 +1,164 @@
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/logger.js", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
+import { registerReplayFunctions } from "../src/functions/replay.js";
+
+type ImportResult = { success: boolean; sessionIds?: string[]; error?: string };
+
+let base: string;
+let home: string;
+let custom: string;
+
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), "am-claude-config-"));
+  home = join(base, "home");
+  custom = join(base, "xdg config", "claude");
+  mkdirSync(home);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(base, { recursive: true, force: true });
+});
+
+function writeTranscript(configDir: string, sessionId: string): void {
+  const dir = join(configDir, "projects", "-work-app");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify({
+    type: "user",
+    uuid: `${sessionId}-1`,
+    sessionId,
+    timestamp: "2026-07-23T10:00:00.000Z",
+    cwd: "/work/app",
+    message: { role: "user", content: [{ type: "text", text: "hello" }] },
+  }) + "\n");
+}
+
+async function importJsonl(payload: { path?: string } = {}): Promise<ImportResult> {
+  const store = new Map<string, Map<string, unknown>>();
+  const kv = {
+    get: async (scope: string, key: string) => store.get(scope)?.get(key) ?? null,
+    set: async (scope: string, key: string, value: unknown) => {
+      if (!store.has(scope)) store.set(scope, new Map());
+      store.get(scope)!.set(key, value);
+      return value;
+    },
+    delete: async (scope: string, key: string) => { store.get(scope)?.delete(key); },
+    list: async (scope: string) => Array.from(store.get(scope)?.values() ?? []),
+  };
+  const functions = new Map<string, (data: unknown) => Promise<ImportResult>>();
+  const sdk = {
+    registerFunction: (id: string, handler: (data: unknown) => Promise<ImportResult>) => functions.set(id, handler),
+    registerTrigger: () => {},
+    trigger: async () => ({ success: true }),
+  };
+  registerReplayFunctions(sdk as never, kv as never);
+  return functions.get("mem::replay::import-jsonl")!(payload);
+}
+
+describe("mem::replay::import-jsonl with CLAUDE_CONFIG_DIR", () => {
+  beforeEach(() => {
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("AGENTMEMORY_IMPORT_ROOT", undefined);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", custom);
+  });
+
+  it("imports from the relocated projects directory by default", async () => {
+    writeTranscript(join(home, ".claude"), "from-home");
+    writeTranscript(custom, "from-custom");
+    expect(await importJsonl()).toMatchObject({ success: true, sessionIds: ["from-custom"] });
+  });
+
+  it("accepts an explicit path inside the relocated projects directory", async () => {
+    writeTranscript(custom, "from-custom");
+    expect(await importJsonl({ path: join(custom, "projects", "-work-app") }))
+      .toMatchObject({ success: true, sessionIds: ["from-custom"] });
+  });
+
+  it("still accepts an explicit path inside ~/.claude/projects", async () => {
+    writeTranscript(join(home, ".claude"), "from-home");
+    expect(await importJsonl({ path: "~/.claude/projects" }))
+      .toMatchObject({ success: true, sessionIds: ["from-home"] });
+  });
+
+  it("keeps the rest of the relocated profile off limits", async () => {
+    writeTranscript(custom, "from-custom");
+    const result = await importJsonl({ path: custom });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("outside the allowed roots");
+  });
+
+  it.each([undefined, "", " \t "])("imports from ~/.claude/projects when the value is %j", async (value) => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", value);
+    writeTranscript(join(home, ".claude"), "from-home");
+    expect(await importJsonl()).toMatchObject({ success: true, sessionIds: ["from-home"] });
+  });
+});
+
+describe("CLI with CLAUDE_CONFIG_DIR", () => {
+  let server: Server;
+  let imports: unknown[];
+
+  beforeEach(async () => {
+    imports = [];
+    server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        if (req.url === "/agentmemory/replay/import-jsonl") imports.push(JSON.parse(body));
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ success: true, imported: 0, discovered: 1001, truncated: true, maxFilesUpperBound: 1000 }));
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  });
+
+  afterEach(() => new Promise<void>((done) => { server.close(() => done()); }));
+
+  function runCli(args: string[], configDir?: string): Promise<string> {
+    return new Promise((done, reject) => {
+      const child = spawn(process.execPath, [resolve("dist/cli.mjs"), ...args], {
+        cwd: base,
+        env: {
+          PATH: process.env.PATH,
+          HOME: home,
+          USERPROFILE: home,
+          TMPDIR: home,
+          III_REST_PORT: String((server.address() as AddressInfo).port),
+          NO_COLOR: "1",
+          CI: "1",
+          ...(configDir && { CLAUDE_CONFIG_DIR: configDir }),
+        },
+        timeout: 30000,
+      });
+      let output = "";
+      child.stdout.on("data", (data) => { output += data; });
+      child.stderr.on("data", (data) => { output += data; });
+      child.on("error", reject);
+      child.on("close", () => done(output));
+    });
+  }
+
+  it("asks the daemon to import the relocated projects directory and names it in the output", async () => {
+    const output = await runCli(["import-jsonl"], custom);
+    expect(imports, output).toEqual([{ path: join(custom, "projects") }]);
+    expect(output).toContain(`Importing JSONL from ${join(custom, "projects")}`);
+    expect(output).not.toContain("~/.claude/projects");
+  }, 30000);
+
+  it("leaves the default directory to the daemon when the variable is unset", async () => {
+    const output = await runCli(["import-jsonl"]);
+    expect(imports, output).toEqual([{}]);
+    expect(output).toContain("Importing JSONL from ~/.claude/projects");
+  }, 30000);
+});

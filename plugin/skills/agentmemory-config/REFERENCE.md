@@ -112,6 +112,7 @@ The source also references 54 names without the `AGENTMEMORY_` prefix, including
 - `ANTHROPIC_MODEL`
 - `AUTO_FORGET_ENABLED`
 - `BM25_WEIGHT`
+- `CLAUDE_CONFIG_DIR`
 - `CLAUDE_MEMORY_BRIDGE`
 - `CLAUDE_MEMORY_LINE_BUDGET`
 - `CLAUDE_PROJECT_PATH`
@@ -207,7 +208,8 @@ Commands:
   import <source>    Import project memories from notes, exports or user messages.
                      Use import --help for formats and --dry-run for a private preview.
   import entire      Import Entire checkpoints from the current repository.
-  import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects)
+  import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects,
+                     or $CLAUDE_CONFIG_DIR/projects when that is set)
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
 

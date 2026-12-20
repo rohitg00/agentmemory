@@ -10667,11 +10667,11 @@
       var r = state.replay;
       if (!expanded && !r.importOpen) return '<div id="replay-import" hidden></div>';
       var html = '<div class="card" id="replay-import"><h3 class="card-title">Import past transcripts</h3>';
-      html += '<p>Enter the path to a file or folder on the machine running agentmemory. Each JSONL transcript in Claude Code format becomes a session. Leave the path blank to use <code>~/.claude/projects</code>.</p>';
+      html += '<p>Enter the path to a file or folder on the machine running agentmemory. Each JSONL transcript in Claude Code format becomes a session. Leave the path blank to use the Claude Code projects folder (<code>~/.claude/projects</code>, or <code>$CLAUDE_CONFIG_DIR/projects</code> when that is set).</p>';
       html += '<div class="toolbar"><input type="text" id="replay-import-path" placeholder="File or folder path" value="' + esc(r.importPath || '') + '" aria-label="Transcript file or folder to import" aria-describedby="replay-import-status">';
       html += '<button type="button" class="btn btn-primary" data-action="replay-import"' + (r.importing ? ' disabled' : '') + '>' + (r.importing ? 'Importing…' : 'Import') + '</button></div>';
       html += '<div id="replay-import-status" role="status">' + (r.importStatus ? '<div class="inline-status' + (r.importStatus.err ? ' err' : ' ok') + '">' + r.importStatus.html + '</div>' : '') + '</div>';
-      html += '<details><summary>Import from a terminal</summary>' + cmdBlock(curlPost('replay/import-jsonl', { path: r.importPath || '~/.claude/projects' })) + '</details>';
+      html += '<details><summary>Import from a terminal</summary>' + cmdBlock(curlPost('replay/import-jsonl', r.importPath ? { path: r.importPath } : {})) + '</details>';
       return html + '</div>';
     }
 
@@ -11022,7 +11022,7 @@
       r.importPath = pathVal;
       r.importing = true;
       r.importOpen = true;
-      r.importStatus = { html: 'Importing ' + esc(pathVal || '~/.claude/projects') + '… large folders can take a minute.' };
+      r.importStatus = { html: 'Importing ' + esc(pathVal || 'the Claude Code projects folder') + '… large folders can take a minute.' };
       renderReplay();
       var res = await api('replay/import-jsonl', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pathVal ? { path: pathVal } : {}), readErrorBody: true });
       r.importing = false;
@@ -11031,7 +11031,7 @@
         var hint = /not found/.test(reason) ? ' Check the path; it is read on the machine agentmemory runs on.' : /\.jsonl/.test(reason) ? ' Point it at one .jsonl file or a folder that contains them.' : '';
         r.importStatus = { err: true, html: 'Import failed: ' + esc(reason.replace(/[.\s]+$/, '')) + '.' + hint };
       } else if (!res.imported) {
-        r.importStatus = { err: true, html: 'No .jsonl transcripts found under ' + esc(pathVal || '~/.claude/projects') + '. Nothing was imported.' };
+        r.importStatus = { err: true, html: 'No .jsonl transcripts found under ' + esc(pathVal || 'the Claude Code projects folder') + '. Nothing was imported.' };
       } else {
         var ids = res.sessionIds || [];
         r.importStatus = { html: 'Imported ' + fmtNum(res.imported) + ' file' + (res.imported === 1 ? '' : 's') + ' with ' + fmtNum(res.observations || 0) + ' observations' + (res.truncated ? ' (stopped at ' + fmtNum(res.maxFiles) + ' files; pass maxFiles to import more)' : '') + '. ' + (ids.length ? 'New sessions: ' + ids.slice(0, 6).map(function(id) { return '<a class="entity-link" href="#replay/' + encodeURIComponent(id) + '">' + esc(shortId(id, 18)) + '</a>'; }).join(' ') + (ids.length > 6 ? ' +' + (ids.length - 6) + ' more' : '') + '. They also appear on Sessions.' : '') };

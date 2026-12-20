@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { resolve, join } from "node:path";
+import { claudeConfigDir } from "../config.js";
 import { allowedFileRoots, confinePath } from "./path-guard.js";
 import { scrubRecord } from "./privacy.js";
 import type { IIIClient } from "iii-sdk";
@@ -341,7 +342,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         }
       | { success: false; error: string; imported?: number; sessionIds?: string[]; observations?: number }
     > => {
-      const defaultRoot = join(homedir(), ".claude", "projects");
+      const defaultRoot = join(claudeConfigDir(), "projects");
+      const transcriptRoots = new Set([defaultRoot, join(homedir(), ".claude", "projects")]);
       const rawPath = data.path || defaultRoot;
       if (typeof rawPath !== "string" || rawPath.length === 0) {
         return { success: false, error: "path must be a non-empty string" };
@@ -356,7 +358,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
       if (await isSymlink(requested)) {
         return { success: false, error: "symlinks are not supported" };
       }
-      const confined = await confinePath(requested, allowedFileRoots([defaultRoot]));
+      const confined = await confinePath(requested, allowedFileRoots([...transcriptRoots]));
       if (!confined.ok) {
         return { success: false, error: confined.error };
       }
