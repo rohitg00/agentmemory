@@ -29,6 +29,17 @@ on:
       - "src/functions/access-tracker.ts"
       - "src/functions/audit.ts"
       - "src/functions/cascade.ts"
+      - "src/functions/consolidat*.ts"
+      - "src/functions/context.ts"
+      - "src/functions/reflect.ts"
+      - "src/functions/skill-extract.ts"
+      - "src/functions/slots.ts"
+      - "src/functions/smart-search.ts"
+      - "src/prompts/consolidation.ts"
+      - "src/prompts/reflect.ts"
+      - "src/prompts/xml.ts"
+      - "src/providers/_fetch.ts"
+      - "src/telemetry/setup.ts"
       - "src/functions/evidence.ts"
       - "src/functions/graph-retrieval.ts"
       - "src/functions/linked-memories.ts"
@@ -66,13 +77,16 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm install --legacy-peer-deps --ignore-scripts --no-audit --no-fund
-      - name: Compare the same questions against the preceding stable tag
-        shell: bash
-        run: |
-          args=()
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then args+=(--full); fi
-          node --import tsx scripts/benchmark-ci.ts "${args[@]}"
+      - name: Check retrieval against the pull request base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node --import tsx scripts/benchmark-ci.ts --base "$BASE_SHA"
+      - name: Compare the full suite against the preceding stable tag
+        if: github.event_name != 'pull_request'
+        run: node --import tsx scripts/benchmark-ci.ts --full
       - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('eval/reports/ci/summary.md') != ''
         id: charts
         with:
           name: retrieval-${{ github.sha }}-${{ github.run_attempt }}
@@ -90,6 +104,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Show charts and paired results
+        if: always() && steps.charts.outcome == 'success'
         env:
           ARTIFACT_URL: ${{ steps.charts.outputs.artifact-url }}
         run: |

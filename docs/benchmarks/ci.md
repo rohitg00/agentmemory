@@ -4,7 +4,7 @@ Open **Actions → Retrieval benchmarks → Summary** for a chart and paired gai
 
 The [workflow](../../.github/workflows/retrieval-benchmarks.yml) tests a proposed merge when it changes retrieval code, benchmark inputs, dependencies or the workflow itself. Published releases and manual runs always run the full comparison. Use **Actions → Retrieval benchmarks → Run workflow** to check a branch outside those paths.
 
-The comparison uses the highest stable `vX.Y.Z` tag reachable from the checkout’s first parent. This excludes the current release and tags introduced only by a proposed branch. The candidate harness loads both revisions’ source with one dependency installation.
+On pull requests the baseline is the exact base commit. Release and manual comparisons use the highest stable `vX.Y.Z` tag reachable from the checkout’s first parent. This excludes the current release and tags introduced only by a proposed branch. The candidate harness loads both revisions’ source with one dependency installation.
 
 ## What the bars mean
 
@@ -15,9 +15,17 @@ A hit requires **every gold source in the top five**. Each query sees only its o
 | Coding Agent Life | 15 | BM25 on the bundled sessions |
 | LoCoMo | 1,534 | BM25 on whole sessions. The 281 multi-hop questions are a subset. Six non-adversarial questions lack complete session references. |
 | HotpotQA | 200 | The registered `mem::search` handler on saved memories with project and agent filtering. Each supplied article is a single memory with its original title. |
-| LongMemEval-S | 470 | BM25 on whole sessions, release and manual runs only. All 500 questions run, with 30 unanswerable cases excluded from coverage. |
+| LongMemEval-S | 50 or 470 | BM25 on whole sessions. PRs use the first eight answerable questions per category in the pinned file, plus the ninth for multi-session and temporal reasoning. Full runs include all 500 questions and exclude 30 unanswerable cases from coverage. |
 
 HotpotQA uses zero-based distractor validation rows 6000 through 6199 in [this revision](https://huggingface.co/datasets/hotpotqa/hotpot_qa/tree/1908d6afbbead072334abe2965f91bd2709910ab/distractor). Source IDs are hashed and sorted before indexing. A fresh in-memory state fixture serves each question. The measurement excludes HTTP, iii transport, vectors, graph expansion and model reranking. Finding the right articles does not establish sentence coverage or answer accuracy.
+
+## Pull request checks
+
+The workflow fails if a gold source retrieved by the base disappears from the first five distinct results for any question in these four workloads. A new gain cannot offset a lost source, even on a question where both builds found only partial evidence. Review the affected question IDs in `lostSources` in each workload’s `paired.json`. The job uploads the comparisons even when this check fails.
+
+The LongMemEval-S table reports sample sizes and exact two-sided McNemar tests for complete evidence, with Bonferroni correction across scored categories. These scores describe retrieval only. Timing and statistical significance do not decide the check.
+
+A separate in-memory fixture exercises smart search, project and agent isolation, context injection and skill ranking after a procedural consolidation pass with a fixed provider response.
 
 ## Matched passage comparison
 
@@ -39,8 +47,8 @@ The **Cited JSON** panel applies the same candidate packer to both HotpotQA rank
 Use Node 24, Git with full history and stable tags, and tar. Run from the repository root after installing dependencies. The public datasets download on first use and are SHA-256 checked. Choose a new output directory for every run.
 
 ```sh
-node --import tsx scripts/benchmark-ci.ts --out eval/reports/pr-check
+node --import tsx scripts/benchmark-ci.ts --base origin/main --out eval/reports/pr-check
 node --import tsx scripts/benchmark-ci.ts --full --out eval/reports/release-check
 ```
 
-Inspect `paired.json` under each workload for gains, regressions and misses. Invalid receipts or incomplete runs fail the workflow. A lower score remains visible for review.
+Inspect `paired.json` under each workload for gains, regressions and misses. Invalid receipts or incomplete runs fail the workflow. The matched passage charts and timing measurements remain available for review.
