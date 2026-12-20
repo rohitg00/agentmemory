@@ -3832,6 +3832,10 @@ export function registerApiTriggers(
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       const result = await sdk.trigger({ function_id: "mem::mesh-receive", payload: req.body || {} });
+      // Older senders advance the checkpoint on any 2xx, ignoring the retry flag.
+      if ((result as { retry?: boolean })?.retry === true && req.headers?.["x-agentmemory-mesh-retry"] !== "1") {
+        return { status_code: 503, body: { error: "Graph sync incomplete. Retry this batch." } };
+      }
       return { status_code: 200, body: result };
     },
   );
