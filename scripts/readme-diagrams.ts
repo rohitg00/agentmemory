@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { ICONS } from "./diagram-icons.js";
 
 export interface DiagramFacts {
@@ -95,14 +96,15 @@ function architecture(f: DiagramFacts): string {
       ${txt(405, y + 38, first, { size: 19, cls: "copy" })}
       ${txt(405, y + 64, second, { size: 19, cls: "copy" })}`;
   });
-  const agents = ["claude", "openai", "cursor", "copilot"];
+  const agents = ["claude-code", "codex", "openclaw", "gemini"];
   const logos = agents.map((name, i) => {
+    const logo = readFileSync(new URL(`../assets/agents/${name}.svg`, import.meta.url)).toString("base64");
     const x = 166 + (i % 2 - Math.floor(i / 2)) * 62;
     const y = 58 + (i % 2 + Math.floor(i / 2)) * 27;
     return `<g transform="translate(${x} ${y})">
       <path d="M-51 5 0 27 51 5V0L0-22-51 0Z" class="rim plate"/>
       <path d="M-51 0 0 22 51 0 0-22Z" class="face plate"/>
-      ${icon(name, -14, -15, 28)}
+      <image x="-14" y="-15" width="28" height="28" href="data:image/svg+xml;base64,${logo}"/>
     </g>`;
   });
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 490" width="760" height="490" role="img" aria-labelledby="title desc">
@@ -377,15 +379,17 @@ ${body}
 }
 
 export function renderReadmeDiagrams(f: DiagramFacts): Record<string, string> {
-  const marks = ["claude", "openai", "opencode", "copilot", "openclaw", "hermes"];
-  const agents = marks.map((name) => [
-    `assets/agents/${name}.svg`,
+  const tiles = [
+    ["copilot", "#6d40dc", 27],
+    ["cursor", "#285778", 26],
+    ["pi", "#c75318", 40],
+    ["orca", "#2176ad", 20],
+  ] as const;
+  const agents = tiles.map(([name, color, size]) => [
+    `assets/agents/${name}-tile.svg`,
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-  <style>
-    .logo{fill:#20201e}.logos{stroke:#20201e;fill:none}
-    @media(prefers-color-scheme:dark){.logo{fill:#faf9f6}.logos{stroke:#faf9f6}}
-  </style>
-  ${icon(name, 4, 4, 32)}
+  <rect width="40" height="40" rx="9" fill="${color}"/>
+  <g fill="#fff">${icon(name, (40 - size) / 2, (40 - size) / 2, size)}</g>
 </svg>\n`,
   ]);
   return {

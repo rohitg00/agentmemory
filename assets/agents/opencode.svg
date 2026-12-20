@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-  <style>
-    .logo{fill:#20201e}.logos{stroke:#20201e;fill:none}
-    @media(prefers-color-scheme:dark){.logo{fill:#faf9f6}.logos{stroke:#faf9f6}}
-  </style>
-  <svg x="4.0" y="4" width="32.0" height="32" viewBox="0 0 24 24"><path d="M16 6H8v12h8V6zm4 16H4V2h16v20z" class="logo" fill-rule="evenodd"/></svg>
-</svg>

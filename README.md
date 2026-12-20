@@ -10,17 +10,42 @@
 </p>
 
 <p align="center">
+  <a href="https://hub.docker.com/r/ghumarerohit/agentmemory"><img src="https://img.shields.io/docker/pulls/ghumarerohit/agentmemory?label=Docker%20Hub%20pulls&amp;logo=docker&amp;color=086dd7" alt="Docker Hub pulls for the AgentMemory server" /></a>
+  <a href="https://hub.docker.com/r/sbx/agentmemory"><img src="https://img.shields.io/docker/pulls/sbx/agentmemory?label=Docker%20SBX%20kit%20pulls&amp;logo=docker&amp;color=086dd7" alt="Docker SBX kit pulls" /></a>
+  <a href="https://github.com/rohitg00/agentmemory/forks"><img src="https://img.shields.io/github/forks/rohitg00/agentmemory?style=flat&amp;label=forks&amp;color=474743" alt="GitHub forks" /></a>
+  <a href="https://npm-stat.com/charts.html?package=%40agentmemory%2Fagentmemory"><img src="https://img.shields.io/npm/dm/@agentmemory/agentmemory?label=downloads&amp;color=e26a0f" alt="Monthly npm downloads" /></a>
   <a href="https://www.agent-memory.dev/docs/quickstart"><img src="https://img.shields.io/npm/v/@agentmemory/agentmemory?label=npm&amp;color=e26a0f" alt="npm version" /></a>
+  <a href="https://skills.sh/rohitg00/agentmemory"><img src="https://skills.sh/b/rohitg00/agentmemory?style=flat" alt="Installs on skills.sh" /></a>
   <a href="https://github.com/rohitg00/agentmemory/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/rohitg00/agentmemory/ci.yml?label=tests" alt="Tests" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-474743" alt="Apache 2.0" /></a>
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
+  <a href="https://trendshift.io/repositories/25123"><img src="https://trendshift.io/api/badge/repositories/25123" alt="GitHub Trending recognition for AgentMemory from Trendshift" height="44" /></a>
+  <a href="https://trendshift.io/repositories/25123"><img src="https://trendshift.io/api/badge/trendshift/repositories/25123/weekly?language=TypeScript" alt="Trendshift’s #1 TypeScript repository of the week" height="44" /></a>
+  <a href="https://www.producthunt.com/posts/agentmemory"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1144164&amp;theme=dark&amp;period=daily" /><img src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1144164&amp;theme=light&amp;period=daily" alt="Product Hunt’s #2 Product of the Day, May 16, 2026" height="44" /></picture></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> ·
   <a href="#connect-your-agent">Agents</a> ·
+  <a href="https://www.agent-memory.dev/demo.mp4">Demo</a> ·
   <a href="#architecture">Architecture</a> ·
+  <a href="#build-with-agentmemory">SDKs</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="https://www.agent-memory.dev/docs">Documentation</a>
+</p>
+
+<p align="center">
+  <strong>First in six local retrieval comparisons across HotpotQA and LoCoMo</strong><br/>
+  With 400 tokens, AgentMemory retrieved every supporting sentence for <strong>175 of 200</strong> HotpotQA questions.<br/>
+  <a href="#benchmarks">Compare systems</a> ·
+  <a href="https://www.agent-memory.dev/benchmarks#retrieval">Explore the benchmarks</a> ·
+  <a href="docs/benchmarks/2026-12-15-retrieval.md">Read the methodology</a>
+</p>
+
+<p align="center">
+  <a href="https://gist.github.com/rohitg00/2067ab416f7bbe447c1977edaaa681e2"><img src="https://img.shields.io/badge/LLM%20Wiki%20v2-Design%20notes-e26a0f?style=flat" alt="LLM Wiki v2 design notes" /></a><br/>
+  <a href="https://www.agent-memory.dev/research/llm-wiki-v2">How AgentMemory applies LLM Wiki v2 when two decisions conflict</a>
 </p>
 
 <a id="install"></a>
@@ -54,7 +79,8 @@ Look for the idempotency key **and** the reason for it. Open `http://localhost:3
 
 - **macOS and Linux** need `curl`, a POSIX shell and `tar` for runtime setup.
 - **Windows** supports native setup and WSL2. See the [Windows guide](https://www.agent-memory.dev/docs/guides/windows).
-- **Containers** can run the [self-hosted image](deploy/README.md#prebuilt-image) or an isolated [Docker Sandbox](https://www.agent-memory.dev/docs/guides/sandboxes).
+- **Docker Hub** offers a [standalone server image](https://hub.docker.com/r/ghumarerohit/agentmemory). Follow the [self-hosting guide](deploy/README.md#prebuilt-image) to persist memories on a volume.
+- **Docker Sandboxes** can run Claude Code or Codex with the [sbx/agentmemory kit](https://hub.docker.com/r/sbx/agentmemory). Use the [sandbox commands](docs/getting-started.md#docker-sandboxes) or the [sandbox guide](https://www.agent-memory.dev/docs/guides/sandboxes).
 - **From source**, follow the [build instructions](docs/getting-started.md#from-source) to try changes ahead of npm.
 - **Installing through an agent?** Give it the [installation runbook](INSTALL_FOR_AGENTS.md).
 
@@ -93,22 +119,91 @@ If the record is missing, check that both clients use the same server, project a
 
 ## Connect your agent
 
-Choose a setup guide. **MCP** lets an agent save and search on request. For **automatic capture**, enable the hooks or native plugin your client supports.
+**MCP** lets an agent save and search on request. For **automatic capture**, enable the hooks or native plugin your client supports.
+
+<p align="center">
+  <a href="https://chatgpt.com/plugins/plugins_6ac50a1b89948191906ff15c72357972"><img src="https://img.shields.io/badge/Open%20in-ChatGPT-0d876b?style=flat" alt="Open in ChatGPT to view the Codex skills" /></a>
+  <a href="https://clawhub.ai/rohitg00/plugins/agentmemory"><img src="https://img.shields.io/badge/OpenClaw-ClawHub-c73c3c?style=flat" alt="OpenClaw plugin on ClawHub" /></a>
+  <a href="https://hermes-agent.nousresearch.com/marketplace/agentmemory"><img src="https://img.shields.io/badge/Hermes-Marketplace-b87416?style=flat" alt="Hermes Marketplace listing" /></a>
+  <a href="https://orca.dev/plugins/rohitg00/agentmemory"><img src="https://img.shields.io/badge/Orca-Plugins-595cce?style=flat" alt="Orca plugin directory" /></a>
+</p>
+
+The ChatGPT listing installs Codex skills. [Connect Codex to the server](docs/plugins/codex-local.md#official-listing) for memory tools. OpenClaw, Hermes and Orca each have their own plugin.
 
 <table>
 <tr>
-  <td width="285" align="center"><a href="https://www.agent-memory.dev/docs/integrations/claude-code"><img src="assets/agents/claude.svg" width="30" height="30" alt="" /><br/>Claude Code</a></td>
-  <td width="285" align="center"><a href="https://www.agent-memory.dev/docs/integrations/codex"><img src="assets/agents/openai.svg" width="30" height="30" alt="" /><br/>Codex</a></td>
-  <td width="285" align="center"><a href="https://www.agent-memory.dev/docs/integrations/opencode"><img src="assets/agents/opencode.svg" width="30" height="30" alt="" /><br/>OpenCode</a></td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/claude-code"><img src="assets/agents/claude-code.svg" width="32" height="32" alt="" /><br/><strong>Claude Code</strong></a><br/>
+    <sub>Plugin, hooks, MCP</sub>
+  </td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/codex"><img src="assets/agents/codex.svg" width="32" height="32" alt="" /><br/><strong>Codex</strong></a><br/>
+    <sub>Plugin, hooks, MCP</sub>
+  </td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/opencode"><img src="https://raw.githubusercontent.com/anomalyco/opencode/e8bbb6282464d2c1fa76e0fed95ea75821613a8a/packages/desktop/apps/desktop/assets/icon-dev/128x128.png" width="32" height="32" alt="" /><br/><strong>OpenCode</strong></a><br/>
+    <sub>Capture plugin, MCP</sub>
+  </td>
 </tr>
 <tr>
-  <td width="285" align="center"><a href="https://www.agent-memory.dev/docs/integrations/copilot-cli"><img src="assets/agents/copilot.svg" width="30" height="30" alt="" /><br/>Copilot CLI</a></td>
-  <td width="285" align="center"><a href="https://www.agent-memory.dev/docs/integrations/openclaw"><img src="assets/agents/openclaw.svg" width="30" height="30" alt="" /><br/>OpenClaw</a></td>
-  <td width="285" align="center"><a href="https://www.agent-memory.dev/docs/integrations/hermes"><img src="assets/agents/hermes.svg" width="30" height="30" alt="" /><br/>Hermes</a></td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/copilot-cli"><img src="assets/agents/copilot-tile.svg" width="32" height="32" alt="" /><br/><strong>Copilot CLI</strong></a><br/>
+    <sub>Plugin, skills, MCP</sub>
+  </td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/openclaw"><img src="assets/agents/openclaw.svg" width="32" height="32" alt="" /><br/><strong>OpenClaw</strong></a><br/>
+    <sub>Native plugin, skills</sub>
+  </td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/hermes"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/89d051cef4283d8006fb52186e751282c05f9d42/apps/desktop/public/hermes.png" width="32" height="32" alt="" /><br/><strong>Hermes</strong></a><br/>
+    <sub>Memory provider, skills</sub>
+  </td>
+</tr>
+<tr>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/cursor"><img src="assets/agents/cursor-tile.svg" width="32" height="32" alt="" /><br/><strong>Cursor</strong></a><br/>
+    <sub>Plugin, hooks, MCP</sub>
+  </td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/gemini-cli"><img src="assets/agents/gemini.svg" width="32" height="32" alt="" /><br/><strong>Gemini CLI</strong></a><br/>
+    <sub>Legacy extension, MCP</sub>
+  </td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/pi"><img src="assets/agents/pi-tile.svg" width="32" height="32" alt="" /><br/><strong>Pi</strong></a><br/>
+    <sub>Extension, skills</sub>
+  </td>
+</tr>
+<tr>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/devin"><img src="website/public/devin.png" width="32" height="32" alt="" /><br/><strong>Devin</strong></a><br/>
+    <sub>Hooks, MCP</sub>
+  </td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/orca"><img src="assets/agents/orca-tile.svg" width="32" height="32" alt="" /><br/><strong>Orca</strong></a><br/>
+    <sub>Panel, MCP</sub>
+  </td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/rex"><img src="website/public/rex.png" width="32" height="32" alt="" /><br/><strong>Rex</strong></a><br/>
+    <sub>Terminal plugin</sub>
+  </td>
+</tr>
+<tr>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/docs/integrations/antigravity"><img src="assets/agents/antigravity.svg" width="32" height="32" alt="" /><br/><strong>Antigravity</strong></a><br/>
+    <sub>Hooks, MCP</sub>
+  </td>
+  <td width="285" align="center">
+    <a href="docs/dsh.md"><img src="assets/agents/deepseek.svg" width="32" height="32" alt="" /><br/><strong>DeepSeek Harness</strong></a><br/>
+    <sub>Hooks, MCP</sub>
+  </td>
+  <td width="285" align="center">
+    <a href="https://www.agent-memory.dev/agents/kiro"><img src="assets/agents/kiro.svg" width="32" height="32" alt="" /><br/><strong>Kiro</strong></a><br/>
+    <sub>MCP</sub>
+  </td>
 </tr>
 </table>
 
-[Cursor](https://www.agent-memory.dev/docs/integrations/cursor) · [Pi](https://www.agent-memory.dev/docs/integrations/pi) · [Gemini CLI](https://www.agent-memory.dev/docs/integrations/gemini-cli) · [All connectors](https://www.agent-memory.dev/docs/connectors)
+[Browse all 60+ client guides](https://www.agent-memory.dev/agents) · [Compare capture modes](https://www.agent-memory.dev/docs/guides/capture-modes) · [Connector commands](https://www.agent-memory.dev/docs/connectors)
 
 <a id="cursor"></a>
 <a id="orca-plugin"></a>
@@ -131,9 +226,15 @@ agentmemory connect opencode
 
 The connector sets up MCP. Install the [OpenCode capture plugin](plugin/opencode/README.md) separately to record supported events. Start a new session and check **Sessions** in the viewer.
 
-- [Grok Build](https://www.agent-memory.dev/docs/integrations/grok-build), [Antigravity](https://www.agent-memory.dev/docs/integrations/antigravity), [Devin](https://www.agent-memory.dev/docs/integrations/devin) and [Kimi Code](https://www.agent-memory.dev/docs/integrations/kimi-code)
-- [Oh My Pi](https://www.agent-memory.dev/docs/integrations/omp), [DeepSeek Harness](docs/dsh.md), [Orca](https://www.agent-memory.dev/docs/integrations/orca) and [Rex](https://www.agent-memory.dev/docs/integrations/rex)
-- [Compare capture modes](https://www.agent-memory.dev/docs/guides/capture-modes) · [Plugin commands and config paths](docs/agent-setup.md) · [Terminal plugins](docs/plugins/terminal.md)
+| Integration | Setup guides |
+| --- | --- |
+| Plugins and hooks | [Grok Build](https://www.agent-memory.dev/docs/integrations/grok-build), [Oh My Pi](https://www.agent-memory.dev/docs/integrations/omp), [Droid](https://www.agent-memory.dev/agents/droid) |
+| Terminal extensions | [Kimi Code](https://www.agent-memory.dev/docs/integrations/kimi-code), [Qwen Code](https://www.agent-memory.dev/agents/qwen), [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui) |
+| Desktop and terminal MCP | [Claude Desktop](https://www.agent-memory.dev/agents/claude-desktop), [Warp](https://www.agent-memory.dev/agents/warp), [Goose](https://www.agent-memory.dev/agents/goose), [Amazon Q Developer](https://www.agent-memory.dev/agents/amazon-q-developer) |
+| Editor MCP | [VS Code](https://www.agent-memory.dev/agents/vs-code), [Zed](https://www.agent-memory.dev/agents/zed), [Cline](https://www.agent-memory.dev/agents/cline), [Continue](https://www.agent-memory.dev/agents/continue), [Roo Code](https://www.agent-memory.dev/agents/roo-code), [Kilo Code](https://www.agent-memory.dev/agents/kilo-code) |
+| REST | [OpenHuman](https://www.agent-memory.dev/agents/openhuman), [Aider](https://www.agent-memory.dev/agents/aider), [Custom clients](docs/api.md) |
+
+Use one setup per client to avoid duplicate events. Check [plugin commands and config paths](docs/agent-setup.md), [terminal plugins](docs/plugins/terminal.md) or the [machine-readable catalog](https://www.agent-memory.dev/agents.json).
 
 </details>
 
@@ -279,6 +380,22 @@ The first request downloads the model. Subsequent embedding inference runs local
 </details>
 
 <a id="programmatic-access"></a>
+
+## Build with AgentMemory
+
+AgentMemory runs a TypeScript worker on the [iii engine](docs/architecture.md). Use the **iii SDKs** to call the same memory functions from your own workers.
+
+<p align="center">
+  <a href="src/index.ts"><img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat&amp;logo=typescript&amp;logoColor=white" alt="TypeScript worker" /></a>
+  <a href="examples/workers/python/record.py"><img src="https://img.shields.io/badge/Python-356b99?style=flat&amp;logo=python&amp;logoColor=ffda4d" alt="Python worker" /></a>
+  <a href="examples/workers/go/main.go"><img src="https://img.shields.io/badge/Go-007d9c?style=flat&amp;logo=go&amp;logoColor=white" alt="Go worker" /></a>
+  <a href="examples/workers/rust/src/main.rs"><img src="https://img.shields.io/badge/Rust-b24a24?style=flat&amp;logo=rust&amp;logoColor=white" alt="Rust worker" /></a>
+</p>
+
+[Run the cross-language example](examples/workers/). Python saves a decision, Go finds it after a restart, and Rust reads the full note. The workers share a project and pass only the memory ID between readers.
+
+For any other language, use [REST with JSON](docs/api.md) or an [MCP client](docs/mcp.md). Give remote workers [scoped workspace credentials](docs/workspaces.md#provision-a-client).
+
 <a id="api"></a>
 
 <details>
@@ -330,14 +447,104 @@ See the [generated REST reference](plugin/skills/agentmemory-rest-api/REFERENCE.
 
 ## Benchmarks
 
-How often did the retrieved text include **every required piece of evidence**? These local runs measured retrieval before an answer model saw the results.
+**How often did a search return all the evidence needed to answer a question?** A hit required every supporting sentence on HotpotQA or every required conversation turn on LoCoMo.
 
-| 400 tokens | AgentMemory | Mem0 |
+At **400 tokens**, AgentMemory covered **175 of 200** HotpotQA questions and **978 of 1,531** LoCoMo questions. That’s 30 and 64 more than Mem0, respectively. At 1,200 tokens the HotpotQA gap narrowed to one question.
+
+<table>
+<thead>
+  <tr>
+    <th rowspan="2" align="left">System</th>
+    <th colspan="2">400 tokens</th>
+    <th colspan="2">Top 5 results</th>
+    <th colspan="2">1,200 tokens</th>
+  </tr>
+  <tr>
+    <th>HotpotQA</th><th>LoCoMo</th>
+    <th>HotpotQA</th><th>LoCoMo</th>
+    <th>HotpotQA</th><th>LoCoMo</th>
+  </tr>
+</thead>
+<tbody>
+  <tr>
+    <td><strong>AgentMemory 0.9.37</strong></td>
+    <td align="right"><strong>87.5%</strong></td><td align="right"><strong>63.88%</strong></td>
+    <td align="right"><strong>94%</strong></td><td align="right"><strong>56.11%</strong></td>
+    <td align="right"><strong>96.5%</strong></td><td align="right"><strong>74%</strong></td>
+  </tr>
+  <tr>
+    <td>Mem0</td>
+    <td align="right">72.5%</td><td align="right">59.7%</td>
+    <td align="right">85%</td><td align="right">53.69%</td>
+    <td align="right">96%</td><td align="right">70.61%</td>
+  </tr>
+  <tr>
+    <td>Supermemory Local</td>
+    <td align="right">66.5%</td><td align="right">55.52%</td>
+    <td align="right">76%</td><td align="right">44.42%</td>
+    <td align="right">91%</td><td align="right">67.6%</td>
+  </tr>
+  <tr>
+    <td>LangGraph</td>
+    <td align="right">69%</td><td align="right">54.41%</td>
+    <td align="right">79%</td><td align="right">43.83%</td>
+    <td align="right">94%</td><td align="right">68.91%</td>
+  </tr>
+  <tr>
+    <td>Hindsight</td>
+    <td align="right">39.5%</td><td align="right">36.25%</td>
+    <td align="right">61%</td><td align="right">22.86%</td>
+    <td align="right">91.5%</td><td align="right">62.18%</td>
+  </tr>
+  <tr>
+    <td>SQLite FTS5</td>
+    <td align="right">55.5%</td><td align="right">50.16%</td>
+    <td align="right">73.5%</td><td align="right">42.78%</td>
+    <td align="right">91.5%</td><td align="right">61.33%</td>
+  </tr>
+  <tr>
+    <td>AgentMemory 0.9.36</td>
+    <td align="right">59%</td><td align="right">57.54%</td>
+    <td align="right">71.5%</td><td align="right">49.51%</td>
+    <td align="right">90%</td><td align="right">69.63%</td>
+  </tr>
+</tbody>
+</table>
+
+We tested the 0.9.37 candidate and 0.9.36 locally on December 15, 2026 against archived local runs from December 12. These samples informed development. The scores measure retrieval before an answer model sees the text.
+
+[Explore the interactive results](https://www.agent-memory.dev/benchmarks#retrieval) · [Download the counts](website/public/retrieval-0.9.37.json) · [Inspect the configurations](website/public/comparison-runs.json) · [Reproduce the comparison](docs/benchmarks/2026-12-15-retrieval.md#reproduce-the-comparison)
+
+<details>
+<summary><strong>How do these results compare with grep, smaller models and other benchmarks?</strong></summary>
+
+In an earlier LongMemEval-S test, we searched the same session history with AgentMemory’s keyword index and a grep baseline. We scored the 470 answerable questions and allowed each search to return five sessions.
+
+| LongMemEval-S | AgentMemory BM25 | grep |
 | --- | ---: | ---: |
-| HotpotQA | **87.5%** | 72.5% |
-| LoCoMo | **63.88%** | 59.7% |
+| All required sessions | **398/470** | 339/470 |
+| At least one relevant session | **452/470** | 417/470 |
 
-We tested the AgentMemory 0.9.37 candidate on December 15, 2026 and compared it with archived Mem0 runs from December 12. These samples informed development. [Compare all systems, cutoffs and limitations](docs/retrieval-results.md).
+In a separate [450-question HotpotQA study](docs/retrieval-results.md#hotpotqa-with-200-tokens-of-evidence), 200 tokens held all supporting sentences for 369 questions. Both readers still missed 93 of those. This is why we report retrieval and answer accuracy separately.
+
+[LongMemEval-S methodology](docs/benchmarks/2026-10-28-retrieval-evaluation.md) · [Smaller readers and API costs](docs/retrieval-results.md#smaller-readers-and-api-costs) · [Explore eight benchmark suites](https://www.agent-memory.dev/benchmarks#suites)
+
+</details>
+
+<details>
+<summary><strong>How does AgentMemory fit alongside project instructions and other memory tools?</strong></summary>
+
+Keep lasting project rules in `CLAUDE.md` or `AGENTS.md`. Use AgentMemory for decisions, failed attempts and session history you want to find again across agents.
+
+| Task | Start with |
+| --- | --- |
+| Set a build command or coding convention for every session | A checked-in instructions file |
+| Recall why a change was made and inspect the original session | [AgentMemory search and replay](docs/viewer.md#session-replay) |
+| Compare memory APIs, graph stores and agent plugins | [Side-by-side comparison](docs/retrieval-results.md#choosing-a-memory-system) |
+
+[Compare individual systems](https://www.agent-memory.dev/vs) · [Compare built-in agent memory](docs/retrieval-results.md#vs-built-in-agent-memory)
+
+</details>
 
 <a id="whats-new-in-0938"></a>
 <a id="development"></a>
