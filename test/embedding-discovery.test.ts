@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  setEmbeddingProvider, setVectorIndex, vectorIndexAddBatchGuarded, vectorIndexAddGuarded,
+  setEmbeddingProvider, setIndexPersistence, setVectorIndex, vectorIndexAddBatchGuarded, vectorIndexAddGuarded,
 } from "../src/functions/search.js";
+import { registerRememberFunction } from "../src/functions/remember.js";
 import { createEmbeddingProvider } from "../src/providers/embedding/index.js";
 import { IndexPersistence } from "../src/state/index-persistence.js";
+import { KV } from "../src/state/schema.js";
 import { VectorIndex } from "../src/state/vector-index.js";
-import { mockKV } from "./helpers/mocks.js";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
 
 const model = "acme/custom-embed";
 const active: IndexPersistence[] = [];
@@ -31,6 +33,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const persistence of active.splice(0)) persistence.stop();
   setVectorIndex(null);
+  setIndexPersistence(null);
   setEmbeddingProvider(null);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -96,6 +99,74 @@ describe("embedding width discovery", () => {
     expect(recovered.vector?.size).toBe(3);
     expect(recovered.vector?.validateDimensions(1024).mismatches).toEqual([]);
     expect(endpoint).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([1024, 768])("keeps offline deletions out of the recovered %i-dimensional index", async (width) => {
+    const endpoint = mockEndpoint(1024);
+    const store = mockKV();
+    const kv = {
+      ...store, listGroups: async () => [],
+      listKeys: async (scope: string) => [...(store.store.get(scope)?.keys() ?? [])],
+    };
+    const sdk = mockSdk({ looseTrigger: true });
+    registerRememberFunction(sdk as never, kv as never);
+    const boot = async () => {
+      const provider = await createEmbeddingProvider();
+      const vector = provider ? new VectorIndex() : null;
+      const persistence = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+      active.push(persistence);
+      setEmbeddingProvider(provider);
+      setVectorIndex(vector);
+      setIndexPersistence(persistence);
+      const loaded = await persistence.load();
+      await persistence.prepareBackfill(loaded);
+      if (loaded.vector?.size) {
+        expect(loaded.vector.validateDimensions(provider!.dimensions).mismatches).toEqual([]);
+        expect(loaded.vector.has("mem_saved")).toBe(false);
+        vector!.restoreFrom(loaded.vector);
+      }
+      await persistence.replayPendingLog(provider?.dimensions);
+      return { vector, persistence };
+    };
+
+    const first = await boot();
+    const survivors = width === 1024 ? ["mem_keep"] : [];
+    for (const id of [...survivors, "mem_saved", "mem_pending"]) {
+      await kv.set(KV.memories, id, { id, title: id, content: id });
+      first.vector!.add(id, "memory", new Float32Array(1024).fill(0.125));
+      if (id === "mem_saved") await first.persistence.save();
+    }
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    endpoint.mockRejectedValueOnce(new Error("offline"));
+    const offline = await boot();
+    expect(offline.vector).toBeNull();
+    for (const memoryId of ["mem_saved", "mem_pending"]) {
+      expect(await sdk.trigger("mem::forget", { memoryId })).toMatchObject({ success: true, deleted: 1 });
+      expect(await kv.get(KV.memories, memoryId)).toBeNull();
+    }
+    offline.persistence.stop();
+    expect(endpoint).toHaveBeenCalledTimes(2);
+    endpoint.mockRestore();
+    const online = mockEndpoint(width);
+    const recovered = await boot();
+    expect([...recovered.vector!.entries()].map(([id]) => id)).toEqual(survivors);
+    await recovered.persistence.save();
+    recovered.persistence.stop();
+    expect([...(await boot()).vector!.entries()].map(([id]) => id)).toEqual(survivors);
+    expect(online).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not accumulate tombstones in a keyword-only store without vector history", async () => {
+    const kv = { ...mockKV(), listKeys: vi.fn(async () => []) };
+    const offline = new IndexPersistence(kv as never, null);
+    expect(kv.listKeys).not.toHaveBeenCalled();
+    offline.removeWhileDisabled("mem_first");
+    offline.removeWhileDisabled("mem_second");
+    await offline.save();
+    expect(kv.listKeys).toHaveBeenCalledTimes(2);
+    expect(await kv.list(KV.vectorPendingLog)).toEqual([]);
   });
 
   it.each(["openai", "openrouter"])("keeps the %s guard pinned after discovery", async (name) => {

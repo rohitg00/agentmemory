@@ -163,7 +163,8 @@ export async function rankMemoryIds(
 
 export function vectorIndexRemove(id: string): void {
   getSearchIndex().invalidateRevision(id);
-  vectorIndex?.remove(id);
+  if (vectorIndex) vectorIndex.remove(id);
+  else indexPersistence?.removeWhileDisabled?.(id);
 }
 
 // Persistence sync hook. Without this, index removals only live in
@@ -173,6 +174,7 @@ export function vectorIndexRemove(id: string): void {
 // until then so unit tests that exercise the delete paths in
 // isolation don't need to wire persistence.
 type IndexPersistenceHook = {
+  removeWhileDisabled?: (id: string) => void;
   scheduleSave: () => void;
   save: () => Promise<void>;
   status?: () => IndexPersistenceStatus;
