@@ -582,6 +582,7 @@ export interface GraphRetrievalIndexControl {
   updatedAt: string;
   pending?: { kind: "node" | "edge" | "history"; id: string };
   batchPending?: boolean;
+  snapshotStale?: boolean;
   error?: string;
 }
 

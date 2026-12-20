@@ -26,7 +26,13 @@ export function Faq() {
                 <summary><span>{f.q}</span></summary>
                 <p>
                   {f.a}
-                  {f.guide && <a className={s.guide} href={f.guide.href}>{f.guide.label} <span aria-hidden="true">↗</span></a>}
+                  {f.guides && (
+                    <span className={s.guides}>
+                      {f.guides.map(({ label, href }) => (
+                        <a key={href} className={s.guide} href={href}>{label} <span aria-hidden="true">↗</span></a>
+                      ))}
+                    </span>
+                  )}
                 </p>
               </details>
             ))}

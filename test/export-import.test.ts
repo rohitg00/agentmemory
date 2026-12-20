@@ -174,6 +174,33 @@ describe("Export/Import Functions", () => {
     }
   });
 
+  it("checks the entire file batch against the isolated worker before writing, leaving restores unchanged", async () => {
+    vi.stubEnv("AGENT_ID", "owner");
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    try {
+      const owned = { ...testMemory, id: "mem_owned", agentId: "owner", project: "shop" };
+      const other = { ...owned, id: "mem_other", agentId: "other" };
+      const batch = (memories: Memory[]) => ({
+        strategy: "skip",
+        exportData: { version: VERSION, exportedAt: owned.createdAt, sessions: [], observations: {}, summaries: [], memories },
+      });
+      const write = vi.spyOn(kv, "set");
+      for (const wrong of [other, testMemory]) {
+        expect(await sdk.trigger("mem::import", { ...batch([owned, wrong]), fileImport: true }))
+          .toEqual({ success: false, error: "import_agent_mismatch" });
+      }
+      expect(write).not.toHaveBeenCalled();
+      expect(getSearchIndex().has(owned.id)).toBe(false);
+      expect(await sdk.trigger("mem::import", { ...batch([owned]), fileImport: true })).toMatchObject({ success: true, memories: 1 });
+      expect(await sdk.trigger("mem::import", batch([other]))).toMatchObject({ success: true, memories: 1 });
+      const index = getSearchIndex();
+      expect(index.search("tokens", 5, "memory", index.scopeFilter("shop", "owner"))).toMatchObject([{ obsId: owned.id }]);
+      expect(await kv.get(KV.memories, other.id)).toMatchObject({ agentId: "other" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("import with merge strategy adds data", async () => {
     const exportData: ExportData = {
       version: "0.3.0",

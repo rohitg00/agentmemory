@@ -54,6 +54,7 @@ import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
 import { describeGraphNode } from "../functions/graph-node.js";
+import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { COMPACT_SCOPES, type GraphCompactScope } from "../functions/graph.js";
 import { getGraphCompactBootStatus } from "../functions/graph-compact-boot.js";
 import { getGraphIndexMigrationStatus } from "../state/graph-index-migration.js";
@@ -694,6 +695,7 @@ export function registerApiTriggers(
           embeddingProvider,
           embeddingHint: embeddingOptInHint(),
           supportsImportEmbeddingCheck: true,
+          isolatedImportAgentId: isAgentScopeIsolated() ? getAgentId() : null,
           flags,
         },
       };
@@ -2210,6 +2212,7 @@ export function registerApiTriggers(
         exportData: unknown;
         strategy?: "merge" | "replace" | "skip";
         expectedEmbeddingProvider?: string;
+        fileImport?: boolean;
       }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
@@ -2221,9 +2224,16 @@ export function registerApiTriggers(
       if (expectedEmbeddingProvider !== undefined && typeof expectedEmbeddingProvider !== "string") {
         return { status_code: 400, body: { error: "expectedEmbeddingProvider must be a string" } };
       }
+      const fileImport = req.body.fileImport;
+      if (fileImport !== undefined && typeof fileImport !== "boolean") {
+        return { status_code: 400, body: { error: "fileImport must be a boolean" } };
+      }
       const result = await sdk.trigger({
         function_id: "mem::import",
-        payload: { exportData: req.body.exportData, strategy: req.body.strategy, expectedEmbeddingProvider },
+        payload: {
+          exportData: req.body.exportData, strategy: req.body.strategy, expectedEmbeddingProvider,
+          ...(fileImport === true && { fileImport: true }),
+        },
       });
       return { status_code: 200, body: result };
     },
@@ -2353,16 +2363,7 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::graph-query",
-    async (
-      req: HttpRequest<{
-        startNodeId?: string;
-        nodeType?: string;
-        maxDepth?: number;
-        query?: string;
-        limit?: number;
-        offset?: number;
-      }>,
-    ): Promise<Response> => {
+    async (req: HttpRequest<IndexedGraphQuery>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       // Whitelist payload fields explicitly; AGENTS.md security rule:
@@ -2374,6 +2375,7 @@ export function registerApiTriggers(
         query: req.body?.query,
         limit: req.body?.limit,
         offset: req.body?.offset,
+        ...(typeof req.body?.overview === "boolean" ? { overview: req.body.overview } : {}),
       };
       try {
         const result = await sdk.trigger({ function_id: "mem::graph-query", payload });

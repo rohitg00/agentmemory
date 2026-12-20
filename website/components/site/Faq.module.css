@@ -38,6 +38,8 @@
 .questions details[open] summary::after { transform: translateY(3px) rotate(225deg); }
 .questions p { padding: 0 1.5rem 16px 0; font-size: var(--t-14); color: var(--ink-2); }
 
+.guides { display: flex; flex-wrap: wrap; column-gap: var(--s-5); }
+
 .guide {
   display: flex;
   align-items: center;

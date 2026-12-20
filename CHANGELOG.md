@@ -8,10 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Upgrade notes
 
-- When `--port` or `--instance` switches servers, `agentmemory status` and Entire imports no longer forward a credential from another URL. If you use explicit credentials, set `AGENTMEMORY_URL` to the local server and supply its matching `AGENTMEMORY_SECRET`. Status now reports an unknown embedding mode when the server does not provide one (#2014).
+- When `--port` or `--instance` switches servers, `agentmemory status` and imports no longer forward a credential from another URL. If you use explicit credentials, set `AGENTMEMORY_URL` to the local server and supply its matching `AGENTMEMORY_SECRET`. Status now reports an unknown embedding mode when the server does not provide one (#2014).
 
 ### Added
 
+- `agentmemory import <source> <file>` brings notes, user messages and memory exports into a project. Preview filtered text offline with `--dry-run`, then save selected records. Repeated file imports skip identical text within that project and agent scope. The website includes a source picker and copyable examples. See the [file import guide](https://github.com/rohitg00/agentmemory/blob/main/docs/import.md).
 - `agentmemory import entire` saves selected Entire checkpoints as project memories on a local server. Preview with `--dry-run --json`, then choose a checkpoint by ID or import up to 50 at once. Use `--require-on-device` to restrict indexing during import to keyword search or local embeddings. Repeated imports skip IDs already saved in the same project. A global installation also provides `entire agentmemory`. See the [Entire import guide](https://github.com/rohitg00/agentmemory/blob/main/integrations/entire/README.md) (#2014).
 
 ## [0.9.38] — 2026-12-19

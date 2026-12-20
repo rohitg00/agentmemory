@@ -23,6 +23,7 @@ export const src = {
   recall: `${REPO_URL}/blob/main/docs/recall.md`,
   entire: `${REPO_URL}/tree/main/integrations/entire`,
   imports: `${REPO_URL}#import-history`,
+  importGuide: `${REPO_URL}/blob/main/docs/import.md`,
   tokens: `${REPO_URL}/blob/main/benchmark/REAL-EMBEDDINGS.md`,
   agentLife: `${REPO_URL}/blob/main/docs/benchmarks/2026-05-20-coding-agent-life-v1.md`,
   gate: `${REPO_URL}/tree/main/scripts/release-gate`,
@@ -37,6 +38,50 @@ export const src = {
   dataset: "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
   wiki: "https://gist.github.com/rohitg00/2067ab416f7bbe447c1977edaaa681e2",
 };
+
+type ImportExample = { source: string; name: string; file: string; hint?: string };
+
+export function importPreview({ source, file }: ImportExample) {
+  return `agentmemory import ${source} ${file} --project acme-api --dry-run --json`;
+}
+
+export const IMPORT_FILES: { group: string; examples: ImportExample[] }[] = [
+  {
+    group: "Memory exports",
+    examples: [
+      { source: "json", name: "JSON", file: "memories.json", hint: "Use a memory object or a list of records with a memory, text or content field." },
+      { source: "jsonl", name: "JSON Lines (JSONL)", file: "memories.jsonl", hint: "Use one memory record per line. For a conversation, select the agent that recorded it." },
+      { source: "csv", name: "CSV", file: "memories.csv", hint: "Check the header for a column such as memory, fact, text or content." },
+      { source: "agentmemory", name: "AgentMemory", file: "backup.json", hint: "Copy current memory text into this project. To restore a backup, use the import API." },
+    ],
+  },
+  {
+    group: "Notes",
+    examples: [
+      { source: "markdown", name: "Markdown", file: "MEMORY.md", hint: "Choose one notes file. You can also use a registered agent ID with .md, .mdc or .txt files." },
+      { source: "text", name: "Plain text", file: "notes.txt", hint: "Review your notes and remove any private details that the filter misses." },
+    ],
+  },
+  {
+    group: "Conversations",
+    examples: [
+      { source: "codex", name: "Codex CLI", file: "rollout.jsonl" },
+      { source: "claude-code", name: "Claude Code", file: "session.jsonl" },
+      { source: "copilot", name: "Copilot CLI", file: "events.jsonl" },
+      { source: "cursor", name: "Cursor", file: "transcript.jsonl" },
+      { source: "antigravity", name: "Antigravity", file: "session.jsonl" },
+      { source: "gemini", name: "Gemini CLI", file: "session.json" },
+      { source: "chatgpt", name: "ChatGPT", file: "conversations.json" },
+      { source: "claude", name: "Claude", file: "conversations.json" },
+      { source: "opencode", name: "OpenCode", file: "session.json" },
+      { source: "continue", name: "Continue", file: "session.json" },
+      { source: "cline", name: "Cline", file: "ui_messages.json" },
+      { source: "pi", name: "Pi", file: "session.jsonl" },
+      { source: "openclaw", name: "OpenClaw", file: "session.jsonl" },
+      { source: "messages", name: "Messages", file: "messages.json" },
+    ],
+  },
+];
 
 export const NAV = [
   { label: "Agents", href: "/agents" },
@@ -309,8 +354,11 @@ export const FAQ = [
   },
   {
     q: "Can I import history from another agent?",
-    a: "Connecting an agent leaves its old chats where they are. For Claude Code, start the local server and choose Import past transcripts in Replay. If Entire recorded the work, use the source build to preview its checkpoints and save selected ones in Memories. For other formats, review the export and save individual decisions with memory_save.",
-    guide: { label: "Import Entire checkpoints", href: src.entire },
+    a: "Yes. Connecting an agent leaves its past chats in place. With a source build, preview a local file using agentmemory import json memories.json --dry-run. You can also bring in notes, your messages from supported conversations or Entire checkpoints. Review the filtered text before saving. For Claude Code session playback, use Import past transcripts in Replay.",
+    guides: [
+      { label: "File import guide", href: src.importGuide },
+      { label: "Entire checkpoints", href: src.entire },
+    ],
   },
   {
     q: "When does data leave my computer?",

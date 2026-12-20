@@ -1,7 +1,7 @@
 "use client";
 
-import { useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
-import { INSTALL_CMD, src } from "@/lib/site";
+import { Fragment, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { IMPORT_FILES, importPreview, INSTALL_CMD, src } from "@/lib/site";
 import { CopyButton } from "./client";
 import s from "./UseCases.module.css";
 
@@ -288,33 +288,62 @@ function WhyScene() {
 const TRANSCRIPT_IMPORT = INSTALL_CMD + " import-jsonl";
 const CHECKPOINT_PREVIEW = "agentmemory import entire --dry-run";
 
+const FILE_EXAMPLES = IMPORT_FILES.flatMap(({ examples }) => examples);
+
+function Command({ text }: { text: string }) {
+  return text.split(" ").map((token, index) => (
+    <Fragment key={index}>{index > 0 && " "}<span className={s.token}>{token}</span></Fragment>
+  ));
+}
+
 function ImportScene() {
+  const [example, setExample] = useState(FILE_EXAMPLES[0]);
+  const command = importPreview(example);
   return (
     <div className={s.importGrid}>
-      <Win title="Claude Code · Session Replay">
-        <L i={0}><span className={s.ccPrompt}>$</span> {TRANSCRIPT_IMPORT}</L>
+      <Win title="Local file · Project memories" className={s.fileImport}>
         <div>
-          <L i={1} className={s.muted}>reading ~/.claude/projects</L>
-          <L i={2} className={s.ccOut}>✓ -acme-api/3f1c….jsonl</L>
-          <L i={3} className={s.ccOut}>✓ -acme-api/9b07….jsonl</L>
+          <label htmlFor="uc-import-source" className={s.phase}>Import source</label>
+          <div className={s.sourcePicker}>
+            <select
+              id="uc-import-source"
+              value={example.source}
+              onChange={(e) => setExample(FILE_EXAMPLES.find(({ source }) => source === e.target.value) ?? FILE_EXAMPLES[0])}
+            >
+              {IMPORT_FILES.map(({ group, examples }) => (
+                <optgroup label={group} key={group}>
+                  {examples.map(({ source, name }) => <option key={source} value={source}>{name}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          </div>
         </div>
+        <div aria-live="polite" aria-atomic="true">
+          <code className={s.preview} key={example.source}><Command text={command} /></code>
+          <p className={s.hint}>
+            {example.hint ?? "Preview your messages only. Check for old questions or requests you no longer want in memory."}
+          </p>
+        </div>
+        <div className={s.importActions}>
+          <a href={src.importGuide}>Source build guide</a>
+          <CopyButton key={example.source} text={command} label="Copy file preview command" className={s.copy}
+            labels={{ idle: "Copy preview", done: "Copied" }} />
+        </div>
+      </Win>
+      <Win title="Entire · Project memories">
+        <L i={0}><span className={s.ccPrompt}>$</span> <Command text={CHECKPOINT_PREVIEW} /></L>
+        <div className={s.importActions}>
+          <a href={src.entire}>Checkpoint guide</a>
+          <CopyButton text={CHECKPOINT_PREVIEW} label="Copy Entire preview command" className={s.copy}
+            labels={{ idle: "Copy preview", done: "Copied" }} />
+        </div>
+      </Win>
+      <Win title="Claude Code · Session Replay">
+        <L i={1}><span className={s.ccPrompt}>$</span> <Command text={TRANSCRIPT_IMPORT} /></L>
         <div className={s.importActions}>
           <span>Start the local server first.</span>
           <CopyButton text={TRANSCRIPT_IMPORT} label="Copy Claude Code import command" className={s.copy}
             labels={{ idle: "Copy command", done: "Copied" }} />
-        </div>
-      </Win>
-      <Win title="Entire · Project memories">
-        <L i={0}><span className={s.ccPrompt}>$</span> {CHECKPOINT_PREVIEW}</L>
-        <div>
-          <L i={1}>Refresh tokens before expiry</L>
-          <L i={2} className={s.muted}>Entire checkpoint a1b2c3d4e5f6</L>
-          <L i={3} className={s.hookLine}>Preview only. Nothing saved.</L>
-        </div>
-        <div className={s.importActions}>
-          <a href={src.entire}>Source build guide</a>
-          <CopyButton text={CHECKPOINT_PREVIEW} label="Copy Entire preview command" className={s.copy}
-            labels={{ idle: "Copy preview", done: "Copied" }} />
         </div>
       </Win>
     </div>
@@ -368,7 +397,7 @@ const CASES: UseCase[] = [
   {
     id: "import",
     title: "Import history",
-    why: "Replay Claude Code sessions or save decisions from Entire checkpoints in Memories.",
+    why: "Preview notes, conversations or memory exports with a source build. Replace the example file and project with yours.",
     scene: () => <ImportScene />,
   },
 ];
@@ -452,8 +481,9 @@ export function UseCases() {
         </div>
         {CASES[active].id === "import" ? (
           <p className={s.importHelp}>
-            Have an AgentMemory backup or another provider’s export?{" "}
-            <a href={src.imports}>Check supported formats</a>
+            Review the filtered text before removing <code>--dry-run</code> to save.
+            File imports skip duplicates within each project and agent scope. Add <code>--require-on-device</code> for local indexing.{" "}
+            <a href={src.imports}>Compare import options</a>
           </p>
         ) : (
           <p className={`mono ${s.note}`}>These sessions use sample data. Adapt the prompts to your project.</p>

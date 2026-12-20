@@ -1,5 +1,5 @@
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
-import { queryGraphIndex } from "./graph-index-query.js";
+import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import type {
@@ -107,7 +107,7 @@ function buildSnapshotFromArrays(
   edges: GraphEdge[],
 ): GraphSnapshot {
   const liveNodes = nodes.filter((n) => !n.stale);
-  const liveEdges = edges.filter((e) => !e.stale);
+  const liveEdges = edges.filter((e) => !e.stale && e.isLatest !== false);
   // Build the global degree map once so we can both rank by it AND
   // snapshot the per-top-node values into topDegrees for synchronous
   // re-sort after incremental edge writes.
@@ -228,19 +228,6 @@ async function applyDegreeDelta(
     }
   }
   return next;
-}
-
-function snapshotPushEdgeIfBothInTop(
-  snap: GraphSnapshot,
-  edge: GraphEdge,
-): void {
-  const topIds = new Set(snap.topNodes.map((n) => n.id));
-  if (topIds.has(edge.sourceNodeId) && topIds.has(edge.targetNodeId)) {
-    // Dedupe in case the same edge gets pushed twice.
-    if (!snap.topEdges.find((e) => e.id === edge.id)) {
-      snap.topEdges.push(edge);
-    }
-  }
 }
 
 export const MAX_GRAPH_SOURCE_OBSERVATIONS = 32;
@@ -470,6 +457,7 @@ export async function persistGraphDelta(
     // changing the counts; track that separately so the snapshot still persists.
     let snapMutated = false;
     const newEdgesForTopCheck: GraphEdge[] = [];
+    const known = new Set(snap.topNodes.map(n => n.id));
     // When a freshly-minted node merges into an existing row via the name
     // index, edges in the same batch still reference the fresh id. Remap edge
     // endpoints to the persisted ids so edges never dangle and re-runs hit the
@@ -513,6 +501,7 @@ export async function persistGraphDelta(
         snap.stats.nodesByType[node.type] =
           (snap.stats.nodesByType[node.type] ?? 0) + 1;
         newNodeCount += 1;
+        known.add(node.id);
         if (snap.topNodes.length < SNAPSHOT_TOP_NODES) {
           // Degree 0 still beats an empty slot — sit at the tail
           // until edges arrive and promote.
@@ -567,11 +556,18 @@ export async function persistGraphDelta(
       }
     }
 
-    // Push newly-added edges into snapshot.topEdges if both
-    // endpoints are in the top-N (post-degree-delta). Done after
-    // all degree updates so the topIds set is stable.
-    for (const edge of newEdgesForTopCheck) {
-      snapshotPushEdgeIfBothInTop(snap, edge);
+    if (newEdgesForTopCheck.length) {
+      const ids = new Set(snap.topNodes.map(n => n.id));
+      const topEdges = new Map<string, GraphEdge>();
+      for (const edge of [...snap.topEdges, ...newEdgesForTopCheck]) {
+        if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) topEdges.set(edge.id, edge);
+      }
+      // Existing nodes entering the ranking can have links predating this batch.
+      const promoted = [...ids].filter(id => !known.has(id));
+      if (promoted.length && !await backfillPromotedEdges(kv, ids, promoted, topEdges).catch(() => false)) {
+        snap.sampleIncomplete = true;
+      }
+      snap.topEdges = [...topEdges.values()];
     }
 
     if (newNodeCount > 0 || newEdgeCount > 0 || snapMutated) {
@@ -806,14 +802,7 @@ export function registerGraphFunction(
   );
 
   sdk.registerFunction("mem::graph-query",
-    async (data: {
-      startNodeId?: string;
-      nodeType?: string;
-      maxDepth?: number;
-      query?: string;
-      limit?: number;
-      offset?: number;
-    }): Promise<GraphQueryResult> => {
+    async (data: IndexedGraphQuery): Promise<GraphQueryResult> => {
       return queryGraphIndex(state, data);
     },
   );
@@ -888,7 +877,7 @@ export function registerGraphFunction(
           }
 
           const liveNodes = nodes.filter((n) => !n.stale);
-          const liveEdges = edges.filter((e) => !e.stale);
+          const liveEdges = edges.filter((e) => !e.stale && e.isLatest !== false);
           const degree = new Map<string, number>();
           for (const e of liveEdges) {
             degree.set(e.sourceNodeId, (degree.get(e.sourceNodeId) ?? 0) + 1);

@@ -92,7 +92,7 @@ describe("the graph in the viewer", () => {
   const state = { graph: { rev: 1, nodeMap, hidden: {}, showUnlinked: false, selectedId: "" } };
   const graph = load<Record<string, (n: Row, max?: number) => unknown>>(["truncate", "graphNodeList", "graphFileNameCounts", "graphNodeLabel", "graphTypeVisible", "graphNodeVisible", "graphNodeDrawn"], {
     state,
-    graphLocalDegrees: () => ({ "/a/web/cart.ts": 1 }),
+    graphDegree: (id: string) => id === "/a/web/cart.ts" ? 1 : 0,
   });
 
   it("adds the folder to a file name that several files share", () => {

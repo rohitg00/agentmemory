@@ -4903,6 +4903,9 @@
                   "maxDepth": {},
                   "nodeType": {},
                   "offset": {},
+                  "overview": {
+                    "type": "boolean"
+                  },
                   "query": {},
                   "startNodeId": {}
                 },
@@ -5233,6 +5236,9 @@
                   },
                   "exportData": {
                     "type": "object"
+                  },
+                  "fileImport": {
+                    "type": "boolean"
                   },
                   "strategy": {}
                 },

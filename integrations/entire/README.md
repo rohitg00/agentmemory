@@ -56,6 +56,8 @@ A global npm install of a build containing this integration puts `entire-agentme
 entire agentmemory --dry-run
 ```
 
+For notes, provider exports or messages from a conversation, use the [file import guide](../../docs/import.md).
+
 ## What gets saved
 
 AgentMemory uses the checkpoint summary's intent, outcome and notes about the repository, workflow and code when available. It includes repository-relative paths for touched files. A matching `Entire-Checkpoint` footer in the Git history reachable from `HEAD` adds the commit subject and SHA.
