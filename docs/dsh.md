@@ -43,8 +43,10 @@ End active sessions before switching daemons, then restart Harness. New captures
 
 If you lower `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES`, an existing capture can reuse its own space during replay. While the queue exceeds the new budget, Harness warns and drops new offline captures. The old recovery copy may be the only surviving record after a crash. Waiting offline cannot confirm that the daemon saved it.
 
-Reconnect to the original daemon and run `agentmemory capture --drain`. After the save interval, run the command again to release confirmed copies. For queues tied to a specific URL, you can also leave Harness running and connected through its next automatic drain. If the daemon restarts, those queues replay with the original event IDs for deduplication. Older shared queues release copies only when the original daemon confirms them.
+Reconnect to the original daemon and run `agentmemory capture --drain`. Wait for the full recovery window before running the command again. To find that window, run `agentmemory capture --json` and add one second for rounding to `server.capture.durability.durableAfterMs` (in milliseconds). For example, if the daemon reports 3,500 ms, wait five seconds. With new captures paused, repeat the drain until the queue shows zero waiting and the `retained for recovery` line disappears.
 
-If you need offline capacity before reconnecting, raise the limit and restart Harness. Leave room for the protected copy and the new captures.
+For queues tied to a specific URL, you can also leave Harness running and connected through its next automatic drain. If the daemon restarts, those queues replay with the original event IDs for deduplication. Older shared queues release copies only when the original daemon confirms them. If that daemon is gone, verify the intended destination before migrating the queue.
+
+If you need offline capacity before reconnecting, raise the limit and restart Harness. Leave room for the protected copy and the new captures. Finish recovery before downgrading. Older clients ignore protected files and omit them from their byte counts. Use an updated client to finish recovery if you already downgraded.
 
 Ask the agent to save a distinct test fact and recall it in a new session. With hooks enabled, also confirm the session and prompt appear in the AgentMemory viewer. Successful MCP calls alone do not verify automatic capture.

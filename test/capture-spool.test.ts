@@ -477,6 +477,9 @@ describe("capture spool retention until durable", () => {
       const mark = { bootId: BOOT_A, durableAfterMs: 60_000 };
       const result = await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy });
       expect(result.delivered).toBe(2);
+      // A downgraded writer treats every segment it recognizes as evictable.
+      const legacy = sentFiles().filter(file => /\.sent-[A-Za-z0-9]{8,64}-\d+\.jsonl$/.test(file));
+      expect(legacy.flatMap(file => lines(join(dir, file))).map(r => r.eventId)).toEqual(["ordinary"]);
       expect(reconcileSent(URL, BOOT_A, { dir, policy, now: now + 59_999 }).released).toBe(0);
       const append = (id: string, kb: number) =>
         appendSpool(URL, id, body(id, { pad: "x".repeat(kb * 1024) }), "offline", { dir, policy: large });

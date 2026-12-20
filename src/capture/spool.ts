@@ -138,7 +138,7 @@ const ORPHAN_CLAIM_MS = 120_000;
 const LOCK_WAIT_MS = 500;
 const IMAGE_PLACEHOLDER = "[image dropped from capture spool]";
 const BOOT_ID_RE = /^[A-Za-z0-9]{8,64}$/;
-const SENT_FILE_RE = /^([A-Za-z0-9]{8,64})-(\d+)\.jsonl$/;
+const SENT_FILE_RE = /^([A-Za-z0-9]{8,64})-(\d+)(?:\.held)?\.jsonl$/;
 const SENT_BUCKET_MS = 1000;
 // Cover the maximum one-hour state flush interval plus its safety margin.
 const MAX_DURABLE_AFTER_MS = 61 * 60_000;
@@ -489,6 +489,7 @@ function heldBytes(paths: SpoolPaths): number {
 function evictSent(paths: SpoolPaths, need: number, maxRecordBytes: number): void {
   const files: string[] = [];
   for (const seg of listSent(paths).sort((a, b) => a.dueAt - b.dueAt)) {
+    if (seg.file.endsWith(".held.jsonl")) continue;
     // A later writer can have a larger limit. Only a matching boot can release a held copy.
     try {
       const lines = readFileSync(seg.file, "utf-8").split("\n");
@@ -552,11 +553,10 @@ function saveRecoveryCopy(
   if (!policy.enabled || !BOOT_ID_RE.test(mark.bootId)) return "skipped";
   try {
     ensureDir(paths.dir);
-    // Stagger deadlines so held and evictable copies never share a file. Older
-    // clients still recognize both as ordinary boot ID and timestamp filenames.
-    const offset = copy.record.reason === "held" ? SENT_BUCKET_MS / 2 : 0;
-    const dueAt = Math.ceil((now + mark.durableAfterMs - offset) / SENT_BUCKET_MS) * SENT_BUCKET_MS + offset;
-    const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}.jsonl`);
+    const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
+    // Older writers evict any segment they recognize, without inspecting the rows.
+    const suffix = copy.record.reason === "held" ? ".held.jsonl" : ".jsonl";
+    const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}${suffix}`);
     const full = JSON.stringify({ ...copy.record, bootId: mark.bootId }) + "\n";
     return withLock(paths.lock, (locked) => {
       if (!locked || (replacement && !replacement.valid())) return "failed";

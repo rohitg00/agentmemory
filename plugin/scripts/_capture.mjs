@@ -312,82 +312,6 @@ function hookAuthHeaders(endpoint) {
 	return h;
 }
 //#endregion
-//#region src/capture/event-id.ts
-const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
-const HOST_ID_FIELDS = [
-	"event_id",
-	"eventId",
-	"tool_use_id",
-	"toolUseId",
-	"tool_call_id",
-	"toolCallId",
-	"call_id",
-	"callId",
-	...PROMPT_ID_FIELDS,
-	"message_id",
-	"messageId"
-];
-const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
-const HOST_TIME_FIELDS = [
-	"timestamp",
-	"ts",
-	"created_at",
-	"createdAt",
-	"event_time"
-];
-function stableStringify(value) {
-	if (value === void 0) return "null";
-	if (value === null || typeof value !== "object") {
-		const encoded = JSON.stringify(value);
-		return encoded === void 0 ? "null" : encoded;
-	}
-	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-	const obj = value;
-	return `{${Object.keys(obj).filter((k) => obj[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
-}
-function hostScalar(host, fields) {
-	for (const field of fields) {
-		const v = host[field];
-		if (typeof v === "string" && v.trim()) return v.trim();
-		if (typeof v === "number" && Number.isFinite(v)) return String(v);
-	}
-}
-function digest(parts) {
-	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
-}
-function promptText(host) {
-	const prompt = host["prompt"] ?? host["userPrompt"];
-	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
-}
-function hasHostIdentity(host) {
-	const source = host && typeof host === "object" ? host : {};
-	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
-}
-function deriveEventId(hookType, sessionId, host, content) {
-	const source = host && typeof host === "object" ? host : {};
-	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
-	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
-	if (hostId) return `evh_${digest([
-		"host",
-		sessionId,
-		hookType,
-		hostId
-	])}`;
-	if (promptId) return `evm_${digest([
-		"prompt",
-		sessionId,
-		promptId,
-		promptText(source)
-	])}`;
-	return `evc_${digest([
-		"content",
-		sessionId,
-		hookType,
-		hostScalar(source, HOST_TIME_FIELDS) ?? "",
-		stableStringify(content)
-	])}`;
-}
-//#endregion
 //#region src/functions/privacy.ts
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
 function redactPrivateBlocks(input) {
@@ -501,7 +425,7 @@ const ORPHAN_CLAIM_MS = 12e4;
 const LOCK_WAIT_MS = 500;
 const IMAGE_PLACEHOLDER = "[image dropped from capture spool]";
 const BOOT_ID_RE = /^[A-Za-z0-9]{8,64}$/;
-const SENT_FILE_RE = /^([A-Za-z0-9]{8,64})-(\d+)\.jsonl$/;
+const SENT_FILE_RE = /^([A-Za-z0-9]{8,64})-(\d+)(?:\.held)?\.jsonl$/;
 const SENT_BUCKET_MS = 1e3;
 const MAX_DURABLE_AFTER_MS = 61 * 6e4;
 function emptyStats() {
@@ -841,6 +765,7 @@ function heldBytes(paths) {
 function evictSent(paths, need, maxRecordBytes) {
 	const files = [];
 	for (const seg of listSent(paths).sort((a, b) => a.dueAt - b.dueAt)) {
+		if (seg.file.endsWith(".held.jsonl")) continue;
 		try {
 			if (readFileSync(seg.file, "utf-8").split("\n").some((line) => line && (Buffer.byteLength(line) + 1 > maxRecordBytes || JSON.parse(line).reason === "held"))) continue;
 		} catch {
@@ -889,9 +814,9 @@ function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 	if (!policy.enabled || !BOOT_ID_RE.test(mark.bootId)) return "skipped";
 	try {
 		ensureDir(paths.dir);
-		const offset = copy.record.reason === "held" ? SENT_BUCKET_MS / 2 : 0;
-		const dueAt = Math.ceil((now + mark.durableAfterMs - offset) / SENT_BUCKET_MS) * SENT_BUCKET_MS + offset;
-		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}.jsonl`);
+		const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
+		const suffix = copy.record.reason === "held" ? ".held.jsonl" : ".jsonl";
+		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}${suffix}`);
 		const full = JSON.stringify({
 			...copy.record,
 			bootId: mark.bootId
@@ -925,9 +850,6 @@ function retainSentOutcome(url, eventId, body, mark, options = {}) {
 	} catch {
 		return "failed";
 	}
-}
-function retainSent(url, eventId, body, mark, options = {}) {
-	return retainSentOutcome(url, eventId, body, mark, options) === "retained";
 }
 function reconcileSent(url, bootId, options = {}) {
 	const result = {
@@ -1188,6 +1110,85 @@ async function drainSpool(url, send, options = {}) {
 	}
 }
 //#endregion
+//#region src/capture/client.ts
+const RECOVERY_WARNING = "AgentMemory acknowledged the capture but could not save its recovery copy. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.";
+//#endregion
+//#region src/capture/event-id.ts
+const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
+const HOST_ID_FIELDS = [
+	"event_id",
+	"eventId",
+	"tool_use_id",
+	"toolUseId",
+	"tool_call_id",
+	"toolCallId",
+	"call_id",
+	"callId",
+	...PROMPT_ID_FIELDS,
+	"message_id",
+	"messageId"
+];
+const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
+const HOST_TIME_FIELDS = [
+	"timestamp",
+	"ts",
+	"created_at",
+	"createdAt",
+	"event_time"
+];
+function stableStringify(value) {
+	if (value === void 0) return "null";
+	if (value === null || typeof value !== "object") {
+		const encoded = JSON.stringify(value);
+		return encoded === void 0 ? "null" : encoded;
+	}
+	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+	const obj = value;
+	return `{${Object.keys(obj).filter((k) => obj[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
+}
+function hostScalar(host, fields) {
+	for (const field of fields) {
+		const v = host[field];
+		if (typeof v === "string" && v.trim()) return v.trim();
+		if (typeof v === "number" && Number.isFinite(v)) return String(v);
+	}
+}
+function digest(parts) {
+	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+}
+function promptText(host) {
+	const prompt = host["prompt"] ?? host["userPrompt"];
+	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
+}
+function hasHostIdentity(host) {
+	const source = host && typeof host === "object" ? host : {};
+	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
+}
+function deriveEventId(hookType, sessionId, host, content) {
+	const source = host && typeof host === "object" ? host : {};
+	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
+	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
+	if (hostId) return `evh_${digest([
+		"host",
+		sessionId,
+		hookType,
+		hostId
+	])}`;
+	if (promptId) return `evm_${digest([
+		"prompt",
+		sessionId,
+		promptId,
+		promptText(source)
+	])}`;
+	return `evc_${digest([
+		"content",
+		sessionId,
+		hookType,
+		hostScalar(source, HOST_TIME_FIELDS) ?? "",
+		stableStringify(content)
+	])}`;
+}
+//#endregion
 //#region src/hooks/_capture.ts
 const ENDPOINT = resolveHookEndpoint();
 const REST_URL = ENDPOINT.url;
@@ -1232,9 +1233,18 @@ async function post(body, timeoutMs) {
 		status: res.status
 	};
 }
-function keepUntilDurable(eventId, body, mark) {
-	const { requeued } = reconcileSent(REST_URL, mark.bootId);
-	retainSent(REST_URL, eventId, body, mark);
+let warnedRecovery = false;
+function keepUntilDurable(eventId, body, mark, deadline) {
+	const policy = spoolPolicy();
+	if (!policy.enabled) return 0;
+	const { requeued } = reconcileSent(REST_URL, mark.bootId, { policy });
+	const save = () => retainSentOutcome(REST_URL, eventId, body, mark, { policy });
+	let saved = save();
+	if (saved === "failed" && Date.now() < deadline) saved = save();
+	if (saved !== "retained" && !warnedRecovery) {
+		warnedRecovery = true;
+		process.stderr.write(`[agentmemory] ${RECOVERY_WARNING}\n`);
+	}
 	return requeued;
 }
 function startDrainChild() {
@@ -1261,19 +1271,19 @@ async function captureObservation(body, timeoutMs) {
 		...body,
 		eventId
 	};
-	let reason;
+	const queue = (reason) => appendSpool(REST_URL, eventId, payload, reason).spooled ? "spooled" : "dropped";
+	const deadline = Date.now() + timeoutMs;
+	let result;
 	try {
-		const { outcome, mark, status } = await post(payload, timeoutMs);
-		if (outcome !== "retry") {
-			if ((mark ? keepUntilDurable(eventId, payload, mark) : 0) > 0 || spoolReadDirs().some((dir) => spoolHasRecords(REST_URL, dir))) startDrainChild();
-			return outcome;
-		}
-		reason = status >= 500 ? "server-error" : `http-${status}`;
+		result = await post(payload, timeoutMs);
 	} catch (err) {
 		const name = err instanceof Error ? err.name : "";
-		reason = name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable";
+		return queue(name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable");
 	}
-	return appendSpool(REST_URL, eventId, payload, reason).spooled ? "spooled" : "dropped";
+	const { outcome, mark, status } = result;
+	if (outcome === "retry") return queue(status >= 500 ? "server-error" : `http-${status}`);
+	if ((mark ? keepUntilDurable(eventId, payload, mark, deadline) : 0) > 0 || spoolReadDirs().some((dir) => spoolHasRecords(REST_URL, dir))) startDrainChild();
+	return outcome;
 }
 function isDrainChild() {
 	return process.env[DRAIN_CHILD_ENV] === "1";
