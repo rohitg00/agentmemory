@@ -1,35 +1,61 @@
 name: CI
 
-# `paths-ignore` keeps doc-only / website / README / CHANGELOG churn from
-# burning runner minutes. Source / config / workflow changes always run.
-# `workflow_dispatch` gives a manual re-run button for flake debugging.
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "README.md"
-      - "CHANGELOG.md"
-      - "AGENTS.md"
-      - "ROADMAP.md"
-      - "website/**"
-      - "docs/**"
-      - "assets/**"
-      - "deploy/**/README.md"
-      - "**/*.md"
-      - "**/*.mdx"
+    paths: &inputs
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/publish.yml"
+      - ".github/workflows/release-gate.yml"
+      - ".github/workflows/retrieval-benchmarks.yml"
+      - ".github/workflows/website.yml"
+      - "src/**"
+      - "test/**"
+      - "__mocks__/**"
+      - "bin/**"
+      - "packages/**"
+      - "plugin/**"
+      - "integrations/**"
+      - "!integrations/**/README*.md"
+      - "scripts/**"
+      - "!scripts/release-gate/**"
+      - "scripts/release-gate/command.mjs"
+      - "scripts/release-gate/http-proxy.mjs"
+      - "scripts/release-gate/openclaw.mjs"
+      - "scripts/release-gate/recovery.mjs"
+      - "scripts/release-gate/startup.mjs"
+      # Additional programs and fixtures read by the root Vitest suite.
+      - "benchmark/*.ts"
+      - "benchmark/lib/**"
+      - "benchmark/capture-costs-budgets.json"
+      - "examples/workers/python/record.py"
+      - "examples/workers/go/go.mod"
+      - "examples/workers/rust/Cargo.toml"
+      - "eval/runner/**"
+      - "eval/data/**"
+      - "docs/benchmarks/receipts/**"
+      - "deploy/Dockerfile"
+      - "deploy/runtime/**"
+      - "deploy/coolify/docker-compose.yml"
+      - "docker-compose.yml"
+      - "package*.json"
+      - ".npmrc"
+      - ".env.example"
+      - "tsconfig*.json"
+      - "tsdown.config.*"
+      - "vitest.config.*"
+      - ".*-plugin/**"
+      - "*-extension.json"
+      - "orca-catalog.json"
+      - "website/public/openapi.json"
+      - "website/public/comparison-runs.json"
+      - "website/scripts/*-meta.mjs"
+      - "website/lib/bench.ts"
+      - "website/lib/releases.ts"
+      - "website/lib/github-stats.mjs"
   pull_request:
     branches: [main]
-    paths-ignore:
-      - "README.md"
-      - "CHANGELOG.md"
-      - "AGENTS.md"
-      - "ROADMAP.md"
-      - "website/**"
-      - "docs/**"
-      - "assets/**"
-      - "deploy/**/README.md"
-      - "**/*.md"
-      - "**/*.mdx"
+    paths: *inputs
   workflow_dispatch:
 
 # Cancel in-flight PR runs when a force-push lands. Keep push runs to
@@ -51,8 +77,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        node-version: [20, 22, 24, 26]
+        # PRs cover each supported Node version and each OS. Main and
+        # manual runs also exercise every Linux and macOS combination.
+        node-version: ${{ fromJSON(github.event_name == 'pull_request' && '[22]' || '[20,22,24,26]') }}
         include:
+          - os: ubuntu-latest
+            node-version: 20
+          - os: ubuntu-latest
+            node-version: 26
           - os: windows-latest
             node-version: 24
     steps:
@@ -69,13 +101,13 @@ jobs:
       # on 24/26 only. A single lenient `npm install` resolves and installs
       # in one pass.
       - run: npm install --legacy-peer-deps --no-audit --no-fund
-      - run: npm run build
-      - run: npm run skills:check
-      - if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
-        run: npm run docs:check
-      - if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
-        run: npm run typecheck
-      - if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
-        run: npm run typecheck:hooks
-      - run: npx tsc --noEmit --project tsconfig.eval.json
+      # npm test already builds the package in pretest.
       - run: npm test
+      - name: Check generated files and types once
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
+        run: |
+          npm run skills:check
+          npm run docs:check
+          npm run typecheck
+          npm run typecheck:hooks
+          npx tsc --noEmit --project tsconfig.eval.json

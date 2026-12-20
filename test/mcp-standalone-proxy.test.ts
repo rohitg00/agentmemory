@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { handleToolCall, handleToolsList } from "../src/mcp/standalone.js";
+import { getAllTools } from "../src/mcp/tools-registry.js";
 import { resetHandleForTests } from "../src/mcp/rest-proxy.js";
 import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
 import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -236,6 +237,18 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
     }
   });
 
+  it("forwards full and restricted daemon inventories with their schemas unchanged", async () => {
+    const all = getAllTools();
+    for (const tools of [all, all.slice(0, 2)]) {
+      installFetch((url) => {
+        if (url.endsWith("/agentmemory/livez")) return new Response("ok");
+        if (url.endsWith("/agentmemory/mcp/tools")) return Response.json({ tools });
+        return new Response("not found", { status: 404 });
+      });
+      expect(await handleToolsList()).toEqual({ tools });
+    }
+  });
+
   it.each([401, 403])("does not replace a rejected tool inventory with a successful fallback on HTTP %i", async (status) => {
     installFetch((url) => url.endsWith("/agentmemory/livez")
       ? new Response("ok") : new Response("Unauthorized", { status }));
@@ -443,6 +456,19 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
       name: "memory_lesson_save",
       arguments: { title: "Always pin lockfiles", content: "..." },
     });
+  });
+
+  it("preserves a daemon tool error returned with HTTP 200", async () => {
+    const failure = {
+      content: [{ type: "text", text: "Consolidation not enabled. Set CONSOLIDATION_ENABLED=true" }],
+      isError: true,
+    };
+    installFetch((url) => {
+      if (url.endsWith("/agentmemory/livez")) return new Response("ok");
+      if (url.endsWith("/agentmemory/mcp/call")) return Response.json(failure);
+      return new Response("not found", { status: 404 });
+    });
+    expect(await handleToolCall("memory_consolidate", {})).toEqual(failure);
   });
 
   it("rejects non-essential tools when no server is reachable", async () => {

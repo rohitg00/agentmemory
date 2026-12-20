@@ -38,6 +38,16 @@ Progress and recovery journals use the configured state backend. An acknowledged
 
 Oversized source fields remain in canonical storage. Bounded projections record partial coverage when they cannot represent a field fully, and status exposes the affected record count. A ready index with partial coverage does not claim every graph fact is searchable. Search budgets and pagination can also truncate a request; callers should check its graph diagnostics.
 
+## Graph overview and pagination
+
+`POST /agentmemory/graph/query` with `{"limit":500}` returns a preview. When the current snapshot has a complete ranking that agrees with the active index, `fromSnapshot: true` identifies the most connected nodes. Without a usable ranking, the default query uses inventory order. The viewer requests `overview: true` for a standalone preview, allowing a bounded sample of connected endpoints when the ranking is unavailable.
+
+Only edges with both endpoints in the response are drawn. A node's `degrees` entry includes live relations outside the preview. A missing entry means the global count could not be confirmed. It does not imply zero links.
+
+On an unchanged graph, unfiltered pages start with up to 500 ranked nodes and continue in inventory order, skipping those already ranked. Omitting `offset` is equivalent to zero. For inventory order throughout, set `overview: false` on every page. Search, node type filters and neighborhood traversal always use the index.
+
+## Index maintenance
+
 Indexes add storage and write overhead. A replacement build isolates previous derived records by build ID. Before it discovers or indexes anything, it removes the build it replaces one record at a time: it walks the old build's node, edge and history inventory lists and deletes each record with its posting entries. Records that no inventory list reaches, such as stale nodes, are deleted later: while the build indexes each manifest ID, it also deletes that ID's old record if one is left. The walk never lists an index data scope, so each request stays far below the engine frame limit, and the old data shrinks before the migration indexes any record. Graph writes made while it runs are still indexed into the new build at once, so the new build can grow a little during the removal. A 0.9.34 or earlier index (`schema` 2 or 3) also kept empty posting roots that no record points to any more, and an explicit migration may replace a build whose half-done write could not be finished. For those builds, after the walk, the removal lists the keys of each of that build's data scopes once and deletes the old build's leftovers. At that point the scopes hold only those leftovers and the few keys that live graph writes have already added to the new build. If a listing fails, for example because it exceeds the frame limit, the leftovers in that scope stay, and `graph-index status` says how many scopes it could not list. The removal saves its progress with the job and resumes after a restart. Old graph generations are not removed. Bounded records and reads do not imply bounded total storage.
 
 ## Index data scopes and the 1 GiB save limit

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
 import type { CompressedObservation, HookPayload } from "../types.js";
@@ -25,6 +25,7 @@ import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
 import {
   drainSpool,
+  endpointSpoolDir,
   reconcileSent,
   retainSent,
   spoolDir,
@@ -79,6 +80,7 @@ export interface CapturePolicy {
 
 export interface CaptureStatus {
   policy: CapturePolicy;
+  durability?: SentMark;
   inbox: {
     pending: number;
     retrying: number;
@@ -146,8 +148,9 @@ function errorText(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).slice(0, ERROR_MAX_CHARS);
 }
 
-function serverSpoolTargets(restPort: number): string[] {
-  const url = `http://localhost:${restPort}`;
+function serverSpoolTargets(restPort: number) {
+  // The managed HTTP worker binds IPv4. Never claim an alias, IPv6 or proxy's endpoint queue.
+  const url = `http://127.0.0.1:${restPort}`;
   const dirs = new Set<string>([spoolDir()]);
   try {
     const { AGENTMEMORY_DATA_DIR: _workerDataDir, AGENTMEMORY_CAPTURE_SPOOL_DIR: _spoolDir, ...hookEnv } = process.env;
@@ -155,12 +158,9 @@ function serverSpoolTargets(restPort: number): string[] {
   } catch {}
   const legacySpool = process.env["AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__"]?.trim();
   if (legacySpool) dirs.add(resolve(legacySpool));
-  return [...dirs].map((dir) => `${url}|${dir}`);
-}
-
-function splitTarget(target: string): { url: string; dir: string } {
-  const at = target.indexOf("|");
-  return { url: target.slice(0, at), dir: target.slice(at + 1) };
+  const shared = [...dirs].map(dir => ({ url, dir }));
+  const scoped = [...dirs].map(root => ({ url, dir: endpointSpoolDir(url, root) }));
+  return () => [...shared, ...scoped.filter(({ dir }) => existsSync(dir))];
 }
 
 export function serverDurableAfterMs(): number {
@@ -229,7 +229,7 @@ export function registerCaptureFunctions(
   let sweeping: Promise<{ processed: number; recovered: number; deadLettered: number }> | null = null;
   let inboxSize: number | null = null;
   const timers: Array<ReturnType<typeof setInterval>> = [];
-  const spoolTargets = options.restPort ? serverSpoolTargets(options.restPort) : [];
+  const spoolTargets = options.restPort ? serverSpoolTargets(options.restPort) : () => [];
 
   async function currentInboxSize(): Promise<number> {
     if (inboxSize === null) inboxSize = (await kv.list<InboxRecord>(KV.captureInbox)).length;
@@ -486,18 +486,18 @@ export function registerCaptureFunctions(
       if (!payload) return "rejected";
       const outcome = await capture({ payload, eventId: record.eventId });
       if (outcome.status === "rejected") return outcome.retryable ? "retry" : "rejected";
-      retainSent(url, record.eventId, body, mark, { dir });
+      const policy = spoolPolicy();
+      if (policy.enabled && !retainSent(url, record.eventId, body, mark, { dir, policy })) return "retry";
       return outcome.status === "duplicate" ? "duplicate" : "delivered";
     };
   }
 
   async function settleRetained(): Promise<number> {
     let requeued = 0;
-    for (const target of spoolTargets) {
-      const { url, dir } = splitTarget(target);
+    for (const { url, dir } of spoolTargets()) {
       const settled = reconcileSent(url, mark.bootId, { dir });
       if (settled.requeued > 0 || spoolHasRecords(url, dir)) {
-        await drainSpool(url, spoolSender(url, dir), { dir, policy: spoolPolicy() });
+        await drainSpool(url, spoolSender(url, dir), { dir });
         requeued += settled.requeued;
       }
     }
@@ -506,10 +506,9 @@ export function registerCaptureFunctions(
 
   async function drainLocalSpool(): Promise<DrainResult[]> {
     const results: DrainResult[] = [];
-    for (const target of spoolTargets) {
-      const { url, dir } = splitTarget(target);
+    for (const { url, dir } of spoolTargets()) {
       reconcileSent(url, mark.bootId, { dir });
-      results.push(await drainSpool(url, spoolSender(url, dir), { dir, policy: spoolPolicy() }));
+      results.push(await drainSpool(url, spoolSender(url, dir), { dir }));
     }
     const total = results.reduce<DrainResult>(
       (acc, r) => ({
@@ -553,14 +552,13 @@ export function registerCaptureFunctions(
     } catch {}
     const seen = new Set<string>();
     const spool: SpoolSummary[] = [];
-    for (const target of spoolTargets) {
-      const { url, dir } = splitTarget(target);
+    for (const { url, dir } of spoolTargets()) {
       const summary = spoolSummary(url, { dir });
       if (seen.has(summary.path)) continue;
       seen.add(summary.path);
       spool.push(summary);
     }
-    return { policy, inbox, sinceStart: { ...counters }, lastSweepAt, lastPruneAt, lastBootDrain, spool };
+    return { policy, durability: { ...mark }, inbox, sinceStart: { ...counters }, lastSweepAt, lastPruneAt, lastBootDrain, spool };
   }
 
   sdk.registerFunction("mem::capture", async (input: { payload: HookPayload; eventId?: string }) => capture(input));

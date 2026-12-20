@@ -87,6 +87,7 @@ function validateControl(value: GraphRetrievalIndexControl): void {
       !value.nodesByType || !value.edgesByType ||
       Object.entries(value.nodesByType).some(([type, count]) => (!NODE_TYPES.has(type) && type !== "other") || !finiteCount(count)) ||
       Object.entries(value.edgesByType).some(([type, count]) => (!EDGE_TYPES.has(type) && type !== "other") || !finiteCount(count)) ||
+      (value.snapshotStale !== undefined && typeof value.snapshotStale !== "boolean") ||
       (value.batchPending !== undefined && typeof value.batchPending !== "boolean") ||
       (value.pending && (!["node", "edge", "history"].includes(value.pending.kind) || !validId(value.pending.id)))) {
     throw new GraphIndexError("Invalid graph retrieval index control; run explicit graph-index migration");
@@ -292,6 +293,8 @@ async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind
   next[countKey(kind)] += Number(counted(after?.row)) - Number(counted(before?.row));
   next.incompleteRecords += Number(Boolean(after?.incomplete)) - Number(Boolean(before?.incomplete));
   if (kind !== "history") {
+    // Counts alone cannot detect a replacement edge or a renamed node.
+    if (control.status === "ready" && !control.batchPending) next.snapshotStale = true;
     const field = kind === "node" ? "nodesByType" : "edgesByType";
     const known = kind === "node" ? NODE_TYPES : EDGE_TYPES;
     next[field] = { ...control[field] };
@@ -520,8 +523,8 @@ export async function withGraphSnapshotIndexBarrier<T>(state: StateKV, scope: st
     const result = await mutate();
     if (!dirty) {
       const after = await getGraphIndexStatus(kv);
-      if (after?.batchPending && !after.pending) {
-        const { batchPending: _, ...clean } = after;
+      if (after && (after.batchPending || after.snapshotStale) && !after.pending) {
+        const { batchPending: _, snapshotStale: _stale, ...clean } = after;
         await kv.set(KV.graphRetrievalControl, CONTROL_KEY, { ...clean, revision: clean.revision + 1, updatedAt: new Date().toISOString() });
       }
     }
@@ -593,7 +596,7 @@ export class GraphIndexReader {
   async getNode(id: string): Promise<GraphNodeProjection | null> { return (await this.record("node", id))?.row as GraphNodeProjection | null ?? null; }
   async getEdge(id: string): Promise<GraphEdgeProjection | null> { return (await this.record("edge", id))?.row as GraphEdgeProjection | null ?? null; }
   async getHistoryEdge(id: string): Promise<GraphEdgeProjection | null> { return (await this.record("history", id))?.row as GraphEdgeProjection | null ?? null; }
-  async posting(kind: GraphPostingKind, key = "", options: { cursor?: string | null; limit?: number } = {}): Promise<{ ids: string[]; cursor: string | null; total: number }> {
+  async posting(kind: GraphPostingKind, key = "", options: { cursor?: string | null; limit?: number; maxLinkedEntries?: number } = {}): Promise<{ ids: string[]; cursor: string | null; total: number }> {
     const schema = this.status.schema, digest = digestPattern(schema);
     const posting = token(schema, kind, key), root = await this.read<PostingRoot>(KV.graphRetrievalData, rootKey(this.status, posting));
     const inventoryCount = key === "" && (kind === "nodes" || kind === "edges" || kind === "historyEdges") ? this.status[kind] : undefined;
@@ -616,7 +619,8 @@ export class GraphIndexReader {
     }
     const limit = boundedOption(options.limit, 64, 128), ids: string[] = [], seen = new Set<string>();
     let current = inlineOffset !== null ? null : position ?? root.head;
-    while (current && ids.length < limit) {
+    const linkedLimit = boundedOption(options.maxLinkedEntries, limit, limit);
+    while (current && ids.length < linkedLimit) {
       if (seen.has(current)) throw new GraphIndexError("Cyclic graph posting entry");
       seen.add(current);
       const value = await this.read<PostingEntry>(KV.graphRetrievalData, entryKey(this.status, posting, current));

@@ -6,8 +6,17 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { releaseAnchor } from "../website/scripts/source-meta.mjs";
 import { EVALUATION, evaluationProse } from "../website/lib/bench.js";
+import { releasesFrom } from "../website/lib/releases.js";
 
 describe("website metadata", () => {
+  it("holds back a changelog entry until npm serves that version", () => {
+    const releases = ["0.9.38", "0.9.37", "0.9.36"].map((version) => ({ version, date: "", body: "" }));
+    const shown = (published: string) => releasesFrom(published, releases).map((release) => release.version);
+    expect(shown("0.9.37")).toEqual(["0.9.37", "0.9.36"]);
+    expect(shown("0.9.38")).toEqual(["0.9.38", "0.9.37", "0.9.36"]);
+    expect(shown("0.9.39")).toEqual(["0.9.38", "0.9.37", "0.9.36"]);
+  });
+
   it("links to the actual changelog heading with either date separator", () => {
     const text = "## [Unreleased]\n\n## [0.9.31] — 2026-10-25\n\n## [0.9.30] - 2026-10-06";
     expect(releaseAnchor(text, "0.9.31")).toBe("0931--2026-10-25");
@@ -73,7 +82,7 @@ describe("website metadata", () => {
       copyFileSync("website/lib/github-stats.mjs", join(lib, "github-stats.mjs"));
       const saved = {
         stars: 127, forks: 29, contributors: 24, releases: 13,
-        npmWeekly: 300, npmMonthly: 1200, npmAllTime: 7500,
+        npmWeekly: 300, npmMonthly: 1200, npmAllTime: 7500, published: "1.2.2",
       };
       writeFileSync(join(lib, "generated-meta.json"), JSON.stringify(saved));
       writeFileSync(join(root, "offline.mjs"), "globalThis.fetch = async () => { throw new Error('offline'); };\n");
@@ -83,6 +92,7 @@ describe("website metadata", () => {
       const meta = JSON.parse(readFileSync(join(root, "website", "lib", "generated-meta.json"), "utf8"));
       expect(meta).toMatchObject(saved);
       expect(meta.version).toBe("1.2.3");
+      expect(meta.published).toBe("1.2.2");
       expect(meta.restEndpoints).toBe(6);
       expect(meta.mcpTools).toBe(10);
       expect(meta.defaultTools).toBe(8);

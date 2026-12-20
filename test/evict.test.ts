@@ -6,6 +6,7 @@ import type {
   Memory,
 } from "../src/types.js";
 import { registerEvictFunction } from "../src/functions/evict.js";
+import { registerEventTriggers } from "../src/triggers/events.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { currentAuditScope } from "./helpers/mocks.js";
@@ -85,6 +86,11 @@ function mockKV(store: Store, listFailures: Set<string> = new Set()) {
       store.get(scope)!.set(key, data);
       return data;
     },
+    update: async (scope: string, key: string, ops: Array<{ path: string; value?: unknown }>): Promise<void> => {
+      const row = { ...(store.get(scope)?.get(key) as Record<string, unknown>) };
+      for (const { path, value } of ops) row[path] = value;
+      store.get(scope)?.set(key, row);
+    },
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
     },
@@ -107,6 +113,7 @@ function mockSdk() {
       registerFunction: (functionId: string, handler: Handler) => {
         handlers.set(functionId, handler);
       },
+      registerTrigger: () => {},
       trigger: async (input: { function_id: string; payload: unknown }) => {
         calls.push(input);
         const handler = handlers.get(input.function_id);
@@ -181,6 +188,26 @@ describe("mem::evict stale sessions", () => {
     expect(calls.map((call) => call.function_id)).toContain(
       "mem::consolidate-pipeline",
     );
+  });
+
+  it.each([
+    ["a prompt", "title", { type: "conversation", title: "prompt_submit", narrative: "fix the login redirect", facts: [] }],
+    ["an edit", "fallbackTitle", { type: "file_edit", title: "Edit", facts: [] }],
+    ["an event of its agent", "agentTitleAt", { type: "other", title: "session_updated", facts: [], source: { hookType: "session_updated" as never, originalBytes: 1, truncated: false, payload: { title: "Login redirect" } } }],
+  ] as const)("deletes a stale session that its own stop event first names after %s", async (_, field, over) => {
+    const sessionId = "ses_unnamed";
+    const kv = mockKV(storeForObservations(sessionId, [{ ...makeObservation(sessionId), ...over }]));
+    const update = vi.spyOn(kv, "update");
+    const { sdk } = mockSdk();
+    registerEvictFunction(sdk as never, kv as never);
+    registerEventTriggers(sdk as never, kv as never);
+    sdk.registerFunction("mem::summarize", () => ({ success: true }));
+
+    const result = (await sdk.trigger({ function_id: "mem::evict", payload: {} })) as { staleSessions: number };
+
+    expect(update).toHaveBeenCalledWith(KV.sessions, sessionId, expect.arrayContaining([expect.objectContaining({ path: field })]));
+    expect(result.staleSessions).toBe(1);
+    expect(await kv.get(KV.sessions, sessionId)).toBeNull();
   });
 
   it("drops the reverse-index entries of an evicted session's observations", async () => {

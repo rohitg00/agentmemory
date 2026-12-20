@@ -49,3 +49,6 @@ integrations/openclaw/LICENSE
 integrations/omp/skills/
 integrations/omp/LICENSE
 integrations/pi/skills/
+
+# Packed npm files from a release
+/agentmemory-*.tgz

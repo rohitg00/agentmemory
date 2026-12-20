@@ -17,6 +17,11 @@ function npm(args: string[], cwd: string, env: NodeJS.ProcessEnv): string {
   return execFileSync("npm", quoted, { ...options, shell: true });
 }
 
+it("starts npm publication only by hand", () => {
+  const workflow = parse(readFileSync(resolve(".github/workflows/publish.yml"), "utf8"));
+  expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
+});
+
 it("publication dependency installs cannot execute root or dependency lifecycle scripts", () => {
   const workflow = parse(readFileSync(resolve(".github/workflows/publish.yml"), "utf8"));
   const commands = workflow.jobs.publish.steps

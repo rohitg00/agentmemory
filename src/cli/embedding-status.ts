@@ -1,5 +1,7 @@
-export function embeddingStatusLabel(provider: unknown): string | null {
-  if (typeof provider !== "string") return null;
+// Only an explicit "none" confirms that the server runs without embeddings.
+export function embeddingStatusLabel(provider: unknown): string | null | undefined {
+  if (typeof provider !== "string") return undefined;
   const value = provider.trim();
-  return value && value !== "none" ? value : null;
+  if (value === "none") return null;
+  return value && value !== "bm25-only" ? value : undefined;
 }

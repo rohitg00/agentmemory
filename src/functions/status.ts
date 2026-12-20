@@ -21,6 +21,7 @@ export interface FunctionMetricInput {
   failureCount: number;
   avgLatencyMs: number;
   recent?: string;
+  lastCallAt?: string;
 }
 
 export interface StatusFlag {
@@ -207,14 +208,14 @@ export function describeHealthAlert(slug: string): { level: "warn" | "error"; me
     return {
       level: "warn",
       message: "The connection to the iii engine dropped and is reconnecting.",
-      fix: "Wait a few seconds. If it does not recover, check that the engine is running with npx @agentmemory/agentmemory status.",
+      fix: "Wait a few seconds. If it does not recover, check that the engine is running with npx -y @agentmemory/agentmemory@latest status.",
     };
   }
   if ((m = /^connection_(.+)$/.exec(slug))) {
     return {
       level: "error",
       message: `The connection to the iii engine is ${m[1]}, so nothing can be stored or searched.`,
-      fix: "Restart agentmemory. Run npx @agentmemory/agentmemory doctor if the engine does not start.",
+      fix: "Restart agentmemory. Run npx -y @agentmemory/agentmemory@latest doctor if the engine does not start.",
     };
   }
   return { level: "warn", message: slug, fix: "Look for this alert in the server log." };
@@ -416,8 +417,8 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
     problems.push({
       level: "warn",
       code: "index-pending-log-failing",
-      message: `New vectors could not be written to the pending vector log: ${persistence.pendingLogError}. They are still kept by the next index save, but a crash before then means they are embedded again at the next start.`,
-      fix: "Check the server log for the failing state write. Each new vector retries the log write.",
+      message: `The vector journal reported an error (${persistence.pendingLogError}). The index may be missing recent additions or deletions.`,
+      fix: "Check the server log and verify that agentmemory can read and write the state store. If recovery is paused, fix the storage issue before you restart agentmemory and check status again.",
     });
   }
   if (persistence?.vectorCountShortfall) {
@@ -606,7 +607,7 @@ export function captureRestBase(restPort: number | null): string {
 export const NO_HOOK_CAPTURE = {
   message:
     "No capture has been observed yet: there are no sessions and no hook events. An agent connected with MCP only records no session observations; it saves long-term memories only when it calls memory_save.",
-  fix: "Run one agent session, then check again. If there are still no sessions and the agent supports hooks or an agentmemory plugin, rerun npx @agentmemory/agentmemory connect <agent> --with-hooks or install the plugin. Agents without either stay MCP only and keep memories only through memory_save.",
+  fix: "Run one agent session, then check again. If there are still no sessions and the agent supports hooks or an agentmemory plugin, rerun npx -y @agentmemory/agentmemory@latest connect <agent> --with-hooks or install the plugin. Agents without either stay MCP only and keep memories only through memory_save.",
 };
 
 export function hookCaptureMissing(sessions: number | null, capture: CaptureStatus | null | undefined): boolean {
@@ -653,7 +654,7 @@ function captureProblems(capture: CaptureStatus | null, now: Date, restPort: num
       level: "info",
       code: "capture-spool-waiting",
       message: `${plural(waiting, "observation")} captured while the server was unreachable ${waiting === 1 ? "is" : "are"} waiting in the local capture spool.`,
-      fix: `They are sent on the next hook call and at every start. To send them now: npx @agentmemory/agentmemory capture --drain, or curl -X POST ${base}/capture/drain ${CURL_AUTH_HEADER}.`,
+      fix: `They are sent on the next hook call and at every start. To send them now: npx -y @agentmemory/agentmemory@latest capture --drain, or curl -X POST ${base}/capture/drain ${CURL_AUTH_HEADER}.`,
     });
   }
   let dropped = 0;
@@ -763,7 +764,7 @@ function legSummary(report: StatusReport, leg: IndexLegStatus): string {
 }
 
 const PENDING_LOG_EXPLAINER =
-  "Every new or removed vector is also written right away to this small log. After a crash or force-kill it is replayed at start, so vectors are not lost and nothing is embedded twice. Each index save empties it.";
+  "The vector journal records additions and deletions between index saves. At startup, agentmemory uses it to recover pending changes.";
 
 function indexPersistenceRows(report: StatusReport): string {
   const persistence = report.indexPersistence;
@@ -969,7 +970,7 @@ ${report.graphIndex ? row("Retrieval index", escapeHtml(`${report.graphIndex.sta
 ${processRows(report)}
 </table>
 <h2>Functions</h2><table class="list"><tr><th>Function</th><th>Calls</th><th>Failed</th><th>Failure rate</th><th>Avg latency</th></tr>${functions}</table>
-<h2>More</h2><p>Environment checks (keys, engine binary, stale pid files) run on your machine with <code>npx @agentmemory/agentmemory doctor</code>. JSON: <code>GET /agentmemory/status</code> with <code>Accept: application/json</code>, or add <code>?format=json</code>.</p>
+<h2>More</h2><p>Environment checks (keys, engine binary, stale pid files) run on your machine with <code>npx -y @agentmemory/agentmemory@latest doctor</code>. JSON: <code>GET /agentmemory/status</code> with <code>Accept: application/json</code>, or add <code>?format=json</code>.</p>
 </main></body></html>`;
 }
 

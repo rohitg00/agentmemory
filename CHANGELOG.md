@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- When `--port` or `--instance` switches servers, `agentmemory status` and imports no longer forward a credential from another URL. If you use explicit credentials, set `AGENTMEMORY_URL` to the local server and supply its matching `AGENTMEMORY_SECRET`. Status now reports an unknown embedding mode when the server does not provide one (#2014).
+
+### Added
+
+- `agentmemory import <source> <file>` brings notes, user messages and memory exports into a project. Preview filtered text offline with `--dry-run`, then save selected records. Repeated file imports skip identical text within that project and agent scope. The website includes a source picker and copyable examples. See the [file import guide](https://github.com/rohitg00/agentmemory/blob/main/docs/import.md).
+- `agentmemory import entire` saves selected Entire checkpoints as project memories on a local server. Preview with `--dry-run --json`, then choose a checkpoint by ID or import up to 50 at once. Use `--require-on-device` to restrict indexing during import to keyword search or local embeddings. Repeated imports skip IDs already saved in the same project. A global installation also provides `entire agentmemory`. See the [Entire import guide](https://github.com/rohitg00/agentmemory/blob/main/integrations/entire/README.md) (#2014).
+
+## [0.9.38] — 2026-12-19
+
+### Upgrade notes
+
+- `@agentmemory/pi` and `@agentmemory/fs-watcher` now carry the agentmemory version, up from 0.1.1 and 0.2.1. Update both: 0.9.36 made HTTPS mandatory for remote servers, and their npm packages get that rule with this release (#1999).
+
+### Added
+
+- The Orca plugin (0.2.0) gives every agent Orca launches agentmemory's MCP tools. Agents you already connected with `agentmemory connect` keep their own server. The panel can start a local server when it is offline, and opening the viewer works on Linux. The plugin now needs Orca 1.4.276 or later. See [the Orca guide](https://github.com/rohitg00/agentmemory/blob/main/integrations/orca/README.md) (#1998).
+- `agentmemory connect rex` adds memory actions to the command palette of the Rex terminal. Search the project's memories and paste one into the pane, save a decision, or continue one agent's session in another agent beside it. An optional `rex-team` skill coordinates agents in panes. See [the Rex guide](https://github.com/rohitg00/agentmemory/blob/main/integrations/rex/README.md) (#1997).
+- Set `AGENTMEMORY_PROJECT_FROM_CWD=1` in an MCP client that starts the bridge in the agent's workspace. `memory_save` calls that name no project then use that folder's project. The default is unchanged (#1998).
+- Recall requests with `limit > 100` return `applied_limit: 100` so callers can tell when results were capped. In `evidence` format at tight token budgets, `graph_skipped` takes priority over `applied_limit` (#1992, fixes #1937 reported by @7889545).
+- Set `OPENROUTER_INCLUDE_REASONING=true` to recover a complete, schema-validated observation or summary XML document from OpenRouter reasoning fields when `message.content` is blank; set it to `false` to ask OpenRouter to exclude reasoning. Free-form reasoning is never used, incomplete drafts fall back to the next provider or request a correction, and Docker / Compose templates forward the setting (#1992, fixes #808 reported by @lukeaus, addressing #810).
+
+### Fixed
+
+- On Windows, starting agentmemory while it already runs no longer waits for PowerShell to read every installed module. On GitHub's Windows runners that start now takes 5.5 to 8.5 seconds instead of 24 to 44 (#2000).
+- Prefix search maintains sorted vocabulary pages after index edits instead of re-sorting the entire vocabulary on each lookup. MCP proxy calls now surface failed `/livez` probes (`4xx`/`5xx`), stopped worker invocations and empty or invalid search responses instead of silently returning local results, and retry the connection on the next call (#1992, related to #1593 reported by @chanfox7).
+- Session summarization retries only a stage with malformed XML once after a 500–750 ms delay, leaving transport retries (timeouts and 429s) to the provider and avoiding replaying completed chunks (#1992, fixes #1936 reported by @7889545).
+- Viewer shows internal engine services with status `available` in green instead of grey, and the health monitor reads `sdk.getConnectionState()` on every sample (#1992, fixes #1988 reported by @Voltaire-By).
+- `POST /agentmemory/routines` validates routine and step fields, whitelists the forwarded payload and returns HTTP 400 on invalid input, matching the generated OpenAPI spec. Slot replacement snapshots its content before awaiting the lock (#1992).
+- Resolved all 24 root TypeScript diagnostics and added `npm run typecheck` to Linux CI. Website footer and trust pages identify `agent-memory.dev` as the only official AgentMemory site (#1992).
+
+### Issues closed
+
+#808, #1936, #1937, #1988.
+
 ## [0.9.37] — 2026-12-15
 
 ### Upgrade notes
@@ -523,6 +559,7 @@ Wave release closing several breaking regressions reported against v0.9.26, plus
 - `/agentmemory:forget` skill still calls `memory_governance_delete` which only touches `KV.memories` and never observations ([#833](https://github.com/rohitg00/agentmemory/issues/833)). Skill rewrite + new `memory_forget` MCP tool tracked separately.
 - `crypto.randomUUID()` global-only on Node <19 ([#715](https://github.com/rohitg00/agentmemory/issues/715)). Drop-in import fix tracked.
 
+[0.9.38]: https://github.com/rohitg00/agentmemory/compare/v0.9.37...v0.9.38
 [0.9.37]: https://github.com/rohitg00/agentmemory/compare/v0.9.36...v0.9.37
 [0.9.36]: https://github.com/rohitg00/agentmemory/compare/v0.9.35...v0.9.36
 [0.9.35]: https://github.com/rohitg00/agentmemory/compare/v0.9.34...v0.9.35

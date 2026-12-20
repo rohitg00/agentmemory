@@ -168,7 +168,7 @@ const offline: ServerStatus = {
   url: 'http://localhost:3111',
   viewerUrl: 'http://localhost:3113',
   project: null,
-  message: 'agentmemory is not running at this URL. Start it with: npx @agentmemory/agentmemory',
+  message: 'agentmemory is not running at this URL. Start it with: npx -y @agentmemory/agentmemory@latest',
   startable: true
 }
 

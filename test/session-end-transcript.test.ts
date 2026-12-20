@@ -81,6 +81,10 @@ describe("session-end transcript prompt backfill", () => {
             content: [{ type: "text", text: "bare second prompt" }],
           },
         }),
+        JSON.stringify({
+          role: "user",
+          message: { content: [{ type: "text", text: "<user_query>\nBase directory for this skill: /skills/cart\n\nrun it on the cart page\n</user_query>" }] },
+        }),
         "",
       ].join("\n"),
     );
@@ -98,6 +102,7 @@ describe("session-end transcript prompt backfill", () => {
     expect(observes.map((p) => (p.body.data as { prompt: string }).prompt)).toEqual([
       "first prompt here",
       "bare second prompt",
+      "Base directory for this skill: /skills/cart\n\nrun it on the cart page",
     ]);
     for (const p of observes) {
       expect(p.body.hookType).toBe("prompt_submit");
@@ -229,6 +234,8 @@ describe("session-end transcript prompt backfill", () => {
         userLine("<bash-stderr>ls: no such file</bash-stderr>"),
         userLine('<cross-session-message from="other-session">status?</cross-session-message>'),
         userLine('<scheduled-task name="daily-check">run the check</scheduled-task>'),
+        userLine('Another Claude session sent a message:\n<agent-message from="a1">\nstatus?\n</agent-message>'),
+        userLine("Another Claude session sent a message: <example> is the tag to document"),
         "",
       ].join("\n"),
     );
@@ -241,7 +248,8 @@ describe("session-end transcript prompt backfill", () => {
     });
 
     const observes = posts.filter((p) => p.path.includes("/observe"));
-    expect(observes.map((p) => (p.body.data as { prompt: string }).prompt)).toEqual([
+    expect(observes.map((p) => (p.body.data as { prompt: string }).prompt).sort()).toEqual([
+      "Another Claude session sent a message: <example> is the tag to document",
       "typed by the user",
     ]);
   });

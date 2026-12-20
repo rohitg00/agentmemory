@@ -7,6 +7,7 @@ import { ESSENTIAL_TOOLS, getAllTools, V010_SLOTS_TOOLS } from "../src/mcp/tools
 import { renderReadmeDiagrams, type DiagramFacts } from "./readme-diagrams.js";
 import { sourceMeta, parseChangelog, releaseAnchor } from "../website/scripts/source-meta.mjs";
 import { renderOpenApi } from "./openapi.js";
+import { carriesReleaseVersion } from "./release/surfaces.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STATE_PATH = "scripts/docs-sync.state.json";
@@ -257,7 +258,6 @@ const EXCLUDED = [
   /^website\/lib\/generated-.*\.json$/,
   /(^|\/)package-lock\.json$/,
   /^scripts\/docs-sync/,
-  /^integrations\/hermes\/plugin\.yaml$/, // The Hermes catalog versions the provider independently.
 ];
 const TEXT_FILE = /\.(md|mdx|json|ts|tsx|mjs|yml|yaml|html)$/;
 
@@ -305,11 +305,8 @@ function replaceFact(text: string, fact: Fact, olds: string[], next: string): st
 }
 
 const VERSION_FILES: Array<{ file: RegExp; pattern: (v: string) => RegExp; replace: (v: string) => string }> = [
-  { file: /(^|\/)(package|plugin|openclaw\.plugin)\.json$/, pattern: (v) => new RegExp(`("version":\\s*")${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
-  { file: /^deploy\/.*(Dockerfile|\.ya?ml)$/, pattern: (v) => new RegExp(`(AGENTMEMORY_VERSION[=:]\\s*"?|value:\\s*")${escapeRegex(v)}\\b`, "g"), replace: (v) => `$1${v}` },
   { file: /^src\/version\.ts$/, pattern: (v) => new RegExp(`(VERSION = ")${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
   { file: /^AGENTS\.md$/, pattern: (v) => new RegExp(`(## Current Stats \\(v)${escapeRegex(v)}(\\))`), replace: (v) => `$1${v}$2` },
-  { file: /^packages\/mcp\/package\.json$/, pattern: (v) => new RegExp(`("@agentmemory/agentmemory":\\s*"~?)${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
 ];
 
 function syncVersion(files: Map<string, string>, from: string, to: string): void {
@@ -381,20 +378,13 @@ function main(): void {
     report.push(`engine: ${previousEngineVersion} -> ${engineVersion}`);
   }
   nextState.engineVersion = engineVersion;
-  // Plugins can land after the release version has already been synced.
-  for (const path of [
-    "integrations/omp/package.json",
-    "integrations/grok/plugin.json",
-    ".kimi-plugin/plugin.json",
-    "gemini-extension.json",
-    "qwen-extension.json",
-  ]) {
-    const pluginManifest = files.get(path);
-    if (pluginManifest) files.set(path, pluginManifest.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`));
+  // Set every manifest, not only those at the previous version, so one added mid-release cannot keep its own.
+  for (const [path, text] of files) {
+    if (!carriesReleaseVersion(path)) continue;
+    files.set(path, text
+      .replace(/^( {2}"version":\s*"|version:\s*"?)\d[\w.+-]*/m, `$1${version}`) // Top level only.
+      .replace(/("@agentmemory\/agentmemory":\s*")[^"]+/, `$1${version}`));
   }
-  const openClawPath = "integrations/openclaw/plugin.yaml";
-  const openClawManifest = files.get(openClawPath);
-  if (openClawManifest) files.set(openClawPath, openClawManifest.replace(/^(version:\s*)[^\r\n]+$/m, `$1${version}`));
   if (version !== state.version) {
     for (const extra of ["src/types.ts", "src/functions/export-import.ts", "CHANGELOG.md"]) {
       if (!files.has(extra)) files.set(extra, read(extra));

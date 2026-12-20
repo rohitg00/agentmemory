@@ -18,8 +18,6 @@ const MODEL_DIMENSIONS: Record<string, number> = {
   "text-embedding-ada-002": 1536,
 };
 
-const DEFAULT_DIMENSIONS = 1536;
-
 function lookupModelDimensions(rawModel: string): number | undefined {
   // OpenRouter variant suffixes (":floor", ":nitro") pick a provider, not a
   // different model, so the vectors keep the base model's width.
@@ -35,7 +33,7 @@ export function resolveDimensions(
   model: string,
   override: string | undefined,
   envName: string,
-): number {
+): number | undefined {
   if (override !== undefined && override.trim().length > 0) {
     const parsed = parseInt(override, 10);
     if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -45,7 +43,52 @@ export function resolveDimensions(
     }
     return parsed;
   }
-  return lookupModelDimensions(model) ?? DEFAULT_DIMENSIONS;
+  return lookupModelDimensions(model);
 }
 
-export { MODEL_DIMENSIONS, DEFAULT_DIMENSIONS };
+export { MODEL_DIMENSIONS };
+
+// One probe contains a single vector. Count decoded bytes even when the
+// server streams a compressed response or omits Content-Length.
+const MAX_PROBE_BYTES = 512 * 1024;
+
+export async function readDimensionProbe(response: Response): Promise<Float32Array[]> {
+  if (!response.ok || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error("Embedding dimension probe failed");
+  }
+  const reader = response.body.getReader();
+  const bytes = new Uint8Array(MAX_PROBE_BYTES);
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.byteLength > MAX_PROBE_BYTES) {
+        void reader.cancel().catch(() => {});
+        throw new Error("Embedding dimension probe response too large");
+      }
+      bytes.set(value, size);
+      size += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return parseEmbeddings(JSON.parse(new TextDecoder().decode(bytes.subarray(0, size))), 1);
+}
+
+// Float32Array would coerce strings, nulls and oversized numbers into unusable vectors.
+export function parseEmbeddings(payload: unknown, count: number): Float32Array[] {
+  const data = (payload as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data) || data.length !== count) {
+    throw new Error("Unexpected embedding response count");
+  }
+  return data.map((item) => {
+    const values: unknown = item?.embedding;
+    if (!Array.isArray(values) || !values.length ||
+        !values.every((v) => typeof v === "number" && Number.isFinite(Math.fround(v)))) {
+      throw new Error("Invalid embedding vector");
+    }
+    return new Float32Array(values);
+  });
+}

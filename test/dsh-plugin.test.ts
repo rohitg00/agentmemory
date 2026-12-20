@@ -3,10 +3,11 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apply } from "../src/integrations/dsh.js";
-import { spoolSummary } from "../src/capture/spool.js";
+import { appendSpool, drainSpool, endpointSpoolDir, reconcileSent, retainSent, spoolSummary } from "../src/capture/spool.js";
 
 type Session = { id: string; header: { cwd: string } };
 const url = "http://127.0.0.1:43111";
+const nativeSpool = (target: string) => spoolSummary(target, { dir: endpointSpoolDir(target) });
 let home: string;
 let requests: { path: string; body: Record<string, unknown>; headers: Headers }[];
 let reply: (path: string, body: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
@@ -34,6 +35,8 @@ beforeEach(() => {
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   vi.stubEnv("AGENTMEMORY_URL", url);
+  vi.stubEnv("AGENTMEMORY_ENV_FILE", undefined);
+  vi.stubEnv("AGENTMEMORY_DATA_DIR", undefined);
   vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "dsh-test");
   vi.stubEnv("AGENTMEMORY_SECRET", "");
   vi.stubEnv("AGENTMEMORY_CAPTURE_ALLOW", "");
@@ -47,7 +50,7 @@ beforeEach(() => {
   reply = async path => Response.json(path === "/session/start" ? { context: "Saved project facts" } : {}, { status: path === "/observe" ? 201 : 200 });
   vi.stubGlobal("fetch", vi.fn(async (target: string, options: RequestInit) => {
     const path = new URL(target).pathname.replace("/agentmemory", "");
-    const body = JSON.parse(String(options.body));
+    const body = options.body ? JSON.parse(String(options.body)) : {};
     requests.push({ path, body, headers: new Headers(options.headers) });
     return reply(path, body, options.signal!);
   }));
@@ -60,6 +63,179 @@ afterEach(async () => {
 });
 
 describe("bundled DSH plugin", () => {
+  it("captures and runs MCP tools against the same env-file-only daemon", async () => {
+    vi.stubEnv("AGENTMEMORY_URL", "");
+    vi.stubEnv("AGENTMEMORY_FORCE_PROXY", "1");
+    vi.stubEnv("AGENTMEMORY_WORKSPACE_TOKEN", undefined);
+    mkdirSync(join(home, ".agentmemory"));
+    writeFileSync(join(home, ".agentmemory", ".env"), `export AGENTMEMORY_URL="${url}/" # local\nAGENTMEMORY_SECRET=test-local\n`);
+    const h = harness();
+    h.emit("user/message", 1, { content: "a prompt" });
+    await h.stop();
+    const { handleToolCall } = await import("../src/mcp/standalone.js");
+    await handleToolCall("memory_save", { content: "a fact" });
+    expect(vi.mocked(fetch).mock.calls.map(([target]) => target)).toEqual(
+      ["session/start", "observe", "session/end", "remember"].map(path => `${url}/agentmemory/${path}`),
+    );
+    expect(requests.every(r => r.headers.get("authorization") === "Bearer test-local")).toBe(true);
+  });
+
+  it("does not send native session data to a remote URL discovered in a file", async () => {
+    const path = join(home, "custom.env");
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", path);
+    vi.stubEnv("AGENTMEMORY_URL", "");
+    writeFileSync(path, "AGENTMEMORY_URL=https://memory.example.test\n");
+    const h = harness();
+    h.emit("user/message", 1, { content: "a private prompt" });
+    await h.stop();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(nativeSpool("https://memory.example.test").records).toBe(0);
+  });
+
+  it("does not send credentials for another endpoint to a native override", async () => {
+    mkdirSync(join(home, ".agentmemory"));
+    writeFileSync(join(home, ".agentmemory", ".env"), `AGENTMEMORY_URL=${url}\nAGENTMEMORY_SECRET=other-port\n`);
+    vi.stubEnv("AGENTMEMORY_SECRET", "other-host");
+    const h = harness({ url: "http://localhost:53111" });
+    await h.step();
+    await h.stop();
+    expect(requests).toHaveLength(2);
+    expect(requests.every(r => !r.headers.has("authorization"))).toBe(true);
+  });
+
+  it.each([
+    ["https://memory.example.test", "Bearer same-host"],
+    ["https://memory.example.test:8443", null],
+    ["invalid", null],
+  ])("pairs a native HTTPS override with an equivalent host URL only (%s)", async (host, expected) => {
+    vi.stubEnv("AGENTMEMORY_URL", host);
+    vi.stubEnv("AGENTMEMORY_SECRET", "same-host");
+    const h = harness({ url: "https://MEMORY.example.test:443/" });
+    await h.step();
+    await h.stop();
+    expect(requests[0].headers.get("authorization")).toBe(expected);
+  });
+
+  it.each([
+    "http://127.0.0.1:53111",
+    "http://[::1]:43111",
+    "http://localhost:43111",
+    "https://127.0.0.1:43111",
+    "http://127.0.0.1:43111/other",
+  ])("keeps a pending capture on the original daemon after switching to %s", async (replacement) => {
+    const h = harness();
+    await h.step();
+    vi.stubEnv("AGENTMEMORY_URL", replacement);
+    h.emit("user/message", 1, { content: "pending capture" });
+    await h.stop();
+    await harness().stop();
+    expect(observations()).toEqual([]);
+    expect(requests.map(r => r.path)).toEqual(["/session/start"]);
+    expect(nativeSpool(url).records).toBe(1);
+    expect(nativeSpool(replacement).records).toBe(0);
+    vi.stubEnv("AGENTMEMORY_URL", url);
+    await harness().stop();
+    expect(observations()).toMatchObject([{ data: { prompt: "pending capture" } }]);
+    expect(nativeSpool(url).records).toBe(0);
+  });
+
+  it("keeps native captures and recovery copies separate from legacy port-only drains", async () => {
+    appendSpool(url, "legacy", { sessionId: "legacy" }, "offline");
+    const h = harness();
+    reply = async path => path === "/observe"
+      ? Response.json({ bootId: "syntheticBoot", durableAfterMs: 60000 })
+      : Response.json({});
+    h.emit("user/message", 1, { content: "native" });
+    await h.stop();
+    expect(nativeSpool(url).retained).toBe(1);
+    expect(spoolSummary(url)).toMatchObject({ records: 1, retained: 0 });
+    const seen: string[] = [];
+    await drainSpool("http://localhost:43111", async rec => {
+      seen.push(rec.eventId);
+      return "delivered";
+    }, { replayRetained: true });
+    expect(seen).toEqual(["legacy"]);
+    expect(nativeSpool(url).retained).toBe(1);
+  });
+
+  it("lists and drains only the selected native endpoint through the capture CLI", async () => {
+    const { runCaptureCommand } = await import("../src/cli/capture.js");
+    const h = harness();
+    const replacement = "http://[::1]:43111";
+    vi.stubEnv("AGENTMEMORY_URL", replacement);
+    h.emit("user/message", 1, { content: "pending" });
+    await h.stop();
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (target: string) => {
+      if (target.endsWith("/observe")) sent.push(target);
+      return Response.json({ bootId: "syntheticBoot", durableAfterMs: 60000 });
+    }));
+    async function capture(base: string, ...args: string[]) {
+      let output = "";
+      await runCaptureCommand({ base, args: ["--json", ...args], log: line => { output = line; } });
+      return JSON.parse(output);
+    }
+    expect((await capture(replacement, "--drain")).endpointSpools).toBeUndefined();
+    expect((await capture(url)).endpointSpools[0].spool.records).toBe(1);
+    expect(sent).toEqual([]);
+    expect((await capture(url, "--drain")).endpointSpools[0].spool).toMatchObject({ records: 0, retained: 1 });
+    expect(spoolSummary(url).retained).toBe(0);
+    expect(sent).toEqual([`${url}/agentmemory/observe`]);
+  });
+
+  it.each(["Harness restart", "capture --drain"])("recovers acknowledged captures after a crash on %s without another observation", async mode => {
+    const { runCaptureCommand } = await import("../src/cli/capture.js");
+    const base = "https://memory.example.test/profile";
+    const drain = async (target = base) => {
+      if (mode === "Harness restart") await harness({ url: target }).stop();
+      else await runCaptureCommand({ base: target, args: ["--drain", "--json"], log: () => {} });
+    };
+    let mark = { bootId: "originalBoot", durableAfterMs: 60000 };
+    reply = async path => path.endsWith("/capture")
+      ? Response.json({ capture: { durability: mark } })
+      : Response.json(mark, { status: 201 });
+    const h = harness({ url: base });
+    h.emit("user/message", 1, { content: "before crash" });
+    await h.stop();
+    const sent = () => requests.filter(r => r.path.endsWith("/observe")).map(r => r.body);
+    const [original] = sent();
+    expect(original.eventId).toBeTruthy();
+    expect(nativeSpool(base).retained).toBe(1);
+    await drain();
+    expect(sent()).toEqual([original]);
+    mark = { ...mark, bootId: "afterCrash" };
+    await drain("https://memory.example.test/other");
+    expect(sent()).toEqual([original]);
+    await drain();
+    expect(sent()).toEqual([original, original]);
+    expect(nativeSpool(base)).toMatchObject({ records: 0, retained: 1 });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 62000);
+    try {
+      await drain();
+      expect(sent()).toEqual([original, original]);
+      expect(nativeSpool(base).retained).toBe(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("refreshes a local file credential but stops before sending to a changed daemon", async () => {
+    const path = join(home, "custom.env");
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", path);
+    vi.stubEnv("AGENTMEMORY_URL", "");
+    writeFileSync(path, `AGENTMEMORY_URL=${url}\nAGENTMEMORY_SECRET=first\n`);
+    const h = harness();
+    await h.step();
+    writeFileSync(path, `AGENTMEMORY_URL=${url}\nAGENTMEMORY_SECRET=second\n`);
+    h.emit("user/message", 1, { content: "a prompt" });
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    writeFileSync(path, "AGENTMEMORY_URL=http://localhost:53111\nAGENTMEMORY_SECRET=other\n");
+    await h.stop();
+    expect(requests.map(r => r.headers.get("authorization"))).toEqual(["Bearer first", "Bearer second"]);
+    expect(h.warn).toHaveBeenCalledTimes(1);
+  });
+
   it("orders start, captures and end, scopes projects and deduplicates persisted events", async () => {
     const h = harness();
     h.listeners.get("session/created")!(h.session);
@@ -219,6 +395,88 @@ describe("bundled DSH plugin", () => {
     expect(JSON.stringify(h.warn.mock.calls)).not.toContain("remote-test-secret");
   });
 
+  it.each(["retry count", "previous boot ID"])("replays a boundary capture when only the %s exceeds the record limit", async metadata => {
+    const dir = endpointSpoolDir(url);
+    const eventId = "evc_boundary0001";
+    const body = { pad: "" };
+    const reason = metadata === "retry count" ? "unreachable" : "sent";
+    const line = { v: 1, eventId, spooledAt: new Date().toISOString(), reason, attempts: 0, body };
+    body.pad = "x".repeat(16384 - Buffer.byteLength(JSON.stringify(line)) - 1);
+    const mark = { bootId: "currentBoot", durableAfterMs: 60000 };
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    if (metadata === "retry count") {
+      appendSpool(url, eventId, body, reason, { dir });
+      for (let i = 0; i < 10; i++) await drainSpool(url, async () => "retry", { dir });
+      expect(nativeSpool(url).bytes).toBe(16385);
+    } else {
+      vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
+      retainSent(url, eventId, body, { ...mark, bootId: "previousBoot" }, { dir });
+      expect(nativeSpool(url).retainedBytes).toBeGreaterThan(16384);
+      vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    }
+    reply = async path => path === "/capture" ? Response.json({ capture: { durability: mark } }) : Response.json(mark);
+    await harness().stop();
+    await harness().stop();
+    expect(observations().map(r => r.eventId)).toEqual([eventId]);
+    expect(nativeSpool(url)).toMatchObject({ records: 0, retained: 1 });
+    expect(nativeSpool(url).retainedBytes).toBeLessThanOrEqual(16384);
+  });
+
+  it.each(["Harness restart", "capture --drain", "shared capture --drain"])("defers oversized captures after a lower limit on %s", async mode => {
+    const { runCaptureCommand } = await import("../src/cli/capture.js");
+    const dir = mode === "shared capture --drain" ? undefined : endpointSpoolDir(url);
+    const drain = async () => {
+      if (mode === "Harness restart") await harness().stop();
+      else await runCaptureCommand({ base: url, args: ["--drain", "--json"], log: () => {} });
+    };
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
+    const image = "i".repeat(17000);
+    appendSpool(url, "image", { data: { image_data: image } }, "unreachable", { dir });
+    appendSpool(url, "large", { pad: "x".repeat(17000) }, "unreachable", { dir });
+    appendSpool(url, "small", {}, "unreachable", { dir });
+    const mark = { bootId: "syntheticBoot", durableAfterMs: 60000 };
+    reply = async path => path === "/capture" ? Response.json({ capture: { durability: mark } }) : Response.json(mark);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    await drain();
+    await drain();
+    expect(observations().map(r => r.eventId)).toEqual(["small"]);
+    expect(spoolSummary(url, { dir })).toMatchObject({ records: 2, retained: 1 });
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
+    await drain();
+    expect(observations().map(r => r.eventId)).toEqual(["small", "image", "large"]);
+    expect(spoolSummary(url, { dir })).toMatchObject({ records: 0, retained: 3 });
+    mark.bootId = "afterCrash";
+    if (!dir) reconcileSent(url, mark.bootId);
+    await drain();
+    expect(observations().filter(r => r.eventId === "image").map(r => r.data.image_data)).toEqual([image, image]);
+  });
+
+  it("keeps the original capture queued when the native drain cannot write a recovery copy", async () => {
+    const dir = endpointSpoolDir(url);
+    const eventId = "evc_drain0000001";
+    appendSpool(url, eventId, { eventId }, "unreachable", { dir });
+    const mark = { bootId: "syntheticBoot", durableAfterMs: 60000 };
+    reply = async path => path === "/capture"
+      ? Response.json({ capture: { durability: mark } })
+      : Response.json(mark, { status: observations().length === 1 ? 201 : 200 });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const due = Math.ceil((now + mark.durableAfterMs) / 1000) * 1000;
+      const blocked = join(dir, `local-43111.sent-${mark.bootId}-${due}.jsonl`);
+      mkdirSync(blocked);
+      await harness().stop();
+      expect(nativeSpool(url)).toMatchObject({ records: 1, retained: 0 });
+      rmSync(blocked, { recursive: true });
+      await harness().stop();
+      expect(nativeSpool(url)).toMatchObject({ records: 0, retained: 1 });
+      await harness().stop();
+      expect(observations().map(r => r.eventId)).toEqual([eventId, eventId]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("spools transient failures and replays the same event ID after restart", async () => {
     reply = async () => { throw new Error("offline"); };
     const h = harness();
@@ -226,12 +484,12 @@ describe("bundled DSH plugin", () => {
     h.emit("assistant/message", 2, { message: { content: "offline reply <private>hidden</private>" } });
     await h.stop();
     const original = observations();
-    expect(spoolSummary(url).records).toBe(2);
-    expect(readFileSync(spoolSummary(url).path, "utf8")).not.toContain("hidden");
+    expect(nativeSpool(url).records).toBe(2);
+    expect(readFileSync(nativeSpool(url).path, "utf8")).not.toContain("hidden");
     reply = async () => Response.json({}, { status: 201 });
     const recovered = harness();
     await recovered.stop();
-    expect(spoolSummary(url).records).toBe(0);
+    expect(nativeSpool(url).records).toBe(0);
     expect(observations().slice(2)).toEqual(original);
   });
 
@@ -240,7 +498,7 @@ describe("bundled DSH plugin", () => {
     const h = harness();
     h.emit("user/message", 1, { content: "prompt" });
     await h.stop();
-    expect(spoolSummary(url).records).toBe(0);
+    expect(nativeSpool(url).records).toBe(0);
   });
 
   it.each([401, 403, 404])("keeps the capture for a later retry on HTTP %s", async status => {
@@ -248,7 +506,7 @@ describe("bundled DSH plugin", () => {
     const h = harness();
     h.emit("user/message", 1, { content: "prompt" });
     await h.stop();
-    expect(spoolSummary(url).records).toBeGreaterThan(0);
+    expect(nativeSpool(url).records).toBeGreaterThan(0);
   });
 
   it("bounds shutdown even when the daemon hangs with queued observations", async () => {
@@ -261,7 +519,7 @@ describe("bundled DSH plugin", () => {
     const started = Date.now();
     await h.stop();
     expect(Date.now() - started).toBeLessThan(6500);
-    expect(spoolSummary(url).records).toBe(8);
+    expect(nativeSpool(url).records).toBe(8);
     expect(requests.at(-1)?.path).toBe("/session/end");
   }, 10_000);
 });

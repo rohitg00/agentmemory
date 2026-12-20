@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { src } from "@/lib/site";
+import { useSceneVisibility } from "./useSceneVisibility";
 import s from "./ContextFunnel.module.css";
 
 const TOTAL = 195;
@@ -24,6 +25,8 @@ for (const { tokens } of MATCHES) {
 }
 
 export function ContextFunnel() {
+  const grid = useSceneVisibility<HTMLDivElement>();
+  const [scanning, setScanning] = useState(true);
   const [budget, setBudget] = useState(512);
   const [highlight, setHighlight] = useState<number>();
   const count = THRESHOLDS.filter((cost) => cost <= budget).length;
@@ -43,7 +46,7 @@ export function ContextFunnel() {
           </p>
         </div>
 
-        <div className={s.figure}>
+        <div className={s.figure} onFocus={() => setScanning(false)}>
           <div className={s.controls}>
             <div>
               <span className={s.label}>Example task</span>
@@ -56,6 +59,7 @@ export function ContextFunnel() {
               </div>
               <input
                 id="recall-budget"
+                onPointerDown={() => setScanning(false)}
                 type="range"
                 min={THRESHOLDS[0]}
                 max={THRESHOLDS[THRESHOLDS.length - 1]}
@@ -73,13 +77,14 @@ export function ContextFunnel() {
                 <span>History</span>
                 <span className="mono">{TOTAL} records</span>
               </div>
-              <div className={s.grid} role="img" aria-label={`History from three agents. ${summary}`}>
+              <div ref={grid} className={s.grid} data-scan={scanning} role="img" aria-label={`History from three agents. ${summary}`}>
                 {Array.from({ length: TOTAL }, (_, index) => {
                   const rank = RANKS.get(index);
                   return (
                     <span
                       key={index}
                       className={rank === undefined ? undefined : rank < count ? s.included : s.waiting}
+                      style={rank === undefined ? undefined : { animationDelay: `${rank * 75}ms` }}
                       data-active={rank !== undefined && rank === highlight ? true : undefined}
                     />
                   );
@@ -103,7 +108,10 @@ export function ContextFunnel() {
                       type="button"
                       data-fits={rank < count}
                       aria-label={`${item.title}. ${item.tokens} tokens. ${rank < count ? "Included" : "Over budget"}. Set budget to ${THRESHOLDS[rank]} tokens.`}
-                      onClick={() => setBudget(THRESHOLDS[rank])}
+                      onClick={() => {
+                        setScanning(false);
+                        setBudget(THRESHOLDS[rank]);
+                      }}
                       onMouseEnter={() => setHighlight(rank)}
                       onFocus={() => setHighlight(rank)}
                       onBlur={() => setHighlight(undefined)}
