@@ -216,7 +216,7 @@ describe("viewer graph preview", () => {
       state: { graph }, store: {}, window: { matchMedia: () => ({ matches: false }) }, GRAPH_LLM_SETUP: "", GRAPH_TYPE_ORDER: [], NODE_TYPE_TEXT: {}, EDGE_TYPE_TEXT: {},
       document: { querySelector: () => null, getElementById: (id: keyof typeof elements) => elements[id] },
       api: async () => ({
-        node: { id: "c", type: "file" },
+        node: { id: "c", type: "file" }, degree: 1, relationsTotalExact: true,
         relations: [{ edgeId: "bc", type: "uses", direction: "in", neighbor: { id: "b" } }],
       }),
       esc: String, fmtNum: String, shapeSvg: noop, edgeSvg: noop, help: noop, cmdBlock: noop, curlPost: noop,
@@ -275,6 +275,17 @@ describe("viewer graph preview", () => {
     r.renderGraphOverview();
     expect(overview.innerHTML).toContain('data-node-id="c"');
     expect(overview.innerHTML).not.toContain("Most connected");
+  });
+
+  it("connects a search hit already on the canvas when its detail supplies the missing edge", async () => {
+    const r = preview();
+    r.setGraphData({ nodes: [...nodes, { id: "c", type: "file" }], edges, truncated: true,
+      totalNodes: 5000, totalEdges: 9000, degrees: { a: 1, b: 2 } });
+    await r.fetchGraphDetail("c");
+    expect(r.graph.degrees.c).toBe(1);
+    expect(r.graph.edgeMap.bc).toMatchObject({ sourceNodeId: "b", targetNodeId: "c" });
+    expect(r.elements["graph-summary"].innerHTML).toMatch(/3 of 5000 nodes.*2 of 9000 relations/);
+    expect(r.elements["graph-overview"].innerHTML).toContain("<b>0</b><span>Unlinked");
   });
 
   it("refreshes toolbar counts when opening a neighbor outside the preview", async () => {

@@ -4047,19 +4047,27 @@
         g.detail = { id: id, loading: false, data: null, error: res && res.error ? res.error : 'request failed', stale: false };
       } else {
         g.detail = { id: id, loading: false, data: res, error: '', stale: detail.stale, flowStale: detail.flowStale };
-        if (res.node && !g.nodeMap[id] && !detail.stale && !detail.flowStale) {
-          var extraNodes = [res.node];
+        if (res.node && res.node.id === id && !detail.stale && !detail.flowStale) {
+          var newNode = !g.nodeMap[id];
+          var extraNodes = newNode ? [res.node] : [];
           var extraEdges = [];
           (res.relations || []).slice(0, 40).forEach(function(r) {
-            if (!r.neighbor) return;
-            if (!g.nodeMap[r.neighbor.id]) extraNodes.push({ id: r.neighbor.id, name: r.neighbor.name, type: r.neighbor.type, properties: {}, sourceObservationIds: [] });
+            if (!r.neighbor || g.edgeMap[r.edgeId]) return;
+            // A search hit can already be on the canvas without its edges.
+            if (!g.nodeMap[r.neighbor.id]) {
+              if (!newNode) return;
+              extraNodes.push({ id: r.neighbor.id, name: r.neighbor.name, type: r.neighbor.type, properties: {}, sourceObservationIds: [] });
+            }
             extraEdges.push({ id: r.edgeId, type: r.type, sourceNodeId: r.direction === 'out' ? id : r.neighbor.id, targetNodeId: r.direction === 'out' ? r.neighbor.id : id, weight: r.weight, sourceObservationIds: [] });
           });
-          mergeGraphRows(extraNodes, extraEdges);
-          if (typeof res.degree === 'number' && res.relationsTotalExact !== false) g.degrees[id] = res.degree;
-          renderGraphToolbar();
-          syncGraphSim(false);
-          centerGraphOn(id);
+          var degreeChanged = typeof res.degree === 'number' && res.relationsTotalExact !== false && g.degrees[id] !== res.degree;
+          if (degreeChanged) g.degrees[id] = res.degree;
+          if (newNode || extraEdges.length || degreeChanged) {
+            mergeGraphRows(extraNodes, extraEdges);
+            renderGraphToolbar();
+            syncGraphSim(false);
+            centerGraphOn(id);
+          }
         }
       }
       renderGraphDetail();
