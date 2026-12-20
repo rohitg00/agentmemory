@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apply } from "../src/integrations/dsh.js";
-import { appendSpool, drainSpool, endpointSpoolDir, spoolSummary } from "../src/capture/spool.js";
+import { appendSpool, drainSpool, endpointSpoolDir, retainSent, spoolSummary } from "../src/capture/spool.js";
 
 type Session = { id: string; header: { cwd: string } };
 const url = "http://127.0.0.1:43111";
@@ -393,6 +393,33 @@ describe("bundled DSH plugin", () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(h.warn).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(h.warn.mock.calls)).not.toContain("remote-test-secret");
+  });
+
+  it.each(["retry count", "previous boot ID"])("replays a boundary capture when only the %s exceeds the record limit", async metadata => {
+    const dir = endpointSpoolDir(url);
+    const eventId = "evc_boundary0001";
+    const body = { pad: "" };
+    const reason = metadata === "retry count" ? "unreachable" : "sent";
+    const line = { v: 1, eventId, spooledAt: new Date().toISOString(), reason, attempts: 0, body };
+    body.pad = "x".repeat(16384 - Buffer.byteLength(JSON.stringify(line)) - 1);
+    const mark = { bootId: "currentBoot", durableAfterMs: 60000 };
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    if (metadata === "retry count") {
+      appendSpool(url, eventId, body, reason, { dir });
+      for (let i = 0; i < 10; i++) await drainSpool(url, async () => "retry", { dir, requireRecovery: true });
+      expect(nativeSpool(url).bytes).toBe(16385);
+    } else {
+      vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
+      retainSent(url, eventId, body, { ...mark, bootId: "previousBoot" }, { dir });
+      expect(nativeSpool(url).retainedBytes).toBeGreaterThan(16384);
+      vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    }
+    reply = async path => path === "/capture" ? Response.json({ capture: { durability: mark } }) : Response.json(mark);
+    await harness().stop();
+    await harness().stop();
+    expect(observations().map(r => r.eventId)).toEqual([eventId]);
+    expect(nativeSpool(url)).toMatchObject({ records: 0, retained: 1 });
+    expect(nativeSpool(url).retainedBytes).toBeLessThanOrEqual(16384);
   });
 
   it.each(["Harness restart", "capture --drain"])("defers oversized captures after a lower limit on %s", async mode => {
