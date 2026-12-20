@@ -4,8 +4,9 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { normalizeLessonSourceIds, registerLessonsFunctions } from "../src/functions/lessons.js";
+import { normalizeLessonSourceIds, registerLessonsFunctions, resetLessonIndex } from "../src/functions/lessons.js";
 import { currentAuditScope } from "./helpers/mocks.js";
+import { fingerprintId, KV } from "../src/state/schema.js";
 import type { Lesson } from "../src/types.js";
 
 function mockKV() {
@@ -52,6 +53,7 @@ describe("Lessons", () => {
   let kv: ReturnType<typeof mockKV>;
 
   beforeEach(() => {
+    resetLessonIndex();
     sdk = mockSdk();
     kv = mockKV();
     registerLessonsFunctions(sdk as never, kv as never);
@@ -140,6 +142,117 @@ describe("Lessons", () => {
 
       expect(result.action).toBe("strengthened");
       expect(result.lesson.sourceIds).toEqual(["ses_a", "mem_1", "ses_b"]);
+    });
+
+    it("does not count repeated evidence as a use or restart the decay clock", async () => {
+      const data = { content: "Require a canary release", sourceIds: ["obs_1", "obs_2"] };
+      const { lesson } = await sdk.trigger("mem::lesson-save", data);
+      const original = structuredClone(lesson);
+      const writes = vi.spyOn(kv, "set");
+      const retries = await Promise.all(Array.from({ length: 10 }, () =>
+        sdk.trigger("mem::lesson-save", { ...data, sourceIds: [" obs_2 ", "obs_2"] }),
+      ));
+      expect(await kv.get(KV.lessons, original.id)).toEqual(original);
+      expect(retries.every(({ action }) => action === "unchanged")).toBe(true);
+      expect(writes).not.toHaveBeenCalled();
+    });
+
+    it("fills missing context and refreshes the search index without crediting the same source", async () => {
+      const data = { content: "Run the verification script", sourceIds: ["ses_a"] };
+      const { lesson } = await sdk.trigger("mem::lesson-save", data);
+      const query = { query: "coldstart" };
+      expect((await sdk.trigger("mem::lesson-recall", query)).lessons).toEqual([]);
+      const enriched = await sdk.trigger("mem::lesson-save", { ...data, context: "  coldstart  " });
+      expect(enriched).toMatchObject({
+        action: "updated", lesson: { id: lesson.id, context: "coldstart", confidence: 0.5, reinforcements: 0 },
+      });
+      expect(enriched.lesson.lastReinforcedAt).toBeUndefined();
+      expect((await sdk.trigger("mem::lesson-recall", query)).lessons[0].id).toBe(lesson.id);
+      const repeat = await sdk.trigger("mem::lesson-save", { ...data, context: "overwrite" });
+      expect(repeat).toMatchObject({ action: "unchanged", lesson: { context: "coldstart" } });
+      const rows = await kv.list<{ operation: string }>(currentAuditScope());
+      expect(rows.some(row => row.operation === "lesson_strengthen")).toBe(false);
+    });
+
+    it("counts a concurrent batch once and keeps its evidence when the source window rolls over", async () => {
+      const content = "Test the staged migration";
+      const sourceIds = Array.from({ length: 50 }, (_, i) => `obs_${i}`);
+      await sdk.trigger("mem::lesson-save", { content, sourceIds });
+      const batch = { content, sourceIds: ["obs_0", "obs_new", "obs_other"] };
+      const results = await Promise.all(Array.from({ length: 5 }, () => sdk.trigger("mem::lesson-save", batch)));
+      expect(results.filter(r => r.action === "strengthened")).toHaveLength(1);
+      const [saved] = await kv.list<Lesson>(KV.lessons);
+      expect(saved.reinforcements).toBe(1);
+      expect(saved.confidence).toBeCloseTo(0.55);
+      expect(saved.sourceIds).toHaveLength(50);
+      expect(saved.sourceIds).toEqual(expect.arrayContaining(batch.sourceIds));
+    });
+
+    it("keeps identical rules, confidence and source IDs separate across projects and unscoped saves", async () => {
+      const content = "Validate migration order";
+      const requests = ["lib", "app", undefined].map(project => ({ content, project, sourceIds: [project ?? "none"] }));
+      const rows = await Promise.all(requests.map(data => sdk.trigger("mem::lesson-save", data)));
+      expect(new Set(rows.map(r => r.lesson.id)).size).toBe(3);
+      for (const [i, data] of requests.entries()) {
+        expect(rows[i]).toMatchObject({ action: "created", lesson: { sourceIds: data.sourceIds, reinforcements: 0 } });
+        const retry = await sdk.trigger("mem::lesson-save", { ...data, content: "  VALIDATE MIGRATION ORDER " });
+        expect(retry).toMatchObject({ action: "unchanged", lesson: { id: rows[i].lesson.id } });
+      }
+      const recall = await sdk.trigger("mem::lesson-recall", { project: "app", query: "migration" });
+      expect(recall.lessons.map((l: Lesson) => l.id)).toEqual([rows[1].lesson.id]);
+    });
+
+    it.each(["lib", undefined])("keeps a legacy ID in its original scope (%s)", async (project) => {
+      const content = "Recheck imports";
+      const id = fingerprintId("lsn", content.toLowerCase());
+      const old = { id, project, content, sourceIds: ["ses_old"], confidence: 0.5, reinforcements: 0 };
+      await kv.set(KV.lessons, id, old);
+      const duplicate = await sdk.trigger("mem::lesson-save", { content, project, sourceIds: ["ses_old"] });
+      expect(duplicate).toMatchObject({ action: "unchanged", lesson: { id } });
+      for (const other of ["app", project ? undefined : "lib"]) {
+        const result = await sdk.trigger("mem::lesson-save", { content, project: other, sourceIds: ["ses_other"] });
+        expect(result.lesson.id).not.toBe(id);
+      }
+      const revised = await sdk.trigger("mem::lesson-save", { content, project, sourceIds: ["ses_new"] });
+      expect(revised).toMatchObject({ action: "strengthened", lesson: { id, sourceIds: ["ses_old", "ses_new"] } });
+      await sdk.trigger("mem::lesson-delete", { lessonId: id });
+      const fresh = await sdk.trigger("mem::lesson-save", { content, project });
+      expect(fresh).toMatchObject({ action: "created", lesson: { id, sourceIds: [] } });
+    });
+
+    it("does not alias a legacy rule that looks like a serialized project and rule", async () => {
+      const project = "lib:core";
+      const content = "lint";
+      const legacyContent = JSON.stringify([project, content]);
+      const id = fingerprintId("lsn", legacyContent);
+      await kv.set(KV.lessons, id, { id, content: legacyContent, sourceIds: ["obs_old"] });
+      const scoped = await sdk.trigger("mem::lesson-save", { content, project });
+      const other = await sdk.trigger("mem::lesson-save", { content: "core:lint", project: "lib" });
+      expect(new Set([id, scoped.lesson.id, other.lesson.id]).size).toBe(3);
+      expect((await kv.get<Lesson>(KV.lessons, id))?.content).toBe(legacyContent);
+    });
+
+    it("does not expose or change a restored lesson whose project disagrees with its ID", async () => {
+      const data = { project: "app", content: "Check the lockfile", sourceIds: ["obs_1"] };
+      const { lesson } = await sdk.trigger("mem::lesson-save", data);
+      const restored = { ...lesson, project: "other" };
+      await kv.set(KV.lessons, lesson.id, restored);
+      const result = await sdk.trigger("mem::lesson-save", data);
+      expect(result.success).toBe(false);
+      expect(result).not.toHaveProperty("lesson");
+      expect(await kv.get(KV.lessons, lesson.id)).toEqual(restored);
+    });
+
+    it("does not resurrect deleted rules on a sourced retry, but allows an intentional re-save", async () => {
+      const data = { project: "app", content: "Rebuild native modules", sourceIds: ["obs_a"] };
+      const { lesson } = await sdk.trigger("mem::lesson-save", data);
+      await sdk.trigger("mem::lesson-delete", { lessonId: lesson.id });
+      const retry = await sdk.trigger("mem::lesson-save", data);
+      expect(retry).toMatchObject({ action: "unchanged" });
+      expect(retry).not.toHaveProperty("lesson");
+      expect((await kv.get<Lesson>(KV.lessons, lesson.id))?.deleted).toBe(true);
+      const fresh = await sdk.trigger("mem::lesson-save", { project: "app", content: data.content });
+      expect(fresh).toMatchObject({ action: "created", lesson: { id: lesson.id, sourceIds: [] } });
     });
   });
 

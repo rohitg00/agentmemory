@@ -17,9 +17,9 @@ import { registerReplayFunctions } from "../src/functions/replay.js";
 import { registerLessonsFunctions } from "../src/functions/lessons.js";
 import { registerDiagnosticsFunction } from "../src/functions/diagnostics.js";
 import { extractLessonSentences, isUsableLesson } from "../src/replay/lesson-extract.js";
-import { KV } from "../src/state/schema.js";
+import { fingerprintId, KV } from "../src/state/schema.js";
 import { currentAuditScope, mockKV, mockSdk } from "./helpers/mocks.js";
-import type { DiagnosticCheck, Lesson } from "../src/types.js";
+import type { Crystal, DiagnosticCheck, Lesson } from "../src/types.js";
 
 describe("extractLessonSentences", () => {
   it("keeps the subject of a sentence whose trigger is mid-sentence", () => {
@@ -295,9 +295,10 @@ describe("isUsableLesson", () => {
 
 type Handler = (data: unknown) => Promise<unknown>;
 
-function line(sessionId: string, uuid: string, text: string, role: "user" | "assistant" = "user") {
+function line(sessionId: string, uuid: string, text: string, role: "user" | "assistant" = "user", cwd?: string) {
   return JSON.stringify({
     type: role,
+    cwd,
     uuid,
     sessionId,
     timestamp: "2026-11-01T00:00:00Z",
@@ -327,9 +328,13 @@ describe("replay import lessons", () => {
     delete process.env.AGENTMEMORY_IMPORT_ROOT;
   });
 
-  function writeSession(name: string, sessionId: string, text: string) {
+  function writeSession(name: string, sessionId: string, text: string, project?: string) {
     const path = join(folder, name);
-    writeFileSync(path, [line(sessionId, `${sessionId}-u`, "Please help with the deploy."), line(sessionId, `${sessionId}-a`, text, "assistant")].join("\n"));
+    const cwd = project ? join(folder, project) : undefined;
+    writeFileSync(path, [
+      line(sessionId, `${sessionId}-u`, "Please help with the deploy.", "user", cwd),
+      line(sessionId, `${sessionId}-a`, text, "assistant"),
+    ].join("\n"));
     return path;
   }
 
@@ -380,6 +385,78 @@ describe("replay import lessons", () => {
     expect(lesson.reinforcements).toBe(1);
     expect(lesson.confidence).toBeCloseTo(0.46);
     expect(lesson.lastReinforcedAt).toBeDefined();
+  });
+
+  it("keeps replay evidence and crystal references in the originating project", async () => {
+    const content = "Always run the smoke test before deploying.";
+    const one = writeSession("one.jsonl", "sess-one", content, "alpha");
+    const two = writeSession("two.jsonl", "sess-two", content, "beta");
+    await Promise.all([importJsonl({ path: one }), importJsonl({ path: two })]);
+    await importJsonl({ path: writeSession("three.jsonl", "sess-three", content, "beta") });
+    await importJsonl({ path: two });
+
+    const rows = await lessons();
+    expect(rows).toHaveLength(2);
+    expect(rows.find(l => l.project === "alpha")).toMatchObject({
+      sourceIds: ["sess-one"], confidence: 0.4, reinforcements: 0,
+    });
+    expect(rows.find(l => l.project === "beta")).toMatchObject({
+      sourceIds: ["sess-two", "sess-three"], reinforcements: 1,
+    });
+    const crystals = await kv.list<Crystal>(KV.crystals);
+    expect(crystals).toHaveLength(3);
+    for (const crystal of crystals) {
+      const lesson = rows.find(l => l.project === crystal.project);
+      expect(crystal.lessons).toEqual([lesson?.id]);
+      expect(lesson?.sourceIds).toContain(crystal.sessionId);
+    }
+  });
+
+  it.each([false, true])("honors a legacy replay ID only in its own project (deleted=%s)", async (deleted) => {
+    const content = "Always run the smoke test before deploying.";
+    const id = fingerprintId("lesson", content.toLowerCase());
+    const original = legacyLesson({ id, content, project: "alpha", deleted, reinforcements: 0 });
+    await kv.set(KV.lessons, id, original);
+    await importJsonl({ path: writeSession("one.jsonl", "sess-one", content, "alpha") });
+    await importJsonl({ path: writeSession("two.jsonl", "sess-two", content, "beta") });
+    const rows = await lessons();
+    expect(rows).toHaveLength(2);
+    const alpha = rows.find(l => l.project === "alpha");
+    const beta = rows.find(l => l.project === "beta");
+    if (deleted) expect(alpha).toEqual(original);
+    else expect(alpha).toMatchObject({ id, sourceIds: ["sess-a", "sess-one"], reinforcements: 1 });
+    expect(beta).toMatchObject({ sourceIds: ["sess-two"], reinforcements: 0 });
+    const crystals = await kv.list<Crystal>(KV.crystals);
+    expect(crystals.find(c => c.project === "alpha")?.lessons).toEqual(deleted ? [] : [id]);
+    expect(crystals.find(c => c.project === "beta")?.lessons).toEqual([beta?.id]);
+  });
+
+  it.each([false, true])("respects a deleted replay source after a project override (has live rule=%s)", async (hasLiveRule) => {
+    const content = "Always run the smoke test before deploying.";
+    const sessionId = "sess-old";
+    const id = fingerprintId("lesson", content.toLowerCase());
+    const deleted = legacyLesson({ id, content, project: "parsed", deleted: true, sourceIds: [sessionId] });
+    await kv.set(KV.lessons, id, deleted);
+    await kv.set(KV.sessions, sessionId, { id: sessionId, project: "stored", status: "completed" });
+    if (hasLiveRule) {
+      await importJsonl({ path: writeSession("other.jsonl", "sess-other", content, "stored") });
+      expect(await lessons()).toHaveLength(2);
+    }
+    const before = structuredClone(await lessons());
+    const path = writeSession("old.jsonl", sessionId, content, "parsed");
+    expect(await importJsonl({ path })).toMatchObject({ success: true });
+    expect(await lessons()).toEqual(before);
+    const crystals = await kv.list<Crystal>(KV.crystals);
+    expect(crystals.find(c => c.sessionId === sessionId)).toMatchObject({ project: "stored", lessons: [] });
+  });
+
+  it("uses the stored session project if the transcript loses its working directory", async () => {
+    const content = "Always run the smoke test before deploying.";
+    await importJsonl({ path: writeSession("one.jsonl", "sess-one", content, "alpha") });
+    const [original] = await lessons();
+    await importJsonl({ path: writeSession("one.jsonl", "sess-one", content) });
+    expect(await lessons()).toEqual([original]);
+    expect(await kv.list<Crystal>(KV.crystals)).toMatchObject([{ project: "alpha", lessons: [original.id] }]);
   });
 
   it("does not reinforce when a transcript without a session id is re-imported", async () => {

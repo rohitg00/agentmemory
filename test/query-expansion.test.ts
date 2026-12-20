@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { logger } from "../src/logger.js";
 import type { MemoryProvider } from "../src/types.js";
 
 vi.mock("../src/logger.js", () => ({
@@ -109,6 +110,11 @@ describe("QueryExpansion", () => {
     expect(result.expansion.reformulations.length).toBe(3);
     expect(result.expansion.entityExtractions).toContain("auth middleware");
     expect(result.expansion.temporalConcretizations.length).toBe(1);
+    expect(logger.info).toHaveBeenLastCalledWith("Query expanded", {
+      queryLength: result.expansion.original.length,
+      reformulations: 3,
+      entities: 2,
+    });
   });
 
   it("returns empty expansion on LLM failure", async () => {
@@ -118,7 +124,7 @@ describe("QueryExpansion", () => {
 
     const provider: MemoryProvider = {
       name: "test",
-      compress: vi.fn().mockRejectedValue(new Error("LLM down")),
+      compress: vi.fn().mockRejectedValue(new Error("provider echoed test query")),
       summarize: vi.fn().mockRejectedValue(new Error("LLM down")),
     };
 
@@ -132,6 +138,9 @@ describe("QueryExpansion", () => {
     expect(result.success).toBe(true);
     expect(result.expansion.original).toBe("test query");
     expect(result.expansion.reformulations).toEqual([]);
+    expect(logger.error).toHaveBeenLastCalledWith("Query expansion failed", {
+      queryLength: result.expansion.original.length,
+    });
   });
 
   it("respects maxReformulations limit", async () => {

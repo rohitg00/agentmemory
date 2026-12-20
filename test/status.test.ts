@@ -628,7 +628,8 @@ describe("status wiring", () => {
 
   it("names the embedding provider instead of a generic label", () => {
     expect(api).not.toContain('? "embeddings" : "none"');
-    expect(api.match(/describeEmbeddingProvider\(\)/g)?.length).toBe(3);
+    expect(api).toContain("embeddingProvider: describeEmbeddingProvider()");
+    expect(api).toContain("const embeddingProvider = describeEmbeddingProvider()");
   });
 
   it("config flags and status share one flag list", () => {

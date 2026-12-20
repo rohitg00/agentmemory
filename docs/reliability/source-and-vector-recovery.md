@@ -22,6 +22,18 @@ Five seconds is a scheduling bound, not a disk-durability guarantee. Pending vec
 
 Status distinguishes active vector backfill from backfill waiting for explicit opt-in. Missing vectors do not silently trigger unlimited embedding calls. Keyword recovery remains independent of vector coverage.
 
+### Reusing a completed capture embedding
+
+A worker can stop after the iii file store acknowledges a vector but before it writes that vector to disk. With local capture spooling enabled, AgentMemory keeps a short-lived encrypted copy of each eligible capture embedding in `<data dir>/capture-vectors`. Recovery first needs the observation from the state store or a replayed capture with the same event ID. A file alone cannot recreate a deleted observation. Existing vectors take precedence.
+
+The files contain encrypted vector bytes and an authentication tag. The worker derives a key from the server secret, data directory, application version and provider configuration. Reuse requires the same observation, capture key, session, agent and embedding text. Changing the model, endpoint, dimensions or server secret prevents reuse. The cache supports the standard OpenAI endpoint, OpenRouter, Cohere, Gemini and Voyage. Local models and custom OpenAI-compatible endpoints can replace weights under the same name, so the worker skips receipts for them. It also skips receipts with Redis, disabled spooling or unrecognized providers.
+
+The cache tracks up to 256 embeddings of at most 4,096 dimensions each. Reuse expires after the capture durability window. On restart the worker allows at least 60 seconds for recovery, subject to a one-hour limit from the original write. Shutdown preserves completed receipts until expiry because the state worker may still be saving its last changes. A write still in progress when the cache closes is discarded on completion. The next start checks any remaining files.
+
+Removing or replacing a vector also invalidates its receipt. If deletion fails, the running worker excludes that path from reuse and retries deletion every 30 seconds. A filesystem error can delay physical removal beyond the reuse limit. Ordinary JSON exports exclude receipts. Git snapshots stage and commit only `state.json`, even when the snapshot and data directories overlap. This does not remove files from earlier commits.
+
+This is a process-crash optimization. Writes use the operating system's file cache without an extra disk sync per event. A failed write, corrupt file, full cache or power loss can require another embedding call. Capture acknowledgment, spool replay and the existing backfill policy remain independent.
+
 ## Resuming missing vector coverage
 
 A full-store recovery marker stays in StateKV until the planned recovery is complete and its vector checkpoint succeeds. The checkpoint retains the active cutoff and widens its fallback to full recovery before completion, so a crash during marker deletion cannot lose a queued record whose timestamp moved backwards. Coverage is checked again after deletion, including snapshot replacements that keep old timestamps. Dimension resets and unreadable or wrong-dimension pending entries require full recovery. They no longer reuse the discarded checkpoint's timestamp as a cutoff.

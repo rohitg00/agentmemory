@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { CompressedObservation, Memory, Session } from "../../src/types.js";
+import type { CompressedObservation, Lesson, Memory, Session } from "../../src/types.js";
 import { VERSION } from "../../src/version.js";
 import { fingerprint } from "./fingerprint.js";
 import { startSandbox, type LocalSandbox } from "./sandbox.js";
@@ -32,9 +32,9 @@ const observations: Record<string, CompressedObservation[]> = Object.fromEntries
 const memories: Memory[] = queries.map((query, i) => ({ id: `mem_recall_${i}`, createdAt: timestamp,
   updatedAt: timestamp, type: "architecture", title: `${query} decision savedpolicy${i}`,
   content: `${query}: keep the approved policy. ` + "The design records explicit assumptions, operational constraints, and the rollback procedure. ".repeat(90),
-  concepts: [], files: [], sessionIds: [], strength: 8, version: 1, isLatest: true, project }));
+  concepts: [], files: i === 0 ? ["src/middleware/auth.ts"] : [], sessionIds: [], strength: 8, version: 1, isLatest: true, project }));
 const privateMemory: Memory = { ...memories[0], id: "mem_recall_private", project: "recall-eval-other",
-  title: "Private quasar routing policy savedpolicy0", content: "quasar routing private policy" };
+  files: ["auth.ts"], title: "Private quasar routing policy savedpolicy0", content: "quasar routing private policy" };
 const id = (hit: Hit): string | undefined => hit.obsId ?? hit.observation?.id;
 
 async function main(): Promise<void> {
@@ -43,8 +43,8 @@ async function main(): Promise<void> {
   const out = resolve(values.out);
   if (existsSync(out) && readdirSync(out).length) throw new Error("Output directory is not empty: " + out);
   mkdirSync(out, { recursive: true });
-  writeFileSync(join(out, "manifest.json"), JSON.stringify({ benchmark: "saved-memory-recall-v1", source: fingerprint(true),
-    fixture: { observations: 1800, savedMemories: 5, privateControl: 1, observationsPerSavedMemory: 360, queries },
+  writeFileSync(join(out, "manifest.json"), JSON.stringify({ benchmark: "saved-memory-recall-v2", source: fingerprint(true),
+    fixture: { observations: 1800, savedMemories: 5, privateControl: 1, lessonProjects: 2, observationsPerSavedMemory: 360, queries },
     scope: "Synthetic retrieval and budget regression; noop provider, no embeddings or model calls" }, null, 2) + "\n");
   const checks: Check[] = [];
   async function check(name: string, run: () => Promise<unknown>): Promise<void> {
@@ -56,7 +56,7 @@ async function main(): Promise<void> {
     console.log(result.status + " " + name);
   }
   let sandbox: LocalSandbox | undefined;
-  const planned = queries.length * 2 + 9;
+  const planned = queries.length * 2 + 12;
   try {
     sandbox = await startSandbox();
     const store = sandbox;
@@ -126,11 +126,47 @@ async function main(): Promise<void> {
       assert.ok(response.results.every((hit) => hit.layer === "observation"));
       return { ids: response.results.map(id) };
     });
+    const rule = { content: "Check readiness before seeding.", project, confidence: 0.5, sourceIds: ["obs_recall_0_0"] };
+    type Save = { action: string; lesson: Lesson };
+    await check("same-rule-independent-projects", async () => {
+      const first = await store.request<Save>("/lessons", rule);
+      const other = await store.request<Save>("/lessons", { ...rule, project: privateMemory.project, context: "other" });
+      assert.equal(first.action, "created");
+      assert.equal(other.action, "created");
+      assert.notEqual(first.lesson.id, other.lesson.id);
+      return { ids: [first.lesson.id, other.lesson.id] };
+    });
     await check("restart-preserves-memory-filter-and-content", async () => {
       await store.restart();
       const response = await store.request<Recall>("/search", { query: queries[0], project, targetLayer: "memory" });
       assert.equal(response.results[0]?.observation?.narrative, memories[0].content);
       return { ids: response.results.map(id) };
+    });
+    await check("project-scoped-filename-after-restart", async () => {
+      for (const query of ["auth.ts", "middleware/auth.ts."]) {
+        const result = await store.request<Recall>("/search", { query, project, targetLayer: "memory", limit: 1 });
+        assert.equal(id(result.results[0]), memories[0].id);
+      }
+      return { expected: memories[0].id };
+    });
+    await check("mcp-evidence-retry-after-rest-save-and-restart", async () => {
+      const response = await store.request<{ content: Array<{ text: string }> }>("/mcp/call", {
+        name: "memory_lesson_save", arguments: rule,
+      });
+      const retry = JSON.parse(response.content[0].text) as Save;
+      assert.equal(retry.action, "unchanged");
+      assert.equal(retry.lesson.confidence, rule.confidence);
+      assert.equal(retry.lesson.reinforcements, 0);
+      assert.equal(retry.lesson.project, project);
+      assert.equal(retry.lesson.context, "");
+      const fresh = await store.request<Save>("/lessons", { ...rule, sourceIds: [...rule.sourceIds, "obs_recall_0_1"] });
+      assert.equal(fresh.action, "strengthened");
+      assert.equal(fresh.lesson.id, retry.lesson.id);
+      assert.equal(fresh.lesson.reinforcements, 1);
+      const recalled = await store.request<{ lessons: Lesson[] }>("/lessons/search", { query: "readiness", project });
+      assert.deepEqual(recalled.lessons.map(l => l.id), [retry.lesson.id]);
+      assert.equal(recalled.lessons[0].confidence, 0.55);
+      return { retry: retry.lesson.confidence, newEvidence: fresh.lesson.confidence };
     });
   } catch (error) {
     await check("setup-or-infrastructure", async () => { throw error; });

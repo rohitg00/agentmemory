@@ -1,7 +1,7 @@
 {
   "name": "agentmemory",
-  "version": "0.9.35",
-  "description": "Persistent memory for AI coding agents -- captures tool usage, compresses via LLM, injects context into future sessions. 12 hooks, 54 MCP tools, 17 skills, real-time viewer.",
+  "version": "0.9.38",
+  "description": "Recall project decisions and resume work across sessions with a local AgentMemory server. Includes 12 hooks and 18 skills. Model-based summaries and context injection are optional.",
   "author": {
     "name": "Rohit Ghumare",
     "url": "https://github.com/rohitg00"

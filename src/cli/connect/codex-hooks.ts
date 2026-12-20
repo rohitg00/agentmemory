@@ -35,10 +35,10 @@ export function findPluginRoot(startUrl: string = import.meta.url): string {
 /**
  * Build the merged hooks.json content.
  *
- *   1. Strip every handler in `existing` whose command points under
- *      `<pluginRoot>/scripts/`, and an entry only once nothing else is left
- *      in it. This lets us re-install idempotently without leaving stale
- *      references or dropping the user's own handlers.
+ *   1. Strip every handler in `existing` that only runs one of agentmemory's
+ *      scripts, from this install or any other, and an entry only once nothing
+ *      else is left in it. This lets us re-install idempotently without leaving
+ *      stale references or dropping the user's own handlers.
  *   2. Append fresh entries from the bundled Codex manifest with
  *      `${CLAUDE_PLUGIN_ROOT}` rewritten to the absolute plugin path.
  *      Matchers and the other handler fields from the bundled manifest are
@@ -59,7 +59,7 @@ export function buildMergedHooks(
     for (const [event, entries] of Object.entries(existing.hooks)) {
       const kept = entries.flatMap((entry) => {
         const hooks = entry.hooks.filter(
-          (handler) => !isAgentmemoryHandler(handler, scriptsDir),
+          (handler) => agentmemoryScript(handler, scriptsDir) === undefined,
         );
         if (hooks.length === entry.hooks.length) return [entry];
         return hooks.length > 0 ? [{ ...entry, hooks }] : [];
@@ -90,15 +90,42 @@ function withPluginRoot(value: string | undefined, pluginRoot: string): string |
   return value?.replace(/\$\{CLAUDE_PLUGIN_ROOT\}/g, () => toCommandPath(pluginRoot));
 }
 
-function isAgentmemoryHandler(handler: HookHandler, scriptsDir: string): boolean {
-  const parts = [handler.command, ...(Array.isArray(handler.args) ? handler.args : [])];
-  return parts.some(
-    (part) =>
-      typeof part === "string" &&
-      normalizePathForCommandMatch(part).includes(normalizePathForCommandMatch(scriptsDir)),
-  );
+const NODE = /(?:^|[\\/])node(?:\.exe)?$/i;
+const NODE_COMMAND = /^(?:"([^"]+)"|(\S+))\s+(?:"([^"]+)"|([^\s"'&|;<>`]+))$/;
+
+// Every release has written node and one script, in the command or as its only argument.
+function nodeScript({ command, args }: HookHandler): string | undefined {
+  if (typeof command !== "string") return undefined;
+  if (Array.isArray(args) && args.length > 0) {
+    return NODE.test(command) && args.length === 1 && typeof args[0] === "string" ? args[0] : undefined;
+  }
+  const [, quotedNode, node = "", quoted, bare] = NODE_COMMAND.exec(command.trim()) ?? [];
+  return NODE.test(quotedNode ?? node) ? quoted ?? bare : undefined;
 }
 
-function normalizePathForCommandMatch(value: string): string {
-  return value.replace(/\\/g, "/");
+function withForwardSlashes(path: string): string {
+  return path.replace(/\\/g, "/");
+}
+
+const SCRIPT_NAME = /^[\w-]+\.mjs$/;
+const PACKAGED_SCRIPT = /^(?:[A-Za-z]:)?\/(?:.*\/)?agentmemory\/plugin\/scripts\/[\w-]+\.mjs$/;
+
+// The agentmemory script a handler runs, from this install or another: a global one, npx's cache, a checkout. Two of them
+// would run every hook twice. A wrapper, or a command that does more, is the user's own and gives undefined.
+function agentmemoryScript(handler: HookHandler, scriptsDir: string): string | undefined {
+  const own = `${withForwardSlashes(scriptsDir)}/`;
+  const command = withForwardSlashes(String(handler.command));
+  // Early releases wrote the path without quotes. With a space in it, only this install's own folder is surely one path.
+  const script = command.startsWith(`node ${own}`) ? command.slice("node ".length) : withForwardSlashes(nodeScript(handler) ?? "");
+  const ours = script.startsWith(own) ? SCRIPT_NAME.test(script.slice(own.length)) : PACKAGED_SCRIPT.test(script);
+  return ours ? script : undefined;
+}
+
+/** Every agentmemory hook script a manifest runs, from any install. */
+export function agentmemoryScripts(manifest: HookManifest): string[] {
+  const own = join(findPluginRoot(), "scripts");
+  return Object.values(manifest.hooks)
+    .flat()
+    .flatMap((entry) => entry.hooks ?? [])
+    .flatMap((handler) => agentmemoryScript(handler, own) ?? []);
 }

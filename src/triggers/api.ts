@@ -1,5 +1,6 @@
 import { InvocationError, TriggerAction, type IIIClient } from "iii-sdk";
 import { workspaceRequest } from "../functions/workspace.js";
+import type { CreateRoutineInput } from "../functions/routines.js";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
@@ -8,6 +9,7 @@ import { AUDIT_MIGRATION_STATE_KEY, recordAudit } from "../functions/audit.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { KV } from "../state/schema.js";
 import { isSearchLayer, type SearchLayer } from "../state/search-layer.js";
+import { EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
 import { checkPayloadFrameSize, oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
 import { insightHttpResponse } from "../state/insight-response.js";
 import { StateKV, collectAll } from "../state/kv.js";
@@ -24,7 +26,7 @@ import {
   getKeywordRebuildEpoch,
   isKeywordRebuildInProgress,
   getIndexPersistenceStatus,
-  getEmbeddingProvider,
+  describeEmbeddingProvider,
   getPendingVectorBackfillCount,
   getVectorBackfillState,
   getVectorBackfillReason,
@@ -36,7 +38,6 @@ import {
 } from "../functions/search.js";
 import {
   LIST_PAGE_MAX,
-  decodeCursor,
   encodeCursor,
   matchesText,
   pageAfterCursor,
@@ -67,6 +68,7 @@ import { isValidEventId } from "../capture/event-id.js";
 import { getCaptureController, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
+import { givenTitle, sessionTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
@@ -303,6 +305,11 @@ function sessionSortKey(s: Session): string {
   return s.startedAt || "";
 }
 
+async function summariesBySession(kv: StateKV): Promise<Map<string, SessionSummary>> {
+  const summaries = await kv.list<SessionSummary>(KV.summaries);
+  return new Map(summaries.filter((summary) => summary?.sessionId).map((summary) => [summary.sessionId, summary]));
+}
+
 function observationSortKey(o: CompressedObservation): string {
   return o.timestamp || "";
 }
@@ -352,12 +359,6 @@ function sessionFacets(
     agents: tally((s) => s.agentId),
     statuses: tally((s) => s.status),
   };
-}
-
-function describeEmbeddingProvider(): string {
-  const active = getEmbeddingProvider();
-  if (active) return `${active.name} (${active.dimensions} dims)`;
-  return "none";
 }
 
 const STATUS_CHECK_TIMEOUT_MS = 5000;
@@ -693,6 +694,7 @@ export function registerApiTriggers(
           providerHint: llmOptInHint(),
           embeddingProvider,
           embeddingHint: embeddingOptInHint(),
+          supportsImportEmbeddingCheck: true,
           flags,
         },
       };
@@ -722,7 +724,6 @@ export function registerApiTriggers(
         status_code: statusCode,
         body: {
           status,
-          service: "agentmemory",
           version: VERSION,
           health: health || null,
           functionMetrics,
@@ -809,8 +810,8 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::observe",
-    async (req: HttpRequest<HookPayload>): Promise<Response> => {
-      const body = (req.body ?? {}) as Record<string, unknown>;
+    async (req: HttpRequest<Partial<HookPayload>>): Promise<Response> => {
+      const body = req.body ?? {};
       const hookType = asNonEmptyString(body.hookType);
       const sessionId = asNonEmptyString(body.sessionId);
       const project = asNonEmptyString(body.project);
@@ -1029,11 +1030,11 @@ export function registerApiTriggers(
       if (
         body.format !== undefined &&
         (typeof body.format !== "string" ||
-          !["full", "compact", "narrative"].includes(body.format.trim().toLowerCase()))
+          !["full", "compact", "narrative", "evidence"].includes(body.format.trim().toLowerCase()))
       ) {
         return {
           status_code: 400,
-          body: { error: "format must be one of: full, compact, narrative" },
+          body: { error: "format must be one of: full, compact, narrative, evidence" },
         };
       }
       if (
@@ -1044,6 +1045,10 @@ export function registerApiTriggers(
           status_code: 400,
           body: { error: "token_budget must be a positive integer" },
         };
+      }
+      if (typeof body.format === "string" && body.format.trim().toLowerCase() === "evidence" &&
+          invalidEvidenceBudget(body.token_budget as number | undefined)) {
+        return { status_code: 400, body: { error: EVIDENCE_BUDGET_ERROR } };
       }
       const bodyAgentId =
         typeof body.agentId === "string" && body.agentId.trim().length > 0
@@ -1149,7 +1154,7 @@ export function registerApiTriggers(
       sessions.sort((a, b) =>
         (b.startedAt || "").localeCompare(a.startedAt || ""),
       );
-      return { status_code: 200, body: { success: true, sessions } };
+      return { status_code: 200, body: { success: true, sessions: sessions.map((session) => ({ ...session, title: sessionTitle(session) })) } };
     },
   );
   sdk.registerTrigger({
@@ -1220,7 +1225,7 @@ export function registerApiTriggers(
           },
         };
       }
-      const title = typeof body.title === "string" ? stripPrivateData(body.title.trim()) : undefined;
+      const title = typeof body.title === "string" ? givenTitle(stripPrivateData(body.title)) : undefined;
       // allow session/start to override AGENT_ID from request body
       // (multi-agent runtimes that route many roles through one server
       // process). Falls back to the AGENT_ID env on the server.
@@ -1236,8 +1241,7 @@ export function registerApiTriggers(
         startedAt: new Date().toISOString(),
         status: "active",
         observationCount: 0,
-        ...(title ? { summary: title.slice(0, 200) } : {}),
-        ...(title ? { firstPrompt: title.slice(0, 200) } : {}),
+        ...(title ? { title, summary: title, firstPrompt: title } : {}),
         ...(agentId ? { agentId } : {}),
       };
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
@@ -1245,6 +1249,9 @@ export function registerApiTriggers(
         const merged: Session = {
           ...freshSession,
           observationCount: existing?.observationCount ?? freshSession.observationCount,
+          title: title ?? existing?.title,
+          titleAt: title ? undefined : existing?.titleAt,
+          fallbackTitle: existing?.fallbackTitle,
           firstPrompt: freshSession.firstPrompt ?? existing?.firstPrompt,
           summary: freshSession.summary ?? existing?.summary,
           commitShas: existing?.commitShas ?? freshSession.commitShas,
@@ -1574,9 +1581,11 @@ export function registerApiTriggers(
           inTimeRange(s.startedAt, startedAfter, startedBefore) &&
           inTimeRange(s.endedAt, endedAfter, endedBefore),
       );
-      if (listQuery.q) {
+      // A session can be listed under the title of its summary, so a search reads all summaries first, in one call.
+      const allSummaries = listQuery.q ? await summariesBySession(kv) : undefined;
+      if (allSummaries) {
         filtered = filtered.filter((s) =>
-          matchesText(listQuery.q, s.id, s.project, s.cwd, s.firstPrompt, s.agentId),
+          matchesText(listQuery.q, s.id, s.project, s.cwd, s.title, sessionTitle(s, allSummaries.get(s.id)), s.firstPrompt, s.agentId),
         );
       }
       let nextCursor: string | null = null;
@@ -1601,17 +1610,19 @@ export function registerApiTriggers(
         const chunk = filtered.slice(batch, batch + 10);
         const results = await Promise.all(
           chunk.map((s) =>
-            kv.get<SessionSummary>(KV.summaries, s.id).catch(() => null),
+            allSummaries ? allSummaries.get(s.id) ?? null : kv.get<SessionSummary>(KV.summaries, s.id).catch(() => null),
           ),
         );
         summaries.push(...results);
       }
-      const withSummary = filtered.map((s, i) =>
-        summaries[i] ? { ...s, summary: summaries[i] } : s,
-      );
+      const rows = filtered.map((s, i) => ({
+        ...s,
+        ...(summaries[i] ? { summary: summaries[i] } : {}),
+        title: sessionTitle(s, summaries[i]),
+      }));
       return {
         status_code: 200,
-        body: { sessions: withSummary, nextCursor, ...(facets ? { facets } : {}) },
+        body: { sessions: rows, nextCursor, ...(facets ? { facets } : {}) },
       };
     },
   );
@@ -2192,14 +2203,22 @@ export function registerApiTriggers(
       req: HttpRequest<{
         exportData: unknown;
         strategy?: "merge" | "replace" | "skip";
+        expectedEmbeddingProvider?: string;
       }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.exportData) {
+      if (!req.body?.exportData || typeof req.body.exportData !== "object") {
         return { status_code: 400, body: { error: "exportData is required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::import", payload: req.body });
+      const expectedEmbeddingProvider = req.body.expectedEmbeddingProvider;
+      if (expectedEmbeddingProvider !== undefined && typeof expectedEmbeddingProvider !== "string") {
+        return { status_code: 400, body: { error: "expectedEmbeddingProvider must be a string" } };
+      }
+      const result = await sdk.trigger({
+        function_id: "mem::import",
+        payload: { exportData: req.body.exportData, strategy: req.body.strategy, expectedEmbeddingProvider },
+      });
       return { status_code: 200, body: result };
     },
   );
@@ -2340,7 +2359,7 @@ export function registerApiTriggers(
         query: req.body?.query,
         limit: req.body?.limit,
         offset: req.body?.offset,
-        ...(req.body?.overview === true ? { overview: true } : {}),
+        ...(typeof req.body?.overview === "boolean" ? { overview: req.body.overview } : {}),
       };
       try {
         const result = await sdk.trigger({ function_id: "mem::graph-query", payload });
@@ -3526,16 +3545,24 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::routine-create",
-    async (req: HttpRequest): Promise<Response> => {
+    async (req: HttpRequest<Partial<CreateRoutineInput>>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.name || !req.body?.steps) {
+      if (
+        typeof req.body?.name !== "string" || !req.body.name.trim() ||
+        !Array.isArray(req.body.steps) || req.body.steps.length === 0
+      ) {
         return {
           status_code: 400,
           body: { error: "name and steps are required" },
         };
       }
-      const result = await sdk.trigger({ function_id: "mem::routine-create", payload: req.body });
+      const { name, description, steps, tags, frozen, sourceProceduralIds } = req.body;
+      const result = await sdk.trigger<CreateRoutineInput, { success: boolean; error?: string }>({
+        function_id: "mem::routine-create",
+        payload: { name, description, steps, tags, frozen, sourceProceduralIds },
+      });
+      if (!result.success) return { status_code: 400, body: result };
       return { status_code: 201, body: result };
     },
   );

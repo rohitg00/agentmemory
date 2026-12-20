@@ -18,6 +18,9 @@ export interface TrustPage {
 const link = (text: string, href: string) => ({ text, href });
 const code = (text: string) => ({ code: text });
 
+export const OFFICIAL_CHANNELS =
+  "agent-memory.dev is the only official AgentMemory website. The project has no account on X.";
+
 export const ABOUT: TrustPage = {
   path: "/about",
   title: "About agentmemory",
@@ -67,6 +70,7 @@ export const ABOUT: TrustPage = {
     {
       heading: "Where things live",
       paragraphs: [
+        [OFFICIAL_CHANNELS],
         ["Source code: ", link(REPO_URL.replace("https://", ""), REPO_URL), "."],
         [
           "npm package: ",
@@ -89,7 +93,7 @@ export const CONTACT: TrustPage = {
   title: "Contact",
   description:
     "How to reach the agentmemory maintainers: GitHub issues for questions, bugs and requests, and a private advisory for security reports.",
-  lede: "agentmemory is run in the open on GitHub. Opening a GitHub issue is the official way to contact the maintainers.",
+  lede: OFFICIAL_CHANNELS + " Contact the maintainers on GitHub.",
   sections: [
     {
       heading: "Questions, bugs and feature requests",

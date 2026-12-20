@@ -8,12 +8,12 @@ const src = (path: string) => `${REPO_URL}/blob/main/${path}`;
 
 const DECAY_PERIOD_DAYS = 30;
 const DECAY_FACTOR = 0.9;
-const strengthAfter = (days: number) => DECAY_FACTOR ** Math.floor(days / DECAY_PERIOD_DAYS);
+const strengthAfter = (days: number) => DECAY_FACTOR ** (days > DECAY_PERIOD_DAYS ? Math.floor(days / DECAY_PERIOD_DAYS) : 0);
 
 export const LLM_WIKI_V2: Post = {
   slug: "llm-wiki-v2",
   title: "LLM Wiki v2",
-  dek: "Memory for agents needs a lifecycle, not a pile of pages: what LLM Wiki v2 argues, and how agentmemory turns each part of it into running code.",
+  dek: "What should an agent remember when two notes disagree? We traced how AgentMemory updates, reinforces and eventually forgets a fact.",
   date: "2026-04-06",
   order: 1,
   categories: ["research"],
@@ -24,10 +24,16 @@ export const LLM_WIKI_V2: Post = {
     { label: "LLM Wiki v2: What Breaks at Scale", href: ESSAY },
     { label: "LLM Wiki v2 (gist)", href: GIST },
   ],
+  brief: {
+    action: "Keep the source of each decision and check which version is current before reusing it across agents.",
+    limit: "This is an implementation walkthrough. Overlap between nearly identical records can flag an update, but it cannot settle conflicting claims with different wording.",
+    reference: 8,
+  },
+  next: "beat-grep-first",
   body: [
     {
       kind: "p",
-      text: `LLM Wiki v2 started as a gist in April 2026[^1] and became a longer essay in August[^2]. Both are linked above and are the canonical text. This page states the argument briefly and then shows where each part of it lives in agentmemory's code, including the places where the code does less than the essay asks.`,
+      text: `A team moves its test suite from npm to pnpm. Both setup notes survive in the project wiki. Six weeks later a new agent finds the old command first. The search worked. The wiki lost track of which note still applies.[^1][^2]`,
     },
     { kind: "h2", text: "The argument" },
     {
@@ -85,15 +91,15 @@ export const LLM_WIKI_V2: Post = {
     { kind: "h3", text: "Decay and reinforcement" },
     {
       kind: "p",
-      text: "The essay borrows Ebbinghaus: retention decays with time, and each review resets the curve. In agentmemory's decay tier, a semantic or procedural memory that has not been accessed for 30 days loses 10% of its strength, and another 10% for each further 30-day period, down to a floor of 0.1. Access resets the clock[^6].",
+      text: "The essay borrows Ebbinghaus: retention decays with time, and each review resets the curve. AgentMemory checks the time since the most recent access or decay. Once that interval exceeds 30 days, it reduces strength by 10% per full 30-day period, down to a floor of 0.1. Access resets the clock[^6].",
     },
     {
       kind: "bars",
       chart: {
         title: "Strength left in a memory that is never accessed",
         max: 1,
-        caption: "Fraction of a semantic or procedural memory's strength left after a number of idle days, from `applyDecay` with the default `CONSOLIDATION_DECAY_DAYS` of 30 (strength × 0.9 per full period, floor 0.1). Computed from the code, not measured on a store.",
-        bars: [30, 90, 180, 365].map((days, i) => ({
+        caption: "Calculated strength after one decay pass at each age, starting from 1.0. The default interval is 30 days. Exactly 30 days leaves strength unchanged. By day 31 it falls to 0.9.[^6]",
+        bars: [31, 90, 180, 365].map((days, i) => ({
           label: `${days} days`,
           value: strengthAfter(days),
           display: `${Math.round(strengthAfter(days) * 100)}%`,

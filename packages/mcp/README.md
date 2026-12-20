@@ -1,5 +1,7 @@
 # @agentmemory/mcp
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs. At 400 tokens, it covered 175 of 200 HotpotQA questions and 978 of 1,531 LoCoMo questions.
+
 Standalone MCP server for [agentmemory](https://github.com/rohitg00/agentmemory).
 
 This is a thin shim package that re-exposes the standalone MCP entrypoint from
@@ -31,7 +33,7 @@ This package depends on `@agentmemory/agentmemory` and forwards to its
 installed, you can call the same entrypoint directly:
 
 ```bash
-npx @agentmemory/agentmemory mcp
+npx -y @agentmemory/agentmemory@latest mcp
 ```
 
 Both commands do the same thing.

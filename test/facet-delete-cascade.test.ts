@@ -4,10 +4,6 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock("../src/state/keyed-mutex.js", () => ({
-  withKeyedLock: <T>(_key: string, fn: () => Promise<T>) => fn(),
-}));
-
 vi.mock("../src/functions/image-refs.js", () => ({
   decrementImageRef: vi.fn(async () => {}),
 }));

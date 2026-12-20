@@ -87,6 +87,7 @@ describe("adapter capture modes", () => {
       openclaw: "built-in",
       pi: "built-in",
       omp: "built-in",
+      rex: "by-agent",
       "gemini-cli": "none",
       kiro: "none",
       qwen: "none",

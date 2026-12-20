@@ -1,7 +1,7 @@
 {
   "name": "@agentmemory/mcp",
-  "version": "0.9.35",
-  "description": "Standalone MCP server for agentmemory — thin shim that re-exposes @agentmemory/agentmemory's MCP entrypoint",
+  "version": "0.9.38",
+  "description": "MCP server for AgentMemory. Retrieve project decisions and cited evidence across AI agents. Compare local HotpotQA and LoCoMo retrieval in the benchmarks.",
   "type": "module",
   "bin": {
     "agentmemory-mcp": "./bin.mjs"
@@ -16,7 +16,15 @@
     "agent",
     "memory",
     "mcp",
-    "agentmemory"
+    "agentmemory",
+    "agent-memory",
+    "ai-agents",
+    "persistent-memory",
+    "mcp-server",
+    "multi-hop-retrieval",
+    "hotpotqa",
+    "locomo",
+    "memory-benchmarks"
   ],
   "author": "Rohit Ghumare <ghumare64@gmail.com>",
   "license": "Apache-2.0",
@@ -28,7 +36,7 @@
   "homepage": "https://github.com/rohitg00/agentmemory#readme",
   "bugs": "https://github.com/rohitg00/agentmemory/issues",
   "dependencies": {
-    "@agentmemory/agentmemory": "0.9.35"
+    "@agentmemory/agentmemory": "0.9.38"
   },
   "publishConfig": {
     "access": "public",

@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AGENTS, INSTALL_CMD, agentCommand, agentId, type Agent } from "@/lib/site";
-import { MCP_JSON, MCP_SETUP } from "@/lib/rest";
+import { AGENTS, INSTALL_CMD, agentId, agentPath, type Agent } from "@/lib/site";
+import { guideFor, start } from "@/lib/agent-guides";
 import { AgentMark, matchesAgent } from "./AgentPicker";
-import { ClientExamples, MemorySkills, REST_CURL } from "./Install";
+import { ClientExamples, MemorySkills } from "./Install";
 import { CopyButton } from "./client";
 import { ShellCommand } from "./ShellCommand";
 import s from "./Agents.module.css";
@@ -16,72 +16,77 @@ const filters = [
   { id: "rest", label: "REST" },
 ] as const;
 
-function Setup({ agent }: { agent: Agent }) {
+function DirectConnection({ agent, setup }: { agent: Agent; setup: ReturnType<typeof guideFor>["setup"] }) {
+  return (
+    <>
+      <p>{setup.note}</p>
+      {setup.type === "terminal" ? <ShellCommand command={setup.value} /> : (
+        <div className={s.config}>
+          <CopyButton text={setup.value} label={`Copy ${setup.type === "rest" ? "REST" : "MCP"} configuration for ${agent.name}`}
+            labels={{ idle: "Copy", done: "Copied" }} className={s.copy} />
+          <pre>{setup.value}</pre>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function Setup({ agent, standalone = false }: { agent: Agent; standalone?: boolean }) {
+  const guide = guideFor(agent);
   const rest = agent.support === "rest";
-  const type = rest ? "REST" : "MCP";
-  const config = rest ? REST_CURL : agent.config ?? MCP_JSON;
-  const command = agentCommand(agent);
+  const Step = standalone ? "h2" : "h3";
+  const action = agent.plugin ? "Install in" : "Connect";
   return (
     <article key={agent.name} className={s.guide} aria-labelledby="selected-agent">
       <header>
         <AgentMark agent={agent} />
         <div>
-          <h2 id="selected-agent">{agent.name}</h2>
+          {standalone
+            ? <h1 id="selected-agent">AgentMemory for {agent.name}</h1>
+            : <h2 id="selected-agent">{agent.name}</h2>}
           <p>{agent.detail}</p>
         </div>
-        <a className={s.external} href={agent.href} target="_blank" rel="noreferrer" aria-label={`Visit ${agent.name}`}>
-          {agent.config || agent.command || agent.href.includes("/docs/") ? "Docs" : "Website"} <span aria-hidden="true">↗</span>
+        <a className={s.external} href={standalone ? agent.href : agentPath(agent)}
+          aria-label={standalone ? `Visit ${agent.name}` : `Open ${agent.name} setup guide`}>
+          {standalone ? "Docs" : "Guide"} <span aria-hidden="true">{standalone ? "↗" : "→"}</span>
         </a>
       </header>
       <ol>
         <li>
-          <h3>Start the local server</h3>
-          <p>Run once with Node.js 20 or newer. Skip this if AgentMemory is already running.</p>
+          <Step>Start the local server</Step>
+          <p>{start}</p>
           <ShellCommand command={INSTALL_CMD} />
         </li>
         <li>
-          {command ? (
+          <Step>{rest ? "Try a local search" : `${action} ${agent.name}`}</Step>
+          {guide.mcpAlternative ? (
             <>
-              <h3>Connect {agent.name}</h3>
-              {agent.connect && <p>{agent.connect.includes("--with-hooks")
-                ? "This command enables capture hooks. Review the changes before you confirm."
-                : "If you already chose this agent during setup, skip this command."}</p>}
-              <ShellCommand command={command} />
-              {agent.connect === "cursor" && (
-                <p>For capture, follow the <a href="https://github.com/rohitg00/agentmemory/tree/main/integrations/cursor">desktop plugin guide ↗</a>. In a terminal, use <a href="#agent/grok-build-tui">Grok Build TUI</a>.</p>
-              )}
-              {agentId(agent) === "antigravity-cli" && (
-                <details className={s.legacy}>
-                  <summary>Still using Gemini CLI?</summary>
-                  <p>The older client reads ~/.gemini/settings.json. Use this command only for that client.</p>
-                  <ShellCommand command={`${INSTALL_CMD} connect gemini-cli`} />
-                </details>
-              )}
+              <p>{guide.setup.note} <a href={guide.docs}>Review installation ↗</a></p>
+              <ShellCommand command={guide.setup.value} />
+              <details className={s.legacy}>
+                <summary>Use MCP instead of the plugin</summary>
+                <DirectConnection agent={agent} setup={guide.mcpAlternative} />
+              </details>
             </>
-          ) : (
-            <>
-              <h3>{rest ? "Try a local search" : "Add the MCP server"}</h3>
-              <p>{rest ? "Replace <secret> with your local server secret. Use the same HTTP request from your client."
-                : agent.config ? "Use agentmemory as the server name. Keep your existing servers."
-                : MCP_SETUP}</p>
-              <div className={s.config}>
-                <CopyButton text={config} label={`Copy ${type} configuration for ${agent.name}`}
-                  labels={{ idle: "Copy", done: "Copied" }} className={s.copy} />
-                <pre>{config}</pre>
-              </div>
-            </>
+          ) : <DirectConnection agent={agent} setup={guide.setup} />}
+          {agent.connect === "cursor" && (
+            <p>For capture, follow the <a href="https://github.com/rohitg00/agentmemory/tree/main/integrations/cursor">desktop plugin guide ↗</a>. In a terminal, use <a href="/agents/grok-build-tui">Grok Build TUI</a>.</p>
+          )}
+          {guide.legacyGeminiExtension && (
+            <details className={s.legacy}>
+              <summary>Still using Gemini CLI?</summary>
+              <p>Install this extension in the older gemini client only. If you prefer MCP alone, choose the gemini-cli connector instead.</p>
+              <ShellCommand command={guide.legacyGeminiExtension} />
+              <p>Alternatively, connect through MCP only.</p>
+              <ShellCommand command={`${INSTALL_CMD} connect gemini-cli`} />
+            </details>
           )}
         </li>
-        {(agent.connect || agent.skill) && <li><MemorySkills agent={agent} /></li>}
+        {!agent.plugin && (agent.connect || agent.skill) && <li><MemorySkills agent={agent} heading={Step} /></li>}
         <li>
-          <h3>{rest ? "Check the response" : "Verify recall"}</h3>
-          {rest ? (
-            <p>Check for a successful response. The results can be empty until you save a memory.
-              {" "}<a href="/openapi.json">View REST endpoints ↗</a></p>
-          ) : (
-            <p>Restart {agent.name}. Ask it to save your project’s test command, then start a new session
-              in the same project and ask which command to run. <a href="http://127.0.0.1:3113" target="_blank" rel="noreferrer">Check the local viewer ↗</a></p>
-          )}
+          <Step>{rest ? "Check the response" : "Verify recall"}</Step>
+          <p>{guide.verify} {rest ? <a href="/openapi.json">View REST endpoints ↗</a>
+            : <a href="http://127.0.0.1:3113" target="_blank" rel="noreferrer">Check the local viewer ↗</a>}</p>
         </li>
       </ol>
     </article>
@@ -92,9 +97,10 @@ export function Agents() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | Agent["support"]>("all");
   const [selected, setSelected] = useState(AGENTS[0]);
+  const [interactive, setInteractive] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const results = AGENTS.filter((a) =>
-    (filter === "all" || a.support === filter || (filter === "mcp" && a.support === "plugin")) &&
+    (filter === "all" || a.support === filter || (filter === "mcp" && a.support === "plugin" && a.mcp !== false)) &&
     matchesAgent(a, query),
   );
   const current = results.includes(selected) ? selected : results[0];
@@ -115,13 +121,14 @@ export function Agents() {
       setSelected(agent);
     }
     sync();
+    setInteractive(true);
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
   }, []);
 
   useEffect(() => {
     const panel = list.current;
-    const button = panel?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    const button = panel?.querySelector<HTMLAnchorElement>('[aria-current="true"]');
     if (!panel || !button) return;
     if (button.offsetTop < panel.scrollTop || button.offsetTop + button.offsetHeight > panel.scrollTop + panel.clientHeight) {
       panel.scrollTop = button.offsetTop - panel.clientHeight / 3;
@@ -142,7 +149,7 @@ export function Agents() {
               onKeyDown={(e) => {
                 if (e.key === "Enter" && current) {
                   select(current);
-                  list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+                  list.current?.querySelector<HTMLAnchorElement>('[aria-current="true"]')?.focus();
                 }
               }} />
             <span role="status">{results.length}<span className="sr-only"> agents</span></span>
@@ -155,19 +162,23 @@ export function Agents() {
           </div>
           <div className={s.list} id="agent-list" ref={list} role="group" aria-label="Choose an agent">
             {results.map((agent, i) => (
-              <button type="button" key={agent.name} data-connect={agent.connect} data-agent={agentId(agent)} aria-pressed={agent === current}
-                aria-controls="setup-guide" tabIndex={agent === current ? 0 : -1} onClick={() => select(agent)}
+              <a href={agentPath(agent)} key={agent.name} data-connect={agent.connect} data-agent={agentId(agent)} aria-current={agent === current}
+                aria-controls="setup-guide" tabIndex={interactive && agent !== current ? -1 : undefined} onClick={(event) => {
+                  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                  event.preventDefault();
+                  select(agent);
+                }}
                 onKeyDown={(e) => {
                   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
                   e.preventDefault();
                   const next = (i + (e.key === "ArrowDown" ? 1 : -1) + results.length) % results.length;
                   select(results[next]);
-                  list.current?.querySelectorAll("button")[next]?.focus({ preventScroll: true });
+                  list.current?.querySelectorAll("a")[next]?.focus({ preventScroll: true });
                 }}>
                 <AgentMark agent={agent} />
                 {agent.name}
                 <span className={s.kind}>{agent.support === "plugin" ? "Native" : agent.support.toUpperCase()}</span>
-              </button>
+              </a>
             ))}
           </div>
           {!current && <button type="button" className={s.clear} onClick={() => {setQuery(""); setFilter("all");}}>Clear filters</button>}

@@ -4,7 +4,16 @@ description: The house format and rules for writing or updating an agentmemory s
 user-invocable: false
 ---
 
-agentmemory skills follow one tiered format so they stay skimmable, accurate, and current. Match it exactly.
+## Quick start
+
+For a new workflow, create `plugin/skills/<name>/SKILL.md` and a small
+worked example with a real tool name and valid arguments. Inspect the
+connected client's schema and a sanitized response before documenting fields.
+
+## Why
+
+A host can install one skill independently. Keep the task instructions,
+generated parameters and recovery instructions usable in that single directory.
 
 ## Directory layout
 
@@ -24,9 +33,30 @@ plugin/skills/<name>/
 - Stay under 100 lines. Move dense facts to REFERENCE.md and examples to EXAMPLES.md.
 - Keep supporting files inside the skill directory so each skill works when installed separately. Link [TROUBLESHOOTING.md](TROUBLESHOOTING.md); the generator copies shared recovery instructions into each skill root.
 
-## Keep it current
+## Workflow
 
-Facts that exist in source (tool names and parameters, REST endpoints, env vars, connect adapters, hook events) are generated, never hand-typed. Edit the source, then run `npm run skills:gen`. CI runs `npm run skills:check` and fails on drift, so generated tables cannot fall behind the code.
+1. Choose the correct surface. Personal and workspace MCP tools have separate
+   schemas. Check `src/mcp/tools-registry.ts`, `src/mcp/workspace-tools.ts` and
+   `src/functions/workspace-schema.ts` for current names and parameters.
+2. Write examples using actual request and response field names. Use `text`
+   fences for a tool name followed by a JSON argument object and `json` for
+   standalone JSON. Mark omitted fields and example IDs clearly.
+3. Generate reference tables from source. Edit `scripts/skills/generate.ts`
+   for generation rules or the recovery guide in
+   `plugin/skills/_shared/` for shared guidance. Leave generated blocks to the generator.
+4. When changing tool behavior, [compare the two revisions](EXAMPLES.md).
+   Check intended actions, project scope and cases that require no action.
+   Review each regression before trying the held-out cases.
+5. Run `npm run build`, `npm run skills:gen`, `npm run docs:sync`,
+   `npm run skills:check` and `npm test`. Check copied skills in the target
+   host, including links to local support files.
+
+## Anti-patterns
+
+WRONG: Link a separately installed skill to a sibling's reference file.
+
+RIGHT: Keep required support files in the skill root and mention related
+skills by name.
 
 ## Style
 
@@ -38,4 +68,12 @@ No external or competitor product names. No emojis. No em-dashes. No filler. Sta
 - SKILL.md is under 100 lines.
 - No time-sensitive claims and no duplicated troubleshooting block.
 - Concrete example present; generated facts come from the generator.
-- Cross-links resolve and go one level deep.
+- Supporting links resolve within the installed directory.
+
+## See also
+
+Use `agentmemory-mcp-tools` and `agentmemory-workspaces` as examples of the two tool catalogs.
+
+## Troubleshooting
+
+[Check tool access and installation](TROUBLESHOOTING.md).

@@ -7,9 +7,9 @@ import s from "./Proof.module.css";
 export async function Proof() {
   const m = await getLiveProjectMeta();
   const items = [
-    { value: compact(m.stars), label: "GitHub stars", href: src.stars },
-    { value: compact(m.npmAllTime), label: "npm installs, all time", href: src.npm },
-    { value: String(m.contributors), label: "contributors", href: src.contributors },
+    { value: m.stars.toLocaleString("en-US"), label: "GitHub stars", href: src.stars },
+    { value: compact(m.npmAllTime), label: "Total npm downloads", href: src.npm },
+    { value: String(m.contributors), label: "GitHub contributors", href: src.contributors },
     { value: AGENT_REACH, label: "agents and clients", href: "/agents" },
   ];
   return (

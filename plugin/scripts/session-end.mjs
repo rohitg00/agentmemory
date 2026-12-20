@@ -71,14 +71,25 @@ function truncateText(value, max) {
 	return cut(stripPrivateData(value), max);
 }
 //#endregion
+//#region src/capture/harness-text.ts
+const HARNESS_TEXT = /^(?:<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|agent-message|system-reminder|ci-monitor-event|cross-session-message|scheduled-task)(?=[\s>])|\[Request interrupted)/;
+//#endregion
 //#region src/hooks/_project.ts
-function resolveProject(cwd) {
+function resolveProject(cwd, gitEnv) {
 	const explicit = process.env["AGENTMEMORY_PROJECT_NAME"];
 	if (explicit && explicit.trim()) return explicit.trim();
 	const dir = cwd && cwd.trim() ? cwd : process.cwd();
+	const startDir = sessionStartDir();
+	return repositoryName(dir, gitEnv) ?? (startDir && repositoryName(startDir, gitEnv)) ?? basename(startDir ?? dir);
+}
+function sessionStartDir() {
+	return [process.env["DEVIN_PROJECT_DIR"], process.env["CLAUDE_PROJECT_DIR"]].find((dir) => dir?.trim());
+}
+function repositoryName(dir, env) {
 	try {
 		const [top, gitDir, commonDir] = execSync("git rev-parse --show-toplevel --git-dir --git-common-dir", {
 			cwd: dir,
+			env,
 			stdio: [
 				"ignore",
 				"pipe",
@@ -88,7 +99,6 @@ function resolveProject(cwd) {
 		}).toString().trim().split(/\r?\n/);
 		if (top) return basename(repositoryRoot(dir, top, gitDir, commonDir));
 	} catch {}
-	return basename(dir);
 }
 function repositoryRoot(dir, top, gitDir, commonDir) {
 	if (!gitDir || !commonDir) return top;
@@ -104,8 +114,7 @@ function hookCwd(data) {
 	if (Array.isArray(roots)) {
 		for (const root of roots) if (typeof root === "string" && root.trim()) return root;
 	}
-	const projectDir = process.env["DEVIN_PROJECT_DIR"] || process.env["CLAUDE_PROJECT_DIR"];
-	if (projectDir && projectDir.trim()) return projectDir;
+	return sessionStartDir();
 }
 //#endregion
 //#region src/hooks/session-end.ts
@@ -114,7 +123,6 @@ function isSdkChildContext(payload) {
 	if (!payload || typeof payload !== "object") return false;
 	return payload.entrypoint === "sdk-ts";
 }
-const HARNESS_TEXT = /^(?:<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|system-reminder|ci-monitor-event|cross-session-message|scheduled-task)(?=[\s>])|\[Request interrupted)/;
 function isUserTurn(msg) {
 	if (msg.isSidechain || msg.isMeta || msg.isCompactSummary) return false;
 	return msg.role === "user" || msg.type === "user" || msg.message?.role === "user";
@@ -275,6 +283,7 @@ async function main() {
 		return;
 	}
 	fetch(`${REST_URL}/agentmemory/session/end`, {
+		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
 		body: JSON.stringify({
@@ -284,6 +293,7 @@ async function main() {
 		signal: AbortSignal.timeout(3e4)
 	}).catch(() => {});
 	if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
 		signal: AbortSignal.timeout(3e4)

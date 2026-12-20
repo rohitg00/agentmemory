@@ -1,6 +1,8 @@
 import type { StateKV } from "../state/kv.js";
 import { createGraphIndexReader, normalizeGraphIndexText, type GraphIndexReader } from "../state/graph-retrieval-index.js";
-import type { GraphEdge, GraphNode, GraphQueryResult } from "../types.js";
+import { withoutGraphRecovery } from "../state/graph-consistency.js";
+import { KV } from "../state/schema.js";
+import type { GraphEdge, GraphNode, GraphQueryResult, GraphSnapshot } from "../types.js";
 
 export interface IndexedGraphQuery {
   startNodeId?: string;
@@ -148,6 +150,55 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
   return { nodes: [...nodes.values()], edges };
 }
 
+async function rankedOverview(reader: GraphIndexReader, limit: number): Promise<GraphQueryResult | null> {
+  const { nodes: totalNodes, edges: totalEdges, snapshotStale, incompleteRecords } = reader.status;
+  if (!totalNodes || snapshotStale || incompleteRecords) return null;
+  // Reading the preview must never replay an interrupted write journal.
+  const snap = await withoutGraphRecovery(() => reader.read<GraphSnapshot>(KV.graphSnapshot, "current")).catch(() => null);
+  if (!snap || snap.version !== 1 || snap.dirty !== false || snap.pendingMutation || snap.sampleIncomplete ||
+      snap.stats?.totalNodes !== totalNodes || snap.stats.totalEdges !== totalEdges ||
+      !Array.isArray(snap.topNodes) || snap.topNodes.length !== Math.min(500, totalNodes) ||
+      !Array.isArray(snap.topEdges) || !snap.topDegrees) return null;
+  const seen = new Set<string>();
+  for (const n of snap.topNodes) {
+    if (!n || typeof n.id !== "string" || !n.id || typeof n.name !== "string" || n.stale || seen.has(n.id) || !Object.hasOwn(snap.topDegrees, n.id) ||
+        !Number.isSafeInteger(snap.topDegrees[n.id]) || snap.topDegrees[n.id]! < 0) return null;
+    seen.add(n.id);
+  }
+  if (snap.topEdges.some(e => !e || !e.id || e.stale || e.isLatest === false || e.sourceNodeId === e.targetNodeId)) return null;
+  const nodes = [...snap.topNodes].sort((a, b) => snap.topDegrees[b.id]! - snap.topDegrees[a.id]!).slice(0, limit);
+  const ids = new Set(nodes.map(node => node.id));
+  const degrees = Object.fromEntries(nodes.map(node => [node.id, snap.topDegrees[node.id]!]));
+  const edges = snap.topEdges.filter(e => ids.has(e.sourceNodeId) && ids.has(e.targetNodeId));
+  if (edges.length > totalEdges || (nodes.length === totalNodes && edges.length !== totalEdges)) return null;
+  return { nodes, edges, degrees, totalNodes, totalEdges, depth: 0, limit, offset: 0,
+    fromSnapshot: true, truncated: nodes.length < totalNodes || edges.length < totalEdges };
+}
+
+// Adjacency totals include historical edges. Reuse cached postings and only publish
+// exact degrees for nodes whose live neighbors fit the remaining query budget.
+async function liveDegrees(reader: GraphIndexReader, ids: Set<string>) {
+  const degrees: Record<string, number> = Object.create(null);
+  for (const id of ids) {
+    let count = 0;
+    let cursor: string | undefined;
+    do {
+      if (reader.exhausted) return degrees;
+      const page = await reader.posting("adjacency", id, { cursor, limit: 64 });
+      for (const edgeId of page.ids) {
+        const edge = await reader.getEdge(edgeId);
+        if (!edge || edge.stale || edge.isLatest === false || edge.sourceNodeId === edge.targetNodeId) continue;
+        const other = edge.sourceNodeId === id ? edge.targetNodeId : edge.sourceNodeId;
+        if (ids.has(other) || await reader.getNode(other)) count++;
+      }
+      cursor = page.cursor ?? undefined;
+    } while (cursor);
+    if (reader.exhausted) break;
+    degrees[id] = count;
+  }
+  return degrees;
+}
+
 export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): Promise<GraphQueryResult> {
   const integer = (value: number | undefined, fallback: number) =>
     typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : fallback;
@@ -159,11 +210,24 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     truncated: true, limit, offset, warning,
   });
   try {
-    const reader = await createGraphIndexReader(state, { maxReads: 2048, maxBytes: 4 * 1024 * 1024 });
+    const budget = { maxReads: 2048, maxBytes: 4 * 1024 * 1024 };
+    let reader = await createGraphIndexReader(state, budget);
     if (!reader) return empty("Graph index is unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.");
     const query = data.query ? normalizeGraphIndexText(data.query) : "";
     const allNodes = !query && !data.startNodeId && !data.nodeType;
-    const overview = data.overview === true && allNodes && offset === 0
+    const changed = () => empty("Graph changed during the query. Retry to read a consistent index revision.");
+    // An explicit offset, including zero, starts a stable inventory page unless the client requests a preview.
+    const preview = allNodes && offset === 0 && (data.overview ?? data.offset === undefined);
+    if (preview) {
+      const ranked = await rankedOverview(reader, limit);
+      if (ranked) return await reader.finish() ? ranked : changed();
+      if (reader.exhausted) {
+        // A legacy snapshot can be larger than the preview budget.
+        reader = await createGraphIndexReader(state, { ...budget, maxReads: reader.remainingReads + 2 });
+        if (!reader) return changed();
+      }
+    }
+    const overview = preview && (data.overview === true || reader.status.nodes > limit)
       ? await readGraphOverview(reader, limit)
       : undefined;
     const nodes = overview?.nodes ?? [];
@@ -227,14 +291,15 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     const pageNodes = nodes.slice(offset, offset + limit);
     const ids = new Set(pageNodes.map(node => node.id));
     if (!overview && (!data.startNodeId || query)) await readPageEdges(reader, ids, edges);
-    if (!await reader.finish({ allowPartial: true })) return empty("Graph changed during the query. Retry to read a consistent index revision.");
+    const degrees = reader.status.incompleteRecords ? {} : await liveDegrees(reader, ids);
+    if (!await reader.finish({ allowPartial: true })) return changed();
     const pageEdges = [...edges.values()].filter(edge => ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId));
     truncated ||= reader.exhausted || !fullyScanned || nodes.length > pageNodes.length;
     return {
       nodes: pageNodes, edges: pageEdges, depth: data.startNodeId && !query ? maxDepth : depth,
       totalNodes: allNodes ? reader.status.nodes : nodes.length,
       totalEdges: allNodes ? reader.status.edges : pageEdges.length,
-      truncated, limit, offset, fromSnapshot: false,
+      truncated, limit, offset, fromSnapshot: false, degrees,
       ...(truncated ? { warning: "Graph response is bounded. Filtered counts describe examined records; some nodes, edges or oversized fields may be omitted." } : {}),
     };
   } catch {

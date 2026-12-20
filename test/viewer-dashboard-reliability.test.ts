@@ -203,7 +203,7 @@ describe("viewer graph preview", () => {
     const graph = { loaded: true, hidden: {} as Record<string, boolean>, rev: 0 };
     const deps = [
       "setGraphData", "mergeGraphRows", "graphNodeList", "graphEdgeList", "graphPreviewEdges",
-      "graphLocalDegrees", "graphIsolatedCount", "graphNodeVisible", "graphTypeVisible", "graphNodeLabel",
+      "graphLocalDegrees", "graphDegree", "graphIsolatedCount", "graphNodeVisible", "graphTypeVisible", "graphNodeLabel",
       "graphStats", "graphTotals", "graphTypeCounts", "graphTypeRank", "graphEdgeTypeCounts",
       "graphLlmMode", "graphLlmNote", "truncate", "setViewHtml", "renderGraphOverview", "renderGraphToolbar",
     ].map(extractFunction).join("\n");
@@ -213,7 +213,7 @@ describe("viewer graph preview", () => {
       async ${extractFunction("fetchGraphDetail")}
       ({ setGraphData, renderGraphOverview, renderGraphToolbar, fetchGraphDetail })
     `, {
-      state: { graph }, store: {}, GRAPH_TYPE_ORDER: [], NODE_TYPE_TEXT: {}, EDGE_TYPE_TEXT: {},
+      state: { graph }, store: {}, window: { matchMedia: () => ({ matches: false }) }, GRAPH_LLM_SETUP: "", GRAPH_TYPE_ORDER: [], NODE_TYPE_TEXT: {}, EDGE_TYPE_TEXT: {},
       document: { querySelector: () => null, getElementById: (id: keyof typeof elements) => elements[id] },
       api: async () => ({
         node: { id: "c", type: "file" },
@@ -227,6 +227,26 @@ describe("viewer graph preview", () => {
 
   const nodes = [{ id: "b", type: "concept" }, { id: "a", type: "concept" }];
   const edges = [{ id: "ab", type: "uses", sourceNodeId: "a", targetNodeId: "b" }];
+
+  it("counts links outside a ranked slice without claiming an index sample is ranked", () => {
+    const r = preview();
+    const page = { nodes, edges: [], degrees: { a: 23, b: 339 }, truncated: true, totalNodes: 19598, totalEdges: 43009 };
+    r.setGraphData({ ...page, fromSnapshot: true });
+    r.renderGraphOverview();
+    const overview = r.elements["graph-overview"];
+    expect(overview.innerHTML).toContain("Showing the 2 most connected of 19598 nodes");
+    expect(overview.innerHTML).toContain('<b>0</b><span>Unlinked');
+    expect(overview.innerHTML).not.toContain("graph-toggle-unlinked");
+    expect(overview.innerHTML).not.toContain("Sparse graph");
+    expect(overview.innerHTML).toContain(">339<");
+    expect(overview.innerHTML.indexOf(">339<")).toBeLessThan(overview.innerHTML.indexOf(">23<"));
+
+    r.setGraphData({ ...page, fromSnapshot: false, degrees: { b: 339 } });
+    r.renderGraphOverview();
+    expect(overview.innerHTML).not.toContain("most connected of");
+    expect(overview.innerHTML).toContain("No known links");
+    expect(overview.innerHTML).not.toContain("Sparse graph");
+  });
 
   it("keeps visible nodes keyboard-selectable when the preview has no links", () => {
     const r = preview();

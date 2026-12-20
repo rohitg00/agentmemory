@@ -7,6 +7,7 @@ import {
   DEFAULT_URL,
   DEFAULT_VIEWER_URL,
   failureText,
+  isDefaultServer,
   memoryItem,
   normalizeUrl,
   projectName,
@@ -21,6 +22,7 @@ const CAPTURE_OUTPUT_MAX = 8000
 const CAPTURE_QUEUE_MAX = 200
 const SEND_TEXT_MAX = 4096
 const SEND_PREFIX = 'Context from agentmemory: '
+const START_COMMAND = 'npx -y @agentmemory/agentmemory@latest'
 const EVENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$/
 
 async function urls(orca: OrcaWorkerApi): Promise<{ url: string; viewerUrl: string }> {
@@ -91,25 +93,38 @@ async function readStatus(orca: OrcaWorkerApi, signal?: AbortSignal): Promise<Se
   }
   const state: 'refused' | 'unauthorized' | 'unreachable' =
     reply.status === -1 ? 'refused' : reply.status === 401 || reply.status === 403 ? 'unauthorized' : 'unreachable'
-  return { state, url, viewerUrl, project, message: failureText(reply) }
+  return {
+    state,
+    url: state === 'refused' && url.includes('@') ? new URL(url).origin : url,
+    viewerUrl,
+    project,
+    message: failureText(reply),
+    startable: reply.status === 0 && isDefaultServer(url)
+  }
 }
 
 async function showStatus(orca: OrcaWorkerApi, status: ServerStatus): Promise<void> {
+  const count = status.state === 'connected' ? (status.counts.project ?? status.counts.all) : null
   const update =
     status.state === 'connected'
       ? {
-          text: (status.counts.project ?? status.counts.all) === null ? 'agentmemory' : `${status.counts.project ?? status.counts.all} memories`,
-          tone: status.degraded || (status.counts.project ?? status.counts.all) === null ? ('warning' as const) : ('success' as const),
+          text: count === null ? 'agentmemory' : `${count} ${count === 1 ? 'memory' : 'memories'}`,
+          tone: status.degraded || count === null ? ('warning' as const) : ('success' as const),
           tooltip: status.project ? `agentmemory: ${status.project}. Press to open the viewer in Orca.` : 'agentmemory is running. Press to open the viewer in Orca.'
         }
       : { text: 'agentmemory offline', tone: 'danger' as const, tooltip: status.message }
   await orca.host.call('statusBar.update', { id: 'status', ...update }).catch(() => undefined)
 }
 
+// The desktop app installs its CLI as `orca-ide` on Linux, where `orca` is the GNOME screen reader.
+export function orcaCommand(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'linux' ? 'orca-ide' : 'orca'
+}
+
 function runOrca(args: string[]): Promise<boolean> {
   const path = [process.env.PATH, '/usr/local/bin', '/opt/homebrew/bin'].filter(Boolean).join(':')
   return new Promise((resolve) => {
-    execFile('orca', args, { timeout: 10_000, env: { ...process.env, PATH: path } }, (error) => resolve(!error))
+    execFile(orcaCommand(), args, { timeout: 10_000, env: { ...process.env, PATH: path } }, (error) => resolve(!error))
   })
 }
 
@@ -117,6 +132,21 @@ async function openViewer(orca: OrcaWorkerApi): Promise<Done> {
   const { viewerUrl } = await urls(orca)
   const opened = await runOrca(['tab', 'create', '--url', viewerUrl, '--json'])
   return opened ? { ok: true, message: null } : { ok: false, message: `Could not open ${viewerUrl} in Orca.` }
+}
+
+async function startServer(orca: OrcaWorkerApi): Promise<Done> {
+  const { url } = await urls(orca)
+  if (!isDefaultServer(url)) return { ok: false, message: `Start the server at ${url} yourself. Orca can only start one at ${DEFAULT_URL}.` }
+  const workspace = await focusedWorkspace(orca).catch(() => null)
+  if (!workspace) return { ok: false, message: 'Open a local workspace first.' }
+  try {
+    const { terminalId } = await orca.host.call('terminal.create', { workspaceId: workspace.id, title: 'agentmemory', command: START_COMMAND })
+    // The first run asks setup questions, so bring the terminal to the front.
+    await orca.host.call('terminal.focus', { terminalId }).catch(() => undefined)
+    return { ok: true, message: null }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 const pendingCaptures: Array<Record<string, unknown>> = []
@@ -263,6 +293,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('memory.openViewer', () => openViewer(orca))
+
+  orca.panels.handle('memory.startServer', () => startServer(orca))
 
   orca.commands.register('agentmemory.openViewer', async () => {
     const result = await openViewer(orca)

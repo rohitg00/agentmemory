@@ -2,9 +2,9 @@ import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { handleToolCall, handleToolsList } from "../src/mcp/standalone.js";
 import { resetHandleForTests } from "../src/mcp/rest-proxy.js";
 import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join, parse, sep } from "node:path";
 
 type FetchMock = ReturnType<typeof vi.fn>;
 
@@ -242,6 +242,51 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
     await expect(handleToolsList()).rejects.toMatchObject({ status });
   });
 
+  it.each([401, 403, 404, 429, 500, 503])("surfaces HTTP %i on the initial probe and retries on the next call", async (status) => {
+    const local = new InMemoryKV(undefined);
+    const read = vi.spyOn(local, "list");
+    const fetch = installFetch(() => new Response("Denied", { status }));
+    await expect(handleToolCall("memory_recall", { query: "theme" }, local)).rejects.toMatchObject({ status });
+    const hint = status === 401 || status === 403 ? "AGENTMEMORY_SECRET" : "AGENTMEMORY_URL";
+    await expect(handleToolsList()).rejects.toThrow(hint);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["memory_recall", "memory_smart_search"])(
+    "%s reports a failed daemon search instead of returning unrelated local results",
+    async (tool) => {
+      const localKv = new InMemoryKV(undefined);
+      const local = vi.spyOn(localKv, "list");
+      let probes = 0;
+      const replies = [
+        Response.json({ error: { code: "invocation_stopped", details: "private" } }, { status: 500 }),
+        Response.json({ error: "Invocation stopped" }, { status: 500 }),
+        new Response("route not registered", { status: 404 }),
+        new Response("invalid JSON"),
+        new Response(null, { status: 204 }),
+        Response.json({ results: [] }),
+      ];
+      installFetch((url) => {
+        if (url.endsWith("/livez")) {
+          probes++;
+          return new Response("ok");
+        }
+        return replies.shift()!;
+      });
+      const search = () => handleToolCall(tool, { query: "theme" }, localKv);
+      await expect(search()).rejects.toMatchObject({ status: 500, message: expect.stringMatching(/Retry the search/) });
+      await expect(search()).rejects.toThrow("Retry the search");
+      await expect(search()).rejects.toMatchObject({ status: 404 });
+      await expect(search()).rejects.toThrow("Invalid JSON from");
+      await expect(search()).rejects.toThrow("Empty search response");
+      const result = await search();
+      expect(JSON.parse(result.content[0].text)).toEqual({ results: [] });
+      expect(probes).toBe(6);
+      expect(local).not.toHaveBeenCalled();
+    },
+  );
+
   it("falls back to local InMemoryKV when server is unreachable", async () => {
     installFetch(() => {
       throw new Error("ECONNREFUSED");
@@ -269,7 +314,8 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
     await handleToolCall("memory_save", { content: "first fallback" }, localKv);
     expect(probeCount).toBe(1);
     serverUp = false;
-    await handleToolCall("memory_save", { content: "second fallback" }, localKv);
+    await expect(handleToolCall("memory_save", { content: "do not save after HTTP 500" }, localKv)).rejects.toMatchObject({ status: 500 });
+    expect(await localKv.list("mem:memories")).toHaveLength(1);
     expect(probeCount).toBe(2);
   });
 
@@ -571,5 +617,59 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
     } finally {
       delete process.env["AGENTMEMORY_PROBE_TIMEOUT_MS"];
     }
+  });
+
+  describe("memory_save project from the working folder", () => {
+    let folder: string;
+
+    async function savedProject(cwd: string, args: Record<string, unknown> = {}): Promise<unknown> {
+      let body: Record<string, unknown> = {};
+      installFetch((url, init) => {
+        if (url.endsWith("/agentmemory/livez")) return new Response("ok", { status: 200 });
+        body = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      });
+      vi.spyOn(process, "cwd").mockReturnValue(cwd);
+      await handleToolCall("memory_save", { content: "Prices are integer cents", ...args });
+      return body["project"];
+    }
+
+    beforeEach(() => {
+      folder = mkdtempSync(join(tmpdir(), "agentmemory-cwd-"));
+      vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "");
+      vi.stubEnv("AGENTMEMORY_PROJECT_FROM_CWD", "1");
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      rmSync(folder, { recursive: true, force: true });
+    });
+
+    it("names the folder's project only when the host asks for it", async () => {
+      expect(await savedProject(folder)).toBe(basename(folder));
+      vi.stubEnv("AGENTMEMORY_PROJECT_FROM_CWD", "");
+      expect(await savedProject(folder)).toBeUndefined();
+    });
+
+    it("keeps the project the agent passed", async () => {
+      expect(await savedProject(folder, { project: "storefront" })).toBe("storefront");
+    });
+
+    it("never takes a project from the home folder or the filesystem root", async () => {
+      expect(await savedProject(homedir())).toBeUndefined();
+      const link = `${folder}-link`;
+      symlinkSync(folder, link, "junction");
+      try {
+        for (const home of [folder + sep, link]) {
+          vi.stubEnv("HOME", home);
+          vi.stubEnv("USERPROFILE", home);
+          expect(await savedProject(folder)).toBeUndefined();
+        }
+      } finally {
+        unlinkSync(link);
+      }
+      expect(await savedProject(parse(folder).root)).toBeUndefined();
+    });
   });
 });

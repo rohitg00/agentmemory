@@ -19,8 +19,8 @@ import threading
 import subprocess
 import time
 from pathlib import Path, PurePath
-from typing import Any, Callable
-from urllib.parse import urlparse
+from typing import Any
+from urllib.parse import urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.error import HTTPError, URLError
 
@@ -47,6 +47,53 @@ def _resolve_project(cwd: str) -> str:
     except Exception:
         pass
     return PurePath(cwd).name or cwd
+
+
+def _workspace(cwd: str | Path | None, *, local: bool, home: Path) -> tuple[str, bool]:
+    """Return the default workspace and whether the gateway's fallback is ambiguous."""
+    if cwd:
+        return str(cwd), False
+
+    from agent.runtime_cwd import resolve_agent_cwd
+    resolved = resolve_agent_cwd()
+    if local or resolved.absolute() != Path.cwd():
+        return str(resolved), False
+
+    # The public resolver also returns the launch directory when no scope is set.
+    from hermes_cli.config import load_config_readonly
+    terminal = load_config_readonly().get("terminal")
+    configured = terminal.get("cwd") if isinstance(terminal, dict) else None
+    if isinstance(configured, str) and Path(configured).is_absolute():
+        return configured, Path(configured) != resolved
+    # Hermes maps the local terminal's default cwd to the user's home. Keep that
+    # workspace even when the gateway happens to have launched there.
+    if isinstance(terminal, dict) and terminal.get("backend") == "local" and resolved == Path(os.path.expanduser("~")):
+        return str(resolved), True
+    return str(home), True
+
+
+def _compression_lineage(home: Path, session_id: str) -> tuple[str, ...]:
+    """Only compression ancestors belong to this conversation, never forks or later continuations."""
+    db = home / "state.db"
+    try:
+        db.stat()
+    except FileNotFoundError:
+        return (session_id,)
+    try:
+        from persistence_assembly import open_persistence_reader
+    except ModuleNotFoundError as error:
+        if error.name != "persistence_assembly":
+            raise
+        # Hermes 0.21 predates the persistence interface.
+        from hermes_state import SessionDB
+        with SessionDB(db_path=db, read_only=True) as store:
+            chain = store.get_compression_lineage(session_id)
+    else:
+        with open_persistence_reader(home) as store:
+            chain = store.lineage.lineage(session_id)
+    if not chain:
+        return (session_id,)
+    return tuple(chain[:chain.index(session_id) + 1])
 
 
 def _repository_root(cwd: str, top: str, git_dir: str, common_dir: str) -> str:
@@ -94,12 +141,10 @@ except ImportError:
 
 DEFAULT_BASE_URL = "http://localhost:3111"
 TIMEOUT = 5
-_plaintext_bearer_warned = False
+URL_ERROR = "Use HTTPS for a remote AgentMemory server or HTTP on loopback. Omit credentials, query and fragment."
 
-def _is_loopback(base: str) -> bool:
-    if not _validate_url(base):
-        return False
-    host = (urlparse(base).hostname or "").lower()
+
+def _is_loopback(host: str) -> bool:
     if host == "localhost":
         return True
     try:
@@ -117,45 +162,9 @@ def _validate_url(base: str) -> bool:
         _ = parsed.port
     except ValueError:
         return False
-    if parsed.scheme not in ("http", "https"):
+    if not parsed.hostname or "@" in parsed.netloc or "\\" in parsed.netloc:
         return False
-    return bool(parsed.hostname) and not (parsed.username or parsed.password or parsed.query or parsed.fragment)
-
-
-def _uses_plaintext_bearer_auth(base: str, secret: str = "") -> bool:
-    if not secret:
-        return False
-    parsed = urlparse(base)
-    return parsed.scheme == "http" and not _is_loopback(base)
-
-
-def _plaintext_bearer_auth_message(base: str) -> str:
-    return f"agentmemory: AGENTMEMORY_SECRET is configured for plaintext HTTP to {base}. Bearer tokens and memory payloads can be observed on the network; use HTTPS or an SSH tunnel."
-
-
-def _warn_plaintext_bearer_auth(message: str) -> None:
-    print(message, file=sys.stderr)
-
-
-def _check_plaintext_bearer_guard(
-    base: str,
-    secret: str = "",
-    warn: Callable[[str], None] | None = None,
-) -> None:
-    global _plaintext_bearer_warned
-    if not _uses_plaintext_bearer_auth(base, secret):
-        return
-    message = _plaintext_bearer_auth_message(base)
-    if os.environ.get("AGENTMEMORY_REQUIRE_HTTPS") == "1":
-        raise RuntimeError(message)
-    if not _plaintext_bearer_warned:
-        _plaintext_bearer_warned = True
-        (warn or _warn_plaintext_bearer_auth)(message)
-
-
-def _reset_plaintext_bearer_guard_for_tests() -> None:
-    global _plaintext_bearer_warned
-    _plaintext_bearer_warned = False
+    return parsed.scheme == "https" or (parsed.scheme == "http" and _is_loopback(parsed.hostname))
 
 
 def _usable_secret(value: str | None) -> str:
@@ -176,8 +185,8 @@ def _environment_value(name: str) -> str | None:
 def _active_home() -> Path:
     try:
         from hermes_constants import get_hermes_home
-    except ImportError:
-        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+    except ImportError as error:
+        raise RuntimeError("Hermes profile home access is unavailable. Update Hermes before enabling AgentMemory.") from error
     return Path(get_hermes_home())
 
 
@@ -222,10 +231,9 @@ urlopen = build_opener(_NoRedirect()).open
 
 def _api(base: str, path: str, body: dict | None = None, method: str = "POST", secret: str | None = None) -> dict:
     if not _validate_url(base):
-        return {"success": False, "errorCode": "invalid_url", "error": "Configure AGENTMEMORY_URL with an HTTP or HTTPS endpoint without credentials, query or fragment."}
+        return {"success": False, "errorCode": "invalid_url", "error": URL_ERROR}
     headers = {"Content-Type": "application/json"}
     auth = _usable_secret(_environment_value("AGENTMEMORY_SECRET")) if secret is None else _usable_secret(secret)
-    _check_plaintext_bearer_guard(base, auth)
     if auth:
         headers["Authorization"] = f"Bearer {auth}"
     data = json.dumps(body).encode() if body is not None else None
@@ -264,25 +272,26 @@ class AgentMemoryProvider(MemoryProvider):
             _configuration()
         except RuntimeError as error:
             return str(error)
-        return "Set a valid AGENTMEMORY_URL or run hermes memory setup."
+        return URL_ERROR
 
     def initialize(self, session_id: str, **kwargs: Any) -> None:
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("AgentMemory requires a non-empty Hermes session ID.")
         self._hermes_home = _profile_home()
-        self._base, secret = _configuration(kwargs.get("hermes_home"))
+        self._base, _ = _configuration(kwargs.get("hermes_home"))
+        if not _validate_url(self._base):
+            raise ValueError(URL_ERROR)
         self._session_id = session_id.strip()
         self._platform = kwargs.get("platform") or "cli"
         self._local = self._platform in ("cli", "oneshot", "tui", "desktop", "acp")
-        self._cwd = kwargs.get("cwd")
-        if not self._cwd:
-            try:
-                from agent.runtime_cwd import scope_terminal_cwd
-                self._cwd = scope_terminal_cwd()
-            except ImportError:
-                pass
-        self._cwd = self._cwd or (os.getcwd() if self._local else str(self._hermes_home))
-        self._project = _resolve_project(self._cwd)
+        cwd, ambiguous = _workspace(kwargs.get("cwd"), local=self._local, home=self._hermes_home)
+        self._default_workspace = (cwd, _resolve_project(cwd))
+        self._check_resume = ambiguous and not (_environment_value("AGENTMEMORY_PROJECT_NAME") or "").strip()
+        self._session_defaults: dict[str, tuple[str, str]] = {}
+        if kwargs.get("resumed") is False:
+            self._session_defaults[self._session_id] = self._default_workspace
+        self._saved_workspaces: dict[str, tuple[str, str]] = {}
+        self._compression_parents: dict[str, str] = {}
         self._explicit_agent = (_environment_value("AGENTMEMORY_AGENT_ID") or "").strip()
         if self._explicit_agent == "*" or len(self._explicit_agent) > 128:
             raise ValueError("AGENTMEMORY_AGENT_ID must be at most 128 characters and cannot be a wildcard.")
@@ -294,7 +303,6 @@ class AgentMemoryProvider(MemoryProvider):
         self._ended: set[str] = set()
         self._stopped = False
         self._prefetched: tuple[str, str, str, str] | None = None
-        _check_plaintext_bearer_guard(self._base, secret)
         if self._agent_id and self._writes_enabled:
             self._start_session()
 
@@ -312,8 +320,77 @@ class AgentMemoryProvider(MemoryProvider):
         identity = [str(self._hermes_home), self._agent_id, session_id or self._session_id]
         return "hermes-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
+    def _load_workspaces(self, candidates: dict[str, tuple[str, str] | None]) -> None:
+        base, secret = self._bound_configuration()
+        query = {"agentId": self._agent_id}
+        if len(candidates) == 1:
+            query["q"] = next(iter(candidates))
+
+        # A concurrent session/start changes the sort key. Read one snapshot
+        # so a returning session cannot move behind an already-consumed cursor.
+        result = _api(base, f"sessions?{urlencode(query)}", method="GET", secret=secret)
+        rows = result.get("sessions")
+        error = "AgentMemory could not verify the gateway session workspace. Check the server and retry."
+        if result.get("success") is False or result.get("error") or not isinstance(rows, list) or result.get("nextCursor") is not None:
+            raise RuntimeError(error)
+        for row in rows:
+            if not isinstance(row, dict) or row.get("agentId") != self._agent_id or not isinstance(row.get("id"), str):
+                raise RuntimeError(error)
+            key = row["id"]
+            if not key.strip():
+                raise RuntimeError(error)
+            # The server also searches prompt text, paths and project names.
+            if key not in candidates:
+                continue
+            if candidates[key] is not None or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("cwd", "project")):
+                raise RuntimeError(error)
+            candidates[key] = (row["cwd"], row["project"])
+
+    def _workspace_for(self, session_id: str) -> tuple[str, str]:
+        if not self._check_resume or not self._agent_id:
+            return self._session_defaults.get(session_id, self._default_workspace)
+
+        # A returning author may have no records for several compressed sessions.
+        # Verify the chain before session/start overwrites the workspace.
+        with self._write_lock:
+            pending: dict[str, tuple[str, str] | None] = {}
+            workspace = self._default_workspace
+            while session_id:
+                if session_id in self._session_defaults:
+                    workspace = self._session_defaults[session_id]
+                    break
+                scoped_id = self._scoped_session_id(session_id)
+                if scoped_id in self._saved_workspaces:
+                    workspace = self._saved_workspaces[scoped_id]
+                    break
+                if scoped_id in pending:
+                    raise RuntimeError("AgentMemory cannot resolve a cycle in the gateway's session history.")
+                pending[scoped_id] = None
+                if session_id not in self._compression_parents:
+                    self._bound_configuration()
+                    try:
+                        chain = _compression_lineage(self._hermes_home, session_id)
+                    except Exception as error:
+                        raise RuntimeError("AgentMemory could not read Hermes compression history. Retry this turn.") from error
+                    self._compression_parents.setdefault(chain[0], "")
+                    for parent, child in zip(chain, chain[1:]):
+                        self._compression_parents.setdefault(child, parent)
+                session_id = self._compression_parents[session_id]
+            if pending:
+                self._load_workspaces(pending)
+                # Apply older bindings first so each child's own workspace wins.
+                for scoped_id in reversed(pending):
+                    workspace = pending[scoped_id] or workspace
+                    self._saved_workspaces[scoped_id] = workspace
+            return workspace
+
+    @property
+    def _project(self) -> str:
+        return self._workspace_for(self._session_id)[1]
+
     def _session_payload(self, session_id: str | None = None) -> dict:
-        return {"sessionId": self._scoped_session_id(session_id), "project": self._project, "cwd": self._cwd, "agentId": self._agent_id}
+        cwd, project = self._workspace_for(session_id or self._session_id)
+        return {"sessionId": self._scoped_session_id(session_id), "project": project, "cwd": cwd, "agentId": self._agent_id}
 
     def _start_session(self, session_id: str | None = None) -> None:
         raw_id = session_id or self._session_id
@@ -381,7 +458,7 @@ class AgentMemoryProvider(MemoryProvider):
     def save_config(self, values: dict, hermes_home: str) -> None:
         saved = {"url": values["url"].rstrip("/")} if isinstance(values.get("url"), str) else {}
         if "url" in saved and not _validate_url(saved["url"]):
-            raise ValueError("AgentMemory requires an HTTP or HTTPS URL without credentials, query or fragment.")
+            raise ValueError(URL_ERROR)
         config_path = Path(hermes_home) / "agentmemory.json"
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(json.dumps(saved, indent=2))
@@ -399,7 +476,11 @@ class AgentMemoryProvider(MemoryProvider):
                 return cached[3]
             except RuntimeError:
                 return ""
-        result = self._request("smart-search", {"query": query, "limit": 5, "project": self._project, "agentId": self._agent_id, "includeLessons": False})
+        try:
+            _, project = self._workspace_for(session_id)
+        except RuntimeError:
+            return ""
+        result = self._request("smart-search", {"query": query, "limit": 5, "project": project, "agentId": self._agent_id, "includeLessons": False})
         rows = result.get("results", [])
         if not isinstance(rows, list):
             return ""
@@ -413,7 +494,7 @@ class AgentMemoryProvider(MemoryProvider):
             if reference not in ids:
                 ids.append(reference)
         if ids:
-            expanded = self._request("smart-search", {"expandIds": ids, "project": self._project, "agentId": self._agent_id})
+            expanded = self._request("smart-search", {"expandIds": ids, "project": project, "agentId": self._agent_id})
             rows = expanded.get("results", [])
         if not isinstance(rows, list):
             return ""
@@ -496,7 +577,7 @@ class AgentMemoryProvider(MemoryProvider):
         key = "content" if name == "memory_save" else "query"
         if not isinstance(args.get(key), str) or not args[key].strip():
             return json.dumps({"success": False, "error": f"{key} must be a non-empty string."})
-        payload = {key: args[key], "project": self._project, "agentId": self._agent_id}
+        payload = {key: args[key], "agentId": self._agent_id}
         for field in ("project", "agentId"):
             if field in args:
                 if not isinstance(args[field], str) or not args[field].strip():
@@ -528,6 +609,11 @@ class AgentMemoryProvider(MemoryProvider):
                 payload["targetLayer"] = args["targetLayer"]
             payload["includeLessons"] = False
             path = "search" if name == "memory_recall" else "smart-search"
+        if "project" not in payload:
+            try:
+                payload["project"] = self._project
+            except RuntimeError as error:
+                return json.dumps({"success": False, "errorCode": "workspace_unavailable", "error": str(error)})
         return json.dumps(self._request(path, payload))
 
     def sync_turn(self, user: str, assistant: str, **kwargs: Any) -> None:
@@ -568,11 +654,18 @@ class AgentMemoryProvider(MemoryProvider):
             self._prefetched = None
             if not isinstance(new_session_id, str) or not new_session_id.strip() or new_session_id.strip() == self._session_id:
                 return
+            previous = self._session_id
             self.on_session_end([])
             self._session_id = new_session_id.strip()
             if kwargs.get("cwd"):
-                self._cwd = kwargs["cwd"]
-                self._project = _resolve_project(self._cwd)
+                cwd = str(kwargs["cwd"])
+                self._session_defaults[self._session_id] = (cwd, _resolve_project(cwd))
+            elif (kwargs.get("reason") == "compression" and not kwargs.get("reset")
+                  and kwargs.get("parent_session_id") == previous):
+                if self._check_resume:
+                    self._compression_parents[self._session_id] = previous
+                elif previous in self._session_defaults:
+                    self._session_defaults[self._session_id] = self._session_defaults[previous]
             if self._agent_id and self._writes_enabled:
                 self._start_session()
 

@@ -1,9 +1,13 @@
 {
   "id": "agentmemory",
   "kind": "memory",
-  "name": "agentmemory",
+  "name": "AgentMemory",
+  "recommendedPrompts": [
+    "Where did we leave off on this project? Summarize the last session and suggest the next step.",
+    "What decisions have we already made for this project, and why? Flag anything you can’t verify."
+  ],
   "description": "Persistent cross-session memory for OpenClaw via agentmemory.",
-  "version": "0.9.35",
+  "version": "0.9.38",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -44,7 +48,7 @@
     },
     "base_url": {
       "label": "Base URL",
-      "help": "agentmemory REST server base URL"
+      "help": "Use HTTPS for a remote server. HTTP is allowed only for loopback addresses."
     },
     "token_budget": {
       "label": "Token Budget",

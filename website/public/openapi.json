@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "agentmemory REST API",
-    "version": "0.9.35",
+    "version": "0.9.38",
     "summary": "Local REST API of the agentmemory server.",
     "description": "agentmemory is self-hosted. This API is served by the agentmemory server you run on your own machine (`npx -y @agentmemory/agentmemory@latest`), on 127.0.0.1:3111 by default. agent-memory.dev does not host it. Change the port with `--port` or `III_REST_PORT`. Writes that carry a body must send `Content-Type: application/json`. This document is generated from the route registrations in the agentmemory source; field lists come from what each handler reads, and the server validates every request.",
     "license": {
@@ -3184,8 +3184,8 @@
     "/agentmemory/export": {
       "get": {
         "operationId": "getExport",
-        "summary": "Export all data",
-        "description": "Export all data. Handled by the iii function `api::export`, which calls `mem::export`. Requires the bearer secret.",
+        "summary": "Export selected personal collections with paging for large stores",
+        "description": "Export selected personal collections with paging for large stores. Handled by the iii function `api::export`, which calls `mem::export`. Requires the bearer secret.",
         "tags": [
           "export"
         ],
@@ -5219,8 +5219,8 @@
     "/agentmemory/import": {
       "post": {
         "operationId": "postImport",
-        "summary": "Import from JSON",
-        "description": "Import from JSON. Handled by the iii function `api::import`, which calls `mem::import`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "summary": "Import a versioned AgentMemory JSON export",
+        "description": "Import a versioned AgentMemory JSON export. Handled by the iii function `api::import`, which calls `mem::import`. Requires the bearer secret.",
         "tags": [
           "import"
         ],
@@ -5231,6 +5231,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "expectedEmbeddingProvider": {
+                    "type": "string"
+                  },
                   "exportData": {
                     "type": "object"
                   },
@@ -9123,7 +9126,7 @@
       "post": {
         "operationId": "postRoutines",
         "summary": "POST /agentmemory/routines",
-        "description": "POST /agentmemory/routines. Handled by the iii function `api::routine-create`, which calls `mem::routine-create`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/routines. Handled by the iii function `api::routine-create`, which calls `mem::routine-create`. Requires the bearer secret.",
         "tags": [
           "routines"
         ],
@@ -9136,7 +9139,9 @@
                 "properties": {
                   "description": {},
                   "frozen": {},
-                  "name": {},
+                  "name": {
+                    "type": "string"
+                  },
                   "sourceProceduralIds": {},
                   "steps": {
                     "type": "array",
@@ -9354,8 +9359,8 @@
     "/agentmemory/search": {
       "post": {
         "operationId": "postSearch",
-        "summary": "POST /agentmemory/search",
-        "description": "POST /agentmemory/search. Handled by the iii function `api::search`, which calls `mem::search`. Requires the bearer secret.",
+        "summary": "Search saved memories and captured activity within a token budget",
+        "description": "Search saved memories and captured activity within a token budget. Handled by the iii function `api::search`, which calls `mem::search`. Requires the bearer secret.",
         "tags": [
           "search"
         ],
@@ -12904,8 +12909,8 @@
     "/agentmemory/workspace": {
       "post": {
         "operationId": "postWorkspace",
-        "summary": "POST /agentmemory/workspace",
-        "description": "POST /agentmemory/workspace. Handled by the iii function `api::workspace`, which calls `mem::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
+        "summary": "Private or team memory and jobs with a workspace bearer token",
+        "description": "Private or team memory and jobs with a workspace bearer token. Handled by the iii function `api::workspace`, which calls `mem::workspace`. Requires a workspace bearer token provisioned for the calling principal.",
         "tags": [
           "workspace"
         ],
@@ -13766,8 +13771,8 @@
       },
       "post": {
         "operationId": "postWorkspaceMcp",
-        "summary": "POST /agentmemory/workspace/mcp",
-        "description": "POST /agentmemory/workspace/mcp. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal. Legacy batches accept only read-only tools. A state-changing tool rejects the entire batch with HTTP 400 before execution. Send it as a single request.",
+        "summary": "Workspace MCP using the same token and grants",
+        "description": "Workspace MCP using the same token and grants. Handled by the iii function `mcp::workspace`. Requires a workspace bearer token provisioned for the calling principal. Legacy batches accept only read-only tools. A state-changing tool rejects the entire batch with HTTP 400 before execution. Send it as a single request.",
         "tags": [
           "workspace"
         ],

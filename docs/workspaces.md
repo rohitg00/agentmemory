@@ -4,17 +4,19 @@ A local agent, a cloud worker and a scheduled bot can use the same HTTP operatio
 
 This endpoint uses separate state scopes. Your existing memories, legacy team feed, admin API and MCP tools retain their current semantics. The default server secret cannot grant workspace access on its own. Keep the engine, state files, viewer, admin credentials and administrative routes private. Expose only the workspace endpoints you need through an authenticated TLS proxy when clients run remotely. Use one agentmemory writer process per state store. The per-scope mutex and index cache are local to that worker.
 
+The examples follow the current source. If workspace endpoints or tools are missing from a release, [build from the checkout](../README.md#from-source) and use its matching stdio entry point. See the [agent workflow](../plugin/skills/agentmemory-workspaces/SKILL.md) and [generated workspace tool reference](../plugin/skills/agentmemory-workspaces/REFERENCE.md).
+
 ## Provision a client
 
 Keep the normal server secret enabled. Put `workspaces.json` in the server's data directory, beside its state store. Only the server administrator should be able to change this file. Missing, invalid or ambiguous policies deny access. Each principal ID and token hash must be unique.
 
-Generate a different random token per principal in a secret manager. Pass it through the environment as `AM_WORKSPACE_TOKEN`. The following prints only its SHA-256 digest. Use a random token of at least 32 bytes encoded as hex or base64url.
+Generate a different random token per principal in a secret manager. The shell examples use `AM_WORKSPACE_TOKEN` for the current principal and `AM_URL` for the server origin, such as `http://127.0.0.1:3111` for local development. The following prints only its SHA-256 digest. Use a random token of at least 32 bytes encoded as hex or base64url.
 
 ```sh
 node -e 'const token = process.env.AM_WORKSPACE_TOKEN; if (!token || token.length < 32) process.exit(1); console.log(require("node:crypto").createHash("sha256").update(token).digest("hex"))'
 ```
 
-Replace both placeholders below with distinct lowercase hex digests. Use a temporary file with mode 0600 and rename it into place. The worker reads the policy on each request and rechecks it after acquiring the project's memory or job queue lock. A slow memory lookup leaves the queue free for lease checks and renewals. To revoke a principal, remove it. To rotate a token, keep the ID and replace the digest. Never reassign an ID to a different person. Optional `expiresAt` is Unix time in milliseconds.
+Replace both placeholders below with distinct lowercase hex digests. Use a temporary file with mode 0600 and rename it into place. The worker reads the policy on each request and rechecks it after acquiring the project's memory or job queue lock. Hybrid searches check again after ranking. A slow memory lookup leaves the queue free for lease checks and renewals. To revoke a principal, remove it. To rotate a token, keep the ID and replace the digest. Never reassign an ID to a different person. Optional `expiresAt` is Unix time in milliseconds.
 
 ```json
 {
@@ -35,7 +37,7 @@ Replace both placeholders below with distinct lowercase hex digests. Use a tempo
 
 ## Connect an MCP client
 
-For Streamable HTTP, configure the endpoint `/agentmemory/workspace/mcp` with the client's bearer token. For stdio, pass the token and the server origin through the process environment when launching the built MCP executable.
+For Streamable HTTP, connect directly to `/agentmemory/workspace/mcp` with the client’s bearer token. For stdio, supply the server origin without a path, query, fragment or embedded credentials. Pass the token through the MCP process environment. From a built checkout, launch the shim with the following command.
 
 ```sh
 AGENTMEMORY_URL="$AM_URL" AGENTMEMORY_WORKSPACE_TOKEN="$AM_WORKSPACE_TOKEN" node dist/standalone.mjs
@@ -43,11 +45,13 @@ AGENTMEMORY_URL="$AM_URL" AGENTMEMORY_WORKSPACE_TOKEN="$AM_WORKSPACE_TOKEN" node
 
 Use HTTPS outside loopback. Keep credentials out of arguments, prompts and checked-in configuration. Setting the workspace token, even to an empty value, disables the personal tools and local fallback in this stdio process. Leave the variable unset for a separate personal client.
 
-Both transports list the same 14 tools. Prefix each operation below with `workspace_` and omit `op` from its arguments. For example, call `workspace_search` with `{"team":"atlas","project":"release","query":"billing"}`. Listing a tool does not grant access. The server checks the current policy for every call.
+Both transports list the same 14 workspace tools. Prefix each operation below with `workspace_` and omit `op` from its arguments. For example, call `workspace_search` with `{"team":"atlas","project":"release","query":"billing"}`. Listing a tool does not grant access. The server checks the current policy for every call.
 
 Legacy Streamable HTTP batches accept only read-only tools. Send writes and job transitions such as `workspace_claim` as individual requests. The server rejects a batch containing a state change with HTTP 400 before running any call, so a large export cannot hide a lease receipt.
 
 After building, run `node --import tsx eval/runner/workspace-mcp.ts` to verify both transports with disposable credentials.
+
+The stdio shim can list tools before authenticating. Verify access with an authorized `workspace_search`. A personal `memory_*` list means the host selected a different connection. The personal plugin bridge uses the daemon’s personal MCP interface.
 
 ## Save and recall
 
@@ -61,7 +65,7 @@ curl -fsS "$AM_URL/agentmemory/workspace" \
   -d '{"op":"save","team":"atlas","project":"release","eventId":"decision-37","session":"review","messages":[{"role":"user","content":"Use Zephyr for billing."},{"role":"assistant","content":"Zephyr expires on Friday."}]}'
 ```
 
-Use the cloud reader's token for retrieval.
+Switch `AM_WORKSPACE_TOKEN` to the cloud reader’s token in its own environment. Keep the same `team` and `project`.
 
 ```sh
 curl -fsS "$AM_URL/agentmemory/workspace" \
@@ -93,13 +97,13 @@ When a result leaves a question open, request the surrounding passages. Pass its
 }
 ```
 
-The response contains `window.anchor`, `window.passages`, `hasBefore` and `hasAfter`. The window stays in the anchor's session. It can cross saved batches. Batches follow server creation time, then ID, then message and slice order. Each side defaults to two passages and accepts 0 through 10. Use the first or last returned passage as the next anchor. A missing slice returns 404. Omit `window` for the original batch.
+The response contains `window.anchor`, `window.passages`, `window.hasBefore` and `window.hasAfter`. The window stays in the anchor's session. It can cross saved batches. Batches follow server creation time, then ID, then message and slice order. Each side defaults to two passages and accepts 0 through 10. Use the first or last returned passage as the next anchor. A missing slice returns 404. Omit `window` for the original batch.
 
 An agent can then search a second time for a name or identifier it found. Set `session` to restrict the search to that session, or omit it to look across this project. Set `from` and `until` to select message timestamps in Unix milliseconds. The lower bound is inclusive and the upper bound is exclusive. Undated passages are skipped when a bound is present. Pass up to 100 passage IDs in `exclude` to avoid repeating earlier results. The filters apply before the limit, including to linked neighbors and semantic matches. Every follow-up checks the current grants. Set a call and context budget in the caller.
 
 ## Search across conversations
 
-Set `"groupBy": "session"` when the question spans several conversations. For example, send `{"op":"search","project":"release","query":"billing dates","groupBy":"session","limit":5}` to get up to five different sessions. The default search can return several passages from one session.
+Set `"groupBy": "session"` when the question spans several conversations. For example, send `{"op":"search","team":"atlas","project":"release","query":"billing dates","groupBy":"session","limit":5}` to get up to five different sessions. The default search can return several passages from one session.
 
 With grouping, lexical search combines two rankings using reciprocal rank fusion with a constant of 60. One ranks each session by its strongest matching passage. The other searches all eligible text in each session together. Both honor time and exclusion filters. The result still points to a single passage you can inspect with a window. Follow up with `session` and omit `groupBy` to find more evidence in that conversation.
 
@@ -129,7 +133,7 @@ export AGENTMEMORY_III_NAMESPACE=agentmemory-3111
 uv run --python 3.12 examples/workers/python/embed.py
 ```
 
-Send `{"op":"search","project":"release","query":"cycling","ranking":"hybrid","limit":5}` to the workspace endpoint. The same option works with `workspace_search` over either MCP transport. A hybrid request with candidates returns 503 if the embedding worker fails. To retry with word matches only, request `ranking: "lexical"`.
+Send `{"op":"search","team":"atlas","project":"release","query":"billing","ranking":"hybrid","limit":5}` to the workspace endpoint. The same option works with `workspace_search` over either MCP transport. A hybrid request with candidates returns 503 if the embedding worker fails. To retry with word matches only, request `ranking: "lexical"`.
 
 Hybrid search ranks up to 1,024 passages totaling at most 131,072 UTF-16 code units after filters by cosine similarity plus a bounded bonus for the leading 100 lexical matches. With expansion enabled, a strong adjacent match by a different role can also raise a short reply in the ranking. This uses the original scores once and never brings back excluded passages. For larger scopes hybrid search reorders only those 100 lexical matches. It applies the requested limit last. A high similarity does not establish that a claim is true. Check the original source. The first search can take several seconds. Passage vectors stay in the scoped in-memory index until a write, deletion, eviction or restart. Queries are embedded on each request.
 
@@ -137,9 +141,11 @@ A trusted worker written in any language can register `workspace::embed` with th
 
 ## Scheduled work and handoff
 
+The sample policy above grants memory access only. To add a bot, provision a separate worker identity and grant the coordinator and worker their respective team permissions.
+
 A scheduled job stores an instruction and an execution window. A bot or cloud worker calls `claim` from its existing scheduler. The memory server never executes instructions or contacts a model on its own. For private work, the principal owns the queue. For a shared project, give the coordinator `schedule`, `steer`, `cancel` and `read`. Give workers `run`. A worker with this grant can see a claimed job and its latest checkpoint but has no general memory access unless separately granted.
 
-Use a stable `eventId` per intended job. Dates are absolute Unix milliseconds. The example schedules a task now with one hour to finish. The server clock controls delivery and expiry.
+Use a stable `eventId` per intended job. Persist the exact request for retries, including `runAt` and `expiresAt`. Recomputing them on a retry causes a conflict. Dates are absolute Unix milliseconds. The example schedules a task now with one hour to finish. The server clock controls delivery and expiry.
 
 ```js
 const now = Date.now()
@@ -150,7 +156,13 @@ const job = {
 }
 ```
 
-Send each operation to the workspace endpoint with the same project and team. Retain the job ID and keep lease receipts private.
+Send each operation to the workspace endpoint with the same project and team. Retain the job ID and keep lease receipts private. For example, a worker can ask for the next due job with the following request.
+
+```json
+{"op":"claim","team":"atlas","project":"release","leaseSeconds":60}
+```
+
+If `job` is null, wait for your next scheduled poll. Otherwise keep `job.id` and `job.receipt` in the worker and use `check` to re-read the instructions. A successful `checkpoint` returns the **new** step number. Pass it to `ack` along with the current revision. For `calendar-42`, include a passing check named `year-1900` with evidence from an actual test.
 
 | Operation | Team permission | Fields and behavior |
 | --- | --- | --- |
@@ -166,9 +178,13 @@ Send each operation to the workspace endpoint with the same project and team. Re
 
 A lost worker's lease eventually expires. The next worker receives a fresh receipt and the previous checkpoint. A stale revision or step returns 409. Re-read with `check` before retrying. Never acknowledge a check that has not run. A worker supplies its own evidence, so use independent validation for consequential actions.
 
-Workers may receive a job more than once during its execution window. Use the job ID as the downstream idempotency key. A check and an external action cannot form one transaction. Cancellation cannot undo an effect already sent. Completion and cancellation discard the instruction and checkpoint contents and retain the final step number. Expiration prevents delivery and does not erase stored data. This queue scans the project's job records on claim and fits modest local deployments.
+Workers may receive a job more than once during its execution window. Use the job ID as the downstream idempotency key. A check and an external action cannot form one transaction. Cancellation cannot undo an effect already sent. Completion and cancellation discard the instruction and checkpoint contents and retain the final step number. Expiration prevents delivery and does not erase stored data. The first file-backed claim reconciles the project's job history. Later polls use a local index of pending job IDs and times. Each due job is checked against storage before a lease is granted. A quiet queue can return an empty result without contacting the state worker, so use the health endpoint to check availability.
 
-A successful response means the state worker accepted the transition. The [default file store](reliability/state-storage.md) normally flushes every two seconds. A crash before the next flush can lose a new job, roll back a checkpoint or make a cancelled or completed job eligible for delivery again. Keep an independent record of consequential actions and reconcile it after a crash before resuming workers. Audit logging is best effort.
+The index holds up to 4,096 pending entries per scope and 16 scopes per state client. Completed jobs take no index space. Eviction, a storage error, a backward clock change or an unindexed job reaching its delivery time triggers reconciliation on the next claim. Cold starts and large active backlogs can still require a full scan. During file recovery the worker fetches the next page from iii while verifying the previous page, repairs stale entries in order, and drops completed jobs from the scan as each page finishes. It checks recovery files missing from iii before granting a lease. Redis queues continue to check the store on every claim.
+
+With the [default file store](reliability/state-storage.md), AgentMemory syncs the latest workspace record or job transition to a private recovery file before acknowledging it. After a state worker restart, authorized reads and claims restore missing or older rows. A completed or cancelled job stays closed. Workers should check for due jobs at startup, after reconnecting and when a lease or schedule becomes due. Notifications can be missed while a worker is offline.
+
+If the server returns 503 during a write or the connection drops, the outcome can be uncertain. Retry the original request with the same identity and event ID. For a job transition, check its status or lease first. A different worker saving a result with the same event ID is a different writer. Deduplicate external actions at the receiver across workers. Keep an independent record of consequential actions. Audit logging remains best effort.
 
 Run `node --import tsx eval/runner/workspace-jobs.ts` after building for a full handoff with simultaneous claims, a failed check, revised acceptance criteria, restart, redelivery and cancellation.
 

@@ -14,17 +14,23 @@ agentmemory is a persistent memory system for AI coding agents, built on iii-eng
 **Before every commit, run `npm run docs:sync` and commit what it changes.** It computes MCP tool counts (all, core, local fallback), REST endpoints, skills, hooks, tests, iii functions, source files, lines of code and KV scopes from the source, and rewrites them in README.md, the translated READMEs, AGENTS.md, INSTALL_FOR_AGENTS.md, plugin manifests, integration READMEs, the stat badges and the `src/index.ts` banner. The last synced values live in `scripts/docs-sync.state.json`; commit that file with the rest. `npm run docs:check` exits non-zero when anything is out of date. When the sync prints `check <fact> <old> left in <file>`, open that line: either fix it by hand or add its noun to the fact in `scripts/docs-sync.ts` so the next sync catches it. Never hand-edit these numbers or versions in the docs; change the source and sync. The same sync renders the README diagrams in `assets/diagrams/` from `scripts/readme-diagrams.ts`: their counts, ports, RRF k, token budget and per-session cap come from the source, and the check fails when a diagram names an environment variable that no longer exists in `src/`. Edit the generator, never the SVG files.
 
 **When adding or removing MCP tools, update:**
-1. `src/mcp/tools-registry.ts` — tool definition + `getAllTools()` array
+1. For personal tools, update `src/mcp/tools-registry.ts` and its `getAllTools()` array. For workspace operations, update `src/functions/workspace-schema.ts` and `src/mcp/workspace-tools.ts`. Keep workspace credentials separate from the personal server secret.
 2. `src/mcp/server.ts` — handler case in the `mcp::tools::call` switch
 3. `src/triggers/api.ts` — REST endpoint registration
 4. `src/index.ts` — function registration
-5. `test/mcp-standalone.test.ts` — tool count assertion
+5. Check the live inventory and arguments in both MCP transports. Run `npm run skills:gen` before `npm run docs:sync`. Keep the generated personal and workspace references separate.
 
 **When adding REST endpoints, update:**
 1. `src/triggers/api.ts` — endpoint registration
 2. Run `npm run docs:sync` — it regenerates `website/public/openapi.json` from the route registrations (`scripts/openapi.ts`)
 
-**When bumping version, change only `package.json`.** `npm run docs:sync` carries the new version into `src/version.ts`, the `src/types.ts` ExportData union, the `supportedVersions` set in `src/functions/export-import.ts`, every plugin and package manifest that shared the old version, the deploy templates, the AGENTS.md stats heading, and CHANGELOG.md (the Unreleased section becomes the new version with today's date, plus its compare link).
+**When bumping version, change only `package.json`.** `npm run docs:sync` carries the new version into `src/version.ts`, the `src/types.ts` ExportData union, the `supportedVersions` set in `src/functions/export-import.ts`, every plugin and package manifest, the AGENTS.md stats heading, and CHANGELOG.md (the Unreleased section becomes the new version with today's date, plus its compare link). Only the manifests in `OWN_VERSION` (`scripts/release/surfaces.mjs`) keep their own version.
+
+**Do not write a version that the next release makes wrong.** Install commands carry no version or `@latest`. To say when something arrived, name the release ("From 0.9.38"), never "on main" or "after 0.9.37". Benchmark results keep the version they measured.
+
+**After publishing, run `npm run release:status`** and fix every `behind` row. It compares npm, GitHub, Docker Hub, ClawHub, the website and the docs with `package.json`. Orca is compared with `integrations/orca/orca-plugin.json` and the Docker kit with the pinned engine, so both can be `ok` at another version. It also shows which outside catalogs pin an older commit. When you publish somewhere new, add it to that list.
+
+The Hermes provider has its own version in `integrations/hermes/plugin.yaml`. Bump it only for changes to the provider or its installation contract. A compatible daemon release needs no Hermes catalog update. Keep the catalog pinned to a reviewed provider commit.
 
 **When adding new KV scopes:**
 1. `src/state/schema.ts` — add to the KV object
@@ -102,17 +108,18 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 
 ## Testing
 
-- Before every commit run, in order: `npm run build`, `npm run skills:gen`, `npm run docs:sync`, `npm run skills:check`, `npm test` (5,900+ tests). Commit anything the generators changed. CI runs the same build, skills check, docs check and tests.
+- Before every commit run, in order: `npm run build`, `npm run skills:gen`, `npm run docs:sync`, `npm run skills:check`, `npm test` (6,600+ tests). Commit anything the generators changed. CI runs the same build, skills check, docs check and tests.
 - Before any npm publish: `npm run release:gate` must pass. It installs the packed tarballs into a clean home and runs capture, recovery, restart, export/import, MCP and status checks against the installed CLI (see CONTRIBUTING.md, Release process)
 - Mock pattern: `vi.mock("iii-sdk")` with mock `sdk.trigger`, `kv.get/set/list`
 - Test files go in `test/` with `.test.ts` extension
 - Follow existing patterns in `test/crystallize.test.ts` for function tests
 
-## Current Stats (v0.9.35)
+## Current Stats (v0.9.38)
 
-- 54 MCP tools visible by default; `AGENTMEMORY_TOOLS=core` selects 9 essentials
+- The personal registry contains 54 MCP tools. The daemon advertises 48 tools by default. Set `AGENTMEMORY_SLOTS=true` to include slots. `AGENTMEMORY_TOOLS=core` selects 9 essentials.
+- The separate workspace connection has 14 workspace tools for private and team records and scheduled jobs. See [workspaces](docs/workspaces.md).
 - 149 REST endpoints
 - 6 MCP resources, 3 MCP prompts
-- 12 hooks, 17 skills
-- 322+ iii functions
-- 5,900+ tests
+- 12 hooks, 18 skills
+- 328 iii functions
+- 6,600+ tests

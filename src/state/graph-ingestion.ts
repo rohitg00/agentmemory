@@ -143,8 +143,8 @@ export async function persistGraphRecords(
           const oldIndexed = old && (await get<string>(indexScope, keyFor(old)) === old.id ||
             (await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(old))))?.ids.includes(old.id) ||
             (item.edge ? topEdges.has(old.id) : candidates.has(old.id)));
-          const oldLive = old && !old.stale && oldIndexed;
-          const newLive = !row.stale;
+          const oldLive = old && !old.stale && oldIndexed && (!item.edge || (old as GraphEdge).isLatest !== false);
+          const newLive = !row.stale && (!item.edge || (row as GraphEdge).isLatest !== false);
           const counts = item.edge ? next.stats.edgesByType : next.stats.nodesByType;
           const total = item.edge ? "totalEdges" : "totalNodes";
           if (oldLive) { next.stats[total] = Math.max(0, next.stats[total] - 1); changeCount(counts, old.type, -1); }
@@ -190,7 +190,7 @@ export async function persistGraphRecords(
             if (topEdges.has(edgeId)) continue;
             if (remainingEdgeReads-- <= 0) { next.sampleIncomplete = true; break; }
             const edge = await get<GraphEdge>(KV.graphEdges, edgeId);
-            if (edge && !edge.stale) topEdges.set(edge.id, edge);
+            if (edge && !edge.stale && edge.isLatest !== false) topEdges.set(edge.id, edge);
           }
         }
         next.topEdges = [...topEdges.values()].filter((e) => ids.has(e.sourceNodeId) && ids.has(e.targetNodeId));

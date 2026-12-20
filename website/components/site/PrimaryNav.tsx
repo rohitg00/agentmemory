@@ -5,6 +5,17 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import s from "./Nav.module.css";
 
+const descriptions: Record<string, string> = {
+  "/agents": "Connect an agent",
+  "/use-cases": "Try a handoff",
+  "/how-it-works": "Follow a memory",
+  "/benchmarks": "Explore the results",
+  "/vs": "Compare tools",
+  "/research": "Read the studies",
+  "/security": "Check data access",
+  "/docs": "See the reference",
+};
+
 export function PrimaryNav({ links }: { links: { href: string; label: string }[] }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -21,10 +32,14 @@ export function PrimaryNav({ links }: { links: { href: string; label: string }[]
       setOpen(false);
       toggle.current?.focus();
     }
+    const mobile = window.matchMedia("(max-width: 1020px)");
+    const close = () => setOpen(false);
+    mobile.addEventListener("change", close);
     document.addEventListener("pointerdown", dismiss);
     document.addEventListener("focusin", dismiss);
     document.addEventListener("keydown", escape);
     return () => {
+      mobile.removeEventListener("change", close);
       document.removeEventListener("pointerdown", dismiss);
       document.removeEventListener("focusin", dismiss);
       document.removeEventListener("keydown", escape);
@@ -54,7 +69,9 @@ export function PrimaryNav({ links }: { links: { href: string; label: string }[]
       </button>
       <div id="primary-links" className={s.links}>
         {links.map(({ href, label }) => href === "/docs" ? (
-          <a key={href} href={href} onClick={() => setOpen(false)}>{label}</a>
+          <a key={href} href={href} onClick={() => setOpen(false)}>
+            {label}<span aria-hidden="true">↗</span><small>{descriptions[href]}</small>
+          </a>
         ) : (
           <Link
             key={href}
@@ -62,7 +79,7 @@ export function PrimaryNav({ links }: { links: { href: string; label: string }[]
             aria-current={href === pathname ? "page" : pathname.startsWith(href + "/") ? "location" : undefined}
             onClick={() => setOpen(false)}
           >
-            {label}
+            {label}<small>{descriptions[href]}</small>
           </Link>
         ))}
       </div>

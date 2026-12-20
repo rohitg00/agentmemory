@@ -162,7 +162,39 @@ function addSession(index: SearchIndex, sessionId: string, eligible: Passage[]) 
   });
 }
 
+type Speakers = { user: string; assistant: string };
+
+// Require consistent labels over repeated turns. A lone heading or a quoted
+// email header does not establish who is speaking.
+function dialogueSpeakers(messages: WorkspaceRecord["messages"]): Speakers | undefined {
+  if (messages.length < 4) return;
+  const names = { user: "", assistant: "" };
+  const counts = { user: 0, assistant: 0 };
+  for (const { role, content } of messages) {
+    if (role !== "user" && role !== "assistant") return;
+    const name = /^(\p{Lu}\p{Ll}{1,39}):[ \t]+[^\s>]/u.exec(content)?.[1].toLowerCase();
+    if (!name || /^(from|to|subject|date|sent)$/.test(name)) return;
+    if (names[role] && names[role] !== name) return;
+    names[role] = name;
+    counts[role]++;
+  }
+  if (counts.user >= 2 && counts.assistant >= 2 && names.user !== names.assistant) return names;
+}
+
+function dialogueWeight(hit: Passage, speakers: Speakers, words: Set<string>): number {
+  if (hit.start || /[\r\n]/.test(hit.content)) return 1;
+  const user = words.has(speakers.user);
+  if (user === words.has(speakers.assistant)) return 1;
+  // A question and its reply often share words. Prefer first-person evidence
+  // from the named participant over a question addressed to them.
+  const named = hit.role === (user ? "user" : "assistant");
+  const firstPerson = /\b(?:my|me|i|we|our)\b/i.test(hit.content);
+  const weight = named ? (firstPerson ? 2 : 1.5) : 1;
+  return /[?？]\s*$/.test(hit.content) ? weight * 0.8 : weight;
+}
+
 export class EvidenceIndex {
+  private readonly speakers = new Map<string, Speakers>();
   private readonly vectors = new WorkspaceVectors();
   private readonly index = new SearchIndex({ indexType: false });
   private sessionIndex?: SearchIndex;
@@ -192,6 +224,8 @@ export class EvidenceIndex {
 
   private add(record: WorkspaceRecord) {
     this.last = record;
+    const speakers = dialogueSpeakers(record.messages);
+    if (speakers) this.speakers.set(record.id, speakers);
     const key = conversationKey(record);
     for (const [message, row] of record.messages.entries()) {
       const date = row.timestamp === undefined ? undefined : new Date(row.timestamp).toISOString();
@@ -318,6 +352,15 @@ export class EvidenceIndex {
         for (const [i, link] of links.entries()) {
           promote(link.obsId, weight * 0.7 * (link.score / links[0].score) / (1 + i * 0.3), seed.id, "reference");
         }
+      }
+    }
+    if (expand && this.speakers.size && !filters.exclude?.length &&
+        filters.from === undefined && filters.until === undefined && /[?？]\s*$/u.test(query)) {
+      const words = new Set(query.toLowerCase().match(/[\p{L}\p{M}]+/gu));
+      for (const [id, score] of scores) {
+        const hit = this.passages.get(id)!;
+        const speakers = this.speakers.get(hit.sourceId);
+        if (speakers) scores.set(id, score * dialogueWeight(hit, speakers, words));
       }
     }
     const ordered = [...scores].sort((a, b) => b[1] - a[1]);

@@ -85,6 +85,7 @@ async function main() {
   if (reportBlockedTransport(ENDPOINT)) return;
   try {
     await fetch(`${REST_URL}/agentmemory/session/commit`, {
+      redirect: "error",
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify(body),

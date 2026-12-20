@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
+import { sourceMeta, parseChangelog } from "./source-meta.mjs";
 import { fileURLToPath } from "node:url";
+import { githubStats } from "../lib/github-stats.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const websiteDir = join(here, "..");
@@ -25,25 +27,6 @@ function safeReadJson(path) {
   }
 }
 
-function safeCountMatches(path, pattern) {
-  const txt = readFileSafe(path);
-  if (!txt) return 0;
-  const m = txt.match(pattern);
-  return m ? m.length : 0;
-}
-
-function countHookTypes(typesPath) {
-  const txt = readFileSafe(typesPath);
-  if (!txt) return 0;
-  const union = txt.match(/export type HookType[\s\S]*?;/);
-  if (!union) return 0;
-  const body = union[0].replace(/export type HookType\s*=/, "").replace(/;$/, "");
-  return body
-    .split("|")
-    .map((s) => s.trim())
-    .filter((s) => /^["'`]/.test(s)).length;
-}
-
 const pkg = safeReadJson(join(repoRoot, "package.json"));
 const version = pkg?.version;
 if (!version) {
@@ -53,18 +36,8 @@ if (!version) {
   );
 }
 
-const restEndpoints =
-  safeCountMatches(join(repoRoot, "src", "triggers", "api.ts"), /api_path:\s*["`]/g) +
-  safeCountMatches(join(repoRoot, "src", "triggers", "viewer-sse.ts"), /api_path:\s*["`]/g) +
-  safeCountMatches(join(repoRoot, "src", "triggers", "viewer-streams.ts"), /api_path:\s*["`]/g);
-const mcpTools = safeCountMatches(
-  join(repoRoot, "src", "mcp", "tools-registry.ts"),
-  /name:\s*"memory_/g,
-);
-const hooks = countHookTypes(join(repoRoot, "src", "types.ts"));
 const synced = safeReadJson(join(repoRoot, "scripts/docs-sync.state.json"));
-const testCases = synced?.facts?.tests?.[0];
-if (synced?.version !== version || !testCases || !mcpTools || !hooks || !restEndpoints) {
+if (synced?.version !== version || !synced?.facts?.tests?.[0]) {
   throw new Error("gen-meta: source metadata is missing or stale; run npm run docs:sync from the repository root");
 }
 
@@ -118,13 +91,7 @@ async function liveStats() {
   if (process.env.GITHUB_TOKEN) gh.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   const out = {};
   const tasks = [
-    getJson(`https://api.github.com/repos/${REPO}`, gh).then(({ data }) => {
-      out.stars = data.stargazers_count;
-      out.forks = data.forks_count;
-    }),
-    getJson(`https://api.github.com/repos/${REPO}/contributors?per_page=1&anon=false`, gh).then(({ res, data }) => {
-      out.contributors = lastPage(res.headers.get("link"), data.length);
-    }),
+    githubStats(REPO, process.env.GITHUB_TOKEN).then((counts) => Object.assign(out, counts)),
     getJson(`https://api.github.com/repos/${REPO}/releases?per_page=1`, gh).then(({ res, data }) => {
       out.releases = lastPage(res.headers.get("link"), data.length);
     }),
@@ -137,6 +104,9 @@ async function liveStats() {
     npmAllTime().then((total) => {
       out.npmAllTime = total;
     }),
+    getJson(`https://registry.npmjs.org/${NPM_PKG}/latest`).then(({ data }) => {
+      out.published = data.version;
+    }),
   ];
   const results = await Promise.allSettled(tasks);
   for (const r of results) {
@@ -145,29 +115,23 @@ async function liveStats() {
   return out;
 }
 
-const STAT_FALLBACK = {
-  stars: 29137,
-  forks: 2552,
-  contributors: 48,
-  releases: 51,
-  npmWeekly: 6152,
-  npmMonthly: 24699,
-  npmAllTime: 452004,
-};
-
 const live = await liveStats();
 const stats = {};
-for (const key of Object.keys(STAT_FALLBACK)) {
+for (const key of ["stars", "forks", "contributors", "releases", "npmWeekly", "npmMonthly", "npmAllTime"]) {
   const value = live[key];
-  stats[key] = Number.isFinite(value) && value > 0 ? value : previous[key] ?? STAT_FALLBACK[key];
+  if (Number.isSafeInteger(value) && value > 0) {
+    stats[key] = value;
+  } else if (Number.isSafeInteger(previous[key]) && previous[key] > 0) {
+    console.warn(`[gen-meta] keeping previous ${key}`);
+    stats[key] = previous[key];
+  } else {
+    throw new Error(`gen-meta: missing ${key} and no saved value in generated-meta.json`);
+  }
 }
 
 const meta = {
-  version,
-  mcpTools,
-  hooks,
-  restEndpoints,
-  testCases,
+  ...sourceMeta(synced),
+  published: live.published ?? previous.published ?? version,
   ...stats,
   generatedAt: new Date().toISOString(),
 };
@@ -185,22 +149,6 @@ for (const suite of ["longmemeval", "coding"]) {
   evaluation[suite] = summary;
 }
 writeFileSync(join(outDir, "generated-evaluation.json"), JSON.stringify(evaluation, null, 2) + "\n");
-
-function parseChangelog(text) {
-  const releases = [];
-  const re = /^## \[(\d+\.\d+\.\d+)\][^\n]*?(\d{4}-\d{2}-\d{2})?\s*$/gm;
-  const heads = [...text.matchAll(re)];
-  heads.forEach((m, i) => {
-    const start = m.index + m[0].length;
-    const end = i + 1 < heads.length ? heads[i + 1].index : text.length;
-    const body = text
-      .slice(start, end)
-      .replace(/^\[[^\]]+\]:\s*https?:\/\/\S+\s*$/gm, "")
-      .trim();
-    releases.push({ version: m[1], date: m[2] ?? "", body });
-  });
-  return releases;
-}
 
 const changelog = parseChangelog(readFileSafe(join(repoRoot, "CHANGELOG.md"))).slice(0, 12);
 writeFileSync(join(outDir, "generated-changelog.json"), JSON.stringify(changelog, null, 2) + "\n", "utf-8");

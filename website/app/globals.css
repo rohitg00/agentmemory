@@ -1,5 +1,6 @@
 :root {
   --bg: #faf9f6;
+  --header-height: 69px;
   --surface: #ffffff;
   --sunk: #f3f2ee;
   --ink: #20201e;
@@ -109,10 +110,14 @@
   box-sizing: border-box;
 }
 
+@media (max-width: 1020px) {
+  :root { --header-height: 63px; }
+}
+
 html {
   font-size: clamp(100%, 0.5rem + 0.5vw, 118.75%);
   -webkit-text-size-adjust: 100%;
-  scroll-padding-top: 72px;
+  scroll-padding-top: calc(var(--header-height) + 6px);
 }
 
 body {

@@ -107,7 +107,7 @@ function buildSnapshotFromArrays(
   edges: GraphEdge[],
 ): GraphSnapshot {
   const liveNodes = nodes.filter((n) => !n.stale);
-  const liveEdges = edges.filter((e) => !e.stale);
+  const liveEdges = edges.filter((e) => !e.stale && e.isLatest !== false);
   // Build the global degree map once so we can both rank by it AND
   // snapshot the per-top-node values into topDegrees for synchronous
   // re-sort after incremental edge writes.
@@ -881,7 +881,7 @@ export function registerGraphFunction(
           }
 
           const liveNodes = nodes.filter((n) => !n.stale);
-          const liveEdges = edges.filter((e) => !e.stale);
+          const liveEdges = edges.filter((e) => !e.stale && e.isLatest !== false);
           const degree = new Map<string, number>();
           for (const e of liveEdges) {
             degree.set(e.sourceNodeId, (degree.get(e.sourceNodeId) ?? 0) + 1);

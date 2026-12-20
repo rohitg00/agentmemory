@@ -1,0 +1,14 @@
+{
+  "name": "agentmemory",
+  "version": "0.9.38",
+  "description": "Save project decisions and recall them in another session through your local AgentMemory server.",
+  "mcpServers": {
+    "agentmemory": {
+      "command": "node",
+      "args": [
+        "${extensionPath}/plugin/scripts/plugin-bridge.mjs"
+      ]
+    }
+  },
+  "contextFileName": "integrations/project-memory.md"
+}

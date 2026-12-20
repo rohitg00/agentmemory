@@ -1,7 +1,7 @@
 {
   "name": "agentmemory",
-  "version": "0.9.35",
-  "description": "Persistent memory for Cursor: auto-captures sessions, prompts, and tool use via hooks, recalls with hybrid BM25 + vector + graph search, and exposes 54 memory tools over MCP. Keyless by default, runs entirely on your machine.",
+  "version": "0.9.38",
+  "description": "Save and recall project decisions in Cursor through MCP. Hooks capture session activity. Keyword search runs locally by default. Embeddings and external models are optional.",
   "author": {
     "name": "Rohit Ghumare",
     "email": "ghumare64@gmail.com"
@@ -26,7 +26,7 @@
       "AGENTMEMORY_SECRET": {
         "type": "string",
         "title": "agentmemory secret",
-        "description": "Bearer token, required only when the server sets AGENTMEMORY_SECRET",
+        "description": "Server bearer token for a remote connection. Local clients can use the generated secret.",
         "default": ""
       }
     }

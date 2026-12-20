@@ -236,9 +236,11 @@ export class StateKV {
       function_id: 'state::list_keys',
       payload: { scope },
     })
-    if (Array.isArray(result)) return result as string[]
-    const keys = (result as { keys?: unknown })?.keys
-    return Array.isArray(keys) ? (keys as string[]) : []
+    const keys = Array.isArray(result) ? result : (result as { keys?: unknown })?.keys
+    if (!Array.isArray(keys) || !keys.every(key => typeof key === 'string')) {
+      throw new Error('state::list_keys returned an unexpected shape')
+    }
+    return keys
   }
 
   async getMany<T = unknown>(
@@ -275,14 +277,15 @@ export class StateKV {
 
   async *iterate<T = unknown>(
     scope: string,
-    opts: { pageSize?: number } = {},
+    opts: { pageSize?: number; concurrency?: number } = {},
   ): AsyncGenerator<T[]> {
+    const concurrency = Math.min(64, Math.max(1, Math.floor(opts.concurrency ?? 16)))
     const pageSize = Math.min(1000, Math.max(1, Math.floor(opts.pageSize ?? 200)))
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
     const keys = await this.rawListKeys(scope)
     for (let start = 0; start < keys.length; start += pageSize) {
-      const values = await this.rawGetMany<T>(scope, keys.slice(start, start + pageSize), 16)
+      const values = await this.rawGetMany<T>(scope, keys.slice(start, start + pageSize), concurrency)
       let page = values.filter((value): value is T => value !== null && value !== undefined)
       if (this.backend === 'redis') page = orderLikeInsertion(page)
       if (page.length) yield page

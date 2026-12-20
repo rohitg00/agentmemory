@@ -1,74 +1,57 @@
-# recall worked examples
+# Recall worked examples
 
-## 1. Hit on a past decision
+## Find and expand a decision
 
-User: "Did we ever decide how to cache sessions?"
-
-Invocation:
-
-```json
-memory_smart_search { "query": "session caching decision", "limit": 10 }
+```text
+memory_smart_search {"project":"app","query":"session caching","targetLayer":"memory","limit":5}
 ```
 
-Response:
+A compact result may include the following fields.
 
 ```json
 {
+  "mode": "compact",
   "results": [
-    { "sessionId": "7f3a9c21", "type": "decision", "title": "Drop Redis for iii state store",
-      "narrative": "We decided to drop Redis and use the iii-engine state store for session caching.",
-      "importance": 8 }
+    {"obsId":"mem_example","layer":"memory","title":"Cache session state locally","type":"decision","memoryType":"architecture"}
   ]
 }
 ```
 
-Present:
+Keep the project and layer when requesting the full record.
 
-> Yes. In session `7f3a9c21` you decided to drop Redis and use the iii-engine
-> state store for session caching (importance 8).
-
-## 2. Multiple results across sessions
-
-User: "Recall anything about the rate limiter."
-
-Invocation:
-
-```json
-memory_smart_search { "query": "rate limiter", "limit": 10 }
+```text
+memory_smart_search {"project":"app","targetLayer":"memory","expandIds":"mem_example"}
 ```
 
-Response:
+Read the returned `results[0].observation.narrative` before reporting why the
+decision was made. If unavailable, report only the compact title.
 
-```json
-{
-  "results": [
-    { "sessionId": "b21d004e", "type": "code", "title": "limit.ts counts per-IP",
-      "narrative": "Rate limiter counts per-IP, not per-user.", "importance": 6 },
-    { "sessionId": "c98f1100", "type": "conversation", "title": "Discussed sliding window",
-      "narrative": "Considered a sliding-window limiter, deferred.", "importance": 4 }
-  ]
-}
+## Recover an omitted observation
+
+```text
+memory_recall {"project":"app","query":"rate limiter","targetLayer":"observation","format":"narrative","token_budget":400}
 ```
 
-Present them grouped by session, leading with the per-IP code note.
+When `excluded_by_budget` is positive, inspect `excluded_results`. For example,
+if it lists `obs_example`, request the observation directly.
 
-## 3. No results
-
-User: "Recall the GraphQL schema migration."
-
-Invocation:
-
-```json
-memory_smart_search { "query": "graphql schema migration", "limit": 10 }
+```text
+memory_smart_search {"project":"app","targetLayer":"observation","expandIds":"obs_example"}
 ```
 
-Response:
+When an evidence packet includes the session ID, preserve it in the expansion.
 
-```json
-{ "results": [] }
+```text
+memory_smart_search {"project":"app","targetLayer":"observation","expandIds":[{"obsId":"obs_example","sessionId":"ses_one"}]}
 ```
 
-Present:
+Check the returned session ID before attributing it to a specific conversation.
 
-> No memories matched that. Try `schema change`, `graphql`, or `migration` as
-> narrower terms, or `recap this week` to scan recent sessions.
+## No results
+
+A standalone bridge can return `matched_count: 0` from local fallback without
+a warning. Retry the same request against the authorized daemon using
+`POST /agentmemory/search` or restart the standalone bridge with
+`AGENTMEMORY_FORCE_PROXY=1` and rerun the query. If that request fails, report
+that daemon results are unavailable. If it confirms zero matches, try a file
+name or identifier in the same scope.

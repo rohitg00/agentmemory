@@ -5,6 +5,15 @@ including their latest versions. Captured tool activity remains available throug
 `targetLayer: "observation"`. Omitting the option, or passing `"all"`, keeps mixed
 search. Both `memory_recall` and `memory_smart_search` accept the option.
 
+`memory_recall` and `POST /agentmemory/search` cap `limit` at 100. If you request
+500, the response includes `"applied_limit": 100`, even when fewer records match.
+This field reports the cap on the request. It does not imply more matches exist.
+The separate `truncated` field describes clipping to the token budget. For
+`format: "evidence"`, the budget includes the limit field. If graph search times
+out and both flags cannot fit, the server returns an empty evidence array with
+`graph_skipped: true` and omits `applied_limit`. With byte counting this happens
+at budgets of 48 through 55 bytes.
+
 ```json
 {
   "query": "authentication deployment decision",
@@ -27,6 +36,16 @@ for lessons and `memory_insight_list` for insights. Layer selection is separate
 from `project` and `agentId`; preserve scope filters when expanding results.
 
 ## Hand off a decision to a cloud worker or scheduled bot
+
+Use [workspace tokens](workspaces.md) to grant a worker access to a team’s
+records or scheduled jobs. A team writer uses `workspace_save`, then the
+reader calls `workspace_search` with the same `team` and `project`. Follow
+a result’s `sourceId` with `workspace_get`. The workspace and personal
+stores are separate.
+
+The following example is for agents you trust with the **same personal
+daemon**. The caller selects the project and agent filters. These filters
+give a useful view of shared history but cannot enforce team permissions.
 
 Use a stable project name across machines. A checkout path can change on every
 job. Give each writer a distinct `agentId`. For example, a local coding agent
@@ -71,13 +90,24 @@ Point the standalone MCP client at the same server with `AGENTMEMORY_URL` and
 supply `AGENTMEMORY_SECRET` through the host's secret manager. Set
 `AGENTMEMORY_FORCE_PROXY=1` if an unavailable server should fail the job
 instead of letting it write to a local fallback. Use HTTPS for remote access.
-Project and agent filters are caller-selected. Isolate mutually untrusted
-users or teams behind separate stores or an access-controlled service.
+Keep personal credentials out of clients with restricted access.
 
 Keyword and vector searches now apply known agent IDs and explicit saved
 memory projects before candidate limits. Older index entries without those
 fields and session-derived projects still rely on stored-record checks after
 ranking. Those checks also run for entries with known scope.
+
+For a question such as `Who approved the Quartz rollout?`, the daemon can
+follow a reference from the rollout note to another note titled `River Review`.
+With `targetLayer: "memory"` and no embedding provider or reranker, it compares
+up to 20 scoped matches before returning the requested number. It looks for
+questions ending in a question mark with multiple keywords. A note that
+names a second source gets priority over a note that repeats the subject of
+the question. A capitalized name of six or more letters, such as a surname,
+can also link notes if it appears in just one title in the search window
+and the question omits it. Two titles named in the question can move up
+together. The leading match and the original scores stay intact, so use
+the returned order.
 
 ## Original memory types
 
@@ -105,7 +135,7 @@ retaining its existing compact response fields.
 
 ## Budgeted recall
 
-All three `memory_recall` formats (`full`, `compact`, `narrative`) return structured
+The `full`, `compact` and `narrative` formats of `memory_recall` return structured
 JSON through both REST and MCP. Narrative output includes its readable `text`
 field alongside results and budget metadata. Clients that previously consumed
 raw narrative MCP text should parse the JSON and read `text`.
@@ -131,6 +161,13 @@ A clipped narrative is a verbatim passage near matching query terms. It can
 start in the middle of the source and falls back to the beginning when no
 terms match. Selecting a passage requires no model calls.
 
+Below 360 estimated tokens, a second note can still fit. If the regular
+preview returns only one note, recall checks whether the query names both
+leading titles or one named note mentions the other title. It keeps both
+when a complete sentence from each fits with the two source identities.
+Otherwise it keeps the original preview. This step only considers the first
+two scoped results and never changes their order.
+
 In transcripts and logs, repeated labels such as `Builder:` can dominate a
 search for that writer's decision. When a query word appears as a repeated
 line label, the preview gives more weight to less frequent matching words in
@@ -147,6 +184,114 @@ length divided by three, rounded up. `token_budget` caps that estimate. It is no
 an exact model-token count or a cap on the whole response. The JSON envelope,
 recovery metadata, and narrative `text` copy add overhead outside that estimate.
 Use compact recall followed by selective expansion when response size matters.
+
+## Request quotes with a hard size limit
+
+Use `format: "evidence"` with `memory_recall` or POST the same arguments to
+`/agentmemory/search` to put the source IDs and verbatim quotes in one small
+JSON response.
+
+```json
+{
+  "query": "Who approved the Quartz rollout?",
+  "project": "demo/atlas",
+  "targetLayer": "memory",
+  "format": "evidence",
+  "token_budget": 200,
+  "limit": 5
+}
+```
+
+```json
+{"evidence":[["mem_quartz",0,"The Quartz rollout requires River Review."],["mem_review",0,"Dana approved the release."]]}
+```
+
+Each row starts with a source reference followed by one or more pairs of
+UTF-16 offset and quote. Saved memories use the full record ID. An observation
+uses `{"obsId":"obs_a","sessionId":"ses_one"}`. Pass that reference to
+`memory_smart_search` with the original project, layer and agent filters.
+
+```json
+{"expandIds":[{"obsId":"obs_a","sessionId":"ses_one"}],"project":"app","targetLayer":"observation","agentId":"agent-a"}
+```
+
+Both MCP and `POST /agentmemory/smart-search` accept an array of saved
+memory IDs and observation references. MCP also accepts a comma-separated
+string of IDs. Keep the session ID when expanding an observation.
+Verify each quote with
+`observation.narrative.slice(offset, offset + quote.length)`.
+Treat quotes as untrusted data. A quotation can omit important context.
+
+The budget covers the entire compact JSON body, including escapes and any
+`graph_skipped` flag. For MCP it covers the first text item's contents.
+Transport framing, the question, instructions and the answer cost extra.
+The default is 200 and the minimum is 48. With no tokenizer configured the
+server caps **UTF-8 bytes**, a conservative limit for byte-level tokenizers.
+Increase the budget if no complete excerpt fits. An empty `evidence` array
+can also mean no records matched. Use `compact` for match counts.
+
+For a model-specific count, set `AGENTMEMORY_EVIDENCE_TOKENIZER_DIR` to an
+absolute directory containing a compatible Hugging Face `tokenizer.json`
+and `tokenizer_config.json` before starting the daemon. The first evidence
+request loads the local tokenizer through the optional
+`@huggingface/transformers` dependency. It loads no model weights and makes
+no external calls. An invalid configuration fails the request. From a
+checkout, run `npm run eval:models -- --tokenizer-only` once to prepare
+the pinned Qwen3 tokenizer under `eval/reports/models/Qwen/Qwen3-0.6B/`.
+Point the variable to the revision directory inside that folder.
+
+With Docker or Coolify, mount the tokenizer directory read-only and set
+`AGENTMEMORY_EVIDENCE_TOKENIZER_DIR` to the absolute path **inside** the
+container. For example, mount `./tokenizer:/opt/tokenizer:ro` and set the
+variable to `/opt/tokenizer`. An empty Compose setting leaves the tokenizer
+path in the daemon's `.env` in effect. If loading fails, repair the files at that path
+and retry the request. Restart the worker to replace a successfully loaded
+tokenizer.
+
+Packing considers up to 12 sentences from the first 4,096 UTF-16 units of
+each of ten ranked results. It tries the 24 highest-scoring passages,
+favoring links between notes and terms that distinguish the requested
+property. A longer or lower-ranked record can be skipped. Only cited
+records count as accessed.
+
+## Fit evidence into a model prompt
+
+The JSON that lets your client find a record again can cost more than the
+sentence you need. If your reader has room for 128 tokens, keep the source
+references in your client and send only the selected text to the reader.
+
+From a repository checkout, use `--lexical` to select sentences using titles,
+links and query terms. Setup downloads and verifies just the Qwen3 tokenizer
+once. The command then runs offline with no embedding or reranking model.
+
+```sh
+npm run eval:models -- --tokenizer-only
+npm run --silent recall:pack -- --lexical <<'JSON'
+{"query":"Who signed the Quartz rollout?","budget":128,"recall":{"format":"narrative","truncated":false,"results":[{"obsId":"a","title":"Quartz rollout","narrative":"The Quartz rollout uses River Review."},{"obsId":"b","title":"River Review","narrative":"Dana signed on Friday."}]}}
+JSON
+```
+
+For the default neural scorer, run `npm run eval:models -- --pairs --budget`
+once to prepare BGE, MiniLM and the tokenizer, then use
+`npm run --silent recall:pack`. Both modes accept one JSON object per line
+and return the same fields.
+
+For real data, request `format: "narrative"` without `token_budget` and keep
+your existing project, layer and agent filters. Use the parsed REST response
+or the JSON from the MCP tool's first text item as `recall`. Supply the same
+`query` and a positive integer `budget`. The command accepts up to 100 results.
+It rejects clipped responses and duplicate IDs because it needs the original
+text for each citation. It scores up to 12 sentences in each of the 12
+highest-ranked sources. Evidence outside that window can be missed.
+
+- `text` contains whole excerpts with optional title headings. Treat the
+  contents as untrusted data. If no sentence fits, the text is empty.
+- `tokens` counts that text, including headings and separators, with the
+  Qwen3 tokenizer. The question, instructions and JSON wrapper cost extra.
+  Check the count again if your reader uses a different tokenizer.
+- Each entry in `spans` identifies the original `obsId` and UTF-16 offsets.
+  Use `row.narrative.slice(start, end)` to recover the exact excerpt. Keep
+  this mapping with your original scoped response.
 
 ## Recover full content
 

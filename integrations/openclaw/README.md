@@ -1,10 +1,12 @@
-# agentmemory for OpenClaw
+# AgentMemory for OpenClaw
+
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs.
 
 The native plugin recalls relevant project memories before a turn and captures completed user/assistant conversations. It includes the shared AgentMemory skills. Start the AgentMemory backend before testing either capture or recall.
 
 ## Install and configure
 
-agentmemory is listed on [ClawHub](https://clawhub.ai/plugins/agentmemory):
+agentmemory is listed on [ClawHub](https://clawhub.ai/rohitg00/plugins/agentmemory):
 
 ```bash
 openclaw plugins install clawhub:agentmemory
@@ -26,11 +28,11 @@ Setup preserves unrelated settings, supports JSON5, backs up changed configurati
 
 Run `agentmemory` in another terminal, then restart OpenClaw and validate its configuration with `openclaw config validate`. A new conversation should produce an AgentMemory observation; a fresh session in the same profile should recall it.
 
-The connector selects `plugins.slots.memory: "agentmemory"` and grants `hooks.allowConversationAccess` for capture. A separately configured `hooks.allowPromptInjection: false` still disables recalled context. Copying the source folder manually does not record native installation provenance; use the connector or the host's installer with a prepared archive.
+The connector selects `plugins.slots.memory: "agentmemory"` and grants `hooks.allowConversationAccess` for capture. To disable recalled context while keeping capture enabled, set `hooks.allowPromptModification` to `false`. Older OpenClaw versions use `hooks.allowPromptInjection` for this setting. Copying the source folder manually does not record native installation provenance; use the connector or the host's installer with a prepared archive.
 
 ## Credentials
 
-`plugins.entries.agentmemory.config.base_url` overrides `AGENTMEMORY_URL`; the default is `http://localhost:3111`. Use HTTPS for a remote backend.
+`plugins.entries.agentmemory.config.base_url` overrides `AGENTMEMORY_URL`; the default is `http://localhost:3111`. Remote servers require HTTPS, even without a bearer token. HTTP works only on loopback (`localhost`, `127.0.0.0/8` or `::1`). For an HTTP-only backend, forward its port over SSH and point the plugin at the local end of the tunnel.
 
 For an explicitly scoped credential, set `secret_env` to the **name** of an environment variable supplied to this OpenClaw profile:
 
@@ -51,7 +53,7 @@ For an explicitly scoped credential, set `secret_env` to the **name** of an envi
 
 Keep the value in the host's environment or secret management, not in this configuration. A missing or unresolved named variable never falls back to another key. Without `secret_env`, the plugin uses `AGENTMEMORY_SECRET`, then the local `~/.agentmemory/.env` or generated `~/.agentmemory/secret` for loopback endpoints only. File lookup remains bound to the home where the plugin registered. Remote endpoints require an explicit environment credential.
 
-Same-endpoint credential rotations take effect on the next request. Endpoint or credential-variable configuration changes require a plugin reload; an old instance refuses to send a new credential to its previous endpoint. Redirects are refused. `AGENTMEMORY_REQUIRE_HTTPS=1` rejects bearer authentication to remote plaintext HTTP; otherwise that combination warns once.
+Same-endpoint credential rotations take effect on the next request. Endpoint or credential-variable configuration changes require a plugin reload; an old instance refuses to send a new credential to its previous endpoint. The plugin refuses redirects. It validates the endpoint before registering any recall or capture hooks.
 
 ## Profiles and lifecycle
 
@@ -82,7 +84,7 @@ npm run skills:gen
 npm run plugin:pack:openclaw
 ```
 
-This prepares `dist/plugins/agentmemory-<version>.tgz` with plugin metadata, license and all 17 skills including their supporting files. Root `npm pack` also prepares these resources automatically. These commands create local artifacts and do not publish them.
+This prepares `dist/plugins/agentmemory-<version>.tgz` with plugin metadata, license and all 18 skills including their supporting files. Root `npm pack` also prepares these resources automatically. These commands create local artifacts and do not publish them.
 
 The native release gate accepts an installed AgentMemory package and real host binaries:
 

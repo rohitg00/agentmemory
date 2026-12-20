@@ -21,7 +21,9 @@ class ProviderContract(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.home = Path(self.temp.name)
         (self.home / '.agentmemory').mkdir()
-        self.env = patch.dict(os.environ, {'HOME': str(self.home), 'HERMES_HOME': str(self.home / '.hermes')}, clear=True)
+        self.env = patch.dict(os.environ, {
+            'HOME': str(self.home), 'USERPROFILE': str(self.home), 'HERMES_HOME': str(self.home / '.hermes'),
+        }, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
         self.addCleanup(self.temp.cleanup)
@@ -32,7 +34,16 @@ class ProviderContract(unittest.TestCase):
         scope.serves_routed_profile = lambda: False
         agent = types.ModuleType('agent')
         agent.secret_scope = scope
-        modules = patch.dict(sys.modules, {'agent': agent, 'agent.secret_scope': scope})
+        constants = types.ModuleType('hermes_constants')
+        constants.get_hermes_home = lambda: Path(os.environ['HERMES_HOME'])
+        runtime = types.ModuleType('agent.runtime_cwd')
+        runtime.resolve_agent_cwd = Path.cwd
+        modules = patch.dict(sys.modules, {
+            'agent': agent,
+            'agent.secret_scope': scope,
+            'hermes_constants': constants,
+            'agent.runtime_cwd': runtime,
+        })
         modules.start()
         self.addCleanup(modules.stop)
 
@@ -53,6 +64,18 @@ class ProviderContract(unittest.TestCase):
             self.assertIn('scoped credential access is unavailable', module.AgentMemoryProvider().unavailable_reason())
             with self.assertRaises(RuntimeError):
                 module._environment_value('AGENTMEMORY_SECRET')
+
+    def test_missing_profile_home_api_never_uses_process_home(self):
+        provider = self.provider()
+        self.calls.clear()
+        with patch.dict(sys.modules, {'hermes_constants': None}):
+            self.assertFalse(provider.is_available())
+            self.assertIn('profile home access is unavailable', provider.unavailable_reason())
+            with self.assertRaisesRegex(RuntimeError, 'profile home'):
+                provider.initialize('other', hermes_home=os.environ['HERMES_HOME'])
+            result = json.loads(provider.handle_tool_call('memory_save', {'content': 'private'}))
+            self.assertEqual(result['errorCode'], 'configuration_changed')
+        self.assertEqual(self.calls, [])
 
     def test_provider_never_reads_credential_files(self):
         (self.home / '.agentmemory/secret').write_text('other-application-secret')
@@ -154,13 +177,25 @@ class ProviderContract(unittest.TestCase):
         for suffix in ['%3F', '%23']:
             self.assertTrue(module._validate_url('http://localhost:3111/base' + suffix))
 
-    def test_plaintext_guard_uses_same_numeric_loopback_boundary(self):
+    def test_remote_http_fails_closed_before_setup_or_dispatch(self):
         module = self.load()
-        os.environ['AGENTMEMORY_REQUIRE_HTTPS'] = '1'
-        for url in ['http://127.2.3.4', 'http://[::1]', 'http://localhost']:
-            module._check_plaintext_bearer_guard(url, 'synthetic')
-        with self.assertRaises(RuntimeError):
-            module._check_plaintext_bearer_guard('http://127.example.invalid', 'synthetic')
+        module.urlopen = lambda *a, **k: self.fail('insecure endpoint reached the network')
+        provider = module.AgentMemoryProvider()
+        for url in ['http://127.2.3.4', 'http://[::1]', 'http://localhost', 'https://memory.example']:
+            self.assertTrue(module._validate_url(url), url)
+        for url in ['http://127.example.invalid', 'http://localhost.example', 'http://192.168.0.1', 'http://[::2]']:
+            os.environ['AGENTMEMORY_URL'] = url
+            self.assertFalse(provider.is_available())
+            with self.assertRaisesRegex(ValueError, 'HTTPS'):
+                provider.save_config({'url': url}, str(self.home))
+            with self.assertRaisesRegex(ValueError, 'HTTPS'):
+                provider.initialize('test')
+            for secret in ['', 'synthetic']:
+                for setting in ['', '0', '1']:
+                    os.environ['AGENTMEMORY_REQUIRE_HTTPS'] = setting
+                    result = module._api(url, 'save', {'content': 'private'}, secret=secret)
+                    self.assertEqual(result['errorCode'], 'invalid_url')
+                    self.assertNotIn('synthetic', result['error'])
 
     def test_authentication_offline_and_invalid_responses_are_distinguishable(self):
         module = self.load()
@@ -644,16 +679,317 @@ class ProviderContract(unittest.TestCase):
     def test_host_workspace_and_explicit_project_determine_scope(self):
         provider = self.provider()
         self.assertEqual(provider._project, self.home.name)
-        runtime = types.ModuleType('agent.runtime_cwd')
         workspace = self.home / 'desktop-workspace'
         workspace.mkdir()
-        runtime.scope_terminal_cwd = lambda: str(workspace)
-        with patch.dict(sys.modules, {'agent.runtime_cwd': runtime}):
+        with patch.object(sys.modules['agent.runtime_cwd'], 'resolve_agent_cwd', return_value=workspace) as resolve:
             provider.initialize('desktop', platform='desktop')
             self.assertEqual(provider._project, 'desktop-workspace')
+            self.assertEqual(self.calls[-1][2]['cwd'], str(workspace))
+            provider.initialize('explicit', platform='cli', cwd=self.home)
+            self.assertEqual(self.calls[-1][2]['cwd'], str(self.home))
+            resolve.assert_called_once_with()
         os.environ['AGENTMEMORY_PROJECT_NAME'] = 'explicit-project'
         provider.initialize('named', cwd=str(workspace))
         self.assertEqual(provider._project, 'explicit-project')
+
+    def test_gateway_uses_scoped_workspace_for_capture_and_recall(self):
+        provider = self.provider()
+        workspace = self.home / 'billing'
+        workspace.mkdir()
+        provider.initialize('gateway', platform='telegram', user_id='author', cwd=workspace)
+        original_session = provider._session_payload()
+        original_mirror = provider._mirror_key('memory', 'invoice')
+        provider = self.module.AgentMemoryProvider()
+        self.calls.clear()
+        with patch.object(sys.modules['agent.runtime_cwd'], 'resolve_agent_cwd', return_value=workspace) as resolve:
+            provider.initialize('gateway', platform='telegram', user_id='author')
+            self.assertEqual(self.calls[-1][2], original_session)
+            self.assertEqual(provider._mirror_key('memory', 'invoice'), original_mirror)
+            provider.handle_tool_call('memory_save', {'content': 'invoice'})
+            provider.handle_tool_call('memory_recall', {'query': 'invoice'})
+            self.assertEqual([(path, body['project']) for _, path, body, _ in self.calls], [
+                ('session/start', 'billing'), ('remember', 'billing'), ('search', 'billing'),
+            ])
+            provider.initialize('specified', platform='telegram', user_id='author', cwd=self.home)
+            self.assertEqual(self.calls[-1][2]['cwd'], str(self.home))
+            resolve.assert_called_once_with()
+
+    def test_gateway_distinguishes_launch_directory_from_profile_configuration(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        self.calls.clear()
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            for configured, expected in [
+                (None, provider._hermes_home), ('.', provider._hermes_home),
+                (str(Path.cwd()), Path.cwd()), (str(self.home / 'remote'), self.home / 'remote'),
+            ]:
+                with self.subTest(configured=configured):
+                    config.load_config_readonly = lambda: {'terminal': {'cwd': configured}}
+                    provider.initialize('gateway', platform='telegram', user_id='author', resumed=False)
+                    self.assertEqual(self.calls[-1][2]['cwd'], str(expected))
+        self.assertEqual([call[1] for call in self.calls], ['session/start'] * 4)
+
+    def test_gateway_resume_preserves_project_and_replacement_at_launch_directory(self):
+        provider = self.provider()
+        gateway = dict(platform='telegram', user_id='alice')
+        provider.initialize('existing', cwd=Path.cwd(), **gateway)
+        original = provider._session_payload()
+        original_key = provider._mirror_key('memory', 'invoice')
+        row = dict(original, id=original['sessionId'])
+        calls = []
+        def request(base, path, body=None, **options):
+            calls.append((path, body))
+            if options.get('method') == 'GET':
+                if original['agentId'] in path:
+                    self.assertIn('q=' + original['sessionId'], path)
+                    return {'sessions': [row]}
+                return {'sessions': []}
+            return {'session': {'id': body['sessionId']}} if path == 'session/start' else {'success': True}
+        self.module._api = request
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            provider.initialize('existing', resumed=True, **gateway)
+            self.assertEqual(calls[-1], ('session/start', original))
+            self.assertEqual(provider._mirror_key('memory', 'invoice'), original_key)
+            provider.handle_tool_call('memory_recall', {'query': 'invoice'})
+            self.assertEqual(calls[-1][1]['project'], original['project'])
+            queued = copy_context()
+            provider.on_turn_start(2, 'bob question', author_id='bob')
+            provider.handle_tool_call('memory_save', {'content': 'second author'})
+            self.assertEqual(calls[-1][1]['project'], provider._hermes_home.name)
+            provider.on_session_switch('second', cwd=self.home / 'other')
+            self.assertEqual(calls[-1][1]['project'], 'other')
+            queued.run(provider.sync_turn, 'alice question', 'response', session_id='existing')
+            self.assertEqual(calls[-1][1]['project'], original['project'])
+            self.assertEqual(sum(path.startswith('sessions?') for path, _ in calls), 2)
+
+    def test_local_gateway_home_is_stable_across_launch_directories(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {'terminal': {'cwd': '.', 'backend': 'local'}}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}), patch.object(
+            sys.modules['agent.runtime_cwd'], 'resolve_agent_cwd', return_value=self.home
+        ):
+            for directory in [self.home, self.home / 'elsewhere']:
+                with patch.object(Path, 'cwd', return_value=directory):
+                    provider.initialize('new', platform='telegram', user_id='alice', resumed=False)
+                    self.assertEqual(self.calls[-1][2]['cwd'], str(self.home))
+                    self.assertEqual(self.calls[-1][2]['project'], self.home.name)
+
+    def test_compression_keeps_each_authors_workspace_and_respects_existing_child(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        calls = []
+        rows = {}
+        def request(base, path, body=None, **options):
+            if options.get('method') == 'GET':
+                return {'sessions': [r for sid, r in rows.items() if r['agentId'] in path and ('q=' not in path or sid in path)]}
+            calls.append((path, body.get('project')))
+            return {'session': {'id': body['sessionId']}} if path == 'session/start' else {'success': True}
+        def saved(sid, project):
+            key = provider._scoped_session_id(sid)
+            rows[key] = {'id': key, 'agentId': provider._agent_id, 'cwd': '/' + project, 'project': project}
+        self.module._api = request
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            provider.initialize('parent', platform='telegram', resumed=True)
+            provider.on_turn_start(1, 'invoice', author_id='alice')
+            saved('parent', 'billing')
+            provider.sync_turn('invoice', 'reply')
+            provider.on_session_switch('child', reason='compression', parent_session_id='parent', reset=False)
+            provider.sync_turn('again', 'reply')
+            provider.handle_tool_call('memory_recall', {'query': 'invoice'})
+            self.assertEqual(calls[-3:], [('session/start', 'billing'), ('observe', 'billing'), ('search', 'billing')])
+            provider.on_turn_start(2, 'deploy', author_id='bob')
+            saved('parent', 'operations')
+            provider.sync_turn('deploy', 'reply')
+            self.assertEqual(calls[-1], ('observe', 'operations'))
+            saved('grandchild', 'saved')
+            provider.on_session_switch('grandchild', reason='compression', parent_session_id='child')
+            self.assertEqual(calls[-1], ('session/start', 'saved'))
+            saved('last', 'saved')
+            provider.on_session_switch('last', reason='compression', parent_session_id='grandchild', cwd='/explicit')
+            self.assertEqual(calls[-1], ('session/start', 'explicit'))
+            provider.on_session_switch('reset', reset=True, parent_session_id='last')
+            self.assertEqual(calls[-1], ('session/start', provider._hermes_home.name))
+
+    def test_returning_author_skips_multiple_compressions_and_reuses_the_verified_binding(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        calls, lookups, clock = [], [], [0.0]
+        def request(base, path, body=None, **options):
+            if options.get('method') == 'GET':
+                lookups.append(path)
+                clock[0] += 0.45
+                if original['agentId'] in path:
+                    return {'sessions': [dict(original, id='unrelated', project='other'), original]}
+                return {'sessions': []}
+            calls.append((path, body.get('project')))
+            return {'session': {'id': body['sessionId']}} if path == 'session/start' else {'success': True}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            provider.initialize('root', platform='telegram', resumed=True)
+            provider.on_turn_start(1, 'deploy', author_id='bob')
+            original = {
+                'id': provider._scoped_session_id(), 'agentId': provider._agent_id,
+                'cwd': '/operations', 'project': 'operations',
+            }
+            self.module._api = request
+            provider.on_turn_start(2, 'invoice', author_id='alice')
+            for n in range(12):
+                provider.on_session_switch(f'child-{n}', reason='compression', parent_session_id=provider._session_id)
+                self.assertEqual(calls[-1], ('session/start', provider._hermes_home.name))
+            lookups.clear()
+            provider.on_turn_start(3, 'deploy', author_id='bob')
+            with patch.object(self.module.time, 'monotonic', side_effect=lambda: clock[0]):
+                provider.sync_turn('deploy', 'response')
+                provider.handle_tool_call('memory_recall', {'query': 'deploy'})
+            self.assertEqual(calls[-3:], [('session/start', 'operations'), ('observe', 'operations'), ('search', 'operations')])
+            self.assertEqual(provider._session_payload('child-1')['project'], 'operations')
+            self.assertEqual(len(lookups), 1)
+            self.assertIn('agentId=' + original['agentId'], lookups[0])
+
+    def test_gateway_lookup_uses_one_snapshot_and_rejects_partial_results(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            provider.initialize('parent', platform='telegram', resumed=True)
+            provider.on_session_switch('child', reason='compression', parent_session_id='parent')
+            provider.on_turn_start(1, 'invoice', author_id='alice')
+            parent = {'id': provider._scoped_session_id('parent'), 'agentId': provider._agent_id,
+                      'project': 'old', 'cwd': '/old'}
+            child = dict(parent, id=provider._scoped_session_id('child'), project='current', cwd='/current')
+            for result in [
+                {'sessions': [parent], 'nextCursor': 'next/page'}, {'success': False},
+                {'sessions': [dict(child, agentId='other')]}, {'sessions': [parent, parent]},
+            ]:
+                with patch.object(self.module, '_api', return_value=result) as request:
+                    with self.assertRaisesRegex(RuntimeError, 'verify the gateway session'):
+                        provider.sync_turn('invoice', 'reply')
+                    self.assertEqual(request.call_count, 1)
+                    self.assertEqual(provider._saved_workspaces, {})
+            with patch.object(self.module, '_api', return_value={'sessions': [child, parent]}) as request:
+                self.assertEqual(provider._session_payload()['project'], 'current')
+                self.assertEqual(provider._session_payload('parent')['project'], 'old')
+                self.assertEqual(request.call_count, 1)
+                self.assertEqual(request.call_args.args[1], 'sessions?agentId=' + provider._agent_id)
+
+    def test_gateway_restart_uses_only_compression_ancestors_for_the_returning_author(self):
+        provider = self.provider()
+        home = provider._hermes_home
+        home.mkdir(exist_ok=True)
+        (home / 'state.db').touch()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        assembly = types.ModuleType('persistence_assembly')
+        @contextmanager
+        def reader(target):
+            self.assertEqual(target, home)
+            yield types.SimpleNamespace(lineage=types.SimpleNamespace(
+                lineage=lambda sid: ('root', 'middle', 'current', 'future') if sid == 'current' else (sid,)))
+        assembly.open_persistence_reader = reader
+        with patch.dict(sys.modules, {'hermes_cli.config': config, 'persistence_assembly': assembly}):
+            provider.initialize('current', platform='telegram', resumed=True)
+            provider.on_turn_start(1, 'deploy', author_id='bob')
+            row = {'id': provider._scoped_session_id('root'), 'agentId': provider._agent_id,
+                   'cwd': '/operations', 'project': 'operations'}
+            with patch.object(self.module, '_api', return_value={'sessions': [row]}) as request:
+                self.assertEqual(provider._session_payload()['project'], 'operations')
+                self.assertNotIn('future', provider._compression_parents)
+                self.assertEqual(request.call_count, 1)
+            provider.on_turn_start(2, 'new author', author_id='alice')
+            with patch.object(self.module, '_api', return_value={'sessions': []}):
+                self.assertEqual(provider._project, home.name)
+                provider.on_turn_start(3, 'reset', author_id='')
+                provider.on_session_switch('reset', reset=True, parent_session_id='current')
+                provider.on_turn_start(4, 'deploy', author_id='bob')
+                self.assertEqual(provider._project, home.name)
+
+    def test_older_hermes_reads_only_the_bound_profile_and_retries_store_errors(self):
+        provider = self.provider()
+        home = provider._hermes_home
+        home.mkdir(exist_ok=True)
+        (home / 'state.db').touch()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        legacy = types.ModuleType('hermes_state')
+        @contextmanager
+        def reader(db_path, read_only):
+            self.assertEqual(db_path, home / 'state.db')
+            self.assertTrue(read_only)
+            yield types.SimpleNamespace(get_compression_lineage=lambda sid: ['root', sid])
+        with patch.dict(sys.modules, {'hermes_cli.config': config, 'persistence_assembly': None, 'hermes_state': legacy}):
+            provider.initialize('child', platform='telegram', resumed=True)
+            provider.on_turn_start(1, 'invoice', author_id='alice')
+            def unavailable(**kwargs):
+                raise OSError('busy')
+            legacy.SessionDB = unavailable
+            with patch.object(self.module, '_api', return_value={'sessions': []}) as request:
+                with self.assertRaisesRegex(RuntimeError, 'compression history'):
+                    provider.sync_turn('invoice', 'reply')
+                request.assert_not_called()
+                legacy.SessionDB = reader
+                self.assertEqual(provider._project, home.name)
+                self.assertEqual(provider._compression_parents['child'], 'root')
+
+    def test_explicit_tool_project_bypasses_workspace_discovery_but_keeps_identity_checks(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        def request(base, path, body=None, **options):
+            if options.get('method') == 'GET':
+                return {'success': False}
+            return {'success': True, 'target': [path, body['project'], body['agentId']]}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}), patch.object(self.module, '_api', side_effect=request) as api:
+            provider.initialize('existing', platform='telegram', resumed=True)
+            args = {'content': 'private', 'query': 'invoice', 'project': 'billing', 'agentId': 'selected'}
+            self.assertFalse(json.loads(provider.handle_tool_call('memory_save', args))['success'])
+            api.assert_not_called()
+            provider.on_turn_start(1, 'invoice', author_id='alice')
+            for tool, path in [('memory_save', 'remember'), ('memory_recall', 'search'), ('memory_search', 'smart-search')]:
+                result = json.loads(provider.handle_tool_call(tool, args))
+                self.assertEqual(result['target'], [path, 'billing', 'selected'])
+            self.assertEqual(api.call_count, 3)
+            result = json.loads(provider.handle_tool_call('memory_recall', {'query': 'invoice'}))
+            self.assertEqual(result['errorCode'], 'workspace_unavailable')
+            self.assertEqual(api.call_count, 4)
+
+    def test_gateway_ignores_quoted_session_ids_in_other_prompts(self):
+        provider = self.provider()
+        provider.initialize('existing', platform='telegram', user_id='alice', cwd='/billing')
+        session = provider._session_payload()
+        row = dict(session, id=session['sessionId'])
+        quoted = {'id': 'other', 'agentId': row['agentId'], 'firstPrompt': 'Continue ' + row['id']}
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            for rows in ([quoted, row], [row, quoted], [quoted]):
+                with self.subTest(rows=rows), patch.object(self.module, '_api', return_value={'sessions': rows}) as request:
+                    provider.initialize('existing', platform='telegram', user_id='alice', resumed=True)
+                    self.assertIn('q=' + row['id'], request.call_args_list[0].args[1])
+                    self.assertEqual(request.call_args.args[1], 'session/start')
+                    expected = session['project'] if row in rows else provider._hermes_home.name
+                    self.assertEqual(request.call_args.args[2]['project'], expected)
+
+    def test_ambiguous_gateway_rejects_unverified_session_before_any_write(self):
+        provider = self.provider()
+        config = types.ModuleType('hermes_cli.config')
+        config.load_config_readonly = lambda: {}
+        provider.initialize('existing', platform='telegram', user_id='alice', cwd=self.home)
+        row = dict(provider._session_payload(), id=provider._scoped_session_id())
+        with patch.dict(sys.modules, {'hermes_cli.config': config}):
+            for result in [
+                {}, {'sessions': [None]}, {'sessions': [dict(row, id='')]}, {'sessions': [row, row]},
+                {'sessions': [dict(row, agentId='other')]}, {'sessions': [dict(row, project='')]},
+                {'success': False, 'sessions': [], 'errorCode': 'authentication'},
+            ]:
+                with self.subTest(result=result), patch.object(self.module, '_api', return_value=result) as request:
+                    with self.assertRaisesRegex(RuntimeError, 'verify the gateway session'):
+                        provider.initialize('existing', platform='telegram', user_id='alice')
+                    self.assertEqual(request.call_count, 1)
+                    self.assertEqual(request.call_args.kwargs['method'], 'GET')
 
     def test_project_git_probe_never_inherits_the_worker_stdin(self):
         module = self.load()

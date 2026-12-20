@@ -35,3 +35,57 @@ export function getXmlChildren(
   }
   return items;
 }
+
+interface XmlElement {
+  name: string;
+  content: string;
+}
+
+function elements(xml: string): XmlElement[] | null {
+  const result: XmlElement[] = [];
+  let remaining = xml.trim();
+  while (remaining) {
+    const match = /^<([a-z][a-z0-9_-]*)\s*(?:\/>|>([\s\S]*?)<\/\1\s*>)/.exec(remaining);
+    if (!match) return null;
+    result.push({ name: match[1], content: match[2] ?? "" });
+    remaining = remaining.slice(match[0].length).trim();
+  }
+  return result;
+}
+
+export function parseXmlFields(
+  xml: string,
+  root: string,
+  scalarNames: ReadonlySet<string>,
+  listNames: Record<string, string>,
+  readText: (raw: string) => string | null,
+) {
+  const roots = elements(xml);
+  if (!roots || roots.length !== 1 || roots[0].name !== root) return null;
+  const fields = elements(roots[0].content);
+  if (!fields) return null;
+  const seen = new Set<string>();
+  const scalars: Record<string, string> = {};
+  const lists: Record<string, string[]> = Object.fromEntries(Object.keys(listNames).map(name => [name, []]));
+  for (const field of fields) {
+    if (seen.has(field.name)) return null;
+    seen.add(field.name);
+    if (scalarNames.has(field.name)) {
+      const text = readText(field.content);
+      if (text === null) return null;
+      scalars[field.name] = text;
+    } else if (Object.hasOwn(listNames, field.name)) {
+      const children = elements(field.content);
+      if (!children) return null;
+      for (const child of children) {
+        if (child.name !== listNames[field.name]) return null;
+        const text = readText(child.content);
+        if (text === null || !text) return null;
+        lists[field.name].push(text);
+      }
+    } else {
+      return null;
+    }
+  }
+  return { scalars, lists };
+}

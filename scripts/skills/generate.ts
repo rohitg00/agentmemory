@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAllTools, ESSENTIAL_TOOLS } from "../../src/mcp/tools-registry.js";
+import { getAllTools, ESSENTIAL_TOOLS, V010_SLOTS_TOOLS } from "../../src/mcp/tools-registry.js";
 import { ADAPTERS } from "../../src/cli/connect/index.js";
 import { collectRestEndpointsInDirectory } from "./rest-endpoints.js";
 
@@ -65,21 +65,41 @@ function mdEscape(s: string): string {
   return clean(s.replace(/\|/g, "\\|").replace(/\n/g, " ")).trim();
 }
 
+function parameters(t: ReturnType<typeof getAllTools>[number]): string {
+  const required = new Set(t.inputSchema.required ?? []);
+  return mdEscape(Object.entries(t.inputSchema.properties ?? {})
+    .map(([name, field]) => `\`${name}\`${required.has(name) ? "*" : ""}: ${field.type ?? field.anyOf?.map(option => option.type).join(" or ")}`)
+    .join(", ") || "none");
+}
+
+function workspaceTools(): string {
+  const tools = getAllTools("workspace");
+  return [
+    "# Workspace MCP tools",
+    "",
+    `The workspace connection has ${tools.length} tools. Authenticate at \`/agentmemory/workspace/mcp\` with a workspace token. The server checks grants on every call. Use \`tools/list\` for full schemas, including nested fields.`,
+    "",
+    "Use the same project and team throughout a task. Omit team for private access. An asterisk marks a required parameter.",
+    "",
+    "| Tool | Parameters | Purpose |",
+    "| --- | --- | --- |",
+    ...tools.map(t => `| \`${t.name}\` | ${parameters(t)} | ${mdEscape(t.description)} |`),
+  ].join("\n");
+}
+
 function tools(): string {
   const all = getAllTools();
   const lines = [
-    `agentmemory exposes ${all.length} MCP tools. ${ESSENTIAL_TOOLS.size} are in the lean core set (\`--tools core\` or \`AGENTMEMORY_TOOLS=core\`); the rest load with \`--tools all\` (default).`,
+    `The personal registry contains ${all.length} MCP tools. The default daemon advertises ${all.length - V010_SLOTS_TOOLS.length}. Enable \`AGENTMEMORY_SLOTS=true\` with \`--tools all\` to include the ${V010_SLOTS_TOOLS.length} slot tools. Use \`--tools core\` for ${ESSENTIAL_TOOLS.size} essentials. Check \`tools/list\` on the active connection.`,
+    "",
+    "Workspace tools use a separate connection and principal token. See the agentmemory-workspaces skill.",
     "",
     "| Tool | Core | Parameters | Purpose |",
     "| --- | --- | --- | --- |",
   ];
   for (const t of all.sort((a, b) => a.name.localeCompare(b.name))) {
-    const required = new Set(t.inputSchema.required ?? []);
-    const params = Object.entries(t.inputSchema.properties ?? {})
-      .map(([n, s]) => `\`${n}\`${required.has(n) ? "*" : ""}: ${s.type}`)
-      .join(", ") || "none";
     const core = ESSENTIAL_TOOLS.has(t.name) ? "yes" : "";
-    lines.push(`| \`${t.name}\` | ${core} | ${mdEscape(params)} | ${mdEscape(t.description)} |`);
+    lines.push(`| \`${t.name}\` | ${core} | ${parameters(t)} | ${mdEscape(t.description)} |`);
   }
   lines.push("", "`*` marks required parameters.");
   return lines.join("\n");
@@ -126,7 +146,7 @@ function env(): string {
   }
   const sorted = [...vars].sort();
   const lines = [
-    `Configuration is read from the environment and from \`~/.agentmemory/.env\` (no \`export\` prefix). ${sorted.length} recognized variables:`,
+    `The source mentions ${sorted.length} prefixed names, including internal flags. The daemon reads its environment and \`~/.agentmemory/.env\`. Client settings such as \`AGENTMEMORY_WORKSPACE_TOKEN\` belong in the MCP client process.`,
     "",
     ...sorted.map((v) => `- \`${v}\``),
   ];
@@ -149,7 +169,7 @@ function plainEnv(): string {
   }
   const sorted = [...vars].sort();
   const lines = [
-    `The daemon also reads ${sorted.length} variables that have no \`AGENTMEMORY_\` prefix: provider keys and models, search weights, and feature switches. They follow the same rules as the list above.`,
+    `The source also references ${sorted.length} names without the \`AGENTMEMORY_\` prefix, including provider keys, model names, search weights and feature switches.`,
     "",
     ...sorted.map((v) => `- \`${v}\``),
   ];
@@ -204,6 +224,7 @@ function hooks(): string {
   return lines.join("\n");
 }
 
+applyBlock(join(SKILLS, "agentmemory-workspaces", "REFERENCE.md"), "workspace-tools", workspaceTools());
 applyBlock(join(SKILLS, "agentmemory-mcp-tools", "REFERENCE.md"), "tools", tools());
 applyBlock(join(SKILLS, "agentmemory-rest-api", "REFERENCE.md"), "rest", rest());
 applyBlock(join(SKILLS, "agentmemory-rest-api", "REFERENCE.md"), "mcp-http", mcpHttp());

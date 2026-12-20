@@ -24,7 +24,10 @@ export function Faq() {
             {column.map((f) => (
               <details key={f.q}>
                 <summary><span>{f.q}</span></summary>
-                <p>{f.a}</p>
+                <p>
+                  {f.a}
+                  {f.guide && <a className={s.guide} href={f.guide.href}>{f.guide.label} <span aria-hidden="true">↗</span></a>}
+                </p>
               </details>
             ))}
           </div>

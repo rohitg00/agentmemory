@@ -5,9 +5,9 @@ Tested with DeepSeek Harness (`dsh`) 0.2.1-rc.2.
 Start AgentMemory, then connect the MCP tools:
 
 ```bash
-npx @agentmemory/agentmemory
+npx -y @agentmemory/agentmemory@latest
 # In another terminal:
-npx @agentmemory/agentmemory connect dsh
+npx -y @agentmemory/agentmemory@latest connect dsh
 ```
 
 The adapter writes the home-level `$DSH_HOME/cordis.patch.yml`, shared by all Harness profiles. `DSH_HOME` defaults to `~/.dsh`. Existing plugins are preserved. Use `--force` to refresh an existing AgentMemory entry after upgrading.

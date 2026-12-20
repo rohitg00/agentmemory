@@ -10,10 +10,11 @@ import { memoryToObservation, observationEmbedText, sharesMemoryScope, writeSucc
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { recordAudit } from "./audit.js";
+import { forgetInSession } from "./session-title.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
-import { TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
+import { MEMORY_TYPES, TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
 
 // Slicing by UTF-16 code unit can cut an astral character (emoji, some CJK
 // extensions) mid surrogate pair, leaving a lone high surrogate that renders
@@ -60,17 +61,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       if (typeof data.ttlDays === "number" && data.ttlDays > 0 && ttlExpiry(data.ttlDays) === null) {
         return { success: false, error: TTL_TOO_LARGE };
       }
-      const validTypes = new Set([
-        "pattern",
-        "preference",
-        "architecture",
-        "bug",
-        "workflow",
-        "fact",
-      ]);
-      const memType = validTypes.has(data.type || "")
-        ? (data.type as Memory["type"])
-        : "fact";
+      const memType = MEMORY_TYPES.find((type) => type === data.type) ?? "fact";
 
       const now = new Date().toISOString();
       // Normalize project early so every subsequent comparison and storage
@@ -320,8 +311,15 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           known ??
           (await kv.get<ObservationRef>(KV.observations(sessionId), obsId));
         if (!obs) return false;
-        await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
-        await kv.delete(KV.observations(sessionId), obsId);
+        // First, because nothing links the session's text to this observation once it is gone. A whole session goes anyway.
+        const putBack = known ? undefined : await forgetInSession(kv, sessionId, obsId);
+        try {
+          await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
+          await kv.delete(KV.observations(sessionId), obsId);
+        } catch (err) {
+          await putBack?.().catch(() => {});
+          throw err;
+        }
         deletedObservationIds.push(obsId);
         getSearchIndex().remove(obsId);
         vectorIndexRemove(obsId);

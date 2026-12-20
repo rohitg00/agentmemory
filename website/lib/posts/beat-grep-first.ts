@@ -23,20 +23,26 @@ const LME_TYPES: [string, number, number, number][] = [
 export const BEAT_GREP_FIRST: Post = {
   slug: "beat-grep-first",
   title: "Beat grep first",
-  dek: "A memory layer for coding agents earns its place only where it beats searching the raw transcripts; here is where agentmemory does, where it does not, and why the biggest remaining loss is not retrieval.",
+  dek: "A simple keyword search exposed a ranking bug. Fixing it took AgentMemory from 309 to 398 complete matches on 470 LongMemEval-S questions.",
   date: "2026-12-07",
   order: 2,
   categories: ["research", "benchmarks"],
   author: "rohit-ghumare",
   tags: ["retrieval", "benchmarks", "LongMemEval", "grep baseline", "coding agents"],
+  brief: {
+    action: "Compare against plain keyword search on identical inputs. Inspect queries where an exact term loses to many partial matches.",
+    limit: "The October retrieval test used the BM25 index directly. We inspected this dataset during development. End-to-end reader scores use a different denominator.",
+    reference: 4,
+  },
+  next: "locomo-retrieval",
   body: [
     {
       kind: "p",
-      text: "Every coding agent already has a memory system: grep over the files and the transcripts. It is free, it needs no setup, and on exact names it is very good. A memory layer that cannot beat it should not be in the loop, because it adds a process, a store and a place for things to go wrong.",
+      text: "Type `redis` into a search box. Which record should come first? The one that says `redis` once, or the one that mentions `redistool`, `redisproxy` and `rediscache`? Our old ranker gave the second record three chances to win.",
     },
     {
       kind: "p",
-      text: "So we measure agentmemory against grep first, on the same inputs, and we publish the cases where grep wins. This post goes through those numbers. All of them are already in the repository, with receipts.",
+      text: "We found that bug because a simple token-overlap baseline beat our index. We keep that baseline in the evaluation for a practical reason. A developer can already search the transcript. A separate memory service should earn its place.",
     },
     { kind: "h2", text: "Grep reads everything, and that is the cost" },
     {

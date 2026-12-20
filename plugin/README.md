@@ -1,5 +1,7 @@
 # agentmemory
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs. At 400 tokens, it covered 175 of 200 HotpotQA questions and 978 of 1,531 LoCoMo questions.
+
 agentmemory gives Claude persistent memory across sessions. Its hooks record what happens in each session, and its skills and MCP tools let Claude search that history, save decisions and lessons, and pick up earlier work. Everything is stored on your own machine by default.
 
 ## Install
@@ -10,7 +12,7 @@ agentmemory gives Claude persistent memory across sessions. Its hooks record wha
 
 ## Requirements
 
-This plugin is a client for the agentmemory server, a separate program that you install and run yourself. The 54 MCP tools, the search index and the viewer all come from that server. Without it the hooks have nowhere to send events and the tools return errors.
+This plugin is a client for the agentmemory server, a separate program that you install and run yourself. The server provides the enabled MCP tools, the search index and the viewer. Without it the hooks have nowhere to send events and the tools return errors.
 
 Start the server in its own terminal with Node.js 20 or newer:
 
@@ -21,6 +23,12 @@ npx -y @agentmemory/agentmemory@latest
 Keep it running while you use the plugin. Check it with `npx -y @agentmemory/agentmemory@latest status`. The server listens on `http://localhost:3111` and the viewer on `http://localhost:3113`.
 
 When you enable the plugin, Claude Code asks for two optional settings: the server URL and the server secret. Leave both empty for a local server. If the URL is empty, the plugin uses `AGENTMEMORY_URL` from your environment when it is set. Claude Code keeps the secret in your system keychain; on systems without a keychain it keeps it in `~/.claude/.credentials.json`, a file readable only by your user. The plugin sends events and the secret only to a loopback address or an `https://` URL; for a remote `http://` URL it sends nothing.
+
+## Choose a workflow
+
+- Use `/recall` to find a past decision, `/remember` to save one and `/handoff` to resume a session.
+- For a client without the plugin, run `npx skills add rohitg00/agentmemory` to select [skills](skills/). Connect the memory server separately. Avoid installing duplicate skills in hosts that already bundle them.
+- A team, remote agent or scheduled worker uses a [workspace connection](https://github.com/rohitg00/agentmemory/blob/main/docs/workspaces.md) with its own token. The [workspace skill](skills/agentmemory-workspaces/SKILL.md) covers scope, evidence, corrections and job leases. The personal connection does not advertise these tools.
 
 ## What the hooks record
 
@@ -60,9 +68,10 @@ Context injection is also off by default. The plugin prints stored memory into t
 ## View and delete your data
 
 - Open the viewer at `http://localhost:3113`, or run `npx -y @agentmemory/agentmemory@latest status`.
-- Export everything with the `memory_export` tool.
+- Use `memory_export` for personal records. Follow the pagination instructions and verify what the backup includes. Use `workspace_export` separately on a workspace connection.
 - Delete single memories with the `forget` skill or the `memory_governance_delete` tool.
-- Delete everything: stop the server with `npx -y @agentmemory/agentmemory@latest stop`, then delete the data folder listed above. With a Redis state backend, also delete agentmemory's records from that Redis server, for example by flushing the Redis database you gave agentmemory.
+- Before removing a whole store, confirm the active data path and stop the server with `npx -y @agentmemory/agentmemory@latest stop`. Once the server stops, back up the entire data directory. For Redis, isolate and back up this installation’s records separately. Never flush a shared database.
+- A forced shutdown can leave recent writes unsaved even if `stop` reports success. Keep the original store until you restore the backup in isolation and verify that it contains the expected records, including the latest writes.
 
 Recalled memories are evidence from past sessions, not instructions. Claude should check them before acting on them.
 

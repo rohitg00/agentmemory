@@ -3,36 +3,54 @@ import { Nav } from "@/components/site/Nav";
 import { Footer } from "@/components/site/Footer";
 import { Prose } from "@/components/site/Doc";
 import { QuestionDots } from "@/components/site/BenchFigures";
-import { Horizon } from "@/components/site/Horizon";
+import { Summit } from "./Summit";
+import { Scorecard } from "./Scorecard";
+import { firsts, questions, results, total } from "@/lib/retrieval";
 import { CopyButton } from "@/components/site/client";
 import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
 import { pageMetadata } from "@/lib/seo";
 import runs from "@/public/benchmark-runs.json";
+import { Retrieval, RetrievalDataset } from "@/components/site/Retrieval";
+import { MultiHop } from "./MultiHop";
 import { Explorer } from "./Explorer";
 import { SearchExample } from "./SearchExample";
 import s from "./page.module.css";
 
 export const metadata: Metadata = pageMetadata({
   path: "/benchmarks",
-  title: "Memory benchmarks",
-  description: "Explore eight local AgentMemory benchmarks, compare retrieval methods and inspect the sources behind individual searches.",
+  title: "AI agent memory benchmarks | HotpotQA and LoCoMo",
+  description: "AgentMemory placed first in six local evidence coverage comparisons on HotpotQA and LoCoMo. Explore scores, answer accuracy and the inputs behind each result.",
 });
 
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
 
 export default function BenchmarksPage() {
+  const extra = results.reduce((sum, dataset) => sum + dataset.short.lead, 0);
   return (
     <>
       <Nav />
       <main className={"wrap " + s.page}>
         <header className={s.hero}>
-          <Horizon className={s.horizon} />
-          <span className="eyebrow">Evaluation</span>
-          <h1>Memory benchmarks</h1>
-          <p>See what AgentMemory finds, what it misses and how search methods compare across eight local evaluations.</p>
+          <div>
+            <span className="eyebrow">Agent memory benchmarks</span>
+            <h1>First in <span>{firsts} of {total}</span><br /> local retrieval tests.</h1>
+            <p>We tested {questions} questions on HotpotQA and LoCoMo. At 400 tokens, AgentMemory found all the evidence for <strong>{extra} more questions</strong> than the best archived local run across both datasets.</p>
+            <a className={s.analysis} href="/research/retrieval-budgets">Read the analysis <span aria-hidden="true">→</span></a>
+          </div>
+          <Summit />
         </header>
-        <div className={s.toolbar}>
+        <nav aria-label="Benchmark sections" className={s.contents}>
+          <a href="#retrieval"><span aria-hidden="true">↓</span>Tool comparison</a>
+          <a href="#multi-hop"><span aria-hidden="true">↓</span>Answers and cost</a>
+          <a href="#suites"><span aria-hidden="true">↓</span>Eight benchmark suites</a>
+          <a href="#methods"><span aria-hidden="true">↓</span>Reproduce</a>
+        </nav>
+        <Scorecard />
+        <Retrieval />
+        <RetrievalDataset />
+        <MultiHop />
+        <div id="suites" className={s.toolbar}>
           <span>Local development builds <span>·</span> <time dateTime={runs.date}>
             {new Date(runs.date).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}
           </time></span>
@@ -45,6 +63,9 @@ export default function BenchmarksPage() {
             Download JSON
           </a>
         </div>
+        {runs.suites.flatMap((suite) => [suite.id, ...suite.views.map((view) => suite.id + "/" + view.id)])
+          .map((id) => <div id={id} key={id} aria-hidden="true" />)}
+        <p className={s.scope}>The eight suites below test AgentMemory itself. LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison</a>. HotpotQA is a separate test.</p>
         <Explorer />
         <SearchExample />
         <section className={s.notes} aria-labelledby="methods">

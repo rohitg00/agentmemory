@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { truncateText } from "./_capture-filter.js";
+import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { stripPrivateData } from "../functions/privacy.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.js";
@@ -27,9 +28,6 @@ type TranscriptLine = {
 };
 
 type TranscriptPrompt = { prompt: string; promptId?: string; fullText?: string; truncated?: boolean; timestamp?: string };
-
-const HARNESS_TEXT =
-  /^(?:<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|system-reminder|ci-monitor-event|cross-session-message|scheduled-task)(?=[\s>])|\[Request interrupted)/;
 
 function isUserTurn(msg: TranscriptLine): boolean {
   if (msg.isSidechain || msg.isMeta || msg.isCompactSummary) return false;
@@ -198,6 +196,7 @@ async function main() {
   }
 
   fetch(`${REST_URL}/agentmemory/session/end`, {
+    redirect: "error",
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify({ sessionId, final: true }),
@@ -206,6 +205,7 @@ async function main() {
 
   if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") {
     fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+      redirect: "error",
       method: "POST",
       headers: authHeaders(),
       signal: AbortSignal.timeout(30000),

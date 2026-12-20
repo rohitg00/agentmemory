@@ -1,5 +1,22 @@
 <p align="center">
-  <img src="../assets/banner.png" alt="agentmemory: AI कोडिंग एजेंट्स के लिए स्थायी मेमोरी" width="720" />
+  <img src="../assets/banner.png" alt="agentmemory: AI कोडिंग एजेंट्स के लिए स्थायी मेमोरी" width="100%" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/rohitg00/agentmemory"><img src="https://img.shields.io/github/stars/rohitg00/agentmemory?style=flat&logo=github&label=stars&color=d56118" alt="Stars" /></a>
+  <a href="https://github.com/rohitg00/agentmemory"><img src="https://img.shields.io/github/forks/rohitg00/agentmemory?style=flat&label=forks&color=525960" alt="GitHub forks" /></a>
+  <a href="https://www.npmjs.com/package/@agentmemory/agentmemory"><img src="https://img.shields.io/npm/dm/@agentmemory/agentmemory?label=downloads&color=525960" alt="Monthly npm downloads" /></a>
+  <a href="https://www.npmjs.com/package/@agentmemory/agentmemory"><img src="https://img.shields.io/npm/v/@agentmemory/agentmemory?label=npm&color=cb3837" alt="npm version" /></a>
+  <a href="https://github.com/rohitg00/agentmemory/actions"><img src="https://img.shields.io/github/actions/workflow/status/rohitg00/agentmemory/ci.yml?label=tests" alt="CI" /></a>
+  <a href="https://skills.sh/rohitg00/agentmemory"><img src="https://skills.sh/b/rohitg00/agentmemory?style=flat" alt="skills.sh installs" /></a>
+  <a href="https://github.com/rohitg00/agentmemory/blob/main/LICENSE"><img src="https://img.shields.io/github/license/rohitg00/agentmemory?color=525960" alt="License" /></a>
+</p>
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="6,600+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -7,6 +24,11 @@
     कोडिंग सत्रों और एजेंटों के बीच स्थायी मेमोरी।
   </strong><br/>
   Claude Code, GitHub Copilot CLI, Cursor, Gemini CLI, Codex CLI, Hermes, OpenClaw, pi, Oh My Pi, DeepSeek Harness, OpenCode, और किसी भी MCP क्लाइंट के लिए स्थायी मेमोरी।
+</p>
+
+<p align="center">
+  <a href="../docs/benchmarks/2026-12-15-retrieval.md"><strong>सहेजे गए स्थानीय नतीजों से तुलना करने पर AgentMemory ने HotpotQA और LoCoMo पर जानकारी खोजने के सभी छह परीक्षणों में पहला स्थान पाया।</strong></a><br/>
+  <sub dir="ltr">AgentMemory 0.9.37 (6b6f8a00) · HotpotQA 175/200 · LoCoMo 978/1,531 · 400 tokens · 2026-12-15</sub>
 </p>
 
 <p align="center">
@@ -58,22 +80,13 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@agentmemory/agentmemory"><img src="https://img.shields.io/npm/v/@agentmemory/agentmemory?color=CB3837&label=npm&style=for-the-badge&logo=npm" alt="npm version" /></a>
-  <a href="https://github.com/rohitg00/agentmemory/actions"><img src="https://img.shields.io/github/actions/workflow/status/rohitg00/agentmemory/ci.yml?label=tests&style=for-the-badge&logo=github" alt="CI" /></a>
-  <a href="https://github.com/rohitg00/agentmemory/blob/main/LICENSE"><img src="https://img.shields.io/github/license/rohitg00/agentmemory?color=blue&style=for-the-badge" alt="License" /></a>
-  <a href="https://github.com/rohitg00/agentmemory/stargazers"><img src="https://img.shields.io/github/stars/rohitg00/agentmemory?style=for-the-badge&color=yellow&logo=github" alt="Stars" /></a>
-  <a href="https://skills.sh/rohitg00/agentmemory"><img src="https://skills.sh/b/rohitg00/agentmemory?style=for-the-badge" alt="skills.sh installs" /></a>
-</p>
-
-<p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="5,900+ tests passing" height="38" /></picture>
-</p>
-
-<p align="center">
-  <img src="../assets/demo.gif" alt="agentmemory demo" width="720" />
+  <a href="https://www.agent-memory.dev/demo.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="../website/public/demo-poster.jpg" />
+      <source media="(prefers-color-scheme: light)" srcset="../assets/demo-light.gif" />
+      <img src="../assets/demo.gif" alt="agentmemory demo" width="960" />
+    </picture>
+  </a>
 </p>
 
 <p align="center">
@@ -119,7 +132,7 @@ API `http://localhost:3111` और लाइव व्यूअर `http://local
 
 ```bash
 npx -y @agentmemory/agentmemory@latest demo  # seed sample sessions + exercise recall
-npx skills add rohitg00/agentmemory -y   # 17 native skills so your agent knows when to reach for memory
+npx skills add rohitg00/agentmemory -y   # 18 native skills so your agent knows when to reach for memory
 ```
 
 default keyless mode में keyword searches को BM25 के माध्यम से hit करना चाहिए। demo की `database performance optimization` query जानबूझकर semantic है और embedding provider configure होने तक zero return कर सकती है।
@@ -248,7 +261,7 @@ agentmemory किसी भी ऐसे एजेंट के साथ क�
 <sub>MCP सर्वर</sub>
 </td>
 <td align="center" width="20%">
-<a href="https://docs.factory.ai/cli"><img src="https://www.factory.ai/favicon.svg" alt="Droid" width="48" height="48" /></a><br/>
+<a href="https://docs.factory.com/droid-cli/quickstart"><img src="https://www.factory.ai/favicon.svg" alt="Droid" width="48" height="48" /></a><br/>
 <strong>Droid</strong><br/>
 <sub>MCP सर्वर</sub>
 </td>
@@ -331,7 +344,7 @@ agentmemory --instance 1
 
 वर्तमान पुनर्प्राप्ति परिणाम, मेट्रिक की परिभाषाएँ और परीक्षण दोहराने के चरण:
 
-[0.9.31 · 2026-10-28 · strict recall-all@5](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) · [eval/README.md](../eval/README.md).
+[HotpotQA · 2026-12-14](../docs/benchmarks/2026-12-14-multi-hop-evidence.md) · [0.9.31 · 2026-10-28 · strict recall-all@5](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) · [eval/README.md](../eval/README.md).
 
 ---
 
@@ -367,16 +380,18 @@ memory को लाइव बनते हुए देखने के लि�
 
 ```bash
 curl -fsS http://localhost:3111/agentmemory/livez
-curl -fsS http://localhost:3111/agentmemory/health
 curl -fsS -o /dev/null http://localhost:3113/
 npx -y @agentmemory/agentmemory@latest status
 ```
 
-`status` सर्वर की सेहत, प्रोवाइडर, embedding mode, capture delivery और recovery दिखाता है। सुरक्षित REST अनुरोधों के लिए सर्वर secret चाहिए। सेट किया हुआ `AGENTMEMORY_SECRET` इस्तेमाल करें; यदि सेट नहीं है तो बनाया गया लोकल secret पढ़ें।
+`status` सर्वर की सेहत, प्रोवाइडर, embedding mode, capture delivery और recovery दिखाता है। सुरक्षित REST अनुरोधों के लिए सर्वर secret चाहिए।
+
+अगर आपने सर्वर के लिए `AGENTMEMORY_SECRET` सेट किया है, भले ही सिर्फ़ `~/.agentmemory/.env` में, तो इस टर्मिनल में भी वही मान बिना दिखाए सेट करें। `~/.agentmemory/secret` का इस्तेमाल सिर्फ़ अपने आप बने secret के लिए करें।
 
 ```bash
-# Default generated local secret. For an explicit AGENTMEMORY_SECRET, use that value instead.
-read -r AGENTMEMORY_SECRET < "$HOME/.agentmemory/secret"
+if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
+  read -r AGENTMEMORY_SECRET < "$HOME/.agentmemory/secret"
+fi
 
 curl -fsS -X POST http://localhost:3111/agentmemory/remember \
   -H "Authorization: Bearer $AGENTMEMORY_SECRET" \
@@ -439,7 +454,7 @@ npx -y @agentmemory/agentmemory@latest upgrade
 ### Claude Code (एक block, paste करें)
 
 ```text
-Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory` — the plugin registers all 12 hooks, 17 skills, AND auto-wires the `@agentmemory/mcp` stdio server via its `.mcp.json`, so you get 54 MCP tools (memory_smart_search, memory_save, memory_sessions, memory_governance_delete, etc.) without any extra config step. Verify with `curl http://localhost:3111/agentmemory/health`. The real-time viewer is at http://localhost:3113. Keyless mode disables vectors: `memory_recall` uses BM25, and `memory_smart_search` can also use existing structural graph data. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
+Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory`. The plugin registers 12 hooks, 18 skills and its bundled stdio MCP bridge through `.mcp.json`. It lists the running daemon's enabled tools. Verify the daemon with `curl -fsS http://localhost:3111/agentmemory/livez`. The real-time viewer is at http://localhost:3113. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
 ```
 
 #### Plugin install के बिना Claude Code (MCP-standalone path)
@@ -472,7 +487,7 @@ Codex plugin उसी `plugin/` directory से ship होता है ज�
 
 - चल रहे daemon के लिए एक bundled stdio MCP bridge, बिना किसी npm download या fallback store के। किसी unreleased build को test करने के लिए [local Codex guide](../docs/plugins/codex-local.md) देखें।
 - 6 lifecycle hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `Stop`
-- 9 invocable skills: `/recall`, `/remember`, `/session-history`, `/forget`, `/recap`, `/handoff`, `/lesson`, `/commit-context`, `/commit-history`, साथ ही 8 reference skills जिन्हें agent on demand load करता है (memory discipline, MCP tools, REST API, config, agents, hooks, architecture, और skill-authoring guide)
+- 9 invocable skills: `/recall`, `/remember`, `/session-history`, `/forget`, `/recap`, `/handoff`, `/lesson`, `/commit-context`, `/commit-history`, साथ ही 9 reference skills जिन्हें agent on demand load करता है (memory discipline, MCP tools, REST API, config, agents, hooks, architecture, और skill-authoring guide) · [`agentmemory-workspaces`](../plugin/skills/agentmemory-workspaces/SKILL.md)
 
 Codex का hook engine hook subprocesses में `CLAUDE_PLUGIN_ROOT` inject करता है ([`codex-rs/hooks/src/engine/discovery.rs`](https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/discovery.rs) के अनुसार), इसलिए वही hook scripts duplication के बिना दोनों hosts में काम करते हैं। Subagent / SessionEnd / Notification / TaskCompleted / PostToolUseFailure events केवल Claude-Code-only हैं और Codex के लिए register नहीं होते।
 
@@ -516,7 +531,7 @@ agentmemory connect omp --with-mcp
 agentmemory connect dsh --with-hooks
 ```
 
-अपने होस्ट की कमांड चुनें। Pi और OMP नेटिव recall/capture, ऑफ़लाइन replay और 17 skills इंस्टॉल करते हैं; `--with-mcp` पूरा टूलसेट जोड़ता है। Pi में `/reload` चलाएँ या OMP रीस्टार्ट करें, फिर `/agentmemory-status` देखें। DSH MCP और साथ आया capture plugin इंस्टॉल करता है; जोड़ने के बाद रीस्टार्ट करें।
+अपने होस्ट की कमांड चुनें। Pi और OMP नेटिव recall/capture, ऑफ़लाइन replay और 18 skills इंस्टॉल करते हैं; `--with-mcp` पूरा टूलसेट जोड़ता है। Pi में `/reload` चलाएँ या OMP रीस्टार्ट करें, फिर `/agentmemory-status` देखें। DSH MCP और साथ आया capture plugin इंस्टॉल करता है; जोड़ने के बाद रीस्टार्ट करें।
 
 Pi के लिए इंस्टॉल करने योग्य `@agentmemory/pi` पैकेज भी है। लोकल इंस्टॉल और npm उपलब्धता के लिए [Pi गाइड](../integrations/pi/) देखें। हर होस्ट पर एक ही इंस्टॉल तरीका अपनाएँ।
 
@@ -526,21 +541,9 @@ Pi के लिए इंस्टॉल करने योग्य `@agentme
 <summary><b>OpenClaw (यह prompt paste करें)</b></summary>
 
 ```text
-Install agentmemory for OpenClaw. Run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server on localhost:3111. Then add this to my OpenClaw MCP config so agentmemory is available with all 54 memory tools:
+Install agentmemory for OpenClaw. Start the server in a separate terminal with `npx -y @agentmemory/agentmemory@latest`. Verify it with `curl -fsS http://localhost:3111/agentmemory/livez`.
 
-{
-  "mcpServers": {
-    "agentmemory": {
-      "command": "npx",
-      "args": ["-y", "@agentmemory/mcp"],
-      "env": {
-        "AGENTMEMORY_URL": "http://localhost:3111"
-      }
-    }
-  }
-}
-
-Restart OpenClaw. Verify with `curl http://localhost:3111/agentmemory/health`. Open http://localhost:3113 for the real-time viewer. For deeper memory-slot integration, copy `integrations/openclaw` to `~/.openclaw/extensions/agentmemory` and enable `plugins.slots.memory = "agentmemory"` in `~/.openclaw/openclaw.json`.
+Preview `npx -y @agentmemory/agentmemory@latest connect openclaw --dry-run`. After confirmation run the same command without `--dry-run`. This selects the memory slot and grants conversation access. Restart OpenClaw and run `openclaw config validate`.
 ```
 
 पूर्ण गाइड: [`integrations/openclaw/`](../integrations/openclaw/)
@@ -551,17 +554,9 @@ Restart OpenClaw. Verify with `curl http://localhost:3111/agentmemory/health`. O
 <summary><b>Hermes Agent (यह prompt paste करें)</b></summary>
 
 ```text
-Install agentmemory for Hermes. Run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server on localhost:3111. Then add this to ~/.hermes/config.yaml so Hermes can use agentmemory as an MCP server with all 54 memory tools:
+Install agentmemory for Hermes. Start the server in a separate terminal with `npx -y @agentmemory/agentmemory@latest`. Verify it with `curl -fsS http://localhost:3111/agentmemory/livez`.
 
-mcp_servers:
-  agentmemory:
-    command: npx
-    args: ["-y", "@agentmemory/mcp"]
-
-memory:
-  provider: agentmemory
-
-Verify with `curl http://localhost:3111/agentmemory/health`. Open http://localhost:3113 for the real-time viewer. For deeper 6-hook memory provider integration (pre-LLM context injection, turn capture, MEMORY.md mirroring, system prompt block), copy integrations/hermes from https://github.com/rohitg00/agentmemory to ~/.hermes/plugins/agentmemory.
+Preview `npx -y @agentmemory/agentmemory@latest connect hermes --dry-run`. After confirmation run the same command without `--dry-run`. Run `hermes memory setup` to select AgentMemory and configure the server privately. Verify with `hermes memory status`.
 ```
 
 पूर्ण गाइड: [`integrations/hermes/`](../integrations/hermes/)
@@ -576,7 +571,7 @@ memory server शुरू करें: `npx -y @agentmemory/agentmemory@latest
 
 #### `npx skills add` के माध्यम से Native skills
 
-agentmemory Claude-Code-style `<dir>/SKILL.md` format में 17 skills ship करता है: 9 invocable action skills (`remember`, `recall`, `recap`, `handoff`, `forget`, `lesson`, `commit-context`, `commit-history`, `session-history`) और 8 reference skills जिन्हें agent on demand load करता है (`memory-discipline`, `agentmemory-mcp-tools`, `agentmemory-rest-api`, `agentmemory-config`, `agentmemory-agents`, `agentmemory-hooks`, `agentmemory-architecture`, `write-agentmemory-skill`)। Reference skills में source से generated data tables होती हैं, इसलिए वे कभी drift नहीं करती। vercel-labs की [`skills`](https://npmjs.com/package/skills) CLI इन्हें calling agent की native skill directory में 50+ agents (Claude Code, Cursor, Cline, Continue, Droid, Warp, Codex, Antigravity, Kiro, OpenCode, Goose, Roo, Trae, Windsurf, और अधिक) में auto-install करती है:
+agentmemory Claude-Code-style `<dir>/SKILL.md` format में 18 skills ship करता है: 9 invocable action skills (`remember`, `recall`, `recap`, `handoff`, `forget`, `lesson`, `commit-context`, `commit-history`, `session-history`) और 9 reference skills जिन्हें agent on demand load करता है (`memory-discipline`, `agentmemory-mcp-tools`, `agentmemory-rest-api`, `agentmemory-config`, `agentmemory-agents`, `agentmemory-hooks`, `agentmemory-architecture`, [`agentmemory-workspaces`](../plugin/skills/agentmemory-workspaces/SKILL.md), `write-agentmemory-skill`)। Reference skills में source से generated data tables होती हैं, इसलिए वे कभी drift नहीं करती। vercel-labs की [`skills`](https://npmjs.com/package/skills) CLI इन्हें calling agent की native skill directory में 50+ agents (Claude Code, Cursor, Cline, Continue, Droid, Warp, Codex, Antigravity, Kiro, OpenCode, Goose, Roo, Trae, Windsurf, और अधिक) में auto-install करती है:
 
 ```bash
 npx skills add rohitg00/agentmemory -y          # auto-detects the calling agent
@@ -588,7 +583,7 @@ npx skills add rohitg00/agentmemory -y -a '*'   # install to every installed age
 
 Hermes, OpenClaw, Pi और Oh My Pi कनेक्टर डिफ़ॉल्ट रूप से नेटिव इंटीग्रेशन और skills इंस्टॉल करते हैं; MCP को `--with-mcp` से जोड़ें। दूसरे होस्ट पर `npx skills add rohitg00/agentmemory` से skills इंस्टॉल करें।
 
-जिन कुछ agents को skills CLI अभी cover नहीं करती (Zed v1.3.x और उससे नीचे), उनके लिए 17 SKILL.md files को agent की native skill directory में खुद drop करें; वही format हर जगह काम करता है।
+मैन्युअल इंस्टॉलेशन के लिए [`plugin/skills/`](../plugin/skills/) से हर चुनी हुई skill का पूरा फ़ोल्डर एजेंट की skill डायरेक्टरी में कॉपी करें। इसमें `SKILL.md` और उससे लिंक की गई फ़ाइलें, जैसे [`agentmemory-workspaces/REFERENCE.md`](../plugin/skills/agentmemory-workspaces/REFERENCE.md), भी शामिल रखें।
 
 #### Standard MCP block
 
@@ -614,19 +609,19 @@ agentmemory entry, `mcpServers` shape का उपयोग करने वा
 | **Claude Desktop** | `claude_desktop_config.json` (Application Support) | `mcpServers` में merge करें। Edit के बाद Claude Desktop restart करें। |
 | **Cline / Roo Code / Kilo Code** | Cline MCP settings (Settings UI → MCP Servers → Edit) | वही `mcpServers` block। |
 | **Devin CLI (MCP + hooks)** | `~/.config/devin/config.json` | `agentmemory connect devin` MCP entry merge करता है; `--with-hooks` छह native auto-capture hooks (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd) जोड़ता है, Devin के lowercase tool matchers के साथ। `devin mcp list` और devin के अंदर `/hooks` से verify करें। |
-| **Devin CLI (पूर्ण plugin)** | `plugin/.devin-plugin/` | किसी checkout से `devin plugins install ./plugin`, सभी 17 skills को `/agentmemory:<skill>` slash commands के रूप में plus MCP server register करता है। Devin plugin hooks `SessionStart`/`SessionEnd` fire नहीं कर सकते, इसलिए पूरे session capture के लिए इसे `connect devin --with-hooks` के साथ pair करें। |
-| **Devin (cloud)** | Settings → Connections → MCP servers | एक custom MCP (STDIO) जोड़ें: command `npx`, args `-y @agentmemory/mcp@latest`, env `AGENTMEMORY_URL` किसी network-reachable agentmemory deployment पर plus `AGENTMEMORY_SECRET` (cloud sessions localhost तक नहीं पहुँच सकते — देखें [`deploy/`](../deploy/))। secret को Devin Secrets में store करें, फिर यह verify करने के लिए कि सभी 54 tools दिखते हैं "Test listing tools" का उपयोग करें। |
+| **Devin CLI (पूर्ण plugin)** | `plugin/.devin-plugin/` | किसी checkout से `devin plugins install ./plugin`, सभी 18 skills को `/agentmemory:<skill>` slash commands के रूप में plus MCP server register करता है। Devin plugin hooks `SessionStart`/`SessionEnd` fire नहीं कर सकते, इसलिए पूरे session capture के लिए इसे `connect devin --with-hooks` के साथ pair करें। |
+| **Devin (cloud)** | Settings → Connections → MCP servers | `npx -y @agentmemory/mcp@latest` · [`AGENTMEMORY_URL` (HTTPS)](../deploy/) · [`AGENTMEMORY_WORKSPACE_TOKEN`](../docs/workspaces.md) (Devin Secrets) · `workspace_search` |
 | **Gemini CLI** | `~/.gemini/settings.json` | `gemini mcp add agentmemory npx -y @agentmemory/mcp --scope user` (auto-merges)। |
 | **GitHub Copilot CLI (केवल MCP)** | `~/.copilot/mcp-config.json` | `agentmemory connect copilot-cli` `mcpServers.agentmemory` merge करता है; Copilot इसे अगली launch या `/mcp` पर pick कर लेता है। |
 | **GitHub Copilot CLI (पूर्ण plugin)** | Copilot plugin install | GitHub subdir से plugin के लिए `copilot plugin install rohitg00/agentmemory:plugin`। |
-| **OpenClaw** | OpenClaw MCP config | वही `mcpServers` block। गहराई से: `openclaw plugins install ./integrations/openclaw` OpenClaw का memory slot claim कर लेता है (`memory-core` से auto-switch करता है); `plugins.entries.agentmemory.hooks.allowConversationAccess=true` set करें, वरना turn capture चुपचाप block हो जाता है। [`integrations/openclaw`](../integrations/openclaw/) देखें। |
+| **OpenClaw** | [`integrations/openclaw/`](../integrations/openclaw/) | `agentmemory connect openclaw` · `openclaw config validate` |
 | **Codex CLI (केवल MCP)** | `.codex/config.toml` | TOML shape: `codex mcp add agentmemory -- npx -y @agentmemory/mcp`, या manually `[mcp_servers.agentmemory]` जोड़ें। |
-| **Codex CLI (पूर्ण plugin)** | Codex plugin marketplace | `codex plugin marketplace add rohitg00/agentmemory` फिर `codex plugin add agentmemory@agentmemory`। MCP + 6 lifecycle hooks + 17 skills register करता है। अपने host में hooks को trust करें और capture verify करें; देखें [Codex setup और validation](../docs/plugins/codex-local.md)। |
+| **Codex CLI (पूर्ण plugin)** | Codex plugin marketplace | `codex plugin marketplace add rohitg00/agentmemory` फिर `codex plugin add agentmemory@agentmemory`। MCP + 6 lifecycle hooks + 18 skills register करता है। अपने host में hooks को trust करें और capture verify करें; देखें [Codex setup और validation](../docs/plugins/codex-local.md)। |
 | **OpenCode (केवल MCP)** | `opencode.json` | अलग shape: top-level `mcp` key, command array के रूप में: `{"mcp": {"agentmemory": {"type": "local", "command": ["npx", "-y", "@agentmemory/mcp"], "enabled": true}}}`। |
 | **OpenCode (पूर्ण plugin)** | `plugin/opencode/` | Session lifecycle, messages, tools, errors को cover करने वाले 22 auto-capture hooks। Project attribution प्रति-session है, इसलिए कई repositories में फैली एक OpenCode process हर session को उसके अपने project के अंतर्गत file करती है। दो slash commands (`/recall`, `/remember`)। `plugin/opencode/` को अपने OpenCode workspace में copy करें और plugin entry को `opencode.json` में जोड़ें। पूरी hook table + gap analysis के लिए [`plugin/opencode/README.md`](../plugin/opencode/README.md) देखें। |
 | **pi** | `~/.pi/agent` | `agentmemory connect pi --with-mcp` · नेटिव recall + capture + skills. [Pi](../integrations/pi/) |
 | **Oh My Pi (OMP)** | `~/.omp/agent/config.yml` | `agentmemory connect omp --with-mcp` · नेटिव recall + capture + skills. [Oh My Pi](../integrations/omp/) |
-| **Hermes Agent** | `~/.hermes/config.yaml` | `cp -r integrations/hermes ~/.hermes/plugins/agentmemory` + `memory.provider: agentmemory` 6-hook memory provider (prefetch, turn capture, session end, pre-compress, MEMORY.md mirroring, system prompt block) को enable कर देता है। `hermes plugins doctor` और `hermes memory status` से validate करें। [`integrations/hermes`](../integrations/hermes/) देखें। |
+| **Hermes Agent** | [`integrations/hermes/`](../integrations/hermes/) | `agentmemory connect hermes` · `hermes memory setup` · `hermes memory status` |
 | **Qwen Code** | `~/.qwen/settings.json` | `agentmemory connect qwen` standard `mcpServers` block लिखता है। Hook payload Claude Code के साथ field-compatible है, इसलिए मौजूदा 12-hook scripts modification के बिना काम करते हैं; उन्हें उसी `settings.json` के `hooks` section के माध्यम से जोड़ें। |
 | **Antigravity IDE / 2.0** | `~/.gemini/config/mcp_config.json` | `agentmemory connect antigravity --with-hooks` shared customization directory में MCP और capture hooks install करता है। देखें [Antigravity setup और limits](../docs/plugins/antigravity.md)। |
 | **Antigravity CLI** (`agy`) | `~/.gemini/config/mcp_config.json` | `agentmemory connect antigravity-cli --with-hooks` current IDE versions जैसा ही MCP और hook configuration उपयोग करता है। मौजूदा installations को `--force` से refresh करना चाहिए; देखें [upgrade notes](../docs/plugins/antigravity.md)। |
@@ -854,13 +849,21 @@ Normal npm install में optional `@huggingface/transformers` runtime शा
 
 <h2 id="mcp-server"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-mcp.svg"><img src="../assets/tags/section-mcp.svg" alt="MCP Server" height="32" /></picture></h2>
 
-54 tools, 6 resources, 3 prompts, और 17 skills।
+54 tools, 6 resources, 3 prompts, और 18 skills।
 
-> **MCP shim बनाम full server:** published `@agentmemory/mcp` package एक thin shim है। यह full 54-tool surface को **केवल तभी expose करता है जब यह `AGENTMEMORY_URL` के माध्यम से चल रहे agentmemory server तक पहुँच सके** (proxy mode)। कोई पहुँच योग्य server न होने पर, shim 7-tool local set (`memory_save`, `memory_recall`, `memory_smart_search`, `memory_sessions`, `memory_export`, `memory_audit`, `memory_governance_delete`) पर fallback करता है। `AGENTMEMORY_TOOLS=core|all` env var एक *server-side* flag है; shim के `env` block में set करने का कोई असर नहीं। अगर आप Cursor / OpenCode / Gemini CLI में केवल 7 tools देखते हैं, तो `npx -y @agentmemory/agentmemory@latest` (या Docker stack) शुरू करें और `AGENTMEMORY_URL=http://localhost:3111` set करें।
+> [`@agentmemory/mcp`](../plugin/skills/agentmemory-mcp-tools/SKILL.md#transports) → `AGENTMEMORY_URL` → `tools/list` · [`AGENTMEMORY_FORCE_PROXY=1`](../plugin/skills/agentmemory-mcp-tools/TROUBLESHOOTING.md)
 
 ### 54 Tools
 
-तीन tool surfaces, सबसे छोटे से सबसे बड़े तक: `AGENTMEMORY_TOOLS=core` visibility को 8 essentials (`memory_save`, `memory_recall`, `memory_consolidate`, `memory_smart_search`, `memory_sessions`, `memory_diagnose`, `memory_lesson_save`, `memory_reflect`) तक trim करता है; नीचे का base set registry के 14 foundational tools हैं; default (`AGENTMEMORY_TOOLS=all`) सभी 54 expose करता है।
+<!-- mcp-visibility -->
+| [MCP](../plugin/skills/agentmemory-mcp-tools/REFERENCE.md) | `tools/list` |
+| --- | ---: |
+| `AGENTMEMORY_TOOLS=all` | 48 |
+| `AGENTMEMORY_TOOLS=all` + `AGENTMEMORY_SLOTS=true` | 54 |
+| `AGENTMEMORY_TOOLS=core` | 9 |
+| [`/agentmemory/workspace/mcp`](../docs/workspaces.md#connect-an-mcp-client) | 14 |
+| [`@agentmemory/mcp`](../plugin/skills/agentmemory-mcp-tools/SKILL.md#transports) · `standalone.json` | 7 |
+<!-- /mcp-visibility -->
 
 <details>
 <summary>Base tools (14)</summary>
@@ -885,7 +888,7 @@ Normal npm install में optional `@huggingface/transformers` runtime शा
 </details>
 
 <details>
-<summary>Extended tools (कुल 54, default surface)</summary>
+<summary>Extended tools</summary>
 
 | Tool | विवरण |
 |------|-------------|
@@ -923,7 +926,7 @@ Normal npm install में optional `@huggingface/transformers` runtime शा
 
 </details>
 
-### 6 Resources · 3 Prompts · 17 Skills
+### 6 Resources · 3 Prompts · 18 Skills
 
 | प्रकार | नाम | विवरण |
 |------|------|-------------|
@@ -941,7 +944,7 @@ Normal npm install में optional `@huggingface/transformers` runtime शा
 | Skill | `/session-history` | हाल के session summaries |
 | Skill | `/forget` | Observations/sessions delete करें |
 
-यह table चार core skills दिखाती है। पूरा set 9 invocable skills और 8 reference skills है; ऊपर Native skills section देखें।
+यह table चार core skills दिखाती है। पूरा set 9 invocable skills और 9 reference skills है; ऊपर Native skills section देखें।
 
 ### Standalone MCP
 
@@ -1179,10 +1182,18 @@ EMBEDDING_PROVIDER=local
 
 Port `3111` पर 149 endpoints। REST API default रूप से `127.0.0.1` से bind होता है। Protected endpoints `Authorization: Bearer <secret>` की आवश्यकता रखते हैं, और mesh sync endpoints दोनों peers पर एक explicitly set `AGENTMEMORY_SECRET` की आवश्यकता रखते हैं।
 
-प्रमाणीकरण डिफ़ॉल्ट रूप से चालू है। `AGENTMEMORY_SECRET` सेट न होने पर CLI पहली बार एक random secret `~/.agentmemory/secret` में रखता है और चुनी हुई डेटा डायरेक्टरी के `secret` में उसकी प्रति बनाता है; permissions `0600` होती हैं। साथ आए क्लाइंट लोकल कनेक्शन में इस मूल फ़ाइल को प्राथमिकता देते हैं और सेव किया secret सिर्फ loopback URL को भेजते हैं। स्पष्ट `AGENTMEMORY_SECRET` प्राथमिकता रखता है; रिमोट क्लाइंट को इसे environment में सेट करना होता है। Docker अपना secret बनाता है।
+प्रमाणीकरण डिफ़ॉल्ट रूप से चालू है। `AGENTMEMORY_SECRET` सेट न होने पर CLI पहली बार एक random secret `~/.agentmemory/secret` में रखता है और चुनी हुई डेटा डायरेक्टरी के `secret` में उसकी प्रति बनाता है; permissions `0600` होती हैं। CLI और हुक लोकल कनेक्शन के लिए इस फ़ाइल से secret पढ़ सकते हैं और इसे सिर्फ़ loopback URL पर भेजते हैं। स्पष्ट `AGENTMEMORY_SECRET` प्राथमिकता रखता है; रिमोट क्लाइंट को इसे environment में सेट करना होता है। Docker अपना secret बनाता है।
+
+Hermes का नेटिव प्रोवाइडर `~/.agentmemory/secret` या `~/.agentmemory/.env` नहीं पढ़ता। सक्रिय Hermes प्रोफ़ाइल में `hermes memory setup` चलाएँ, AgentMemory चुनें और सर्वर का URL दें। सर्वर का secret अपने आप बना हो तब भी उसे सुरक्षित फ़ील्ड में दर्ज करें।
+
+अगर आपने सर्वर के लिए `AGENTMEMORY_SECRET` सेट किया है, भले ही सिर्फ़ `~/.agentmemory/.env` में, तो इस टर्मिनल में भी वही मान बिना दिखाए सेट करें। `~/.agentmemory/secret` का इस्तेमाल सिर्फ़ अपने आप बने secret के लिए करें।
 
 ```bash
-curl -H "Authorization: Bearer $(cat ~/.agentmemory/secret)" http://localhost:3111/agentmemory/health
+if [ -z "${AGENTMEMORY_SECRET:-}" ]; then
+  read -r AGENTMEMORY_SECRET < "$HOME/.agentmemory/secret"
+fi
+curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" \
+  http://localhost:3111/agentmemory/health
 ```
 
 **Writes के लिए request rules।** REST API और viewer को `POST`, `PUT`, `PATCH`, और `DELETE` requests, जब भी उनके पास एक body हो, `Content-Type: application/json` भेजनी चाहिए (एक `charset` parameter ठीक है), और एक `Origin` header, जब मौजूद हो, configured REST या viewer port के लिए एक loopback origin होना चाहिए या `VIEWER_ALLOWED_ORIGINS` (comma-separated, जैसे `https://memory.example.com`) में सूचीबद्ध होना चाहिए। बिना `Origin` header भेजने वाले clients (CLI, hooks, MCP, curl, server-to-server) प्रभावित नहीं होते। Viewer अपना स्वयं का origin भी accept करता है।
@@ -1196,7 +1207,8 @@ curl -H "Authorization: Bearer $(cat ~/.agentmemory/secret)" http://localhost:31
 
 | Method | Path | विवरण |
 |--------|------|-------------|
-| `GET` | `/agentmemory/health` | Health check (हमेशा public) |
+| `GET` | `/agentmemory/livez` | `200 OK` |
+| `GET` | `/agentmemory/health` | `Authorization: Bearer $AGENTMEMORY_SECRET` |
 | `GET` | `/agentmemory/status` | क्या गलत है और उसे कैसे ठीक करें (browsers के लिए HTML, अन्यथा JSON) |
 | `GET` | `/agentmemory/viewer/snapshot` | viewer जो कुछ भी दिखाता है, एक response में |
 | `POST` | `/agentmemory/session/start` | Session शुरू करें + context प्राप्त करें |
@@ -1234,21 +1246,21 @@ Full endpoint list: [REST API](../plugin/skills/agentmemory-rest-api/REFERENCE.m
 
 Failed events को हर `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS` (10 s) पर doubling backoff के साथ retry किया जाता है, `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS` (5) तक। जो events फिर भी fail होते रहते हैं वे dead letters के रूप में inbox में रहते हैं, `/agentmemory/status` और viewer के Health page पर list होते हैं, और `POST /agentmemory/capture/retry` (`{"eventId": "..."}` या `{"all": true}`) से retry किए जा सकते हैं। Accepted event ids को `AGENTMEMORY_CAPTURE_DEDUP_HOURS` (168 hours, अधिकतम `AGENTMEMORY_CAPTURE_EVENTS_MAX` ids) तक याद रखा जाता है, इसलिए किसी timeout या restart के बाद replayed हुआ एक hook एक बार store होता है, जबकि अपनी-अपनी host ids वाली दो अलग tool calls दो बार store होती हैं भले ही उनका content identical हो। जब एक observation delete होती है (forget, session delete, eviction, auto-forget, या store को replace करने वाला कोई import), उसका event observation हटने से पहले deleted mark होता है, इसलिए उसी window के अंदर उस event का replay एक duplicate के रूप में answer होता है और कुछ भी store नहीं करता। State store हर 2 seconds में disk पर लिखता है, इसलिए एक answered event अभी भी एक पल के लिए केवल memory में हो सकता है। इसे cover करने के लिए, हर `2xx` answer server का `bootId` (हर start पर नया), `acceptedAt`, और `durableAfterMs` (file store पर save interval plus 1.5 s, redis पर 1.5 s, जहाँ persistence operator की setting है) भी carry करता है। Hooks event को local spool में तब तक रखते हैं जब तक वह window गुज़र न जाए और बिना किसी और request के किसी बाद वाली call पर इसे delete कर देते हैं। अगर तब तक `bootId` बदल गया है, तो server restart हो गया था, इसलिए hook उसी `eventId` के साथ event फिर भेजता है; जो event disk तक पहुँच गया था वह दो बार store नहीं होता। Server खुद भी ऐसे events को start पर और हर retry interval पर भेजता है, इसलिए एक restart कुछ नहीं खोता भले ही बाद में कोई hook न चले। पुराने hooks extra fields को ignore करते हैं, और एक पुराने server के विरुद्ध नए hooks event को `2xx` पर पहले की तरह discard कर देते हैं।
 
-जब server down हो, समय पर answer न दे, या एक 5xx return करे, तो hook observation को एक local spool file में append करता है, `<data dir>/capture-spool/<host>-<port>.jsonl` (folder को `AGENTMEMORY_CAPTURE_SPOOL_DIR` से override करें)। File आपके user के लिए private है (mode 600), secrets उसी तरह redact होते हैं जैसे server उन्हें redact करता है, यह अधिकतम `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` (5 MiB) रखती है और `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` (168) से पुरानी entries drop कर देती है। जब यह full होती है, नई entries drop होकर count होती हैं, और `/agentmemory/status` इसे report करता है। जब server healthy है तब hook अभी भी अपनी time limit के अंदर 0 exit करता है और कोई request नहीं जोड़ता। Spool अगले start पर और server तक फिर से पहुँचने वाले पहले hook द्वारा, एक background process में भेजा जाता है ताकि agent को wait न करना पड़े। Event ids इसे safe बनाती हैं: एक timeout से पहले पहुँची observation दो बार store नहीं होती। `npx @agentmemory/agentmemory capture` spool और server inbox दिखाता है, `--drain` अभी spool भेजता है, और `GET /agentmemory/capture` वही JSON के रूप में return करता है। Spool को बंद करने के लिए `AGENTMEMORY_CAPTURE_SPOOL=false` set करें।
+जब server down हो, समय पर answer न दे, या एक 5xx return करे, तो hook observation को एक local spool file में append करता है, `<data dir>/capture-spool/<host>-<port>.jsonl` (folder को `AGENTMEMORY_CAPTURE_SPOOL_DIR` से override करें)। File आपके user के लिए private है (mode 600), secrets उसी तरह redact होते हैं जैसे server उन्हें redact करता है, यह अधिकतम `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` (5 MiB) रखती है और `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` (168) से पुरानी entries drop कर देती है। जब यह full होती है, नई entries drop होकर count होती हैं, और `/agentmemory/status` इसे report करता है। जब server healthy है तब hook अभी भी अपनी time limit के अंदर 0 exit करता है और कोई request नहीं जोड़ता। Spool अगले start पर और server तक फिर से पहुँचने वाले पहले hook द्वारा, एक background process में भेजा जाता है ताकि agent को wait न करना पड़े। Event ids इसे safe बनाती हैं: एक timeout से पहले पहुँची observation दो बार store नहीं होती। `npx -y @agentmemory/agentmemory@latest capture` spool और server inbox दिखाता है, `--drain` अभी spool भेजता है, और `GET /agentmemory/capture` वही JSON के रूप में return करता है। Spool को बंद करने के लिए `AGENTMEMORY_CAPTURE_SPOOL=false` set करें।
 
 **Graph provenance को compact करना।** पुराने provenance की compaction स्टार्टअप पर स्थगित रहती है, क्योंकि यह पुराने scopes को पूरा पढ़ती है। `/agentmemory/status` में `deferred`, या `AGENTMEMORY_GRAPH_COMPACT_ON_BOOT=false` होने पर `off` दिखता है। नीचे दी गई मैन्युअल compaction रखरखाव के दौरान चलाएँ। Retrieval index migration अलग है: [रखरखाव गाइड](../docs/reliability/graph-index-migration.md) के अनुसार `agentmemory graph-index migrate --allow-legacy-scan` चलाएँ।
 
 इसे हाथ से चलाने के लिए, `POST /agentmemory/graph/compact` call करें। यह हर node और edge list करने के बजाय name और edge-key indexes को walk करता है, और इसे फिर से चलाना safe है। जब यह ids trim करता है तो यह एक `graph_compact` audit entry लिखता है।
 
 ```bash
-curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer <secret>" -H "Content-Type: application/json" -d '{}'
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{}'
 ```
 
 एक बड़े store पर, या जब call 504 return करे, तो इसे slices में चलाएँ। `scope` (`nodes`, `edges`, या `history`), `offset`, और `limit` भेजें, फिर returned `nextOffset` के साथ फिर से call करें जब तक वह `null` न हो जाए। यह `nodes`, `edges`, और `history` के लिए करें, और एक `{"scope":"snapshot"}` call के साथ ख़त्म करें, क्योंकि एक sliced run cached snapshot को नहीं छूता।
 
 ```bash
-curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer <secret>" -H "Content-Type: application/json" -d '{"scope":"nodes","offset":0,"limit":200}'
-curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer <secret>" -H "Content-Type: application/json" -d '{"scope":"snapshot"}'
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{"scope":"nodes","offset":0,"limit":200}'
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{"scope":"snapshot"}'
 ```
 
 ---
@@ -1258,7 +1270,7 @@ curl -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: 
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 5,900+ tests
+npm test                  # 6,600+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

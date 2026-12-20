@@ -18,7 +18,7 @@ import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
-import { lessonLockKey, reinforceLesson, resetLessonIndex } from "./lessons.js";
+import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
@@ -27,6 +27,7 @@ import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
+import { firstPromptOf, titleFromPrompt } from "./session-title.js";
 
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
@@ -134,14 +135,9 @@ async function deriveCrystalAndLessons(
   const lessonEntries = Array.from(lessonMatches.values()).slice(0, 20);
   const lessonIds: string[] = [];
   for (const content of lessonEntries) {
-    // Content-addressed ID so re-importing the same JSONL does not
-    // duplicate lessons. fingerprintId hashes the normalized content,
-    // giving a stable lesson_xxx for identical text.
-    const lessonId = fingerprintId("lesson", content.trim().toLowerCase());
     try {
-      const live = await withKeyedLock(lessonLockKey(lessonId), async () => {
-        const existing = await kv.get<Lesson>(KV.lessons, lessonId);
-        if (existing?.deleted) return false;
+      const liveId = await withProjectLesson(kv, { replaySessionId: sessionId }, project, content, async (lessonId, existing) => {
+        if (existing?.deleted) return null;
         if (existing) {
           const existingSources = existing.sourceIds || [];
           const existingTags = existing.tags || [];
@@ -174,9 +170,9 @@ async function deriveCrystalAndLessons(
           };
           await kv.set(KV.lessons, lessonId, lesson);
         }
-        return true;
+        return lessonId;
       });
-      if (live) lessonIds.push(lessonId);
+      if (liveId) lessonIds.push(liveId);
     } catch {}
   }
   if (lessonIds.length > 0) resetLessonIndex();
@@ -437,12 +433,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
-        const firstPromptObs = parsed.observations.find(
-          (o) => typeof o.userPrompt === "string" && o.userPrompt.trim().length > 0,
-        );
-        const firstPrompt = firstPromptObs?.userPrompt
-          ? firstPromptObs.userPrompt.replace(/\s+/g, " ").trim().slice(0, 200)
-          : undefined;
+        const prompts = parsed.observations.flatMap((obs) => obs.userPrompt ? [{ text: obs.userPrompt, at: obs.timestamp }] : []);
+        const firstPrompt = firstPromptOf(prompts);
 
         const incoming = parsed.observations.map((obs) => {
           const synthetic = buildSyntheticCompression(obs);
@@ -463,7 +455,6 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             status: "completed",
             observationCount: 0,
             tags: ["jsonl-import"],
-            firstPrompt,
           };
           sessionRow.id ||= parsed.sessionId;
           const knownIds = new Set(existingRows.map((row) => row.id));
@@ -472,6 +463,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           if (parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
           if (sessionRow.status === "active") sessionRow.status = "completed";
           if (!sessionRow.tags?.includes("jsonl-import")) sessionRow.tags = [...(sessionRow.tags || []), "jsonl-import"];
+          // The title comes first: a row that already has a first prompt counts as named by it.
+          for (const prompt of prompts) Object.assign(sessionRow, titleFromPrompt(sessionRow, prompt.text, prompt.at));
           if (!sessionRow.firstPrompt && firstPrompt) sessionRow.firstPrompt = firstPrompt;
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           for (let i = 0; i < planned.observations.length; i += 20) {
@@ -507,7 +500,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         await deriveCrystalAndLessons(
           kv,
           parsed.sessionId,
-          parsed.project,
+          sessionRow.project || parsed.project,
           parsed.observations,
           compressed,
           firstPrompt,

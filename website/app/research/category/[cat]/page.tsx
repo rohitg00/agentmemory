@@ -15,9 +15,8 @@ export async function generateMetadata({ params }: { params: Promise<{ cat: stri
   if (!category) return {};
   return pageMetadata({
     path: categoryPath(category.slug),
-    title: `Research: ${category.label}`,
-    description: `agentmemory research posts in ${category.label}.`,
-    eyebrow: `Research · ${category.label}`,
+    title: category.slug === "benchmarks" ? "Benchmark reports" : `${category.label} articles`,
+    description: `Read AgentMemory articles on ${category.label.toLowerCase()} for persistent AI memory.`,
   });
 }
 

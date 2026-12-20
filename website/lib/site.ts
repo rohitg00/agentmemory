@@ -21,6 +21,8 @@ export const src = {
   longmemeval: `${REPO_URL}/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md`,
   evaluation: `${REPO_URL}/blob/main/eval/README.md`,
   recall: `${REPO_URL}/blob/main/docs/recall.md`,
+  entire: `${REPO_URL}/tree/main/integrations/entire`,
+  imports: `${REPO_URL}#import-history`,
   tokens: `${REPO_URL}/blob/main/benchmark/REAL-EMBEDDINGS.md`,
   agentLife: `${REPO_URL}/blob/main/docs/benchmarks/2026-05-20-coding-agent-life-v1.md`,
   gate: `${REPO_URL}/tree/main/scripts/release-gate`,
@@ -37,6 +39,7 @@ export const src = {
 };
 
 export const NAV = [
+  { label: "Agents", href: "/agents" },
   { label: "Use cases", href: "/use-cases" },
   { label: "How it works", href: "/how-it-works" },
   { label: "Benchmarks", href: "/benchmarks" },
@@ -57,14 +60,18 @@ export interface Agent {
   detail: string;
   connect?: string;
   command?: string;
+  mcp?: boolean;
+  verification?: string;
+  setupNote?: string;
   config?: string;
   skill?: string;
+  plugin?: { install: string; note: string; inApp?: boolean };
 }
 
 export const AGENTS: Agent[] = [
-  { name: "Claude Code", logo: "https://svgl.app/library/claude-code.svg", href: "https://claude.com/product/claude-code", support: "plugin", detail: "12 hooks, MCP, skills", connect: "claude-code" },
-  { name: "Codex CLI", logo: "https://svgl.app/library/codex_light.svg", href: "https://github.com/openai/codex", support: "plugin", detail: "6 hooks, MCP", connect: "codex" },
-  { name: "Copilot CLI", aliases: ["GitHub Copilot CLI"], logo: "https://svgl.app/library/copilot.svg", href: "https://docs.github.com/copilot/github-copilot-in-the-cli", support: "plugin", detail: "plugin hooks, skills, MCP", connect: "copilot-cli" },
+  { name: "Claude Code", logo: "https://svgl.app/library/claude-code.svg", href: `${REPO_URL}#claude-code-one-block-paste-it`, support: "plugin", detail: "Connect MCP tools through ~/.claude.json. Install the Claude Code plugin for automatic capture and memory skills.", connect: "claude-code" },
+  { name: "Codex CLI", logo: "https://svgl.app/library/codex_light.svg", href: `${REPO_URL}#codex-cli-codex-plugin-platform`, support: "plugin", detail: "Connect Codex to the local MCP server. Install the Codex plugin and trust its hooks to capture sessions automatically.", connect: "codex" },
+  { name: "Copilot CLI", aliases: ["GitHub Copilot CLI"], logo: "https://svgl.app/library/copilot.svg", href: `${REPO_URL}#github-copilot-cli`, support: "plugin", detail: "Connect MCP tools for GitHub Copilot CLI. Use the Copilot plugin for skills and automatic capture.", connect: "copilot-cli" },
   {
     name: "Grok Build", aliases: ["Cursor", "Grok Build Desktop"], logo: "https://svgl.app/library/grok-light.svg",
     href: "https://docs.grok.com/build/agents-window/mcp", support: "plugin", connect: "cursor", skill: "cursor",
@@ -74,14 +81,28 @@ export const AGENTS: Agent[] = [
     name: "Antigravity CLI", aliases: ["Gemini CLI", "agy"], logo: "https://svgl.app/library/antigravity.svg",
     href: `${REPO_URL}/blob/main/docs/plugins/antigravity.md`, support: "plugin", connect: "antigravity-cli --with-hooks", skill: "antigravity-cli",
     detail: "Use this for agy, the successor to Gemini CLI. The CLI and IDE share MCP and hook settings.",
+    verification: "Check agy mcp list. Save a test command and recall it in a fresh session. Verify the returned memory ID. A headless session can finish even when a tool was denied.",
   },
-  { name: "OpenCode", logo: "/opencode.png", href: `${REPO_URL}/tree/main/plugin/opencode`, support: "plugin", detail: "capture plugin, MCP", connect: "opencode" },
-  { name: "Devin CLI", logo: "/devin.png", href: "https://devin.ai", support: "plugin", detail: "6 hooks, skills, MCP", connect: "devin" },
-  { name: "OpenClaw", logo: "https://svgl.app/library/openclaw.svg", href: "https://github.com/openclaw/openclaw", support: "plugin", detail: "Gateway plugin, skills, optional MCP", connect: "openclaw" },
-  { name: "Hermes", logo: "https://github.com/NousResearch.png", href: "https://github.com/NousResearch", support: "plugin", detail: "Python plugin, skills, optional MCP", connect: "hermes" },
-  { name: "pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/pi`, support: "plugin", detail: "Capture, recall, skills, optional MCP", connect: "pi" },
-  { name: "Oh My Pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/omp`, support: "plugin", detail: "capture, recall, skills, optional MCP", connect: "omp" },
-  { name: "OpenHuman", logo: "https://github.com/tinyhumansai.png", href: "https://github.com/tinyhumansai/openhuman", support: "rest", detail: "Manual REST integration" },
+  { name: "OpenCode", logo: "/opencode.png", href: `${REPO_URL}/tree/main/plugin/opencode`, support: "plugin", detail: "Connect the MCP bridge through opencode.json. Install the OpenCode capture plugin separately for session history.", connect: "opencode" },
+  { name: "Devin CLI", logo: "/devin.png", href: "https://devin.ai", support: "plugin", detail: "Configure MCP in Devin’s user settings. Add --with-hooks to capture activity and verify with /hooks in Devin.", connect: "devin" },
+  { name: "OpenClaw", logo: "https://svgl.app/library/openclaw.svg", href: "https://github.com/openclaw/openclaw", support: "plugin", detail: "Install native recall, capture and skills in the active OpenClaw profile. Review conversation access before enabling capture.", connect: "openclaw" },
+  { name: "Hermes", logo: "https://github.com/NousResearch.png", href: "https://github.com/NousResearch", support: "plugin", detail: "Install the memory provider and skills in the active Hermes profile. Keep credentials in that profile.", connect: "hermes" },
+  { name: "pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/pi`, support: "plugin", detail: "Install the Pi extension and skills, reload Pi and run /agentmemory-status to check capture and recall.", connect: "pi" },
+  { name: "Oh My Pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/omp`, support: "plugin", detail: "Install the native extension and skills. Restart Oh My Pi and check capture and recall with /agentmemory-status.", connect: "omp" },
+  {
+    name: "Orca", logo: "/orca.png", href: `${REPO_URL}/tree/main/integrations/orca`, support: "plugin",
+    detail: "Give every agent Orca launches the memory tools, and search, save and send project memories from the sidebar. Keep tool capture off for agents that already record their work.",
+    command: `orca plugin install ${REPO_URL}/tree/main/integrations/orca`,
+    setupNote: "Review the plugin's access before you approve it. If the server isn't running, open a local workspace and press Start agentmemory in the panel. With a Server URL other than the default, start that server yourself.",
+    verification: "Start a new agent in Orca and ask it to save a test memory. Refresh the AgentMemory panel and find it there, then start another agent and ask about it.",
+  },
+  {
+    name: "Rex", logo: "/rex.png", mcp: false, href: `${REPO_URL}/tree/main/integrations/rex`, support: "plugin", connect: "rex",
+    detail: "Search, save and paste project memories from Rex’s command palette, or continue one agent’s session in another. Connect each agent you run in Rex separately.",
+    setupNote: "Run rex config reload after connecting.",
+    verification: "In a Rex terminal, run rex do agentmemory_status --json. Check the project name and the memory counts.",
+  },
+  { name: "OpenHuman", logo: "https://github.com/tinyhumansai.png", href: "https://github.com/tinyhumansai/openhuman", support: "rest", detail: "Call the local REST API from your OpenHuman integration. Keep the server secret in the client environment." },
   {
     name: "Antigravity IDE", logo: "https://svgl.app/library/antigravity.svg",
     href: `${REPO_URL}/blob/main/docs/plugins/antigravity.md`, support: "plugin", connect: "antigravity --with-hooks", skill: "antigravity",
@@ -89,27 +110,49 @@ export const AGENTS: Agent[] = [
   },
   {
     name: "Grok Build TUI", aliases: ["Grok CLI", "Grok Build Terminal"], logo: "https://svgl.app/library/grok-light.svg",
-    href: "https://docs.grok.com/build/features/mcp-servers", support: "mcp", skill: "grok",
-    detail: "The terminal app uses its own MCP settings in ~/.grok/config.toml.",
+    href: `${REPO_URL}/blob/main/docs/plugins/terminal.md#grok-build-tui`, support: "plugin", skill: "grok",
+    detail: "Grok’s terminal plugin adds the project-memory skill and MCP tools. It saves decisions on request. The desktop app uses a separate plugin.",
+    plugin: {
+      install: `grok plugin install ${REPO}#integrations/grok --trust`,
+      note: "Review integrations/grok before granting trust. Run grok mcp doctor --json and check the agentmemory handshake.",
+    },
     command: "grok mcp add agentmemory -- npx -y @agentmemory/mcp",
   },
-  { name: "Claude Desktop", logo: "https://github.com/anthropics.png", href: "https://claude.ai/download", support: "mcp", detail: "MCP server" },
-  { name: "Warp", logo: "https://svgl.app/library/warp.svg", href: "https://www.warp.dev", support: "mcp", detail: "MCP server", connect: "warp" },
-  { name: "Zed", logo: "https://svgl.app/library/zed-logo.svg", href: "https://zed.dev", support: "mcp", detail: "MCP server", connect: "zed" },
-  { name: "Cline", logo: "https://github.com/cline.png", href: "https://github.com/cline/cline", support: "mcp", detail: "MCP server", connect: "cline" },
-  { name: "Continue", logo: "https://github.com/continuedev.png", href: "https://continue.dev", support: "mcp", detail: "MCP server", connect: "continue" },
-  { name: "Droid", logo: "https://github.com/Factory-AI.png", href: "https://docs.factory.ai/cli", support: "plugin", detail: "MCP, optional native hooks with --with-hooks", connect: "droid" },
-  { name: "Kiro", logo: "https://kiro.dev/favicon.ico", href: "https://kiro.dev", support: "mcp", detail: "MCP server", connect: "kiro" },
-  { name: "Qwen Code", logo: "https://svgl.app/library/qwen_light.svg", href: "https://github.com/QwenLM/qwen-code", support: "mcp", detail: "MCP server", connect: "qwen" },
-  { name: "DeepSeek Harness", logo: "https://svgl.app/library/deepseek.svg", href: "https://github.com/deepseek-ai/deepseek-harness", support: "plugin", detail: "native capture and recall, MCP", connect: "dsh --with-hooks" },
-  { name: "Roo Code", logo: "https://github.com/RooCodeInc.png", href: "https://github.com/RooCodeInc/Roo-Code", support: "mcp", detail: "MCP server" },
+  {
+    name: "Kimi Code CLI", aliases: ["Kimi CLI"], logo: "https://svgl.app/library/kimi-icon.svg",
+    href: `${REPO_URL}/blob/main/docs/plugins/terminal.md#kimi-code-cli`, support: "plugin", skill: "kimi-code-cli",
+    detail: "Kimi’s plugin includes the memory skills and a local MCP bridge. Save and recall decisions on request.",
+    plugin: {
+      install: `/plugins install ${REPO_URL}/tree/main`, inApp: true,
+      note: "Run this inside Kimi Code CLI. Run /reload, then /plugins info agentmemory. Check that the MCP server is enabled.",
+    },
+    setupNote: "Merge the agentmemory entry into ~/.kimi-code/mcp.json, then start a new session.",
+  },
+  { name: "Claude Desktop", logo: "https://github.com/anthropics.png", href: "https://claude.ai/download", support: "mcp", detail: "Merge this MCP entry into claude_desktop_config.json, then fully quit and reopen Claude Desktop." },
+  { name: "Warp", logo: "https://svgl.app/library/warp.svg", href: "https://www.warp.dev", support: "mcp", detail: "Register the MCP server in ~/.warp/.mcp.json. Open a new Warp agent session to use the tools.", connect: "warp" },
+  { name: "Zed", logo: "https://svgl.app/library/zed-logo.svg", href: "https://zed.dev", support: "mcp", detail: "Add AgentMemory under context_servers in Zed settings.json. The connector preserves other context servers.", connect: "zed" },
+  { name: "Cline", logo: "https://github.com/cline.png", href: "https://github.com/cline/cline", support: "mcp", detail: "Configure Cline CLI through cline_mcp_settings.json. For the editor extension, use Cline’s MCP Servers settings instead.", connect: "cline" },
+  { name: "Continue", logo: "https://github.com/continuedev.png", href: "https://continue.dev", support: "mcp", detail: "Connect Continue via ~/.continue/config.yaml. If the file already exists, merge the block printed by the connector.", connect: "continue" },
+  { name: "Droid", logo: "https://github.com/Factory-AI.png", href: "https://docs.factory.ai/cli", support: "plugin", detail: "Configure MCP in ~/.factory/mcp.json. Add --with-hooks for capture and check /mcp inside Droid.", connect: "droid" },
+  { name: "Kiro", logo: "https://kiro.dev/favicon.ico", href: "https://kiro.dev", support: "mcp", detail: "Configure the user MCP server in ~/.kiro/settings/mcp.json. Check workspace overrides if the tools are missing.", connect: "kiro" },
+  {
+    name: "Qwen Code", logo: "https://svgl.app/library/qwen_light.svg", connect: "qwen",
+    href: `${REPO_URL}/blob/main/docs/plugins/terminal.md#qwen-code`, support: "plugin",
+    detail: "The Qwen extension adds project memory instructions and MCP tools for explicit saves and recall.",
+    plugin: {
+      install: `qwen extensions install ${REPO_URL} --ref main`,
+      note: "Select agentmemory in the marketplace prompt. Restart Qwen and check for a connected server with qwen mcp list.",
+    },
+  },
+  { name: "DeepSeek Harness", logo: "https://svgl.app/library/deepseek.svg", href: "https://github.com/deepseek-ai/deepseek-harness", support: "plugin", detail: "Connect MCP and capture hooks through the home profile patch. Check for the agentmemory tools in a new session.", connect: "dsh --with-hooks" },
+  { name: "Roo Code", logo: "https://github.com/RooCodeInc.png", href: "https://github.com/RooCodeInc/Roo-Code", support: "mcp", detail: "Open MCP Servers in Roo Code and merge this entry into the existing MCP configuration." },
   {
     name: "Kilo Code", logo: "https://svgl.app/library/kilocode-light.svg", href: "https://kilo.ai/docs/automate/mcp/using-in-cli",
     support: "mcp", detail: "Merge this local server into your project’s kilo.json.", skill: "kilo",
     config: JSON.stringify({ mcp: { agentmemory: { type: "local", command: ["npx", "-y", "@agentmemory/mcp"] } } }, null, 2),
   },
   { name: "Goose", logo: "https://github.com/block.png", href: "https://github.com/block/goose", support: "mcp", detail: "In Settings, open Extensions and add a custom stdio extension with this command.", config: "npx -y @agentmemory/mcp", skill: "goose" },
-  { name: "Aider", logo: "https://github.com/Aider-AI.png", href: "https://github.com/Aider-AI/aider", support: "rest", detail: "REST API" },
+  { name: "Aider", logo: "https://github.com/Aider-AI.png", href: "https://github.com/Aider-AI/aider", support: "rest", detail: "Run this REST request alongside Aider to retrieve prior decisions. Share only relevant results with your session." },
   ...MCP_CLIENTS,
 ];
 
@@ -118,6 +161,10 @@ export const AGENT_REACH = `${Math.floor(AGENTS.length / 10) * 10}+`;
 export function agentId(agent: Agent) {
   if (agent.connect === "cursor") return "grok-build";
   return agent.connect?.split(" ")[0] ?? agent.name.toLowerCase().replaceAll(" ", "-");
+}
+
+export function agentPath(agent: Agent) {
+  return "/agents/" + agentId(agent);
 }
 
 export function agentCommand(agent: Agent) {
@@ -261,8 +308,9 @@ export const FAQ = [
     a: "It depends on the integration. A capture plugin or supported hooks can record prompts, tool calls and parts of their output. An MCP connection alone gives your agent tools it must call to save and recall memories.",
   },
   {
-    q: "Can I use sessions from before I installed it?",
-    a: "You can import existing Claude Code transcripts. With the local server running, open Replay in the viewer and choose Import past transcripts. Enter the path to a file or folder.",
+    q: "Can I import history from another agent?",
+    a: "Connecting an agent leaves its old chats where they are. For Claude Code, start the local server and choose Import past transcripts in Replay. If Entire recorded the work, use the source build to preview its checkpoints and save selected ones in Memories. For other formats, review the export and save individual decisions with memory_save.",
+    guide: { label: "Import Entire checkpoints", href: src.entire },
   },
   {
     q: "When does data leave my computer?",

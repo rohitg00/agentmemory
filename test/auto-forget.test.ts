@@ -206,6 +206,33 @@ describe("Auto-Forget Function", () => {
     expect(result.lowValueObs).toContain("obs_old");
   });
 
+  it("finishes each observation batch before reading the next, even with an unreadable session", async () => {
+    for (let i = 0; i < 21; i++) {
+      const sessionId = "s" + i;
+      await kv.set(KV.sessions, sessionId, { id: sessionId });
+      await kv.set(KV.observations(sessionId), "o" + i, {
+        id: "o" + i, sessionId, timestamp: "2020-01-01T00:00:00Z", importance: 1,
+      });
+    }
+    const list = kv.list;
+    const previousRows: unknown[] = [];
+    vi.spyOn(kv, "list").mockImplementation(async <T>(scope: string) => {
+      if (scope === KV.observations("s1")) throw new Error("unreadable");
+      if (scope === KV.observations("s10")) previousRows.push(await kv.get(KV.observations("s9"), "o9"));
+      if (scope === KV.observations("s20")) previousRows.push(await kv.get(KV.observations("s19"), "o19"));
+      return list<T>(scope);
+    });
+
+    const lowValueObs = Array.from({ length: 21 }, (_, i) => "o" + i).filter((id) => id !== "o1");
+    expect(await sdk.trigger("mem::auto-forget", { dryRun: true })).toMatchObject({ lowValueObs });
+    expect(previousRows).toMatchObject([{ id: "o9" }, { id: "o19" }]);
+    previousRows.length = 0;
+    expect(await sdk.trigger("mem::auto-forget", {})).toMatchObject({ lowValueObs });
+    expect(previousRows).toEqual([null, null]);
+    expect(await kv.get(KV.observations("s1"), "o1")).not.toBeNull();
+    expect(await kv.get(KV.observations("s20"), "o20")).toBeNull();
+  });
+
   it("dryRun mode identifies but does not delete anything", async () => {
     const expired = makeMemory({
       id: "mem_expired",

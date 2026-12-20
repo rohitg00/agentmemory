@@ -136,9 +136,10 @@ export async function describeGraphNode(
     ? { source: props.source, ...(typeof props.sourceFile === "string" ? { sourceFile: props.sourceFile } : {}) } : null;
   const truncated = Boolean(page.cursor || options.cursor || reader.exhausted || node.indexIncomplete);
   if (!await reader.finish()) return { graphIndex: { status: "changed" }, error: "Graph changed during retrieval; retry the request." };
+  const degree = truncated ? page.total : relations.length;
   return {
     node: { ...node, sourceObservationIds: observationIds.filter((id) => node.sourceObservationIds.includes(id)) },
-    degree: page.total, relations, relationsTotal: truncated ? page.total : relations.length,
+    degree, relations, relationsTotal: degree,
     relationsTotalExact: !truncated, relationsCursor: page.cursor, relationsTruncated: truncated,
     ...(truncated ? { relationsWarning: "Relations are a bounded page; counts include unfiltered adjacency entries when truncated." } : {}),
     provenance: { truncated: true, observationIds, observations, sessions, projects, memories, structural },

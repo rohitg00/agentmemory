@@ -1,14 +1,10 @@
-import { OG_CACHE_CONTROL, renderOgCard } from "@/lib/og-card";
+import { OG_CACHE_CONTROL } from "@/lib/og-card";
+import { renderSiteCard } from "@/lib/og-site";
 
 export function GET(request: Request) {
   const params = new URL(request.url).searchParams;
-  return renderOgCard(
-    {
-      eyebrow: params.get("eyebrow") ?? "",
-      title: params.get("title") ?? "",
-      description: params.get("description") ?? "",
-      footer: "agent-memory.dev",
-    },
+  return renderSiteCard(
+    { eyebrow: params.get("eyebrow") ?? "", title: params.get("title") ?? "" },
     { "cache-control": OG_CACHE_CONTROL },
   );
 }

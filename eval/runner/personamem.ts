@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { installIiiArchive } from "../../src/cli/engine-install.js";
 import { III_PINNED_VERSION } from "../../src/version.js";
 import { agentmemoryAdapter } from "./adapters/agentmemory.js";
+import { evidenceMode } from "./adapters/evidence-local.js";
 import { WorkspaceAdapter, workspaceMode } from "./adapters/workspace.js";
 import { enginePath, repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
@@ -45,8 +46,9 @@ function integer(key: "k" | "limit" | "concurrency", max = Number.MAX_SAFE_INTEG
   return value;
 }
 
-const mode = workspaceMode(values.adapter);
-const adapter = mode ? new WorkspaceAdapter(mode) : agentmemoryAdapter;
+const evidence = evidenceMode(values.adapter);
+const mode = evidence ? undefined : workspaceMode(values.adapter);
+const adapter = evidence ?? (mode ? new WorkspaceAdapter(mode) : agentmemoryAdapter);
 const k = integer("k", 100)!;
 const concurrency = integer("concurrency", 32)!;
 const limit = integer("limit");
@@ -58,7 +60,7 @@ if (smoke && (values.split || limit || values["reader-model"])) {
 }
 const readerClient = smoke ? null : readerClientFromEnv();
 const remoteClient = smoke ? null : readerClient ?? chatClientFromEnv();
-prepareRuntime();
+if (!evidence) prepareRuntime();
 const { items, dataset } = await preparePersonaMem(smoke ? "fixture" : split, !!values.offline, limit);
 const outDir = resolve(values.out ?? "eval/reports/personamem-" + new Date().toISOString().replace(/[:.]/g, "-"));
 const mock = smoke ? await startMockServer(fixtureReply) : null;

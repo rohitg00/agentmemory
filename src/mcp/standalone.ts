@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { parse, resolve } from "node:path";
 import { InMemoryKV } from "./in-memory-kv.js";
 import { createStdioTransport } from "./transport.js";
 import { installCrashHandlers } from "./crash-log.js";
@@ -7,7 +10,8 @@ import { getAllTools } from "./tools-registry.js";
 import { getAgentId, getStandalonePersistPath, isAgentScopeIsolated, loadAgentScope } from "../config.js";
 import { isSearchLayer, type SearchLayer } from "../state/search-layer.js";
 import { memoryToObservation } from "../state/memory-utils.js";
-import { buildRecallResponse } from "../functions/recall-response.js";
+import { buildRecallResponse, MAX_RECALL_LIMIT } from "../functions/recall-response.js";
+import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
 import { parseSearchExpansionIds, type SearchExpansionId } from "./search-arguments.js";
 import { parseSessionArguments } from "./session-arguments.js";
 import { normalizeRememberFields, normalizeStringList, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
@@ -18,6 +22,7 @@ import { workspaceArguments } from "./workspace-tools.js";
 import { InsecureSecretTransportError, secretTransportAllowed } from "../secret-store.js";
 import { generateId } from "../state/schema.js";
 import { queryAudit, safeAudit } from "../functions/audit.js";
+import { resolveProject } from "../hooks/_project.js";
 import {
   resolveHandle,
   invalidateHandle,
@@ -74,18 +79,18 @@ function announceMode(handle: Handle): void {
   } else {
     const fullToolCount = getAllTools().length;
     process.stderr.write(
-      `[@agentmemory/mcp] no server reachable at ${displayAgentmemoryUrl()}; running reduced LOCAL FALLBACK with ${IMPLEMENTED_TOOLS.size} of ${fullToolCount} tools. Start 'npx @agentmemory/agentmemory' (and point AGENTMEMORY_URL at it) to unlock all ${fullToolCount} tools.\n`,
+      `[@agentmemory/mcp] no server reachable at ${displayAgentmemoryUrl()}; running reduced LOCAL FALLBACK with ${IMPLEMENTED_TOOLS.size} of ${fullToolCount} tools. Start 'npx -y @agentmemory/agentmemory@latest' and point AGENTMEMORY_URL at it to use the server's enabled tools.\n`,
     );
   }
 }
 
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100;
-function parseLimit(raw: unknown, fallback = DEFAULT_LIMIT): number {
+function parseLimit(raw: unknown, fallback = DEFAULT_LIMIT, max = MAX_LIMIT): number {
   if (typeof raw !== "number" && typeof raw !== "string") return fallback;
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.min(Math.floor(n), MAX_LIMIT);
+  return Math.max(1, Math.min(Math.floor(n), max));
 }
 
 function textResponse(payload: unknown, pretty = false): {
@@ -115,7 +120,7 @@ interface Validated {
   agentId?: string;
   query?: string;
   limit?: number;
-  format?: "full" | "compact" | "narrative";
+  format?: "full" | "compact" | "narrative" | "evidence";
   tokenBudget?: number;
   targetLayer?: SearchLayer;
   cwd?: string;
@@ -127,6 +132,24 @@ interface Validated {
   reason?: string;
   exportQuery?: string;
   sessionQuery?: Record<string, string>;
+}
+
+function physicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+// Hosts that start the bridge in the agent's workspace opt in. Elsewhere the
+// working folder says nothing about the project, so the home folder and the
+// filesystem root never name one.
+function workingFolderProject(): string | undefined {
+  if (process.env["AGENTMEMORY_PROJECT_FROM_CWD"] !== "1") return undefined;
+  const cwd = physicalPath(process.cwd());
+  if (cwd === physicalPath(homedir()) || cwd === parse(cwd).root) return undefined;
+  return resolveProject(cwd);
 }
 
 function validate(toolName: string, args: Record<string, unknown>): Validated {
@@ -150,6 +173,8 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
       // package specifically.
       if (typeof args["project"] === "string" && args["project"].trim()) {
         v.project = args["project"].trim();
+      } else {
+        v.project = workingFolderProject();
       }
       if (typeof args["agentId"] === "string" && args["agentId"].trim()) {
         v.agentId = args["agentId"].trim();
@@ -178,11 +203,12 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
       } else {
         v.query = query.trim();
       }
-      v.limit = parseLimit(args["limit"]);
+      // Keep the requested size through to the server so it can report the cap.
+      v.limit = parseLimit(args["limit"], DEFAULT_LIMIT, toolName === "memory_recall" ? Number.MAX_SAFE_INTEGER : MAX_LIMIT);
       if (toolName === "memory_recall") {
         const format = typeof args.format === "string" ? args.format.trim().toLowerCase() : args.format ?? "full";
-        if (format !== "full" && format !== "compact" && format !== "narrative") {
-          throw new Error("format must be one of: full, compact, narrative");
+        if (format !== "full" && format !== "compact" && format !== "narrative" && format !== "evidence") {
+          throw new Error("format must be one of: full, compact, narrative, evidence");
         }
         v.format = format;
         if (args.token_budget !== undefined) {
@@ -190,6 +216,7 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
           if (typeof budget !== "number" || !Number.isInteger(budget) || budget < 1) {
             throw new Error("token_budget must be a positive integer");
           }
+          if (format === "evidence" && invalidEvidenceBudget(budget)) throw new Error(EVIDENCE_BUDGET_ERROR);
           v.tokenBudget = budget;
         }
       }
@@ -265,7 +292,7 @@ async function handleProxy(
         method: "POST",
         body: JSON.stringify(body),
       });
-      return textResponse(result, true);
+      return textResponse(result, v.format !== "evidence");
     }
     case "memory_smart_search": {
       const body: Record<string, unknown> = {
@@ -401,7 +428,7 @@ async function handleLocal(
         throw new Error("AGENTMEMORY_AGENT_SCOPE=isolated requires an agentId; pass '*' to read across agents");
       }
       const query = (v.query || "").toLowerCase();
-      const limit = v.limit ?? DEFAULT_LIMIT;
+      const limit = Math.min(v.limit ?? DEFAULT_LIMIT, MAX_RECALL_LIMIT);
       const all = v.targetLayer === "observation" ? [] : await liveLocalMemories(kvInstance);
       const sessions = v.project || v.cwd ? await kvInstance.list<Session>("mem:sessions") : [];
       const sessionsById = new Map(sessions.map((session) => [session.id, session]));
@@ -432,7 +459,8 @@ async function handleLocal(
           const observation = memoryToObservation(memory);
           return { sessionId: observation.sessionId, observation, score: 1, layer: "memory" };
         });
-        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query), true);
+        if (v.format === "evidence") return textResponse(await buildEvidenceResponse(matches, v.query!, v.tokenBudget, false, undefined, v.limit));
+        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query, v.limit), true);
       }
       return textResponse({ mode: "compact", results: results.map((memory) => ({
         ...memory, type: "decision", memoryType: memory.type, obsId: memory.id, sessionId: memory.sessionIds?.[0] ?? "memory", layer: "memory",
@@ -510,10 +538,7 @@ async function handleProxyGeneric(
   args: Record<string, unknown>,
   handle: ProxyHandle,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
-  // Forward to the server's full MCP surface so non-Claude clients can
-  // reach all 54 tools (lessons, sentinels, slots, signals, graph, …)
-  // instead of being capped at the 7 IMPLEMENTED_TOOLS set baked into
-  // this shim. The server validates arguments per tool.
+  // The server validates arguments for tools outside the local fallback.
   const result = (await handle.call("/agentmemory/mcp/call", {
     method: "POST",
     body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity() }),
@@ -567,7 +592,7 @@ export async function handleToolCall(
       }
     }
     throw new Error(
-      `Unknown tool: ${toolName} (local fallback supports only ${[...IMPLEMENTED_TOOLS].join(", ")}; start an agentmemory server and set AGENTMEMORY_URL to use the full tool set)`,
+      `Unknown tool: ${toolName} (local fallback supports only ${[...IMPLEMENTED_TOOLS].join(", ")}; start an agentmemory server and set AGENTMEMORY_URL to use the server's enabled tools)`,
     );
   }
 
@@ -576,14 +601,20 @@ export async function handleToolCall(
     try {
       return await handleProxy(validated, handle);
     } catch (err) {
-      if (toolName === "memory_sessions" || isAuthenticationError(err) || isProxyRequired()) {
-        invalidateHandle();
+      invalidateHandle();
+      // A failed daemon query says nothing about matches in the user's store.
+      if (
+        toolName === "memory_sessions" ||
+        toolName === "memory_recall" ||
+        toolName === "memory_smart_search" ||
+        isAuthenticationError(err) ||
+        isProxyRequired()
+      ) {
         throw err;
       }
       process.stderr.write(
         `[@agentmemory/mcp] proxy call failed for ${toolName}: ${err instanceof Error ? err.message : String(err)}; invalidating handle and falling back to local KV\n`,
       );
-      invalidateHandle();
     }
   }
   return handleLocal(validated, kvInstance);

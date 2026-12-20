@@ -1,5 +1,6 @@
+import { AGENTS, agentPath } from "./site";
 import { COMPETITORS } from "./compare";
-import { FEED_PATH, POSTS, postPath, researchPaths } from "./research";
+import { FEED_PATH, POSTS, RESEARCH_CATALOG, postPath, researchPaths } from "./research";
 
 export interface SitePage {
   path: string;
@@ -13,6 +14,7 @@ export const PAGES: SitePage[] = [
   { path: "/how-it-works", priority: 0.8, changeFrequency: "monthly" },
   { path: "/use-cases", priority: 0.8, changeFrequency: "monthly" },
   { path: "/agents", priority: 0.8, changeFrequency: "monthly" },
+  ...AGENTS.map((agent) => ({ path: agentPath(agent), priority: 0.6, changeFrequency: "monthly" as const })),
   { path: "/security", priority: 0.7, changeFrequency: "monthly" },
   { path: "/privacy", priority: 0.5, changeFrequency: "monthly" },
   { path: "/about", priority: 0.5, changeFrequency: "monthly" },
@@ -34,14 +36,19 @@ const NON_PAGE_ROUTES = [
   "/og/docs",
   "/.well-known/api-catalog",
   "/openapi.json",
+  "/agents.json",
   "/benchmark-runs.json",
+  "/multi-hop-evidence.json",
   "/comparison-runs.json",
+  "/retrieval-0.9.37.json",
   "/locomo-overlap-2026-12-12.json",
+  "/index.md",
   "/llms.txt",
   "/llms-full.txt",
   "/robots.txt",
   "/sitemap.xml",
   FEED_PATH,
+  RESEARCH_CATALOG,
 ];
 
 export const KNOWN_PATHS = new Set([...PAGES.map((p) => p.path), ...EXTERNAL_CANONICAL_PAGES, ...NON_PAGE_ROUTES]);

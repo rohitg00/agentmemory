@@ -1,6 +1,6 @@
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
@@ -78,6 +78,24 @@ afterEach(() => {
 });
 
 describe("Git snapshot ingestion", () => {
+  it("commits only state.json and preserves unrelated staged changes beside capture receipts", async () => {
+    const r = await setup();
+    r.archive({});
+    mkdirSync(join(r.dir, "capture-vectors"));
+    writeFileSync(join(r.dir, "capture-vectors", "receipt.vec"), "local receipt");
+    const draft = join(r.dir, "draft.txt");
+    writeFileSync(draft, "staged");
+    r.git("add", "--", "draft.txt");
+    writeFileSync(draft, "working");
+
+    const created = await r.call("mem::snapshot-create");
+    expect(created.success).toBe(true);
+    expect(r.git("ls-tree", "-r", "--name-only", created.snapshot.commitHash)).toBe("state.json");
+    expect(r.git("ls-files", "--", "capture-vectors")).toBe("");
+    expect(r.git("show", ":draft.txt")).toBe("staged");
+    expect(readFileSync(draft, "utf8")).toBe("working");
+  });
+
   it("round-trips graph edges and makes a restore after reset immediately queryable and deduplicated", async () => {
     const r = await setup();
     await persistGraphDelta(r.kv, [node("a", "alpha"), node("b", "beta")], [edge("ab", "a", "b")]);

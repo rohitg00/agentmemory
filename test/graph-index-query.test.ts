@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
 import { initializeGraphIndex, recoverGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
 import { queryGraphIndex } from "../src/functions/graph-index-query.js";
 import { readIndexedEntity } from "../src/functions/graph-index-temporal.js";
 import { registerTemporalGraphFunctions } from "../src/functions/temporal-graph.js";
@@ -41,6 +42,81 @@ describe("bounded graph query surfaces", () => {
     expect(calls.some(call => call.id === "state::list" || [KV.graphNodes, KV.graphEdges, KV.graphSnapshot].includes(call.scope as never))).toBe(false);
   });
 
+  it("ranks the first overview by global degree and keeps only edges within the slice", async () => {
+    const { kv, calls } = await setup();
+    const leaves = Array.from({ length: 501 }, (_, i) => node("leaf-" + i));
+    await persistGraphRecords(kv, [node("hub"), node("remote"), ...leaves], [
+      ...leaves.map((leaf, i) => edge("spoke-" + i, "hub", leaf.id)),
+      edge("outside1", "remote", "leaf-0"), edge("outside2", "remote", "leaf-1"),
+      edge("outside3", "remote", "leaf-2"),
+    ]);
+    calls.length = 0;
+    const result = await queryGraphIndex(kv, { limit: 500 });
+    expect(result).toMatchObject({ fromSnapshot: true, truncated: true, totalNodes: 503, totalEdges: 504 });
+    expect(result.nodes).toHaveLength(500);
+    expect(result.nodes.slice(0, 2).map(n => n.id)).toEqual(["hub", "remote"]);
+    expect(result.degrees?.hub).toBe(501);
+    expect(Object.keys(result.degrees!)).toHaveLength(500);
+    expect(calls.every(call => call.id === "state::get")).toBe(true);
+    expect(calls.length).toBeLessThan(10);
+
+    const slice = await queryGraphIndex(kv, { overview: true, limit: 2 });
+    expect(slice.degrees).toEqual({ hub: 501, remote: 3 });
+    expect(slice.edges).toEqual([]);
+    for (const data of [{ offset: 0 }, { offset: 1 }, { overview: false }, { query: "remote" },
+      { startNodeId: "remote", maxDepth: 0 }, { nodeType: "concept" }]) {
+      calls.length = 0;
+      const page = await queryGraphIndex(kv, { ...data, limit: 2 });
+      expect(page.fromSnapshot).toBe(false);
+      expect(calls.some(call => call.scope === KV.graphSnapshot)).toBe(false);
+      if ("startNodeId" in data || "query" in data) expect(page.degrees).toEqual({ remote: 3 });
+    }
+  });
+
+  it("falls back to connected endpoints when the snapshot cannot certify a ranking", async () => {
+    const { kv, store } = await setup();
+    await persistGraphRecords(kv, [node("a"), node("b"), node("c")], [edge("ab", "a", "b")]);
+    const snapshots = store.get(KV.graphSnapshot)!;
+    const clean = snapshots.get("current") as Record<string, unknown>;
+    for (const invalid of [null, { dirty: true }, { pendingMutation: {} }, { sampleIncomplete: true },
+      { stats: { totalNodes: 3, totalEdges: 2 } }, { topDegrees: { a: 1 } }, { topNodes: [node("a")] }]) {
+      snapshots.set("current", invalid && { ...clean, ...invalid });
+      const page = await queryGraphIndex(kv, { limit: 2 });
+      expect(page).toMatchObject({ fromSnapshot: false, degrees: { a: 1, b: 1 } });
+      expect(page.edges.map(e => e.id)).toEqual(["ab"]);
+    }
+    snapshots.set("current", clean);
+    await kv.set(KV.graphEdges, "ab", edge("ab", "a", "c"));
+    const updated = await queryGraphIndex(kv, { limit: 2 });
+    expect(updated.fromSnapshot).toBe(false);
+    expect(updated.edges[0]?.targetNodeId).toBe("c");
+    expect(updated.degrees).toEqual({ a: 1, c: 1 });
+  });
+
+  it("keeps superseded edges out of snapshot degrees and indexed degrees", async () => {
+    const { kv } = await setup();
+    await persistGraphRecords(kv, [node("a"), node("b"), node("c")], [
+      edge("ab", "a", "b"), edge("ac", "a", "c", { isLatest: false }),
+    ]);
+    for (const overview of [true, false]) {
+      const page = await queryGraphIndex(kv, { overview });
+      expect(page).toMatchObject({ fromSnapshot: overview, totalEdges: 1, degrees: { a: 1, b: 1, c: 0 } });
+      expect(page.edges.map(e => e.id)).toEqual(["ab"]);
+    }
+  });
+
+  it("rejects the ranked preview if the index changes while reading it", async () => {
+    const { kv, intercept } = await setup();
+    await persistGraphRecords(kv, [node("a"), node("b")], [edge("ab", "a", "b")]);
+    intercept(async (id, payload) => {
+      if (id === "state::get" && payload.scope === KV.graphSnapshot) {
+        intercept();
+        await kv.set(KV.graphNodes, "a", node("a", "changed"));
+      }
+    });
+    expect(await queryGraphIndex(kv, {})).toMatchObject({ nodes: [], truncated: true, warning: expect.stringContaining("changed") });
+  });
+
   it("previews stored relations with both endpoints when a node page misses them", async () => {
     const { kv, calls } = await setup();
     for (const id of ["left", "right", "isolated-one", "isolated-two"]) await kv.set(KV.graphNodes, id, node(id));
@@ -53,13 +129,15 @@ describe("bounded graph query surfaces", () => {
       edge("stale-endpoint", "left", "stale"),
       edge("self", "isolated-one", "isolated-one"),
     ]) await kv.set(KV.graphEdges, row.id, row);
-    const browse = await queryGraphIndex(kv, { limit: 2 });
+    const browse = await queryGraphIndex(kv, { limit: 2, overview: false });
     expect(browse.nodes.map(row => row.id).sort()).toEqual(["isolated-one", "isolated-two"]);
     expect(browse.edges.map(row => row.id)).toEqual(["self"]);
     calls.length = 0;
     const overview = await queryGraphIndex(kv, { overview: true, limit: 2 });
     expect(overview.nodes.map(row => row.id).sort()).toEqual(["left", "right"]);
     expect(overview.edges.map(row => row.id)).toEqual(["live"]);
+    expect(overview.degrees).toEqual({ left: 1, right: 1 });
+    expect(browse.degrees).toEqual({ "isolated-one": 0, "isolated-two": 0 });
     expect(overview).toMatchObject({ totalNodes: browse.totalNodes, totalEdges: browse.totalEdges, truncated: true });
     expect(calls.some(call => call.id === "state::list")).toBe(false);
 

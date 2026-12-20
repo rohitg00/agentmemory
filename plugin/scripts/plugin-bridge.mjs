@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 //#region src/version.ts
-const VERSION = "0.9.35";
+const VERSION = "0.9.38";
 //#endregion
 //#region src/secret-store.ts
 const SECRET_KEY = "AGENTMEMORY_SECRET";
@@ -86,7 +86,8 @@ function isLoopbackUrl(url) {
 }
 function secretTransportAllowed(url) {
 	try {
-		return new URL(url).protocol === "https:" || isLoopbackUrl(url);
+		const parsed = new URL(url);
+		return !parsed.username && !parsed.password && (parsed.protocol === "https:" || parsed.protocol === "http:" && isLoopbackUrl(url));
 	} catch {
 		return false;
 	}
@@ -97,16 +98,14 @@ var InsecureSecretTransportError = class extends Error {
 		try {
 			target = new URL(url).origin;
 		} catch {}
-		super(`Refusing to send AGENTMEMORY_SECRET over plain HTTP to ${target}. Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address (for example an SSH tunnel to http://localhost:3111).`);
+		super(`Refusing to send memory data or credentials over plain HTTP to ${target}. Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address (for example an SSH tunnel to http://localhost:3111).`);
 		this.name = "InsecureSecretTransportError";
 	}
 };
 function resolveClientSecret(baseUrl, env = process.env) {
+	if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
 	const fromEnv = usable(env[SECRET_KEY]);
-	if (fromEnv) {
-		if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
-		return fromEnv;
-	}
+	if (fromEnv) return fromEnv;
 	if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
 	if (!isLoopbackUrl(baseUrl)) return "";
 	return readEnvFileSecret() || readStoredSecret(env);
@@ -464,7 +463,7 @@ function createPluginBridge() {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) try {
 	createStdioTransport(createPluginBridge()).start();
 } catch {
-	process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL; authenticated non-loopback URLs require HTTPS.\n");
+	process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL; non-loopback URLs require HTTPS.\n");
 	process.exitCode = 1;
 }
 //#endregion

@@ -6,7 +6,7 @@ import { SearchIndex } from "../state/search-index.js";
 import { lessonToObservation } from "../state/memory-utils.js";
 import { auditQueryDetails, recordAudit } from "./audit.js";
 import { deleteFacetsForTargets } from "./facets.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 
 // Dedicated BM25 index for lessons, with the full records cached
 // alongside it. Recall previously listed every lesson from KV and
@@ -58,6 +58,33 @@ export function lessonLockKey(id: string): string {
   return `mem:lesson:${id}`;
 }
 
+// Replay and direct saves keep distinct ID prefixes. Lock both generations so
+// deletion or reinforcement cannot race a lookup of an existing content-only ID.
+export function withProjectLesson<T>(
+  kv: StateKV,
+  source: "direct" | { replaySessionId: string },
+  project: string | undefined,
+  content: string,
+  write: (id: string, existing: Lesson | null) => Promise<T>,
+): Promise<T | null> {
+  const replay = source !== "direct";
+  const prefix = replay ? "lesson" : "lsn";
+  const normalized = content.trim().toLowerCase();
+  const scopedId = fingerprintId(`${prefix}_v1`, JSON.stringify([project, normalized]));
+  const legacyId = fingerprintId(prefix, normalized);
+  return withKeyedLocks([lessonLockKey(scopedId), lessonLockKey(legacyId)], async () => {
+    const scoped = await kv.get<Lesson>(KV.lessons, scopedId);
+    if (scoped && (scoped.project || undefined) !== project) return null;
+    const legacy = !scoped || replay ? await kv.get<Lesson>(KV.lessons, legacyId) : null;
+    // Older imports used the transcript's project even when the stored session
+    // had another project. Its deletion follows that session across the mismatch.
+    if (replay && legacy?.deleted && legacy.sourceIds?.includes(source.replaySessionId)) return null;
+    if (scoped) return write(scopedId, scoped);
+    if (legacy && (legacy.project || undefined) === project) return write(legacyId, legacy);
+    return write(scopedId, null);
+  });
+}
+
 export function reinforceLesson(lesson: Lesson): void {
   const now = new Date().toISOString();
   lesson.reinforcements++;
@@ -85,12 +112,10 @@ export function normalizeLessonSourceIds(value: unknown): string[] | null {
   return ids;
 }
 
-function mergeSourceIds(existing: string[] | undefined, incoming: string[] | undefined): string[] {
-  const merged = [...(existing || [])];
-  for (const id of incoming || []) {
-    if (!merged.includes(id)) merged.push(id);
-  }
-  return merged.slice(-LESSON_SOURCE_IDS_MAX);
+function mergeSourceIds(existing: string[] | undefined, incoming: string[]): string[] {
+  // Keep the whole accepted batch so its immediate retry remains a no-op at capacity.
+  const older = (existing ?? []).filter((id) => !incoming.includes(id));
+  return [...older, ...incoming].slice(-LESSON_SOURCE_IDS_MAX);
 }
 
 interface DecayEvent {
@@ -146,19 +171,28 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
         return { success: false, error: "content is required" };
       }
 
-      const fp = fingerprintId("lsn", data.content.trim().toLowerCase());
-      return withKeyedLock(lessonLockKey(fp), async () => {
-        const existing = await kv.get<Lesson>(KV.lessons, fp);
+      const sourceIds = normalizeLessonSourceIds(data.sourceIds);
+      if (!sourceIds) return { success: false, error: "invalid lesson sourceIds" };
+      const project = data.project || undefined;
+      const context = typeof data.context === "string" ? data.context.trim() : "";
+      const result = await withProjectLesson(kv, "direct", project, data.content, async (id, existing) => {
+        const repeated = sourceIds.length > 0 &&
+          sourceIds.every((id) => existing?.sourceIds?.includes(id));
+        if (existing?.deleted && repeated) {
+          return { success: true, action: "unchanged", deleted: true };
+        }
 
         if (existing && !existing.deleted) {
-          reinforceLesson(existing);
-          let indexedTextChanged = false;
-          if (data.context && !existing.context) {
-            existing.context = data.context;
-            indexedTextChanged = true;
+          const indexedTextChanged = !!context && !existing.context;
+          if (repeated && !indexedTextChanged) {
+            return { success: true, action: "unchanged", lesson: existing };
           }
-          if (data.sourceIds && data.sourceIds.length) {
-            existing.sourceIds = mergeSourceIds(existing.sourceIds, data.sourceIds);
+          if (indexedTextChanged) existing.context = context;
+          if (repeated) {
+            existing.updatedAt = new Date().toISOString();
+          } else {
+            reinforceLesson(existing);
+            if (sourceIds.length) existing.sourceIds = mergeSourceIds(existing.sourceIds, sourceIds);
           }
           await kv.set(KV.lessons, existing.id, existing);
           lessonRecords.set(existing.id, existing);
@@ -169,14 +203,14 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
           noteLessonMutation();
 
           try {
-            await recordAudit(kv, "lesson_strengthen", "mem::lesson-save", [
+            await recordAudit(kv, repeated ? "lesson_save" : "lesson_strengthen", "mem::lesson-save", [
               existing.id,
             ]);
           } catch {}
 
           return {
             success: true,
-            action: "strengthened",
+            action: repeated ? "updated" : "strengthened",
             lesson: existing,
           };
         }
@@ -190,14 +224,14 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
 
         const now = new Date().toISOString();
         const lesson: Lesson = {
-          id: fp,
+          id,
           content: data.content.trim(),
-          context: data.context?.trim() || "",
+          context,
           confidence,
           reinforcements: 0,
           source: data.source || "manual",
-          sourceIds: data.sourceIds || [],
-          project: data.project,
+          sourceIds,
+          project,
           tags: data.tags || [],
           createdAt: now,
           updatedAt: now,
@@ -215,6 +249,7 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
 
         return { success: true, action: "created", lesson };
       });
+      return result ?? { success: false, error: "lesson ID belongs to a different project" };
     },
   );
 

@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createAgentMemoryAdapter } from "./adapters/agentmemory.js";
+import { evidenceMode, evidenceReceipt } from "./adapters/evidence-local.js";
 import { WorkspaceAdapter, workspaceMode, workspaceReceipt } from "./adapters/workspace.js";
 import { fingerprint, repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
@@ -31,7 +32,8 @@ export function parseDolphinArgs(args: string[]) {
   } });
   const k = Number(values.k);
   if (!Number.isInteger(k) || k < 1 || k > 100) throw new Error("--k must be an integer from 1 to 100");
-  const mode = workspaceMode(values.adapter);
+  const mode: "evidence" | "evidence-local" | ReturnType<typeof workspaceMode> = values.adapter === "evidence" || values.adapter === "evidence-local"
+    ? values.adapter : workspaceMode(values.adapter);
   const retrievalOnly = values["retrieval-only"];
   if (values.smoke && retrievalOnly) throw new Error("Choose either --smoke or --retrieval-only");
   return { smoke: values.smoke, k, out: values.out, ...(mode && { mode }), ...(retrievalOnly && { retrievalOnly }) };
@@ -134,24 +136,28 @@ async function run(args: string[]) {
   const startedAt = new Date().toISOString();
   const release = ensureRelease();
   const python = ensurePython(release.path);
-  ensureEngine();
-  execFileSync("npm", ["run", "build"], { cwd: repositoryRoot, stdio: "inherit" });
+  const inProcess = mode === "evidence" || mode === "evidence-local";
+  if (!inProcess) {
+    ensureEngine();
+    execFileSync("npm", ["run", "build"], { cwd: repositoryRoot, stdio: "inherit" });
+  }
   const invocationArgs = process.env.npm_lifecycle_event === "eval:dolphinbench:smoke" ? args.slice(1) : args;
   mkdirSync(dirname(directory), { recursive: true });
   mkdirSync(directory);
   const command = commandText(args, invocationArgs);
-  const source = fingerprint(true);
+  const source = fingerprint(!inProcess);
   const planned = smoke ? 1 : MAX_PUBLISHED_TESTS;
   const selection = smoke ? { persona: PERSONA, historyMessages: SMOKE_MESSAGES, testId: SMOKE_TEST } : "all";
   const controller = new AbortController();
   const start = () => startSandbox(controller.signal);
-  const agentmemoryAdapter: Adapter = mode ? new WorkspaceAdapter(mode, start) : createAgentMemoryAdapter(start);
+  const agentmemoryAdapter: Adapter = inProcess ? evidenceMode(mode)!
+    : mode ? new WorkspaceAdapter(mode, start) : createAgentMemoryAdapter(start);
   const manifest = { benchmark: "DolphinBench", startedAt, command, source, dataset: release.dataset, smoke, selection,
     ...(retrievalOnly && { scope: "retrieval-only" }),
     model: retrievalOnly ? null : { answer, judge: smoke ? null : JUDGE, judgeReasoning: smoke ? null : "medium", endpoint: origin },
     runtime: { python: execFileSync(python, ["--version"], { encoding: "utf8" }).trim(),
       pythonPackages: execFileSync(python, ["-m", "pip", "freeze", "--all"], { encoding: "utf8" }).trim().split("\n") },
-    runner: { adapter: agentmemoryAdapter.name, ...workspaceReceipt(agentmemoryAdapter), k, maxAgentTurns: 12 }, planned };
+    runner: { adapter: agentmemoryAdapter.name, ...workspaceReceipt(agentmemoryAdapter), ...evidenceReceipt(agentmemoryAdapter), k, maxAgentTurns: 12 }, planned };
   writeFileSync(join(directory, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   const receiptsPath = join(directory, "receipts.ndjson");
   writeFileSync(receiptsPath, "");
@@ -178,7 +184,11 @@ async function run(args: string[]) {
         if (active) await agentmemoryAdapter.teardown?.(active.state);
         active = undefined;
         const start = performance.now();
-        const state = await agentmemoryAdapter.init(message.history);
+        // Each released history entry is a dated user message. Keep worker receipts unchanged.
+        const sessions = inProcess ? message.history.map(session => ({
+          ...session, turns: [{ role: "user", content: session.content }],
+        })) : message.history;
+        const state = await agentmemoryAdapter.init(sessions);
         active = { persona: message.persona, state, corpus: new Map(message.history.map((s) => [s.id, s])) };
         child.stdin.write(JSON.stringify({ durationMs: performance.now() - start, sessions: active.corpus.size }) + "\n");
       } else if (message.action === "retrieve" && active?.persona === message.persona) {

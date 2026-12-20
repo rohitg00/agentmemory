@@ -107,7 +107,9 @@ export function isLoopbackUrl(url: string): boolean {
 
 export function secretTransportAllowed(url: string): boolean {
   try {
-    return new URL(url).protocol === "https:" || isLoopbackUrl(url);
+    const parsed = new URL(url);
+    return !parsed.username && !parsed.password &&
+      (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopbackUrl(url)));
   } catch {
     return false;
   }
@@ -120,7 +122,7 @@ export class InsecureSecretTransportError extends Error {
       target = new URL(url).origin;
     } catch {}
     super(
-      `Refusing to send AGENTMEMORY_SECRET over plain HTTP to ${target}. ` +
+      `Refusing to send memory data or credentials over plain HTTP to ${target}. ` +
         "Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address " +
         "(for example an SSH tunnel to http://localhost:3111).",
     );
@@ -128,15 +130,33 @@ export class InsecureSecretTransportError extends Error {
   }
 }
 
+function localEndpoint(url: string | undefined): string {
+  if (!url || !isLoopbackUrl(url)) return "";
+  // IPv4 and IPv6 loopback listeners can serve different daemons on the same port.
+  return new URL(url).href.replace(/\/+$/, "");
+}
+
+export function cliClientEnv(baseUrl: string, shellEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const target = localEndpoint(baseUrl);
+  if (!target) return process.env;
+  const fileUrl = readEnvFileValue("AGENTMEMORY_URL");
+  if (![process.env.AGENTMEMORY_URL, fileUrl].some(url => url && localEndpoint(url) !== target)) return process.env;
+
+  // Keep each credential paired with its URL when a local override changes the destination.
+  let secret = localEndpoint(shellEnv.AGENTMEMORY_URL) === target ? usable(shellEnv[SECRET_KEY]) : "";
+  if (!secret && process.env.AGENTMEMORY_CREDENTIAL_MODE !== "explicit") {
+    secret = (localEndpoint(fileUrl) === target && readEnvFileSecret()) || readStoredSecret();
+  }
+  return { AGENTMEMORY_CREDENTIAL_MODE: "explicit", [SECRET_KEY]: secret };
+}
+
 export function resolveClientSecret(
   baseUrl: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
+  if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
   const fromEnv = usable(env[SECRET_KEY]);
-  if (fromEnv) {
-    if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
-    return fromEnv;
-  }
+  if (fromEnv) return fromEnv;
   if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
   if (!isLoopbackUrl(baseUrl)) return "";
   return readEnvFileSecret() || readStoredSecret(env);

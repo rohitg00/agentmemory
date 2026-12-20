@@ -1,6 +1,6 @@
 {
   "name": "agentmemory",
-  "version": "0.9.35",
+  "version": "0.9.38",
   "type": "module",
   "openclaw": {
     "extensions": [
@@ -29,6 +29,7 @@
   ],
   "files": [
     "plugin.mjs",
+    "assets/icon.png",
     "openclaw.plugin.json",
     "plugin.yaml",
     "README.md",

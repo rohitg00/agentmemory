@@ -67,6 +67,7 @@ export async function searchDemo(
   const limit = sessions ? 20 : 5;
   try {
     const res = await doFetch(url, {
+      redirect: "error",
       method: "POST",
       headers: { "Content-Type": "application/json", ...(deps.headers?.(url) ?? {}) },
       body: JSON.stringify(scope.project ? { query, limit, project: scope.project } : { query, limit }),
@@ -118,6 +119,7 @@ export async function readDemoStatus(base: string, deps: DemoHttpDeps = {}): Pro
   const url = `${base}/agentmemory/status`;
   try {
     const res = await doFetch(url, {
+      redirect: "error",
       headers: { Accept: "application/json", ...(deps.headers?.(url) ?? {}) },
       signal: AbortSignal.timeout(8_000),
     });

@@ -60,6 +60,7 @@ function mockKV() {
 function mockSdk() {
   return {
     trigger: async () => ({ workers: [] }),
+    getConnectionState: vi.fn(() => "connected"),
   };
 }
 
@@ -75,6 +76,29 @@ async function waitForSnapshot(
 }
 
 describe("registerHealthMonitor producer wiring", () => {
+  it("reads the current connection state on every health snapshot", async () => {
+    vi.useFakeTimers();
+    const sdk = mockSdk();
+    const kv = mockKV();
+    sdk.getConnectionState.mockReturnValueOnce("reconnecting").mockReturnValueOnce("disconnected");
+    const { stop } = registerHealthMonitor(sdk as never, kv as never);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await kv.get(KV.health, "latest")).toMatchObject({
+        connectionState: "reconnecting", alerts: expect.arrayContaining(["connection_reconnecting"]),
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await kv.get(KV.health, "latest")).toMatchObject({
+        connectionState: "disconnected", status: "critical",
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await kv.get(KV.health, "latest")).toMatchObject({ connectionState: "connected" });
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("persists a machine-relative cpu.percent with the divisor it used", async () => {
     const cpuUsageSpy = vi
       .spyOn(process, "cpuUsage")

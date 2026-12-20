@@ -14,7 +14,7 @@ import { getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
-import { getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
+import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { safeAudit } from "./audit.js";
 import { getAgentId } from "../config.js";
@@ -26,6 +26,7 @@ import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
+import { givenTitle, nextFirstPrompt, titleFromPrompt } from "./session-title.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -123,6 +124,25 @@ export function extractImage(d: unknown): string | undefined {
   return undefined;
 }
 
+async function indexCapture(obs: CompressedObservation): Promise<void> {
+  const vectors = getVectorIndex();
+  if (vectors?.captureVectors?.restore(vectors, obs, getEmbeddingProvider())) {
+    scheduleIndexSave();
+    return;
+  }
+  const receipts = vectors?.captureVectors;
+  await vectorIndexAddGuarded(
+    obs.id, obs.sessionId, observationEmbedText(obs),
+    { kind: "synthetic", logId: obs.id },
+    vectors && receipts ? async (embedding, isCurrent) => {
+      if (!isCurrent()) return false;
+      vectors.add(obs.id, obs.sessionId, embedding);
+      await receipts.save(obs, getEmbeddingProvider(), embedding);
+      return true;
+    } : undefined,
+  );
+}
+
 export async function restoreIndexEntries(obs: CompressedObservation): Promise<void> {
   if (typeof obs.title !== "string" || !obs.sessionId) return;
   const search = getSearchIndex();
@@ -132,10 +152,7 @@ export async function restoreIndexEntries(obs: CompressedObservation): Promise<v
   }
   const vectors = getVectorIndex();
   if (vectors && !vectors.has(obs.id)) {
-    await vectorIndexAddGuarded(obs.id, obs.sessionId, observationEmbedText(obs), {
-      kind: "synthetic",
-      logId: obs.id,
-    });
+    await indexCapture(obs);
   }
 }
 
@@ -268,6 +285,10 @@ export function registerObserveFunction(
       const pendingImageData = extractedImage;
       const submittedPrompt =
         payload.hookType === "prompt_submit" && typeof raw.userPrompt === "string" ? raw.userPrompt : undefined;
+      // OpenCode sends the title it gave the session in an event of its own.
+      const agentTitle = (payload.hookType as string) === "session_updated"
+        ? givenTitle((sanitizedRaw as { title?: unknown } | null)?.title)
+        : undefined;
       const backfillPrompt = submittedPrompt && isBackfillPrompt(payload.data) ? submittedPrompt : undefined;
       const livePrompt = submittedPrompt && !backfillPrompt ? submittedPrompt : undefined;
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
@@ -293,12 +314,7 @@ export function registerObserveFunction(
         // undefined). Env AGENT_ID only fires when no session row
         // exists yet — otherwise an unscoped session would get
         // retroactively scoped by a later AGENT_ID export.
-        const existingSession = await kv.get<{
-          agentId?: string;
-          observationCount?: number;
-          firstPrompt?: string;
-          status?: Session["status"];
-        }>(KV.sessions, payload.sessionId);
+        const existingSession = await kv.get<Partial<Session>>(KV.sessions, payload.sessionId);
         const inheritedAgentId = existingSession
           ? existingSession.agentId
           : getAgentId();
@@ -443,15 +459,15 @@ export function registerObserveFunction(
             updates.push({ type: "set", path: "status", value: "active" });
             updates.push({ type: "remove", path: "endedAt" });
           }
-          if (!session.firstPrompt && typeof raw.userPrompt === "string") {
-            const trimmed = raw.userPrompt.replace(/\s+/g, " ").trim();
-            if (trimmed.length > 0) {
-              updates.push({
-                type: "set",
-                path: "firstPrompt",
-                value: trimmed.slice(0, 200),
-              });
+          if (agentTitle) {
+            updates.push({ type: "set", path: "title", value: agentTitle }, { type: "remove", path: "titleAt" });
+          } else if (submittedPrompt) {
+            const named = titleFromPrompt(session, submittedPrompt, raw.timestamp);
+            if (named) {
+              updates.push({ type: "set", path: "title", value: named.title }, { type: "set", path: "titleAt", value: named.titleAt });
             }
+            const firstPrompt = nextFirstPrompt(session.firstPrompt, submittedPrompt);
+            if (firstPrompt) updates.push({ type: "set", path: "firstPrompt", value: firstPrompt });
           }
           await kv.update(KV.sessions, payload.sessionId, updates);
         } else if (
@@ -468,10 +484,8 @@ export function registerObserveFunction(
           // the observation payload — but only when project + cwd are
           // present (HookPayload contract). Older test payloads without
           // those fields keep their original no-op behaviour.
-          const trimmedPrompt =
-            typeof raw.userPrompt === "string"
-              ? raw.userPrompt.replace(/\s+/g, " ").trim().slice(0, 200)
-              : undefined;
+          const firstPrompt = submittedPrompt ? nextFirstPrompt(undefined, submittedPrompt) : undefined;
+          const named = submittedPrompt ? titleFromPrompt({}, submittedPrompt, raw.timestamp) : null;
           const ts = new Date().toISOString();
           const startedAt = payload.timestamp ?? ts;
           await kv.set(KV.sessions, payload.sessionId, {
@@ -483,9 +497,8 @@ export function registerObserveFunction(
             status: "active",
             observationCount: 1,
             ...(inheritedAgentId ? { agentId: inheritedAgentId } : {}),
-            ...(trimmedPrompt && trimmedPrompt.length > 0
-              ? { firstPrompt: trimmedPrompt }
-              : {}),
+            ...(agentTitle ? { title: agentTitle } : named),
+            ...(firstPrompt ? { firstPrompt } : {}),
           });
           await addSessionToProjectIndex(kv, payload.project, {
             id: payload.sessionId,
@@ -501,12 +514,7 @@ export function registerObserveFunction(
 
         getSearchIndex().add(synthetic);
         scheduleIndexSave();
-        await vectorIndexAddGuarded(
-          synthetic.id,
-          synthetic.sessionId,
-          observationEmbedText(synthetic),
-          { kind: "synthetic", logId: synthetic.id },
-        );
+        await indexCapture(synthetic);
         emitLiveEvent({
           id: `compressed-${obsId}`,
           type: "compressed_observation",

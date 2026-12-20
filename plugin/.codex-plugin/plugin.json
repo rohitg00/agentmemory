@@ -1,7 +1,7 @@
 {
   "name": "agentmemory",
-  "version": "0.9.35",
-  "description": "Local persistent memory for coding agents. Recall decisions, resume sessions, learn from corrections, and manage memory through 54 MCP tools and 17 skills. Optional capture through 6 Codex hooks.",
+  "version": "0.9.38",
+  "description": "Local persistent memory for coding agents. Recall decisions, resume sessions, learn from corrections, and manage memory with 18 skills and the tools enabled on your daemon. Optional capture through 6 Codex hooks.",
   "author": {
     "name": "Rohit Ghumare",
     "url": "https://github.com/rohitg00"

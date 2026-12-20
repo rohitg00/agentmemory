@@ -12,6 +12,7 @@ import {
   isConsolidationEnabled,
 } from "../config.js";
 import { logger } from "../logger.js";
+import { nameSession } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs } from "../functions/summary-state.js";
 import { noteMemoryChange, noteSessionChange } from "../state/viewer-counts.js";
 
@@ -74,6 +75,12 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       if (compressed.length > 0) {
         fireVoid("mem::graph-extract", { observations: compressed });
       }
+      await nameSession(kv, data.sessionId).catch((err) => {
+        logger.warn("Naming the session failed", {
+          sessionId: data.sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
     } catch (err) {
       logger.warn("graph-extract trigger failed", {
         sessionId: data.sessionId,

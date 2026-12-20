@@ -176,7 +176,7 @@ describe("MCP proxy credential origins", () => {
   });
 
   it("does not reuse a cached local fallback after forced proxy mode is enabled", async () => {
-    const fetchMock = vi.fn(async () => new Response("unavailable", { status: 503 }));
+    const fetchMock = vi.fn(async () => { throw new TypeError("ECONNREFUSED"); });
     vi.stubGlobal("fetch", fetchMock);
     expect((await resolveHandle()).mode).toBe("local");
     vi.stubEnv("AGENTMEMORY_FORCE_PROXY", "true");
