@@ -60,8 +60,16 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
     return 1;
   }
 
+  let status: { requestedAt: number; response: Promise<unknown> } | undefined;
+  const readStatus = () => {
+    status = { requestedAt: Date.now(), response: serverCapture(options.base, options.secret) };
+    return status.response;
+  };
+  const currentStatus = () => status?.response ?? readStatus();
+
   const drainDir = (target?: string, scoped = false): Promise<DrainResult> =>
     drainSpool(spoolUrl, async (record: SpoolRecord) => {
+      status = undefined;
       const res = await fetch(`${options.base}/agentmemory/observe`, {
         redirect: "error",
         method: "POST",
@@ -82,7 +90,10 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
     }, {
       dir: target, policy, replayRetained: from >= 0,
       recovery: { url: options.base, dir: scoped ? target : dir },
-      readCaptureStatus: scoped || from >= 0 ? () => serverCapture(options.base, options.secret) : undefined,
+      // A shared port can identify several daemons. Only confirm copies from this boot.
+      ...(scoped || from >= 0
+        ? { readCaptureStatus: readStatus }
+        : { readCaptureStatus: currentStatus, releaseOnlyThrough: status?.requestedAt ?? Date.now() }),
     });
 
   const earlier: Array<{ drain?: DrainResult; spool: SpoolSummary }> = [];
@@ -103,7 +114,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   if (scoped.length) output["endpointSpools"] = scoped;
   output["spool"] = spoolSummary(spoolUrl, { dir });
   if (earlier.length > 0) output["earlierSpools"] = earlier;
-  output["server"] = await serverCapture(options.base, options.secret);
+  output["server"] = await currentStatus();
 
   if (json) {
     log(JSON.stringify(output, null, 2));

@@ -489,14 +489,12 @@ function heldBytes(paths: SpoolPaths): number {
 function evictSent(paths: SpoolPaths, need: number, maxRecordBytes: number): void {
   const files: string[] = [];
   for (const seg of listSent(paths).sort((a, b) => a.dueAt - b.dueAt)) {
-    // Only reconcileSent can confirm that an oversized copy survived its checkpoint.
-    if (seg.bytes > maxRecordBytes) {
-      try {
-        const lines = readFileSync(seg.file, "utf-8").split("\n");
-        if (lines.some(line => Buffer.byteLength(line) + 1 > maxRecordBytes)) continue;
-      } catch {
-        continue;
-      }
+    // A later writer can have a larger limit. Only a matching boot can release a held copy.
+    try {
+      const lines = readFileSync(seg.file, "utf-8").split("\n");
+      if (lines.some(line => line && (Buffer.byteLength(line) + 1 > maxRecordBytes || JSON.parse(line).reason === "held"))) continue;
+    } catch {
+      continue;
     }
     files.push(seg.file);
     need -= seg.bytes;
@@ -522,18 +520,22 @@ export function parseSentMark(body: unknown): SentMark | null {
 export type RetainOutcome = "retained" | "skipped" | "failed";
 
 // Retry counts, old boot IDs and delivery errors are not part of a new recovery copy.
-function recoveryCopy(eventId: string, body: Record<string, unknown>, now: number, maxRecordBytes: number, imageFallback?: typeof withoutImage) {
+function recoveryCopy(
+  eventId: string, body: Record<string, unknown>, now: number, maxRecordBytes: number,
+  mode: "live" | "replay" | "held",
+) {
   const record: SpoolRecord = {
     v: 1,
     eventId,
     spooledAt: new Date(now).toISOString(),
-    reason: "sent",
+    // Keep the marker the same width as "sent" so an exact-fit replacement still fits.
+    reason: mode === "held" ? "held" : "sent",
     attempts: 0,
     body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true }),
   };
   let compact = JSON.stringify(record) + "\n";
-  if (imageFallback && Buffer.byteLength(compact) > maxRecordBytes) {
-    record.body = imageFallback(record.body);
+  if (mode === "live" && Buffer.byteLength(compact) > maxRecordBytes) {
+    record.body = withoutImage(record.body);
     compact = JSON.stringify(record) + "\n";
   }
   return Buffer.byteLength(compact) <= maxRecordBytes ? { record, compact } : null;
@@ -586,7 +588,7 @@ export function retainSentOutcome(
   if (!policy.enabled || !BOOT_ID_RE.test(mark.bootId)) return "skipped";
   const now = options.now ?? Date.now();
   try {
-    const copy = recoveryCopy(eventId, body, now, policy.maxRecordBytes, withoutImage);
+    const copy = recoveryCopy(eventId, body, now, policy.maxRecordBytes, "live");
     return copy ? saveRecoveryCopy(spoolPaths(url, options.dir), copy, mark, policy, now) : "skipped";
   } catch {
     return "failed";
@@ -606,7 +608,7 @@ export function retainSent(
 export function reconcileSent(
   url: string,
   bootId: string | null,
-  options: { policy?: SpoolPolicy; dir?: string; now?: number } = {},
+  options: { policy?: SpoolPolicy; dir?: string; now?: number; releaseOnly?: boolean } = {},
 ): SentReconcile {
   const result: SentReconcile = { released: 0, requeued: 0 };
   const policy = options.policy ?? spoolPolicy();
@@ -622,6 +624,7 @@ export function reconcileSent(
       } catch {}
       continue;
     }
+    if (options.releaseOnly) continue;
     const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${now}-${result.requeued}.jsonl`);
     try {
       renameSync(seg.file, target);
@@ -716,6 +719,7 @@ export async function drainSpool(
     replayRetained?: boolean;
     recovery?: { url: string; dir?: string };
     readCaptureStatus?: () => Promise<unknown>;
+    releaseOnlyThrough?: number;
   } = {},
 ): Promise<DrainResult> {
   const policy = options.policy ?? spoolPolicy();
@@ -738,7 +742,11 @@ export async function drainSpool(
       const status = await options.readCaptureStatus?.() as { capture?: { durability?: unknown } } | undefined;
       if (!ownsDrain()) return { ...result, skipped: "locked" };
       const mark = parseSentMark(status?.capture?.durability);
-      if (mark || options.replayRetained) reconcileSent(url, mark?.bootId ?? null, { dir: paths.dir, policy });
+      if (mark || options.replayRetained) {
+        reconcileSent(url, mark?.bootId ?? null, {
+          dir: paths.dir, policy, now: options.releaseOnlyThrough, releaseOnly: options.releaseOnlyThrough !== undefined,
+        });
+      }
     }
     // On older servers without boot status, don't replay the migrated prefix ahead of unsent records.
     const files = claimFiles(paths, sameFile && options.replayRetained);
@@ -785,7 +793,8 @@ export async function drainSpool(
         if (!sameFile) limit = Math.min(limit, policy.maxBytes - heldBytes(target));
         else if (migrating) limit = Math.min(limit, replacement.bytes);
         else limit = Math.max(limit, replacement.bytes);
-        const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit);
+        const hold = rec.reason === "held" || (sameFile && bytes > policy.maxRecordBytes);
+        const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit, hold ? "held" : "replay");
         if (policy.enabled && !copy) {
           outcome = "deferred";
         } else {

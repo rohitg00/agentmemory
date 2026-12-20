@@ -441,6 +441,29 @@ describe("capture spool retention until durable", () => {
     }
   });
 
+  it("protects an oversized recovery copy when an offline writer restores the larger limit", async () => {
+    const large = { ...policy, maxBytes: 512 * 1024, maxRecordBytes: 128 * 1024 };
+    const image = "i".repeat(70 * 1024);
+    const mark = { bootId: BOOT_A, durableAfterMs: 60_000 };
+    appendSpool(URL, "image", body("image", { image_data: image }), "unreachable", { dir, policy: large });
+    await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy });
+
+    const append = (id: string, kb: number) =>
+      appendSpool(URL, id, body(id, { pad: "x".repeat(kb * 1024) }), "offline", { dir, policy: large });
+    for (let i = 0; i < 4; i++) expect(append(`pending-${i}`, 100).spooled).toBe(true);
+    expect(append("pressure", 60)).toEqual({ spooled: false, dropped: "full" });
+    expect(reconcileSent(URL, BOOT_B, { dir, policy: large }).requeued).toBe(1);
+    const replayed: SpoolRecord[] = [];
+    await drainSpool(URL, async rec => {
+      replayed.push(rec);
+      return { outcome: "delivered", mark: { ...mark, bootId: BOOT_B } };
+    }, { dir, policy: large, maxRecords: 1 });
+    expect(replayed).toMatchObject([{ eventId: "image", body: { data: { image_data: image } } }]);
+    expect(append("pressure", 60)).toEqual({ spooled: false, dropped: "full" });
+    expect(reconcileSent(URL, BOOT_B, { dir, policy: large, now: Date.now() + 62_000 }).released).toBe(1);
+    expect(append("after-checkpoint", 60).spooled).toBe(true);
+  });
+
   it("does not evict a replacement while the drain still holds its original", async () => {
     for (const id of ["first", "second", "third"]) {
       appendSpool(URL, id, body(id, { pad: "x".repeat(13000) }), "timeout", { dir, policy });

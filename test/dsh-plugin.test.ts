@@ -184,6 +184,63 @@ describe("bundled DSH plugin", () => {
     expect(sent).toEqual([`${url}/agentmemory/observe`]);
   });
 
+  it("keeps both shared queues intact until a drain confirms the original boot", async () => {
+    const { runCaptureCommand } = await import("../src/cli/capture.js");
+    const dirs = [join(home, "spool"), join(home, "earlier")];
+    const mark = { bootId: "originalBoot", durableAfterMs: 60000 };
+    const now = Date.now();
+    for (const dir of dirs) {
+      expect(retainSent(url, "due", {}, mark, { dir, now: now - 62000 })).toBe(true);
+      expect(retainSent(url, "recent", {}, mark, { dir, now })).toBe(true);
+    }
+    const clock = vi.spyOn(Date, "now");
+    const check = async (args: string[], response: Response, retained: number) => {
+      requests.length = 0;
+      clock.mockReturnValue(now);
+      reply = async () => {
+        // A cached answer cannot prove the daemon survived a later deadline.
+        clock.mockReturnValue(now + 62000);
+        return response;
+      };
+      const log = vi.fn();
+      await runCaptureCommand({ base: url, args, dirs, secret: "local-test", log });
+      expect(requests.map(r => [r.path, r.headers.get("authorization")])).toEqual([["/capture", "Bearer local-test"]]);
+      const result = JSON.parse(log.mock.calls[0][0]);
+      const expected = { records: 0, retained };
+      expect(result.spool).toMatchObject(expected);
+      expect(result.earlierSpools[0].spool).toMatchObject(expected);
+      for (const dir of dirs) expect(spoolSummary(url, { dir })).toMatchObject(expected);
+    };
+    const drain = ["--drain", "--json"];
+    const status = { capture: { durability: mark } };
+    try {
+      await check(["--json"], Response.json(status), 2);
+      await check(drain, Response.json(status, { status: 401 }), 2);
+      await check(drain, Response.json({}), 2);
+      await check(drain, Response.json({ capture: { durability: { ...mark, bootId: "afterCrash" } } }), 2);
+      await check(drain, Response.json(status), 1);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("frees confirmed shared capacity before moving an earlier record and reports the updated server", async () => {
+    const { runCaptureCommand } = await import("../src/cli/capture.js");
+    const dirs = [join(home, "spool"), join(home, "earlier")];
+    const mark = { bootId: "originalBoot", durableAfterMs: 60000 };
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "524288");
+    expect(retainSent(url, "large", { pad: "x".repeat(70 * 1024) }, mark, { now: Date.now() - 62000 })).toBe(true);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    expect(appendSpool(url, "queued", {}, "offline", { dir: dirs[1] }).spooled).toBe(true);
+    reply = async path => path === "/capture"
+      ? Response.json({ capture: { durability: mark }, received: observations().length })
+      : Response.json(mark, { status: 201 });
+    const log = vi.fn();
+    await runCaptureCommand({ base: url, args: ["--drain", "--json"], dirs, log });
+    expect(requests.map(r => r.path)).toEqual(["/capture", "/observe", "/capture"]);
+    expect(JSON.parse(log.mock.calls[0][0]).server.received).toBe(1);
+    expect(spoolSummary(url)).toMatchObject({ records: 0, retained: 1 });
+    expect(spoolSummary(url, { dir: dirs[1] }).records).toBe(0);
+  });
+
   it.each(["Harness restart", "capture --drain"])("recovers acknowledged captures after a crash on %s without another observation", async mode => {
     const { runCaptureCommand } = await import("../src/cli/capture.js");
     const base = "https://memory.example.test/profile";
@@ -459,7 +516,6 @@ describe("bundled DSH plugin", () => {
       expect(fresh()).toEqual({ spooled: false, dropped: "full" });
       expect(spoolSummary(url, { dir })).toMatchObject({ records: 0, retained: 2, stats: { lastDropReason: "full" } });
       reply = online;
-      if (!dir) reconcileSent(url, mark.bootId);
       await drain();
       expect(fresh().spooled).toBe(true);
       expect(spoolSummary(url, { dir })).toMatchObject({ records: 1, retained: 0 });

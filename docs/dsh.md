@@ -43,6 +43,8 @@ End active sessions before switching daemons, then restart Harness. New captures
 
 If you lower `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES`, an existing capture can reuse its own space during replay. While the queue exceeds the new budget, Harness warns and drops new offline captures. The old recovery copy may be the only surviving record after a crash. Waiting offline cannot confirm that the daemon saved it.
 
-Reconnect to the original daemon and run `agentmemory capture --drain`. After the save interval, the same daemon can confirm the copy is safe to release. A restarted daemon receives the original event ID again for deduplication. If you need offline capacity before reconnecting, raise the limit and restart Harness.
+Reconnect to the original daemon and run `agentmemory capture --drain`. After the save interval, run the command again to release confirmed copies. For queues tied to a specific URL, you can also leave Harness running and connected through its next automatic drain. If the daemon restarts, those queues replay with the original event IDs for deduplication. Older shared queues release copies only when the original daemon confirms them.
+
+If you need offline capacity before reconnecting, raise the limit and restart Harness. Leave room for the protected copy and the new captures.
 
 Ask the agent to save a distinct test fact and recall it in a new session. With hooks enabled, also confirm the session and prompt appear in the AgentMemory viewer. Successful MCP calls alone do not verify automatic capture.
