@@ -16,7 +16,7 @@ import type {
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
-import { tryWithKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
+import { isKeyedLockHeld, tryWithKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import {
   GRAPH_EXTRACTION_SYSTEM,
   buildGraphExtractionPrompt,
@@ -1111,10 +1111,12 @@ let replacementOwners: {
   kv: StateKV;
   writes: Map<string, string>;
   markers: Map<string, Marker | null>;
+  live: Map<string, string>;
 } | undefined;
 
 function mirrorMarker(id: string, marker: Marker | null) {
   if (replacementOwners?.markers.has(id)) replacementOwners.markers.set(id, marker);
+  if (marker) replacementOwners?.live.delete(id);
 }
 
 // Observation-only imports need not have a session row. Either hint may
@@ -1138,8 +1140,9 @@ async function assertRestoreOwner(kv: StateKV, id: string, sessionId: string) {
 
 export async function validateRestoreOwners(
   kv: StateKV, buckets: Record<string, GraphInput[]>, skip = false,
-  graphRows: (GraphNode | GraphEdge)[] = [], replace = false,
+  graphRows: (GraphNode | GraphEdge)[] = [], retiredSessions?: ReadonlySet<string>,
 ) {
+  const replace = retiredSessions !== undefined;
   const seen = new Map<string, string>();
   const writes = new Map<string, string>();
   const collisions = new Set<string>();
@@ -1176,11 +1179,21 @@ export async function validateRestoreOwners(
   if (replace) {
     await withKeyedLock("graph:persist", async () => {
       const markers = new Map<string, Marker | null>();
+      const live = new Map<string, string>();
       for (const [id, sessionId] of writes) markers.set(id, await assertRestoreOwner(kv, id, sessionId));
       for (const id of cited) {
-        if (!markers.has(id)) markers.set(id, await kv.get<Marker>(KV.forgottenObservations, id));
+        if (markers.has(id)) continue;
+        const marker = await kv.get<Marker>(KV.forgottenObservations, id);
+        markers.set(id, marker);
+        // Replace deletes registered buckets only. A previous observation-only
+        // restore can survive even when this archive just cites the ID.
+        const owner = marker?.sessionId;
+        if (!owner || retiredSessions.has(owner)) continue;
+        if (!isKeyedLockHeld(`obs:${owner}`)) throw Error("Observation owner changed. Retry the import.");
+        const row = await kv.get<GraphInput>(KV.observations(owner), id);
+        if (row?.id === id && row.sessionId === owner) live.set(id, owner);
       }
-      replacementOwners = { kv, writes, markers };
+      replacementOwners = { kv, writes, markers, live };
     });
     return;
   }
@@ -1189,7 +1202,7 @@ export async function validateRestoreOwners(
 
 export async function trackGraphRestore(
   kv: StateKV, id: string, sessionId: string, restoringVersion?: string, journal?: ReadonlyMap<string, PendingForget>,
-  mergedRow?: GraphInput,
+  mergedRow?: GraphInput, writeObservation?: () => Promise<unknown>,
 ) {
   for (const pending of journal?.keys() ?? pendingGraphCleanup) {
     const intent = journal ? journal.get(pending) : await kv.get<PendingForget>(KV.pendingForget, pending);
@@ -1206,14 +1219,26 @@ export async function trackGraphRestore(
     await assertRestoreOwner(kv, id, sessionId);
   }
   // A merge may update provenance or ranking without changing either extractor's prompt.
-  if (graphWork.size) {
-    const prior = mergedRow && await kv.get<GraphInput>(KV.observations(sessionId), id);
-    if (!prior || !mergedRow || prior.id !== id || prior.sessionId !== sessionId || mergedRow.sessionId !== sessionId
-      || prior.timestamp !== mergedRow.timestamp || graphInputVersion(prior) !== graphInputVersion(mergedRow)) {
-      invalidateGraphWork(id);
-    }
-  }
+  const prior = graphWork.size && mergedRow ? await kv.get<GraphInput>(KV.observations(sessionId), id) : null;
+  const unchanged = (row?: GraphInput | null) => prior && row && prior.id === id && row.id === id
+    && prior.sessionId === sessionId && row.sessionId === sessionId && prior.timestamp === row.timestamp
+    && graphInputVersion(prior) === graphInputVersion(row);
+  const affected = unchanged(mergedRow) ? [] : [...graphWork];
   await kv.set(restoredOwners, id, { sessionId });
+  // The caller holds graph:persist. A failed write may have committed before
+  // losing its acknowledgement. Preserve work only for a confirmed unchanged row.
+  try {
+    await writeObservation?.();
+    if (journal && replacementOwners?.kv === kv) replacementOwners.live.set(id, sessionId);
+  } catch (error) {
+    if (affected.length && prior) {
+      const live = await kv.get<GraphInput>(KV.observations(sessionId), id).catch(() => null);
+      if (unchanged(live)) throw error;
+    }
+    for (const work of affected) work.add(id);
+    throw error;
+  }
+  for (const work of affected) work.add(id);
 }
 
 // A failed cleanup leaves old payloads in canonical rows. Match the writer's
@@ -1255,7 +1280,8 @@ export interface MeshGraphFilter {
 export async function filterGraphSources(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], invalid = new Set<string>(),
   modelStart = { nodes: Infinity, edges: Infinity }, inputs: GraphInput[] = [],
-  { allowEmpty = false, freshGeneration = false, journal, mesh }: {
+  { allowEmpty = false, freshGeneration = false, journal, mesh, retryOnPending = false }: {
+    retryOnPending?: boolean;
     mesh?: MeshGraphFilter;
     allowEmpty?: boolean; freshGeneration?: boolean; journal?: ReadonlyMap<string, PendingForget>;
   } = {},
@@ -1268,13 +1294,15 @@ export async function filterGraphSources(
     for (const id of intent.ids) invalid.add(id);
     // Restores take obs before graph:persist. Never wait for obs here, or
     // mistake a deferred identical restore for a permanently absent row.
-    const cleanup = tryWithKeyedLock(`obs:${sessionId}`, async () => {
+    const cleanMissing = async () => {
       const missing = new Set<string>();
       for (const id of intent.ids) {
         if (!await kv.get(KV.observations(sessionId), id)) missing.add(id);
       }
       if (missing.size) await cleanGraphSources(kv, missing, sessionId);
-    });
+    };
+    const key = `obs:${sessionId}`;
+    const cleanup = journal && isKeyedLockHeld(key) ? cleanMissing() : tryWithKeyedLock(key, cleanMissing);
     if (!cleanup) {
       for (const id of intent.ids) failed.add(id);
       continue;
@@ -1290,16 +1318,26 @@ export async function filterGraphSources(
   // At this point invalid contains pending intents. Durable deletion markers
   // are applied below and do not, by themselves, require a mesh retry.
   const pending = mesh ? new Set(invalid) : undefined;
-  if (mesh && [...ids].some(id => invalid.has(id))) mesh.retry = true;
+  if ((mesh || retryOnPending) && [...ids].some(id => invalid.has(id))) {
+    if (retryOnPending) throw Error("Graph cleanup pending. Retry the import after cleanup.");
+    if (mesh) mesh.retry = true;
+  }
   for (const input of inputs) ids.add(input.id);
   let sessions: { id: string }[] | undefined;
   for (const id of ids) {
     const replacement = journal && replacementOwners?.kv === kv ? replacementOwners : undefined;
     const marker = replacement ? replacement.markers.get(id) : await kv.get<Marker>(KV.forgottenObservations, id);
-    // A graph citation alone cannot restore a deleted observation. The
-    // replacement omitted it, so never probe its retired owner after deletion.
-    if (marker && replacement && !replacement.writes.has(id)) {
-      invalid.add(id);
+    // Use preflight survivors and confirmed writes. A concurrent selective
+    // forget evicts its ID under this lock, even after the write completed.
+    if (marker && replacement) {
+      const owner = replacement.live.get(id);
+      if (!owner || (marker.sessionId && marker.sessionId !== owner) || invalid.has(id)) {
+        invalid.add(id);
+        continue;
+      }
+      await kv.set(restoredOwners, id, { sessionId: owner });
+      await kv.delete(KV.forgottenObservations, id);
+      mirrorMarker(id, null);
       continue;
     }
     if (!marker && !inputs.some(input => input.id === id)) continue;
@@ -1313,7 +1351,7 @@ export async function filterGraphSources(
       if (row && inputs.some(input => input.id === id && (graphInputVersion(row) !== graphInputVersion(input)
         || (input.sessionId && input.sessionId !== row.sessionId)
         || (input.timestamp && row.timestamp !== input.timestamp)))) continue;
-      if (row?.id === id && row.sessionId === owner.id && await kv.get(KV.sessions, owner.id)) {
+      if (row?.id === id && row.sessionId === owner.id) {
         if (marker) await kv.set(restoredOwners, id, { sessionId: owner.id });
         restored = true;
         break;
@@ -1365,6 +1403,7 @@ export async function filterGraphSources(
   if (!freshGeneration && failed.size && (nodes.length || edges.length)) {
     const before = nodes.length + edges.length;
     await isolatePendingTargets(kv, failed, nodes, edges);
+    if (retryOnPending && before !== nodes.length + edges.length) throw Error("Graph cleanup pending. Retry the import after cleanup.");
     if (mesh && before !== nodes.length + edges.length) mesh.retry = true;
     if (!allowEmpty && !nodes.length && !edges.length) throw Error("Graph cleanup still pending");
   }

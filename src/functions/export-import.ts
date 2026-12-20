@@ -495,8 +495,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           if (observationSession) {
             await withKeyedLock("graph:persist", async () => {
               await trackGraphRestore(kv, id, observationSession, observationVersion(row), journal?.intents,
-                strategy === "merge" ? row as CompressedObservation : undefined);
-              await kv.set(scope, id, row);
+                strategy === "merge" ? row as CompressedObservation : undefined, () => kv.set(scope, id, row));
             });
           } else {
             await kv.set(scope, id, row);
@@ -544,12 +543,43 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const sessionKeys = [...obsBuckets, ...importData.sessions.map((session) => session.id),
         ...importData.summaries.map((summary) => summary.sessionId), ...replaceSessions.map((session) => session.id)]
         .map((id) => `obs:${id}`);
+      const graphRows = [...(importData.graphNodes ?? []), ...(importData.graphEdges ?? [])];
+      if (strategy === "replace") {
+        // Include orphan buckets in the ordered lock set. These reads are
+        // hints only. Validation rechecks markers under the graph lock.
+        const sources = new Set(graphRows.flatMap(row => row.sourceObservationIds ?? []));
+        try {
+          for (const id of sources) {
+            const marker = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id);
+            if (marker?.sessionId) sessionKeys.push(`obs:${marker.sessionId}`);
+          }
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      }
       const indexObs: CompressedObservation[] = [];
       const indexMems = new Map<Memory, SearchIndexRevision>();
+      const publishGraph = async () => {
+        if (!journal) await retryPendingForget(kv);
+        const graph = await withKeyedLock("graph:persist", async () => {
+          // Filtering can trim rows. Preserve the original archive for retry.
+          const nodes = (importData.graphNodes ?? []).map(row => ({ ...row }));
+          const edges = (importData.graphEdges ?? []).map(row => ({ ...row }));
+          const replace = strategy === "replace";
+          await filterGraphSources(kv, nodes, edges, undefined, undefined, [], {
+            allowEmpty: true, freshGeneration: replace, journal: journal?.intents, retryOnPending: !replace,
+          });
+          return persistGraphRecords(kv, nodes, edges, {
+            mode: strategy === "skip" ? "skip" : "merge",
+            replace,
+          });
+        });
+        stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
+      };
       const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
         try {
-          await validateRestoreOwners(kv, importData.observations, strategy === "skip",
-            [...(importData.graphNodes ?? []), ...(importData.graphEdges ?? [])], strategy === "replace");
+          await validateRestoreOwners(kv, importData.observations, strategy === "skip", graphRows,
+            strategy === "replace" ? new Set(replaceSessions.map(session => session.id)) : undefined);
         } catch (error) {
           return { success: false, error: error instanceof Error ? error.message : String(error) };
         }
@@ -722,6 +752,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           stats.summaries++;
         });
 
+        // Publish while the replacement still holds its observation locks.
+        // Otherwise a concurrent deletion could invalidate a confirmed write.
+        if (strategy === "replace") await publishGraph();
         return null;
       });
       try {
@@ -749,22 +782,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           }),
         );
 
-        if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
-          if (!journal) await retryPendingForget(kv);
-          const graph = await withKeyedLock("graph:persist", async () => {
-            const nodes = importData.graphNodes ?? [];
-            const edges = importData.graphEdges ?? [];
-            const replace = strategy === "replace";
-            await filterGraphSources(kv, nodes, edges, undefined, undefined, [], {
-              allowEmpty: true, freshGeneration: replace, journal: journal?.intents,
-            });
-            return persistGraphRecords(kv, nodes, edges, {
-              mode: strategy === "skip" ? "skip" : "merge",
-              replace,
-            });
-          });
-          stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
-        }
+        if (strategy !== "replace" && (importData.graphNodes || importData.graphEdges)) await publishGraph();
         if (importData.semanticMemories) {
           await runChunked(importData.semanticMemories, async (sem) => {
             if (strategy === "skip") {
