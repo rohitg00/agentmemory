@@ -49,6 +49,9 @@ export interface Prefs {
   // globally?" prompt on first npx run. We never ask again on this
   // machine so the prompt stays a one-time DX nudge, not a nag.
   skipGlobalInstall: boolean;
+  // The release the user declined to update an older global copy to. The
+  // next release asks again.
+  skipGlobalUpdate: string | null;
   // ISO timestamp of the first time onboarding completed. Set once,
   // never updated, so we can show "you joined agentmemory N days ago"
   // copy in /status later without keeping a separate file.
@@ -68,6 +71,7 @@ const DEFAULTS: Prefs = {
   skipSplash: false,
   skipNpxHint: false,
   skipGlobalInstall: false,
+  skipGlobalUpdate: null,
   firstRunAt: null,
   injectContextChosen: false,
 };

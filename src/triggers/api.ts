@@ -26,7 +26,7 @@ import {
   getKeywordRebuildEpoch,
   isKeywordRebuildInProgress,
   getIndexPersistenceStatus,
-  getEmbeddingProvider,
+  describeEmbeddingProvider,
   getPendingVectorBackfillCount,
   getVectorBackfillState,
   getVectorBackfillReason,
@@ -54,6 +54,7 @@ import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
 import { describeGraphNode } from "../functions/graph-node.js";
+import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { COMPACT_SCOPES, type GraphCompactScope } from "../functions/graph.js";
 import { getGraphCompactBootStatus } from "../functions/graph-compact-boot.js";
 import { getGraphIndexMigrationStatus } from "../state/graph-index-migration.js";
@@ -67,6 +68,7 @@ import { isValidEventId } from "../capture/event-id.js";
 import { getCaptureController, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
+import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
@@ -303,6 +305,11 @@ function sessionSortKey(s: Session): string {
   return s.startedAt || "";
 }
 
+async function summariesBySession(kv: StateKV): Promise<Map<string, SessionSummary>> {
+  const summaries = await kv.list<SessionSummary>(KV.summaries);
+  return new Map(summaries.filter((summary) => summary?.sessionId).map((summary) => [summary.sessionId, summary]));
+}
+
 function observationSortKey(o: CompressedObservation): string {
   return o.timestamp || "";
 }
@@ -352,12 +359,6 @@ function sessionFacets(
     agents: tally((s) => s.agentId),
     statuses: tally((s) => s.status),
   };
-}
-
-function describeEmbeddingProvider(): string {
-  const active = getEmbeddingProvider();
-  if (active) return `${active.name} (${active.dimensions} dims)`;
-  return "none";
 }
 
 const STATUS_CHECK_TIMEOUT_MS = 5000;
@@ -693,6 +694,8 @@ export function registerApiTriggers(
           providerHint: llmOptInHint(),
           embeddingProvider,
           embeddingHint: embeddingOptInHint(),
+          supportsImportEmbeddingCheck: true,
+          isolatedImportAgentId: isAgentScopeIsolated() ? getAgentId() : null,
           flags,
         },
       };
@@ -1152,7 +1155,7 @@ export function registerApiTriggers(
       sessions.sort((a, b) =>
         (b.startedAt || "").localeCompare(a.startedAt || ""),
       );
-      return { status_code: 200, body: { success: true, sessions } };
+      return { status_code: 200, body: { success: true, sessions: sessions.map((session) => ({ ...session, title: sessionTitle(session) })) } };
     },
   );
   sdk.registerTrigger({
@@ -1223,7 +1226,7 @@ export function registerApiTriggers(
           },
         };
       }
-      const title = typeof body.title === "string" ? stripPrivateData(body.title.trim()) : undefined;
+      const title = typeof body.title === "string" ? givenTitle(stripPrivateData(body.title)) : undefined;
       // allow session/start to override AGENT_ID from request body
       // (multi-agent runtimes that route many roles through one server
       // process). Falls back to the AGENT_ID env on the server.
@@ -1239,8 +1242,7 @@ export function registerApiTriggers(
         startedAt: new Date().toISOString(),
         status: "active",
         observationCount: 0,
-        ...(title ? { summary: title.slice(0, 200) } : {}),
-        ...(title ? { firstPrompt: title.slice(0, 200) } : {}),
+        ...(title ? { title, summary: title, firstPrompt: title } : {}),
         ...(agentId ? { agentId } : {}),
       };
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
@@ -1248,7 +1250,13 @@ export function registerApiTriggers(
         const merged: Session = {
           ...freshSession,
           observationCount: existing?.observationCount ?? freshSession.observationCount,
+          title: title ?? existing?.title,
+          titleAt: title ? undefined : existing?.titleAt,
+          agentTitleAt: title ? undefined : existing?.agentTitleAt,
+          fallbackTitle: existing?.fallbackTitle,
           firstPrompt: freshSession.firstPrompt ?? existing?.firstPrompt,
+          firstPromptAt: title ? undefined : existing?.firstPromptAt,
+          forgottenAt: existing?.forgottenAt,
           summary: freshSession.summary ?? existing?.summary,
           commitShas: existing?.commitShas ?? freshSession.commitShas,
         };
@@ -1577,9 +1585,11 @@ export function registerApiTriggers(
           inTimeRange(s.startedAt, startedAfter, startedBefore) &&
           inTimeRange(s.endedAt, endedAfter, endedBefore),
       );
-      if (listQuery.q) {
+      // A session can be listed under the title of its summary, so a search reads all summaries first, in one call.
+      const allSummaries = listQuery.q ? await summariesBySession(kv) : undefined;
+      if (allSummaries) {
         filtered = filtered.filter((s) =>
-          matchesText(listQuery.q, s.id, s.project, s.cwd, s.firstPrompt, s.agentId),
+          matchesText(listQuery.q, s.id, s.project, s.cwd, s.title, sessionTitle(s, allSummaries.get(s.id)), s.firstPrompt, s.agentId),
         );
       }
       let nextCursor: string | null = null;
@@ -1604,17 +1614,23 @@ export function registerApiTriggers(
         const chunk = filtered.slice(batch, batch + 10);
         const results = await Promise.all(
           chunk.map((s) =>
-            kv.get<SessionSummary>(KV.summaries, s.id).catch(() => null),
+            allSummaries ? allSummaries.get(s.id) ?? null : kv.get<SessionSummary>(KV.summaries, s.id).catch(() => null),
           ),
         );
         summaries.push(...results);
       }
-      const withSummary = filtered.map((s, i) =>
-        summaries[i] ? { ...s, summary: summaries[i] } : s,
-      );
+      const rows = filtered.map((s, i) => {
+        const summary = summaries[i];
+        return {
+          ...s,
+          // The viewer and the Rex palette name a session after its summary, so that title follows the same rules as the row's.
+          ...(summary ? { summary: { ...summary, title: summaryTitle(s, summary) ?? "" } } : {}),
+          title: sessionTitle(s, summary),
+        };
+      });
       return {
         status_code: 200,
-        body: { sessions: withSummary, nextCursor, ...(facets ? { facets } : {}) },
+        body: { sessions: rows, nextCursor, ...(facets ? { facets } : {}) },
       };
     },
   );
@@ -2195,14 +2211,30 @@ export function registerApiTriggers(
       req: HttpRequest<{
         exportData: unknown;
         strategy?: "merge" | "replace" | "skip";
+        expectedEmbeddingProvider?: string;
+        fileImport?: boolean;
       }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.exportData) {
+      if (!req.body?.exportData || typeof req.body.exportData !== "object") {
         return { status_code: 400, body: { error: "exportData is required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::import", payload: req.body });
+      const expectedEmbeddingProvider = req.body.expectedEmbeddingProvider;
+      if (expectedEmbeddingProvider !== undefined && typeof expectedEmbeddingProvider !== "string") {
+        return { status_code: 400, body: { error: "expectedEmbeddingProvider must be a string" } };
+      }
+      const fileImport = req.body.fileImport;
+      if (fileImport !== undefined && typeof fileImport !== "boolean") {
+        return { status_code: 400, body: { error: "fileImport must be a boolean" } };
+      }
+      const result = await sdk.trigger({
+        function_id: "mem::import",
+        payload: {
+          exportData: req.body.exportData, strategy: req.body.strategy, expectedEmbeddingProvider,
+          ...(fileImport === true && { fileImport: true }),
+        },
+      });
       return { status_code: 200, body: result };
     },
   );
@@ -2331,16 +2363,7 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::graph-query",
-    async (
-      req: HttpRequest<{
-        startNodeId?: string;
-        nodeType?: string;
-        maxDepth?: number;
-        query?: string;
-        limit?: number;
-        offset?: number;
-      }>,
-    ): Promise<Response> => {
+    async (req: HttpRequest<IndexedGraphQuery>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       // Whitelist payload fields explicitly; AGENTS.md security rule:
@@ -2352,6 +2375,7 @@ export function registerApiTriggers(
         query: req.body?.query,
         limit: req.body?.limit,
         offset: req.body?.offset,
+        ...(typeof req.body?.overview === "boolean" ? { overview: req.body.overview } : {}),
       };
       try {
         const result = await sdk.trigger({ function_id: "mem::graph-query", payload });

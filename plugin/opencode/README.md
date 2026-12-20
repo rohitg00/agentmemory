@@ -22,7 +22,7 @@
 ### 1. Start the agentmemory server
 
 ```bash
-npx @agentmemory/agentmemory
+npx -y @agentmemory/agentmemory@latest
 ```
 
 The server starts on `http://localhost:3111`.

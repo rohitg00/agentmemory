@@ -92,7 +92,10 @@ export function surfaces(version, engine) {
     {
       name: "Orca directory",
       want: read("integrations/orca/orca-plugin.json").version,
-      find: async () => (await getJSON("https://raw.githubusercontent.com/stablyai/orca-community-plugins/HEAD/status.json")).repos?.[REPO]?.ref?.split("/").at(-1),
+      find: async () => {
+        const catalog = await getJSON("https://raw.githubusercontent.com/stablyai/orca-community-plugins/HEAD/orca-catalog.json");
+        return catalog.plugins?.find((plugin) => plugin.id === "rohitg00.agentmemory")?.releases?.[0]?.version;
+      },
       fix: "needs the orca-plugin topic and a release tag; its status.json explains a hold",
     },
     {
@@ -104,10 +107,11 @@ export function surfaces(version, engine) {
   ];
 }
 
-export async function check({ name, want, find, fix, retag }) {
+export async function check({ name, want, find, fix, retag }, version) {
   const found = (await find()) ?? "missing";
-  if (found === want) return { name, state: "ok", found, fix: "" };
-  const older = /^\d/.test(found) && want.localeCompare(found, "en", { numeric: true }) < 0;
+  if (found === (want ?? version)) return { name, state: "ok", found, fix: "" };
+  // A row with its own `want` does not follow the release, so a higher number there says nothing about this checkout.
+  const older = !want && /^\d/.test(found) && version.localeCompare(found, "en", { numeric: true }) < 0;
   if (older) return { name, state: "behind", found, fix: "this checkout is older, so update it first" };
   return { name, state: "behind", found, fix: (await retag?.()) || fix };
 }
@@ -140,7 +144,7 @@ async function main() {
   const released = releasedCommit(version);
   const unreadable = ({ name }) => (error) => ({ name, state: "behind", found: "unreadable", fix: error.message.split("\n")[0] });
   const rows = await Promise.all([
-    ...surfaces(version, dependencies["iii-sdk"]).map((surface) => check({ want: version, ...surface }).catch(unreadable(surface))),
+    ...surfaces(version, dependencies["iii-sdk"]).map((surface) => check(surface, version).catch(unreadable(surface))),
     ...PINS.map((entry) => pin(entry, released, version).catch(unreadable(entry))),
   ]);
   console.log(`agentmemory ${version}, ${released ? `released from ${released.slice(0, 8)}` : `no v${version} tag in this clone`}\n`);

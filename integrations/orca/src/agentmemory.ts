@@ -116,7 +116,7 @@ export async function callServer(
 export function failureText(reply: Reply): string {
   if (reply.refusal === 'credentials') return 'The server URL contains embedded credentials. Remove the username and password from the URL and set AGENTMEMORY_SECRET instead.'
   if (reply.status === -1) return 'Refusing to send memory data over plain HTTP to a remote host. Use HTTPS or a loopback address.'
-  if (reply.status === 0) return 'agentmemory is not running at this URL. Start it with: npx @agentmemory/agentmemory'
+  if (reply.status === 0) return 'agentmemory is not running at this URL. Start it with: npx -y @agentmemory/agentmemory@latest'
   if (reply.status === 401 || reply.status === 403) return 'agentmemory rejected the request. Check AGENTMEMORY_SECRET or ~/.agentmemory/.env.'
   const error = (reply.body as { error?: unknown } | null)?.error
   return typeof error === 'string' && error ? error : `agentmemory answered ${reply.status}.`

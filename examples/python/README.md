@@ -6,7 +6,7 @@ Use the Python iii SDK to call the running daemon's memory functions directly. I
 
 ## Run the examples
 
-Start a local daemon with `npx -y @agentmemory/agentmemory`. From a checkout of this repository in a separate terminal, install the matching Python SDK in a virtual environment and run the scripts.
+Start a local daemon with `npx -y @agentmemory/agentmemory@latest`. From a checkout of this repository in a separate terminal, install the matching Python SDK in a virtual environment and run the scripts.
 
 ```sh
 python -m pip install iii-sdk==0.25.1

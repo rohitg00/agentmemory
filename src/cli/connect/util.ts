@@ -1,7 +1,11 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
   writeFileSync,
   copyFileSync,
   renameSync,
@@ -207,11 +211,29 @@ export function writeJsonAtomic(path: string, value: unknown): void {
   writeTextAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+// The file a path stands for. A settings file can be a link into a dotfiles folder, even before that file exists.
+function linkTarget(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    // Not there yet, or a link to a file that is not there yet.
+  }
+  try {
+    return resolve(dirname(path), readlinkSync(path));
+  } catch {
+    return path;
+  }
+}
+
 export function writeTextAtomic(path: string, content: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, content, "utf-8");
-  renameSync(tmp, path);
+  const target = linkTarget(path);
+  mkdirSync(dirname(target), { recursive: true });
+  const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
+  // Settings can hold tokens, so the new file is never readable for more people than the old one.
+  const mode = existsSync(target) ? statSync(target).mode & 0o777 : undefined;
+  writeFileSync(tmp, content, { encoding: "utf-8", mode });
+  if (mode !== undefined) chmodSync(tmp, mode);
+  renameSync(tmp, target);
 }
 
 export function logInstalled(label: string, target: string): void {

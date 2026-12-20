@@ -14,7 +14,8 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "agentmemory": "dist/cli.mjs"
+    "agentmemory": "dist/cli.mjs",
+    "entire-agentmemory": "bin/entire-agentmemory.mjs"
   },
   "scripts": {
     "build": "tsdown && node scripts/copy-assets.mjs",
@@ -102,6 +103,7 @@
     "memory-benchmarks"
   ],
   "files": [
+    "bin/entire-agentmemory.mjs",
     "dist/",
     "!dist/plugins/**",
     "plugin/",

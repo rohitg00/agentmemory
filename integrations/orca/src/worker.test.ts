@@ -220,7 +220,7 @@ test('starts the server in a terminal of the focused workspace, only at the defa
     assert.deepEqual(
       local.calls.filter((call) => call.method.startsWith('terminal.')).map((call) => [call.method, call.params]),
       [
-        ['terminal.create', { workspaceId: 'w1', title: 'agentmemory', command: 'npx -y @agentmemory/agentmemory' }],
+        ['terminal.create', { workspaceId: 'w1', title: 'agentmemory', command: 'npx -y @agentmemory/agentmemory@latest' }],
         ['terminal.focus', { terminalId: 't9' }]
       ]
     )

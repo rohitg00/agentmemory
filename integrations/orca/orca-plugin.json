@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "agentmemory",
   "name": "agentmemory",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Persistent memory for the coding agents you run in Orca. Every agent Orca launches gets agentmemory's MCP tools, and a sidebar panel lets you browse, search and save memories or send one to an agent.",
   "author": {
     "name": "Rohit Ghumare",

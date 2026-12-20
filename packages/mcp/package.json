@@ -1,5 +1,6 @@
 {
   "name": "@agentmemory/mcp",
+  "mcpName": "io.github.rohitg00/agentmemory",
   "version": "0.9.38",
   "description": "MCP server for AgentMemory. Retrieve project decisions and cited evidence across AI agents. Compare local HotpotQA and LoCoMo retrieval in the benchmarks.",
   "type": "module",

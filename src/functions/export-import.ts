@@ -2,7 +2,7 @@ import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRest
 import { finishSelectiveForget } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
-import { MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
+import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
@@ -44,6 +44,7 @@ import type { SearchIndexRevision } from "../state/search-index.js";
 import { VERSION } from "../version.js";
 import { recordAudit } from "./audit.js";
 import {
+  describeEmbeddingProvider,
   indexRecords,
   getSearchIndex,
   vectorIndexRemove,
@@ -51,6 +52,7 @@ import {
   unindexMemory,
 } from "./search.js";
 import { lessonLockKey, resetLessonIndex } from "./lessons.js";
+import { nameSession } from "./session-title.js";
 import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 
@@ -312,7 +314,12 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
     async (data: {
       exportData: ExportData;
       strategy?: "merge" | "replace" | "skip";
+      expectedEmbeddingProvider?: string;
+      fileImport?: boolean;
     }) => {
+      if (data?.expectedEmbeddingProvider !== undefined && data.expectedEmbeddingProvider !== describeEmbeddingProvider()) {
+        return { success: false, error: "embedding_provider_changed" };
+      }
       const kv = await pinGraphState(state);
       if (
         !data?.exportData ||
@@ -357,6 +364,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       }
       if (!Array.isArray(importData.summaries)) {
         return { success: false, error: "summaries must be an array" };
+      }
+      const scope = data.fileImport === true ? loadAgentScope() : null;
+      if (scope?.mode === "isolated" && importData.memories.some(memory => memory?.agentId !== scope.agentId)) {
+        return { success: false, error: "import_agent_mismatch" };
       }
       const memoryIds = new Set<string>();
       for (const memory of importData.memories) {
@@ -458,6 +469,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         };
       }
 
+      const writtenSessions: string[] = [];
       const stats = {
         sessions: 0,
         observations: 0,
@@ -666,6 +678,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
           }
           await kv.set(KV.sessions, session.id, session);
+          writtenSessions.push(session.id);
           stats.sessions++;
           await addSessionToProjectIndex(kv, session.project, {
             id: session.id,
@@ -703,6 +716,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       try {
         const preflightError = await writeSessions();
         if (preflightError) return preflightError;
+        // Sessions from an older version have no title, and the naming at start runs only once per store.
+        // A session that "skip" left as it was keeps its row unchanged.
+        await runChunked(writtenSessions, async (id) => {
+          await nameSession(kv, id);
+        });
 
         await runChunked(importData.memories, memory =>
           withKeyedLock(`mem:memory:${memory.id}`, async () => {

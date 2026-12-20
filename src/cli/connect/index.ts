@@ -240,5 +240,11 @@ function summarize(
     );
   }
 
+  const next = results.flatMap(({ result }) => ("next" in result && result.next ? [result.next] : []));
+  if (next.length > 0 && next.length === results.length) {
+    p.outro(next.join("\n"));
+    return;
+  }
+  for (const step of next) p.log.info(step);
   p.outro("Restart any wired agent (or open a new session) to pick up agentmemory.");
 }
