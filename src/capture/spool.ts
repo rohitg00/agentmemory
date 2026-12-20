@@ -395,8 +395,8 @@ export function appendSpool(
       if (locked && fileSize(paths.file) + claimBytes(paths) + bytes > policy.maxBytes) expired = pruneExpiredLocked(paths, policy);
       const held = heldBytes(paths);
       const over = held + bytes - policy.maxBytes;
-      if (locked && over > 0 && !drainInProgress(url, paths.dir)) {
-        evictSent(paths, over, policy.maxRecordBytes, held > policy.maxBytes);
+      if (locked && held <= policy.maxBytes && over > 0 && !drainInProgress(url, paths.dir)) {
+        evictSent(paths, over, policy.maxRecordBytes);
       }
       if (heldBytes(paths) + bytes > policy.maxBytes) {
         if (expired) writeStats(paths, (s) => void (s.expired += expired));
@@ -486,20 +486,16 @@ function heldBytes(paths: SpoolPaths): number {
   return fileSize(paths.file) + sentBytes(paths) + claimBytes(paths);
 }
 
-function evictSent(paths: SpoolPaths, need: number, maxRecordBytes: number, dueOnly: boolean): void {
-  const now = Date.now();
+function evictSent(paths: SpoolPaths, need: number, maxRecordBytes: number): void {
   const files: string[] = [];
   for (const seg of listSent(paths).sort((a, b) => a.dueAt - b.dueAt)) {
-    if (seg.dueAt > now) {
-      if (dueOnly) break;
-      // An ordinary batch can be large. Protect a single oversized replacement until it is due.
-      if (seg.bytes > maxRecordBytes) {
-        try {
-          const lines = readFileSync(seg.file, "utf-8").split("\n");
-          if (lines.some(line => Buffer.byteLength(line) + 1 > maxRecordBytes)) continue;
-        } catch {
-          continue;
-        }
+    // Only reconcileSent can confirm that an oversized copy survived its checkpoint.
+    if (seg.bytes > maxRecordBytes) {
+      try {
+        const lines = readFileSync(seg.file, "utf-8").split("\n");
+        if (lines.some(line => Buffer.byteLength(line) + 1 > maxRecordBytes)) continue;
+      } catch {
+        continue;
       }
     }
     files.push(seg.file);
@@ -701,7 +697,8 @@ function ownsFile(file: string, ttl?: number): () => boolean {
     if (!before || (ttl && Date.now() - before.mtimeMs >= ttl)) return false;
     try {
       const after = statSync(file);
-      return before.dev === after.dev && before.ino === after.ino && before.ctimeMs === after.ctimeMs && before.size === after.size;
+      return before.dev === after.dev && before.ino === after.ino && before.size === after.size
+        && before.ctimeMs === after.ctimeMs && before.mtimeMs === after.mtimeMs;
     } catch {
       return false;
     }

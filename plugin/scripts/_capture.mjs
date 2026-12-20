@@ -756,7 +756,7 @@ function appendSpool(url, eventId, body, reason, options = {}) {
 			if (locked && fileSize(paths.file) + claimBytes(paths) + bytes > policy.maxBytes) expired = pruneExpiredLocked(paths, policy);
 			const held = heldBytes(paths);
 			const over = held + bytes - policy.maxBytes;
-			if (locked && over > 0 && !drainInProgress(url, paths.dir)) evictSent(paths, over, policy.maxRecordBytes, held > policy.maxBytes);
+			if (locked && held <= policy.maxBytes && over > 0 && !drainInProgress(url, paths.dir)) evictSent(paths, over, policy.maxRecordBytes);
 			if (heldBytes(paths) + bytes > policy.maxBytes) {
 				if (expired) writeStats(paths, (s) => void (s.expired += expired));
 				return note("full", bytes);
@@ -838,17 +838,13 @@ function claimBytes(paths) {
 function heldBytes(paths) {
 	return fileSize(paths.file) + sentBytes(paths) + claimBytes(paths);
 }
-function evictSent(paths, need, maxRecordBytes, dueOnly) {
-	const now = Date.now();
+function evictSent(paths, need, maxRecordBytes) {
 	const files = [];
 	for (const seg of listSent(paths).sort((a, b) => a.dueAt - b.dueAt)) {
-		if (seg.dueAt > now) {
-			if (dueOnly) break;
-			if (seg.bytes > maxRecordBytes) try {
-				if (readFileSync(seg.file, "utf-8").split("\n").some((line) => Buffer.byteLength(line) + 1 > maxRecordBytes)) continue;
-			} catch {
-				continue;
-			}
+		if (seg.bytes > maxRecordBytes) try {
+			if (readFileSync(seg.file, "utf-8").split("\n").some((line) => Buffer.byteLength(line) + 1 > maxRecordBytes)) continue;
+		} catch {
+			continue;
 		}
 		files.push(seg.file);
 		need -= seg.bytes;
@@ -1017,7 +1013,7 @@ function ownsFile(file, ttl) {
 		if (!before || ttl && Date.now() - before.mtimeMs >= ttl) return false;
 		try {
 			const after = statSync(file);
-			return before.dev === after.dev && before.ino === after.ino && before.ctimeMs === after.ctimeMs && before.size === after.size;
+			return before.dev === after.dev && before.ino === after.ino && before.size === after.size && before.ctimeMs === after.ctimeMs && before.mtimeMs === after.mtimeMs;
 		} catch {
 			return false;
 		}

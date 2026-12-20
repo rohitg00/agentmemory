@@ -41,4 +41,8 @@ To use a host credential on a custom port, explicitly set the URL in the host. F
 
 End active sessions before switching daemons, then restart Harness. New captures and recovery copies stay in a queue for the original URL, including scheme, host, port and base path. With that URL selected, run `agentmemory capture` to inspect the queue or `agentmemory capture --drain` to retry pending captures. Harness leaves older shared queues untouched because they lack the original endpoint. Verify the intended backend before draining an older queue.
 
-Ask the agent to save a distinct test fact and recall it in a new session. With hooks enabled, also confirm the session and prompt appear in the AgentMemory viewer; successful MCP calls alone do not verify automatic capture.
+If you lower `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES`, an existing capture can reuse its own space during replay. While the queue exceeds the new budget, Harness warns and drops new offline captures. The old recovery copy may be the only surviving record after a crash. Waiting offline cannot confirm that the daemon saved it.
+
+Reconnect to the original daemon and run `agentmemory capture --drain`. After the save interval, the same daemon can confirm the copy is safe to release. A restarted daemon receives the original event ID again for deduplication. If you need offline capacity before reconnecting, raise the limit and restart Harness.
+
+Ask the agent to save a distinct test fact and recall it in a new session. With hooks enabled, also confirm the session and prompt appear in the AgentMemory viewer. Successful MCP calls alone do not verify automatic capture.

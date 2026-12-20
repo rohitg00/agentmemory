@@ -451,14 +451,39 @@ describe("bundled DSH plugin", () => {
     await drain();
     expect(observations().filter(r => r.eventId === "image").map(r => r.data.image_data)).toEqual([image, image]);
     expect(spoolSummary(url, { dir }).retainedBytes).toBeLessThanOrEqual(kept.retainedBytes);
+    const online = reply;
     reply = async () => { throw new Error("offline"); };
-    vi.mocked(fetch).mockClear();
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + mark.durableAfterMs + 1000);
     try {
+      await drain();
+      expect(fresh()).toEqual({ spooled: false, dropped: "full" });
+      expect(spoolSummary(url, { dir })).toMatchObject({ records: 0, retained: 2, stats: { lastDropReason: "full" } });
+      reply = online;
+      if (!dir) reconcileSent(url, mark.bootId);
+      await drain();
       expect(fresh().spooled).toBe(true);
       expect(spoolSummary(url, { dir })).toMatchObject({ records: 1, retained: 0 });
-      expect(fetch).not.toHaveBeenCalled();
     } finally { clock.mockRestore(); }
+  });
+
+  it.each(["offline", "unauthorized"])("warns once when a full spool protects an unconfirmed copy while %s", async mode => {
+    const dir = endpointSpoolDir(url);
+    const mark = { bootId: "currentBoot", durableAfterMs: 60000 };
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "524288");
+    expect(retainSent(url, "old", { pad: "x".repeat(70 * 1024) }, mark, { dir, now: Date.now() - 62000 })).toBe(true);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    reply = async () => {
+      if (mode === "offline") throw new Error("offline");
+      return Response.json({ capture: { durability: mark } }, { status: 401 });
+    };
+    const h = harness();
+    h.emit("user/message", 1, { content: "private prompt" });
+    h.emit("assistant/message", 2, { message: { content: "private response" } });
+    await h.stop();
+    expect(requests.some(r => r.path === "/capture")).toBe(true);
+    expect(nativeSpool(url)).toMatchObject({ retained: 1, records: 0, stats: { dropped: 2, lastDropReason: "full" } });
+    expect(h.warn.mock.calls.filter(([message]) => /spool is full/i.test(message))).toHaveLength(1);
+    expect(JSON.stringify(h.warn.mock.calls)).not.toContain("private");
   });
 
   it("defers oversized images moving to a different spool folder until that folder can hold them", async () => {

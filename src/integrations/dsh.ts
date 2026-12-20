@@ -90,6 +90,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   let closing = false;
   let warned = false;
   let warnedRecovery = false;
+  let warnedFull = false;
   let draining: Promise<unknown> = Promise.resolve();
   const warn = () => {
     if (!warned) ctx.logger.warn("AgentMemory is unavailable or rejected the request. Check the daemon URL and credentials. Set remote HTTPS URLs explicitly and restart Harness after changing the URL.");
@@ -157,7 +158,13 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
         if (!retained && !warnedRecovery) ctx.logger.warn(RECOVERY_WARNING);
         warnedRecovery = !retained;
       }
-      if (url && outcome === "retry") appendSpool(url, eventId, body, "unreachable", { dir });
+      if (url && outcome === "retry") {
+        const { dropped } = appendSpool(url, eventId, body, "unreachable", { dir });
+        if (dropped === "full" && !warnedFull) {
+          ctx.logger.warn("AgentMemory dropped an offline capture because the spool is full. Reconnect the daemon or increase AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.");
+        }
+        warnedFull = dropped === "full";
+      }
     });
   }
 

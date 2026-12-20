@@ -412,9 +412,10 @@ describe("capture spool retention until durable", () => {
     return readdirSync(dir).filter((f) => f.includes(".sent-"));
   }
 
-  it("makes room offline once an over-budget recovery copy is due, without a status request", async () => {
+  it("keeps an over-budget copy through an offline interval until a surviving boot confirms it", async () => {
     const large = { ...policy, maxBytes: 512 * 1024, maxRecordBytes: 128 * 1024 };
-    appendSpool(URL, "image", body("image", { image_data: "x".repeat(70 * 1024) }), "unreachable", { dir, policy: large });
+    const image = "x".repeat(70 * 1024);
+    appendSpool(URL, "image", body("image", { image_data: image }), "unreachable", { dir, policy: large });
     const mark = { bootId: BOOT_A, durableAfterMs: 60_000 };
     await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy });
     expect(spoolSummary(URL, { dir, policy }).retainedBytes).toBeGreaterThan(policy.maxBytes);
@@ -422,6 +423,17 @@ describe("capture spool retention until durable", () => {
     expect(fresh()).toEqual({ spooled: false, dropped: "full" });
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 62_000);
     try {
+      expect(fresh()).toEqual({ spooled: false, dropped: "full" });
+      expect(spoolSummary(URL, { dir, policy })).toMatchObject({ retained: 1, stats: { dropped: 2, lastDropReason: "full" } });
+      expect(reconcileSent(URL, BOOT_B, { dir, policy })).toEqual({ released: 0, requeued: 1 });
+      const replayed: SpoolRecord[] = [];
+      await drainSpool(URL, async rec => {
+        replayed.push(rec);
+        return { outcome: "delivered", mark: { ...mark, bootId: BOOT_B } };
+      }, { dir, policy });
+      expect(replayed).toMatchObject([{ eventId: "image", body: { data: { image_data: image } } }]);
+      expect(reconcileSent(URL, BOOT_B, { dir, policy }).released).toBe(0);
+      expect(reconcileSent(URL, BOOT_B, { dir, policy, now: Date.now() + 62_000 }).released).toBe(1);
       expect(fresh().spooled).toBe(true);
       expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 1, retained: 0 });
     } finally {
@@ -445,7 +457,7 @@ describe("capture spool retention until durable", () => {
     expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 3, retained: 1 });
   });
 
-  it("keeps an oversized recovery copy during a partial drain and until its checkpoint", async () => {
+  it("protects an oversized line during a partial drain and past its deadline without confirmation", async () => {
     const larger = { ...policy, maxBytes: 128 * 1024, maxRecordBytes: 32 * 1024 };
     const image = "i".repeat(20 * 1024);
     appendSpool(URL, "image", body("image", { image_data: image }), "unreachable", { dir, policy: larger });
@@ -462,6 +474,12 @@ describe("capture spool retention until durable", () => {
     expect(append("first").spooled).toBe(true);
     expect(append("second").spooled).toBe(true);
     expect(append("pressure")).toEqual({ spooled: false, dropped: "full" });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 62_000);
+    try {
+      expect(append("offline")).toEqual({ spooled: false, dropped: "full" });
+    } finally {
+      clock.mockRestore();
+    }
     expect(reconcileSent(URL, BOOT_B, { dir, policy }).requeued).toBe(1);
     const replayed: SpoolRecord[] = [];
     await drainSpool(URL, async rec => (replayed.push(rec), "delivered"), { dir, policy });
