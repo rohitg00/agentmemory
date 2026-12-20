@@ -1176,7 +1176,8 @@ async function isolatePendingTargets(kv: StateKV, pending: Set<string>, nodes: G
 
 export async function filterGraphSources(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], invalid = new Set<string>(),
-  modelStart = { nodes: Infinity, edges: Infinity }, inputs: GraphInput[] = [], allowEmpty = false,
+  modelStart = { nodes: Infinity, edges: Infinity }, inputs: GraphInput[] = [],
+  { allowEmpty = false, freshGeneration = false }: { allowEmpty?: boolean; freshGeneration?: boolean } = {},
 ) {
   // Quarantine sources from failed intents, not unrelated sessions.
   const failed = new Set<string>();
@@ -1242,7 +1243,8 @@ export async function filterGraphSources(
     }
   }
   if (!allowEmpty && invalidated && !nodes.length && !edges.length) throw new Error("Graph input was forgotten");
-  if (failed.size && (nodes.length || edges.length)) {
+  // A replacement shares source restrictions but cannot merge into old canonical rows.
+  if (!freshGeneration && failed.size && (nodes.length || edges.length)) {
     await isolatePendingTargets(kv, failed, nodes, edges);
     if (!allowEmpty && !nodes.length && !edges.length) throw Error("Graph cleanup still pending");
   }

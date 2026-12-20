@@ -254,7 +254,7 @@ export function registerSnapshotFunction(
             await withKeyedLock("graph:persist", async () => {
               const nodes = archive.graphNodes ?? [];
               const edges = archive.graphEdges ?? [];
-              await filterGraphSources(kv, nodes, edges, undefined, undefined, [], true);
+              await filterGraphSources(kv, nodes, edges, undefined, undefined, [], { allowEmpty: true });
               await persistGraphRecords(kv, nodes, edges, { mode: "merge" });
             });
           }

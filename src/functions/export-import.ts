@@ -745,10 +745,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const graph = await withKeyedLock("graph:persist", async () => {
             const nodes = importData.graphNodes ?? [];
             const edges = importData.graphEdges ?? [];
-            await filterGraphSources(kv, nodes, edges, undefined, undefined, [], true);
+            const replace = strategy === "replace";
+            await filterGraphSources(kv, nodes, edges, undefined, undefined, [], {
+              allowEmpty: true, freshGeneration: replace,
+            });
             return persistGraphRecords(kv, nodes, edges, {
               mode: strategy === "skip" ? "skip" : "merge",
-              replace: strategy === "replace",
+              replace,
             });
           });
           stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
