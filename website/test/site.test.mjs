@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, relative, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const websiteDir = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -142,6 +143,34 @@ if (!remote) {
   });
 }
 
+// Pages keep npm's answer for an hour, so check that npm has the version, not that it is the newest.
+async function assertOnNpm(version) {
+  assert.match(version ?? "", /^\d+\.\d+\.\d+$/);
+  let status;
+  for (let attempt = 0; attempt < 3 && status !== 200 && status !== 404; attempt++) {
+    await sleep(attempt * 2000);
+    const release = await fetch(`https://registry.npmjs.org/@agentmemory/agentmemory/${version}`, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+    status = release?.status;
+  }
+  assert.equal(status, 200, status === 404 ? `npm does not serve ${version}` : `npm did not answer for ${version}`);
+}
+
+test("every page names a version that npm serves", async () => {
+  const [home, changelog, llms, full] = await Promise.all(["/", "/changelog", "/llms.txt", "/llms-full.txt"].map((path) => get(path).then((r) => r.text())));
+  const app = jsonLd(home).flatMap((item) => item["@graph"] ?? item).find((item) => item.softwareVersion);
+  const named = [
+    app?.softwareVersion,
+    llms.match(/Current version: ([\d.]+)\. /)?.[1],
+    full.match(/^Version ([\d.]+)\. /m)?.[1],
+    ...[home, changelog].map((html) => text(html).match(/Changelog · v\s*([\d.]+)/)?.[1]),
+  ];
+  for (const version of new Set(named)) await assertOnNpm(version);
+  if (remote) return; // Live pages refresh on their own timers, and a deployment has its own changelog.
+  assert.equal(new Set(named).size, 1, named.join(", "));
+  const noted = JSON.parse(readFileSync(join(websiteDir, "lib", "generated-changelog.json"), "utf8")).map((release) => release.version);
+  assert.equal(changelog.match(/<h2><a href="#v([\d.]+)"/)?.[1], noted.includes(named[0]) ? named[0] : noted[0]);
+});
+
 describe("markdown content negotiation", () => {
   test("/ returns Markdown to Accept: text/markdown", async () => {
     const res = await accept("/", "text/markdown");
@@ -150,8 +179,8 @@ describe("markdown content negotiation", () => {
     assert.ok(varyIncludesAccept(res));
     const body = await res.text();
     assert.match(body, /^# agentmemory: persistent memory for AI coding agents\n/);
-    const version = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
-    assert.ok(body.includes(`Version ${version}.`), "markdown carries the current version");
+    await assertOnNpm(body.match(/^Version ([\d.]+)\. /m)?.[1]);
+    assert.equal(res.headers.get("cache-control"), "public, max-age=0, must-revalidate"); // It names the version on npm.
     assert.ok(body.includes("npx -y @agentmemory/agentmemory@latest"));
     assert.ok(!body.includes("<html"));
   });
@@ -177,6 +206,12 @@ describe("markdown content negotiation", () => {
       assert.match(res.headers.get("content-type"), /^text\/html/);
       assert.match(await res.text(), /<h1/);
     }
+  });
+
+  test("/ as Markdown is not prerendered, because Vercel replaces Vary on prerendered routes", { skip: remote ? "needs a local build" : false }, () => {
+    const { routes } = JSON.parse(readFileSync(join(websiteDir, ".next", "prerender-manifest.json"), "utf8"));
+    assert.ok("/llms.txt" in routes);
+    assert.ok(!("/index.md" in routes));
   });
 
   test("/ HTML response varies on Accept", { skip: remote ? false : "next start rewrites Vary on prerendered pages; run with SITE_TEST_URL against a Vercel deployment" }, async () => {
@@ -865,6 +900,22 @@ describe("agent setup guides", () => {
       assert.equal((await accept(path, "text/markdown")).status, 404, path);
     }
   });
+
+  test("Rovo CLI is set up through ~/.rovo/mcp.json and the Rovo Dev CLI guide redirects to it", async () => {
+    const rovo = catalog.agents.find((agent) => agent.id === "rovo-cli");
+    assert.ok(rovo, "rovo-cli");
+    assert.deepEqual(rovo.aliases, ["Rovo Dev CLI"]);
+    assert.match(rovo.description, /^Run rovo mcp to edit ~\/\.rovo\/mcp\.json\./);
+    assert.match(rovo.description, /acli rovodev mcp opens ~\/\.rovodev\/mcp\.json/);
+    assert.deepEqual(JSON.parse(rovo.setup.value), {
+      mcpServers: { agentmemory: { transport: "stdio", command: "npx", args: ["-y", "@agentmemory/mcp"] } },
+    });
+    for (const [from, to] of [["/agents/rovo-dev-cli", "/agents/rovo-cli"], ["/agents/rovo-dev-cli.md", "/agents/rovo-cli.md"]]) {
+      const res = await get(from);
+      assert.equal(res.status, 308, from);
+      assert.equal(new URL(res.headers.get("location"), base).pathname, to, from);
+    }
+  });
 });
 
 describe("structured data, canonical URLs and discovery", () => {
@@ -1028,6 +1079,52 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.ok(install.includes('aria-label="Copy npx -y @agentmemory/agentmemory@latest connect ' + options[0] + '"'));
     assert.match(install, /<details[^>]*id="client-examples"/);
     assert.doesNotMatch(install, /<details[^>]* open/);
+  });
+
+  test("file import examples in the source picker and agent guides agree", async () => {
+    const guide = "https://github.com/rohitg00/agentmemory/blob/main/docs/import.md";
+    const [home, cases, index, full, markdown] = await Promise.all(
+      ["/", "/use-cases", "/llms.txt", "/llms-full.txt", "/index.md"].map((path) => get(path).then((r) => r.text())),
+    );
+    for (const html of [home, cases]) assert.ok(html.includes(`href="${guide}"`));
+    assert.match(cases, /<label[^>]*for="uc-import-source"/);
+    const picker = cases.match(/<select[^>]*id="uc-import-source"[^>]*>[\s\S]*?<\/select>/)?.[0] ?? "";
+    const options = [...picker.matchAll(/<option[^>]*value="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(new Set(options).size, options.length);
+    for (const source of ["json", "jsonl", "csv", "agentmemory", "markdown", "text", "codex", "claude-code", "messages"]) {
+      assert.ok(options.includes(source), source);
+    }
+    assert.match(cases, /aria-label="Copy file preview command"/);
+    const preview = "agentmemory import json memories.json --project acme-api --dry-run --json";
+    assert.ok(text(cases).includes(preview));
+    assert.doesNotMatch(text(cases), /@latest import /);
+    for (const doc of [index, full, markdown]) {
+      assert.ok(doc.includes(guide) && doc.includes(preview));
+      assert.match(doc, /--require-on-device/);
+      assert.match(doc, /POST \/agentmemory\/import/);
+    }
+    for (const doc of [full, markdown]) {
+      const sources = [...doc.matchAll(/`agentmemory import ([a-z-]+) [^\s]+ --project acme-api --dry-run --json`/g)];
+      assert.deepEqual(new Set(sources.map((m) => m[1])), new Set(options));
+    }
+  });
+
+  test("Entire checkpoint previews stay separate from published transcript imports", async () => {
+    const guide = "https://github.com/rohitg00/agentmemory/tree/main/integrations/entire";
+    const preview = "agentmemory import entire --dry-run";
+    const [home, cases] = await Promise.all(["/", "/use-cases"].map((path) => get(path).then((r) => r.text())));
+    assert.ok(home.includes(`href="${guide}"`), "homepage guide");
+    assert.ok(cases.includes(`href="${guide}"`), "use cases guide");
+    const examples = text(cases);
+    assert.match(examples, /@latest import-jsonl\b/);
+    assert.ok(examples.includes(preview));
+    assert.doesNotMatch(examples, /@latest import entire\b/);
+    for (const path of ["/llms.txt", "/llms-full.txt", "/index.md"]) {
+      const doc = await get(path).then((r) => r.text());
+      const paragraph = doc.split("\n\n").find((part) => part.includes(preview)) ?? "";
+      assert.ok(paragraph.includes(guide), path);
+      assert.match(paragraph, /source build|build from source/i, path);
+    }
   });
 
   test("the homepage provides all five stages of the memory example without scroll scripting", async () => {

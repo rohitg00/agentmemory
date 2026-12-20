@@ -1,6 +1,6 @@
 {
   "name": "agentmemory",
-  "version": "0.9.37",
+  "version": "0.9.38",
   "description": "Save project decisions and recall them in another session through your local AgentMemory server.",
   "mcpServers": {
     "agentmemory": {

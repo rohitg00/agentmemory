@@ -129,7 +129,9 @@ describe("website OpenAPI description", () => {
     const importBody = spec.paths["/agentmemory/import"].post.requestBody?.content["application/json"].schema;
     expect(importBody?.required).toEqual(["exportData"]);
     expect(importBody?.properties).toEqual({
+      expectedEmbeddingProvider: { type: "string" },
       exportData: { type: "object" },
+      fileImport: { type: "boolean" },
       strategy: { type: "string", enum: ["merge", "replace", "skip"], default: "merge" },
     });
   });

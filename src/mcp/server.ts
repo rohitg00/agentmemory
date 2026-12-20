@@ -1894,6 +1894,7 @@ export function registerMcpEndpoints(
     "mcp::http",
     createMcpHttpHandler({
       secret,
+      skills: true,
       isKnownTool: (name) => knownTools.has(name),
       rest: { listTools, callTool, listResources, readResource, listPrompts, getPrompt },
     }),

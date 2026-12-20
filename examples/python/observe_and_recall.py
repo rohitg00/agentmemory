@@ -5,7 +5,7 @@ agentmemory to render the most relevant context back at a fixed token budget.
 
 Prerequisites:
     pip install iii-sdk==0.25.1
-    npx -y @agentmemory/agentmemory
+    npx -y @agentmemory/agentmemory@latest
 
 Run:
     python examples/python/observe_and_recall.py

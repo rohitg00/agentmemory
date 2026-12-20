@@ -1,7 +1,6 @@
 .footer {
   border-top: 1px solid var(--line);
   background: var(--surface);
-  padding-bottom: var(--s-7);
 }
 
 .channels {
@@ -104,7 +103,6 @@
 }
 
 .brand p { max-width: 28ch; }
-.brand > svg { width: min(96%, 158px); color: var(--muted); }
 
 .logo {
   display: inline-flex;
@@ -156,12 +154,10 @@
   .grid { grid-template-columns: repeat(5,minmax(0,1fr)); }
   .brand { grid-column: 1 / -1; grid-template-columns: auto 1fr; align-items: center; gap: 24px; }
   .brand p { max-width: none; }
-  .brand > svg { display: none; }
 }
 @media (max-width: 930px) {
   .grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
   .brand { grid-column: auto; grid-template-columns: 1fr; gap: 14px; }
-  .brand > svg { display: block; }
   .ask { gap: 16px; }
 }
 @media (max-width: 620px) {

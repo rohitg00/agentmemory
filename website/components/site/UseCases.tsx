@@ -1,7 +1,7 @@
 "use client";
 
-import { useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
-import { INSTALL_CMD } from "@/lib/site";
+import { Fragment, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { IMPORT_FILES, importPreview, INSTALL_CMD, src } from "@/lib/site";
 import { CopyButton } from "./client";
 import s from "./UseCases.module.css";
 
@@ -285,34 +285,67 @@ function WhyScene() {
   );
 }
 
-const FILES = ["-acme-api/3f1c….jsonl", "-acme-api/9b07….jsonl", "-acme-web/41de….jsonl", "-infra/c2a8….jsonl", "-acme-api/e6f3….jsonl"];
+const TRANSCRIPT_IMPORT = INSTALL_CMD + " import-jsonl";
+const CHECKPOINT_PREVIEW = "agentmemory import entire --dry-run";
+
+const FILE_EXAMPLES = IMPORT_FILES.flatMap(({ examples }) => examples);
+
+function Command({ text }: { text: string }) {
+  return text.split(" ").map((token, index) => (
+    <Fragment key={index}>{index > 0 && " "}<span className={s.token}>{token}</span></Fragment>
+  ));
+}
 
 function ImportScene() {
+  const [example, setExample] = useState(FILE_EXAMPLES[0]);
+  const command = importPreview(example);
   return (
     <div className={s.importGrid}>
-      <Win title="terminal">
-        <L i={0}>
-          <span className={s.ccPrompt}>$</span> {INSTALL_CMD} import-jsonl
-        </L>
-        <L i={1} className={s.muted}>
-          reading ~/.claude/projects
-        </L>
-        {FILES.map((f, n) => (
-          <L key={f} i={2 + n} className={s.ccOut}>
-            ✓ {f}
-          </L>
-        ))}
-        <L i={7}>past sessions are searchable and show up in the viewer&apos;s Replay tab</L>
+      <Win title="Local file · Project memories" className={s.fileImport}>
+        <div>
+          <label htmlFor="uc-import-source" className={s.phase}>Import source</label>
+          <div className={s.sourcePicker}>
+            <select
+              id="uc-import-source"
+              value={example.source}
+              onChange={(e) => setExample(FILE_EXAMPLES.find(({ source }) => source === e.target.value) ?? FILE_EXAMPLES[0])}
+            >
+              {IMPORT_FILES.map(({ group, examples }) => (
+                <optgroup label={group} key={group}>
+                  {examples.map(({ source, name }) => <option key={source} value={source}>{name}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div aria-live="polite" aria-atomic="true">
+          <code className={s.preview} key={example.source}><Command text={command} /></code>
+          <p className={s.hint}>
+            {example.hint ?? "Preview your messages only. Check for old questions or requests you no longer want in memory."}
+          </p>
+        </div>
+        <div className={s.importActions}>
+          <a href={src.importGuide}>Source build guide</a>
+          <CopyButton key={example.source} text={command} label="Copy file preview command" className={s.copy}
+            labels={{ idle: "Copy preview", done: "Copied" }} />
+        </div>
       </Win>
-      <figure className={`${s.step} ${s.quote}`} style={st(8)}>
-        <blockquote>&quot;I backfilled agent memory on my past month&apos;s Cursor agent transcripts. It was surprisingly accurate. Picked up on things that I moved away from.&quot;</blockquote>
-        <figcaption className="mono">
-          Peter Neyra ·{" "}
-          <a className="src" href="https://www.producthunt.com/p/agent-memory-dev/how-do-you-found-agentmemory-so-far-happy-to-help?comment=5379518" target="_blank" rel="noreferrer">
-            source
-          </a>
-        </figcaption>
-      </figure>
+      <Win title="Entire · Project memories">
+        <L i={0}><span className={s.ccPrompt}>$</span> <Command text={CHECKPOINT_PREVIEW} /></L>
+        <div className={s.importActions}>
+          <a href={src.entire}>Checkpoint guide</a>
+          <CopyButton text={CHECKPOINT_PREVIEW} label="Copy Entire preview command" className={s.copy}
+            labels={{ idle: "Copy preview", done: "Copied" }} />
+        </div>
+      </Win>
+      <Win title="Claude Code · Session Replay">
+        <L i={1}><span className={s.ccPrompt}>$</span> <Command text={TRANSCRIPT_IMPORT} /></L>
+        <div className={s.importActions}>
+          <span>Start the local server first.</span>
+          <CopyButton text={TRANSCRIPT_IMPORT} label="Copy Claude Code import command" className={s.copy}
+            labels={{ idle: "Copy command", done: "Copied" }} />
+        </div>
+      </Win>
     </div>
   );
 }
@@ -321,7 +354,7 @@ interface UseCase {
   id: string;
   title: string;
   why: string;
-  prompt: string;
+  prompt?: string;
   scene: () => ReactNode;
 }
 
@@ -364,27 +397,27 @@ const CASES: UseCase[] = [
   {
     id: "import",
     title: "Import history",
-    why: "Import existing Claude Code transcripts from your machine so you can search past work and review it in Replay.",
-    prompt: INSTALL_CMD + " import-jsonl",
+    why: "Preview notes, conversations or memory exports with a source build. Replace the example file and project with yours.",
     scene: () => <ImportScene />,
   },
 ];
 
 function PanelBody({ c }: { c: UseCase }) {
-  const kind = c.id === "import" ? "command" : "prompt";
   return (
     <>
       <p className={s.why}>{c.why}</p>
       <div className={s.stage}>{c.scene()}</div>
-      <div className={s.example}>
-        <code>{c.prompt}</code>
-        <CopyButton
-          text={c.prompt}
-          label={`Copy ${kind} for ${c.title}`}
-          className={s.copy}
-          labels={{ idle: "Copy " + kind, done: "Copied" }}
-        />
-      </div>
+      {c.prompt && (
+        <div className={s.example}>
+          <code>{c.prompt}</code>
+          <CopyButton
+            text={c.prompt}
+            label={`Copy prompt for ${c.title}`}
+            className={s.copy}
+            labels={{ idle: "Copy prompt", done: "Copied" }}
+          />
+        </div>
+      )}
     </>
   );
 }
@@ -446,7 +479,15 @@ export function UseCases() {
             ),
           )}
         </div>
-        <p className={`mono ${s.note}`}>These sessions use sample data. Adapt the prompts to your project.</p>
+        {CASES[active].id === "import" ? (
+          <p className={s.importHelp}>
+            Review the filtered text before removing <code>--dry-run</code> to save.
+            File imports skip duplicates within each project and agent scope. Add <code>--require-on-device</code> for local indexing.{" "}
+            <a href={src.imports}>Compare import options</a>
+          </p>
+        ) : (
+          <p className={`mono ${s.note}`}>These sessions use sample data. Adapt the prompts to your project.</p>
+        )}
       </div>
     </section>
   );

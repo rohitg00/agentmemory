@@ -17,7 +17,7 @@ orca plugin install https://github.com/rohitg00/agentmemory/tree/main/integratio
 
 On Linux the command is `orca-ide`. Orca shows what the plugin may do and asks you to approve it. The panel then appears in the right sidebar.
 
-agentmemory runs on your machine. If it isn't running yet, open a local workspace and press **Start agentmemory** in the panel. Orca opens a terminal that runs `npx -y @agentmemory/agentmemory`, and the first run asks a few setup questions there. The button shows only when the Server URL is `http://localhost:3111` or `http://127.0.0.1:3111`. For any other URL, start that server yourself, then press **Try again**.
+agentmemory runs on your machine. If it isn't running yet, open a local workspace and press **Start agentmemory** in the panel. Orca opens a terminal that runs `npx -y @agentmemory/agentmemory@latest`, and the first run asks a few setup questions there. The button shows only when the Server URL is `http://localhost:3111` or `http://127.0.0.1:3111`. For any other URL, start that server yourself, then press **Try again**.
 
 Start the server before you ask an agent to save anything. While it is offline, agents save to a separate file, `~/.agentmemory/standalone.json`. The server never reads that file, so those memories don't show in the panel or in searches once it is running.
 
@@ -79,7 +79,7 @@ It uses the `trusted-worker` profile: its worker is a Node.js process with your 
 - `git rev-parse` in the workspace, to name the project.
 - `orca tab create --url <Viewer URL>`, when you open the viewer.
 
-**In terminals, only when you press a button.** `npx -y @agentmemory/agentmemory` in a new terminal, from Start agentmemory, and the text of a memory, from Send to agent.
+**In terminals, only when you press a button.** `npx -y @agentmemory/agentmemory@latest` in a new terminal, from Start agentmemory, and the text of a memory, from Send to agent.
 
 **Started by Orca for your agents.** `npx -y @agentmemory/mcp`, the MCP server.
 
@@ -100,7 +100,7 @@ A project is named after its Git repository, so all worktrees of a repository sh
 
 ## Uninstall
 
-Remove the plugin in Settings → Plugins. Orca removes the MCP server with it. Your memories stay in `~/.agentmemory`. To stop the server, run `npx @agentmemory/agentmemory stop`.
+Remove the plugin in Settings → Plugins. Orca removes the MCP server with it. Your memories stay in `~/.agentmemory`. To stop the server, run `npx -y @agentmemory/agentmemory@latest stop`.
 
 ## Develop
 

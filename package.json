@@ -1,6 +1,6 @@
 {
   "name": "@agentmemory/agentmemory",
-  "version": "0.9.37",
+  "version": "0.9.38",
   "description": "Local-first memory for AI agents over MCP and REST. Ranked first in six HotpotQA and LoCoMo retrieval comparisons against archived local peers.",
   "type": "module",
   "main": "dist/index.mjs",
@@ -14,7 +14,8 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "agentmemory": "dist/cli.mjs"
+    "agentmemory": "dist/cli.mjs",
+    "entire-agentmemory": "bin/entire-agentmemory.mjs"
   },
   "scripts": {
     "build": "tsdown && node scripts/copy-assets.mjs",
@@ -39,6 +40,7 @@
     "release:gate": "node scripts/release-gate/run.mjs",
     "release:prepare": "node scripts/release/publish.mjs prepare",
     "release:publish": "node scripts/release/publish.mjs publish",
+    "release:status": "node scripts/release/status.mjs",
     "skills:gen": "tsx scripts/skills/generate.ts",
     "engine:hashes": "node scripts/engine-hashes.mjs",
     "skills:check": "tsx scripts/skills/generate.ts --check && tsx scripts/skills/check.ts",
@@ -101,6 +103,7 @@
     "memory-benchmarks"
   ],
   "files": [
+    "bin/entire-agentmemory.mjs",
     "dist/",
     "!dist/plugins/**",
     "plugin/",

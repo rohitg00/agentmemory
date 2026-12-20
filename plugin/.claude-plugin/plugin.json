@@ -1,6 +1,6 @@
 {
   "name": "agentmemory",
-  "version": "0.9.37",
+  "version": "0.9.38",
   "description": "Persistent local memory for Claude. Hooks record prompts, tool calls and replies to a separately installed agentmemory server on your machine. Skills use the enabled MCP tools to search and manage that memory. No outside AI provider is used unless you enable one.",
   "author": {
     "name": "Rohit Ghumare",
@@ -14,7 +14,7 @@
     "agentmemory_url": {
       "type": "string",
       "title": "agentmemory server URL",
-      "description": "Where the hooks and MCP server reach your agentmemory server. Leave empty to use AGENTMEMORY_URL from your environment when it is set, otherwise http://localhost:3111. A remote server must use https."
+      "description": "Leave empty to use AGENTMEMORY_URL from your environment, then a loopback URL in ~/.agentmemory/.env, then http://localhost:3111. For a remote server, set an HTTPS URL here or in the host environment."
     },
     "agentmemory_secret": {
       "type": "string",

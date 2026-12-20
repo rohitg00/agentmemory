@@ -33,6 +33,11 @@ function mockKV() {
       store.get(scope)!.set(key, data);
       return data;
     },
+    update: async (scope: string, key: string, ops: Array<{ path: string; value?: unknown }>): Promise<void> => {
+      const row = { ...(store.get(scope)?.get(key) as Record<string, unknown>) };
+      for (const { path, value } of ops) row[path] = value;
+      store.get(scope)?.set(key, row);
+    },
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
     },
@@ -147,6 +152,56 @@ describe("Export/Import Functions", () => {
     expect(result.summaries.length).toBe(1);
   });
 
+  it("rejects a changed embedding provider before writing or indexing a keyless import", async () => {
+    const memory = { ...testMemory, id: "mem_checkpoint" };
+    const request = {
+      expectedEmbeddingProvider: "none",
+      strategy: "skip",
+      exportData: { version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {}, memories: [memory], summaries: [] },
+    };
+    const write = vi.spyOn(kv, "set");
+    const original = search.getEmbeddingProvider();
+    search.setEmbeddingProvider({ name: "cloud", dimensions: 768, embed: vi.fn(), embedBatch: vi.fn() });
+    try {
+      expect(await sdk.trigger("mem::import", request)).toEqual({ success: false, error: "embedding_provider_changed" });
+      expect(write).not.toHaveBeenCalled();
+      expect(getSearchIndex().has(memory.id)).toBe(false);
+
+      search.setEmbeddingProvider(null);
+      expect(await sdk.trigger("mem::import", request)).toMatchObject({ success: true, memories: 1 });
+      expect(getSearchIndex().has(memory.id)).toBe(true);
+    } finally {
+      search.setEmbeddingProvider(original);
+    }
+  });
+
+  it("checks the entire file batch against the isolated worker before writing, leaving restores unchanged", async () => {
+    vi.stubEnv("AGENT_ID", "owner");
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    try {
+      const owned = { ...testMemory, id: "mem_owned", agentId: "owner", project: "shop" };
+      const other = { ...owned, id: "mem_other", agentId: "other" };
+      const batch = (memories: Memory[]) => ({
+        strategy: "skip",
+        exportData: { version: VERSION, exportedAt: owned.createdAt, sessions: [], observations: {}, summaries: [], memories },
+      });
+      const write = vi.spyOn(kv, "set");
+      for (const wrong of [other, testMemory]) {
+        expect(await sdk.trigger("mem::import", { ...batch([owned, wrong]), fileImport: true }))
+          .toEqual({ success: false, error: "import_agent_mismatch" });
+      }
+      expect(write).not.toHaveBeenCalled();
+      expect(getSearchIndex().has(owned.id)).toBe(false);
+      expect(await sdk.trigger("mem::import", { ...batch([owned]), fileImport: true })).toMatchObject({ success: true, memories: 1 });
+      expect(await sdk.trigger("mem::import", batch([other]))).toMatchObject({ success: true, memories: 1 });
+      const index = getSearchIndex();
+      expect(index.search("tokens", 5, "memory", index.scopeFilter("shop", "owner"))).toMatchObject([{ obsId: owned.id }]);
+      expect(await kv.get(KV.memories, other.id)).toMatchObject({ agentId: "other" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("import with merge strategy adds data", async () => {
     const exportData: ExportData = {
       version: "0.3.0",
@@ -168,6 +223,32 @@ describe("Export/Import Functions", () => {
 
     const allSessions = await kv.list("mem:sessions");
     expect(allSessions.length).toBe(2);
+  });
+
+  it.each(["merge", "skip", "replace"])("names the sessions of an older version with %s", async (strategy) => {
+    const prompt = (id: string, narrative: string, timestamp: string) =>
+      ({ ...testObs, id, sessionId: "old", timestamp, type: "conversation", title: "prompt_submit", facts: [], files: [], narrative }) as CompressedObservation;
+    const exportData = {
+      version: VERSION, exportedAt: "2026-02-02T00:00:00Z", memories: [], summaries: [],
+      sessions: [{ ...testSession, id: "old", firstPrompt: "status?" }, { ...testSession, id: "named", title: "Auth work" }],
+      observations: {
+        old: [prompt("p1", "status?", "2026-02-01T10:00:00Z"), prompt("p2", "fix the login redirect", "2026-02-01T10:01:00Z")],
+        named: [{ ...testObs, id: "e1", sessionId: "named" }],
+      },
+    };
+    expect(await sdk.trigger("mem::import", { exportData, strategy })).toMatchObject({ success: true, sessions: 2, observations: 3 });
+    expect(await kv.get("mem:sessions", "old")).toMatchObject({ title: "fix the login redirect", titleAt: "2026-02-01T10:01:00Z", firstPrompt: "status?" });
+    expect(await kv.get("mem:sessions", "named")).toEqual({ ...testSession, id: "named", title: "Auth work" });
+  });
+
+  it("does not name a session that skip leaves as it is", async () => {
+    const own = { ...testSession, id: "own", firstPrompt: "status?" };
+    const edit = { ...testObs, id: "e1", sessionId: "own", type: "file_edit", files: ["/src/cart.ts"] };
+    await kv.set("mem:sessions", "own", own);
+    await kv.set("mem:obs:own", "e1", edit);
+    const exportData = { version: VERSION, exportedAt: "2026-02-02T00:00:00Z", memories: [], summaries: [], sessions: [own], observations: { own: [edit] } };
+    expect(await sdk.trigger("mem::import", { exportData, strategy: "skip" })).toMatchObject({ success: true, sessions: 0 });
+    expect(await kv.get("mem:sessions", "own")).toEqual(own);
   });
 
   it("import adds imported records to the search index", async () => {

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, existsSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, platform } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 // Connect adapters for Qwen Code, Antigravity, and Kiro. Each writes
 // the canonical MCP block (npx @agentmemory/mcp + env defaults) into
@@ -280,6 +280,24 @@ describe("connect: Cline", () => {
   });
 });
 
+const DROID_EVENTS = ["PostToolUse", "PreToolUse", "SessionEnd", "SessionStart", "UserPromptSubmit"];
+
+// Reads a file of ~/.factory, or writes it when given a value, and connects with hooks.
+function droidHome(home: string) {
+  const file = (name: string, value?: unknown) => {
+    const path = join(home, ".factory", name);
+    mkdirSync(dirname(path), { recursive: true });
+    if (value) writeFileSync(path, JSON.stringify(value));
+    return JSON.parse(readFileSync(path, "utf-8"));
+  };
+  const hook = (command: string) => ({ hooks: [{ type: "command", command }] });
+  const connect = async () => {
+    const { adapter } = await import("../src/cli/connect/droid.js");
+    return adapter.install({ dryRun: false, force: false, withHooks: true });
+  };
+  return { file, hook, connect };
+}
+
 describe("connect: Droid (Factory.ai)", () => {
   let home: string;
   const ORIG = process.env["HOME"];
@@ -331,16 +349,119 @@ describe("connect: Droid (Factory.ai)", () => {
     expect(result.kind).toBe("installed");
     const hooksPath = join(home, ".factory", "hooks.json");
     expect(existsSync(hooksPath)).toBe(true);
-    const hooks = JSON.parse(readFileSync(hooksPath, "utf-8"));
-    for (const event of [
-      "SessionStart",
-      "UserPromptSubmit",
-      "PreToolUse",
-      "PostToolUse",
-      "SessionEnd",
-    ]) {
-      expect(Object.keys(hooks.hooks)).toContain(event);
+    // Droid reads the events at the top level. It ignores a `hooks` key as an unknown event.
+    expect(Object.keys(JSON.parse(readFileSync(hooksPath, "utf-8"))).sort()).toEqual(DROID_EVENTS);
+  });
+
+  it("--with-hooks keeps the user's own hooks and switches, and changes nothing the second time", async () => {
+    const { file, hook, connect } = droidHome(home);
+    file("hooks.json", { hooksDisabled: false, PreToolUse: [hook("audit")], Stop: [hook("say done")] });
+    await connect();
+    const hooks = file("hooks.json");
+    expect(hooks).toMatchObject({ hooksDisabled: false, PreToolUse: [hook("audit"), expect.anything()], Stop: [hook("say done")] });
+    expect(Object.keys(hooks).sort()).toEqual([...DROID_EVENTS, "Stop", "hooksDisabled"].sort());
+
+    const backups = () => readdirSync(join(home, ".agentmemory", "backups")).filter((name) => name.startsWith("droid-"));
+    const before = backups();
+    await connect();
+    expect(file("hooks.json")).toEqual(hooks);
+    expect(backups()).toEqual(before);
+  });
+
+  it("--with-hooks joins the user's hooks in settings.json, where hooks.json would turn them off", async () => {
+    const { file, hook, connect } = droidHome(home);
+    file("settings.json", { model: "x", hooks: { SessionStart: [hook("greet")], Stop: [hook("say done")] } });
+    await connect();
+    const settings = file("settings.json");
+    expect(settings).toEqual({ model: "x", hooks: { SessionStart: [hook("greet"), expect.anything()], Stop: [hook("say done")] } });
+    expect(settings.hooks.SessionStart[1].hooks[0].command).toContain("/scripts/session-start.mjs");
+    expect(Object.keys(file("hooks.json")).sort()).toEqual(DROID_EVENTS.filter((event) => event !== "SessionStart"));
+
+    file("settings.json", { model: "x" });
+    await connect();
+    expect(file("settings.json")).toEqual({ model: "x" });
+    expect(Object.keys(file("hooks.json")).sort()).toEqual(DROID_EVENTS);
+  });
+
+  it("--with-hooks takes only our own entries from the `hooks` key, which Droid ignores", async () => {
+    const { file, hook, connect } = droidHome(home);
+    const ours = hook('node "/opt/node_modules/@agentmemory/agentmemory/plugin/scripts/pre-tool-use.mjs"');
+    const ignored = { PreToolUse: [hook("older")], SessionStart: [], hooksDisabled: true };
+    file("hooks.json", { hooks: { ...ignored, PreToolUse: [hook("older"), ours], PostToolUse: [ours] } });
+    file("settings.json", { hooks: { PreToolUse: [hook("guard")] } });
+    await connect();
+    const { hooks, ...events } = file("hooks.json");
+    expect(hooks).toEqual(ignored);
+    expect(Object.keys(events).sort()).toEqual(DROID_EVENTS.filter((event) => event !== "PreToolUse"));
+    expect(file("settings.json").hooks.PreToolUse).toEqual([hook("guard"), expect.anything()]);
+  });
+
+  it("--with-hooks leaves hooks in settings.json off when an empty list in hooks.json turned them off", async () => {
+    const { file, hook, connect } = droidHome(home);
+    const settings = { hooks: { SessionStart: [hook("greet")] } };
+    file("settings.json", settings);
+    file("hooks.json", { SessionStart: [] });
+    for (let run = 0; run < 2; run++) {
+      await connect();
+      expect(file("hooks.json").SessionStart).toEqual([{ hooks: [] }, { hooks: [expect.objectContaining({ command: expect.stringContaining("session-start.mjs") })] }]);
+      expect(file("settings.json")).toEqual(settings);
     }
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("--with-hooks keeps our hooks in hooks.json when settings.json, where they belong now, cannot be written", async () => {
+    const { file, hook, connect } = droidHome(home);
+    file("settings.json", {});
+    await connect();
+    const before = file("hooks.json");
+    const dotfiles = join(home, "dotfiles");
+    mkdirSync(dotfiles);
+    writeFileSync(join(dotfiles, "settings.json"), JSON.stringify({ hooks: { SessionStart: [hook("greet")] } }));
+    rmSync(join(home, ".factory", "settings.json"));
+    symlinkSync(join(dotfiles, "settings.json"), join(home, ".factory", "settings.json"));
+    chmodSync(dotfiles, 0o500);
+    await expect(connect()).rejects.toThrow("EACCES");
+    expect(file("hooks.json")).toEqual(before);
+    chmodSync(dotfiles, 0o700);
+    await connect();
+    expect(file("settings.json").hooks.SessionStart).toEqual([hook("greet"), expect.anything()]);
+    expect(file("hooks.json")).not.toHaveProperty("SessionStart");
+  });
+
+  it("--with-hooks leaves ours in settings.json when the user's own hooks beside them are gone", async () => {
+    const { file, hook, connect } = droidHome(home);
+    file("settings.json", { hooks: { SessionStart: [hook("greet")] } });
+    await connect();
+    const hooks = file("hooks.json");
+    const [, ours] = file("settings.json").hooks.SessionStart;
+    file("settings.json", { hooks: { SessionStart: [ours] } });
+    await connect();
+    expect(file("settings.json")).toEqual({ hooks: { SessionStart: [ours] } });
+    expect(file("hooks.json")).toEqual(hooks);
+
+    // An event that the user has in hooks.json never ran from settings.json.
+    file("hooks.json", { ...hooks, SessionStart: [hook("hello")] });
+    await connect();
+    expect(file("settings.json")).toEqual({ hooks: {} });
+    expect(file("hooks.json").SessionStart).toEqual([hook("hello"), ours]);
+  });
+
+  it("--with-hooks leaves an event in settings.json that has no hooks as it is", async () => {
+    const { file, connect } = droidHome(home);
+    const settings = { hooks: { SessionStart: [] } };
+    file("settings.json", settings);
+    for (let run = 0; run < 2; run++) {
+      await connect();
+      expect(file("settings.json")).toEqual(settings);
+      expect(Object.keys(file("hooks.json")).sort()).toEqual(DROID_EVENTS);
+    }
+  });
+
+  it("--with-hooks brings the hooks of the older hooks/hooks.json along, which a new hooks.json turns off", async () => {
+    const { file, hook, connect } = droidHome(home);
+    file("hooks/hooks.json", { SessionEnd: [hook("say bye")] });
+    await connect();
+    expect(file("hooks.json").SessionEnd).toEqual([hook("say bye"), expect.anything()]);
+    expect(file("hooks/hooks.json")).toEqual({ SessionEnd: [hook("say bye")] });
   });
 
   it("without --with-hooks, does not write ~/.factory/hooks.json", async () => {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -163,6 +164,13 @@ export function spoolDir(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env["AGENTMEMORY_CAPTURE_SPOOL_DIR"];
   if (explicit && explicit.trim()) return resolve(explicit.trim());
   return join(resolveDataDir({ args: [], env, adoptLegacy: false }).dataDir, "capture-spool");
+}
+
+// The shared local-port spool is also consumed by older workers. Keep endpoint-bound
+// captures out of it without exposing a potentially sensitive base path on disk.
+export function endpointSpoolDir(url: string, root = spoolDir()): string {
+  const endpoint = new URL(url).href.replace(/\/+$/, "");
+  return join(root, "endpoint-" + createHash("sha256").update(endpoint).digest("hex"));
 }
 
 export function spoolReadDirs(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -466,9 +474,15 @@ function claimBytes(paths: SpoolPaths): number {
 
 const drainingClaims = new Map<string, ReadonlySet<string>>();
 
-function retainedClaimBytes(paths: SpoolPaths): number {
+function retentionBudget(paths: SpoolPaths, maxBytes: number) {
   const draining = drainingClaims.get(paths.file);
-  return listClaims(paths).reduce((n, c) => (draining?.has(c.file) ? n : n + c.bytes), 0);
+  let available = maxBytes - fileSize(paths.file) - sentBytes(paths);
+  let claimed = 0;
+  for (const claim of listClaims(paths)) {
+    if (draining?.has(claim.file)) claimed += claim.bytes;
+    else available -= claim.bytes;
+  }
+  return { available, claimed };
 }
 
 function heldBytes(paths: SpoolPaths): number {
@@ -497,6 +511,24 @@ export function parseSentMark(body: unknown): SentMark | null {
 
 export type RetainOutcome = "retained" | "skipped" | "failed";
 
+// Retry counts, old boot IDs and delivery errors are not part of a new recovery copy.
+function recoveryCopy(eventId: string, body: Record<string, unknown>, now: number, maxRecordBytes: number, imageFallback?: typeof withoutImage) {
+  const record: SpoolRecord = {
+    v: 1,
+    eventId,
+    spooledAt: new Date(now).toISOString(),
+    reason: "sent",
+    attempts: 0,
+    body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true }),
+  };
+  let compact = JSON.stringify(record) + "\n";
+  if (imageFallback && Buffer.byteLength(compact) > maxRecordBytes) {
+    record.body = imageFallback(record.body);
+    compact = JSON.stringify(record) + "\n";
+  }
+  return Buffer.byteLength(compact) <= maxRecordBytes ? { record, compact } : null;
+}
+
 export function retainSentOutcome(
   url: string,
   eventId: string,
@@ -510,26 +542,16 @@ export function retainSentOutcome(
   const now = options.now ?? Date.now();
   try {
     ensureDir(paths.dir);
-    const record: SpoolRecord = {
-      v: 1,
-      eventId,
-      spooledAt: new Date(now).toISOString(),
-      reason: "sent",
-      attempts: 0,
-      body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true }),
-      bootId: mark.bootId,
-    };
-    let line = JSON.stringify(record) + "\n";
-    if (Buffer.byteLength(line) > policy.maxRecordBytes) {
-      record.body = withoutImage(record.body);
-      line = JSON.stringify(record) + "\n";
-    }
-    const bytes = Buffer.byteLength(line);
-    if (bytes > policy.maxRecordBytes) return "skipped";
+    const copy = recoveryCopy(eventId, body, now, policy.maxRecordBytes, withoutImage);
+    if (!copy) return "skipped";
     const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
     const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}.jsonl`);
+    const full = JSON.stringify({ ...copy.record, bootId: mark.bootId }) + "\n";
     return withLock(paths.lock, () => {
-      if (fileSize(paths.file) + sentBytes(paths) + retainedClaimBytes(paths) + bytes > policy.maxBytes) return "failed";
+      const { available, claimed } = retentionBudget(paths, policy.maxBytes);
+      // The segment name carries the boot ID even when the line cannot fit it.
+      const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, available - claimed) ? full : copy.compact;
+      if (Buffer.byteLength(line) > available) return "failed";
       const fd = openSync(file, "a", 0o600);
       try {
         writeSync(fd, line);
@@ -643,7 +665,14 @@ export function drainInProgress(url: string, dir?: string): boolean {
 export async function drainSpool(
   url: string,
   send: (record: SpoolRecord) => Promise<DrainOutcome>,
-  options: { policy?: SpoolPolicy; dir?: string; maxRecords?: number; deadlineMs?: number; replayRetained?: boolean } = {},
+  options: {
+    policy?: SpoolPolicy;
+    dir?: string;
+    maxRecords?: number;
+    deadlineMs?: number;
+    replayRetained?: boolean;
+    readCaptureStatus?: () => Promise<unknown>;
+  } = {},
 ): Promise<DrainResult> {
   const policy = options.policy ?? spoolPolicy();
   const result: DrainResult = { claimed: 0, delivered: 0, duplicates: 0, rejected: 0, expired: 0, corrupt: 0, unreadable: 0, remaining: 0 };
@@ -656,6 +685,11 @@ export async function drainSpool(
   try {
     // A new endpoint cannot confirm the previous server's writes. Replay with the original event IDs.
     if (options.replayRetained) reconcileSent(url, null, { dir: paths.dir, policy });
+    else if (options.readCaptureStatus && policy.enabled && listSent(paths).length) {
+      const status = await options.readCaptureStatus() as { capture?: { durability?: unknown } } | undefined;
+      const mark = parseSentMark(status?.capture?.durability);
+      if (mark) reconcileSent(url, mark.bootId, { dir: paths.dir, policy });
+    }
     const files = claimFiles(paths);
     if (files.length === 0) return { ...result, skipped: "empty" };
     const records: SpoolRecord[] = [];
@@ -693,10 +727,15 @@ export async function drainSpool(
         leftover.push(rec);
         continue;
       }
-      processed++;
       let outcome: DrainOutcome;
       try {
-        outcome = await send(rec);
+        // A lower limit must not replace an already queued image with a placeholder.
+        if (policy.enabled && !recoveryCopy(rec.eventId, rec.body, now, policy.maxRecordBytes)) {
+          outcome = "deferred";
+        } else {
+          processed++;
+          outcome = await send(rec);
+        }
       } catch (err) {
         outcome = "retry";
         result.error = err instanceof Error ? err.message : String(err);

@@ -1,0 +1,116 @@
+import { execFileSync } from "node:child_process";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { check, imageVersion, pin, pinnedRef, surfaces } from "../scripts/release/status.mjs";
+
+const ours = "d82d75da76a93c84a9be7044c8b8a4b18aa5168a";
+const other = "0da38f1d5067a479a6e5c4653de342ba43ca22b2";
+
+describe("release status", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("publishes only the files of the release tag", () => {
+    const commands = surfaces("1.2.3", "0.1.0").map(({ fix }: { fix: string }) => fix).filter((fix: string) => /npm publish|clawhub/.test(fix));
+    expect(commands).toHaveLength(5);
+    for (const command of commands.filter((fix: string) => fix.includes("npm pack"))) expect(command).toContain("npm pack --pack-destination . ");
+    for (const command of commands) expect(command).toMatch(/^git checkout v1\.2\.3 && ! git status --porcelain \| grep \. && /);
+  });
+
+  it("publishes the file it tested", () => {
+    const fix = (name: string) => surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === name)!.fix;
+    expect(fix("@agentmemory/agentmemory")).toContain("--tarball ./agentmemory-agentmemory-1.2.3.tgz && npm publish ./agentmemory-agentmemory-1.2.3.tgz ");
+    expect(fix("@agentmemory/mcp")).toContain("--mcp-tarball ./agentmemory-mcp-1.2.3.tgz && npm publish ./agentmemory-mcp-1.2.3.tgz ");
+    expect(fix("@agentmemory/fs-watcher")).toContain("filesystem-watcher.mjs ./agentmemory-fs-watcher-1.2.3.tgz && npm publish ./agentmemory-fs-watcher-1.2.3.tgz ");
+    expect(fix("@agentmemory/pi")).toContain("pi.mjs ./dist/plugins/agentmemory-pi-1.2.3.tgz && npm publish ./dist/plugins/agentmemory-pi-1.2.3.tgz ");
+  });
+
+  it("tests the MCP package with the main package that npm serves", () => {
+    const mcp = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "@agentmemory/mcp")!.fix;
+    expect(mcp).toContain("npm pack --pack-destination . @agentmemory/agentmemory@1.2.3 ./packages/mcp && npm run release:gate -- --only mcp --tarball ./agentmemory-agentmemory-1.2.3.tgz ");
+  });
+
+  it("moves the latest tag when npm already has the version", async () => {
+    const mcp = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "@agentmemory/mcp")!;
+    const serve = (...versions: string[]) => vi.stubGlobal("fetch", async (url: string) =>
+      versions.some((version) => url.endsWith(`/@agentmemory/mcp/${version}`)) ? new Response('{"version":"1.2.2"}') : new Response("", { status: 404 }));
+    serve("latest");
+    expect(await check(mcp, "1.2.3")).toEqual({ name: mcp.name, state: "behind", found: "1.2.2", fix: mcp.fix });
+    serve("latest", "1.2.3");
+    expect(await check(mcp, "1.2.3")).toMatchObject({ state: "behind", found: "1.2.2", fix: expect.stringMatching(/npm dist-tag add @agentmemory\/mcp@1\.2\.3 latest$/) });
+  });
+
+  it("never moves a public place back to the version of an old checkout", async () => {
+    const row = { name: "npm", fix: "publish", retag: async () => "move the tag back" };
+    expect(await check({ ...row, find: async () => "1.10.0" }, "1.9.0")).toEqual({ name: "npm", state: "behind", found: "1.10.0", fix: "this checkout is older, so update it first" });
+    expect(await check({ ...row, retag: undefined, find: async () => undefined }, "1.9.0")).toMatchObject({ found: "missing", fix: "publish" });
+  });
+
+  it("checks the latest Orca plugin version independently of the repository tag", async () => {
+    const orca = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "Orca directory")!;
+    const serve = (versions: string[]) => vi.stubGlobal("fetch", async () => Response.json({
+      plugins: [
+        { id: "someone.agentmemory", releases: [{ version: orca.want }] },
+        { id: "rohitg00.agentmemory", source: { ref: "v1.2.3" }, releases: versions.map((version) => ({ version })) },
+      ],
+    }));
+    serve([orca.want, "0.0.1"]);
+    expect(await check(orca, "1.2.3")).toMatchObject({ state: "ok", found: orca.want });
+    serve(["0.0.1"]);
+    expect(await check(orca, "1.2.3")).toMatchObject({ state: "behind", found: "0.0.1" });
+    serve([]);
+    expect(await check(orca, "1.2.3")).toMatchObject({ state: "behind", found: "missing" });
+  });
+
+  it("keeps the advice for the Docker kit when it has a newer engine", async () => {
+    const kit = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "Docker kit engine")!;
+    vi.stubGlobal("fetch", async () => new Response("ARG III_VERSION=0.2.0\n"));
+    expect(await check(kit, "1.2.3")).toEqual({ name: kit.name, state: "behind", found: "0.2.0", fix: kit.fix });
+  });
+
+  it("separates a public catalog entry from one that waits in a pull request", async () => {
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"; // Every file changed since this one.
+    const catalog = { name: "Catalog", repo: "someone/catalog", file: "plugin.json", folders: ["plugin"], pr: 7 };
+    const serve = (ref: string, sha = head) => vi.stubGlobal("fetch", async (url: string) =>
+      url.includes(`/${ref}/`) ? new Response(`{"url":"https://github.com/rohitg00/agentmemory.git","sha":"${sha}"}`) : new Response("", { status: 404 }));
+    serve("HEAD");
+    expect(await pin(catalog, undefined, "1.2.3")).toMatchObject({ state: "ok", fix: "" });
+    serve("HEAD", emptyTree);
+    expect(await pin(catalog, undefined, "1.2.3")).toMatchObject({ state: "older", fix: expect.stringContaining("in someone/catalog") });
+    serve("refs/pull/7/head");
+    expect(await pin(catalog, undefined, "1.2.3")).toMatchObject({ state: "review", fix: "up to date, waits for someone/catalog#7 to merge" });
+    serve("refs/pull/7/head", emptyTree);
+    expect(await pin(catalog, undefined, "1.2.3")).toMatchObject({ state: "review", fix: expect.stringContaining("in someone/catalog#7") });
+    serve("nowhere");
+    expect(await pin(catalog, undefined, "1.2.3")).toMatchObject({ state: "behind", found: "missing" });
+  });
+
+  it("reads our commit from a catalog file that also pins other plugins", () => {
+    const catalog = JSON.stringify({ plugins: [
+      { name: "first", source: { url: "https://github.com/someone/else.git", sha: other } },
+      { name: "agentmemory", source: { url: "https://github.com/rohitg00/agentmemory.git", path: "plugin", sha: ours } },
+    ] });
+    expect(pinnedRef(catalog)).toBe(ours);
+    expect(pinnedRef(`repo: https://github.com/rohitg00/agentmemory\nsha: ${ours}\n`)).toBe(ours);
+    expect(pinnedRef(`https://github.com/rohitg00/agentmemory/tree/${ours}/plugin/skills`)).toBe(ours);
+  });
+
+  it("reads the ClawHub source commit, which comes before the repository", () => {
+    expect(pinnedRef(JSON.stringify({ sourceCommit: ours, sourceRepo: "rohitg00/agentmemory" }))).toBe(ours);
+  });
+
+  it("reads a pinned MCP package when there is no commit", () => {
+    expect(pinnedRef('{"command":"npx","args":["-y","@agentmemory/mcp@0.9.36"]}')).toBe("v0.9.36");
+    expect(pinnedRef('{"command":"npx","args":["-y","@agentmemory/mcp@latest"]}')).toBeUndefined();
+  });
+
+  it("finds nothing when a catalog does not list us", () => {
+    expect(pinnedRef(`{"url":"https://github.com/someone/else.git","sha":"${other}"}`)).toBeUndefined();
+    expect(pinnedRef("")).toBeUndefined();
+  });
+
+  it("names the release behind the latest image tag", () => {
+    const tags = [{ name: "latest", digest: "b" }, { name: "0.9.38", digest: "c" }, { name: "0.9.37", digest: "b" }];
+    expect(imageVersion(tags)).toBe("0.9.37");
+    expect(imageVersion([])).toBeUndefined();
+  });
+});
