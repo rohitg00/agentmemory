@@ -6,9 +6,11 @@ import type {
   Memory,
   MemoryProvider,
 } from "../types.js";
-import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
+import { KV, fingerprintId, generateId, jaccardSimilarity } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
+import { stableStringify } from "../capture/event-id.js";
 import {
   SEMANTIC_MERGE_SYSTEM,
   buildSemanticMergePrompt,
@@ -16,7 +18,12 @@ import {
   buildProceduralExtractionPrompt,
 } from "../prompts/consolidation.js";
 import { recordAudit } from "./audit.js";
-import { CONSOLIDATION_LAST_RUN_KEY, PROCEDURAL_MIN_SESSIONS_PER_PATTERN, patternFrequency } from "./consolidation-status.js";
+import {
+  CONSOLIDATION_LAST_RUN_KEY,
+  PROCEDURAL_MIN_PATTERNS,
+  PROCEDURAL_MIN_SESSIONS_PER_PATTERN,
+  patternFrequency,
+} from "./consolidation-status.js";
 import { getConsolidationDecayDays, getReflectBudgetMs, isConsolidationEnabled } from "../config.js";
 import { logger } from "../logger.js";
 import { REFLECT_CALL_GRACE_MS } from "./reflect.js";
@@ -127,10 +134,288 @@ async function decayAndWriteChanged<
   return { scanned: items.length, written: dirty.length };
 }
 
+const RECENT_SOURCE_LIMIT = 64;
+const SHARED_SOURCE_LIMIT = 8192;
+const PROCEDURAL_SOURCES = "consolidation:proceduralSources";
+const PROCEDURAL_RUN = "consolidation:lastProceduralExtraction";
+
+interface ProceduralRun {
+  request: string;
+  ids: string[];
+  outputs: string;
+}
+
+function procedureDigest(rows: ProceduralMemory[]): string {
+  return fingerprintId("procedures", stableStringify(rows.map(p =>
+    [p.id, p.name, p.triggerCondition, p.steps, p.patternEvidence],
+  )));
+}
+
+async function recurringPatterns(kv: StateKV, project?: string) {
+  const memories = await collectAll<Memory>(kv, KV.memories);
+  return memories
+    .filter(m => m.isLatest && m.type === "pattern" && (!project || m.project === project))
+    .map(m => ({ m, frequency: patternFrequency(m) }))
+    .filter(({ frequency }) => frequency >= PROCEDURAL_MIN_SESSIONS_PER_PATTERN)
+    .map(({ m, frequency }) => ({
+      // Consolidation prepends the previous version to supersedes. A new row ID
+      // alone is not new support for the workflow.
+      id: (Array.isArray(m.supersedes) && m.supersedes.at(-1)) || m.parentId || m.id,
+      project: m.project, agentId: m.agentId,
+      sessionIds: [...new Set(m.sessionIds)].sort(),
+      observationIds: [...new Set(m.sourceObservationIds)].sort(),
+      content: m.content, frequency,
+    }))
+    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+type PatternEvidence = NonNullable<ProceduralMemory["patternEvidence"]>;
+type ProjectEvidence = PatternEvidence["projects"][number];
+type RecurringPatterns = Awaited<ReturnType<typeof recurringPatterns>>;
+
+function groupEvidence(patterns: RecurringPatterns) {
+  const groups = new Map<string | undefined, RecurringPatterns>();
+  for (const pattern of patterns) {
+    const group = groups.get(pattern.project) ?? [];
+    group.push(pattern);
+    groups.set(pattern.project, group);
+  }
+
+  // Prefer complete small projects. A partial list of sources cannot prove coverage.
+  let remaining = RECENT_SOURCE_LIMIT;
+  let shared = SHARED_SOURCE_LIMIT;
+  return [...groups.values()].sort((a, b) => a.length - b.length).map(rows => {
+    const sessions = rows.reduce((n, p) => n + p.sessionIds.length, 0);
+    const observations = rows.reduce((n, p) => n + p.observationIds.length, 0);
+    const size = rows.length + sessions + observations;
+    const lineages = rows.length <= RECENT_SOURCE_LIMIT
+      ? rows.map(p => fingerprintId("lineage", JSON.stringify([p.project, p.agentId, p.id])))
+      : undefined;
+    const project: ProjectEvidence = {
+      scope: fingerprintId("scope", JSON.stringify(rows[0].project ?? null)),
+      digest: fingerprintId("patterns", JSON.stringify(rows)),
+      counts: [rows.length, sessions, observations, rows.reduce((n, p) => n + p.frequency, 0)],
+      complete: size <= remaining,
+    };
+    if (project.complete) remaining -= size;
+    else if (size <= shared) shared -= size;
+    else return { project, lineages };
+    const sources = new Map<string, number>();
+    for (const { id, project, agentId, content, frequency, sessionIds, observationIds } of rows) {
+      const key = fingerprintId("pattern", JSON.stringify([id, project, agentId, content]));
+      sources.set(key, frequency);
+      for (const session of sessionIds) sources.set(fingerprintId("session", key + session), 1);
+      for (const obs of observationIds) sources.set(fingerprintId("observation", key + obs), 1);
+    }
+    return { project, lineages, sources };
+  });
+}
+
+type SourceSnapshot = { digest: string; sources: [string, number][] };
+
+// Store large source lists once, outside skill records. Exact replays never read this key.
+async function sharedSources(kv: StateKV, groups: ReturnType<typeof groupEvidence>, existing: ProceduralMemory[]) {
+  const current = new Map<string, [string, number][]>();
+  for (const { project, sources } of groups) {
+    if (!project.complete && sources) current.set(project.digest, [...sources]);
+  }
+  const needed = current.size || existing.some(p => Array.isArray(p.patternEvidence?.projects) &&
+    p.patternEvidence.projects.some(project => project?.complete === false));
+  const saved = needed ? await kv.get<SourceSnapshot[]>(KV.config, PROCEDURAL_SOURCES).catch(() => null) : null;
+  const history = new Map<string, [string, number][]>();
+  if (Array.isArray(saved)) {
+    for (const row of saved) {
+      if (Array.isArray(row?.sources) && row.sources.every(Array.isArray)) history.set(row.digest, row.sources);
+    }
+  }
+  async function save(published: Iterable<ProceduralMemory>) {
+    if (!current.size) return;
+    const used = new Set<string>();
+    for (const row of published) {
+      for (const project of row.patternEvidence?.projects ?? []) used.add(project.digest);
+    }
+    for (const digest of current.keys()) {
+      if (!used.has(digest) || history.has(digest)) current.delete(digest);
+    }
+    if (!current.size) return;
+    const entries: SourceSnapshot[] = [];
+    let remaining = SHARED_SOURCE_LIMIT;
+    for (const [digest, sources] of [...current, ...history]) {
+      if (sources.length > remaining) continue;
+      entries.push({ digest, sources });
+      remaining -= sources.length;
+    }
+    await kv.set(KV.config, PROCEDURAL_SOURCES, entries)
+      .catch(() => logger.warn("Could not save the procedural source history"));
+  }
+  return { history, save };
+}
+
+function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>,
+  history: Map<string, [string, number][]>, prior?: PatternEvidence) {
+  const batches = Array.isArray(prior?.batches) ? prior.batches : [];
+  const projects = Array.isArray(prior?.projects) ? prior.projects.filter(p => typeof p?.digest === "string") : [];
+  const previous = new Map(Array.isArray(prior?.sources) ? prior.sources.filter(Array.isArray) : []);
+  const known = new Set([...batches, ...projects.map(p => p.digest)]);
+  if (known.has(batch)) return;
+  const covered = new Map(previous);
+  for (const project of projects) {
+    for (const [id, count] of history.get(project.digest) ?? []) {
+      covered.set(id, Math.max(count, covered.get(id) ?? 0));
+    }
+  }
+  const changed = groups.filter(({ project, sources }) =>
+    !known.has(project.digest) && !(sources && [...sources].every(([id, count]) => (covered.get(id) ?? 0) >= count)),
+  );
+  if (!changed.length) return;
+  // A complete lineage index can prove a new pattern even after its project's
+  // source history rolls over. Never infer novelty from a truncated index.
+  const lineages = !prior || Array.isArray(prior.lineages) ? new Set(prior?.lineages) : undefined;
+  const reinforce = changed.some(({ project, sources, lineages: ids }) => {
+    const sameScope = projects.filter(p => p.scope === project.scope);
+    if (!sameScope.length || (sources && sameScope.every(p => p.complete || history.has(p.digest)))) return true;
+    if (lineages && ids?.some(id => !lineages.has(id))) return true;
+    // Without exact membership, a replacement can be an already counted source.
+    return project.counts.some((n, i) => sameScope.every(p => n > (p.counts?.[i] ?? n)));
+  });
+
+  // Keep whole batches separately so one large extraction cannot evict every prior run.
+  const support = new Map<string, number>();
+  for (const { project, sources } of groups) {
+    if (!project.complete) continue;
+    for (const [id, count] of sources ?? []) support.set(id, Math.max(count, previous.get(id) ?? 0));
+  }
+  for (const [id, count] of previous) {
+    if (support.size >= RECENT_SOURCE_LIMIT) break;
+    if (!support.has(id)) support.set(id, count);
+  }
+  const current = groups.map(g => g.project);
+  const digests = new Set(current.map(p => p.digest));
+  const patternEvidence: PatternEvidence = {
+    batches: [batch, ...batches].slice(0, 8),
+    projects: [...current, ...projects.filter(p => !digests.has(p.digest))].slice(0, 32),
+    sources: [...support],
+  };
+  if (lineages) {
+    for (const group of groups) {
+      if (!group.lineages) return { patternEvidence, reinforce };
+      for (const id of group.lineages) lineages.add(id);
+      if (lineages.size > RECENT_SOURCE_LIMIT) return { patternEvidence, reinforce };
+    }
+    patternEvidence.lineages = [...lineages];
+  }
+  return { patternEvidence, reinforce };
+}
+
+function procedureKey(name: string, trigger: string, steps: string[]): string {
+  return JSON.stringify([name.trim().toLowerCase(), trigger.trim().toLowerCase(), steps]);
+}
+
+async function publishedProceduresExist(kv: StateKV, request: string) {
+  const last = await kv.get<ProceduralRun>(KV.config, PROCEDURAL_RUN);
+  if (last?.request !== request || !Array.isArray(last.ids)) return false;
+  if (!last.ids.length) return last.outputs === procedureDigest([]);
+  const outputs = typeof kv.getMany === "function"
+    ? await kv.getMany<ProceduralMemory>(KV.procedural, last.ids)
+    : await Promise.all(last.ids.map(id => kv.get<ProceduralMemory>(KV.procedural, id)));
+  return outputs.length === last.ids.length &&
+    outputs.every((output, i): output is ProceduralMemory => output?.id === last.ids[i]) &&
+    procedureDigest(outputs) === last.outputs;
+}
+
+async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity: string, project?: string) {
+  const revision = kv.memoryRevision;
+  const patterns = await recurringPatterns(kv, project);
+  if (patterns.length < PROCEDURAL_MIN_PATTERNS) {
+    return { skipped: true, reason: "fewer than 2 recurring patterns" };
+  }
+
+  // A model or prompt change warrants a fresh extraction but is not new supporting evidence.
+  const evidence = fingerprintId("patterns", JSON.stringify(patterns));
+  const prompt = buildProceduralExtractionPrompt(patterns);
+  const request = fingerprintId("procedural", JSON.stringify([
+    project, provider.name, identity, PROCEDURAL_EXTRACTION_SYSTEM, prompt, evidence,
+  ]));
+  const cache = process.env["AGENTMEMORY_EXTRACT_CACHE"] !== "false";
+  if (cache && await publishedProceduresExist(kv, request).catch(() => false)) {
+    return { newProcedures: 0, patternsAnalyzed: patterns.length, cacheHit: true };
+  }
+
+  const response = await provider.summarize(PROCEDURAL_EXTRACTION_SYSTEM, prompt);
+  if ("memoryRevision" in kv && (revision === undefined || revision !== kv.memoryRevision)) {
+    const current = await recurringPatterns(kv, project);
+    if (fingerprintId("patterns", JSON.stringify(current)) !== evidence) {
+      return { skipped: true, reason: "patterns changed during extraction" };
+    }
+  }
+
+  const empty = /^<procedures>\s*<\/procedures>$/.test(response.trim());
+  const existing = empty ? [] : await collectAll<ProceduralMemory>(kv, KV.procedural);
+  const byWorkflow = new Map<string, ProceduralMemory>();
+  for (const row of existing) {
+    if (typeof row.name !== "string" || typeof row.triggerCondition !== "string" || !Array.isArray(row.steps)) continue;
+    byWorkflow.set(procedureKey(row.name, row.triggerCondition, row.steps), row);
+  }
+  const groups = groupEvidence(patterns);
+  const shared = await sharedSources(kv, groups, existing);
+  const published = new Map<string, ProceduralMemory>();
+  const now = new Date().toISOString();
+  let newProcedures = 0;
+  const procRegex = /<procedure\s+name="([^"]+)"\s+trigger="([^"]+)">([\s\S]*?)<\/procedure>/g;
+  const remainder = response.replace(procRegex, "").trim();
+  let complete = !remainder || /^<procedures>\s*<\/procedures>$/.test(remainder);
+  for (const [, name, trigger, block] of response.matchAll(procRegex)) {
+    const stepRegex = /<step>([^<]+)<\/step>/g;
+    const steps = [...block.matchAll(stepRegex)].map(m => m[1].trim()).filter(Boolean);
+    if (!steps.length || block.replace(stepRegex, "").trim()) {
+      complete = false;
+      continue;
+    }
+    const key = procedureKey(name, trigger, steps);
+    if (published.has(key)) continue;
+    const prior = byWorkflow.get(key);
+    const change = nextEvidence(evidence, groups, shared.history, prior?.patternEvidence);
+    if (!change) {
+      if (prior) published.set(key, prior);
+      continue;
+    }
+    const { patternEvidence, reinforce } = change;
+    if (prior) {
+      const updated = {
+        ...prior, patternEvidence,
+        ...(reinforce && {
+          frequency: prior.frequency + 1,
+          strength: Math.min(1, prior.strength + 0.1), updatedAt: now,
+        }),
+      };
+      await kv.set(KV.procedural, prior.id, updated);
+      published.set(key, updated);
+    } else {
+      const proc: ProceduralMemory = {
+        id: generateId("proc"), name, steps, triggerCondition: trigger,
+        frequency: 1, patternEvidence, sourceSessionIds: [],
+        strength: 0.5, createdAt: now, updatedAt: now,
+      };
+      await kv.set(KV.procedural, proc.id, proc);
+      published.set(key, proc);
+      newProcedures++;
+    }
+  }
+  if (published.size) await shared.save(published.values());
+  if (cache && complete && (published.size || empty)) {
+    const rows = [...published.values()];
+    await kv.set<ProceduralRun>(KV.config, PROCEDURAL_RUN, {
+      request, ids: rows.map(row => row.id), outputs: procedureDigest(rows),
+    }).catch(() => logger.warn("Could not save the procedural extraction receipt"));
+  }
+  return { newProcedures, patternsAnalyzed: patterns.length, cacheHit: false };
+}
+
 export function registerConsolidationPipelineFunction(
   sdk: IIIClient,
   kv: StateKV,
   provider: MemoryProvider,
+  extractionIdentity = provider.name,
 ): void {
   sdk.registerFunction("mem::consolidate-pipeline", 
     async (data?: { tier?: string; force?: boolean; project?: string }) => {
@@ -253,102 +538,29 @@ export function registerConsolidationPipelineFunction(
       }
 
       if (tier === "all" || tier === "procedural") {
-        const memories = await collectAll<Memory>(kv, KV.memories);
-        const patterns = memories
-          .filter((m) => m.isLatest && m.type === "pattern")
-          .map((m) => ({
-            content: m.content,
-            frequency: patternFrequency(m),
-          }))
-          .filter((p) => p.frequency >= PROCEDURAL_MIN_SESSIONS_PER_PATTERN);
-
-        if (patterns.length >= 2) {
-          const prompt = buildProceduralExtractionPrompt(patterns);
-
-          try {
-            const response = await provider.summarize(
-              PROCEDURAL_EXTRACTION_SYSTEM,
-              prompt,
-            );
-
-            const procRegex =
-              /<procedure\s+name="([^"]+)"\s+trigger="([^"]+)">([\s\S]*?)<\/procedure>/g;
-            let match;
-            let newProcs = 0;
-            const now = new Date().toISOString();
-            const existingProcs = await collectAll<ProceduralMemory>(
-              kv, KV.procedural,
-            );
-
-            while ((match = procRegex.exec(response)) !== null) {
-              const name = match[1];
-              const trigger = match[2];
-              const stepsBlock = match[3];
-              const steps: string[] = [];
-
-              const stepRegex = /<step>([^<]+)<\/step>/g;
-              let stepMatch;
-              while ((stepMatch = stepRegex.exec(stepsBlock)) !== null) {
-                steps.push(stepMatch[1].trim());
-              }
-
-              const existing = existingProcs.find(
-                (p) => p.name.toLowerCase() === name.toLowerCase(),
-              );
-              if (existing) {
-                existing.frequency++;
-                existing.updatedAt = now;
-                existing.strength = Math.min(1, existing.strength + 0.1);
-                await kv.set(KV.procedural, existing.id, existing);
-              } else {
-                const proc: ProceduralMemory = {
-                  id: generateId("proc"),
-                  name,
-                  steps,
-                  triggerCondition: trigger,
-                  frequency: 1,
-                  sourceSessionIds: [],
-                  strength: 0.5,
-                  createdAt: now,
-                  updatedAt: now,
-                };
-                await kv.set(KV.procedural, proc.id, proc);
-                newProcs++;
-              }
-            }
-            results.procedural = {
-              newProcedures: newProcs,
-              patternsAnalyzed: patterns.length,
-            };
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            logger.error("Procedural extraction failed", { error: msg });
-            results.procedural = { error: msg };
-          }
-        } else {
-          results.procedural = {
-            skipped: true,
-            reason: "fewer than 2 recurring patterns",
-          };
+        try {
+          results.procedural = await withKeyedLock(PROCEDURAL_RUN, () =>
+            extractProcedures(kv, provider, extractionIdentity, data?.project),
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          logger.error("Procedural extraction failed", { error: msg });
+          results.procedural = { error: msg };
         }
       }
 
       if (tier === "all" || tier === "decay") {
         const semantic = await collectAll<SemanticMemory>(kv, KV.semantic);
-        const procedural = await collectAll<ProceduralMemory>(kv, KV.procedural);
-
         const semanticResult = await decayAndWriteChanged(
           kv,
           KV.semantic,
           semantic,
           decayDays,
         );
-        const proceduralResult = await decayAndWriteChanged(
-          kv,
-          KV.procedural,
-          procedural,
-          decayDays,
-        );
+        const proceduralResult = await withKeyedLock(PROCEDURAL_RUN, async () => {
+          const procedural = await collectAll<ProceduralMemory>(kv, KV.procedural);
+          return decayAndWriteChanged(kv, KV.procedural, procedural, decayDays);
+        });
 
         results.decay = {
           semantic: semanticResult,

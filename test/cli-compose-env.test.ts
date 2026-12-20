@@ -105,7 +105,7 @@ describe("CLI Compose env serialization", () => {
 });
 
 describe.skipIf(process.platform === "win32")("CLI Compose environment", () => {
-  it("copies the selected env file instead of the unrelated home default", async () => {
+  it.each(["", "AGENTMEMORY_EXTRACT_CACHE=true\n"])("forwards the shell opt-out with selected profile %j", async (setting) => {
     const root = mkdtempSync(join(tmpdir(), "am-cli-compose-env-"));
     const home = join(root, "home");
     const dataDir = join(root, "data");
@@ -125,7 +125,7 @@ describe.skipIf(process.platform === "win32")("CLI Compose environment", () => {
         "exit 1", "",
       ].join("\n"), { mode: 0o755 });
       writeFileSync(join(home, ".agentmemory", ".env"), "CUSTOM_SETTING=wrong-profile\n");
-      writeFileSync(customEnv, "CUSTOM_SETTING=selected-profile\nIII_NAMESPACE=wrong-namespace\n");
+      writeFileSync(customEnv, setting + "CUSTOM_SETTING=selected-profile\nIII_NAMESPACE=wrong-namespace\n");
       const result = await promisify(execFile)(process.execPath, ["--import", "tsx", "src/cli.ts"], {
         cwd: resolve(import.meta.dirname, ".."),
         env: {
@@ -134,6 +134,7 @@ describe.skipIf(process.platform === "win32")("CLI Compose environment", () => {
           CI: "1", NO_COLOR: "1",
           AGENTMEMORY_DATA_DIR: dataDir,
           AGENTMEMORY_ENV_FILE: customEnv,
+          AGENTMEMORY_EXTRACT_CACHE: "false",
           AGENTMEMORY_ENGINE_READY_TIMEOUT_MS: "1000",
           AGENTMEMORY_READY_TIMEOUT_MS: "1000",
           III_REST_PORT: String(ports[0]), III_VIEWER_PORT: String(ports[1]), III_ENGINE_PORT: String(ports[2]),
@@ -142,10 +143,11 @@ describe.skipIf(process.platform === "win32")("CLI Compose environment", () => {
       }).then(() => ({ code: 0 }), (error: { code: unknown; stdout?: string; stderr?: string }) => error);
       expect(result.code).toBe(1);
       const filtered = join(dataDir, "compose", ".agentmemory-filtered.env");
-      expect(readFileSync(filtered, "utf8")).toBe("CUSTOM_SETTING=selected-profile\n\n");
+      expect(readFileSync(filtered, "utf8")).toBe(setting + "CUSTOM_SETTING=selected-profile\n\n");
       const compose = parse(readFileSync(join(dataDir, "compose", "worker-compose.yaml"), "utf8"));
       expect(compose.containers.agentmemory.env_file).toEqual([filtered]);
       expect(compose.containers.agentmemory.environment.AGENTMEMORY_ENV_FILE).toBe(filtered);
+      expect(compose.containers.agentmemory.environment.AGENTMEMORY_EXTRACT_CACHE).toBe("false");
     } finally {
       for (const server of listeners) server.close();
       rmSync(root, { recursive: true, force: true });
