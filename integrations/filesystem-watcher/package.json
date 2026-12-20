@@ -1,6 +1,6 @@
 {
   "name": "@agentmemory/fs-watcher",
-  "version": "0.9.38",
+  "version": "0.9.39",
   "description": "Filesystem connector for agentmemory — emits observations on file changes.",
   "type": "module",
   "bin": {

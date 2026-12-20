@@ -410,16 +410,16 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.38
+### What's new in 0.9.39
 
-- **Memory tools for every agent in Orca.** The Orca plugin now brings the MCP tools to each agent Orca launches, and its panel can start the server. [Orca setup](#orca-plugin).
-- **Memory actions in the Rex terminal.** `agentmemory connect rex` adds search, save and continue-a-session actions to Rex's command palette. [Rex setup](#rex-terminal-plugin).
-- **Responsive prefix search and clearer MCP errors.** The search index maintains sorted vocabulary pages across edits instead of re-sorting on every lookup, and the MCP proxy surfaces daemon or auth failures rather than silently falling back to an empty local store.
-- **Explicit recall cap and safer summary retries.** Requests above `limit=100` report `applied_limit`, and session summarization retries only malformed XML once after a short delay instead of immediately replaying timeouts or 429s.
-- **Opt-in OpenRouter reasoning recovery.** Set `OPENROUTER_INCLUDE_REASONING=true` to recover complete, schema-validated XML answers when `message.content` is blank.
-- **Accurate viewer and routine validation.** Available internal engine services render green in the viewer, health checks read live SDK connection state, and invalid routine payloads return HTTP 400.
+- **[Skills over MCP](#skills-over-mcp).** Compatible clients can discover all 18 bundled skills over personal stdio or Streamable HTTP without a separate skills install.
+- **[Import project history](#import-history).** Preview notes, memory exports, chat messages and Entire checkpoints with `--dry-run` before saving them.
+- **[Search session replay](#session-replay).** Find a session by prompt, project, agent or ID. The viewer also adds activity charts and tabs for inspecting sessions and memories.
+- **Capture recovery.** Lowering the queue limit no longer blocks replay of previously accepted captures. Hooks keep unconfirmed backups separate from new events.
+- **Embedding setup.** AgentMemory detects unknown vector dimensions for OpenAI-compatible and OpenRouter models. Keyword search stays available if detection fails.
+- **Fewer model calls.** [Procedural consolidation](#consolidation) reuses the last successful extraction when its inputs and saved workflows match. Rerunning it on the same evidence no longer inflates skill scores.
 
-[Upgrade notes and changes](CHANGELOG.md#0938--2026-12-19).
+[Upgrade notes and changes](CHANGELOG.md#0939--2026-12-20).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
@@ -563,7 +563,7 @@ agentmemory remove --keep-data # review the uninstall plan after stopping the se
 
 Switching agents? Bring over the decisions you still want to use. Connecting an agent leaves your existing history where it is.
 
-With a [source build](#from-source), preview a local file before saving. Use `node /path/to/agentmemory/dist/cli.mjs` in place of `agentmemory` until the importer ships on npm.
+Preview a local file before saving. If you skipped the global install, replace `agentmemory` with `npx -y @agentmemory/agentmemory@latest`.
 
 ```sh
 agentmemory import json memories.json --project shop --dry-run --json
@@ -589,7 +589,7 @@ Repeated file imports skip identical filtered text in the same project and agent
 
 Save the reasoning behind a change so your next agent can pick it up. Each imported checkpoint becomes one project memory with the summary, changed file paths and matching Git commit when available. Raw transcripts, prompts and tool calls stay out of the import.
 
-Use a [source build](#from-source) with Git and the Entire CLI on your `PATH`. From your repository, run `node /path/to/agentmemory/dist/cli.mjs` in place of `agentmemory` below. The preview reads up to 10 recent checkpoints without contacting AgentMemory. Entire may fetch data from its remote.
+Make sure Git and the Entire CLI are on your `PATH`. Run the preview from your repository to read up to 10 recent checkpoints without contacting AgentMemory. Entire may fetch data from its remote.
 
 ```bash
 agentmemory import entire --dry-run --json
@@ -733,7 +733,7 @@ agentmemory connect dsh --with-hooks
 
 Choose the command for your host. Pi and OMP install native recall/capture, offline replay and 18 skills; `--with-mcp` adds the full toolset. Run `/reload` in Pi or restart OMP, then check `/agentmemory-status`. DSH installs MCP and the bundled capture plugin; restart DSH after connecting.
 
-Pi also supports an installable `@agentmemory/pi` package. See the [Pi package guide](integrations/pi/) for local installation and npm availability. Use one installation method per host.
+Pi also supports an installable `@agentmemory/pi` package. See the [Pi package guide](integrations/pi/) for installation and migration instructions. Use one installation method per host.
 
 Guides: [Pi](integrations/pi/), [Oh My Pi](integrations/omp/), [DSH](docs/dsh.md).
 
@@ -864,7 +864,7 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 | **Codex CLI (full plugin)** | Codex plugin marketplace | `codex plugin marketplace add rohitg00/agentmemory` then `codex plugin add agentmemory@agentmemory`. Registers MCP + 6 lifecycle hooks + 18 skills. Trust hooks and verify capture in your host; see [Codex setup and validation](docs/plugins/codex-local.md). |
 | **OpenCode (MCP only)** | `opencode.json` | Run `opencode mcp add agentmemory -- npx -y @agentmemory/mcp`. OpenCode 2.6.5 stores the entry under `mcp.servers`. |
 | **OpenCode (full plugin)** | `plugin/opencode/` | 22 auto-capture hooks covering session lifecycle, messages, tools, errors. Project attribution is per-session, so one OpenCode process spanning several repositories files each session under its own project. Two slash commands (`/recall`, `/remember`). Copy `plugin/opencode/` into your OpenCode workspace and add the plugin entry to `opencode.json`. See [`plugin/opencode/README.md`](plugin/opencode/README.md) for the full hook table + gap analysis. |
-| **pi** | Active Pi agent directory, default `~/.pi/agent` | `agentmemory connect pi --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Or build `integrations/pi` and use `pi install ./integrations/pi`; after npm publication, `pi install npm:@agentmemory/pi`. Use one method and run `/reload`. See [setup and migration](integrations/pi/). |
+| **pi** | Active Pi agent directory, default `~/.pi/agent` | `agentmemory connect pi --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Alternatively, install the extension with `pi install npm:@agentmemory/pi` or build `integrations/pi` and run `pi install ./integrations/pi`. Use one method and run `/reload`. See [setup and migration](integrations/pi/). |
 | **Oh My Pi (OMP)** | Active OMP agent directory, default `~/.omp/agent/config.yml` | `agentmemory connect omp --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Restart OMP and run `/agentmemory-status`. See [setup, profiles and commands](integrations/omp/). |
 | **Hermes Agent** | `$HERMES_HOME/config.yaml`, default `~/.hermes/config.yaml` | `hermes plugins install agentmemory` installs the [Hermes catalog entry](https://hermes-agent.nousresearch.com/marketplace/agentmemory) at its reviewed commit. `agentmemory connect hermes` installs the native provider and skills. Configure its scoped credentials with `hermes memory setup`. Add `--with-mcp` for the wider tool surface. See [setup and scope](integrations/hermes/). |
 | **Qwen Code** | `~/.qwen/settings.json` | `agentmemory connect qwen` writes the standard `mcpServers` block. Configure the host’s hooks separately for automatic capture. |
@@ -887,7 +887,7 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 <a id="workspaces"></a>
 ### Teams, cloud agents and scheduled bots
 
-A developer can save a decision privately, share a separate copy with a team, and let a bot read that team’s decisions without handing it the daemon secret. [Provision a workspace token](docs/workspaces.md#provision-a-client) for each client. These examples use features on `main`. [Build from source](#from-source) if your installed server or shim lacks workspace support.
+A developer can save a decision privately, share a separate copy with a team, and let a bot read that team’s decisions without handing it the daemon secret. [Provision a workspace token](docs/workspaces.md#provision-a-client) for each client. If your installed server or MCP shim lacks workspace support, upgrade both to the latest release.
 
 | Client | Connection | First check |
 | --- | --- | --- |

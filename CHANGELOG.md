@@ -6,14 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.39] — 2026-12-20
+
 ### Upgrade notes
 
+- Update the CLI and MCP bridge together. Restart any running local daemon and reconnect MCP clients to load the new worker and skill catalog (#2017).
 - When `--port` or `--instance` switches servers, `agentmemory status` and imports no longer forward a credential from another URL. If you use explicit credentials, set `AGENTMEMORY_URL` to the local server and supply its matching `AGENTMEMORY_SECRET`. Status now reports an unknown embedding mode when the server does not provide one (#2014).
+- Before downgrading after offline deletions, finish recovery, verify that the vector checkpoint was saved and pin the model's output width. See the [recovery steps](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/source-and-vector-recovery.md#downgrading-after-offline-deletions) (#2018).
 
 ### Added
 
-- `agentmemory import <source> <file>` brings notes, user messages and memory exports into a project. Preview filtered text offline with `--dry-run`, then save selected records. Repeated file imports skip identical text within that project and agent scope. The website includes a source picker and copyable examples. See the [file import guide](https://github.com/rohitg00/agentmemory/blob/main/docs/import.md).
+- MCP clients that support Skills over MCP can discover all 18 bundled skills over personal stdio or Streamable HTTP. Loading a skill grants no extra tool permissions (#2017).
+- `agentmemory import <source> <file>` brings notes, user messages and memory exports into a project. Preview filtered text offline with `--dry-run --json` and pass the returned `previewId` to `--expect-preview` when saving. Repeated imports skip identical text within that project and agent scope. See the [file import guide](https://github.com/rohitg00/agentmemory/blob/main/docs/import.md) (#2015).
 - `agentmemory import entire` saves selected Entire checkpoints as project memories on a local server. Preview with `--dry-run --json`, then choose a checkpoint by ID or import up to 50 at once. Use `--require-on-device` to restrict indexing during import to keyword search or local embeddings. Repeated imports skip IDs already saved in the same project. A global installation also provides `entire agentmemory`. See the [Entire import guide](https://github.com/rohitg00/agentmemory/blob/main/integrations/entire/README.md) (#2014).
+- The viewer adds searchable Replay sessions, tabbed memory and session inspectors, and activity charts. The graph overview can find connected nodes even when a ranking snapshot is unavailable (#2005, #2006, #2009, #1901).
+
+### Fixed
+
+- Setup detects outdated global installs, honors the chosen provider and avoids duplicate capture hooks. Session names reflect the task, and forgetting an observation removes names and summaries derived from it (#2007, #2016).
+- MCP and capture clients respect the selected daemon and its credentials. OpenCode setup recognizes both native and legacy MCP entries. Lowering the capture queue limit still lets previously accepted records drain to their original server (#2019, #2023).
+- Unknown OpenAI-compatible and OpenRouter embedding models get a startup width check. If detection fails, keyword search stays available and saved vectors stay on disk (#2018).
+- DSH applies the same project and agent scope on startup and retry. Update both the daemon and plugin to share project history in shared mode (#2025).
+- Repeating procedural consolidation with unchanged evidence no longer inflates skill rankings. The worker reuses the last matching extraction across restarts. Set `AGENTMEMORY_EXTRACT_CACHE=false` to rerun inference while retaining duplicate protection for recent evidence (#2028).
+- The Orca plugin's Start button launches the latest package. The setup guide now covers `rovo mcp` and the Rovo CLI configuration file (#2013, #2020).
+
+### Changed
+
+- Enrichment, compression and viewer counts read less state. The viewer also does less work at startup and when drawing charts (#2010, #2026).
+- CI selects checks by changed paths. Retrieval checks compare against the PR base, fail when a previously retrieved gold source drops out of the top five and retain completed comparisons if a later benchmark fails (#2021, #2027, #2029).
 
 ## [0.9.38] — 2026-12-19
 
@@ -559,6 +579,7 @@ Wave release closing several breaking regressions reported against v0.9.26, plus
 - `/agentmemory:forget` skill still calls `memory_governance_delete` which only touches `KV.memories` and never observations ([#833](https://github.com/rohitg00/agentmemory/issues/833)). Skill rewrite + new `memory_forget` MCP tool tracked separately.
 - `crypto.randomUUID()` global-only on Node <19 ([#715](https://github.com/rohitg00/agentmemory/issues/715)). Drop-in import fix tracked.
 
+[0.9.39]: https://github.com/rohitg00/agentmemory/compare/v0.9.38...v0.9.39
 [0.9.38]: https://github.com/rohitg00/agentmemory/compare/v0.9.37...v0.9.38
 [0.9.37]: https://github.com/rohitg00/agentmemory/compare/v0.9.36...v0.9.37
 [0.9.36]: https://github.com/rohitg00/agentmemory/compare/v0.9.35...v0.9.36

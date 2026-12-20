@@ -17,9 +17,10 @@ export function runCommand(executable, args, { env, cwd, children = new Set(), t
     const child = spawn(executable, args, { env, cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     if (child.pid) children.add(child.pid);
     let output = "";
+    let stdout = "";
     let timedOut = false;
     let error;
-    child.stdout.on("data", (data) => { output += data; });
+    child.stdout.setEncoding("utf8").on("data", (data) => { stdout += data; output += data; });
     child.stderr.on("data", (data) => { output += data; });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -30,7 +31,7 @@ export function runCommand(executable, args, { env, cwd, children = new Set(), t
     child.on("close", (code, signal) => {
       clearTimeout(timer);
       children.delete(child.pid);
-      done({ code, signal, timedOut, error, output });
+      done({ code, signal, timedOut, error, stdout, output });
     });
   });
 }
