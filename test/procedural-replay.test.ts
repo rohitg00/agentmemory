@@ -90,15 +90,15 @@ it("ignores iteration order but detects edits, recurrence and source ownership c
 
 it("only skips inference in the same scope with the same model, without counting a new model as evidence", async () => {
   const { kv, summarize, run, procedures } = await fixture();
-  await run("one");
-  await run("two");
+  await run("app");
+  await run();
   const changed = register(kv, summarize, "model-v2");
-  await changed.run("two");
-  await changed.run("two");
+  await changed.run();
+  await changed.run();
   expect(summarize).toHaveBeenCalledTimes(3);
   vi.stubEnv("AGENTMEMORY_EXTRACT_CACHE", "false");
-  await changed.run("two");
-  await changed.run("two");
+  await changed.run();
+  await changed.run();
   expect(summarize).toHaveBeenCalledTimes(5);
   expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5 }]);
 });
@@ -199,4 +199,55 @@ it("checks output content without treating normal decay as an edit", async () =>
   await run();
   expect(summarize).toHaveBeenCalledTimes(2);
   expect(await procedures()).toEqual([edited]);
+});
+
+it("keeps unrelated projects out of explicitly scoped inference", async () => {
+  const { kv, summarize, run, procedures } = await fixture();
+  await run("app");
+  await kv.set(KV.memories, "other", { ...pattern("other"), project: "other" });
+  await run("app");
+  await run("other");
+  await kv.delete(KV.memories, "other");
+  await run("app");
+  expect(summarize).toHaveBeenCalledOnce();
+  expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5 }]);
+});
+
+it("does not reinforce an earlier evidence set when an extra pattern is removed", async () => {
+  const { kv, run, procedures } = await fixture();
+  await run();
+  for (let cycle = 0; cycle < 3; cycle++) {
+    await kv.set(KV.memories, "extra", pattern("extra"));
+    await run();
+    await kv.delete(KV.memories, "extra");
+    await run();
+  }
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+});
+
+it("caches an explicit empty result and retries blank or incomplete responses", async () => {
+  const { kv, summarize, run, procedures } = await fixture();
+  summarize.mockResolvedValueOnce("  ").mockResolvedValueOnce("<procedures>")
+    .mockResolvedValue("<procedures> </procedures>");
+  await run();
+  await run();
+  await run();
+  expect(await run()).toMatchObject({ results: { procedural: { cacheHit: true } } });
+  expect(summarize).toHaveBeenCalledTimes(3);
+  await kv.set(KV.memories, "extra", pattern("extra"));
+  await run();
+  expect(summarize).toHaveBeenCalledTimes(4);
+  expect(await procedures()).toEqual([]);
+});
+
+it("bounds the evidence digests carried by each procedure", async () => {
+  const { kv, run, procedures } = await fixture();
+  for (let i = 0; i < 12; i++) {
+    await kv.set(KV.memories, "a", { ...pattern("a"), content: "revision " + i });
+    await run();
+  }
+  const [saved] = await procedures();
+  expect(saved.frequency).toBe(12);
+  expect(saved.patternEvidence).toHaveLength(8);
+  expect(JSON.stringify(saved.patternEvidence)).not.toContain("revision");
 });

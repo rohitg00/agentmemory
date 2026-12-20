@@ -133,6 +133,7 @@ async function decayAndWriteChanged<
   return { scanned: items.length, written: dirty.length };
 }
 
+const RECENT_EVIDENCE_LIMIT = 8;
 const PROCEDURAL_RUN = "consolidation:lastProceduralExtraction";
 
 interface ProceduralRun {
@@ -147,10 +148,10 @@ function procedureDigest(rows: ProceduralMemory[]): string {
   )));
 }
 
-async function recurringPatterns(kv: StateKV) {
+async function recurringPatterns(kv: StateKV, project?: string) {
   const memories = await collectAll<Memory>(kv, KV.memories);
   return memories
-    .filter((m) => m.isLatest && m.type === "pattern")
+    .filter(m => m.isLatest && m.type === "pattern" && (!project || m.project === project))
     .map(m => ({ m, frequency: patternFrequency(m) }))
     .filter(({ frequency }) => frequency >= PROCEDURAL_MIN_SESSIONS_PER_PATTERN)
     .map(({ m, frequency }) => ({
@@ -164,19 +165,20 @@ async function recurringPatterns(kv: StateKV) {
 
 async function publishedProceduresExist(kv: StateKV, request: string, evidence: string) {
   const last = await kv.get<ProceduralRun>(KV.config, PROCEDURAL_RUN);
-  if (last?.request !== request || !Array.isArray(last.ids) || !last.ids.length) return false;
+  if (last?.request !== request || !Array.isArray(last.ids)) return false;
+  if (!last.ids.length) return last.outputs === procedureDigest([]);
   const outputs = typeof kv.getMany === "function"
     ? await kv.getMany<ProceduralMemory>(KV.procedural, last.ids)
     : await Promise.all(last.ids.map(id => kv.get<ProceduralMemory>(KV.procedural, id)));
   return outputs.length === last.ids.length &&
     outputs.every((output, i): output is ProceduralMemory =>
-      output?.id === last.ids[i] && output?.patternEvidence === evidence) &&
+      output?.id === last.ids[i] && output?.patternEvidence?.includes(evidence) === true) &&
     procedureDigest(outputs) === last.outputs;
 }
 
 async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity: string, project?: string) {
   const revision = kv.memoryRevision;
-  const patterns = await recurringPatterns(kv);
+  const patterns = await recurringPatterns(kv, project);
   if (patterns.length < PROCEDURAL_MIN_PATTERNS) {
     return { skipped: true, reason: "fewer than 2 recurring patterns" };
   }
@@ -194,13 +196,14 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
 
   const response = await provider.summarize(PROCEDURAL_EXTRACTION_SYSTEM, prompt);
   if ("memoryRevision" in kv && (revision === undefined || revision !== kv.memoryRevision)) {
-    const current = await recurringPatterns(kv);
+    const current = await recurringPatterns(kv, project);
     if (fingerprintId("patterns", JSON.stringify(current)) !== evidence) {
       return { skipped: true, reason: "patterns changed during extraction" };
     }
   }
 
-  const existing = await collectAll<ProceduralMemory>(kv, KV.procedural);
+  const empty = /^<procedures>\s*<\/procedures>$/.test(response.trim());
+  const existing = empty ? [] : await collectAll<ProceduralMemory>(kv, KV.procedural);
   const published = new Map<string, ProceduralMemory>();
   const now = new Date().toISOString();
   let newProcedures = 0;
@@ -219,10 +222,12 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
     const prior = existing.find(p => p.name.toLowerCase() === key);
     if (prior) {
       published.set(key, prior);
-      // Retrying a partially written batch must not reinforce the surviving procedures.
-      if (prior.patternEvidence === evidence) continue;
+      // A partial retry or reverting a pattern edit can bring back an earlier batch.
+      const recent = Array.isArray(prior.patternEvidence) ? prior.patternEvidence : [];
+      if (recent.includes(evidence)) continue;
       const updated = {
-        ...prior, patternEvidence: evidence, frequency: prior.frequency + 1,
+        ...prior, patternEvidence: [evidence, ...recent].slice(0, RECENT_EVIDENCE_LIMIT),
+        frequency: prior.frequency + 1,
         strength: Math.min(1, prior.strength + 0.1), updatedAt: now,
       };
       await kv.set(KV.procedural, prior.id, updated);
@@ -230,7 +235,7 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
     } else {
       const proc: ProceduralMemory = {
         id: generateId("proc"), name, steps, triggerCondition: trigger,
-        frequency: 1, patternEvidence: evidence, sourceSessionIds: [],
+        frequency: 1, patternEvidence: [evidence], sourceSessionIds: [],
         strength: 0.5, createdAt: now, updatedAt: now,
       };
       await kv.set(KV.procedural, proc.id, proc);
@@ -238,7 +243,7 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
       newProcedures++;
     }
   }
-  if (cache && complete && published.size) {
+  if (cache && complete && (published.size || empty)) {
     const rows = [...published.values()];
     await kv.set<ProceduralRun>(KV.config, PROCEDURAL_RUN, {
       request, ids: rows.map(row => row.id), outputs: procedureDigest(rows),
