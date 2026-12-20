@@ -384,3 +384,21 @@ it.each([
   await run();
   expect(await procedures()).toMatchObject([{ frequency: 3, strength: 0.7 }]);
 });
+
+it.each(["a", "successor"])("credits a replacement observation when the number of sessions drops (%s)", async (id) => {
+  const { kv, run, procedures } = await fixture();
+  const sessionIds = ["s1", "s2", "s3", "s4"];
+  const sourceObservationIds = Array.from({ length: 8 }, (_, i) => "obs" + i);
+  for (const key of ["a", "b", "c", "d", "e", "f"]) {
+    await kv.set(KV.memories, key, { ...pattern(key), sessionIds, sourceObservationIds });
+  }
+  await run();
+  await kv.delete(KV.memories, "a");
+  await kv.set(KV.memories, id, {
+    ...pattern("a"), id, sessionIds: sessionIds.slice(1), recurrence: 2,
+    sourceObservationIds: ["fresh", ...sourceObservationIds.slice(1)],
+  });
+  await run();
+  await run();
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+});

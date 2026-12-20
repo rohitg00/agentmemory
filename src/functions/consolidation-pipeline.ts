@@ -168,6 +168,10 @@ type PatternEvidence = NonNullable<ProceduralMemory["patternEvidence"]>;
 type ProjectEvidence = PatternEvidence["projects"][number];
 type RecurringPatterns = Awaited<ReturnType<typeof recurringPatterns>>;
 
+function supportDigest(items: unknown[], count = items.length): [number, string] {
+  return [count, fingerprintId("support", JSON.stringify(items))];
+}
+
 function groupEvidence(patterns: RecurringPatterns) {
   const groups = new Map<string | undefined, RecurringPatterns>();
   for (const pattern of patterns) {
@@ -183,8 +187,12 @@ function groupEvidence(patterns: RecurringPatterns) {
     const project: ProjectEvidence = {
       scope: fingerprintId("scope", JSON.stringify(rows[0].project ?? null)),
       digest: fingerprintId("patterns", JSON.stringify(rows)),
-      patterns: rows.length, sources: size,
-      frequency: rows.reduce((n, p) => n + p.frequency, 0),
+      support: [
+        supportDigest(rows.map(p => [p.id, p.agentId, p.content])),
+        supportDigest(rows.flatMap(p => p.sessionIds.map(id => [p.id, id]))),
+        supportDigest(rows.flatMap(p => p.observationIds.map(id => [p.id, id]))),
+        supportDigest(rows.map(p => [p.id, p.frequency]), rows.reduce((n, p) => n + p.frequency, 0)),
+      ],
       complete: size <= remaining,
     };
     if (!project.complete) return { project };
@@ -201,10 +209,13 @@ function groupEvidence(patterns: RecurringPatterns) {
 }
 
 function lostSupport(previous: ProjectEvidence, current: ProjectEvidence) {
-  // Without a complete source list, a smaller input alone cannot justify a ranking boost.
-  return (!previous.complete || !current.complete) &&
-    current.patterns <= previous.patterns && current.sources <= previous.sources && current.frequency <= previous.frequency &&
-    (current.patterns < previous.patterns || current.sources < previous.sources || current.frequency < previous.frequency);
+  if (previous.complete && current.complete) return false;
+  // A new observation can replace the last source from a session. Fewer sessions
+  // imply a loss only if the other sets also shrank or stayed identical.
+  return current.support.every(([count, digest], i) => {
+    const before = previous.support?.[i];
+    return before && (count < before[0] || (count === before[0] && digest === before[1]));
+  });
 }
 
 function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>, prior?: PatternEvidence) {
