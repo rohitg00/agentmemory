@@ -68,18 +68,24 @@ function icon(name: string, x: number, y: number, size: number, kind: "logo" | "
   return `<svg x="${(x - (w - size) / 2).toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${size}" viewBox="${ic.vb}">${paths}</svg>`;
 }
 
-const AGENT_LOGOS: Record<string, string> = {
-  "Claude Code": "claude",
-  Codex: "openai",
-  Cursor: "cursor",
-  "Copilot CLI": "copilot",
-  OpenCode: "opencode",
-  "Gemini CLI": "gemini",
-  Pi: "pi",
-  Hermes: "hermes",
-  OpenClaw: "openclaw",
-  Orca: "orca",
+const AGENT_LOGOS = {
+  "Claude Code": "assets/agents/claude-code.svg",
+  Codex: "assets/agents/codex.svg",
+  Cursor: "assets/agents/cursor.png",
+  "Copilot CLI": "assets/agents/copilot.png",
+  OpenCode: "assets/agents/opencode.png",
+  Antigravity: "assets/agents/antigravity.svg",
+  Pi: "assets/agents/pi.svg",
+  Hermes: "assets/agents/nous-research.png",
+  OpenClaw: "assets/agents/openclaw-foundation.png",
+  Orca: "website/public/orca.png",
 };
+
+function agentLogo(path: string, x: number, y: number, size: number): string {
+  const mime = path.endsWith(".png") ? "image/png" : "image/svg+xml";
+  const data = readFileSync(new URL(`../${path}`, import.meta.url)).toString("base64");
+  return `<image x="${x}" y="${y}" width="${size}" height="${size}" href="data:${mime};base64,${data}"/>`;
+}
 
 function architecture(f: DiagramFacts): string {
   const layers = [
@@ -96,15 +102,14 @@ function architecture(f: DiagramFacts): string {
       ${txt(405, y + 38, first, { size: 19, cls: "copy" })}
       ${txt(405, y + 64, second, { size: 19, cls: "copy" })}`;
   });
-  const agents = ["claude-code", "codex", "openclaw", "gemini"];
-  const logos = agents.map((name, i) => {
-    const logo = readFileSync(new URL(`../assets/agents/${name}.svg`, import.meta.url)).toString("base64");
+  const agents = [AGENT_LOGOS["Claude Code"], AGENT_LOGOS.Codex, AGENT_LOGOS.OpenClaw, AGENT_LOGOS.Antigravity];
+  const logos = agents.map((path, i) => {
     const x = 166 + (i % 2 - Math.floor(i / 2)) * 62;
     const y = 58 + (i % 2 + Math.floor(i / 2)) * 27;
     return `<g transform="translate(${x} ${y})">
       <path d="M-51 5 0 27 51 5V0L0-22-51 0Z" class="rim plate"/>
       <path d="M-51 0 0 22 51 0 0-22Z" class="face plate"/>
-      <image x="-14" y="-15" width="28" height="28" href="data:image/svg+xml;base64,${logo}"/>
+      ${agentLogo(path, -14, -15, 28)}
     </g>`;
   });
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 490" width="760" height="490" role="img" aria-labelledby="title desc">
@@ -113,12 +118,12 @@ function architecture(f: DiagramFacts): string {
   <style>
     text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
     .paper{fill:#faf9f6}.face{fill:#fff}.edge{fill:#f3f2ee}.rim{fill:#d9d7d1}
-    .heading,.logo{fill:#20201e}.copy{fill:#474743}.logos{fill:none;stroke:#20201e}
+    .heading{fill:#20201e}.copy{fill:#474743}
     .wire{stroke:#9e9c95;stroke-width:1.5}.pin{fill:#9e9c95}.signal{fill:#ff7a17}
     .plate{stroke:#bcbab2;stroke-linejoin:round;stroke-width:1.4}
     @media(prefers-color-scheme:dark){
       .paper{fill:#191a18}.face{fill:#373834}.edge{fill:#2b2c29}.rim{fill:#20211f}
-      .heading,.logo{fill:#faf9f6}.copy{fill:#d9d7d1}.logos{stroke:#faf9f6}
+      .heading{fill:#faf9f6}.copy{fill:#d9d7d1}
       .plate{stroke:#66665f}
     }
   </style>
@@ -186,17 +191,15 @@ function iso(f: DiagramFacts): string {
 
   const defs: LayerDef[] = [
     {
-      title: "Your agents", lines: ["Claude Code, Codex, Cursor, Copilot CLI,", "OpenCode, Gemini CLI, Hermes, Orca and more."],
+      title: "Your agents", lines: ["Claude Code, Codex, Cursor, Copilot CLI,", "OpenCode, Antigravity, Hermes, Orca and more."],
       face() {
-        const names = ["Claude Code", "Codex", "Cursor", "Copilot CLI", "OpenCode", "Gemini CLI", "Pi", "Hermes", "OpenClaw", "Orca"];
         const out: string[] = [];
-        names.forEach((n, i) => {
+        Object.entries(AGENT_LOGOS).forEach(([name, path], i) => {
           const c = i % 5, r = Math.floor(i / 5);
           const u = 6 + c * 66, v = 12 + r * 52;
           out.push(rectUV(u, v, 60, 42, "tile"));
-          const logo = AGENT_LOGOS[n];
-          if (logo) out.push(icon(logo, u + 23, v + 5, 14));
-          out.push(tUV(u + 30, logo ? v + 33 : v + 25, n, { size: 10, weight: 600, anchor: "middle" }));
+          out.push(agentLogo(path, u + 23, v + 5, 14));
+          out.push(tUV(u + 30, v + 33, name, { size: 10, weight: 600, anchor: "middle" }));
         });
         return out.join("");
       },
@@ -379,21 +382,7 @@ ${body}
 }
 
 export function renderReadmeDiagrams(f: DiagramFacts): Record<string, string> {
-  const tiles = [
-    ["copilot", "#6d40dc", 27],
-    ["cursor", "#285778", 26],
-    ["pi", "#c75318", 40],
-    ["orca", "#2176ad", 20],
-  ] as const;
-  const agents = tiles.map(([name, color, size]) => [
-    `assets/agents/${name}-tile.svg`,
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-  <rect width="40" height="40" rx="9" fill="${color}"/>
-  <g fill="#fff">${icon(name, (40 - size) / 2, (40 - size) / 2, size)}</g>
-</svg>\n`,
-  ]);
   return {
-    ...Object.fromEntries(agents),
     "assets/diagrams/architecture.svg": architecture(f),
     "assets/diagrams/pipeline.svg": pipeline(f),
     "assets/diagrams/stack.svg": iso(f),

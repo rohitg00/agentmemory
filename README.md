@@ -22,7 +22,7 @@
 <p align="center">
   <a href="https://trendshift.io/repositories/25123"><img src="https://trendshift.io/api/badge/repositories/25123" alt="GitHub Trending recognition for AgentMemory from Trendshift" height="44" /></a>
   <a href="https://trendshift.io/repositories/25123"><img src="https://trendshift.io/api/badge/trendshift/repositories/25123/weekly?language=TypeScript" alt="Trendshift’s #1 TypeScript repository of the week" height="44" /></a>
-  <a href="https://www.producthunt.com/posts/agentmemory"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1144164&amp;theme=dark&amp;period=daily" /><img src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1144164&amp;theme=light&amp;period=daily" alt="Product Hunt’s #2 Product of the Day, May 16, 2026" height="44" /></picture></a>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1144164&amp;theme=dark&amp;period=daily" /><img src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1144164&amp;theme=light&amp;period=daily" alt="Product Hunt’s #2 Product of the Day, May 16, 2026" height="44" /></picture>
 </p>
 
 <p align="center">
@@ -141,35 +141,35 @@ The ChatGPT listing installs Codex skills. [Connect Codex to the server](docs/pl
     <sub>Plugin, hooks, MCP</sub>
   </td>
   <td width="285" align="center">
-    <a href="https://www.agent-memory.dev/docs/integrations/opencode"><img src="https://raw.githubusercontent.com/anomalyco/opencode/e8bbb6282464d2c1fa76e0fed95ea75821613a8a/packages/desktop/apps/desktop/assets/icon-dev/128x128.png" width="32" height="32" alt="" /><br/><strong>OpenCode</strong></a><br/>
+    <a href="https://www.agent-memory.dev/docs/integrations/opencode"><img src="assets/agents/opencode.png" width="32" height="32" alt="" /><br/><strong>OpenCode</strong></a><br/>
     <sub>Capture plugin, MCP</sub>
   </td>
 </tr>
 <tr>
   <td width="285" align="center">
-    <a href="https://www.agent-memory.dev/docs/integrations/copilot-cli"><img src="assets/agents/copilot-tile.svg" width="32" height="32" alt="" /><br/><strong>Copilot CLI</strong></a><br/>
+    <a href="https://www.agent-memory.dev/docs/integrations/copilot-cli"><img src="assets/agents/copilot.png" width="32" height="32" alt="" /><br/><strong>Copilot CLI</strong></a><br/>
     <sub>Plugin, skills, MCP</sub>
   </td>
   <td width="285" align="center">
-    <a href="https://www.agent-memory.dev/docs/integrations/openclaw"><img src="assets/agents/openclaw.svg" width="32" height="32" alt="" /><br/><strong>OpenClaw</strong></a><br/>
+    <a href="https://www.agent-memory.dev/docs/integrations/openclaw"><img src="assets/agents/openclaw-foundation.png" width="32" height="32" alt="OpenClaw Foundation" /><br/><strong>OpenClaw</strong></a><br/>
     <sub>Native plugin, skills</sub>
   </td>
   <td width="285" align="center">
-    <a href="https://www.agent-memory.dev/docs/integrations/hermes"><img src="https://raw.githubusercontent.com/NousResearch/hermes-agent/89d051cef4283d8006fb52186e751282c05f9d42/apps/desktop/public/hermes.png" width="32" height="32" alt="" /><br/><strong>Hermes</strong></a><br/>
+    <a href="https://www.agent-memory.dev/docs/integrations/hermes"><img src="assets/agents/nous-research.png" width="32" height="32" alt="Nous Research" /><br/><strong>Hermes</strong></a><br/>
     <sub>Memory provider, skills</sub>
   </td>
 </tr>
 <tr>
   <td width="285" align="center">
-    <a href="https://www.agent-memory.dev/docs/integrations/cursor"><img src="assets/agents/cursor-tile.svg" width="32" height="32" alt="" /><br/><strong>Cursor</strong></a><br/>
+    <a href="https://www.agent-memory.dev/docs/integrations/cursor"><img src="assets/agents/cursor.png" width="32" height="32" alt="" /><br/><strong>Cursor</strong></a><br/>
     <sub>Plugin, hooks, MCP</sub>
   </td>
   <td width="285" align="center">
-    <a href="https://www.agent-memory.dev/docs/integrations/gemini-cli"><img src="assets/agents/gemini.svg" width="32" height="32" alt="" /><br/><strong>Gemini CLI</strong></a><br/>
-    <sub>Legacy extension, MCP</sub>
+    <a href="https://www.agent-memory.dev/docs/integrations/antigravity"><img src="assets/agents/antigravity.svg" width="32" height="32" alt="" /><br/><strong>Antigravity</strong></a><br/>
+    <sub>CLI and IDE, hooks, MCP</sub>
   </td>
   <td width="285" align="center">
-    <a href="https://www.agent-memory.dev/docs/integrations/pi"><img src="assets/agents/pi-tile.svg" width="32" height="32" alt="" /><br/><strong>Pi</strong></a><br/>
+    <a href="https://www.agent-memory.dev/docs/integrations/pi"><img src="assets/agents/pi.svg" width="32" height="32" alt="" /><br/><strong>Pi</strong></a><br/>
     <sub>Extension, skills</sub>
   </td>
 </tr>
@@ -179,7 +179,7 @@ The ChatGPT listing installs Codex skills. [Connect Codex to the server](docs/pl
     <sub>Hooks, MCP</sub>
   </td>
   <td width="285" align="center">
-    <a href="https://www.agent-memory.dev/docs/integrations/orca"><img src="assets/agents/orca-tile.svg" width="32" height="32" alt="" /><br/><strong>Orca</strong></a><br/>
+    <a href="https://www.agent-memory.dev/docs/integrations/orca"><img src="website/public/orca.png" width="32" height="32" alt="" /><br/><strong>Orca</strong></a><br/>
     <sub>Panel, MCP</sub>
   </td>
   <td width="285" align="center">
@@ -189,11 +189,11 @@ The ChatGPT listing installs Codex skills. [Connect Codex to the server](docs/pl
 </tr>
 <tr>
   <td width="285" align="center">
-    <a href="https://www.agent-memory.dev/docs/integrations/antigravity"><img src="assets/agents/antigravity.svg" width="32" height="32" alt="" /><br/><strong>Antigravity</strong></a><br/>
-    <sub>Hooks, MCP</sub>
+    <a href="https://www.agent-memory.dev/agents/qwen"><img src="assets/agents/qwen.png" width="32" height="32" alt="" /><br/><strong>Qwen Code</strong></a><br/>
+    <sub>Extension, MCP</sub>
   </td>
   <td width="285" align="center">
-    <a href="docs/dsh.md"><img src="assets/agents/deepseek.svg" width="32" height="32" alt="" /><br/><strong>DeepSeek Harness</strong></a><br/>
+    <a href="docs/dsh.md"><img src="assets/agents/deepseek.png" width="32" height="32" alt="" /><br/><strong>DeepSeek Harness</strong></a><br/>
     <sub>Hooks, MCP</sub>
   </td>
   <td width="285" align="center">
@@ -229,7 +229,7 @@ The connector sets up MCP. Install the [OpenCode capture plugin](plugin/opencode
 | Integration | Setup guides |
 | --- | --- |
 | Plugins and hooks | [Grok Build](https://www.agent-memory.dev/docs/integrations/grok-build), [Oh My Pi](https://www.agent-memory.dev/docs/integrations/omp), [Droid](https://www.agent-memory.dev/agents/droid) |
-| Terminal extensions | [Kimi Code](https://www.agent-memory.dev/docs/integrations/kimi-code), [Qwen Code](https://www.agent-memory.dev/agents/qwen), [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui) |
+| Terminal extensions | [Kimi Code](https://www.agent-memory.dev/docs/integrations/kimi-code), [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui) |
 | Desktop and terminal MCP | [Claude Desktop](https://www.agent-memory.dev/agents/claude-desktop), [Warp](https://www.agent-memory.dev/agents/warp), [Goose](https://www.agent-memory.dev/agents/goose), [Amazon Q Developer](https://www.agent-memory.dev/agents/amazon-q-developer) |
 | Editor MCP | [VS Code](https://www.agent-memory.dev/agents/vs-code), [Zed](https://www.agent-memory.dev/agents/zed), [Cline](https://www.agent-memory.dev/agents/cline), [Continue](https://www.agent-memory.dev/agents/continue), [Roo Code](https://www.agent-memory.dev/agents/roo-code), [Kilo Code](https://www.agent-memory.dev/agents/kilo-code) |
 | REST | [OpenHuman](https://www.agent-memory.dev/agents/openhuman), [Aider](https://www.agent-memory.dev/agents/aider), [Custom clients](docs/api.md) |
