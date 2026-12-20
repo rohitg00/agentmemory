@@ -7,6 +7,7 @@ import {
   loadFallbackConfig,
   embeddingOptInHint,
   loadClaudeBridgeConfig,
+  loadAgentScope,
   loadTeamConfig,
   loadSnapshotConfig,
   isGraphExtractionEnabled,
@@ -28,9 +29,11 @@ import {
 import {
   createProvider,
   createFallbackProvider,
+  defaultModelFor,
   createEmbeddingProvider,
   createImageEmbeddingProvider,
 } from "./providers/index.js";
+import { fingerprintId } from "./state/schema.js";
 import { StateKV } from "./state/kv.js";
 import { assertStateReady, waitForStateReady } from "./state/state-readiness.js";
 import { VectorIndex } from "./state/vector-index.js";
@@ -362,7 +365,14 @@ async function main() {
     `Knowledge graph: structural extraction on (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
   );
 
-  registerConsolidationPipelineFunction(sdk, kv, provider);
+  const teamConfig = loadTeamConfig();
+  const extractionIdentity = fingerprintId("extract", JSON.stringify({
+    provider: config.provider,
+    fallbacks: fallbackConfig.providers.map(name => [name, defaultModelFor(name)]),
+    agent: loadAgentScope(),
+    team: teamConfig,
+  }));
+  registerConsolidationPipelineFunction(sdk, kv, provider, extractionIdentity);
   bootLog(`Consolidation pipeline: registered (CONSOLIDATION_ENABLED=${isConsolidationEnabled() ? "true" : "false"})`);
 
   if (isAutoCompressEnabled()) {
@@ -386,7 +396,6 @@ async function main() {
   }
 
   registerWorkspaceFunction(sdk, kv);
-  const teamConfig = loadTeamConfig();
   if (teamConfig) {
     registerTeamFunction(sdk, kv, teamConfig);
     bootLog(

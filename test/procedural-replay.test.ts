@@ -1,0 +1,202 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { registerConsolidationPipelineFunction } from "../src/functions/consolidation-pipeline.js";
+import { registerSkillExtractFunctions } from "../src/functions/skill-extract.js";
+import { KV } from "../src/state/schema.js";
+import type { ProceduralMemory } from "../src/types.js";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
+
+const procedure = (name: string) =>
+  `<procedure name="${name}" trigger="testing"><step>check</step></procedure>`;
+
+function pattern(id: string) {
+  return {
+    id, type: "pattern", isLatest: true, content: `private pattern ${id}`,
+    project: "app", agentId: "alpha", sessionIds: ["s1", "s2"],
+  };
+}
+
+function register(kv: ReturnType<typeof mockKV>, summarize: () => Promise<string>, identity = "model-v1") {
+  const sdk = mockSdk();
+  const provider = { name: "mock", compress: vi.fn(), summarize };
+  registerConsolidationPipelineFunction(sdk as never, kv as never, provider, identity);
+  registerSkillExtractFunctions(sdk as never, kv as never, provider);
+  return {
+    run: (project?: string) => sdk.trigger("mem::consolidate-pipeline", { tier: "procedural", force: true, project }),
+    async rankedNames() {
+      const { matches } = await sdk.trigger("mem::skill-match", { query: "testing" }) as {
+        matches: { skill: ProceduralMemory }[];
+      };
+      return matches.map(({ skill }) => skill.name);
+    },
+  };
+}
+
+async function fixture() {
+  vi.stubEnv("AGENTMEMORY_EXTRACT_CACHE", "true");
+  const kv = mockKV();
+  for (const id of ["a", "b"]) await kv.set(KV.memories, id, pattern(id));
+  const summarize = vi.fn(async () => procedure("extracted"));
+  const procedures = () => kv.list<ProceduralMemory>(KV.procedural);
+  return { kv, summarize, procedures, ...register(kv, summarize) };
+}
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("keeps skill scores and order stable on replay, including after worker restart", async () => {
+  const { kv, summarize, run, rankedNames, procedures } = await fixture();
+  await kv.set(KV.procedural, "control", {
+    id: "control", name: "control", triggerCondition: "testing", steps: ["check"],
+    frequency: 1, strength: 0.65, sourceSessionIds: ["s3"],
+    createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+  });
+  await run();
+  const initial = structuredClone(await procedures());
+  expect(await rankedNames()).toEqual(["control", "extracted"]);
+  await run();
+  const restarted = register(kv, summarize);
+  await restarted.run();
+  expect(await restarted.rankedNames()).toEqual(["control", "extracted"]);
+  expect(await procedures()).toEqual(initial);
+  expect(summarize).toHaveBeenCalledOnce();
+  expect(JSON.stringify(await kv.list(KV.config))).not.toContain("private pattern");
+});
+
+it("coalesces overlapping sweeps and only counts a repeated name once", async () => {
+  const { summarize, run, procedures } = await fixture();
+  summarize.mockResolvedValue(procedure("extracted") + procedure("EXTRACTED"));
+  await Promise.all([run(), run(), run()]);
+  expect(summarize).toHaveBeenCalledOnce();
+  expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5 }]);
+});
+
+it("ignores iteration order but detects edits, recurrence and source ownership changes", async () => {
+  const { kv, summarize, run, procedures } = await fixture();
+  await run();
+  await kv.delete(KV.memories, "a");
+  await kv.set(KV.memories, "a", { ...pattern("a"), sessionIds: ["s2", "s1"] });
+  await run();
+  expect(summarize).toHaveBeenCalledOnce();
+  const edited = { ...pattern("a"), content: "new steps" };
+  const repeated = { ...edited, recurrence: 3 };
+  const moved = { ...repeated, project: "tools" };
+  for (const row of [edited, repeated, moved, { ...moved, agentId: "beta" }]) {
+    await kv.set(KV.memories, "a", row);
+    await run();
+    await run();
+  }
+  expect(summarize).toHaveBeenCalledTimes(5);
+  expect(await procedures()).toMatchObject([{ frequency: 5 }]);
+});
+
+it("only skips inference in the same scope with the same model, without counting a new model as evidence", async () => {
+  const { kv, summarize, run, procedures } = await fixture();
+  await run("one");
+  await run("two");
+  const changed = register(kv, summarize, "model-v2");
+  await changed.run("two");
+  await changed.run("two");
+  expect(summarize).toHaveBeenCalledTimes(3);
+  vi.stubEnv("AGENTMEMORY_EXTRACT_CACHE", "false");
+  await changed.run("two");
+  await changed.run("two");
+  expect(summarize).toHaveBeenCalledTimes(5);
+  expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5 }]);
+});
+
+it("retries extraction after provider errors, malformed output and incomplete publication", async () => {
+  const { kv, summarize, run, procedures } = await fixture();
+  summarize.mockRejectedValueOnce(new Error("timeout"))
+    .mockResolvedValueOnce("<procedures><procedure")
+    .mockResolvedValue(procedure("first") + procedure("second"));
+  await run();
+  await run();
+  const set = kv.set;
+  const failure = vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+    if (scope === KV.procedural && (value as ProceduralMemory).name === "second") throw new Error("write failed");
+    return set(scope, key, value);
+  });
+  await run();
+  failure.mockRestore();
+  expect(await procedures()).toMatchObject([{ name: "first", frequency: 1 }]);
+  await run();
+  await run();
+  expect(summarize).toHaveBeenCalledTimes(4);
+  expect(await procedures()).toMatchObject([{ name: "first", frequency: 1 }, { name: "second", frequency: 1 }]);
+});
+
+it("regenerates missing procedures without reinforcing the survivors", async () => {
+  const { kv, summarize, run, procedures } = await fixture();
+  summarize.mockResolvedValue(procedure("first") + procedure("second"));
+  await run();
+  const [, second] = await procedures();
+  await kv.delete(KV.procedural, second.id);
+  await run();
+  await run();
+  expect(summarize).toHaveBeenCalledTimes(2);
+  expect(await procedures()).toMatchObject([{ name: "first", frequency: 1 }, { name: "second", frequency: 1 }]);
+});
+
+it("retries a truncated response after the last complete procedure", async () => {
+  const { summarize, run, procedures } = await fixture();
+  summarize.mockResolvedValueOnce(`<procedures>${procedure("first")}<procedure name="second"`)
+    .mockResolvedValue(`<procedures>${procedure("first")}${procedure("second")}</procedures>`);
+  await run();
+  await run();
+  await run();
+  expect(summarize).toHaveBeenCalledTimes(2);
+  expect(await procedures()).toMatchObject([{ name: "first", frequency: 1 }, { name: "second", frequency: 1 }]);
+});
+
+it("discards an answer if a pattern changed while inference was running", async () => {
+  const { kv, summarize, run, procedures } = await fixture();
+  const state = Object.assign(kv, { memoryRevision: 0 });
+  summarize.mockImplementationOnce(async () => {
+    await kv.set(KV.memories, "a", { ...pattern("a"), content: "different pattern" });
+    state.memoryRevision++;
+    return procedure("stale");
+  });
+  await run();
+  expect(await procedures()).toEqual([]);
+  await run();
+  expect(await procedures()).toMatchObject([{ name: "extracted", frequency: 1 }]);
+});
+
+it("only checks published keys on a hit and leaves unrelated procedures unread", async () => {
+  const { kv, run, procedures } = await fixture();
+  await run();
+  const [output] = await procedures();
+  const getMany = vi.fn((scope: string, keys: string[]) => Promise.all(keys.map(key => kv.get(scope, key))));
+  Object.assign(kv, { getMany });
+  const list = vi.spyOn(kv, "list");
+  const result = await run();
+  expect(result).toMatchObject({ results: { procedural: { cacheHit: true, newProcedures: 0 } } });
+  expect(getMany).toHaveBeenCalledWith(KV.procedural, [output.id]);
+  expect(list).not.toHaveBeenCalledWith(KV.procedural);
+});
+
+it("invalidates the prior run when a restore reuses a procedure ID", async () => {
+  const { kv, summarize, run, procedures } = await fixture();
+  await run();
+  const [saved] = await procedures();
+  await kv.set(KV.procedural, saved.id, { ...saved, name: "imported", patternEvidence: undefined });
+  await run();
+  await run();
+  expect(summarize).toHaveBeenCalledTimes(2);
+  expect(await procedures()).toMatchObject([{ name: "imported", frequency: 1 }, { name: "extracted", frequency: 1 }]);
+});
+
+it("checks output content without treating normal decay as an edit", async () => {
+  const { kv, summarize, run, procedures } = await fixture();
+  await run();
+  const [saved] = await procedures();
+  const decayed = { ...saved, strength: 0.3 };
+  await kv.set(KV.procedural, saved.id, decayed);
+  await run();
+  expect(summarize).toHaveBeenCalledOnce();
+  const edited = { ...decayed, steps: ["edited after import"] };
+  await kv.set(KV.procedural, saved.id, edited);
+  await run();
+  await run();
+  expect(summarize).toHaveBeenCalledTimes(2);
+  expect(await procedures()).toEqual([edited]);
+});

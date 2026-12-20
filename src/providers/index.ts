@@ -25,7 +25,7 @@ function requireEnvVar(key: string): string {
   return value;
 }
 
-function defaultModelFor(providerType: ProviderConfig["provider"]): string {
+export function defaultModelFor(providerType: ProviderConfig["provider"]): string {
   switch (providerType) {
     case "openai":
       return getEnvVar("OPENAI_MODEL") || "gpt-5.6-luna";

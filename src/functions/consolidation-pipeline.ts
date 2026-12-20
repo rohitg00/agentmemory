@@ -6,9 +6,10 @@ import type {
   Memory,
   MemoryProvider,
 } from "../types.js";
-import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
+import { KV, fingerprintId, generateId, jaccardSimilarity } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
 import {
   SEMANTIC_MERGE_SYSTEM,
   buildSemanticMergePrompt,
@@ -16,7 +17,12 @@ import {
   buildProceduralExtractionPrompt,
 } from "../prompts/consolidation.js";
 import { recordAudit } from "./audit.js";
-import { CONSOLIDATION_LAST_RUN_KEY, PROCEDURAL_MIN_SESSIONS_PER_PATTERN, patternFrequency } from "./consolidation-status.js";
+import {
+  CONSOLIDATION_LAST_RUN_KEY,
+  PROCEDURAL_MIN_PATTERNS,
+  PROCEDURAL_MIN_SESSIONS_PER_PATTERN,
+  patternFrequency,
+} from "./consolidation-status.js";
 import { getConsolidationDecayDays, getReflectBudgetMs, isConsolidationEnabled } from "../config.js";
 import { logger } from "../logger.js";
 import { REFLECT_CALL_GRACE_MS } from "./reflect.js";
@@ -127,10 +133,125 @@ async function decayAndWriteChanged<
   return { scanned: items.length, written: dirty.length };
 }
 
+const PROCEDURAL_RUN = "consolidation:lastProceduralExtraction";
+
+interface ProceduralRun {
+  request: string;
+  ids: string[];
+  outputs: string;
+}
+
+function procedureDigest(rows: ProceduralMemory[]): string {
+  return fingerprintId("procedures", JSON.stringify(rows.map(p =>
+    [p.id, p.name, p.triggerCondition, p.steps, p.patternEvidence],
+  )));
+}
+
+async function recurringPatterns(kv: StateKV) {
+  const memories = await collectAll<Memory>(kv, KV.memories);
+  return memories
+    .filter((m) => m.isLatest && m.type === "pattern")
+    .map(m => ({ m, frequency: patternFrequency(m) }))
+    .filter(({ frequency }) => frequency >= PROCEDURAL_MIN_SESSIONS_PER_PATTERN)
+    .map(({ m, frequency }) => ({
+      id: m.id, project: m.project, agentId: m.agentId,
+      sessionIds: [...new Set(m.sessionIds)].sort(),
+      observationIds: [...new Set(m.sourceObservationIds)].sort(),
+      content: m.content, frequency,
+    }))
+    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+async function publishedProceduresExist(kv: StateKV, request: string, evidence: string) {
+  const last = await kv.get<ProceduralRun>(KV.config, PROCEDURAL_RUN);
+  if (last?.request !== request || !Array.isArray(last.ids) || !last.ids.length) return false;
+  const outputs = typeof kv.getMany === "function"
+    ? await kv.getMany<ProceduralMemory>(KV.procedural, last.ids)
+    : await Promise.all(last.ids.map(id => kv.get<ProceduralMemory>(KV.procedural, id)));
+  return outputs.length === last.ids.length &&
+    outputs.every((output, i): output is ProceduralMemory =>
+      output?.id === last.ids[i] && output?.patternEvidence === evidence) &&
+    procedureDigest(outputs) === last.outputs;
+}
+
+async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity: string, project?: string) {
+  const revision = kv.memoryRevision;
+  const patterns = await recurringPatterns(kv);
+  if (patterns.length < PROCEDURAL_MIN_PATTERNS) {
+    return { skipped: true, reason: "fewer than 2 recurring patterns" };
+  }
+
+  // A model or prompt change warrants a fresh extraction but is not new supporting evidence.
+  const evidence = fingerprintId("patterns", JSON.stringify(patterns));
+  const prompt = buildProceduralExtractionPrompt(patterns);
+  const request = fingerprintId("procedural", JSON.stringify([
+    project, provider.name, identity, PROCEDURAL_EXTRACTION_SYSTEM, prompt, evidence,
+  ]));
+  const cache = process.env["AGENTMEMORY_EXTRACT_CACHE"] !== "false";
+  if (cache && await publishedProceduresExist(kv, request, evidence).catch(() => false)) {
+    return { newProcedures: 0, patternsAnalyzed: patterns.length, cacheHit: true };
+  }
+
+  const response = await provider.summarize(PROCEDURAL_EXTRACTION_SYSTEM, prompt);
+  if ("memoryRevision" in kv && (revision === undefined || revision !== kv.memoryRevision)) {
+    const current = await recurringPatterns(kv);
+    if (fingerprintId("patterns", JSON.stringify(current)) !== evidence) {
+      return { skipped: true, reason: "patterns changed during extraction" };
+    }
+  }
+
+  const existing = await collectAll<ProceduralMemory>(kv, KV.procedural);
+  const published = new Map<string, ProceduralMemory>();
+  const now = new Date().toISOString();
+  let newProcedures = 0;
+  const procRegex = /<procedure\s+name="([^"]+)"\s+trigger="([^"]+)">([\s\S]*?)<\/procedure>/g;
+  const remainder = response.replace(procRegex, "").trim();
+  let complete = !remainder || /^<procedures>\s*<\/procedures>$/.test(remainder);
+  for (const [, name, trigger, block] of response.matchAll(procRegex)) {
+    const stepRegex = /<step>([^<]+)<\/step>/g;
+    const steps = [...block.matchAll(stepRegex)].map(m => m[1].trim()).filter(Boolean);
+    if (!steps.length || block.replace(stepRegex, "").trim()) {
+      complete = false;
+      continue;
+    }
+    const key = name.toLowerCase();
+    if (published.has(key)) continue;
+    const prior = existing.find(p => p.name.toLowerCase() === key);
+    if (prior) {
+      published.set(key, prior);
+      // Retrying a partially written batch must not reinforce the surviving procedures.
+      if (prior.patternEvidence === evidence) continue;
+      const updated = {
+        ...prior, patternEvidence: evidence, frequency: prior.frequency + 1,
+        strength: Math.min(1, prior.strength + 0.1), updatedAt: now,
+      };
+      await kv.set(KV.procedural, prior.id, updated);
+      published.set(key, updated);
+    } else {
+      const proc: ProceduralMemory = {
+        id: generateId("proc"), name, steps, triggerCondition: trigger,
+        frequency: 1, patternEvidence: evidence, sourceSessionIds: [],
+        strength: 0.5, createdAt: now, updatedAt: now,
+      };
+      await kv.set(KV.procedural, proc.id, proc);
+      published.set(key, proc);
+      newProcedures++;
+    }
+  }
+  if (cache && complete && published.size) {
+    const rows = [...published.values()];
+    await kv.set<ProceduralRun>(KV.config, PROCEDURAL_RUN, {
+      request, ids: rows.map(row => row.id), outputs: procedureDigest(rows),
+    }).catch(() => logger.warn("Could not save the procedural extraction receipt"));
+  }
+  return { newProcedures, patternsAnalyzed: patterns.length, cacheHit: false };
+}
+
 export function registerConsolidationPipelineFunction(
   sdk: IIIClient,
   kv: StateKV,
   provider: MemoryProvider,
+  extractionIdentity = provider.name,
 ): void {
   sdk.registerFunction("mem::consolidate-pipeline", 
     async (data?: { tier?: string; force?: boolean; project?: string }) => {
@@ -253,83 +374,14 @@ export function registerConsolidationPipelineFunction(
       }
 
       if (tier === "all" || tier === "procedural") {
-        const memories = await collectAll<Memory>(kv, KV.memories);
-        const patterns = memories
-          .filter((m) => m.isLatest && m.type === "pattern")
-          .map((m) => ({
-            content: m.content,
-            frequency: patternFrequency(m),
-          }))
-          .filter((p) => p.frequency >= PROCEDURAL_MIN_SESSIONS_PER_PATTERN);
-
-        if (patterns.length >= 2) {
-          const prompt = buildProceduralExtractionPrompt(patterns);
-
-          try {
-            const response = await provider.summarize(
-              PROCEDURAL_EXTRACTION_SYSTEM,
-              prompt,
-            );
-
-            const procRegex =
-              /<procedure\s+name="([^"]+)"\s+trigger="([^"]+)">([\s\S]*?)<\/procedure>/g;
-            let match;
-            let newProcs = 0;
-            const now = new Date().toISOString();
-            const existingProcs = await collectAll<ProceduralMemory>(
-              kv, KV.procedural,
-            );
-
-            while ((match = procRegex.exec(response)) !== null) {
-              const name = match[1];
-              const trigger = match[2];
-              const stepsBlock = match[3];
-              const steps: string[] = [];
-
-              const stepRegex = /<step>([^<]+)<\/step>/g;
-              let stepMatch;
-              while ((stepMatch = stepRegex.exec(stepsBlock)) !== null) {
-                steps.push(stepMatch[1].trim());
-              }
-
-              const existing = existingProcs.find(
-                (p) => p.name.toLowerCase() === name.toLowerCase(),
-              );
-              if (existing) {
-                existing.frequency++;
-                existing.updatedAt = now;
-                existing.strength = Math.min(1, existing.strength + 0.1);
-                await kv.set(KV.procedural, existing.id, existing);
-              } else {
-                const proc: ProceduralMemory = {
-                  id: generateId("proc"),
-                  name,
-                  steps,
-                  triggerCondition: trigger,
-                  frequency: 1,
-                  sourceSessionIds: [],
-                  strength: 0.5,
-                  createdAt: now,
-                  updatedAt: now,
-                };
-                await kv.set(KV.procedural, proc.id, proc);
-                newProcs++;
-              }
-            }
-            results.procedural = {
-              newProcedures: newProcs,
-              patternsAnalyzed: patterns.length,
-            };
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            logger.error("Procedural extraction failed", { error: msg });
-            results.procedural = { error: msg };
-          }
-        } else {
-          results.procedural = {
-            skipped: true,
-            reason: "fewer than 2 recurring patterns",
-          };
+        try {
+          results.procedural = await withKeyedLock(PROCEDURAL_RUN, () =>
+            extractProcedures(kv, provider, extractionIdentity, data?.project),
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          logger.error("Procedural extraction failed", { error: msg });
+          results.procedural = { error: msg };
         }
       }
 
