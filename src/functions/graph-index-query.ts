@@ -17,6 +17,7 @@ export interface IndexedGraphQuery {
 async function readPageEdges(
   reader: GraphIndexReader, ids: Set<string>, edges: Map<string, GraphEdge>,
   resumeSample?: () => Promise<void>,
+  sources: Iterable<string> = ids,
 ) {
   const deferred = new Map<string, string>();
   async function readEdges(edgeIds: Iterable<string>) {
@@ -64,7 +65,7 @@ async function readPageEdges(
     }
     await readEdges(singles);
   }
-  for (const nodeId of resumeSample ? deferred.keys() : ids) {
+  for (const nodeId of resumeSample ? deferred.keys() : sources) {
     let cursor = deferred.get(nodeId);
     do {
       const limit = resumeSample ? Math.min(64, reader.remainingReads - ids.size - 1) : 64;
@@ -74,6 +75,15 @@ async function readPageEdges(
       cursor = page.cursor ?? undefined;
     } while (cursor);
   }
+}
+
+export async function backfillPromotedEdges(
+  kv: StateKV, ids: Set<string>, promoted: string[], edges: Map<string, GraphEdge>,
+): Promise<boolean> {
+  const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: 4 * 1024 * 1024 });
+  if (!reader || reader.status.incompleteRecords) return false;
+  await readPageEdges(reader, ids, edges, undefined, promoted);
+  return !reader.exhausted && await reader.finish();
 }
 
 async function readGraphOverview(reader: GraphIndexReader, limit: number) {
@@ -150,7 +160,7 @@ async function readGraphOverview(reader: GraphIndexReader, limit: number) {
   return { nodes: [...nodes.values()], edges };
 }
 
-async function rankedOverview(reader: GraphIndexReader, limit: number): Promise<GraphQueryResult | null> {
+async function readRanking(reader: GraphIndexReader): Promise<GraphSnapshot | null> {
   const { nodes: totalNodes, edges: totalEdges, snapshotStale, incompleteRecords } = reader.status;
   if (!totalNodes || snapshotStale || incompleteRecords) return null;
   // Reading the preview must never replay an interrupted write journal.
@@ -166,12 +176,19 @@ async function rankedOverview(reader: GraphIndexReader, limit: number): Promise<
     seen.add(n.id);
   }
   if (snap.topEdges.some(e => !e || !e.id || e.stale || e.isLatest === false || e.sourceNodeId === e.targetNodeId)) return null;
-  const nodes = [...snap.topNodes].sort((a, b) => snap.topDegrees[b.id]! - snap.topDegrees[a.id]!).slice(0, limit);
+  const topEdges = snap.topEdges.filter(e => seen.has(e.sourceNodeId) && seen.has(e.targetNodeId));
+  if (topEdges.length > totalEdges || (seen.size === totalNodes && topEdges.length !== totalEdges)) return null;
+  const topNodes = [...snap.topNodes].sort((a, b) => snap.topDegrees[b.id]! - snap.topDegrees[a.id]!);
+  return { ...snap, topNodes, topEdges };
+}
+
+function rankedPage(snap: GraphSnapshot, offset: number, limit: number): GraphQueryResult {
+  const { totalNodes, totalEdges } = snap.stats;
+  const nodes = snap.topNodes.slice(offset, offset + limit);
   const ids = new Set(nodes.map(node => node.id));
   const degrees = Object.fromEntries(nodes.map(node => [node.id, snap.topDegrees[node.id]!]));
   const edges = snap.topEdges.filter(e => ids.has(e.sourceNodeId) && ids.has(e.targetNodeId));
-  if (edges.length > totalEdges || (nodes.length === totalNodes && edges.length !== totalEdges)) return null;
-  return { nodes, edges, degrees, totalNodes, totalEdges, depth: 0, limit, offset: 0,
+  return { nodes, edges, degrees, totalNodes, totalEdges, depth: 0, limit, offset,
     fromSnapshot: true, truncated: nodes.length < totalNodes || edges.length < totalEdges };
 }
 
@@ -216,21 +233,21 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     const query = data.query ? normalizeGraphIndexText(data.query) : "";
     const allNodes = !query && !data.startNodeId && !data.nodeType;
     const changed = () => empty("Graph changed during the query. Retry to read a consistent index revision.");
-    // An explicit offset, including zero, starts a stable inventory page unless the client requests a preview.
-    const preview = allNodes && offset === 0 && (data.overview ?? data.offset === undefined);
-    if (preview) {
-      const ranked = await rankedOverview(reader, limit);
-      if (ranked) return await reader.finish() ? ranked : changed();
-      if (reader.exhausted) {
-        // A legacy snapshot can be larger than the preview budget.
-        reader = await createGraphIndexReader(state, { ...budget, maxReads: reader.remainingReads + 2 });
-        if (!reader) return changed();
-      }
+    // Page over one order: the ranked prefix followed by the remaining inventory.
+    const ranking = allNodes && data.overview !== false ? await readRanking(reader) : null;
+    if (ranking && (offset + limit <= ranking.topNodes.length || ranking.topNodes.length === reader.status.nodes)) {
+      return await reader.finish() ? rankedPage(ranking, offset, limit) : changed();
     }
-    const overview = preview && (data.overview === true || reader.status.nodes > limit)
+    if (reader.exhausted) {
+      // A legacy snapshot can be larger than the preview budget.
+      reader = await createGraphIndexReader(state, { ...budget, maxReads: reader.remainingReads + 2 });
+      if (!reader) return changed();
+    }
+    const overview = !ranking && allNodes && offset === 0 && data.overview === true
       ? await readGraphOverview(reader, limit)
       : undefined;
-    const nodes = overview?.nodes ?? [];
+    const rankedIds = new Set(ranking?.topNodes.map(n => n.id));
+    const nodes = overview?.nodes ?? ranking?.topNodes ?? [];
     const edges = overview?.edges ?? new Map<string, GraphEdge>();
     let truncated = reader.status.incompleteRecords > 0;
     let fullyScanned = false;
@@ -279,6 +296,7 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
       do {
         const page = await reader.posting(query ? "character" : "nodes", query ? Array.from(query)[0]! : "", { cursor, limit: 64 });
         for (const id of page.ids) {
+          if (rankedIds.has(id)) continue;
           const node = await reader.getNode(id);
           if (node && !node.stale && matches(node)) nodes.push(node);
         }

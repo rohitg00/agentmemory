@@ -62,7 +62,8 @@ export async function describeGraphNode(
   const edges: GraphEdge[] = [];
   for (const id of page.ids) {
     const edge = await reader.getEdge(id);
-    if (edge && !edge.stale && edge.isLatest !== false && (edge.sourceNodeId === nodeId || edge.targetNodeId === nodeId)) edges.push(edge);
+    if (!edge || edge.stale || edge.isLatest === false || edge.sourceNodeId === edge.targetNodeId) continue;
+    if (edge.sourceNodeId === nodeId || edge.targetNodeId === nodeId) edges.push(edge);
   }
   edges.sort((a, b) => b.weight - a.weight || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const relations: GraphNodeRelation[] = [];

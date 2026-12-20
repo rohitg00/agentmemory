@@ -40,11 +40,11 @@ Oversized source fields remain in canonical storage. Bounded projections record 
 
 ## Graph overview and pagination
 
-`POST /agentmemory/graph/query` with `{"limit":500}` returns a preview. When the current snapshot has a complete ranking that agrees with the active index, `fromSnapshot: true` identifies the most connected nodes. Otherwise the server samples indexed relations and their endpoints within the read budget. A sample makes no claim about the top nodes across the store.
+`POST /agentmemory/graph/query` with `{"limit":500}` returns a preview. When the current snapshot has a complete ranking that agrees with the active index, `fromSnapshot: true` identifies the most connected nodes. Without a usable ranking, the default query uses inventory order. The viewer requests `overview: true` for a standalone preview, allowing a bounded sample of connected endpoints when the ranking is unavailable.
 
 Only edges with both endpoints in the response are drawn. A node's `degrees` entry includes live relations outside the preview. A missing entry means the global count could not be confirmed. It does not imply zero links.
 
-For stable inventory order, send `{"limit":100,"offset":0}` on the first page and increase `offset` for later pages. You can also set `overview: false`. Search, node type filters, neighborhood traversal and positive offsets always use the index.
+On an unchanged graph, unfiltered pages start with up to 500 ranked nodes and continue in inventory order, skipping those already ranked. Omitting `offset` is equivalent to zero. For inventory order throughout, set `overview: false` on every page. Search, node type filters and neighborhood traversal always use the index.
 
 ## Index maintenance
 

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
 import { initializeGraphIndex, recoverGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { persistGraphDelta } from "../src/functions/graph.js";
 import { queryGraphIndex } from "../src/functions/graph-index-query.js";
 import { readIndexedEntity } from "../src/functions/graph-index-temporal.js";
 import { registerTemporalGraphFunctions } from "../src/functions/temporal-graph.js";
@@ -63,7 +64,18 @@ describe("bounded graph query surfaces", () => {
     const slice = await queryGraphIndex(kv, { overview: true, limit: 2 });
     expect(slice.degrees).toEqual({ hub: 501, remote: 3 });
     expect(slice.edges).toEqual([]);
-    for (const data of [{ offset: 0 }, { offset: 1 }, { overview: false }, { query: "remote" },
+    const first = await queryGraphIndex(kv, { limit: 2 });
+    const second = await queryGraphIndex(kv, { offset: 2, limit: 2 });
+    expect(first.nodes.concat(second.nodes)).toEqual(result.nodes.slice(0, 4));
+    expect((await queryGraphIndex(kv, { offset: 0, limit: 2 })).nodes).toEqual(first.nodes);
+    const tail = await queryGraphIndex(kv, { offset: 500, limit: 500 });
+    const all = result.nodes.concat(tail.nodes);
+    expect(all).toHaveLength(503);
+    expect(new Set(all.map(n => n.id))).toEqual(new Set(["hub", "remote", ...leaves.map(n => n.id)]));
+    const crossing = await queryGraphIndex(kv, { offset: 498, limit: 5 });
+    expect(crossing.nodes).toEqual(all.slice(498));
+
+    for (const data of [{ overview: false, offset: 0 }, { overview: false, offset: 1 }, { overview: false }, { query: "remote" },
       { startNodeId: "remote", maxDepth: 0 }, { nodeType: "concept" }]) {
       calls.length = 0;
       const page = await queryGraphIndex(kv, { ...data, limit: 2 });
@@ -71,6 +83,23 @@ describe("bounded graph query surfaces", () => {
       expect(calls.some(call => call.scope === KV.graphSnapshot)).toBe(false);
       if ("startNodeId" in data || "query" in data) expect(page.degrees).toEqual({ remote: 3 });
     }
+  });
+
+  it("restores existing links between nodes promoted into the ranked snapshot", async () => {
+    const { kv, calls, store } = await setup();
+    const pairs = Array.from({ length: 250 }, (_, i) => edge("pair" + i, "n" + (i * 2), "n" + (i * 2 + 1)));
+    await persistGraphRecords(kv, [...Array.from({ length: 500 }, (_, i) => node("n" + i)), node("left"), node("right")],
+      [...pairs, edge("prior", "left", "right")]);
+    expect((await queryGraphIndex(kv, {})).nodes.some(n => n.id === "left")).toBe(false);
+    calls.length = 0;
+    await persistGraphDelta(kv, [], [edge("boost-a", "left", "n0"), edge("boost-b", "right", "n1")]);
+    const page = await queryGraphIndex(kv, { limit: 4 });
+    expect(page.fromSnapshot).toBe(true);
+    expect(page.degrees).toEqual({ left: 2, right: 2, n0: 2, n1: 2 });
+    expect(page.edges.map(e => e.id).sort()).toEqual(["boost-a", "boost-b", "pair0", "prior"]);
+    const snap = store.get(KV.graphSnapshot)!.get("current") as { topEdges: GraphEdge[] };
+    expect(snap.topEdges.some(e => e.id === "pair249")).toBe(false);
+    expect(calls.some(call => call.id === "state::list")).toBe(false);
   });
 
   it("falls back to connected endpoints when the snapshot cannot certify a ranking", async () => {
@@ -81,13 +110,13 @@ describe("bounded graph query surfaces", () => {
     for (const invalid of [null, { dirty: true }, { pendingMutation: {} }, { sampleIncomplete: true },
       { stats: { totalNodes: 3, totalEdges: 2 } }, { topDegrees: { a: 1 } }, { topNodes: [node("a")] }]) {
       snapshots.set("current", invalid && { ...clean, ...invalid });
-      const page = await queryGraphIndex(kv, { limit: 2 });
+      const page = await queryGraphIndex(kv, { overview: true, limit: 2 });
       expect(page).toMatchObject({ fromSnapshot: false, degrees: { a: 1, b: 1 } });
       expect(page.edges.map(e => e.id)).toEqual(["ab"]);
     }
     snapshots.set("current", clean);
     await kv.set(KV.graphEdges, "ab", edge("ab", "a", "c"));
-    const updated = await queryGraphIndex(kv, { limit: 2 });
+    const updated = await queryGraphIndex(kv, { overview: true, limit: 2 });
     expect(updated.fromSnapshot).toBe(false);
     expect(updated.edges[0]?.targetNodeId).toBe("c");
     expect(updated.degrees).toEqual({ a: 1, c: 1 });
