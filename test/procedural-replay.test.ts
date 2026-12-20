@@ -402,3 +402,33 @@ it.each(["a", "successor"])("credits a replacement observation when the number o
   await run();
   expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
 });
+
+it.each([2, 6])("follows pattern lineage across source loss and replacement with %i patterns", async (count) => {
+  const { kv, run, procedures, summarize } = await fixture();
+  const ids = ["a", "b", "c", "d", "e", "f"].slice(0, count);
+  const sources = Array.from({ length: 8 }, (_, i) => "obs" + i);
+  for (const id of ids) {
+    await kv.set(KV.memories, id, { ...pattern(id), sourceObservationIds: sources });
+  }
+  await run();
+  const [initial] = await procedures();
+  let head = "a";
+  const supersedes: string[] = [];
+  async function replace(id: string, sourceObservationIds: string[]) {
+    const previous = await kv.get<Record<string, unknown>>(KV.memories, head);
+    await kv.set(KV.memories, head, { ...previous, isLatest: false });
+    supersedes.unshift(head);
+    await kv.set(KV.memories, id, {
+      ...pattern("a"), id, parentId: head, supersedes: [...supersedes], sourceObservationIds,
+    });
+    head = id;
+    await run();
+    await run();
+  }
+  await replace("z", sources.slice(1));
+  await replace("m", sources.slice(2));
+  expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5, updatedAt: initial.updatedAt }]);
+  await replace("n", ["new", ...sources.slice(3)]);
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+  expect(summarize).toHaveBeenCalledTimes(4);
+});

@@ -156,7 +156,10 @@ async function recurringPatterns(kv: StateKV, project?: string) {
     .map(m => ({ m, frequency: patternFrequency(m) }))
     .filter(({ frequency }) => frequency >= PROCEDURAL_MIN_SESSIONS_PER_PATTERN)
     .map(({ m, frequency }) => ({
-      id: m.id, project: m.project, agentId: m.agentId,
+      // Consolidation prepends the previous version to supersedes. A new row ID
+      // alone is not new support for the workflow.
+      id: (Array.isArray(m.supersedes) && m.supersedes.at(-1)) || m.parentId || m.id,
+      project: m.project, agentId: m.agentId,
       sessionIds: [...new Set(m.sessionIds)].sort(),
       observationIds: [...new Set(m.sourceObservationIds)].sort(),
       content: m.content, frequency,
