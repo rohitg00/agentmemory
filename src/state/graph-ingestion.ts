@@ -28,7 +28,7 @@ function emptySnapshot(): GraphSnapshot {
     dirty: false, updatedAt: new Date().toISOString() };
 }
 
-function valid(row: unknown, edge: boolean): row is GraphNode | GraphEdge {
+export function isValidGraphRecord(row: unknown, edge: boolean): row is GraphNode | GraphEdge {
   if (!row || typeof row !== "object") return false;
   const value = row as Record<string, unknown>;
   if (value.sourceObservationIds !== undefined && (!Array.isArray(value.sourceObservationIds)
@@ -40,7 +40,7 @@ function valid(row: unknown, edge: boolean): row is GraphNode | GraphEdge {
 
 export function validateGraphRecords(nodes: unknown, edges: unknown): void {
   if (!Array.isArray(nodes) || !Array.isArray(edges)) throw new Error("Graph nodes and edges must be arrays");
-  if (nodes.some((n) => !valid(n, false)) || edges.some((e) => !valid(e, true))) {
+  if (nodes.some((n) => !isValidGraphRecord(n, false)) || edges.some((e) => !isValidGraphRecord(e, true))) {
     throw new Error("Invalid graph node or edge");
   }
 }
@@ -133,7 +133,7 @@ export async function persistGraphRecords(
           const count = item.edge ? "edges" : "nodes";
           const incoming = item.row;
           const timestamp = item.edge ? incoming?.createdAt : (incoming as GraphNode)?.updatedAt || incoming?.createdAt;
-          if (!valid(incoming, item.edge) || (mode === "lww" && (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))))) {
+          if (!isValidGraphRecord(incoming, item.edge) || (mode === "lww" && (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))))) {
             result[`${count}Skipped`] += 1;
             continue;
           }
