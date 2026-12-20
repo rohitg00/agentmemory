@@ -494,7 +494,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         const write = async () => {
           if (observationSession) {
             await withKeyedLock("graph:persist", async () => {
-              await trackGraphRestore(kv, id, observationSession, observationVersion(row), journal?.intents);
+              await trackGraphRestore(kv, id, observationSession, observationVersion(row), journal?.intents,
+                strategy === "merge" ? row as CompressedObservation : undefined);
               await kv.set(scope, id, row);
             });
           } else {

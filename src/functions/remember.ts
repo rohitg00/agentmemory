@@ -2,7 +2,7 @@ import { TriggerAction, type IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
 import { createHash } from "node:crypto";
 import { stableStringify } from "../capture/event-id.js";
-import { deferForgetScan, detachForgottenSources, pendingGraphCleanup } from "./graph.js";
+import { assertObservationBucket, deferForgetScan, detachForgottenSources, pendingGraphCleanup } from "./graph.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import type { Memory, Session, PendingForget } from "../types.js";
 import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
@@ -497,6 +497,7 @@ async function prepareSelectiveForget(kv: StateKV, sessionId: string, ids: strin
       const row = await kv.get<{ id: string; sessionId: string }>(KV.observations(sessionId), id);
       if (!row) { notFound.push(id); continue; }
       if (row.id !== id || (row.sessionId !== undefined && row.sessionId !== sessionId)) throw Error("Observation owner mismatch");
+      await assertObservationBucket(kv, id, sessionId);
       versions[id] = observationVersion(row);
       found.push(id);
     }

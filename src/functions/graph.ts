@@ -1,3 +1,4 @@
+import { readObservationSession } from "../state/obs-index.js";
 import { persistGraphRecords } from "../state/graph-ingestion.js";
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
@@ -1116,15 +1117,22 @@ function mirrorMarker(id: string, marker: Marker | null) {
   if (replacementOwners?.markers.has(id)) replacementOwners.markers.set(id, marker);
 }
 
+// Observation-only imports need not have a session row. Either hint may
+// be stale or missing, so check both buckets for an actual conflicting row.
+export async function assertObservationBucket(kv: StateKV, id: string, sessionId: string) {
+  const restored = await kv.get<{ sessionId: string }>(restoredOwners, id);
+  const indexed = await readObservationSession(kv, id);
+  for (const owner of new Set([restored?.sessionId, indexed])) {
+    if (owner && owner !== sessionId && await kv.get(KV.observations(owner), id)) {
+      throw Error("Ambiguous restored observation ID");
+    }
+  }
+}
+
 async function assertRestoreOwner(kv: StateKV, id: string, sessionId: string) {
   const marker = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id);
-  const owner = marker ?? await kv.get<{ sessionId: string }>(restoredOwners, id);
-  if (!owner?.sessionId || owner.sessionId === sessionId) return marker;
-  // A replacement can omit a previously restored row. Only its historical
-  // hint expires with the row. A deletion marker survives until restoration.
-  if (marker || await kv.get(KV.observations(owner.sessionId), id)) {
-    throw Error("Ambiguous restored observation ID");
-  }
+  if (marker?.sessionId && marker.sessionId !== sessionId) throw Error("Ambiguous restored observation ID");
+  await assertObservationBucket(kv, id, sessionId);
   return marker;
 }
 
@@ -1181,6 +1189,7 @@ export async function validateRestoreOwners(
 
 export async function trackGraphRestore(
   kv: StateKV, id: string, sessionId: string, restoringVersion?: string, journal?: ReadonlyMap<string, PendingForget>,
+  mergedRow?: GraphInput,
 ) {
   for (const pending of journal?.keys() ?? pendingGraphCleanup) {
     const intent = journal ? journal.get(pending) : await kv.get<PendingForget>(KV.pendingForget, pending);
@@ -1196,7 +1205,14 @@ export async function trackGraphRestore(
   } else {
     await assertRestoreOwner(kv, id, sessionId);
   }
-  invalidateGraphWork(id);
+  // A merge may update provenance or ranking without changing either extractor's prompt.
+  if (graphWork.size) {
+    const prior = mergedRow && await kv.get<GraphInput>(KV.observations(sessionId), id);
+    if (!prior || !mergedRow || prior.id !== id || prior.sessionId !== sessionId || mergedRow.sessionId !== sessionId
+      || prior.timestamp !== mergedRow.timestamp || graphInputVersion(prior) !== graphInputVersion(mergedRow)) {
+      invalidateGraphWork(id);
+    }
+  }
   await kv.set(restoredOwners, id, { sessionId });
 }
 
@@ -1278,8 +1294,14 @@ export async function filterGraphSources(
   for (const input of inputs) ids.add(input.id);
   let sessions: { id: string }[] | undefined;
   for (const id of ids) {
-    const marker = journal && replacementOwners?.kv === kv
-      ? replacementOwners.markers.get(id) : await kv.get<Marker>(KV.forgottenObservations, id);
+    const replacement = journal && replacementOwners?.kv === kv ? replacementOwners : undefined;
+    const marker = replacement ? replacement.markers.get(id) : await kv.get<Marker>(KV.forgottenObservations, id);
+    // A graph citation alone cannot restore a deleted observation. The
+    // replacement omitted it, so never probe its retired owner after deletion.
+    if (marker && replacement && !replacement.writes.has(id)) {
+      invalid.add(id);
+      continue;
+    }
     if (!marker && !inputs.some(input => input.id === id)) continue;
     const ref = marker ?? await kv.get<{sessionId: string}>(restoredOwners, id);
     if (!ref) continue;
