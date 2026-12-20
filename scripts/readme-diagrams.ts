@@ -81,93 +81,86 @@ const AGENT_LOGOS: Record<string, string> = {
 };
 
 function architecture(f: DiagramFacts): string {
-  const W = 960, H = 650;
-  const p: string[] = [];
-  p.push(txt(W / 2, 26, "YOUR CODING AGENTS", { size: 11, cls: "acc sans", weight: 700, anchor: "middle", ls: 1.6 }));
-  const agents = ["Claude Code", "Codex", "Cursor", "Copilot CLI", "OpenCode", "Gemini CLI", "Pi", "Hermes", "OpenClaw", "Orca"];
-  const cw = 84, gap = 8, x0 = (W - (agents.length * cw + (agents.length - 1) * gap)) / 2;
-  agents.forEach((a, i) => {
-    const x = x0 + i * (cw + gap);
-    const logo = AGENT_LOGOS[a];
-    p.push(`<rect x="${x}" y="36" width="${cw}" height="46" rx="8" class="chip"/>`);
-    if (logo) p.push(icon(logo, x + cw / 2 - 8, 43, 16));
-    p.push(txt(x + cw / 2, logo ? 73 : 64, a, { size: 11.5, weight: 600, anchor: "middle" }));
-    p.push(`<path d="M${x + cw / 2} 82 V94" class="line" stroke-width="1.2"/>`);
-  });
-  p.push(`<path d="M${x0 + cw / 2} 94 H${x0 + 9 * (cw + gap) + cw / 2}" class="line" stroke-width="1.2"/>`);
-  p.push(`<path d="M480 94 V166" class="line" stroke-width="1.2"/><circle cx="480" cy="94" r="3" class="dot"/><circle cx="480" cy="166" r="3.5" class="dot"/>`);
-  p.push(txt(492, 118, "hooks · MCP · REST, bearer secret", { size: 12, cls: "muted sans" }));
-
-  p.push(`<rect x="16" y="128" width="928" height="360" rx="14" class="zone" stroke-width="1.4" stroke-dasharray="6 5"/>`);
-  p.push(txt(36, 152, "YOUR MACHINE", { size: 11, cls: "acc sans", weight: 700, ls: 1.6 }));
-  p.push(`<path d="M148 141 V156" class="line"/>`);
-  p.push(txt(160, 152, "binds to 127.0.0.1 by default", { size: 12.5, weight: 600 }));
-  p.push(txt(924, 152, "No external LLM or embedding calls by default", { size: 12, cls: "muted sans", anchor: "end" }));
-
-  p.push(`<rect x="36" y="166" width="600" height="104" rx="10" class="hotcard" stroke-width="1.4"/>`);
-  p.push(txt(56, 196, "agentmemory server", { size: 17, weight: 700 }));
-  p.push(`<rect x="238" y="181" width="52" height="20" rx="10" class="pill"/>`);
-  p.push(txt(264, 195, `:${f.restPort}`, { size: 11, cls: "pilltx mono", weight: 700, anchor: "middle" }));
-  p.push(txt(56, 224, `REST · ${f.restEndpoints} endpoints  ·  MCP · ${f.mcpTools} tools, ${f.resources} resources, ${f.prompts} prompts`, { size: 12.5 }));
-  p.push(txt(56, 248, "iii Worker Compose supervises the HTTP, state and agentmemory workers", { size: 12, cls: "muted sans" }));
-
-  p.push(`<path d="M636 218 H660" class="line" stroke-width="1.2"/><circle cx="636" cy="218" r="2.5" class="dot"/><circle cx="660" cy="218" r="2.5" class="dot"/>`);
-  p.push(`<rect x="660" y="166" width="264" height="104" rx="10" class="card"/>`);
-  p.push(txt(680, 196, "Viewer", { size: 17, weight: 700 }));
-  p.push(`<rect x="742" y="181" width="52" height="20" rx="10" class="pill"/>`);
-  p.push(txt(768, 195, `:${f.viewerPort}`, { size: 11, cls: "pilltx mono", weight: 700, anchor: "middle" }));
-  p.push(txt(680, 224, "Sessions, memories, graph, replay", { size: 12.5 }));
-  p.push(txt(680, 248, `Live events streamed from :${f.restPort}`, { size: 12, cls: "muted sans" }));
-
-  p.push(`<path d="M336 270 V294 M176 294 H784 M176 294 V318 M480 294 V318 M784 294 V318" class="line" stroke-width="1.2"/>`);
-  p.push(`<circle cx="336" cy="270" r="3" class="dot"/>`);
-  [176, 480, 784].forEach((x) => p.push(`<circle cx="${x}" cy="318" r="3" class="dot"/>`));
-
-  type Box = { lines: string[]; corner?: string; logos?: string[]; note?: string };
-  const lanes: Array<{ x: number; name: string; glyph: string; tag: string; hot?: boolean; top: Box; env: string; bot: Box }> = [
-    {
-      x: 36, name: "CAPTURE", glyph: "hook", tag: "hook events", hot: true,
-      top: { lines: ["Capture pipeline", "Durable inbox, offline spool", "Secrets stripped before storage", "Synthetic compression, no LLM"] },
-      env: "AGENTMEMORY_LLM_PROVIDER",
-      bot: { lines: ["LLM provider", "Summaries and consolidation"], logos: ["anthropic", "openai", "gemini", "openrouter", "minimax"], note: "+ Agent SDK" },
-    },
-    {
-      x: 340, name: "RECALL", glyph: "search", tag: `RRF fusion, k = ${f.rrfK}`,
-      top: { lines: ["Hybrid search", "BM25, always on", "Graph from an active index", `Prefer ${f.maxPerSession} observations per session`] },
-      env: "EMBEDDING_PROVIDER",
-      bot: { lines: ["Embedding provider", "Local all-MiniLM-L6-v2, or"], logos: ["huggingface", "gemini", "openai", "voyage", "cohere"], note: "+ OpenRouter" },
-    },
-    {
-      x: 644, name: "STORE", glyph: "store", tag: "versioned",
-      top: { lines: ["State store", "File store, no database service", "Four memory tiers, decay, TTL", "Git snapshots and rollback"], corner: "git" },
-      env: "AGENTMEMORY_STATE_BACKEND",
-      bot: { lines: ["Redis and peers", "Redis state backend", "Mesh sync between instances", "Shared secret on both peers"], corner: "redis" },
-    },
+  const layers = [
+    ["Your agents", "Hooks capture tool activity.", "MCP and REST let agents recall."],
+    ["AgentMemory", `Local server on :${f.restPort}`, `Live viewer on :${f.viewerPort}`],
+    ["Project memory", "Saved on disk by default.", "Keyword search works offline."],
   ];
-  for (const l of lanes) {
-    p.push(`<rect x="${l.x}" y="318" width="280" height="306" rx="12" class="${l.hot ? "hot" : "wash"}"/>`);
-    p.push(icon(l.glyph, l.x + 14, 330, 15, "glyph"));
-    p.push(txt(l.x + 36, 342, l.name, { size: 11, cls: "acc sans", weight: 700, ls: 1.6 }));
-    p.push(txt(l.x + 266, 342, l.tag, { size: 11.5, cls: "muted sans", weight: 600, anchor: "end" }));
-    const box = (y: number, b: Box): void => {
-      p.push(`<rect x="${l.x + 12}" y="${y}" width="256" height="96" rx="8" class="card"/>`);
-      p.push(txt(l.x + 26, y + 26, b.lines[0], { size: 14.5, weight: 700 }));
-      b.lines.slice(1).forEach((s, i) => p.push(txt(l.x + 26, y + 48 + i * 18, s, { size: 12, cls: i === 0 ? "ink sans" : "muted sans" })));
-      if (b.corner) p.push(icon(b.corner, l.x + 240, y + 12, 18));
-      if (b.logos) {
-        b.logos.forEach((name, i) => p.push(icon(name, l.x + 26 + i * 26, y + 62, 17)));
-        if (b.note) p.push(txt(l.x + 26 + b.logos.length * 26 + 4, y + 75, b.note, { size: 11.5, cls: "muted sans" }));
-      }
-    };
-    box(356, l.top);
-    const ew = l.env.length * 6.7 + 22;
-    p.push(`<rect x="${l.x + 140 - ew / 2}" y="477" width="${ew}" height="22" rx="11" class="chip"/>`);
-    p.push(txt(l.x + 140, 492, l.env, { size: 11, cls: "acc mono", weight: 600, anchor: "middle" }));
-    box(514, l.bot);
-  }
-
-  return svgWrap(W, H, p.join("\n"),
-    "agentmemory architecture: coding agents connect through hooks, MCP and REST to a local server on its REST port with a viewer beside it; capture, recall and store lanes each have a local default and an opt-in provider.");
+  const labels = layers.map(([title, first, second], i) => {
+    const y = 94 + 148 * i;
+    return `<path d="M332 ${y}h50" class="wire"/>
+      <circle cx="332" cy="${y}" r="4" class="signal"/>
+      <circle cx="382" cy="${y}" r="2" class="pin"/>
+      ${txt(404, y + 7, title, { size: 29, weight: 700, cls: "heading" })}
+      ${txt(405, y + 38, first, { size: 19, cls: "copy" })}
+      ${txt(405, y + 64, second, { size: 19, cls: "copy" })}`;
+  });
+  const agents = ["claude", "openai", "cursor", "copilot"];
+  const logos = agents.map((name, i) => {
+    const x = 166 + (i % 2 - Math.floor(i / 2)) * 62;
+    const y = 58 + (i % 2 + Math.floor(i / 2)) * 27;
+    return `<g transform="translate(${x} ${y})">
+      <path d="M-51 5 0 27 51 5V0L0-22-51 0Z" class="rim plate"/>
+      <path d="M-51 0 0 22 51 0 0-22Z" class="face plate"/>
+      ${icon(name, -14, -15, 28)}
+    </g>`;
+  });
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 490" width="760" height="490" role="img" aria-labelledby="title desc">
+  <title id="title">How agents share project memory</title>
+  <desc id="desc">Hooks, MCP and REST connect coding agents to one local server. The server stores and retrieves memories on disk and serves a live viewer.</desc>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+    .paper{fill:#faf9f6}.face{fill:#fff}.edge{fill:#f3f2ee}.rim{fill:#d9d7d1}
+    .heading,.logo{fill:#20201e}.copy{fill:#474743}.logos{fill:none;stroke:#20201e}
+    .wire{stroke:#9e9c95;stroke-width:1.5}.pin{fill:#9e9c95}.signal{fill:#ff7a17}
+    .plate{stroke:#bcbab2;stroke-linejoin:round;stroke-width:1.4}
+    @media(prefers-color-scheme:dark){
+      .paper{fill:#191a18}.face{fill:#373834}.edge{fill:#2b2c29}.rim{fill:#20211f}
+      .heading,.logo{fill:#faf9f6}.copy{fill:#d9d7d1}.logos{stroke:#faf9f6}
+      .plate{stroke:#66665f}
+    }
+  </style>
+  <defs>
+    <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1" fill="#99958a" opacity=".35"/>
+    </pattern>
+    <linearGradient id="orange" x2="0" y2="1">
+      <stop stop-color="#ffad52"/><stop offset="1" stop-color="#ff7a17"/>
+    </linearGradient>
+    <g id="deck" class="plate">
+      <path d="M-138 0v17L0 77V60Z" class="edge"/>
+      <path d="M138 0v17L0 77V60Z" class="rim"/>
+      <path d="M-138 0 0-60 138 0 0 60Z" class="face"/>
+      <path d="M87 31l30-13" stroke="#ff7a17" stroke-width="4" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect width="760" height="490" rx="22" class="paper"/>
+  <rect x="10" y="10" width="350" height="470" rx="18" fill="url(#dots)"/>
+  <g transform="translate(180 0)">
+    <path d="M-138 94v296M138 94v296M0 34v296" class="wire" stroke-dasharray="3 5"/>
+    <use href="#deck" y="390"/>
+    <use href="#deck" y="369"/>
+    <g transform="translate(0 369) scale(1 .5)" fill="none" stroke="#ff7a17" stroke-width="7">
+      <path d="M-48-32v64a48 24 0 0 0 96 0v-64M-48 0a48 24 0 0 0 96 0"/>
+      <ellipse cy="-32" rx="48" ry="24"/>
+    </g>
+    <path d="M0 303v35M-80 273v62M80 273v62" stroke="#ff7a17" stroke-width="2" stroke-dasharray="5 5"/>
+    <g transform="translate(0 242)" stroke="#da5c04" stroke-linejoin="round" stroke-width="1.4">
+      <path d="M-138 0v19L0 79V60Z" fill="#ff7a17"/>
+      <path d="M138 0v19L0 79V60Z" fill="#e26a0f"/>
+      <path d="M-138 0 0-60 138 0 0 60Z" fill="url(#orange)"/>
+      <path d="M-45 -4 0-24 45-4M0-24V-4M-45 9 0 29 45 9M-45 0 0 20 45 0" fill="none" stroke="#382512" stroke-linecap="round" stroke-width="5"/>
+      <g fill="#fff" stroke="none">
+        <circle cy="-24" r="7"/><circle cx="-45" cy="-4" r="5"/><circle cy="-4" r="5"/><circle cx="45" cy="-4" r="5"/>
+      </g>
+    </g>
+    <path d="M0 153v59M-80 120v87M80 120v87" stroke="#ff7a17" stroke-width="2" stroke-dasharray="5 5"/>
+    <use href="#deck" y="94"/>
+  </g>
+  <g transform="translate(14 0)">${logos.join("\n")}</g>
+  ${labels.join("\n")}
+</svg>
+`;
 }
 
 function iso(f: DiagramFacts): string {
@@ -384,7 +377,19 @@ ${body}
 }
 
 export function renderReadmeDiagrams(f: DiagramFacts): Record<string, string> {
+  const marks = ["claude", "openai", "opencode", "copilot", "openclaw", "hermes"];
+  const agents = marks.map((name) => [
+    `assets/agents/${name}.svg`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+  <style>
+    .logo{fill:#20201e}.logos{stroke:#20201e;fill:none}
+    @media(prefers-color-scheme:dark){.logo{fill:#faf9f6}.logos{stroke:#faf9f6}}
+  </style>
+  ${icon(name, 4, 4, 32)}
+</svg>\n`,
+  ]);
   return {
+    ...Object.fromEntries(agents),
     "assets/diagrams/architecture.svg": architecture(f),
     "assets/diagrams/pipeline.svg": pipeline(f),
     "assets/diagrams/stack.svg": iso(f),
