@@ -432,3 +432,41 @@ it.each([2, 6])("follows pattern lineage across source loss and replacement with
   expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
   expect(summarize).toHaveBeenCalledTimes(4);
 });
+
+it("credits new observations after a net loss in an oversized project across restart", async () => {
+  const { kv, summarize, run, procedures } = await fixture();
+  const sessionIds = ["s1", "s2", "s3", "s4"];
+  const sources = Array.from({ length: 8 }, (_, n) => "observation-" + n);
+  for (const id of ["a", "b", "c", "d", "e", "f"]) {
+    await kv.set(KV.memories, id, { ...pattern(id), sessionIds, sourceObservationIds: sources });
+  }
+  await run();
+  const restored = register(kv, summarize);
+  await kv.delete(KV.memories, "a");
+  const successor = { ...pattern("a"), id: "z", parentId: "a", supersedes: ["a"], sessionIds, recurrence: 2 };
+  await kv.set(KV.memories, "z", { ...successor, sourceObservationIds: ["fresh", ...sources.slice(2)] });
+  await restored.run();
+  await restored.run();
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+  await kv.set(KV.memories, "z", { ...successor, sourceObservationIds: sources.slice(2) });
+  await restored.run();
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+  expect(JSON.stringify(await kv.list(KV.config))).not.toContain("observation-0");
+});
+
+it("keeps large source lists off skill records and never reads them on a hit", async () => {
+  const { kv, run, procedures } = await fixture();
+  for (let i = 0; i < 50; i++) {
+    const id = "many-" + i;
+    await kv.set(KV.memories, id, pattern(id));
+  }
+  await run();
+  const [skill] = await procedures();
+  expect(skill.patternEvidence?.sources).toHaveLength(0);
+  const get = vi.spyOn(kv, "get");
+  await run();
+  expect(get.mock.calls.filter(([scope]) => scope === KV.config)).toHaveLength(1);
+  const saved = await kv.list<{ sources?: unknown[] }[]>(KV.config);
+  const snapshots = saved.find(Array.isArray);
+  expect(snapshots?.[0].sources).toHaveLength(156);
+});

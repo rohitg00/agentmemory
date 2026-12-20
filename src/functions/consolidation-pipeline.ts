@@ -135,6 +135,8 @@ async function decayAndWriteChanged<
 }
 
 const RECENT_SOURCE_LIMIT = 64;
+const SHARED_SOURCE_LIMIT = 8192;
+const PROCEDURAL_SOURCES = "consolidation:proceduralSources";
 const PROCEDURAL_RUN = "consolidation:lastProceduralExtraction";
 
 interface ProceduralRun {
@@ -185,6 +187,7 @@ function groupEvidence(patterns: RecurringPatterns) {
 
   // Prefer complete small projects. A partial list of sources cannot prove coverage.
   let remaining = RECENT_SOURCE_LIMIT;
+  let shared = SHARED_SOURCE_LIMIT;
   return [...groups.values()].sort((a, b) => a.length - b.length).map(rows => {
     const size = rows.reduce((n, p) => n + 1 + p.sessionIds.length + p.observationIds.length, 0);
     const project: ProjectEvidence = {
@@ -198,8 +201,9 @@ function groupEvidence(patterns: RecurringPatterns) {
       ],
       complete: size <= remaining,
     };
-    if (!project.complete) return { project };
-    remaining -= size;
+    if (project.complete) remaining -= size;
+    else if (size <= shared) shared -= size;
+    else return { project };
     const sources = new Map<string, number>();
     for (const { id, project, agentId, content, frequency, sessionIds, observationIds } of rows) {
       const key = fingerprintId("pattern", JSON.stringify([id, project, agentId, content]));
@@ -209,6 +213,46 @@ function groupEvidence(patterns: RecurringPatterns) {
     }
     return { project, sources };
   });
+}
+
+type SourceSnapshot = { digest: string; sources: [string, number][] };
+
+// Store large source lists once, outside skill records. Exact replays never read this key.
+async function sharedSources(kv: StateKV, groups: ReturnType<typeof groupEvidence>, existing: ProceduralMemory[]) {
+  const current = new Map<string, [string, number][]>();
+  for (const { project, sources } of groups) {
+    if (!project.complete && sources) current.set(project.digest, [...sources]);
+  }
+  const needed = current.size || existing.some(p => Array.isArray(p.patternEvidence?.projects) &&
+    p.patternEvidence.projects.some(project => project?.complete === false));
+  const saved = needed ? await kv.get<SourceSnapshot[]>(KV.config, PROCEDURAL_SOURCES).catch(() => null) : null;
+  const history = new Map<string, [string, number][]>();
+  if (Array.isArray(saved)) {
+    for (const row of saved) {
+      if (Array.isArray(row?.sources) && row.sources.every(Array.isArray)) history.set(row.digest, row.sources);
+    }
+  }
+  async function save(published: Iterable<ProceduralMemory>) {
+    if (!current.size) return;
+    const used = new Set<string>();
+    for (const row of published) {
+      for (const project of row.patternEvidence?.projects ?? []) used.add(project.digest);
+    }
+    for (const digest of current.keys()) {
+      if (!used.has(digest) || history.has(digest)) current.delete(digest);
+    }
+    if (!current.size) return;
+    const entries: SourceSnapshot[] = [];
+    let remaining = SHARED_SOURCE_LIMIT;
+    for (const [digest, sources] of [...current, ...history]) {
+      if (sources.length > remaining) continue;
+      entries.push({ digest, sources });
+      remaining -= sources.length;
+    }
+    await kv.set(KV.config, PROCEDURAL_SOURCES, entries)
+      .catch(() => logger.warn("Could not save the procedural source history"));
+  }
+  return { history, save };
 }
 
 function lostSupport(previous: ProjectEvidence, current: ProjectEvidence) {
@@ -221,24 +265,32 @@ function lostSupport(previous: ProjectEvidence, current: ProjectEvidence) {
   });
 }
 
-function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>, prior?: PatternEvidence) {
+function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>,
+  history: Map<string, [string, number][]>, prior?: PatternEvidence) {
   const batches = Array.isArray(prior?.batches) ? prior.batches : [];
   const projects = Array.isArray(prior?.projects) ? prior.projects.filter(p => typeof p?.digest === "string") : [];
   const previous = new Map(Array.isArray(prior?.sources) ? prior.sources.filter(Array.isArray) : []);
   const known = new Set([...batches, ...projects.map(p => p.digest)]);
   if (known.has(batch)) return;
+  const covered = new Map(previous);
+  for (const project of projects) {
+    for (const [id, count] of history.get(project.digest) ?? []) {
+      covered.set(id, Math.max(count, covered.get(id) ?? 0));
+    }
+  }
   const changed = groups.filter(({ project, sources }) =>
-    !known.has(project.digest) && !(sources && [...sources].every(([id, count]) => (previous.get(id) ?? 0) >= count)),
+    !known.has(project.digest) && !(sources && [...sources].every(([id, count]) => (covered.get(id) ?? 0) >= count)),
   );
   if (!changed.length) return;
-  const reinforce = changed.some(({ project }) => {
+  const reinforce = changed.some(({ project, sources }) => {
     const last = projects.find(p => p.scope === project.scope);
-    return !last || !lostSupport(last, project);
+    return !last || (sources && history.has(last.digest)) || !lostSupport(last, project);
   });
 
   // Keep whole batches separately so one large extraction cannot evict every prior run.
   const support = new Map<string, number>();
-  for (const { sources } of groups) {
+  for (const { project, sources } of groups) {
+    if (!project.complete) continue;
     for (const [id, count] of sources ?? []) support.set(id, Math.max(count, previous.get(id) ?? 0));
   }
   for (const [id, count] of previous) {
@@ -305,6 +357,7 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
     byWorkflow.set(procedureKey(row.name, row.triggerCondition, row.steps), row);
   }
   const groups = groupEvidence(patterns);
+  const shared = await sharedSources(kv, groups, existing);
   const published = new Map<string, ProceduralMemory>();
   const now = new Date().toISOString();
   let newProcedures = 0;
@@ -321,7 +374,7 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
     const key = procedureKey(name, trigger, steps);
     if (published.has(key)) continue;
     const prior = byWorkflow.get(key);
-    const change = nextEvidence(evidence, groups, prior?.patternEvidence);
+    const change = nextEvidence(evidence, groups, shared.history, prior?.patternEvidence);
     if (!change) {
       if (prior) published.set(key, prior);
       continue;
@@ -348,6 +401,7 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
       newProcedures++;
     }
   }
+  if (published.size) await shared.save(published.values());
   if (cache && complete && (published.size || empty)) {
     const rows = [...published.values()];
     await kv.set<ProceduralRun>(KV.config, PROCEDURAL_RUN, {
