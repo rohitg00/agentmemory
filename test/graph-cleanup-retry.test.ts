@@ -15,6 +15,17 @@ const edge: GraphEdge = {
   ...proof, id: "xy", sourceNodeId: "x", targetNodeId: "y", type: "uses", weight: 1,
 };
 
+it("rebuilds numeric counts for imported types that shadow object properties", async () => {
+  const kv = mockKV() as unknown as StateKV;
+  const imported = ["x", "y"].map(id => ({ ...node(id), type: "constructor" as GraphNode["type"], sourceObservationIds: ["keep"] }));
+  await persistGraphRecords(kv, [...imported, node("other")],
+    [{ ...edge, type: "__proto__" as GraphEdge["type"], sourceObservationIds: ["keep"] }]);
+  await detachForgottenSources(kv, new Set(["a"]), "s");
+  const snapshot = await kv.get<GraphSnapshot>(KV.graphSnapshot, "current");
+  expect(snapshot?.stats.nodesByType["constructor"]).toBe(2);
+  expect(snapshot?.stats.edgesByType["__proto__"]).toBe(1);
+});
+
 it("reactivates native membership and degrees without truncating the predecessor on retry", async () => {
   const kv = mockKV() as unknown as StateKV;
   const ids = Array.from({ length: 40 }, (_, i) => "live-" + i);

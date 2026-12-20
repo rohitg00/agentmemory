@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { pendingGraphCleanup, persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
-import { observationVersion } from "../src/functions/remember.js";
+import { finishSelectiveForget, observationVersion } from "../src/functions/remember.js";
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
 import { pinGraphState, replaceGraphGeneration } from "../src/state/graph-generation.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
@@ -78,12 +78,55 @@ it.each(["merge", "snapshot", "replace"])("keeps a queued %s restore from repopu
     // A later replacement must not hide the intervening reset.
     if (kind === "replace") await replaceGraphGeneration(kv, async () => {});
   });
-  await queued;
+  expect(await queued).toMatchObject({ success: true });
   const active = await pinGraphState(kv);
   expect(await active.get(KV.graphNodes, "queued")).toBeNull();
   // A new request after reset can still restore this same archive.
   expect(await restore()).toMatchObject({ success: true });
   expect(await (await pinGraphState(kv)).get(KV.graphNodes, "queued")).toBeTruthy();
+});
+
+it("keeps a surviving legacy row if restore stops after normalizing its pending digest", async () => {
+  const kv = mockKV() as unknown as StateKV;
+  const row = { id: "a", title: "same" };
+  await kv.set(KV.observations("s"), "a", row);
+  await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"], versions: { a: observationVersion(row) } });
+  const normalized = { ...row, sessionId: "s" };
+  await finishSelectiveForget(kv, "s", [normalized]);
+  expect(await kv.get(KV.pendingForget, "s")).toMatchObject({ versions: { a: observationVersion(normalized) } });
+  await finishSelectiveForget(kv, "s");
+  expect(await kv.get(KV.forgottenObservations, "a")).toBeNull();
+});
+
+it.each(["merge", "snapshot"])("normalizes only identical legacy rows during %s recovery", async kind => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerSnapshotFunction(sdk as never, kv, "unused");
+  registerExportImportFunction(sdk as never, kv);
+  const timestamp = "2026-03-01T00:00:00Z";
+  const rows = ["a", "b"].map(id => ({ id, timestamp, title: id, type: "decision", facts: [],
+    concepts: [], files: [], narrative: "original", importance: 5 }));
+  await kv.set(KV.sessions, "s", { id: "s", observationCount: 2 });
+  await persistGraphDelta(kv, rows.map(({ id }) => ({ id, name: id, type: "concept" as const, properties: {},
+    sourceObservationIds: [id], createdAt: timestamp })), []);
+  const versions = Object.fromEntries(rows.map(row => [row.id, observationVersion(row)]));
+  await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a", "b"], versions });
+  pendingGraphCleanup.add("s");
+  const data = { version: "0.3.0", exportedAt: timestamp, sessions: [], memories: [], summaries: [],
+    observations: { s: [rows[0], { ...rows[1], narrative: "changed" }] } };
+  try {
+    if (kind === "snapshot") archive.mockReturnValueOnce(JSON.stringify(data));
+    const result = kind === "snapshot"
+      ? await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })
+      : await sdk.trigger("mem::import", { strategy: "merge", exportData: data });
+    expect(result).toMatchObject({ success: true });
+    expect(await kv.get(KV.observations("s"), "a")).toMatchObject({ sessionId: "s" });
+    expect(await kv.get(KV.graphNodes, "a")).toMatchObject({ sourceObservationIds: ["a"] });
+    expect(await kv.get(KV.graphNodes, "b")).toBeNull();
+    expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+  } finally {
+    pendingGraphCleanup.delete("s");
+  }
 });
 
 it.each(["merge", "snapshot"])("protects missing evidence while an identical %s restore is deferred", async kind => {

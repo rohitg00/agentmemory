@@ -16,6 +16,66 @@ vi.mock("node:child_process", async importOriginal => ({
     cb(null, { stdout: archive(), stderr: "" }),
 }));
 
+it.each(["preflight", "after delete"])("handles a journal outage %s during replace", async phase => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerExportImportFunction(sdk as never, kv);
+  const createdAt = "2026-03-01T00:00:00Z";
+  const node = (id: string) => ({ id, name: id, type: "concept", createdAt, properties: {}, sourceObservationIds: [id] });
+  await kv.set(KV.sessions, "old", { id: "old", observationCount: 1 });
+  await kv.set(KV.observations("old"), "kept", { id: "kept", sessionId: "old" });
+  await kv.set(KV.memories, "original", { id: "original" });
+  await kv.set(KV.pendingForget, "old", { sessionId: "old", ids: ["forgotten"] });
+  pendingGraphCleanup.add("old");
+  let deleting = false;
+  const del = kv.delete.bind(kv);
+  kv.delete = async (scope, key) => {
+    if (scope === KV.sessions && key === "old") deleting = true;
+    return del(scope, key);
+  };
+  const get = kv.get.bind(kv);
+  const list = kv.list.bind(kv);
+  const lateReads: string[] = [];
+  kv.get = async <T>(scope: string, key: string) => {
+    if (scope === KV.pendingForget && (deleting || key === "old" && phase === "preflight")) {
+      if (deleting) lateReads.push(key);
+      throw Error("journal unavailable");
+    }
+    return get<T>(scope, key);
+  };
+  kv.list = async <T>(scope: string) => {
+    if (scope === KV.pendingForget && deleting) {
+      lateReads.push("scan");
+      throw Error("journal unavailable");
+    }
+    return list<T>(scope);
+  };
+  try {
+    const result = await sdk.trigger("mem::import", { strategy: "replace", exportData: {
+      version: "0.3.0", exportedAt: createdAt, sessions: [{ id: "new" }], summaries: [], memories: [],
+      observations: { new: [{ id: "live", sessionId: "new" }] }, graphNodes: [node("live"), node("forgotten")],
+    } }).catch((error: Error) => ({ success: false, error: error.message }));
+    expect(lateReads).toEqual([]);
+    if (phase === "preflight") {
+      expect(result).toMatchObject({ success: false, error: expect.stringContaining("journal unavailable") });
+      expect(deleting).toBe(false);
+      expect(await kv.get(KV.sessions, "old")).toMatchObject({ observationCount: 1 });
+      expect(await kv.get(KV.observations("old"), "kept")).toBeTruthy();
+      expect(await kv.get(KV.memories, "original")).toBeTruthy();
+      expect(await kv.get(KV.sessions, "new")).toBeNull();
+    } else {
+      expect(result).toMatchObject({ success: true });
+      expect(deleting).toBe(true);
+      expect(await kv.get(KV.observations("new"), "live")).toMatchObject({ sessionId: "new" });
+      const active = await pinGraphState(kv);
+      expect(await active.get(KV.graphNodes, "live")).toMatchObject({ sourceObservationIds: ["live"] });
+      expect(await active.get(KV.graphNodes, "forgotten")).toBeNull();
+    }
+  } finally {
+    pendingGraphCleanup.delete("old");
+  }
+});
+
 it("recounts imports after preflight cleared an unrelated pending forget", async () => {
   const sdk = mockSdk({ looseTrigger: true });
   const kv = mockKV() as unknown as StateKV;

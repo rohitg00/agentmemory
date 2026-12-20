@@ -17,6 +17,25 @@ async function fixture() {
   return { kv, restore };
 }
 
+it.each(["merge", "replace"])("allows %s to reuse an ID omitted by a completed replacement", async strategy => {
+  const { kv, restore } = await fixture();
+  expect(await restore("merge", { s: [{ id: "a" }] })).toMatchObject({ success: true });
+  expect(await restore("replace", {})).toMatchObject({ success: true });
+  expect(await kv.get(KV.observations("s"), "a")).toBeNull();
+  expect(await restore(strategy, { t: [{ id: "a" }] })).toMatchObject({ success: true });
+  expect(await kv.get(KV.observations("t"), "a")).toMatchObject({ sessionId: "t" });
+  // The new owner is live even if the archive had no session row.
+  expect(await restore("replace", { s: [{ id: "a" }] })).toMatchObject({ success: false });
+  expect(await kv.get(KV.observations("t"), "a")).toMatchObject({ sessionId: "t" });
+});
+
+it("keeps a forgotten owner protected when its observation is absent", async () => {
+  const { kv, restore } = await fixture();
+  await kv.set(KV.forgottenObservations, "a", { sessionId: "s", deleted: true });
+  expect(await restore("replace", { t: [{ id: "a" }] })).toMatchObject({ success: false });
+  expect(await kv.get(KV.observations("t"), "a")).toBeNull();
+});
+
 it("rejects ambiguous graph evidence even when both observation writes are skipped", async () => {
   const { kv, restore } = await fixture();
   for (const sessionId of ["s", "t"]) await kv.set(KV.observations(sessionId), "a", { id: "a", sessionId });

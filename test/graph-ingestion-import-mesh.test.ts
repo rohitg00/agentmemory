@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { StateKV, applyUpdateOps } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import { setGraphGenerationListener } from "../src/state/graph-generation.js";
-import { registerGraphFunction } from "../src/functions/graph.js";
+import { pendingGraphCleanup, registerGraphFunction } from "../src/functions/graph.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { registerViewerStreamTriggers } from "../src/triggers/viewer-streams.js";
@@ -224,6 +224,39 @@ describe("raw graph import reconciliation", () => {
 });
 
 describe("mesh raw graph reconciliation", () => {
+  it.each(["receive", "pull"])("filters forgotten and pending graph evidence on mesh %s", async path => {
+    const r = await rig();
+    await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+    await r.kv.set(KV.pendingForget, "busy", { sessionId: "busy", ids: ["pending"] });
+    await r.kv.set(KV.observations("busy"), "pending", { id: "pending", sessionId: "busy" });
+    pendingGraphCleanup.add("busy");
+    const mixed = { sourceObservationIds: ["gone", "pending", "live"] };
+    const remote = {
+      graphNodes: [null, node("lost", "lost", { sourceObservationIds: ["gone"] }),
+        node("waiting", "waiting", { sourceObservationIds: ["pending"] }), node("a", "a", mixed), node("b")],
+      graphEdges: [edge("blocked", "b", "a", { sourceObservationIds: ["gone"] }),
+        edge("orphan", "lost", "b"), edge("ok", "a", "b", mixed)],
+    };
+    const before = structuredClone(remote);
+    try {
+      if (path === "receive") {
+        expect(await r.call("mem::mesh-receive", remote)).toMatchObject({ success: true, accepted: 3 });
+      } else {
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(remote), { status: 200 })));
+        await r.kv.set(KV.mesh, "peer", { id: "peer", name: "fixture", url: "https://peer.example.test",
+          status: "connected", sharedScopes: ["graph:nodes", "graph:edges"] });
+        const result = await r.call("mem::mesh-sync", { peerId: "peer", direction: "pull" });
+        expect(result.results[0]).toMatchObject({ pulled: 3, errors: [] });
+      }
+      expect(remote).toEqual(before);
+      await expectGraph(r, ["a", "b"], 1);
+      expect(await r.kv.get(KV.graphNodes, "a")).toMatchObject({ sourceObservationIds: ["live"] });
+      expect(await r.kv.get(KV.graphEdges, "ok")).toMatchObject({ sourceObservationIds: ["live"] });
+    } finally {
+      pendingGraphCleanup.delete("busy");
+    }
+  });
+
   it("does not access graph storage when receiving only non-graph records", async () => {
     const r = await rig();
     r.intercept(async (operation, payload) => {

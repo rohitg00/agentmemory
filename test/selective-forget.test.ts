@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { IIIClient } from "iii-sdk";
-import { mockKV, mockSdk } from "./helpers/mocks.js";
+import { currentAuditScope, mockKV, mockSdk } from "./helpers/mocks.js";
 import { registerRememberFunction, resumeSelectiveForget } from "../src/functions/remember.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
@@ -178,6 +178,15 @@ describe("selective mem::forget", () => {
     } finally {
       work.finish();
     }
+  });
+
+  it.each([true, false])("audits deletion of the last source with summary present: %s", async present => {
+    const { kv, forget } = await fixture();
+    if (present) await kv.set(KV.summaries, "s", { sessionId: "s" });
+    await forget("a", "b");
+    expect(await kv.list(currentAuditScope())).toMatchObject([
+      { operation: "forget", details: { summaryDeleted: present } },
+    ]);
   });
 
   it("drops summary and repair when the last source disappears", async () => {
