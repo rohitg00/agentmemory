@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
-import { pendingGraphCleanup, persistGraphDelta } from "../src/functions/graph.js";
+import { detachForgottenSources, pendingGraphCleanup, persistGraphDelta } from "../src/functions/graph.js";
 import { finishSelectiveForget, observationVersion } from "../src/functions/remember.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { KV } from "../src/state/schema.js";
@@ -15,6 +15,54 @@ vi.mock("node:child_process", async importOriginal => ({
   execFile: (_cmd: string, _args: string[], _options: unknown, cb: (err: null, value: unknown) => void) =>
     cb(null, { stdout: archive(), stderr: "" }),
 }));
+
+it.each(["marker", "owner", "graph", "after delete"])("handles ownership read failure at %s during replace", async phase => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerExportImportFunction(sdk as never, kv);
+  const createdAt = "2026-03-01T00:00:00Z";
+  const node = (id: string) => ({ id, name: id, type: "concept", createdAt, properties: {}, sourceObservationIds: [id] });
+  await kv.set(KV.sessions, "old", { id: "old" });
+  await kv.set(KV.observations("old"), "original", { id: "original", sessionId: "old" });
+  await kv.set(KV.memories, "original", { id: "original" });
+  await kv.set(KV.forgottenObservations, "gone", { sessionId: "old", deleted: true });
+  const del = kv.delete.bind(kv);
+  let deleting = false;
+  kv.delete = async (scope, key) => {
+    if (scope === KV.sessions || scope === KV.observations("old") || scope === KV.memories) deleting = true;
+    // A forget racing after preflight must still block this graph-only source.
+    if (scope === KV.sessions && key === "old") await detachForgottenSources(kv, new Set(["late"]), "old");
+    return del(scope, key);
+  };
+  const get = kv.get.bind(kv);
+  kv.get = async <T>(scope: string, key: string) => {
+    const marker = scope === KV.forgottenObservations;
+    const owner = scope === "mem:selective-forget:restored";
+    if ((phase === "after delete" && deleting && (marker || owner)) ||
+        (phase === "marker" && marker && key === "live") || (phase === "owner" && owner && key === "live") ||
+        (phase === "graph" && marker && key === "gone")) throw Error("ownership unavailable");
+    return get<T>(scope, key);
+  };
+  const result = await sdk.trigger("mem::import", { strategy: "replace", exportData: {
+    version: "0.3.0", exportedAt: createdAt, sessions: [{ id: "new" }], summaries: [], memories: [],
+    observations: { new: [{ id: "live", sessionId: "new" }] }, graphNodes: [node("live"), node("gone"), node("late")],
+  } }).catch((error: Error) => ({ success: false, error: error.message }));
+  if (phase !== "after delete") {
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("ownership unavailable") });
+    expect(deleting).toBe(false);
+    expect(await kv.get(KV.sessions, "old")).toBeTruthy();
+    expect(await kv.get(KV.observations("old"), "original")).toBeTruthy();
+    expect(await kv.get(KV.memories, "original")).toBeTruthy();
+  } else {
+    expect(result).toMatchObject({ success: true });
+    expect(deleting).toBe(true);
+    expect(await kv.get(KV.observations("new"), "live")).toMatchObject({ sessionId: "new" });
+    const active = await pinGraphState(kv);
+    expect(await active.get(KV.graphNodes, "live")).toBeTruthy();
+    expect(await active.get(KV.graphNodes, "gone")).toBeNull();
+    expect(await active.get(KV.graphNodes, "late")).toBeNull();
+  }
+});
 
 it.each(["preflight", "after delete"])("handles a journal outage %s during replace", async phase => {
   const sdk = mockSdk({ looseTrigger: true });

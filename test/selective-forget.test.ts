@@ -189,6 +189,30 @@ describe("selective mem::forget", () => {
     ]);
   });
 
+  it.each([KV.summaryRepairs, KV.pendingForget])("audits a deleted summary even if cleanup fails at %s", async scope => {
+    const { kv, forget } = await fixture();
+    await kv.set(KV.summaries, "s", { sessionId: "s" });
+    await kv.set(KV.summaryRepairs, "s", { sessionId: "s" });
+    const del = kv.delete.bind(kv);
+    const fault = vi.spyOn(kv, "delete").mockImplementation(async (target, key) => {
+      if (target === scope) throw Error("cleanup interrupted");
+      return del(target, key);
+    });
+    try {
+      expect(await forget("a", "b")).toMatchObject({ success: false, failed: 1 });
+      expect(await kv.get(KV.summaries, "s")).toBeNull();
+      expect(await kv.get(KV.pendingForget, "s")).toBeTruthy();
+      expect(await kv.list(currentAuditScope())).toMatchObject([
+        { operation: "forget", details: { summaryDeleted: true, failed: 1 } },
+      ]);
+    } finally {
+      fault.mockRestore();
+      await resumeSelectiveForget(kv);
+    }
+    expect(await kv.get(KV.summaryRepairs, "s")).toBeNull();
+    expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+  });
+
   it("drops summary and repair when the last source disappears", async () => {
     const { kv, forget } = await fixture();
     await kv.set(KV.summaries, "s", { sessionId: "s" });

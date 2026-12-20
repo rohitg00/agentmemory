@@ -6,6 +6,7 @@ import { KV } from "../src/state/schema.js";
 import { setGraphGenerationListener } from "../src/state/graph-generation.js";
 import { pendingGraphCleanup, registerGraphFunction } from "../src/functions/graph.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { finishSelectiveForget } from "../src/functions/remember.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { registerViewerStreamTriggers } from "../src/triggers/viewer-streams.js";
 import { getViewerCounts, resetViewerCounts } from "../src/state/viewer-counts.js";
@@ -224,6 +225,104 @@ describe("raw graph import reconciliation", () => {
 });
 
 describe("mesh raw graph reconciliation", () => {
+  const checkpoint = "2026-01-01T00:00:00.000Z";
+  const peer = { id: "peer", name: "fixture", url: "https://peer.example.test", status: "connected",
+    sharedScopes: ["graph:nodes", "graph:edges"], lastSyncAt: checkpoint };
+
+  async function pullPages(r: Awaited<ReturnType<typeof rig>>, pages: Partial<ExportData>[]) {
+    await r.kv.set(KV.mesh, peer.id, peer);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const page = Number(new URL(url).searchParams.get("cursor") ?? 0);
+      return Response.json({ ...pages[page], nextCursor: page + 1 < pages.length ? String(page + 1) : undefined });
+    }));
+    const result = await r.call("mem::mesh-sync", { peerId: peer.id, direction: "pull" });
+    expect(result.results[0].errors).toEqual([]);
+  }
+
+  it.each(["push", "pull"])("retries unchanged quarantined graph data on the next %s", async direction => {
+    const sender = await rig();
+    const receiver = await rig();
+    const syncer = direction === "push" ? sender : receiver;
+    await syncer.kv.set(KV.mesh, peer.id, peer);
+    const row = node("waiting", "waiting", { sourceObservationIds: ["pending"] });
+    const mixed = node("mixed", "mixed", { sourceObservationIds: ["live", "pending"] });
+    for (const n of [row, mixed]) await sender.kv.set(KV.graphNodes, n.id, n);
+    await receiver.kv.set(KV.pendingForget, "busy", { sessionId: "busy", ids: ["pending"] });
+    await receiver.kv.set(KV.observations("busy"), "pending", { id: "pending", sessionId: "busy" });
+    pendingGraphCleanup.add("busy");
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      if (direction === "push") return Response.json(await receiver.call("mem::mesh-receive", JSON.parse(String(init.body))));
+      const since = new URL(url).searchParams.get("since")!;
+      return Response.json({ graphNodes: since < row.createdAt ? [row, mixed] : [] });
+    }));
+    const sync = () => syncer.call("mem::mesh-sync", { peerId: peer.id, direction });
+    try {
+      const first = await sync();
+      expect(first.results[0]).toMatchObject({ errors: [], [direction === "push" ? "pushed" : "pulled"]: 1 });
+      expect(await receiver.kv.get(KV.graphNodes, mixed.id)).toMatchObject({ sourceObservationIds: ["live"] });
+      expect(await receiver.kv.get(KV.graphNodes, row.id)).toBeNull();
+      expect(await syncer.kv.get(KV.mesh, peer.id)).toMatchObject({ lastSyncAt: checkpoint });
+      await finishSelectiveForget(receiver.kv, "busy");
+      expect((await sync()).results[0].errors).toEqual([]);
+      expect(await receiver.kv.get(KV.graphNodes, mixed.id)).toMatchObject({ sourceObservationIds: ["live", "pending"] });
+      expect(await receiver.kv.get(KV.graphNodes, row.id)).toMatchObject({ sourceObservationIds: ["pending"] });
+      expect((await syncer.kv.get<typeof peer>(KV.mesh, peer.id))?.lastSyncAt).not.toBe(checkpoint);
+    } finally {
+      pendingGraphCleanup.delete("busy");
+    }
+  });
+
+  it.each(["absent", "local", "later"])("rechecks a rejected endpoint across pull pages (%s)", async state => {
+    const r = await rig();
+    await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+    if (state === "local") await r.call("mem::mesh-receive", { graphNodes: [node("a")] });
+    await pullPages(r, [
+      { graphNodes: [node("a", "a", { sourceObservationIds: ["gone"] }), node("b")] },
+      ...(state === "later" ? [{ graphNodes: [node("a")] }] : []),
+      { graphEdges: [edge("ab", "a", "b", { sourceObservationIds: ["live"] })] },
+    ]);
+    expect(!!await r.kv.get(KV.graphEdges, "ab")).toBe(state !== "absent");
+    expect((await r.kv.get<typeof peer>(KV.mesh, peer.id))?.lastSyncAt).not.toBe(checkpoint);
+  });
+
+  it.each(["receive", "paged", "local successor", "later successor"])(
+    "reconciles temporal predecessors when mesh drops a version (%s)", async path => {
+      const r = await rig();
+      await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+      const next = "2026-10-13T12:00:00.000Z";
+      const prior = edge("v1", "a", "b", { version: 1, isLatest: false, supersededBy: "v2",
+        supersessionClosed: true, tvalidEnd: next, sourceObservationIds: ["live"] });
+      const lost = edge("v2", "a", "b", { version: 2, createdAt: next, isLatest: true, sourceObservationIds: ["gone"] });
+      const latest = edge("v3", "a", "b", { version: 3, createdAt: "2026-10-14T12:00:00.000Z",
+        isLatest: true, sourceObservationIds: ["live"] });
+      const nodes = [node("a"), node("b")];
+      if (path === "local successor") {
+        await r.call("mem::mesh-receive", { graphNodes: nodes, graphEdges: [{ ...lost, sourceObservationIds: ["local"] }] });
+      }
+      if (path === "receive") {
+        await r.call("mem::mesh-receive", { graphNodes: nodes, graphEdges: [prior, lost] });
+      } else {
+        const pages = [{ graphNodes: nodes, graphEdges: [prior] }, { graphEdges: [lost] }];
+        if (path === "later successor") {
+          Object.assign(lost, { supersededBy: "v3", isLatest: false, supersessionClosed: true, tvalidEnd: latest.createdAt });
+          pages.push({ graphEdges: [latest] });
+        }
+        await pullPages(r, pages);
+      }
+      const saved = await r.kv.get<GraphEdge>(KV.graphEdges, prior.id);
+      const current = path === "local successor" ? lost : path === "later successor" ? latest : prior;
+      if (current === prior) {
+        expect(saved?.isLatest).toBe(true);
+        expect(saved?.supersededBy).toBeUndefined();
+        expect(saved?.tvalidEnd).toBeUndefined();
+      } else {
+        expect(saved).toMatchObject({ isLatest: false, supersededBy: current.id, tvalidEnd: current.createdAt });
+      }
+      expect(await r.kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe(current.id);
+      expect(await r.kv.get(KV.graphNodeDegree, "a")).toBe(1);
+    },
+  );
+
   it.each(["receive", "pull"])("filters forgotten and pending graph evidence on mesh %s", async path => {
     const r = await rig();
     await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
@@ -240,7 +339,7 @@ describe("mesh raw graph reconciliation", () => {
     const before = structuredClone(remote);
     try {
       if (path === "receive") {
-        expect(await r.call("mem::mesh-receive", remote)).toMatchObject({ success: true, accepted: 3 });
+        expect(await r.call("mem::mesh-receive", remote)).toMatchObject({ success: true, accepted: 3, retry: true });
       } else {
         vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(remote), { status: 200 })));
         await r.kv.set(KV.mesh, "peer", { id: "peer", name: "fixture", url: "https://peer.example.test",
