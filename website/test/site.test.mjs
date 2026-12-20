@@ -1123,7 +1123,8 @@ describe("structured data, canonical URLs and discovery", () => {
       const doc = await get(path).then((r) => r.text());
       const paragraph = doc.split("\n\n").find((part) => part.includes(preview)) ?? "";
       assert.ok(paragraph.includes(guide), path);
-      assert.match(paragraph, /source build|build from source/i, path);
+      assert.match(paragraph, /AgentMemory 0\.9\.39 or later/, path);
+      assert.doesNotMatch(paragraph, /source build|build from source/i, path);
     }
   });
 
