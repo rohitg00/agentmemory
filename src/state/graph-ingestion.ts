@@ -9,6 +9,8 @@ import { withoutGraphRecovery } from "./graph-consistency.js";
 export interface GraphIngestionOptions {
   mode?: "merge" | "skip" | "lww";
   replace?: boolean;
+  /** Exercise the fresh-generation journal against isolated state before deleting anything. */
+  preflightReplacement?: boolean;
   /** Only for local extraction, never an archive or peer record. */
   localExtraction?: boolean;
   /** Existing rows trimmed under graph:persist, including legacy lists longer than 32 IDs. */
@@ -83,7 +85,7 @@ export async function persistGraphRecords(
   const result = { nodesWritten: 0, edgesWritten: 0, nodesSkipped: 0, edgesSkipped: 0 };
   if (!options.replace && nodes.length === 0 && edges.length === 0) return result;
   const kv = await pinGraphState(state);
-  const run = async (target: StateKV, fresh = false) => {
+  const run = async (target: Pick<StateKV, "get" | "set" | "delete">, fresh = false) => {
     // Reading through StateKV first recovers an interrupted prior batch.
     const initial = await target.get<GraphSnapshot>(KV.graphSnapshot, "current");
     if (initial && initial.version !== 1) throw new Error("Unsupported graph snapshot version");
@@ -244,6 +246,17 @@ export async function persistGraphRecords(
     }
     return result;
   };
+  if (options.preflightReplacement) {
+    // Reuse actual batching, adjacency, membership and sampled snapshots.
+    // A raw archive byte count cannot bound the serialized mutation journal.
+    const rows = new Map<string, unknown>();
+    const key = (scope: string, id: string) => JSON.stringify([scope, id]);
+    return run({
+      async get<T>(scope: string, id: string) { return (rows.get(key(scope, id)) as T | undefined) ?? null; },
+      async set<T>(scope: string, id: string, value: T) { rows.set(key(scope, id), value); return value; },
+      async delete(scope, id) { rows.delete(key(scope, id)); },
+    }, true);
+  }
   const persist = () => options.replace
     ? replaceGraphGeneration(kv, (fresh) => run(fresh, true))
     : run(kv);
