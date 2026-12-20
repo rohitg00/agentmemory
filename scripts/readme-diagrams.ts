@@ -88,84 +88,164 @@ function agentLogo(path: string, x: number, y: number, size: number): string {
 }
 
 function architecture(f: DiagramFacts): string {
-  const layers = [
-    ["Your agents", "Hooks capture tool activity.", "MCP and REST let agents recall."],
-    ["AgentMemory", `Local server on :${f.restPort}`, `Live viewer on :${f.viewerPort}`],
-    ["Project memory", "Saved on disk by default.", "Keyword search works offline."],
-  ];
-  const labels = layers.map(([title, first, second], i) => {
-    const y = 94 + 148 * i;
-    return `<path d="M332 ${y}h50" class="wire"/>
-      <circle cx="332" cy="${y}" r="4" class="signal"/>
-      <circle cx="382" cy="${y}" r="2" class="pin"/>
-      ${txt(404, y + 7, title, { size: 29, weight: 700, cls: "heading" })}
-      ${txt(405, y + 38, first, { size: 19, cls: "copy" })}
-      ${txt(405, y + 64, second, { size: 19, cls: "copy" })}`;
-  });
-  const agents = [AGENT_LOGOS["Claude Code"], AGENT_LOGOS.Codex, AGENT_LOGOS.OpenClaw, AGENT_LOGOS.Antigravity];
-  const logos = agents.map((path, i) => {
-    const x = 166 + (i % 2 - Math.floor(i / 2)) * 62;
-    const y = 58 + (i % 2 + Math.floor(i / 2)) * 27;
-    return `<g transform="translate(${x} ${y})">
-      <path d="M-51 5 0 27 51 5V0L0-22-51 0Z" class="rim plate"/>
-      <path d="M-51 0 0 22 51 0 0-22Z" class="face plate"/>
-      ${agentLogo(path, -14, -15, 28)}
+  const agents = Object.entries(AGENT_LOGOS).map(([name, path], i) => {
+    const x = 66 + 92 * i;
+    return `<g transform="translate(${x} 0)">
+      ${agentLogo(path, -17, 20, 34)}
+      ${txt(0, 73, name, { cls: "agent", size: 14, weight: 600, anchor: "middle" })}
+      <path d="M0 84v12" class="rail"/>
     </g>`;
   });
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 490" width="760" height="490" role="img" aria-labelledby="title desc">
-  <title id="title">How agents share project memory</title>
-  <desc id="desc">Hooks, MCP and REST connect coding agents to one local server. The server stores and retrieves memories on disk and serves a live viewer.</desc>
+
+  const port = (x: number, n: number) => `<g class="wide" transform="translate(${x} 218)">
+    <rect width="74" height="30" rx="8" class="socket"/>
+    ${txt(37, 21, `:${n}`, { cls: "mono", size: 17, weight: 700, anchor: "middle" })}
+  </g>`;
+
+  const stages = [
+    {
+      title: "Capture", icon: "inbox", heading: "Hooks and explicit saves",
+      lines: ["Filters secrets before saving", "Queues events offline"],
+      compact: ["Privacy filter", "Offline queue"],
+      option: "LLM provider", detail: "Summaries and compression",
+    },
+    {
+      title: "Store", icon: "disk", heading: "Local files by default",
+      lines: ["Four memory tiers", "Version history and rollback"],
+      compact: ["Local files", "Version history"],
+      option: "Redis", detail: "Alternative storage backend",
+    },
+    {
+      title: "Recall", icon: "search", heading: "BM25 works offline",
+      lines: ["Vectors and graph if available", `RRF combines ranks (k = ${f.rrfK})`],
+      compact: ["Hybrid search", "RRF ranking"],
+      option: "Embeddings", detail: "Local or hosted vector search",
+    },
+  ];
+  const cards = stages.map(({ title, icon, heading, lines, compact, option, detail }, i) => {
+    const x = 42 + 298 * i;
+    return `<g transform="translate(${x} 0)">
+      <path d="M140 540v92" class="rail" stroke-dasharray="5 5"/>
+      <rect y="378" width="280" height="162" rx="16" class="card"/>
+      <circle cx="140" cy="378" r="4" class="signal"/>
+      <use href="#${icon}" transform="translate(20 395)" class="symbol"/>
+      ${txt(76, 427, title, { cls: "title", size: 26, weight: 700 })}
+      ${txt(20, 464, heading, { cls: "wide", size: 18, weight: 600 })}
+      ${lines.map((s, j) => txt(20, 491 + j * 25, s, { cls: "wide copy", size: 17 })).join("\n      ")}
+      ${compact.map((s, j) => txt(20, 476 + j * 36, s, { cls: "compact copy", size: 29 })).join("\n      ")}
+      <circle cx="140" cy="632" r="4" class="cap"/>
+      ${txt(140, 664, option, { cls: "option", size: 21, weight: 700, anchor: "middle" })}
+      ${txt(140, 690, detail, { cls: "wide copy", size: 17, anchor: "middle" })}
+    </g>`;
+  });
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 716" width="960" height="716" role="img" aria-labelledby="title desc">
+  <title id="title">How coding agents share local memory</title>
+  <desc id="desc">Hooks, MCP and REST connect agents to the local AgentMemory server and its live viewer. Capture filters secrets. Storage uses local files. Recall combines BM25 with vector and graph results when available. LLMs, Redis and embeddings are optional.</desc>
   <style>
-    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
-    .paper{fill:#faf9f6}.face{fill:#fff}.edge{fill:#f3f2ee}.rim{fill:#d9d7d1}
-    .heading{fill:#20201e}.copy{fill:#474743}
-    .wire{stroke:#9e9c95;stroke-width:1.5}.pin{fill:#9e9c95}.signal{fill:#ff7a17}
-    .plate{stroke:#bcbab2;stroke-linejoin:round;stroke-width:1.4}
+    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#20201e}
+    .compact{display:none}.cap{fill:#faf9f6;stroke:#a8a79f;stroke-width:1.6}
+    .protocol{fill:#fff}.mono,.label{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+    .copy{fill:#52524d}.label{fill:#a34400}.mono{fill:#853700}
+    .paper{fill:#faf9f6}.surface{fill:#f5f4f0}.card{fill:#fff;stroke:#d9d7ce;stroke-width:1.3}
+    .socket{fill:#ffe3c6}.signal{fill:#ff7a17}
+    .rail,.link{fill:none;stroke:#a8a79f;stroke-width:1.6}
+    .link{stroke:#ef7b21;stroke-width:2}
+    .rim{fill:#d9d7d1}.edge{fill:#efeee9}.face{fill:#fff}
+    .symbol{fill:none;stroke:#2f302c;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
     @media(prefers-color-scheme:dark){
-      .paper{fill:#191a18}.face{fill:#373834}.edge{fill:#2b2c29}.rim{fill:#20211f}
-      .heading{fill:#faf9f6}.copy{fill:#d9d7d1}
-      .plate{stroke:#66665f}
+      text{fill:#faf9f6}.copy{fill:#cbc9c0}.label,.mono{fill:#ffab64}
+      .paper{fill:#191a18}.surface{fill:#20211f}.card{fill:#292a27;stroke:#484942}
+      .socket{fill:#492c16}.rail{stroke:#767771}.symbol{stroke:#f6f5ef}
+      .cap{fill:#191a18;stroke:#767771}
+      .rim{fill:#272823}.edge{fill:#353632}.face{fill:#454640}
+    }
+    @media(max-width:620px){
+      .agent,.wide{display:none}.compact{display:inline}
+      image{transform:translateY(-10px) scale(1.6)}
+      .bridge{transform-origin:480px 134px;transform:scale(1.36)}
+      .title{font-size:34px}.label{font-size:25px}
+      .option{font-size:30px;transform:translateY(15px)}
     }
   </style>
   <defs>
-    <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse">
+    <pattern id="dots" width="13" height="13" patternUnits="userSpaceOnUse">
       <circle cx="3" cy="3" r="1" fill="#99958a" opacity=".35"/>
     </pattern>
     <linearGradient id="orange" x2="0" y2="1">
-      <stop stop-color="#ffad52"/><stop offset="1" stop-color="#ff7a17"/>
+      <stop stop-color="#ffae57"/><stop offset="1" stop-color="#ff7a17"/>
     </linearGradient>
-    <g id="deck" class="plate">
-      <path d="M-138 0v17L0 77V60Z" class="edge"/>
-      <path d="M138 0v17L0 77V60Z" class="rim"/>
-      <path d="M-138 0 0-60 138 0 0 60Z" class="face"/>
-      <path d="M87 31l30-13" stroke="#ff7a17" stroke-width="4" stroke-linecap="round"/>
+    <g id="layer" stroke="#a7a69b" stroke-linejoin="round" stroke-width="1.4">
+      <path d="M-102 0v13L0 55V42Z" class="edge"/>
+      <path d="M102 0v13L0 55V42Z" class="rim"/>
+      <path d="M-102 0 0-42 102 0 0 42Z" class="face"/>
+      <path d="M63 23l23-9.5" stroke="#ff7a17" stroke-width="3.5" stroke-linecap="round"/>
+    </g>
+    <g id="inbox">
+      <path d="M12 13H9L3 27v11h36V27l-6-14h-3M3 27h11l3 5h8l3-5h11"/>
+      <path d="M21 3v20m-7-7 7 7 7-7" stroke="#ff7a17" stroke-width="3.5"/>
+    </g>
+    <g id="disk">
+      <path d="M4 10v22a17 7 0 0 0 34 0V10M4 21a17 7 0 0 0 34 0"/>
+      <ellipse cx="21" cy="10" rx="17" ry="7" fill="url(#orange)"/>
+    </g>
+    <g id="search">
+      <circle cx="18" cy="18" r="15"/>
+      <path d="M29 29l10 10" stroke-width="4"/>
+      <path d="M10 21l5-7 6 8 5-7" stroke="#ff7a17" stroke-width="3"/>
     </g>
   </defs>
-  <rect width="760" height="490" rx="22" class="paper"/>
-  <rect x="10" y="10" width="350" height="470" rx="18" fill="url(#dots)"/>
-  <g transform="translate(180 0)">
-    <path d="M-138 94v296M138 94v296M0 34v296" class="wire" stroke-dasharray="3 5"/>
-    <use href="#deck" y="390"/>
-    <use href="#deck" y="369"/>
-    <g transform="translate(0 369) scale(1 .5)" fill="none" stroke="#ff7a17" stroke-width="7">
-      <path d="M-48-32v64a48 24 0 0 0 96 0v-64M-48 0a48 24 0 0 0 96 0"/>
-      <ellipse cy="-32" rx="48" ry="24"/>
-    </g>
-    <path d="M0 303v35M-80 273v62M80 273v62" stroke="#ff7a17" stroke-width="2" stroke-dasharray="5 5"/>
-    <g transform="translate(0 242)" stroke="#da5c04" stroke-linejoin="round" stroke-width="1.4">
-      <path d="M-138 0v19L0 79V60Z" fill="#ff7a17"/>
-      <path d="M138 0v19L0 79V60Z" fill="#e26a0f"/>
-      <path d="M-138 0 0-60 138 0 0 60Z" fill="url(#orange)"/>
-      <path d="M-45 -4 0-24 45-4M0-24V-4M-45 9 0 29 45 9M-45 0 0 20 45 0" fill="none" stroke="#382512" stroke-linecap="round" stroke-width="5"/>
+
+  <rect width="960" height="716" rx="22" class="paper"/>
+  ${agents.join("\n  ")}
+  <path d="M66 96h828M480 96v38" class="rail"/>
+  <rect x="18" y="134" width="924" height="430" rx="22" class="surface" stroke="#ef8d42" stroke-dasharray="6 5" stroke-width="1.6"/>
+  <rect x="336" y="157" width="288" height="194" fill="url(#dots)"/>
+  <path d="M480 134v60M480 316v62M182 378v-14q0-10 10-10h576q10 0 10 10v14" class="link"/>
+  <circle cx="480" cy="96" r="4" class="signal"/>
+  <g class="bridge">
+    <rect x="359" y="114" width="242" height="40" rx="20" fill="#262623" stroke="#595952"/>
+    ${txt(480, 140, "Hooks · MCP · REST", { cls: "protocol", size: 18, weight: 600, anchor: "middle" })}
+  </g>
+  <g transform="translate(47 158)" fill="none" stroke="#ee781b" stroke-width="2.2">
+    <rect y="8" width="16" height="12" rx="3"/><path d="M3 8V5a5 5 0 1 1 10 0v3"/>
+  </g>
+  ${txt(74, 175, "YOUR MACHINE", { cls: "label", size: 15, weight: 700, ls: 1.4 })}
+  ${txt(218, 175, "127.0.0.1", { cls: "wide mono", size: 16 })}
+  ${txt(910, 175, "No model calls by default", { cls: "wide copy", size: 17, weight: 500, anchor: "end" })}
+  ${txt(910, 175, "NO LLM REQUIRED", { cls: "compact label", size: 25, weight: 700, anchor: "end" })}
+
+  ${txt(48, 243, "AgentMemory", { cls: "title", size: 30, weight: 700 })}
+  ${port(263, f.restPort)}
+  ${txt(49, 295, `Server :${f.restPort}`, { cls: "compact mono", size: 30, weight: 600 })}
+  ${txt(49, 278, `${f.mcpTools} registered MCP tools`, { cls: "wide copy", size: 19 })}
+  ${txt(49, 306, `${f.restEndpoints} REST endpoints`, { cls: "wide copy", size: 19 })}
+  <path d="M315 268H645m-8-6 8 6-8 6" class="link"/>
+  <circle cx="315" cy="268" r="4" class="signal"/>
+
+  <g transform="translate(480 230)">
+    <use href="#layer" y="57"/>
+    <use href="#layer" y="39"/>
+    <use href="#layer" y="21"/>
+    <g stroke="#da5c04" stroke-linejoin="round" stroke-width="1.4">
+      <path d="M-102 0v14L0 56V42Z" fill="#ff7a17"/>
+      <path d="M102 0v14L0 56V42Z" fill="#e26a0f"/>
+      <path d="M-102 0 0-42 102 0 0 42Z" fill="url(#orange)"/>
+      <path d="M-37 -4 0-20 37-4M0-20V-4M-37 6 0 22 37 6M-37-2 0 14 37-2" fill="none" stroke="#382512" stroke-linecap="round" stroke-width="4"/>
       <g fill="#fff" stroke="none">
-        <circle cy="-24" r="7"/><circle cx="-45" cy="-4" r="5"/><circle cy="-4" r="5"/><circle cx="45" cy="-4" r="5"/>
+        <circle cy="-20" r="6"/><circle cx="-37" cy="-4" r="4.5"/><circle cy="-4" r="4.5"/><circle cx="37" cy="-4" r="4.5"/>
       </g>
     </g>
-    <path d="M0 153v59M-80 120v87M80 120v87" stroke="#ff7a17" stroke-width="2" stroke-dasharray="5 5"/>
-    <use href="#deck" y="94"/>
   </g>
-  <g transform="translate(14 0)">${logos.join("\n")}</g>
-  ${labels.join("\n")}
+  ${txt(664, 243, "Viewer", { cls: "title", size: 30, weight: 700 })}
+  ${port(784, f.viewerPort)}
+  ${txt(665, 295, `Web UI :${f.viewerPort}`, { cls: "compact mono", size: 30, weight: 600 })}
+  ${txt(665, 278, "Live sessions and replay", { cls: "wide copy", size: 19 })}
+  ${txt(665, 306, "Memory graph", { cls: "wide copy", size: 19 })}
+
+  ${cards.join("\n  ")}
+  <rect x="336" y="581" width="288" height="36" rx="18" class="paper"/>
+  ${txt(480, 604, "OPTIONAL SERVICES", { cls: "label", size: 16, weight: 700, ls: 2, anchor: "middle" })}
 </svg>
 `;
 }
