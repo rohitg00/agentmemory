@@ -271,6 +271,9 @@ export class IndexPersistence {
   }
 
   save(): Promise<void> {
+    // A delete can flush while the stale-index reset is still awaiting storage.
+    // Keep its journal entry until replay has merged the checkpoint and live writes.
+    if (this.pendingReplay?.length) return this.flushPendingLog();
     this.clearTimer();
     if (this.queued) return this.queued;
     if (this.running) {
@@ -316,8 +319,8 @@ export class IndexPersistence {
 
   removeWhileDisabled(id: string): void {
     if (this.vector) {
-      // The failed startup read may hide an older add for this ID.
-      if (this.pendingLogUnknown) this.logChange(id, null);
+      // An unread or unreplayed journal may hide an older add for this ID.
+      if (this.pendingLogUnknown || this.pendingReplay?.length) this.logChange(id, null);
       return;
     }
     this.offlineHistory ??= this.hasVectorHistory().catch(() => true);
@@ -353,16 +356,25 @@ export class IndexPersistence {
       logger.warn("index persistence: could not read the pending vector log", { message: this.pendingLogError });
       return result;
     }
+    const hasLiveWrites = this.pendingLog.size > 0;
     this.logSuppressed = true;
     try {
       for (const row of rows) {
         result.entries++;
         const key = row.c === 1 ? PENDING_CLEAR_KEY : row.id!;
-        if ((this.pendingLog.get(key) ?? -Infinity) < row.q) this.pendingLog.set(key, row.q);
-        if (this.pendingLog.get(key) === row.q) this.acknowledgedLog.set(key, row.q);
+        if ((this.pendingLog.get(key) ?? -Infinity) > row.q) continue;
+        this.pendingLog.set(key, row.q);
+        this.acknowledgedLog.set(key, row.q);
         if (row.q > this.seq) this.seq = row.q;
+        if ((this.pendingLog.get(PENDING_CLEAR_KEY) ?? -Infinity) > row.q) continue;
         if (row.c === 1) {
-          vector.clear();
+          if (hasLiveWrites) {
+            for (const [id] of vector.entries()) {
+              if ((this.pendingLog.get(id) ?? -Infinity) <= row.q) vector.remove(id);
+            }
+          } else {
+            vector.clear();
+          }
           result.cleared = true;
           continue;
         }
@@ -457,6 +469,7 @@ export class IndexPersistence {
       try {
         this.pendingReplay = await this.readPendingLog();
         for (const row of this.pendingReplay) {
+          this.seq = Math.max(this.seq, row.q);
           if (row.t === 1) loaded.vector?.remove(row.id!);
         }
       } catch (err) {

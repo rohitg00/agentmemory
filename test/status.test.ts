@@ -684,6 +684,23 @@ describe("vector backfill pause reason", () => {
 });
 
 describe("vector durability rows", () => {
+  it("reports a failed deletion in keyword mode without promising a checkpoint", () => {
+    const report = evaluateStatus(inputs({
+      embeddingProvider: "none",
+      index: { ...inputs().index, vectorDocuments: null },
+      indexPersistence: {
+        saveIntervalMs: 600000, saving: false, buckets: 0, pendingChanges: 0,
+        vector: null, vectorCountShortfall: null, pendingLogError: "deletion write refused",
+      },
+    }));
+    const problem = report.problems.find((p) => p.code === "index-pending-log-failing");
+    expect(problem?.level).toBe("warn");
+    expect(problem?.message).toContain("vector journal");
+    expect(problem?.message).toContain("deletion write refused");
+    expect(problem?.fix).toContain("state store");
+    expect(renderStatusHtml(report, "n")).not.toMatch(/next index save|Each new vector retries/);
+  });
+
   it("shows the pending vector log and a paused backlog in plain language", () => {
     const report = evaluateStatus(
       inputs({
@@ -696,15 +713,18 @@ describe("vector durability rows", () => {
           vector: { lastSavedAt: "2026-09-24T11:59:00.000Z", dirtySince: null, lastError: null, lastErrorAt: null },
           vectorCountShortfall: null,
           pendingLog: 3,
-          pendingLogError: "state write timed out",
+          pendingLogError: "journal read timed out",
         },
       }),
     );
-    expect(codes(report)).toContain("index-pending-log-failing");
+    const journal = report.problems.find((p) => p.code === "index-pending-log-failing");
+    expect(journal?.message).toContain("journal read timed out");
+    expect(journal?.fix).toContain("restart agentmemory");
     const backlog = report.problems.find((p) => p.code === "index-vector-backfill-pending");
     expect(backlog?.fix).toContain("retried on the next start");
     const html = renderStatusHtml(report, "n");
     expect(html).toContain("3 vector changes");
+    expect(html).not.toMatch(/New vectors could not be written|next index save|nothing is embedded twice/);
     expect(html).toContain("paused, retried on the next start");
   });
 });
