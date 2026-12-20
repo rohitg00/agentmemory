@@ -26,11 +26,14 @@ export async function unindexObservationSession(
   await kv.delete(KV.obsSessionIndex(shardFor(obsId)), obsId);
 }
 
+// Destructive operations must distinguish an unavailable index from a missing entry.
+export function readObservationSession(kv: StateKV, obsId: string): Promise<string | null> {
+  return kv.get<string>(KV.obsSessionIndex(shardFor(obsId)), obsId);
+}
+
 export async function lookupObservationSession(
   kv: StateKV,
   obsId: string,
 ): Promise<string | null> {
-  return kv
-    .get<string>(KV.obsSessionIndex(shardFor(obsId)), obsId)
-    .catch(() => null);
+  return readObservationSession(kv, obsId).catch(() => null);
 }
