@@ -25,6 +25,8 @@ agentmemory connect dsh --with-hooks
 
 Restart Harness after setup. The plugin captures user prompts, assistant replies, tool results and failures, permission prompts, and compaction summaries. It starts and ends memory sessions and supplies saved context as reference data before the first model request. Images and synthetic user messages are excluded from capture. Tool capture honors `AGENTMEMORY_CAPTURE_ALLOW`, `AGENTMEMORY_CAPTURE_DENY`, and `AGENTMEMORY_CAPTURE_OUTPUT_MAX` (8,000 characters by default). Failed observation deliveries use AgentMemory's bounded local capture spool and retry while Harness runs or when it next starts.
 
+Harness tags each session with `agentId: "dsh"`. In the default shared mode, startup context can include recent Codex and other agent sessions from the same project. If the daemon uses `AGENTMEMORY_AGENT_SCOPE=isolated`, Harness recalls only sessions tagged `dsh` for that project. Retries follow the same rule. Older daemons filter both requests by `dsh`, so update the daemon and the plugin to share project history.
+
 The patch points to `dist/integrations/dsh.mjs` inside your AgentMemory installation. Keep that installation available; after upgrading or moving it, run `agentmemory connect dsh --with-hooks` to repair the path while preserving custom MCP settings, other plugins and operation placement.
 
 If setup detects the old Claude Code bridge, it asks you to run `agentmemory connect dsh --with-hooks --force` to replace it with the native plugin. This also refreshes the AgentMemory MCP entry; existing hook manifest files are left untouched. No separate DSH plugin package is required.

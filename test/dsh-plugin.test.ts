@@ -393,7 +393,7 @@ describe("bundled DSH plugin", () => {
   it("retries unavailable context and ignores capture backlog when preparing a model request", async () => {
     let release!: () => void;
     reply = async path => {
-      if (path === "/session/start") return Response.json({});
+      if (path === "/session/start") return Response.json({ context: "rejected response" }, { status: 403 });
       if (path === "/context") return Response.json({ context: "late memory" });
       if (path === "/observe") await new Promise<void>(resolve => { release = resolve; });
       return Response.json({});
@@ -401,15 +401,20 @@ describe("bundled DSH plugin", () => {
     const h = harness();
     h.emit("user/message", 1, { content: "prompt" });
     const result = await h.step();
-    expect(result.messages[1].content[0].text).toContain("late memory");
     release();
     await h.stop();
+    expect(result.messages[1].content[0].text).toContain("late memory");
+    const scope = { agentId: "dsh", contextScope: "default", sessionId: h.session.id, project: "dsh-test" };
+    expect(requests.find(r => r.path === "/session/start")?.body).toEqual({ ...scope, cwd: home });
+    expect(requests.find(r => r.path === "/context")?.body).toEqual(scope);
   });
 
   it.each([200, 503])("backs off empty context after HTTP %s and retries later in the same session", async status => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
     try {
-      reply = async path => Response.json({}, { status: path === "/context" ? status : 200 });
+      reply = async path => path === "/context"
+        ? Response.json(status === 200 ? {} : { context: "unavailable" }, { status })
+        : Response.json({});
       const h = harness();
       expect((await h.step()).messages).toHaveLength(1);
       expect((await h.step()).messages).toHaveLength(1);
