@@ -6,6 +6,7 @@ import { pendingGraphCleanup, persistGraphDelta } from "../src/functions/graph.j
 import { finishSelectiveForget, observationVersion } from "../src/functions/remember.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { KV } from "../src/state/schema.js";
+import { pinGraphState, replaceGraphGeneration } from "../src/state/graph-generation.js";
 import type { StateKV } from "../src/state/kv.js";
 
 const archive = vi.hoisted(() => vi.fn<() => string>());
@@ -84,6 +85,43 @@ it("recounts a recovered snapshot and detaches legacy evidence before reusing an
   expect(await kv.get(KV.observations("s"), "a")).toMatchObject({ sessionId: "s", narrative: "replacement" });
   expect(await kv.get(KV.graphNodes, "old")).toBeNull();
   expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+});
+
+it.each(["snapshot", "merge"])("cleans the active graph before %s acknowledges a pending forget", async kind => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerSnapshotFunction(sdk as never, kv, "unused");
+  registerExportImportFunction(sdk as never, kv);
+  const session = { id: "s", observationCount: 1 };
+  const timestamp = "2026-03-01T00:00:00Z";
+  await kv.set(KV.sessions, "s", session);
+  await kv.set(KV.observations("s"), "a", { id: "a", sessionId: "s" });
+  // Delay delivery of the initial pin until a replacement and an interrupted forget have run.
+  const get = kv.get.bind(kv);
+  kv.get = async <T>(scope: string, key: string) => {
+    const value = await get<T>(scope, key);
+    if (scope === KV.graphControl && key === "generation") {
+      kv.get = get;
+      await replaceGraphGeneration(kv, fresh => persistGraphDelta(fresh, [{
+        id: "derived", name: "derived", type: "concept", properties: {}, createdAt: timestamp,
+        sourceObservationIds: ["a"],
+      }], []));
+      expect(await (await pinGraphState(kv)).get(KV.graphNodes, "derived")).toBeTruthy();
+      await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"] });
+      await kv.delete(KV.observations("s"), "a");
+    }
+    return value;
+  };
+  const data = { version: "0.3.0", exportedAt: timestamp, sessions: [session], memories: [],
+    summaries: [], observations: { s: [{ id: "b" }] } };
+  if (kind === "snapshot") archive.mockReturnValueOnce(JSON.stringify(data));
+  const result = kind === "snapshot"
+    ? await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })
+    : await sdk.trigger("mem::import", { strategy: "merge", exportData: data });
+  expect(result).toMatchObject({ success: true });
+  expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+  const active = await pinGraphState(kv);
+  expect(await active.get(KV.graphNodes, "derived")).toBeNull();
 });
 
 it("preserves a failed deletion recorded with a legacy raw JSON digest", async () => {
