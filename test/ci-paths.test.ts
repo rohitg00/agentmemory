@@ -25,7 +25,26 @@ function selected(file: string): string[] {
 // Node 20 predates path.matchesGlob. These fixtures use only *, ** and ordered exclusions.
 describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
   it("checks edits to the workflows themselves", () => {
-    for (const { file, name } of filters) expect(selected(file)).toContain(name);
+    for (const { file, name } of filters) {
+      expect(selected(file)).toContain(name);
+      expect(selected(file)).toContain("ci");
+    }
+  });
+
+  it("keeps external inputs covered by the root suite", () => {
+    for (const file of [
+      "scripts/deploy/prune-onnx.mjs",
+      "scripts/release-gate/openclaw.mjs",
+      "benchmark/load-100k.ts",
+      "benchmark/capture-costs-budgets.json",
+      "examples/workers/go/go.mod",
+      "examples/workers/python/record.py",
+      "examples/workers/rust/Cargo.toml",
+      "eval/data/beam-fixture/100k.json",
+      "docs/benchmarks/receipts/2026-10-28/coding/manifest.json",
+      "website/scripts/gen-meta.mjs",
+      "website/lib/bench.ts",
+    ]) expect(selected(file), file).toContain("ci");
   });
 
   it("keeps independent edits out of unrelated jobs", () => {
