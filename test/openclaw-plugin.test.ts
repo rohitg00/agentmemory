@@ -1,6 +1,7 @@
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Capability = {
   promptBuilder?: (params: {
@@ -254,6 +255,81 @@ describe("OpenClaw session finalization", () => {
   });
 });
 
+
+describe("OpenClaw local endpoint discovery", () => {
+  let home: string;
+  const url = "http://127.0.0.1:43111";
+  const ctx = { sessionId: "s", workspaceDir: "/workspace" };
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "am-openclaw-endpoint-"));
+    mkdirSync(join(home, ".agentmemory"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    for (const key of ["AGENTMEMORY_URL", "AGENTMEMORY_SECRET", "AGENTMEMORY_ENV_FILE", "AGENTMEMORY_CREDENTIAL_MODE", "AGENTMEMORY_WORKSPACE_TOKEN"]) vi.stubEnv(key, undefined);
+    vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "project");
+    vi.stubEnv("AGENTMEMORY_FORCE_PROXY", "1");
+    writeFileSync(join(home, ".agentmemory", ".env"), `export AGENTMEMORY_URL="${url}/" # local\nAGENTMEMORY_SECRET=test-local\n`);
+    vi.stubGlobal("fetch", vi.fn(async (target, init) => successfulResponse(target, init)));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+  async function register(config: Record<string, unknown> = {}) {
+    const { default: plugin } = await import("../integrations/openclaw/plugin.mjs");
+    const api = makeApi({ pluginConfig: config });
+    plugin.register(api);
+    return (event: string) => api.on.mock.calls.find(([name]) => name === event)?.[1];
+  }
+  const auth = () => vi.mocked(fetch).mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization"));
+
+  it("captures and runs MCP tools against the same env-file-only daemon", async () => {
+    const handler = await register();
+    await handler("agent_end")({ success: true, messages: [
+      { role: "user", content: "question" }, { role: "assistant", content: "answer" },
+    ] }, ctx);
+    const { handleToolCall } = await import("../src/mcp/standalone.js");
+    await handleToolCall("memory_save", { content: "a fact" });
+    expect(vi.mocked(fetch).mock.calls.map(([target]) => target)).toEqual(
+      ["session/start", "observe", "remember"].map(path => `${url}/agentmemory/${path}`),
+    );
+    expect(auth()).toEqual(Array(3).fill("Bearer test-local"));
+  });
+
+  it("refuses remote discovery before native registration", async () => {
+    writeFileSync(join(home, ".agentmemory", ".env"), "AGENTMEMORY_URL=https://memory.example.test\n");
+    await expect(register()).rejects.toThrow(/AGENTMEMORY_URL.*explicit/i);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not mix endpoint credentials or fall back from a named credential", async () => {
+    vi.stubEnv("AGENTMEMORY_URL", url);
+    vi.stubEnv("AGENTMEMORY_SECRET", "other-host");
+    const override = await register({ base_url: "http://localhost:53111" });
+    await override("before_prompt_build")({ prompt: "first" }, ctx);
+    vi.stubEnv("PROFILE_MEMORY_SECRET", undefined);
+    const named = await register({ secret_env: "PROFILE_MEMORY_SECRET" });
+    await named("before_prompt_build")({ prompt: "second" }, ctx);
+    vi.stubEnv("PROFILE_MEMORY_SECRET", "named");
+    await named("before_prompt_build")({ prompt: "third" }, ctx);
+    expect(auth()).toEqual([null, null, "Bearer named"]);
+  });
+
+  it("reads the selected file on rotation and refuses a changed endpoint", async () => {
+    const path = join(home, "custom.env");
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", path);
+    writeFileSync(path, `AGENTMEMORY_URL=${url}\nAGENTMEMORY_SECRET=first\n`);
+    const handler = await register();
+    const recall = handler("before_prompt_build");
+    await recall({ prompt: "first" }, ctx);
+    writeFileSync(path, `AGENTMEMORY_URL=${url}\nAGENTMEMORY_SECRET=second\n`);
+    await recall({ prompt: "second" }, ctx);
+    writeFileSync(path, "AGENTMEMORY_URL=http://localhost:53111\nAGENTMEMORY_SECRET=other\n");
+    await expect(recall({ prompt: "third" }, ctx)).rejects.toThrow(/configuration changed/);
+    expect(auth()).toEqual(["Bearer first", "Bearer second"]);
+  });
+});
 
 describe("OpenClaw credential configuration", () => {
   it("reads the URL environment override and rotating explicit credentials per request", async () => {

@@ -13,7 +13,7 @@ describe("OpenCode plugin auto-context injection", () => {
   );
 
   it("captures context returned by POST /session/start", () => {
-    expect(plugin).toMatch(/startContextCache\s*=\s*new Map<string,\s*string>/);
+    expect(plugin).toMatch(/startContextCache\s*=\s*new Map<string,\s*DaemonContext>/);
     expect(plugin).toMatch(
       /postJson\(["']\/session\/start["']/,
     );

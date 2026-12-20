@@ -95,8 +95,9 @@ export const adapter: ConnectAdapter = {
       mkdirSync(dirname(CONFIG_PATH), { recursive: true });
     }
 
+    // A launcher repair must keep the user's daemon and credentials.
     servers.agentmemory =
-      legacy && !opts.force && isRecord(entry)
+      !opts.force && isRecord(entry) && (legacy || entry.type === "local")
         ? { ...entry, command: [...OPENCODE_ENTRY.command] }
         : { ...OPENCODE_ENTRY, ...(native ? {} : { enabled: true }) };
     next["mcp"] = mcp;

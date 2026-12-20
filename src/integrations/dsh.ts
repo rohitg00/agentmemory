@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { resolveClientSecret, secretTransportAllowed } from "../secret-store.js";
+import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
+import { endpointSettings } from "../hooks/_endpoint.js";
 import { captureOutputMax, shouldCaptureTool, truncateCaptureOutput } from "../hooks/_capture-filter.js";
 import { resolveProject } from "../hooks/_project.js";
 import { stripPrivateData } from "../functions/privacy.js";
@@ -57,7 +58,22 @@ function safe(value: unknown, limit = 8000): string {
 export const name = "agentmemory";
 
 export function apply(ctx: Context, config: { url?: string; secret?: string } = {}): void {
-  const url = (config.url || process.env.AGENTMEMORY_URL || "http://localhost:3111").replace(/\/$/, "");
+  function endpoint() {
+    const host = process.env.AGENTMEMORY_URL;
+    const changed = config.url && host && config.url.replace(/\/+$/, "") !== host.replace(/\/+$/, "");
+    const settings = endpointSettings({
+      AGENTMEMORY_URL: config.url || host,
+      AGENTMEMORY_SECRET: config.secret || (changed ? undefined : process.env.AGENTMEMORY_SECRET),
+      AGENTMEMORY_CREDENTIAL_MODE: process.env.AGENTMEMORY_CREDENTIAL_MODE,
+      AGENTMEMORY_DATA_DIR: process.env.AGENTMEMORY_DATA_DIR,
+      AGENTMEMORY_ENV_FILE: process.env.AGENTMEMORY_ENV_FILE,
+    });
+    const url = settings.url.replace(/\/+$/, "");
+    if (!secretTransportAllowed(url) || /[?#\s]/.test(url) || (settings.fromFile && !isLoopbackUrl(url))) return;
+    return { url, resolveSecret: settings.resolveSecret };
+  }
+  // Keep the session and its capture spool bound to the original daemon.
+  const url = endpoint()?.url;
   const states = new Map<string, State>();
   const disposed = new WeakSet<Session>();
   const shutdown = new AbortController();
@@ -65,7 +81,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   let warned = false;
   let draining: Promise<unknown> = Promise.resolve();
   const warn = () => {
-    if (!warned) ctx.logger.warn("AgentMemory is unavailable or rejected the request. Check the daemon URL and credentials.");
+    if (!warned) ctx.logger.warn("AgentMemory is unavailable or rejected the request. Check the daemon URL and credentials. Set remote HTTPS URLs explicitly and restart Harness after changing the URL.");
     warned = true;
   };
 
@@ -73,8 +89,9 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     const finalizing = path === "/session/end";
     if (shutdown.signal.aborted && !finalizing) return { status: 0, body: {} as Record<string, unknown> };
     try {
-      if (!secretTransportAllowed(url)) throw new Error("Invalid daemon URL");
-      const secret = config.secret || resolveClientSecret(url);
+      const current = endpoint();
+      if (!current || current.url !== url) throw new Error("Invalid or changed daemon URL");
+      const secret = current.resolveSecret();
       const response = await fetch(`${url}/agentmemory${path}`, {
         method: "POST", redirect: "error",
         headers: { "Content-Type": "application/json", ...(secret ? { Authorization: `Bearer ${secret}` } : {}) },
@@ -94,7 +111,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     const outcome = sendOutcome(result.status, result.body);
     if (outcome === "delivered" || outcome === "duplicate") {
       const mark = parseSentMark(result.body);
-      if (mark && typeof body.eventId === "string") {
+      if (url && mark && typeof body.eventId === "string") {
         reconcileSent(url, mark.bootId);
         retainSent(url, body.eventId, body, mark);
       }
@@ -128,7 +145,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     const body = { eventId, hookType, sessionId: session.id, project: state.project, cwd: state.cwd,
       timestamp: new Date(event.time ?? Date.now()).toISOString(), data };
     enqueue(state, async () => {
-      if (await deliver(body) === "retry") appendSpool(url, eventId, body, "unreachable");
+      if (await deliver(body) === "retry" && url && endpoint()?.url === url) appendSpool(url, eventId, body, "unreachable");
     });
   }
 
@@ -201,6 +218,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   });
 
   const drain = () => {
+    if (!url || endpoint()?.url !== url) return;
     draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), { maxRecords: 100, deadlineMs: 2000 }).catch(warn);
   };
   const timer = setInterval(drain, 10_000);

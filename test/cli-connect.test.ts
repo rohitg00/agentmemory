@@ -285,7 +285,11 @@ describe("agentmemory connect — opencode adapter", () => {
     require("node:fs").mkdirSync(join(tmpHome, ".config", "opencode"), { recursive: true });
     const legacy = { type: "local", command: [EXPECTED_MCP_COMMAND, "-y", "@agentmemory/mcp"], enabled: true };
     const other = { type: "local", command: ["other"], disabled: true };
-    const servers = { other, agentmemory: { type: "local", command: ["missing"] } };
+    const options = {
+      type: "local", environment: { AGENTMEMORY_URL: "http://127.0.0.1:43111" },
+      disabled: true, timeout: 5000,
+    };
+    const servers = { other, agentmemory: { ...options, command: ["missing"] } };
     const before = JSON.stringify({ mcp: { servers, agentmemory: legacy } });
     writeFileSync(cfgPath(), before);
     const a = await loadOpencode();
@@ -295,8 +299,11 @@ describe("agentmemory connect — opencode adapter", () => {
     const { mcp } = JSON.parse(readFileSync(cfgPath(), "utf-8"));
     expect(mcp.agentmemory).toEqual(legacy);
     expect(mcp.servers.other).toEqual(other);
-    expect(mcp.servers.agentmemory).toEqual({ type: "local", command: expect.arrayContaining(["@agentmemory/mcp"]) });
+    expect(mcp.servers.agentmemory).toEqual({ ...options, command: expect.arrayContaining(["@agentmemory/mcp"]) });
     expect((await a.install({ dryRun: false, force: false })).kind).toBe("already-wired");
+    await a.install({ dryRun: false, force: true });
+    const forced = JSON.parse(readFileSync(cfgPath(), "utf-8"));
+    expect(forced.mcp.servers.agentmemory).toEqual({ type: "local", command: expect.arrayContaining(["@agentmemory/mcp"]) });
   });
 
   it("adds only a native entry to an existing OpenCode 2 servers map", async () => {

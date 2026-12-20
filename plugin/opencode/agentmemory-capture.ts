@@ -112,7 +112,9 @@ async function post(path: string, body: Record<string, unknown>, timeoutMs = 500
   }
 }
 
-async function postJson(path: string, body: Record<string, unknown>): Promise<unknown | null> {
+type DaemonContext = { url: string; context: string };
+
+async function postJson(path: string, body: Record<string, unknown>): Promise<DaemonContext | null> {
   const target = endpoint();
   if (!target) return null;
   try {
@@ -123,7 +125,10 @@ async function postJson(path: string, body: Record<string, unknown>): Promise<un
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(5000),
     });
-    return res.ok ? await res.json() : null;
+    if (!res.ok) return null;
+    const data = await res.json() as { context?: unknown } | null;
+    if (!data) return null;
+    return { url: target.url, context: typeof data.context === "string" ? data.context : "" };
   } catch (e) {
     if (DEBUG) console.error(`[agentmemory] POST ${path} failed:`, (e as Error).message);
     return null;
@@ -213,7 +218,12 @@ const contextInjectedSessions = new Set<string>();
 // Auto-injection now happens at session.created (immediately) AND at
 // the first prompt_submit (fallback for older OpenCode builds that
 // don't implement experimental.chat.system.transform).
-const startContextCache = new Map<string, string>();
+const startContextCache = new Map<string, DaemonContext>();
+
+async function sessionContext(sid: string, cached?: DaemonContext) {
+  if (cached && cached.url === endpoint()?.url) return cached;
+  return postJson("/context", { sessionId: sid, project: projectFor(sid).name });
+}
 
 function stashFor(sid: string): Set<string> {
   let s = stashedFiles.get(sid);
@@ -361,9 +371,8 @@ const v1Hooks: Plugin = async (ctx) => {
         });
         // cache the context returned at session/start so the
         // chat.system.transform hook injects it without a second fetch.
-        const startCtx = (startResult as any)?.context;
-        if (typeof startCtx === "string" && startCtx.length > 0) {
-          startContextCache.set(sessionId, startCtx);
+        if (startResult?.context) {
+          startContextCache.set(sessionId, startResult);
         }
         if (pendingConfig) {
           await observe(sessionId, "config_loaded", pendingConfig);
@@ -769,19 +778,10 @@ const v1Hooks: Plugin = async (ctx) => {
         // prefer the context already fetched at session.created;
         // fall back to a fresh /context call if the cache missed (e.g.
         // session resumed across plugin reloads).
-        let ctx = startContextCache.get(sid);
-        if (typeof ctx !== "string" || ctx.length === 0) {
-          const result = await postJson("/context", {
-            sessionId: sid,
-            project: projectFor(sid).name,
-          });
-          ctx = (result as any)?.context;
-        } else {
-          startContextCache.delete(sid);
-        }
-        if (typeof ctx === "string" && ctx.length > 0) {
-          output.system.push(ctx);
-        }
+        const cached = startContextCache.get(sid);
+        startContextCache.delete(sid);
+        const result = await sessionContext(sid, cached);
+        if (result?.context) output.system.push(result.context);
         contextInjectedSessions.add(sid);
       }
 
@@ -795,7 +795,7 @@ const v1Hooks: Plugin = async (ctx) => {
         toolName: "enrich_inject",
       });
 
-      const enrichCtx = (enrichResult as any)?.context;
+      const enrichCtx = enrichResult?.context;
       if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
         if (Array.isArray(output.system)) {
           output.system.push(enrichCtx);
@@ -813,7 +813,7 @@ const v1Hooks: Plugin = async (ctx) => {
         sessionId: sid,
         project: projectFor(sid).name,
       });
-      const ctx = (result as any)?.context;
+      const ctx = result?.context;
       if (typeof ctx === "string" && ctx.length > 0) {
         if (Array.isArray(output.context)) {
           output.context.push(ctx);
@@ -887,7 +887,14 @@ async function v2Setup(ctx: any) {
   }
 
   const shellSessions = new Map<string, string>();
-  const turnContextCache = new Map<string, string>();
+  const turnContextCache = new Map<string, DaemonContext>();
+
+  async function turnContext(sid: string, cached?: DaemonContext) {
+    const result = await sessionContext(sid, cached ?? turnContextCache.get(sid));
+    if (result?.context) turnContextCache.set(sid, result);
+    else turnContextCache.delete(sid);
+    return result?.context;
+  }
 
   function stashAdd(sid: string, paths: Iterable<string>): void {
     const stash = stashFor(sid);
@@ -1021,22 +1028,16 @@ async function v2Setup(ctx: any) {
       contextInjectedSessions.add(sid);
     }
 
-    let ctxText = startContextCache.get(sid) ?? turnContextCache.get(sid);
-    if (typeof ctxText !== "string" || ctxText.length === 0) {
-      const result = await postJson("/context", { sessionId: sid, project: projectFor(sid).name });
-      ctxText = (result as any)?.context;
-    }
-    if (typeof ctxText === "string" && ctxText.length > 0) {
-      turnContextCache.set(sid, ctxText);
-      startContextCache.delete(sid);
-      event.system.push({ type: "text", text: ctxText });
-    }
+    const cached = startContextCache.get(sid);
+    startContextCache.delete(sid);
+    const ctxText = await turnContext(sid, cached);
+    if (ctxText) event.system.push({ type: "text", text: ctxText });
 
     const stash = stashFor(sid);
     if (stash.size === 0) return;
     const files = [...stash].slice(0, 10);
     const enrichResult = await postJson("/enrich", { sessionId: sid, files, toolName: "enrich_inject" });
-    const enrichCtx = (enrichResult as any)?.context;
+    const enrichCtx = enrichResult?.context;
     if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
       event.system.push({ type: "text", text: enrichCtx });
       for (const f of files) stash.delete(f);
@@ -1047,15 +1048,8 @@ async function v2Setup(ctx: any) {
     const sid = event?.sessionID || activeSessionId;
     if (!sid) return;
     if (!Array.isArray(event?.system)) return;
-    let ctxText = turnContextCache.get(sid);
-    if (typeof ctxText !== "string" || ctxText.length === 0) {
-      const result = await postJson("/context", { sessionId: sid, project: projectFor(sid).name });
-      ctxText = (result as any)?.context;
-      if (typeof ctxText === "string" && ctxText.length > 0) turnContextCache.set(sid, ctxText);
-    }
-    if (typeof ctxText === "string" && ctxText.length > 0) {
-      event.system.push({ type: "text", text: ctxText });
-    }
+    const ctxText = await turnContext(sid);
+    if (ctxText) event.system.push({ type: "text", text: ctxText });
   });
 
   const controller = new AbortController();
@@ -1096,8 +1090,7 @@ async function v2Setup(ctx: any) {
       }
       registeredSessions.add(eventSid);
 
-      const startCtx = (startResult as any)?.context;
-      if (typeof startCtx === "string" && startCtx.length > 0) startContextCache.set(sid0, startCtx);
+      if (startResult.context) startContextCache.set(sid0, startResult);
       await observeV2(sid0, "session_started", {}, { id: "session_started" });
       if (pendingConfig) {
         await observeV2(sid0, "config_loaded", pendingConfig, { id: "config_loaded" });

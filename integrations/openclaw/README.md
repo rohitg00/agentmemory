@@ -32,7 +32,7 @@ The connector selects `plugins.slots.memory: "agentmemory"` and grants `hooks.al
 
 ## Credentials
 
-`plugins.entries.agentmemory.config.base_url` overrides `AGENTMEMORY_URL`; the default is `http://localhost:3111`. Remote servers require HTTPS, even without a bearer token. HTTP works only on loopback (`localhost`, `127.0.0.0/8` or `::1`). For an HTTP-only backend, forward its port over SSH and point the plugin at the local end of the tunnel.
+`plugins.entries.agentmemory.config.base_url` overrides `AGENTMEMORY_URL` for native recall and capture. To use the same local daemon with optional MCP tools, set `AGENTMEMORY_URL` in the host environment or in `~/.agentmemory/.env` (or the file selected by `AGENTMEMORY_ENV_FILE`). The host environment takes priority. The default is `http://localhost:3111`. Automatic discovery and plain HTTP are limited to loopback (`localhost`, `127.0.0.0/8` or `::1`). Set remote HTTPS URLs explicitly in the host.
 
 For an explicitly scoped credential, set `secret_env` to the **name** of an environment variable supplied to this OpenClaw profile:
 
@@ -51,7 +51,7 @@ For an explicitly scoped credential, set `secret_env` to the **name** of an envi
 }
 ```
 
-Keep the value in the host's environment or secret management, not in this configuration. A missing or unresolved named variable never falls back to another key. Without `secret_env`, the plugin uses `AGENTMEMORY_SECRET`, then the local `~/.agentmemory/.env` or generated `~/.agentmemory/secret` for loopback endpoints only. File lookup remains bound to the home where the plugin registered. Remote endpoints require an explicit environment credential.
+Keep the value in the host's environment or secret manager. A missing or unresolved named variable never falls back to another key. Without `secret_env`, the plugin uses the matching host's `AGENTMEMORY_SECRET`. Loopback endpoints can also use the matching env file secret or generated `~/.agentmemory/secret`. Home directory lookup stays bound to the home where the plugin registered. Set `AGENTMEMORY_CREDENTIAL_MODE=explicit` to disable local URL and credential discovery.
 
 Same-endpoint credential rotations take effect on the next request. Endpoint or credential-variable configuration changes require a plugin reload; an old instance refuses to send a new credential to its previous endpoint. The plugin refuses redirects. It validates the endpoint before registering any recall or capture hooks.
 

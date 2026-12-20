@@ -33,6 +33,6 @@ If setup detects the old Claude Code bridge, it asks you to run `agentmemory con
 
 Set `AGENTMEMORY_URL` and, when needed, `AGENTMEMORY_SECRET` in the environment that launches Harness. The MCP entry evaluates these variables at Harness startup through its `!!js` configuration syntax. Credentials are not copied into the patch file.
 
-Without an explicit URL, the server defaults to `http://localhost:3111`. Local MCP connections can discover the daemon's saved credentials. Remote servers need HTTPS and their matching bearer token in `AGENTMEMORY_SECRET`. The native capture plugin reads these settings directly and can also discover saved local credentials.
+For a custom local port, set `AGENTMEMORY_URL` in `~/.agentmemory/.env` or the file selected by `AGENTMEMORY_ENV_FILE`. Native capture and MCP check the host environment first, then the file, then `http://localhost:3111`. They discover only loopback URLs and use file credentials only for the matching local daemon. Set `AGENTMEMORY_CREDENTIAL_MODE=explicit` to skip local discovery. For remote servers, set the HTTPS URL and its matching `AGENTMEMORY_SECRET` explicitly in the host. Restart Harness after changing the URL.
 
 Ask the agent to save a distinct test fact and recall it in a new session. With hooks enabled, also confirm the session and prompt appear in the AgentMemory viewer; successful MCP calls alone do not verify automatic capture.

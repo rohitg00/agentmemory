@@ -127,8 +127,22 @@ describe("client secret resolution", () => {
     const start = (id: string) => hooks.event?.({
       event: { type: "session.created", properties: { info: { id } } },
     } as never);
-    return { fetch, start };
+    return { fetch, start, hooks };
   }
+
+  it("OpenCode discards cached context from a previous daemon before the first prompt", async () => {
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4211\n");
+    const { fetch, start, hooks } = await captureOpenCode();
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ context: "old context" }) });
+    await start("moving");
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4212\n");
+    fetch.mockResolvedValue({ ok: true, json: async () => ({ context: "new context" }) });
+    const output = { system: [] as string[] };
+    await hooks["experimental.chat.system.transform"]?.({ sessionID: "moving" } as never, output);
+    expect(output.system).toContain("new context");
+    expect(output.system).not.toContain("old context");
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4212/agentmemory/context");
+  });
 
   it("OpenCode reads the configured loopback URL and secret together, including after rotation", async () => {
     const file = join(home, "agentmemory.env");

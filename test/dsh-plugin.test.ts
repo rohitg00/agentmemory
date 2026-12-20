@@ -34,6 +34,8 @@ beforeEach(() => {
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   vi.stubEnv("AGENTMEMORY_URL", url);
+  vi.stubEnv("AGENTMEMORY_ENV_FILE", undefined);
+  vi.stubEnv("AGENTMEMORY_DATA_DIR", undefined);
   vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "dsh-test");
   vi.stubEnv("AGENTMEMORY_SECRET", "");
   vi.stubEnv("AGENTMEMORY_CAPTURE_ALLOW", "");
@@ -60,6 +62,63 @@ afterEach(async () => {
 });
 
 describe("bundled DSH plugin", () => {
+  it("captures and runs MCP tools against the same env-file-only daemon", async () => {
+    vi.stubEnv("AGENTMEMORY_URL", "");
+    vi.stubEnv("AGENTMEMORY_FORCE_PROXY", "1");
+    vi.stubEnv("AGENTMEMORY_WORKSPACE_TOKEN", undefined);
+    mkdirSync(join(home, ".agentmemory"));
+    writeFileSync(join(home, ".agentmemory", ".env"), `export AGENTMEMORY_URL="${url}/" # local\nAGENTMEMORY_SECRET=test-local\n`);
+    const h = harness();
+    h.emit("user/message", 1, { content: "a prompt" });
+    await h.stop();
+    const { handleToolCall } = await import("../src/mcp/standalone.js");
+    await handleToolCall("memory_save", { content: "a fact" });
+    expect(vi.mocked(fetch).mock.calls.map(([target]) => target)).toEqual(
+      ["session/start", "observe", "session/end", "remember"].map(path => `${url}/agentmemory/${path}`),
+    );
+    expect(requests.every(r => r.headers.get("authorization") === "Bearer test-local")).toBe(true);
+  });
+
+  it("does not send native session data to a remote URL discovered in a file", async () => {
+    const path = join(home, "custom.env");
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", path);
+    vi.stubEnv("AGENTMEMORY_URL", "");
+    writeFileSync(path, "AGENTMEMORY_URL=https://memory.example.test\n");
+    const h = harness();
+    h.emit("user/message", 1, { content: "a private prompt" });
+    await h.stop();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(spoolSummary("https://memory.example.test").records).toBe(0);
+  });
+
+  it("does not send credentials for another endpoint to a native override", async () => {
+    mkdirSync(join(home, ".agentmemory"));
+    writeFileSync(join(home, ".agentmemory", ".env"), `AGENTMEMORY_URL=${url}\nAGENTMEMORY_SECRET=other-port\n`);
+    vi.stubEnv("AGENTMEMORY_SECRET", "other-host");
+    const h = harness({ url: "http://localhost:53111" });
+    await h.step();
+    await h.stop();
+    expect(requests).toHaveLength(2);
+    expect(requests.every(r => !r.headers.has("authorization"))).toBe(true);
+  });
+
+  it("refreshes a local file credential but stops before sending to a changed daemon", async () => {
+    const path = join(home, "custom.env");
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", path);
+    vi.stubEnv("AGENTMEMORY_URL", "");
+    writeFileSync(path, `AGENTMEMORY_URL=${url}\nAGENTMEMORY_SECRET=first\n`);
+    const h = harness();
+    await h.step();
+    writeFileSync(path, `AGENTMEMORY_URL=${url}\nAGENTMEMORY_SECRET=second\n`);
+    h.emit("user/message", 1, { content: "a prompt" });
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    writeFileSync(path, "AGENTMEMORY_URL=http://localhost:53111\nAGENTMEMORY_SECRET=other\n");
+    await h.stop();
+    expect(requests.map(r => r.headers.get("authorization"))).toEqual(["Bearer first", "Bearer second"]);
+    expect(h.warn).toHaveBeenCalledTimes(1);
+  });
+
   it("orders start, captures and end, scopes projects and deduplicates persisted events", async () => {
     const h = harness();
     h.listeners.get("session/created")!(h.session);
