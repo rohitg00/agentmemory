@@ -551,20 +551,16 @@ export function registerConsolidationPipelineFunction(
 
       if (tier === "all" || tier === "decay") {
         const semantic = await collectAll<SemanticMemory>(kv, KV.semantic);
-        const procedural = await collectAll<ProceduralMemory>(kv, KV.procedural);
-
         const semanticResult = await decayAndWriteChanged(
           kv,
           KV.semantic,
           semantic,
           decayDays,
         );
-        const proceduralResult = await decayAndWriteChanged(
-          kv,
-          KV.procedural,
-          procedural,
-          decayDays,
-        );
+        const proceduralResult = await withKeyedLock(PROCEDURAL_RUN, async () => {
+          const procedural = await collectAll<ProceduralMemory>(kv, KV.procedural);
+          return decayAndWriteChanged(kv, KV.procedural, procedural, decayDays);
+        });
 
         results.decay = {
           semantic: semanticResult,

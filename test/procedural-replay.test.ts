@@ -21,6 +21,7 @@ function register(kv: ReturnType<typeof mockKV>, summarize: () => Promise<string
   registerConsolidationPipelineFunction(sdk as never, kv as never, provider, identity);
   registerSkillExtractFunctions(sdk as never, kv as never, provider);
   return {
+    decay: () => sdk.trigger("mem::consolidate-pipeline", { tier: "decay", force: true }),
     run: (project?: string) => sdk.trigger("mem::consolidate-pipeline", { tier: "procedural", force: true, project }),
     async rankedNames() {
       const { matches } = await sdk.trigger("mem::skill-match", { query: "testing" }) as {
@@ -67,6 +68,38 @@ it("coalesces overlapping sweeps and only counts a repeated name once", async ()
   await Promise.all([run(), run(), run()]);
   expect(summarize).toHaveBeenCalledOnce();
   expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5 }]);
+});
+
+it("keeps newly credited evidence when an earlier decay write completes late", async () => {
+  vi.stubEnv("CONSOLIDATION_DECAY_DAYS", "30");
+  const { kv, run, decay, procedures, summarize } = await fixture();
+  await run();
+  const [first] = await procedures();
+  await kv.set(KV.procedural, first.id, { ...first, updatedAt: "2000-01-01T00:00:00Z" });
+  await kv.set(KV.memories, "c", pattern("c"));
+
+  const write = kv.set;
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  let started!: () => void;
+  const pending = new Promise<void>(resolve => { started = resolve; });
+  kv.set = async (scope, key, value) => {
+    if (scope === KV.procedural && (value as ProceduralMemory).frequency === 1) {
+      started();
+      await blocked;
+    }
+    return write(scope, key, value);
+  };
+
+  const older = decay();
+  await pending;
+  const newer = run();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  release();
+  await Promise.all([older, newer]);
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.2 }]);
+  await run();
+  expect(summarize).toHaveBeenCalledTimes(2);
 });
 
 it("ignores iteration order but detects edits, recurrence and source ownership changes", async () => {

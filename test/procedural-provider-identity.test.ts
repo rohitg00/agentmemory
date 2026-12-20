@@ -9,6 +9,7 @@ function identity(provider: ProviderType, ...providers: ProviderType[]) {
 afterEach(() => vi.unstubAllEnvs());
 
 it.each([
+  ["anthropic", "ANTHROPIC_BASE_URL"],
   ["openai", "OPENAI_REASONING_EFFORT"],
   ["openai", "OPENAI_BASE_URL"],
   ["openai", "OPENAI_API_VERSION"],
@@ -19,12 +20,12 @@ it.each([
 ] as const)("invalidates %s extraction on a change to %s, including fallbacks", (provider, setting) => {
   vi.stubEnv(setting, "first");
   const primary = identity(provider);
-  const fallback = identity("anthropic", provider);
-  const unrelated = identity("anthropic");
+  const fallback = identity("gemini", provider);
+  const unrelated = identity("gemini");
   vi.stubEnv(setting, "second");
   expect(identity(provider)).not.toEqual(primary);
-  expect(identity("anthropic", provider)).not.toEqual(fallback);
-  expect(identity("anthropic")).toEqual(unrelated);
+  expect(identity("gemini", provider)).not.toEqual(fallback);
+  expect(identity("gemini")).toEqual(unrelated);
 });
 
 it("excludes credentials while tracking changes to the fallback model", () => {

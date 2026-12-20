@@ -51,6 +51,9 @@ export function extractionProviderIdentity(config: ProviderConfig, fallbacks: Fa
   return {
     config,
     fallbacks: fallbacks.providers.map(name => [name, defaultModelFor(name)]),
+    // Without an explicit endpoint the Anthropic SDK reads the process environment.
+    anthropic: names.has("anthropic") &&
+      ((config.provider === "anthropic" && config.baseURL) || process.env["ANTHROPIC_BASE_URL"]),
     openai: names.has("openai") && {
       baseURL: (config.provider === "openai" && config.baseURL) || getEnvVar("OPENAI_BASE_URL"),
       apiVersion: getEnvVar("OPENAI_API_VERSION"),
