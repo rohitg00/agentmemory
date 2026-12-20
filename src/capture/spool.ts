@@ -552,7 +552,10 @@ function saveRecoveryCopy(
   if (!policy.enabled || !BOOT_ID_RE.test(mark.bootId)) return "skipped";
   try {
     ensureDir(paths.dir);
-    const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
+    // Stagger deadlines so held and evictable copies never share a file. Older
+    // clients still recognize both as ordinary boot ID and timestamp filenames.
+    const offset = copy.record.reason === "held" ? SENT_BUCKET_MS / 2 : 0;
+    const dueAt = Math.ceil((now + mark.durableAfterMs - offset) / SENT_BUCKET_MS) * SENT_BUCKET_MS + offset;
     const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}.jsonl`);
     const full = JSON.stringify({ ...copy.record, bootId: mark.bootId }) + "\n";
     return withLock(paths.lock, (locked) => {

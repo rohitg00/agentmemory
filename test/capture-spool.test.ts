@@ -464,6 +464,32 @@ describe("capture spool retention until durable", () => {
     expect(append("after-checkpoint", 60).spooled).toBe(true);
   });
 
+  it.each(["first", "last"])("can evict ordinary copies from the same drain with the protected image %s", async position => {
+    const large = { ...policy, maxBytes: 512 * 1024, maxRecordBytes: 128 * 1024 };
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const ids = position === "first" ? ["image", "ordinary"] : ["ordinary", "image"];
+      for (const id of ids) {
+        const data = id === "image" ? { image_data: "i".repeat(70 * 1024) } : { pad: "p".repeat(14 * 1024) };
+        expect(appendSpool(URL, id, body(id, data), "offline", { dir, policy: large }).spooled).toBe(true);
+      }
+      const mark = { bootId: BOOT_A, durableAfterMs: 60_000 };
+      const result = await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy });
+      expect(result.delivered).toBe(2);
+      expect(reconcileSent(URL, BOOT_A, { dir, policy, now: now + 59_999 }).released).toBe(0);
+      const append = (id: string, kb: number) =>
+        appendSpool(URL, id, body(id, { pad: "x".repeat(kb * 1024) }), "offline", { dir, policy: large });
+      for (let i = 0; i < 4; i++) expect(append(`pending-${i}`, 105).spooled).toBe(true);
+      expect(append("fresh", 10).spooled).toBe(true);
+      expect(spoolSummary(URL, { dir, policy: large })).toMatchObject({ retained: 1, records: 5 });
+      expect(lines(join(dir, sentFiles()[0]!)).map(r => r.eventId)).toEqual(["image"]);
+      expect(reconcileSent(URL, BOOT_A, { dir, policy: large, now: now + 61_000 }).released).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("does not evict a replacement while the drain still holds its original", async () => {
     for (const id of ["first", "second", "third"]) {
       appendSpool(URL, id, body(id, { pad: "x".repeat(13000) }), "timeout", { dir, policy });

@@ -889,7 +889,8 @@ function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 	if (!policy.enabled || !BOOT_ID_RE.test(mark.bootId)) return "skipped";
 	try {
 		ensureDir(paths.dir);
-		const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
+		const offset = copy.record.reason === "held" ? SENT_BUCKET_MS / 2 : 0;
+		const dueAt = Math.ceil((now + mark.durableAfterMs - offset) / SENT_BUCKET_MS) * SENT_BUCKET_MS + offset;
 		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}.jsonl`);
 		const full = JSON.stringify({
 			...copy.record,
