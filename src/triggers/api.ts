@@ -1282,7 +1282,7 @@ export function registerApiTriggers(
           error: err instanceof Error ? err.message : String(err),
         });
       });
-      const contextAgentId = contextAgentFilter(requestAgentId, body.contextScope);
+      const contextAgentId = contextAgentFilter(agentId, body.contextScope);
       const contextResult = await sdk.trigger<
         { sessionId: string; project: string; agentId?: string },
         { context: string }

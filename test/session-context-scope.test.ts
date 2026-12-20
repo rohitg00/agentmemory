@@ -43,7 +43,7 @@ describe("session context scope", () => {
   const all = ["history-codex", "history-daemon", "history-dsh"];
   const dsh = { agentId: "dsh", contextScope: "default" };
   it.each([
-    { mode: "shared", tag: "architect", fields: {}, writer: "architect", history: all },
+    { mode: "shared", tag: "architect", fields: { contextScope: "default" }, writer: "architect", history: all },
     { mode: "isolated", tag: "architect", fields: {}, writer: "architect", history: ["history-daemon"] },
     { mode: "shared", tag: "architect", fields: dsh, writer: "dsh", history: all },
     { mode: "shared", tag: "", fields: dsh, writer: "dsh", history: all },
@@ -58,6 +58,22 @@ describe("session context scope", () => {
     expect(await call("api::session::start", { ...request, cwd: "/work/alpha" })).toEqual(history);
     expect(await kv.get(KV.sessions, current.sessionId)).toMatchObject({ agentId: writer });
     expect(await call("api::context", request)).toEqual(history);
+  });
+
+  it("keeps legacy startup scoped even when ten newer sessions belong to another agent", async () => {
+    vi.stubEnv("AGENT_ID", "architect");
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "shared");
+    const { kv, call } = await fixture();
+    for (let i = 0; i < 10; i++) {
+      const id = `recent${i}`;
+      const startedAt = new Date(Date.parse(timestamp) + (i + 1) * 1000).toISOString();
+      await kv.set(KV.sessions, id, { id, project, agentId: "developer", startedAt });
+      await kv.set(KV.summaries, id, {
+        title: `history-${id}`, narrative: "recent", keyDecisions: [], filesModified: [], createdAt: startedAt,
+      });
+    }
+    expect(await call("api::session::start", { ...current, cwd: "/alpha" })).toEqual(["history-daemon"]);
+    expect(await kv.get(KV.sessions, current.sessionId)).toMatchObject({ agentId: "architect" });
   });
 
   it("preserves an explicit query filter for default project context", async () => {
