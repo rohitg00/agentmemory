@@ -84,7 +84,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
       }
       return outcome;
     }, {
-      dir: target, policy, replayRetained: from >= 0, requireRecovery: from >= 0 || scoped,
+      dir: target, policy, replayRetained: from >= 0,
       readCaptureStatus: scoped ? () => serverCapture(options.base, options.secret) : undefined,
     });
 

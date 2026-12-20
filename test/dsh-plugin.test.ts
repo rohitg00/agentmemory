@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apply } from "../src/integrations/dsh.js";
-import { appendSpool, drainSpool, endpointSpoolDir, retainSent, spoolSummary } from "../src/capture/spool.js";
+import { appendSpool, drainSpool, endpointSpoolDir, reconcileSent, retainSent, spoolSummary } from "../src/capture/spool.js";
 
 type Session = { id: string; header: { cwd: string } };
 const url = "http://127.0.0.1:43111";
@@ -406,7 +406,7 @@ describe("bundled DSH plugin", () => {
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
     if (metadata === "retry count") {
       appendSpool(url, eventId, body, reason, { dir });
-      for (let i = 0; i < 10; i++) await drainSpool(url, async () => "retry", { dir, requireRecovery: true });
+      for (let i = 0; i < 10; i++) await drainSpool(url, async () => "retry", { dir });
       expect(nativeSpool(url).bytes).toBe(16385);
     } else {
       vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
@@ -422,14 +422,16 @@ describe("bundled DSH plugin", () => {
     expect(nativeSpool(url).retainedBytes).toBeLessThanOrEqual(16384);
   });
 
-  it.each(["Harness restart", "capture --drain"])("defers oversized captures after a lower limit on %s", async mode => {
+  it.each(["Harness restart", "capture --drain", "shared capture --drain"])("defers oversized captures after a lower limit on %s", async mode => {
     const { runCaptureCommand } = await import("../src/cli/capture.js");
-    const dir = endpointSpoolDir(url);
+    const dir = mode === "shared capture --drain" ? undefined : endpointSpoolDir(url);
     const drain = async () => {
       if (mode === "Harness restart") await harness().stop();
       else await runCaptureCommand({ base: url, args: ["--drain", "--json"], log: () => {} });
     };
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
+    const image = "i".repeat(17000);
+    appendSpool(url, "image", { data: { image_data: image } }, "unreachable", { dir });
     appendSpool(url, "large", { pad: "x".repeat(17000) }, "unreachable", { dir });
     appendSpool(url, "small", {}, "unreachable", { dir });
     const mark = { bootId: "syntheticBoot", durableAfterMs: 60000 };
@@ -438,11 +440,15 @@ describe("bundled DSH plugin", () => {
     await drain();
     await drain();
     expect(observations().map(r => r.eventId)).toEqual(["small"]);
-    expect(nativeSpool(url)).toMatchObject({ records: 1, retained: 1 });
+    expect(spoolSummary(url, { dir })).toMatchObject({ records: 2, retained: 1 });
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
     await drain();
-    expect(observations().map(r => r.eventId)).toEqual(["small", "large"]);
-    expect(nativeSpool(url)).toMatchObject({ records: 0, retained: 2 });
+    expect(observations().map(r => r.eventId)).toEqual(["small", "image", "large"]);
+    expect(spoolSummary(url, { dir })).toMatchObject({ records: 0, retained: 3 });
+    mark.bootId = "afterCrash";
+    if (!dir) reconcileSent(url, mark.bootId);
+    await drain();
+    expect(observations().filter(r => r.eventId === "image").map(r => r.data.image_data)).toEqual([image, image]);
   });
 
   it("keeps the original capture queued when the native drain cannot write a recovery copy", async () => {

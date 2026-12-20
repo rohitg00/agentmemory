@@ -232,7 +232,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   const drain = () => {
     if (!url || endpoint()?.url !== url) return;
     draining = drainSpool(url, item => deliver(item.body, item.eventId), {
-      dir, maxRecords: 100, deadlineMs: 2000, requireRecovery: true,
+      dir, maxRecords: 100, deadlineMs: 2000,
       readCaptureStatus: async () => {
         const result = await request("/capture?limit=1");
         if (result.status === 200 && endpoint()?.url === url) return result.body;

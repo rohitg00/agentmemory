@@ -865,7 +865,7 @@ function parseSentMark(body) {
 		durableAfterMs: Math.min(Math.ceil(after), MAX_DURABLE_AFTER_MS)
 	};
 }
-function recoveryCopy(eventId, body, now, maxRecordBytes) {
+function recoveryCopy(eventId, body, now, maxRecordBytes, imageFallback) {
 	const record = {
 		v: 1,
 		eventId,
@@ -875,8 +875,8 @@ function recoveryCopy(eventId, body, now, maxRecordBytes) {
 		body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true })
 	};
 	let compact = JSON.stringify(record) + "\n";
-	if (Buffer.byteLength(compact) > maxRecordBytes) {
-		record.body = withoutImage(record.body);
+	if (imageFallback && Buffer.byteLength(compact) > maxRecordBytes) {
+		record.body = imageFallback(record.body);
 		compact = JSON.stringify(record) + "\n";
 	}
 	return Buffer.byteLength(compact) <= maxRecordBytes ? {
@@ -891,7 +891,7 @@ function retainSentOutcome(url, eventId, body, mark, options = {}) {
 	const now = options.now ?? Date.now();
 	try {
 		ensureDir(paths.dir);
-		const copy = recoveryCopy(eventId, body, now, policy.maxRecordBytes);
+		const copy = recoveryCopy(eventId, body, now, policy.maxRecordBytes, withoutImage);
 		if (!copy) return "skipped";
 		const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
 		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}.jsonl`);
@@ -1072,7 +1072,7 @@ async function drainSpool(url, send, options = {}) {
 			}
 			let outcome;
 			try {
-				if (options.requireRecovery && policy.enabled && !recoveryCopy(rec.eventId, rec.body, now, policy.maxRecordBytes)) outcome = "deferred";
+				if (policy.enabled && !recoveryCopy(rec.eventId, rec.body, now, policy.maxRecordBytes)) outcome = "deferred";
 				else {
 					processed++;
 					outcome = await send(rec);

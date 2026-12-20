@@ -512,7 +512,7 @@ export function parseSentMark(body: unknown): SentMark | null {
 export type RetainOutcome = "retained" | "skipped" | "failed";
 
 // Retry counts, old boot IDs and delivery errors are not part of a new recovery copy.
-function recoveryCopy(eventId: string, body: Record<string, unknown>, now: number, maxRecordBytes: number) {
+function recoveryCopy(eventId: string, body: Record<string, unknown>, now: number, maxRecordBytes: number, imageFallback?: typeof withoutImage) {
   const record: SpoolRecord = {
     v: 1,
     eventId,
@@ -522,8 +522,8 @@ function recoveryCopy(eventId: string, body: Record<string, unknown>, now: numbe
     body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true }),
   };
   let compact = JSON.stringify(record) + "\n";
-  if (Buffer.byteLength(compact) > maxRecordBytes) {
-    record.body = withoutImage(record.body);
+  if (imageFallback && Buffer.byteLength(compact) > maxRecordBytes) {
+    record.body = imageFallback(record.body);
     compact = JSON.stringify(record) + "\n";
   }
   return Buffer.byteLength(compact) <= maxRecordBytes ? { record, compact } : null;
@@ -542,7 +542,7 @@ export function retainSentOutcome(
   const now = options.now ?? Date.now();
   try {
     ensureDir(paths.dir);
-    const copy = recoveryCopy(eventId, body, now, policy.maxRecordBytes);
+    const copy = recoveryCopy(eventId, body, now, policy.maxRecordBytes, withoutImage);
     if (!copy) return "skipped";
     const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
     const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}.jsonl`);
@@ -670,7 +670,6 @@ export async function drainSpool(
     dir?: string;
     maxRecords?: number;
     deadlineMs?: number;
-    requireRecovery?: boolean;
     replayRetained?: boolean;
     readCaptureStatus?: () => Promise<unknown>;
   } = {},
@@ -730,8 +729,8 @@ export async function drainSpool(
       }
       let outcome: DrainOutcome;
       try {
-        // A lowered record limit can make the original impossible to back up.
-        if (options.requireRecovery && policy.enabled && !recoveryCopy(rec.eventId, rec.body, now, policy.maxRecordBytes)) {
+        // A lower limit must not replace an already queued image with a placeholder.
+        if (policy.enabled && !recoveryCopy(rec.eventId, rec.body, now, policy.maxRecordBytes)) {
           outcome = "deferred";
         } else {
           processed++;

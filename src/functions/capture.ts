@@ -497,7 +497,7 @@ export function registerCaptureFunctions(
     for (const { url, dir } of spoolTargets()) {
       const settled = reconcileSent(url, mark.bootId, { dir });
       if (settled.requeued > 0 || spoolHasRecords(url, dir)) {
-        await drainSpool(url, spoolSender(url, dir), { dir, requireRecovery: true });
+        await drainSpool(url, spoolSender(url, dir), { dir });
         requeued += settled.requeued;
       }
     }
@@ -508,7 +508,7 @@ export function registerCaptureFunctions(
     const results: DrainResult[] = [];
     for (const { url, dir } of spoolTargets()) {
       reconcileSent(url, mark.bootId, { dir });
-      results.push(await drainSpool(url, spoolSender(url, dir), { dir, requireRecovery: true }));
+      results.push(await drainSpool(url, spoolSender(url, dir), { dir }));
     }
     const total = results.reduce<DrainResult>(
       (acc, r) => ({
