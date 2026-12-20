@@ -25,7 +25,7 @@ function requireEnvVar(key: string): string {
   return value;
 }
 
-export function defaultModelFor(providerType: ProviderConfig["provider"]): string {
+function defaultModelFor(providerType: ProviderConfig["provider"]): string {
   switch (providerType) {
     case "openai":
       return getEnvVar("OPENAI_MODEL") || "gpt-5.6-luna";
@@ -43,6 +43,26 @@ export function defaultModelFor(providerType: ProviderConfig["provider"]): strin
     default:
       return "noop";
   }
+}
+
+// Include request settings read directly by the providers, outside ProviderConfig.
+export function extractionProviderIdentity(config: ProviderConfig, fallbacks: FallbackConfig) {
+  const names = new Set([config.provider, ...fallbacks.providers]);
+  return {
+    config,
+    fallbacks: fallbacks.providers.map(name => [name, defaultModelFor(name)]),
+    openai: names.has("openai") && {
+      baseURL: (config.provider === "openai" && config.baseURL) || getEnvVar("OPENAI_BASE_URL"),
+      apiVersion: getEnvVar("OPENAI_API_VERSION"),
+      reasoningEffort: getEnvVar("OPENAI_REASONING_EFFORT"),
+    },
+    minimax: names.has("minimax") && getEnvVar("MINIMAX_BASE_URL"),
+    openrouter: names.has("openrouter") && {
+      reasoningEffort: getEnvVar("OPENROUTER_REASONING_EFFORT"),
+      includeReasoning: getEnvVar("OPENROUTER_INCLUDE_REASONING"),
+      retryIncomplete: getEnvVar("OPENROUTER_RETRY_INCOMPLETE"),
+    },
+  };
 }
 
 export function createProvider(config: ProviderConfig): ResilientProvider {

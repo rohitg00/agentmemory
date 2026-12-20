@@ -173,10 +173,6 @@ type PatternEvidence = NonNullable<ProceduralMemory["patternEvidence"]>;
 type ProjectEvidence = PatternEvidence["projects"][number];
 type RecurringPatterns = Awaited<ReturnType<typeof recurringPatterns>>;
 
-function supportDigest(items: unknown[], count = items.length): [number, string] {
-  return [count, fingerprintId("support", JSON.stringify(items))];
-}
-
 function groupEvidence(patterns: RecurringPatterns) {
   const groups = new Map<string | undefined, RecurringPatterns>();
   for (const pattern of patterns) {
@@ -189,21 +185,21 @@ function groupEvidence(patterns: RecurringPatterns) {
   let remaining = RECENT_SOURCE_LIMIT;
   let shared = SHARED_SOURCE_LIMIT;
   return [...groups.values()].sort((a, b) => a.length - b.length).map(rows => {
-    const size = rows.reduce((n, p) => n + 1 + p.sessionIds.length + p.observationIds.length, 0);
+    const sessions = rows.reduce((n, p) => n + p.sessionIds.length, 0);
+    const observations = rows.reduce((n, p) => n + p.observationIds.length, 0);
+    const size = rows.length + sessions + observations;
+    const lineages = rows.length <= RECENT_SOURCE_LIMIT
+      ? rows.map(p => fingerprintId("lineage", JSON.stringify([p.project, p.agentId, p.id])))
+      : undefined;
     const project: ProjectEvidence = {
       scope: fingerprintId("scope", JSON.stringify(rows[0].project ?? null)),
       digest: fingerprintId("patterns", JSON.stringify(rows)),
-      support: [
-        supportDigest(rows.map(p => [p.id, p.agentId, p.content])),
-        supportDigest(rows.flatMap(p => p.sessionIds.map(id => [p.id, id]))),
-        supportDigest(rows.flatMap(p => p.observationIds.map(id => [p.id, id]))),
-        supportDigest(rows.map(p => [p.id, p.frequency]), rows.reduce((n, p) => n + p.frequency, 0)),
-      ],
+      counts: [rows.length, sessions, observations, rows.reduce((n, p) => n + p.frequency, 0)],
       complete: size <= remaining,
     };
     if (project.complete) remaining -= size;
     else if (size <= shared) shared -= size;
-    else return { project };
+    else return { project, lineages };
     const sources = new Map<string, number>();
     for (const { id, project, agentId, content, frequency, sessionIds, observationIds } of rows) {
       const key = fingerprintId("pattern", JSON.stringify([id, project, agentId, content]));
@@ -211,7 +207,7 @@ function groupEvidence(patterns: RecurringPatterns) {
       for (const session of sessionIds) sources.set(fingerprintId("session", key + session), 1);
       for (const obs of observationIds) sources.set(fingerprintId("observation", key + obs), 1);
     }
-    return { project, sources };
+    return { project, lineages, sources };
   });
 }
 
@@ -255,16 +251,6 @@ async function sharedSources(kv: StateKV, groups: ReturnType<typeof groupEvidenc
   return { history, save };
 }
 
-function lostSupport(previous: ProjectEvidence, current: ProjectEvidence) {
-  if (previous.complete && current.complete) return false;
-  // A new observation can replace the last source from a session. Fewer sessions
-  // imply a loss only if the other sets also shrank or stayed identical.
-  return current.support.every(([count, digest], i) => {
-    const before = previous.support?.[i];
-    return before && (count < before[0] || (count === before[0] && digest === before[1]));
-  });
-}
-
 function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>,
   history: Map<string, [string, number][]>, prior?: PatternEvidence) {
   const batches = Array.isArray(prior?.batches) ? prior.batches : [];
@@ -282,11 +268,15 @@ function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>,
     !known.has(project.digest) && !(sources && [...sources].every(([id, count]) => (covered.get(id) ?? 0) >= count)),
   );
   if (!changed.length) return;
-  const reinforce = changed.some(({ project, sources }) => {
-    const last = projects.find(p => p.scope === project.scope);
-    if (!last || !lostSupport(last, project)) return true;
-    // A smaller set can bring back sources from an evicted snapshot.
-    return sources && projects.every(p => p.scope !== project.scope || p.complete || history.has(p.digest));
+  // A complete lineage index can prove a new pattern even after its project's
+  // source history rolls over. Never infer novelty from a truncated index.
+  const lineages = !prior || Array.isArray(prior.lineages) ? new Set(prior?.lineages) : undefined;
+  const reinforce = changed.some(({ project, sources, lineages: ids }) => {
+    const sameScope = projects.filter(p => p.scope === project.scope);
+    if (!sameScope.length || (sources && sameScope.every(p => p.complete || history.has(p.digest)))) return true;
+    if (lineages && ids?.some(id => !lineages.has(id))) return true;
+    // Without exact membership, a replacement can be an already counted source.
+    return project.counts.some((n, i) => sameScope.every(p => n > (p.counts?.[i] ?? n)));
   });
 
   // Keep whole batches separately so one large extraction cannot evict every prior run.
@@ -306,6 +296,14 @@ function nextEvidence(batch: string, groups: ReturnType<typeof groupEvidence>,
     projects: [...current, ...projects.filter(p => !digests.has(p.digest))].slice(0, 32),
     sources: [...support],
   };
+  if (lineages) {
+    for (const group of groups) {
+      if (!group.lineages) return { patternEvidence, reinforce };
+      for (const id of group.lineages) lineages.add(id);
+      if (lineages.size > RECENT_SOURCE_LIMIT) return { patternEvidence, reinforce };
+    }
+    patternEvidence.lineages = [...lineages];
+  }
   return { patternEvidence, reinforce };
 }
 

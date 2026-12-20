@@ -670,10 +670,11 @@ export interface ProceduralMemory {
     projects: {
       scope: string;
       digest: string;
-      support: [count: number, digest: string][];
+      counts: [patterns: number, sessions: number, observations: number, frequency: number];
       complete: boolean;
     }[];
     sources: [string, number][];
+    lineages?: string[];
   };
   sourceSessionIds: string[];
   sourceObservationIds?: string[];

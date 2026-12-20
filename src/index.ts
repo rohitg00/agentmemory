@@ -29,7 +29,7 @@ import {
 import {
   createProvider,
   createFallbackProvider,
-  defaultModelFor,
+  extractionProviderIdentity,
   createEmbeddingProvider,
   createImageEmbeddingProvider,
 } from "./providers/index.js";
@@ -367,8 +367,7 @@ async function main() {
 
   const teamConfig = loadTeamConfig();
   const extractionIdentity = fingerprintId("extract", JSON.stringify({
-    provider: config.provider,
-    fallbacks: fallbackConfig.providers.map(name => [name, defaultModelFor(name)]),
+    provider: extractionProviderIdentity(config.provider, fallbackConfig),
     agent: loadAgentScope(),
     team: teamConfig,
   }));

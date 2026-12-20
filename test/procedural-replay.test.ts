@@ -248,6 +248,7 @@ it("bounds the evidence digests carried by each procedure", async () => {
   }
   const [saved] = await procedures();
   expect(saved.frequency).toBe(40);
+  expect(saved.patternEvidence?.lineages).toHaveLength(2);
   expect(saved.patternEvidence?.batches).toHaveLength(8);
   expect(saved.patternEvidence?.projects).toHaveLength(32);
   expect(saved.patternEvidence?.sources).toHaveLength(64);
@@ -370,6 +371,7 @@ it.each([
   for (const id of ids) await kv.set(KV.memories, id, { ...pattern(id), sourceObservationIds });
   await run();
   const [first] = await procedures();
+  if (patterns > 64) expect(first.patternEvidence?.lineages).toBeUndefined();
   for (const id of ["0", "1"]) {
     await kv.delete(KV.memories, id);
     await run();
@@ -483,7 +485,29 @@ it("does not promote a previously counted source after its older snapshot is evi
   await select(["old", "kept", "other"]);
   await select(["new", "kept", "other"]);
   expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+  await select(["old", "kept", "new"]);
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
   await select(["old", "kept"]);
   await run();
   expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+});
+
+it.each([80, 4096])("credits a new pattern when two expire alongside %i observations", async n => {
+  const { kv, run, procedures } = await fixture();
+  const row = (id: string, size: number) => ({
+    ...pattern(id),
+    sourceObservationIds: Array.from({ length: size }, (_, i) => id + "-source-" + i),
+  });
+  await kv.set(KV.memories, "b", row("b", n));
+  for (const id of ["c", "d"]) await kv.set(KV.memories, id, row(id, 10));
+  await run();
+  await kv.set(KV.memories, "a", row("a", 1));
+  await run();
+  expect(await procedures()).toMatchObject([{ frequency: 2, strength: 0.6 }]);
+  await kv.delete(KV.memories, "c");
+  await kv.delete(KV.memories, "d");
+  await kv.set(KV.memories, "e", row("e", 10));
+  await run();
+  await run();
+  expect(await procedures()).toMatchObject([{ frequency: 3, strength: 0.7 }]);
 });
