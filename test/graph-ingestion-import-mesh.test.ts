@@ -143,6 +143,32 @@ describe("raw graph import reconciliation", () => {
     await expectGraph(r, ["a", "b", "c"], 1);
   });
 
+  it("publishes replacement without probing a marked graph-only source after deletion", async () => {
+    const r = await rig();
+    await r.kv.set(KV.sessions, "old", { id: "old" });
+    await r.kv.set(KV.observations("old"), "original", { id: "original", sessionId: "old" });
+    await r.kv.set(KV.forgottenObservations, "gone", { deleted: true, sessionId: "old" });
+    let deleting = false;
+    let lateReads = 0;
+    r.intercept(async (id, payload) => {
+      if (id === "state::delete" && payload.scope === KV.sessions) deleting = true;
+      if (deleting && id === "state::get" && payload.scope === KV.observations("old") && payload.key === "gone") {
+        lateReads++;
+        throw Error("owner observation unavailable after deletion");
+      }
+    });
+    const result = await r.call("mem::import", { strategy: "replace", exportData: exported([
+      node("discard", "Discard", { sourceObservationIds: ["gone"] }),
+      node("mixed", "Mixed", { sourceObservationIds: ["gone", "peer"] }),
+    ]) });
+    expect(result.success).toBe(true);
+    expect(deleting).toBe(true);
+    expect(lateReads).toBe(0);
+    expect(await r.kv.get(KV.forgottenObservations, "gone")).toMatchObject({ sessionId: "old" });
+    expect(await r.kv.get(KV.graphNodes, "mixed")).toMatchObject({ sourceObservationIds: ["peer"] });
+    await expectGraph(r, ["mixed"], 0);
+  });
+
   it.each(["omitted", "empty", "new records"])("replace clears graph history and obsolete derived state with %s", async (kind) => {
     const r = await rig();
     await r.call("mem::import", { exportData: exported([node("old-a"), node("old-b")], [edge("old-e", "old-a", "old-b")]) });

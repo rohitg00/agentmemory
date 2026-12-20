@@ -4,6 +4,8 @@ import { registerExportImportFunction } from "../src/functions/export-import.js"
 import { pendingGraphCleanup, persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
 import { finishSelectiveForget, observationVersion } from "../src/functions/remember.js";
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
+import { registerTemporalGraphFunctions } from "../src/functions/temporal-graph.js";
+import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { pinGraphState, replaceGraphGeneration } from "../src/state/graph-generation.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import type { StateKV } from "../src/state/kv.js";
@@ -15,6 +17,38 @@ vi.mock("node:child_process", async importOriginal => ({
   execFile: (_cmd: string, _args: string[], _options: unknown, cb: (err: null, value: unknown) => void) =>
     cb(null, { stdout: archive(), stderr: "" }),
 }));
+
+it.each(["graph", "temporal-graph"])("keeps in-flight %s extraction only for unchanged merge inputs", async kind => {
+  vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "true");
+  try {
+    for (const changed of [false, true]) {
+      const sdk = mockSdk({ looseTrigger: true });
+      const kv = mockKV() as unknown as StateKV;
+      await initializeGraphIndex(kv, { status: "ready" });
+      registerExportImportFunction(sdk as never, kv);
+      const timestamp = "2026-03-01T00:00:00Z";
+      const row = { id: "a", sessionId: "s", title: "test", type: "discovery", timestamp, importance: 3,
+        narrative: "SameEvidence", files: [], concepts: [], facts: [] };
+      await kv.set(KV.sessions, "s", { id: "s", observationCount: 1 });
+      await kv.set(KV.observations("s"), "a", row);
+      const merged = { ...row, importance: 4, narrative: changed ? "new" : row.narrative };
+      const compress = vi.fn(async () => {
+        await sdk.trigger("mem::import", { strategy: "merge", exportData: { version: "0.3.0",
+          exportedAt: timestamp, sessions: [], memories: [], summaries: [], observations: { s: [merged] } } });
+        return '<entities><entity type="person" name="SameEvidence"><property key="role">dev</property></entity></entities>';
+      });
+      const register = kind === "graph" ? registerGraphFunction : registerTemporalGraphFunctions;
+      register(sdk as never, kv, { name: "test", compress } as never);
+      await sdk.trigger("mem::" + kind + "-extract", { observations: [row] });
+      expect(compress).toHaveBeenCalledOnce();
+      expect(await kv.get(KV.observations("s"), "a")).toMatchObject(merged);
+      const nodes = await kv.list<{ name: string }>(KV.graphNodes);
+      expect(nodes.some(node => node.name === "SameEvidence")).toBe(!changed);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it.each(["merge", "skip", "replace", "snapshot"])(
   "applies a queued %s restore to the graph published by a preceding replace", async kind => {

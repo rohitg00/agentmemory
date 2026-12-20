@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { registerRememberFunction } from "../src/functions/remember.js";
+import { indexObservationSession } from "../src/state/obs-index.js";
 import { KV } from "../src/state/schema.js";
 import type { StateKV } from "../src/state/kv.js";
 
@@ -14,8 +16,38 @@ async function fixture() {
       version: "0.3.0", exportedAt: new Date().toISOString(), sessions: [], observations,
       summaries: [], memories: [], graphNodes,
     } });
-  return { kv, restore };
+  return { kv, restore, sdk };
 }
+
+it.each(["index", "restore"])("rejects selective forget when the %s points to a conflicting orphan bucket", async source => {
+  const { kv, restore, sdk } = await fixture();
+  registerRememberFunction(sdk as never, kv);
+  if (source === "restore") {
+    expect(await restore("merge", { orphan: [{ id: "a" }] })).toMatchObject({ success: true });
+    await indexObservationSession(kv, "a", "s");
+  } else {
+    await kv.set(KV.observations("orphan"), "a", { id: "a", sessionId: "orphan" });
+    await indexObservationSession(kv, "a", "orphan");
+  }
+  expect(await kv.get(KV.sessions, "orphan")).toBeNull();
+  await kv.set(KV.observations("s"), "a", { id: "a", sessionId: "s" });
+  await kv.set(KV.graphNodes, "x", { id: "x", sourceObservationIds: ["a"] });
+  expect(await sdk.trigger("mem::forget", { sessionId: "s", observationIds: ["a"] }))
+    .toMatchObject({ success: false, failed: 1, deleted: 0 });
+  for (const id of ["s", "orphan"]) expect(await kv.get(KV.observations(id), "a")).toMatchObject({ id: "a" });
+  expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+  expect(await kv.get(KV.forgottenObservations, "a")).toBeNull();
+  expect(await kv.get(KV.graphNodes, "x")).toMatchObject({ sourceObservationIds: ["a"] });
+});
+
+it("ignores a stale observation index when the orphan row is absent", async () => {
+  const { kv, sdk } = await fixture();
+  registerRememberFunction(sdk as never, kv);
+  await kv.set(KV.observations("s"), "a", { id: "a", sessionId: "s" });
+  await indexObservationSession(kv, "a", "gone");
+  expect(await sdk.trigger("mem::forget", { sessionId: "s", observationIds: ["a"] }))
+    .toMatchObject({ success: true, deleted: 1 });
+});
 
 it.each(["merge", "replace"])("allows %s to reuse an ID omitted by a completed replacement", async strategy => {
   const { kv, restore } = await fixture();
@@ -34,6 +66,14 @@ it("keeps a forgotten owner protected when its observation is absent", async () 
   await kv.set(KV.forgottenObservations, "a", { sessionId: "s", deleted: true });
   expect(await restore("replace", { t: [{ id: "a" }] })).toMatchObject({ success: false });
   expect(await kv.get(KV.observations("t"), "a")).toBeNull();
+});
+
+it("checks indexed observation-only buckets before an import overwrites the index", async () => {
+  const { kv, restore } = await fixture();
+  await kv.set(KV.observations("orphan"), "a", { id: "a", sessionId: "orphan" });
+  await indexObservationSession(kv, "a", "orphan");
+  expect(await restore("merge", { s: [{ id: "a" }] })).toMatchObject({ success: false });
+  expect(await kv.get(KV.observations("s"), "a")).toBeNull();
 });
 
 it("rejects ambiguous graph evidence even when both observation writes are skipped", async () => {

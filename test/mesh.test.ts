@@ -12,6 +12,7 @@ vi.mock("node:dns/promises", () => ({
   },
 }));
 
+import { pendingGraphCleanup } from "../src/functions/graph.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { KV } from "../src/state/schema.js";
 import type {
@@ -246,6 +247,7 @@ describe("Mesh Functions", () => {
         expect.objectContaining({
           headers: expect.objectContaining({
             Authorization: "Bearer mesh-secret",
+            "x-agentmemory-mesh-retry": "1",
           }),
         }),
       );
@@ -428,6 +430,35 @@ describe("Mesh Functions", () => {
   });
 
   describe("mesh-receive", () => {
+    it("accepts only source additions when replaying a repaired temporal predecessor", async () => {
+      const next = "2026-10-13T12:00:00.000Z";
+      const prior = { id: "v1", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,
+        version: 1, createdAt: "2026-10-12T12:00:00.000Z", isLatest: false, supersededBy: "v2",
+        supersessionClosed: true, tvalidEnd: next, sourceObservationIds: ["live", "pending"] };
+      const lost = { id: "v2", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,
+        version: 2, createdAt: next, isLatest: true, sourceObservationIds: ["gone"] };
+      await kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+      await kv.set(KV.pendingForget, "busy", { sessionId: "busy", ids: ["pending"] });
+      await kv.set(KV.observations("busy"), "pending", { id: "pending", sessionId: "busy" });
+      pendingGraphCleanup.add("busy");
+      const receive = (edge = prior) => sdk.trigger("mem::mesh-receive", { graphEdges: [edge, lost] });
+      try {
+        expect(await receive()).toMatchObject({ accepted: 1, retry: true });
+        expect(await kv.get(KV.graphEdges, "v1")).toMatchObject({ isLatest: true, sourceObservationIds: ["live"] });
+      } finally {
+        await kv.delete(KV.pendingForget, "busy");
+        pendingGraphCleanup.delete("busy");
+      }
+      expect(await receive({ ...prior, weight: 2 })).toMatchObject({ accepted: 0 });
+      expect(await receive()).toMatchObject({ accepted: 1 });
+      const stored = await kv.get<GraphEdge>(KV.graphEdges, "v1");
+      expect(stored).toMatchObject({ weight: 1, isLatest: true, sourceObservationIds: ["live", "pending"] });
+      expect(stored?.supersededBy).toBeUndefined();
+      expect(stored?.tvalidEnd).toBeUndefined();
+      expect(await kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe("v1");
+      expect(await receive()).toMatchObject({ accepted: 0 });
+    });
+
     it("accepts new memories", async () => {
       const mem: Memory = {
         id: "mem_1",
