@@ -27,14 +27,13 @@ import {
   drainSpool,
   endpointSpoolDir,
   reconcileSent,
-  retainSent,
   spoolDir,
   spoolHasRecords,
   spoolReadDirs,
   spoolPolicy,
   spoolSummary,
   type DrainResult,
-  type SendOutcome,
+  type Delivery,
   type SentMark,
   type SpoolRecord,
   type SpoolSummary,
@@ -479,17 +478,12 @@ export function registerCaptureFunctions(
     return removed;
   }
 
-  function spoolSender(url: string, dir: string) {
-    return async (record: SpoolRecord): Promise<SendOutcome> => {
-      const body = record.body as Record<string, unknown>;
-      const payload = spoolPayload(body);
-      if (!payload) return "rejected";
-      const outcome = await capture({ payload, eventId: record.eventId });
-      if (outcome.status === "rejected") return outcome.retryable ? "retry" : "rejected";
-      const policy = spoolPolicy();
-      if (policy.enabled && !retainSent(url, record.eventId, body, mark, { dir, policy })) return "retry";
-      return outcome.status === "duplicate" ? "duplicate" : "delivered";
-    };
+  async function spoolSender(record: SpoolRecord): Promise<Delivery | "retry" | "rejected"> {
+    const payload = spoolPayload(record.body);
+    if (!payload) return "rejected";
+    const outcome = await capture({ payload, eventId: record.eventId });
+    if (outcome.status === "rejected") return outcome.retryable ? "retry" : "rejected";
+    return { outcome: outcome.status === "duplicate" ? "duplicate" : "delivered", mark };
   }
 
   async function settleRetained(): Promise<number> {
@@ -497,7 +491,7 @@ export function registerCaptureFunctions(
     for (const { url, dir } of spoolTargets()) {
       const settled = reconcileSent(url, mark.bootId, { dir });
       if (settled.requeued > 0 || spoolHasRecords(url, dir)) {
-        await drainSpool(url, spoolSender(url, dir), { dir });
+        await drainSpool(url, spoolSender, { dir });
         requeued += settled.requeued;
       }
     }
@@ -508,7 +502,7 @@ export function registerCaptureFunctions(
     const results: DrainResult[] = [];
     for (const { url, dir } of spoolTargets()) {
       reconcileSent(url, mark.bootId, { dir });
-      results.push(await drainSpool(url, spoolSender(url, dir), { dir }));
+      results.push(await drainSpool(url, spoolSender, { dir }));
     }
     const total = results.reduce<DrainResult>(
       (acc, r) => ({

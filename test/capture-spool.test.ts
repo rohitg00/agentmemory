@@ -310,6 +310,35 @@ describe("capture spool retained claims", () => {
     expect(held).toBeLessThanOrEqual(policy.maxBytes + 1024);
   });
 
+  it("reserves only the queued line for replacement, never a fresh write during its send", async () => {
+    const eventId = "evc_claim0000001";
+    const mark = { bootId: "claimBoot", durableAfterMs: 60_000 };
+    const large = { ...policy, maxBytes: 512 * 1024, maxRecordBytes: 128 * 1024 };
+    appendSpool(URL, eventId, body("oversized", { pad: "p".repeat(70 * 1024) }), "timeout", { dir, policy: large });
+    let saved: boolean | undefined;
+    const result = await drainSpool(URL, async () => {
+      saved = retainSent(URL, eventId, body("unrelated"), mark, { dir, policy });
+      return { outcome: "delivered", mark };
+    }, { dir, policy });
+    expect(saved).toBe(false);
+    expect(result).toMatchObject({ delivered: 1, remaining: 0 });
+    expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 0, retained: 1 });
+  });
+
+  it.each(["replaced claim", "expired lock"])("stops a stale drain from spending or removing a %s", async race => {
+    const paths = spoolPaths(URL, dir);
+    const rec = { v: 1, eventId: "evc_stale0000001", spooledAt: new Date().toISOString(), reason: "offline", attempts: 0, body: body("stale") };
+    const claim = writeClaim("old", JSON.stringify(rec) + "\n", 10 * 60_000);
+    const result = await drainSpool(URL, async () => {
+      if (race === "expired lock") utimesSync(paths.drainLock, 0, 0);
+      else writeFileSync(claim, JSON.stringify({ ...rec, eventId: "different" }) + "\n");
+      return { outcome: "delivered", mark: { bootId: "claimBoot", durableAfterMs: 60_000 } };
+    }, { dir, policy });
+    expect(result.error).toContain("claim changed");
+    expect(lines(claim)[0]!.eventId).toBe(race === "expired lock" ? rec.eventId : "different");
+    expect(spoolSummary(URL, { dir, policy }).retained).toBe(0);
+  });
+
   it("keeps sent backups when evicting them cannot make room for the new record", () => {
     writeClaim("99994-1", "x".repeat(59 * 1024), 10 * 60_000);
     let sentBytes = 0;

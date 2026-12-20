@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { drainSpool, endpointSpoolDir, parseSentMark, retainSentOutcome, sendOutcome, spoolPolicy, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
+import { drainSpool, endpointSpoolDir, parseSentMark, sendOutcome, spoolPolicy, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
 import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
 import { CURL_AUTH_HEADER } from "../functions/status.js";
 
@@ -76,15 +76,12 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
         try {
           mark = parseSentMark(JSON.parse(text));
         } catch {}
-        if (mark) {
-          const saved = retainSentOutcome(options.base, record.eventId, record.body, mark, { dir: scoped ? target : dir, policy });
-          if ((from >= 0 || scoped) && policy.enabled && saved !== "retained") return "deferred";
-          if (saved === "failed") return "retry";
-        }
+        if (mark) return { outcome, mark };
       }
       return outcome;
     }, {
       dir: target, policy, replayRetained: from >= 0,
+      recovery: { url: options.base, dir: scoped ? target : dir },
       readCaptureStatus: scoped ? () => serverCapture(options.base, options.secret) : undefined,
     });
 

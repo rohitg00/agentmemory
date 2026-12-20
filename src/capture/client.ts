@@ -1,4 +1,4 @@
-import { appendSpool, drainSpool, parseSentMark, reconcileSent, retainSent, sendOutcome, spoolSummary, type SendOutcome, type SpoolRecord } from "./spool.js";
+import { appendSpool, drainSpool, parseSentMark, reconcileSent, retainSent, sendOutcome, spoolSummary, type Delivery, type SpoolRecord } from "./spool.js";
 import { scrubRecord, stripPrivateData } from "../functions/privacy.js";
 
 export function cleanCapture(value: unknown): unknown {
@@ -20,17 +20,12 @@ export function createCapture(url: string, post: (body: Record<string, unknown>)
   let stopped = false;
   let error: string | undefined;
 
-  async function send(record: Pick<SpoolRecord, "eventId" | "body">): Promise<SendOutcome> {
+  async function send(record: Pick<SpoolRecord, "eventId" | "body">): Promise<Delivery> {
     const result = await post(record.body);
     const outcome = sendOutcome(result.status, result.body);
-    if (outcome === "delivered" || outcome === "duplicate") {
-      const mark = parseSentMark(result.body);
-      if (mark) {
-        reconcileSent(url, mark.bootId);
-        retainSent(url, record.eventId, record.body, mark);
-      }
-    }
-    return outcome;
+    const mark = outcome === "delivered" || outcome === "duplicate" ? parseSentMark(result.body) : null;
+    if (mark) reconcileSent(url, mark.bootId);
+    return { outcome, mark };
   }
   function track(work: Promise<unknown>) {
     const safe = work.catch(() => { error = "Capture spool is unavailable; check disk space and permissions."; });
@@ -46,7 +41,8 @@ export function createCapture(url: string, post: (body: Record<string, unknown>)
   return {
     enqueue(body: Record<string, unknown> & { eventId: string }) {
       track((async () => {
-        const outcome = await send({ eventId: body.eventId, body });
+        const { outcome, mark } = await send({ eventId: body.eventId, body });
+        if (mark) retainSent(url, body.eventId, body, mark);
         if (outcome === "retry") {
           const result = appendSpool(url, body.eventId, body, "client-delivery-failed");
           if (!result.spooled) error = "Capture could not be queued; check /agentmemory-status.";

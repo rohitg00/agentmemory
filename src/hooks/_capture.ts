@@ -8,7 +8,6 @@ import {
   parseSentMark,
   reconcileSent,
   retainSent,
-  retainSentOutcome,
   sendOutcome,
   spoolHasRecords,
   spoolReadDirs,
@@ -126,12 +125,8 @@ export async function runDrainChild(): Promise<void> {
   for (const dir of spoolReadDirs()) {
     await drainSpool(
       REST_URL,
-      async (record: SpoolRecord) => {
-        const { outcome, mark } = await post({ ...record.body, eventId: record.eventId }, DRAIN_REQUEST_TIMEOUT_MS);
-        if (mark && retainSentOutcome(REST_URL, record.eventId, record.body, mark) === "failed") return "retry";
-        return outcome;
-      },
-      { dir, maxRecords: DRAIN_MAX_RECORDS, deadlineMs: DRAIN_DEADLINE_MS },
+      (record: SpoolRecord) => post({ ...record.body, eventId: record.eventId }, DRAIN_REQUEST_TIMEOUT_MS),
+      { dir, recovery: { url: REST_URL }, maxRecords: DRAIN_MAX_RECORDS, deadlineMs: DRAIN_DEADLINE_MS },
     ).catch(() => undefined);
   }
 }

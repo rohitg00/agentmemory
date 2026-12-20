@@ -5,7 +5,7 @@ import { captureOutputMax, shouldCaptureTool, truncateCaptureOutput } from "../h
 import { resolveProject } from "../hooks/_project.js";
 import { stripPrivateData } from "../functions/privacy.js";
 import { deriveEventId } from "../capture/event-id.js";
-import { appendSpool, drainSpool, endpointSpoolDir, parseSentMark, reconcileSent, retainSent, sendOutcome, spoolPolicy, type SendOutcome } from "../capture/spool.js";
+import { appendSpool, drainSpool, endpointSpoolDir, parseSentMark, reconcileSent, retainSent, sendOutcome, type Delivery } from "../capture/spool.js";
 
 interface Session { id: string; header?: { cwd?: string } }
 interface Event { type: string; seq: number; time?: number; data: Record<string, unknown> }
@@ -115,20 +115,12 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     }
   }
 
-  async function deliver(body: Record<string, unknown>, queuedEventId?: string): Promise<SendOutcome> {
-    const eventId = queuedEventId ?? body.eventId;
-    const result = await request("/observe", queuedEventId ? { ...body, eventId } : body);
+  async function deliver(body: Record<string, unknown>): Promise<Delivery> {
+    const result = await request("/observe", body);
     const outcome = sendOutcome(result.status, result.body);
-    if (outcome === "delivered" || outcome === "duplicate") {
-      const mark = parseSentMark(result.body);
-      if (url && mark && typeof eventId === "string") {
-        const policy = spoolPolicy();
-        reconcileSent(url, mark.bootId, { dir, policy });
-        const saved = retainSent(url, eventId, body, mark, { dir, policy });
-        if (queuedEventId && policy.enabled && !saved) return "retry";
-      }
-    }
-    return outcome;
+    const mark = outcome === "delivered" || outcome === "duplicate" ? parseSentMark(result.body) : null;
+    if (url && mark) reconcileSent(url, mark.bootId, { dir });
+    return { outcome, mark };
   }
 
   function enqueue(state: State, task: () => Promise<unknown>) {
@@ -157,7 +149,9 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     const body = { eventId, hookType, sessionId: session.id, project: state.project, cwd: state.cwd,
       timestamp: new Date(event.time ?? Date.now()).toISOString(), data };
     enqueue(state, async () => {
-      if (await deliver(body) === "retry" && url) appendSpool(url, eventId, body, "unreachable", { dir });
+      const { outcome, mark } = await deliver(body);
+      if (url && mark) retainSent(url, eventId, body, mark, { dir });
+      if (url && outcome === "retry") appendSpool(url, eventId, body, "unreachable", { dir });
     });
   }
 
@@ -231,7 +225,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
 
   const drain = () => {
     if (!url || endpoint()?.url !== url) return;
-    draining = drainSpool(url, item => deliver(item.body, item.eventId), {
+    draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), {
       dir, maxRecords: 100, deadlineMs: 2000,
       readCaptureStatus: async () => {
         const result = await request("/capture?limit=1");

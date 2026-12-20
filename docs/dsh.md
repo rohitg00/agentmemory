@@ -35,7 +35,9 @@ Set `AGENTMEMORY_URL` and, when needed, `AGENTMEMORY_SECRET` in the environment 
 
 For a custom local port, set `AGENTMEMORY_URL` in `~/.agentmemory/.env` or the file selected by `AGENTMEMORY_ENV_FILE`. Native capture and MCP check the host environment first, then the file, then `http://localhost:3111`. They discover only loopback URLs. Set `AGENTMEMORY_CREDENTIAL_MODE=explicit` to skip local discovery.
 
-A nondefault URL discovered from a file uses the credential paired with it in that file. If the file has no secret, `http://127.0.0.1:<port>` can use `~/.agentmemory/secret` when the port matches a running Compose daemon registered in `~/.agentmemory/engine-state.json`. To use a host credential on a custom port, explicitly set the URL in the host. For remote servers, set the HTTPS URL and its matching `AGENTMEMORY_SECRET` explicitly in the host.
+For a nondefault URL discovered in an env file, put the matching credential in that file. A local Compose daemon at `http://127.0.0.1:<port>` can also use the generated `~/.agentmemory/secret` when the client verifies its running instance. The client checks `~/.agentmemory/engine-state.json` and the platform data directory for a named `--instance` on its standard port. For a named instance with a custom port or data directory, specify the credential explicitly.
+
+To use a host credential on a custom port, explicitly set the URL in the host. For remote servers, set the HTTPS URL and its matching `AGENTMEMORY_SECRET` explicitly in the host.
 
 End active sessions before switching daemons, then restart Harness. New captures and recovery copies stay in a queue for the original URL, including scheme, host, port and base path. With that URL selected, run `agentmemory capture` to inspect the queue or `agentmemory capture --drain` to retry pending captures. Harness leaves older shared queues untouched because they lack the original endpoint. Verify the intended backend before draining an older queue.
 
