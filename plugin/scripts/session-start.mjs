@@ -124,6 +124,17 @@ function resolveClientSecret(baseUrl, env = process.env, file) {
 function canonicalSecretPath() {
 	return join(homedir(), ".agentmemory", "secret");
 }
+function managedDaemonSecret(url) {
+	try {
+		const state = JSON.parse(readFileSync(join(homedir(), ".agentmemory", "engine-state.json"), "utf8"));
+		const { restPort, composePid } = state;
+		if (state.kind !== "compose" || !Number.isInteger(restPort) || restPort <= 0 || state.namespace !== `agentmemory-${restPort}` || localEndpoint(url) !== `http://127.0.0.1:${restPort}` || !Number.isSafeInteger(composePid) || composePid <= 0) return "";
+		process.kill(composePid, 0);
+		return readSecretFile(canonicalSecretPath());
+	} catch {
+		return "";
+	}
+}
 //#endregion
 //#region src/hooks/_endpoint.ts
 const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
@@ -148,15 +159,22 @@ function endpointSettings(env = process.env) {
 	const hostUrl = hookSetting("AGENTMEMORY_URL", env);
 	const file = env.AGENTMEMORY_CREDENTIAL_MODE === "explicit" ? void 0 : readClientFileSettings(env.AGENTMEMORY_ENV_FILE);
 	const url = hostUrl || file?.url || DEFAULT_URL;
+	const fromFile = !hostUrl && !!file?.url;
 	const inheritedUrl = filled(env.AGENTMEMORY_URL);
 	const secret = inheritedUrl && inheritedUrl.replace(/\/+$/, "") !== url.replace(/\/+$/, "") && !(`${OPTION_PREFIX}AGENTMEMORY_SECRET` in env) ? void 0 : hookSetting("AGENTMEMORY_SECRET", env);
 	return {
 		url,
-		fromFile: !hostUrl && !!file?.url,
-		resolveSecret: () => resolveClientSecret(url, {
-			...env,
-			AGENTMEMORY_SECRET: secret
-		}, file)
+		fromFile,
+		resolveSecret: () => {
+			if (fromFile && new URL(url).href.replace(/\/+$/, "") !== DEFAULT_URL) {
+				if (!isLoopbackUrl(url) || !secretTransportAllowed(url)) return "";
+				return file.secret || managedDaemonSecret(url);
+			}
+			return resolveClientSecret(url, {
+				...env,
+				AGENTMEMORY_SECRET: secret
+			}, file);
+		}
 	};
 }
 function resolveHookEndpoint(env = process.env) {

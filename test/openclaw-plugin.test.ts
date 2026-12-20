@@ -303,6 +303,61 @@ describe("OpenClaw local endpoint discovery", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("requires an explicit nondefault endpoint for a named profile credential", async () => {
+    vi.stubEnv("PROFILE_MEMORY_SECRET", "profile-value");
+    await expect(register({ secret_env: "PROFILE_MEMORY_SECRET" })).rejects.toThrow(/base_url.*AGENTMEMORY_URL/);
+    expect(fetch).not.toHaveBeenCalled();
+    const handler = await register({ base_url: url, secret_env: "PROFILE_MEMORY_SECRET" });
+    await handler("before_prompt_build")({ prompt: "ok" }, ctx);
+    expect(auth()).toEqual(["Bearer profile-value"]);
+  });
+
+  it("only uses a custom discovered daemon's own credential", async () => {
+    vi.stubEnv("AGENTMEMORY_SECRET", "inherited");
+    writeFileSync(join(home, ".agentmemory", "secret"), "generated");
+    const handler = await register();
+    await handler("before_prompt_build")({ prompt: "configured" }, ctx);
+    writeFileSync(join(home, ".agentmemory", ".env"), `AGENTMEMORY_URL=${url}\n`);
+    await handler("before_prompt_build")({ prompt: "missing" }, ctx);
+    expect(auth()).toEqual(["Bearer test-local", null]);
+  });
+
+  const compose = { kind: "compose", restPort: 43111, namespace: "agentmemory-43111", composePid: process.pid };
+  it("uses the generated key only while the discovered Compose daemon is registered and running", async () => {
+    vi.stubEnv("AGENTMEMORY_SECRET", "inherited");
+    const dir = join(home, ".agentmemory");
+    writeFileSync(join(dir, "engine-state.json"), JSON.stringify(compose));
+    writeFileSync(join(dir, "secret"), "generated");
+    const handler = await register();
+    const recall = handler("before_prompt_build");
+    await recall({ prompt: "configured" }, ctx);
+    writeFileSync(join(dir, ".env"), `AGENTMEMORY_URL=${url}/\n`);
+    await recall({ prompt: "generated" }, ctx);
+    const check = vi.spyOn(process, "kill").mockImplementationOnce(() => { throw new Error("inactive"); });
+    try {
+      await recall({ prompt: "stopped" }, ctx);
+      expect(check).toHaveBeenCalledWith(process.pid, 0);
+    } finally { check.mockRestore(); }
+    writeFileSync(join(dir, "engine-state.json"), "{broken");
+    await recall({ prompt: "invalid metadata" }, ctx);
+    expect(auth()).toEqual(["Bearer test-local", "Bearer generated", null, null]);
+  });
+
+  it.each([
+    ["http://localhost:43111", {}], ["http://[::1]:43111", {}], ["http://127.0.0.2:43111", {}],
+    ["https://127.0.0.1:43111", {}], [url + "/api", {}], [url, { kind: "native" }],
+    [url, { restPort: "43111" }], [url, { restPort: 53111, namespace: "agentmemory-53111" }],
+    [url, { namespace: "other" }], [url, { composePid: 0 }], [url, { composePid: "1" }],
+  ])("withholds generated credentials for mismatched Compose endpoint %s or metadata %j", async (endpoint, override) => {
+    const dir = join(home, ".agentmemory");
+    writeFileSync(join(dir, ".env"), `AGENTMEMORY_URL=${endpoint}\n`);
+    writeFileSync(join(dir, "engine-state.json"), JSON.stringify({ ...compose, ...override }));
+    writeFileSync(join(dir, "secret"), "generated");
+    const handler = await register();
+    await handler("before_prompt_build")({ prompt: "query" }, ctx);
+    expect(auth()).toEqual([null]);
+  });
+
   it("does not mix endpoint credentials or fall back from a named credential", async () => {
     vi.stubEnv("AGENTMEMORY_URL", url);
     vi.stubEnv("AGENTMEMORY_SECRET", "other-host");

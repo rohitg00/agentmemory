@@ -306,6 +306,17 @@ describe("agentmemory connect — opencode adapter", () => {
     expect(forced.mcp.servers.agentmemory).toEqual({ type: "local", command: expect.arrayContaining(["@agentmemory/mcp"]) });
   });
 
+  it("keeps native launcher options when the old command has no type", async () => {
+    require("node:fs").mkdirSync(join(tmpHome, ".config", "opencode"), { recursive: true });
+    const options = { disabled: true, environment: { AGENTMEMORY_URL: "http://localhost:4211" } };
+    const agentmemory = { ...options, command: ["old-launcher"] };
+    writeFileSync(cfgPath(), JSON.stringify({ mcp: { servers: { agentmemory } } }));
+    const adapter = await loadOpencode();
+    await adapter.install({ dryRun: false, force: false });
+    const { mcp } = JSON.parse(readFileSync(cfgPath(), "utf-8"));
+    expect(mcp.servers.agentmemory).toEqual({ ...options, type: "local", command: expect.arrayContaining(["@agentmemory/mcp"]) });
+  });
+
   it("adds only a native entry to an existing OpenCode 2 servers map", async () => {
     require("node:fs").mkdirSync(join(tmpHome, ".config", "opencode"), { recursive: true });
     writeFileSync(cfgPath(), JSON.stringify({ mcp: { servers: {} } }));

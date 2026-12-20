@@ -192,6 +192,21 @@ function sameEndpoint(a, b) {
   }
 }
 
+// Standalone equivalent of managedDaemonSecret in src/secret-store.ts.
+function managedDaemonSecret(url, home) {
+  try {
+    const state = JSON.parse(readAgentmemoryFile("engine-state.json", home));
+    const { restPort, composePid } = state;
+    if (state.kind !== "compose" || !Number.isInteger(restPort) || restPort <= 0 ||
+        state.namespace !== `agentmemory-${restPort}` || new URL(url).href !== `http://127.0.0.1:${restPort}/` ||
+        !Number.isSafeInteger(composePid) || composePid <= 0) return "";
+    process.kill(composePid, 0);
+    return setting(readAgentmemoryFile("secret", home));
+  } catch {
+    return "";
+  }
+}
+
 export function resolveSecret(url, explicit, home = homedir(), file) {
   const configured = setting(explicit);
   if (configured) return configured;
@@ -210,7 +225,11 @@ function createClient(cfg, api) {
     if (!override && file.url && !isLoopbackUrl(file.url)) {
       throw new Error("agentmemory: set a remote HTTPS AGENTMEMORY_URL explicitly in OpenClaw. Only loopback URLs are discovered from the env file.");
     }
-    return { url: (override || file.url || DEFAULT_BASE_URL).replace(/\/+$/, ""), host, file };
+    const discovered = !override && file.url && !sameEndpoint(file.url, DEFAULT_BASE_URL);
+    if (discovered && cfg.secret_env) {
+      throw new Error("agentmemory: set base_url or AGENTMEMORY_URL explicitly before using a named credential with a custom daemon.");
+    }
+    return { url: (override || file.url || DEFAULT_BASE_URL).replace(/\/+$/, ""), host, file, discovered };
   };
   const baseUrl = endpoint().url;
   let parsed;
@@ -224,11 +243,12 @@ function createClient(cfg, api) {
   const timeoutMs = Number(cfg.timeout_ms || DEFAULT_TIMEOUT_MS);
   const fallbackOnError = cfg.fallback_on_error !== false;
   const secret = () => {
-    const { url, host, file } = endpoint();
+    const { url, host, file, discovered } = endpoint();
     if (url !== baseUrl || api.pluginConfig?.secret_env !== cfg.secret_env) {
       throw new Error("agentmemory: endpoint or credential configuration changed; reload the plugin before using its credentials");
     }
     if (cfg.secret_env) return setting(process.env[cfg.secret_env]);
+    if (discovered) return file.secret || managedDaemonSecret(file.url, credentialHome);
     const changed = host && !sameEndpoint(host, baseUrl);
     return resolveSecret(baseUrl, changed ? undefined : process.env.AGENTMEMORY_SECRET, credentialHome, file);
   };

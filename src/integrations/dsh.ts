@@ -5,7 +5,7 @@ import { captureOutputMax, shouldCaptureTool, truncateCaptureOutput } from "../h
 import { resolveProject } from "../hooks/_project.js";
 import { stripPrivateData } from "../functions/privacy.js";
 import { deriveEventId } from "../capture/event-id.js";
-import { appendSpool, drainSpool, parseSentMark, reconcileSent, retainSent, sendOutcome, type SendOutcome } from "../capture/spool.js";
+import { appendSpool, drainSpool, endpointSpoolDir, parseSentMark, reconcileSent, retainSent, sendOutcome, type SendOutcome } from "../capture/spool.js";
 
 interface Session { id: string; header?: { cwd?: string } }
 interface Event { type: string; seq: number; time?: number; data: Record<string, unknown> }
@@ -82,6 +82,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   }
   // Keep the session and its capture spool bound to the original daemon.
   const url = endpoint()?.url;
+  const dir = url && endpointSpoolDir(url);
   const states = new Map<string, State>();
   const disposed = new WeakSet<Session>();
   const shutdown = new AbortController();
@@ -120,8 +121,8 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     if (outcome === "delivered" || outcome === "duplicate") {
       const mark = parseSentMark(result.body);
       if (url && mark && typeof body.eventId === "string") {
-        reconcileSent(url, mark.bootId);
-        retainSent(url, body.eventId, body, mark);
+        reconcileSent(url, mark.bootId, { dir });
+        retainSent(url, body.eventId, body, mark, { dir });
       }
     }
     return outcome;
@@ -153,7 +154,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     const body = { eventId, hookType, sessionId: session.id, project: state.project, cwd: state.cwd,
       timestamp: new Date(event.time ?? Date.now()).toISOString(), data };
     enqueue(state, async () => {
-      if (await deliver(body) === "retry" && url) appendSpool(url, eventId, body, "unreachable");
+      if (await deliver(body) === "retry" && url) appendSpool(url, eventId, body, "unreachable", { dir });
     });
   }
 
@@ -227,7 +228,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
 
   const drain = () => {
     if (!url || endpoint()?.url !== url) return;
-    draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), { maxRecords: 100, deadlineMs: 2000 }).catch(warn);
+    draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), { dir, maxRecords: 100, deadlineMs: 2000 }).catch(warn);
   };
   const timer = setInterval(drain, 10_000);
   timer.unref();

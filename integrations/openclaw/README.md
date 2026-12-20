@@ -51,9 +51,11 @@ For an explicitly scoped credential, set `secret_env` to the **name** of an envi
 }
 ```
 
-Keep the value in the host's environment or secret manager. A missing or unresolved named variable never falls back to another key. Without `secret_env`, the plugin uses the matching host's `AGENTMEMORY_SECRET`. Loopback endpoints can also use the matching env file secret or generated `~/.agentmemory/secret`. Home directory lookup stays bound to the home where the plugin registered. Set `AGENTMEMORY_CREDENTIAL_MODE=explicit` to disable local URL and credential discovery.
+Keep the value in the host's environment or secret manager. A missing or unresolved named variable never falls back to another key. To use a named credential or the host's `AGENTMEMORY_SECRET` with a custom daemon, explicitly set `base_url` or `AGENTMEMORY_URL`.
 
-Same-endpoint credential rotations take effect on the next request. Endpoint or credential-variable configuration changes require a plugin reload; an old instance refuses to send a new credential to its previous endpoint. The plugin refuses redirects. It validates the endpoint before registering any recall or capture hooks.
+A nondefault URL discovered from a file uses the credential paired with it in that file. If the file has no secret, `http://127.0.0.1:<port>` can use the generated `~/.agentmemory/secret` when the port matches a running Compose daemon registered in `~/.agentmemory/engine-state.json`. The default or an explicitly selected loopback endpoint can also use the matching env file secret or generated secret when `secret_env` is unset. Home directory lookup stays bound to the home where the plugin registered. Set `AGENTMEMORY_CREDENTIAL_MODE=explicit` to disable local URL and credential discovery.
+
+Same-endpoint credential rotations take effect on the next request. End active sessions before changing the endpoint or credential variable, then reload the plugin. An old instance refuses to send a new credential to its previous endpoint. The plugin refuses redirects and validates the endpoint before registering any recall or capture hooks.
 
 ## Profiles and lifecycle
 

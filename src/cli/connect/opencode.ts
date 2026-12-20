@@ -48,7 +48,7 @@ function serverMap(mcp: Record<string, unknown>) {
 }
 
 function entryMatches(entry: unknown): boolean {
-  return isRecord(entry) && Array.isArray(entry.command) && entry.command.includes("@agentmemory/mcp");
+  return isRecord(entry) && entry.type === "local" && Array.isArray(entry.command) && entry.command.includes("@agentmemory/mcp");
 }
 
 export const adapter: ConnectAdapter = {
@@ -96,10 +96,11 @@ export const adapter: ConnectAdapter = {
     }
 
     // A launcher repair must keep the user's daemon and credentials.
-    servers.agentmemory =
-      !opts.force && isRecord(entry) && (legacy || entry.type === "local")
-        ? { ...entry, command: [...OPENCODE_ENTRY.command] }
-        : { ...OPENCODE_ENTRY, ...(native ? {} : { enabled: true }) };
+    const repair = isRecord(entry) && (legacy || entry.type === "local" ||
+      (native && entry.type === undefined && Array.isArray(command)));
+    servers.agentmemory = !opts.force && repair
+      ? { ...entry, ...OPENCODE_ENTRY }
+      : { ...OPENCODE_ENTRY, ...(native ? {} : { enabled: true }) };
     next["mcp"] = mcp;
     writeJsonAtomic(CONFIG_PATH, next);
 

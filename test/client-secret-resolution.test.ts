@@ -144,6 +144,17 @@ describe("client secret resolution", () => {
     expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4212/agentmemory/context");
   });
 
+  it("keeps file enrichment scoped to the OpenCode session project", async () => {
+    vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "current-repo");
+    const { fetch, start, hooks } = await captureOpenCode();
+    await start("files");
+    await hooks.event?.({ event: { type: "file.edited", properties: { sessionID: "files", file: "index.ts" } } } as never);
+    await hooks["experimental.chat.system.transform"]?.({ sessionID: "files" } as never, { system: [] });
+    const [url, init] = fetch.mock.calls.at(-1)!;
+    expect(url).toMatch(/\/enrich$/);
+    expect(JSON.parse(init.body)).toMatchObject({ project: "current-repo", files: ["index.ts"] });
+  });
+
   it("OpenCode ignores an in-flight context response after the endpoint changes", async () => {
     writeSecrets("AGENTMEMORY_URL=http://localhost:4211\n");
     const { fetch, start, hooks } = await captureOpenCode();
@@ -159,6 +170,59 @@ describe("client secret resolution", () => {
     await hooks["experimental.chat.system.transform"]?.({ sessionID: "in-flight" } as never, output);
     expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4211/agentmemory/context");
     expect(output.system).not.toContain("previous daemon");
+    fetch.mockResolvedValue({ ok: true, json: async () => ({ context: "current daemon" }) });
+    const next = { system: [] as string[] };
+    await hooks["experimental.chat.system.transform"]?.({ sessionID: "in-flight" } as never, next);
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4212/agentmemory/context");
+    expect(next.system).toEqual(["current daemon"]);
+  });
+
+  it.each(["inherited", ""])("OpenCode keeps unpaired credentials off a discovered port (%s)", async (secret) => {
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4211\n");
+    vi.stubEnv("AGENTMEMORY_SECRET", secret);
+    const { fetch, start } = await captureOpenCode();
+    await start("discovery");
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBeUndefined();
+  });
+
+  it("OpenCode pairs the generated secret with the live Compose endpoint only", async () => {
+    writeSecrets("AGENTMEMORY_URL=http://127.0.0.1:4211\n");
+    writeFileSync(join(home, ".agentmemory", "engine-state.json"), JSON.stringify({
+      kind: "compose", restPort: 4211, namespace: "agentmemory-4211", composePid: process.pid,
+    }));
+    vi.stubEnv("AGENTMEMORY_SECRET", "inherited");
+    const { fetch, start } = await captureOpenCode();
+    await start("active");
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBe("Bearer generated-secret");
+    writeSecrets("AGENTMEMORY_URL=http://[::1]:4211\n");
+    await start("other");
+    expect(fetch.mock.calls.at(-1)?.[1].headers.Authorization).toBeUndefined();
+  });
+
+  it("keeps OpenCode writes on the session daemon and skips maintenance after a switch", async () => {
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4211\nAGENTMEMORY_SECRET=first\n");
+    const { fetch, start, hooks } = await captureOpenCode();
+    await start("active");
+    writeSecrets("AGENTMEMORY_URL=http://localhost:4212\nAGENTMEMORY_SECRET=second\n");
+    await hooks.event?.({ event: { type: "session.status", properties: {
+      sessionID: "active", status: { type: "idle" },
+    } } } as never);
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, ended: true }) });
+    await hooks.event?.({ event: { type: "session.deleted", properties: { sessionID: "active" } } } as never);
+    expect(fetch.mock.calls.map(([url, init]) => [url, init.headers.Authorization])).toEqual(
+      ["session/start", "summarize", "observe", "session/end"].map(path =>
+        ["http://localhost:4211/agentmemory/" + path, "Bearer first"]),
+    );
+    await start("new");
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe("http://localhost:4212/agentmemory/session/start");
+  });
+
+  it("does not run maintenance when a session was not finalized", async () => {
+    const { fetch, start, hooks } = await captureOpenCode();
+    await start("missing");
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, ended: false, reason: "not_found" }) });
+    await hooks.event?.({ event: { type: "session.deleted", properties: { sessionID: "missing" } } } as never);
+    expect(fetch.mock.calls.at(-1)?.[0]).toMatch(/session\/end$/);
   });
 
   it("OpenCode reads the configured loopback URL and secret together, including after rotation", async () => {

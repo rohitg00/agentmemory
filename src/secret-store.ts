@@ -182,6 +182,22 @@ function canonicalSecretPath(): string {
   return join(homedir(), ".agentmemory", "secret");
 }
 
+// Managed Compose binds REST to IPv4 loopback. Other listeners on the same
+// port, including IPv6, must not receive the generated credential.
+export function managedDaemonSecret(url: string): string {
+  try {
+    const state = JSON.parse(readFileSync(join(homedir(), ".agentmemory", "engine-state.json"), "utf8"));
+    const { restPort, composePid } = state;
+    if (state.kind !== "compose" || !Number.isInteger(restPort) || restPort <= 0 ||
+        state.namespace !== `agentmemory-${restPort}` || localEndpoint(url) !== `http://127.0.0.1:${restPort}` ||
+        !Number.isSafeInteger(composePid) || composePid <= 0) return "";
+    process.kill(composePid, 0);
+    return readSecretFile(canonicalSecretPath());
+  } catch {
+    return "";
+  }
+}
+
 function writeSecretFile(path: string, secret: string): void {
   mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
   const staging = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;

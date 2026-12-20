@@ -33,15 +33,15 @@ can have different environments. Restart affected processes after a change.
 5. Personal MCP clients check Claude Code's `agentmemory_url` option, then
    the host's `AGENTMEMORY_URL`, then a loopback URL in `~/.agentmemory/.env`
    (or `AGENTMEMORY_ENV_FILE`). The default is `http://localhost:3111`.
-   For a custom port, check older MCP entries for a pinned default URL.
-   Remove that override and restart the MCP server.
-   For loopback URLs (`localhost`, `127.0.0.0/8`, or `[::1]`), clients use
-   the configured secret, then the matching env file secret, then the
-   daemon-generated `~/.agentmemory/secret`. Leave both Claude options empty
-   for local discovery. `AGENTMEMORY_CREDENTIAL_MODE=explicit` disables
-   local URL and credential discovery. For remote MCP, configure the HTTPS
-   URL and `AGENTMEMORY_SECRET` explicitly in the host or use Claude's URL
-   and secure `agentmemory_secret` options. Local credentials stay local.
+   Remove stale port overrides from older MCP entries and restart the server.
+   For a custom loopback URL, pair the secret in the same file. The active
+   managed daemon at `http://127.0.0.1:<port>` can use its generated secret.
+   To use a host credential, set the matching URL in the host.
+   Finish sessions before switching stores. OpenCode keeps writing to the
+   original daemon until the session ends. Leave Claude options empty for
+   discovery or use `AGENTMEMORY_CREDENTIAL_MODE=explicit` to disable it.
+   For remote MCP, set the HTTPS URL and secret in the host or use Claude's
+   `agentmemory_url` and secure `agentmemory_secret` options.
 6. Describe the observed mode. Codex's bundled bridge requires the daemon and
    never silently saves into a fallback store. Other hosts using the standalone
    shim may expose only seven basic tools when the daemon is unavailable.

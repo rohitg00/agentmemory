@@ -3,10 +3,11 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apply } from "../src/integrations/dsh.js";
-import { spoolSummary } from "../src/capture/spool.js";
+import { appendSpool, drainSpool, endpointSpoolDir, spoolSummary } from "../src/capture/spool.js";
 
 type Session = { id: string; header: { cwd: string } };
 const url = "http://127.0.0.1:43111";
+const nativeSpool = (target: string) => spoolSummary(target, { dir: endpointSpoolDir(target) });
 let home: string;
 let requests: { path: string; body: Record<string, unknown>; headers: Headers }[];
 let reply: (path: string, body: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
@@ -89,7 +90,7 @@ describe("bundled DSH plugin", () => {
     await h.stop();
     expect(fetch).not.toHaveBeenCalled();
     expect(h.warn).toHaveBeenCalledTimes(1);
-    expect(spoolSummary("https://memory.example.test").records).toBe(0);
+    expect(nativeSpool("https://memory.example.test").records).toBe(0);
   });
 
   it("does not send credentials for another endpoint to a native override", async () => {
@@ -116,21 +117,71 @@ describe("bundled DSH plugin", () => {
     expect(requests[0].headers.get("authorization")).toBe(expected);
   });
 
-  it("spools a pending capture for the original daemon when the endpoint changes", async () => {
+  it.each([
+    "http://127.0.0.1:53111",
+    "http://[::1]:43111",
+    "http://localhost:43111",
+    "https://127.0.0.1:43111",
+    "http://127.0.0.1:43111/other",
+  ])("keeps a pending capture on the original daemon after switching to %s", async (replacement) => {
     const h = harness();
     await h.step();
-    const replacement = "http://127.0.0.1:53111";
     vi.stubEnv("AGENTMEMORY_URL", replacement);
     h.emit("user/message", 1, { content: "pending capture" });
     await h.stop();
-    expect(spoolSummary(url).records).toBe(1);
-    expect(spoolSummary(replacement).records).toBe(0);
     await harness().stop();
     expect(observations()).toEqual([]);
+    expect(requests.map(r => r.path)).toEqual(["/session/start"]);
+    expect(nativeSpool(url).records).toBe(1);
+    expect(nativeSpool(replacement).records).toBe(0);
     vi.stubEnv("AGENTMEMORY_URL", url);
     await harness().stop();
     expect(observations()).toMatchObject([{ data: { prompt: "pending capture" } }]);
-    expect(spoolSummary(url).records).toBe(0);
+    expect(nativeSpool(url).records).toBe(0);
+  });
+
+  it("keeps native captures and recovery copies separate from legacy port-only drains", async () => {
+    appendSpool(url, "legacy", { sessionId: "legacy" }, "offline");
+    const h = harness();
+    reply = async path => path === "/observe"
+      ? Response.json({ bootId: "syntheticBoot", durableAfterMs: 60000 })
+      : Response.json({});
+    h.emit("user/message", 1, { content: "native" });
+    await h.stop();
+    expect(nativeSpool(url).retained).toBe(1);
+    expect(spoolSummary(url)).toMatchObject({ records: 1, retained: 0 });
+    const seen: string[] = [];
+    await drainSpool("http://localhost:43111", async rec => {
+      seen.push(rec.eventId);
+      return "delivered";
+    }, { replayRetained: true });
+    expect(seen).toEqual(["legacy"]);
+    expect(nativeSpool(url).retained).toBe(1);
+  });
+
+  it("lists and drains only the selected native endpoint through the capture CLI", async () => {
+    const { runCaptureCommand } = await import("../src/cli/capture.js");
+    const h = harness();
+    const replacement = "http://[::1]:43111";
+    vi.stubEnv("AGENTMEMORY_URL", replacement);
+    h.emit("user/message", 1, { content: "pending" });
+    await h.stop();
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (target: string) => {
+      if (target.endsWith("/observe")) sent.push(target);
+      return Response.json({ bootId: "syntheticBoot", durableAfterMs: 60000 });
+    }));
+    async function capture(base: string, ...args: string[]) {
+      let output = "";
+      await runCaptureCommand({ base, args: ["--json", ...args], log: line => { output = line; } });
+      return JSON.parse(output);
+    }
+    expect((await capture(replacement, "--drain")).endpointSpools).toBeUndefined();
+    expect((await capture(url)).endpointSpools[0].spool.records).toBe(1);
+    expect(sent).toEqual([]);
+    expect((await capture(url, "--drain")).endpointSpools[0].spool).toMatchObject({ records: 0, retained: 1 });
+    expect(spoolSummary(url).retained).toBe(0);
+    expect(sent).toEqual([`${url}/agentmemory/observe`]);
   });
 
   it("refreshes a local file credential but stops before sending to a changed daemon", async () => {
@@ -315,12 +366,12 @@ describe("bundled DSH plugin", () => {
     h.emit("assistant/message", 2, { message: { content: "offline reply <private>hidden</private>" } });
     await h.stop();
     const original = observations();
-    expect(spoolSummary(url).records).toBe(2);
-    expect(readFileSync(spoolSummary(url).path, "utf8")).not.toContain("hidden");
+    expect(nativeSpool(url).records).toBe(2);
+    expect(readFileSync(nativeSpool(url).path, "utf8")).not.toContain("hidden");
     reply = async () => Response.json({}, { status: 201 });
     const recovered = harness();
     await recovered.stop();
-    expect(spoolSummary(url).records).toBe(0);
+    expect(nativeSpool(url).records).toBe(0);
     expect(observations().slice(2)).toEqual(original);
   });
 
@@ -329,7 +380,7 @@ describe("bundled DSH plugin", () => {
     const h = harness();
     h.emit("user/message", 1, { content: "prompt" });
     await h.stop();
-    expect(spoolSummary(url).records).toBe(0);
+    expect(nativeSpool(url).records).toBe(0);
   });
 
   it.each([401, 403, 404])("keeps the capture for a later retry on HTTP %s", async status => {
@@ -337,7 +388,7 @@ describe("bundled DSH plugin", () => {
     const h = harness();
     h.emit("user/message", 1, { content: "prompt" });
     await h.stop();
-    expect(spoolSummary(url).records).toBeGreaterThan(0);
+    expect(nativeSpool(url).records).toBeGreaterThan(0);
   });
 
   it("bounds shutdown even when the daemon hangs with queued observations", async () => {
@@ -350,7 +401,7 @@ describe("bundled DSH plugin", () => {
     const started = Date.now();
     await h.stop();
     expect(Date.now() - started).toBeLessThan(6500);
-    expect(spoolSummary(url).records).toBe(8);
+    expect(nativeSpool(url).records).toBe(8);
     expect(requests.at(-1)?.path).toBe("/session/end");
   }, 10_000);
 });

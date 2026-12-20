@@ -1,4 +1,4 @@
-import { readClientFileSettings, readEnvFileValue, resolveClientSecret, secretTransportAllowed } from "../secret-store.js";
+import { isLoopbackUrl, managedDaemonSecret, readClientFileSettings, readEnvFileValue, resolveClientSecret, secretTransportAllowed } from "../secret-store.js";
 
 export { secretTransportAllowed };
 
@@ -38,14 +38,22 @@ export function endpointSettings(env: NodeJS.ProcessEnv = process.env) {
   const file = env.AGENTMEMORY_CREDENTIAL_MODE === "explicit"
     ? undefined : readClientFileSettings(env.AGENTMEMORY_ENV_FILE);
   const url = hostUrl || file?.url || DEFAULT_URL;
+  const fromFile = !hostUrl && !!file?.url;
   const inheritedUrl = filled(env.AGENTMEMORY_URL);
   const changed = inheritedUrl && inheritedUrl.replace(/\/+$/, "") !== url.replace(/\/+$/, "");
   const secret = changed && !(`${OPTION_PREFIX}AGENTMEMORY_SECRET` in env)
     ? undefined : hookSetting("AGENTMEMORY_SECRET", env);
   return {
     url,
-    fromFile: !hostUrl && !!file?.url,
-    resolveSecret: () => resolveClientSecret(url, { ...env, AGENTMEMORY_SECRET: secret }, file),
+    fromFile,
+    resolveSecret: () => {
+      // Changing the destination in a file cannot redirect the host's credentials.
+      if (fromFile && new URL(url).href.replace(/\/+$/, "") !== DEFAULT_URL) {
+        if (!isLoopbackUrl(url) || !secretTransportAllowed(url)) return "";
+        return file.secret || managedDaemonSecret(url);
+      }
+      return resolveClientSecret(url, { ...env, AGENTMEMORY_SECRET: secret }, file);
+    },
   };
 }
 

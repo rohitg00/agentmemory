@@ -132,6 +132,42 @@ describe("personal clients share the daemon URL and credential", () => {
     expect(await resolveHandle()).toMatchObject({ baseUrl: url });
   });
 
+  it.each(["inherited", ""])("scopes unpaired credentials to the default daemon (%s)", async (secret) => {
+    vi.stubEnv("AGENTMEMORY_SECRET", secret);
+    store("secret", "generated-test-secret\n");
+    store(".env", `AGENTMEMORY_URL=${url}\n`);
+    expect(resolveHookEndpoint().secret).toBe("");
+    await resolveHandle();
+    expect(authorization()).toBeUndefined();
+    await createPluginBridge()("tools/list", {});
+    expect(authorization()).toBeUndefined();
+    store(".env", file);
+    await createPluginBridge()("tools/list", {});
+    expect(authorization()).toBe("Bearer test-configured");
+    store(".env", "AGENTMEMORY_URL=http://localhost:3111/\n");
+    expect(resolveHookEndpoint().secret).toBe(secret || "generated-test-secret");
+  });
+
+  it("uses the generated secret only at the registered live Compose address", async () => {
+    const state = { kind: "compose", restPort: 14321, namespace: "agentmemory-14321", composePid: process.pid };
+    store("engine-state.json", JSON.stringify(state));
+    store("secret", "generated-test-secret\n");
+    vi.stubEnv("AGENTMEMORY_SECRET", "inherited");
+    for (const other of ["http://[::1]:14321", "http://127.0.0.1:14322", url + "/other", "https://127.0.0.1:14321"]) {
+      store(".env", `AGENTMEMORY_URL=${other}\n`);
+      expect(resolveHookEndpoint().secret).toBe("");
+    }
+    store(".env", `AGENTMEMORY_URL=${url}/\n`);
+    await resolveHandle();
+    expect(authorization()).toBe("Bearer generated-test-secret");
+    await createPluginBridge()("tools/list", {});
+    expect(authorization()).toBe("Bearer generated-test-secret");
+    store("engine-state.json", JSON.stringify({ ...state, composePid: 0 }));
+    expect(resolveHookEndpoint().secret).toBe("");
+    store("engine-state.json", JSON.stringify({ ...state, namespace: "other" }));
+    expect(resolveHookEndpoint().secret).toBe("");
+  });
+
   it("keeps a file credential paired to its own endpoint", async () => {
     vi.stubEnv("AGENTMEMORY_URL", "http://127.0.0.1:14322");
     expect(resolveHookEndpoint().secret).toBe("");

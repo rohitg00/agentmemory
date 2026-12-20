@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -163,6 +164,13 @@ export function spoolDir(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env["AGENTMEMORY_CAPTURE_SPOOL_DIR"];
   if (explicit && explicit.trim()) return resolve(explicit.trim());
   return join(resolveDataDir({ args: [], env, adoptLegacy: false }).dataDir, "capture-spool");
+}
+
+// The shared local-port spool is also consumed by older workers. Keep endpoint-bound
+// captures out of it without exposing a potentially sensitive base path on disk.
+export function endpointSpoolDir(url: string, root = spoolDir()): string {
+  const endpoint = new URL(url).href.replace(/\/+$/, "");
+  return join(root, "endpoint-" + createHash("sha256").update(endpoint).digest("hex"));
 }
 
 export function spoolReadDirs(env: NodeJS.ProcessEnv = process.env): string[] {

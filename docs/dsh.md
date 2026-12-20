@@ -33,6 +33,10 @@ If setup detects the old Claude Code bridge, it asks you to run `agentmemory con
 
 Set `AGENTMEMORY_URL` and, when needed, `AGENTMEMORY_SECRET` in the environment that launches Harness. The MCP entry evaluates these variables at Harness startup through its `!!js` configuration syntax. Credentials are not copied into the patch file.
 
-For a custom local port, set `AGENTMEMORY_URL` in `~/.agentmemory/.env` or the file selected by `AGENTMEMORY_ENV_FILE`. Native capture and MCP check the host environment first, then the file, then `http://localhost:3111`. They discover only loopback URLs and use file credentials only for the matching local daemon. Set `AGENTMEMORY_CREDENTIAL_MODE=explicit` to skip local discovery. For remote servers, set the HTTPS URL and its matching `AGENTMEMORY_SECRET` explicitly in the host. Restart Harness after changing the URL.
+For a custom local port, set `AGENTMEMORY_URL` in `~/.agentmemory/.env` or the file selected by `AGENTMEMORY_ENV_FILE`. Native capture and MCP check the host environment first, then the file, then `http://localhost:3111`. They discover only loopback URLs. Set `AGENTMEMORY_CREDENTIAL_MODE=explicit` to skip local discovery.
+
+A nondefault URL discovered from a file uses the credential paired with it in that file. If the file has no secret, `http://127.0.0.1:<port>` can use `~/.agentmemory/secret` when the port matches a running Compose daemon registered in `~/.agentmemory/engine-state.json`. To use a host credential on a custom port, explicitly set the URL in the host. For remote servers, set the HTTPS URL and its matching `AGENTMEMORY_SECRET` explicitly in the host.
+
+End active sessions before switching daemons, then restart Harness. New captures and recovery copies stay in a queue for the original URL, including scheme, host, port and base path. With that URL selected, run `agentmemory capture` to inspect the queue or `agentmemory capture --drain` to retry pending captures. Harness leaves older shared queues untouched because they lack the original endpoint. Verify the intended backend before draining an older queue.
 
 Ask the agent to save a distinct test fact and recall it in a new session. With hooks enabled, also confirm the session and prompt appear in the AgentMemory viewer; successful MCP calls alone do not verify automatic capture.
