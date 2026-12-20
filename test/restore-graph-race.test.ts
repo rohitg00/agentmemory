@@ -4,7 +4,7 @@ import { registerExportImportFunction } from "../src/functions/export-import.js"
 import { pendingGraphCleanup, persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
 import { observationVersion } from "../src/functions/remember.js";
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
-import { pinGraphState } from "../src/state/graph-generation.js";
+import { pinGraphState, replaceGraphGeneration } from "../src/state/graph-generation.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import type { StateKV } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
@@ -16,7 +16,45 @@ vi.mock("node:child_process", async importOriginal => ({
     cb(null, { stdout: archive(), stderr: "" }),
 }));
 
-it.each(["merge", "snapshot"])("keeps a queued %s restore from repopulating a reset graph", async kind => {
+it.each(["merge", "skip", "replace", "snapshot"])(
+  "applies a queued %s restore to the graph published by a preceding replace", async kind => {
+    const sdk = mockSdk({ looseTrigger: true });
+    const kv = mockKV() as unknown as StateKV;
+    registerSnapshotFunction(sdk as never, kv, "unused");
+    registerExportImportFunction(sdk as never, kv);
+    const createdAt = "2026-03-01T00:00:00Z";
+    const data = (id: string) => ({
+      version: "0.3.0", exportedAt: createdAt, sessions: [{ id, observationCount: 1 }],
+      observations: { [id]: [{ id, sessionId: id }] }, memories: [], summaries: [],
+      graphNodes: [{ id, name: id, type: "concept", properties: {}, sourceObservationIds: [id], createdAt }],
+    });
+    const set = kv.set.bind(kv);
+    let queued: Promise<unknown> | undefined;
+    kv.set = async (scope, id, value) => {
+      const result = await set(scope, id, value);
+      // Queue after the shared observation write but before the first graph is published.
+      if (scope === KV.observations("first") && id === "first" && !queued) {
+        if (kind === "snapshot") {
+          archive.mockReturnValueOnce(JSON.stringify(data("second")));
+          queued = sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+        } else {
+          queued = sdk.trigger("mem::import", { strategy: kind, exportData: data("second") });
+        }
+      }
+      return result;
+    };
+    const first = await sdk.trigger("mem::import", { strategy: "replace", exportData: data("first") });
+    expect(first).toMatchObject({ success: true });
+    expect(await queued).toMatchObject({ success: true });
+    const active = await pinGraphState(kv);
+    expect(await kv.get(KV.observations("second"), "second")).toMatchObject({ sessionId: "second" });
+    expect(await active.get(KV.graphNodes, "second")).toMatchObject({ sourceObservationIds: ["second"] });
+    expect(!!await active.get(KV.graphNodes, "first")).toBe(kind !== "replace");
+    expect(!!await kv.get(KV.observations("first"), "first")).toBe(kind !== "replace");
+  },
+);
+
+it.each(["merge", "snapshot", "replace"])("keeps a queued %s restore from repopulating a reset graph", async kind => {
   const sdk = mockSdk({ looseTrigger: true });
   const kv = mockKV() as unknown as StateKV;
   registerGraphFunction(sdk as never, kv, {} as never);
@@ -31,19 +69,21 @@ it.each(["merge", "snapshot"])("keeps a queued %s restore from repopulating a re
       archive.mockReturnValueOnce(JSON.stringify(data));
       return sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
     }
-    return sdk.trigger("mem::import", { strategy: "merge", exportData: data });
+    return sdk.trigger("mem::import", { strategy: kind, exportData: data });
   };
   let queued!: ReturnType<typeof restore>;
   await withKeyedLock("restore:ownership", async () => {
     queued = restore();
     await sdk.trigger("mem::graph-reset", {});
+    // A later replacement must not hide the intervening reset.
+    if (kind === "replace") await replaceGraphGeneration(kv, async () => {});
   });
   await queued;
   const active = await pinGraphState(kv);
   expect(await active.get(KV.graphNodes, "queued")).toBeNull();
   // A new request after reset can still restore this same archive.
   expect(await restore()).toMatchObject({ success: true });
-  expect(await active.get(KV.graphNodes, "queued")).toBeTruthy();
+  expect(await (await pinGraphState(kv)).get(KV.graphNodes, "queued")).toBeTruthy();
 });
 
 it.each(["merge", "snapshot"])("protects missing evidence while an identical %s restore is deferred", async kind => {
