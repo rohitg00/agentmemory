@@ -228,6 +228,7 @@ export class IndexPersistence {
   private logSuppressed = false;
   private pendingLogUnknown = false;
   private offlineHistory?: Promise<boolean>;
+  private readonly failedOfflineRemovals = new Set<string>();
   private pendingReplay?: PendingVectorRow[];
   private pendingLogError: string | null = null;
   private earlySaveQueued = false;
@@ -270,7 +271,6 @@ export class IndexPersistence {
   }
 
   save(): Promise<void> {
-    if (!this.vector) return this.flushPendingLog();
     this.clearTimer();
     if (this.queued) return this.queued;
     if (this.running) {
@@ -321,7 +321,10 @@ export class IndexPersistence {
     void this.enqueueLog(id, async () => {
       if (!await this.offlineHistory) return;
       await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, id, { q: this.nextSeq(), id, t: 1 });
+      this.failedOfflineRemovals.delete(id);
+      if (!this.failedOfflineRemovals.size) this.pendingLogError = null;
     }).catch((err) => {
+      this.failedOfflineRemovals.add(id);
       this.pendingLogError = errorMessage(err);
       this.logFailure(err);
     });
@@ -446,14 +449,15 @@ export class IndexPersistence {
     const since = forceFull || loaded.state === "none" || shortfall || !Number.isFinite(Date.parse(loaded.savedAt ?? "")) ? null : loaded.savedAt;
     // Read the pending log once. Remove forgotten IDs before validating the
     // checkpoint width or exposing its entries to concurrent searches.
-    if (loaded.vector?.size && !this.recoveryReady) {
+    if (!this.recoveryReady) {
       try {
         this.pendingReplay = await this.readPendingLog();
         for (const row of this.pendingReplay) {
-          if (row.t === 1) loaded.vector.remove(row.id!);
+          if (row.t === 1) loaded.vector?.remove(row.id!);
         }
       } catch (err) {
         loaded.vector = null;
+        this.pendingLogError = errorMessage(err);
         this.pauseRecovery(err);
         return undefined;
       }
@@ -725,7 +729,14 @@ export class IndexPersistence {
 
   private async runSave(): Promise<void> {
     const vector = this.vector;
-    if (!vector || this.isRecoveryPaused()) return;
+    if (!vector) {
+      await this.flushPendingLog();
+      // Retry each failed ID once per flush, including the final shutdown save.
+      if (!this.failedOfflineRemovals.size) return;
+      for (const id of this.failedOfflineRemovals) this.removeWhileDisabled(id);
+      return this.flushPendingLog();
+    }
+    if (this.isRecoveryPaused()) return;
     if (!vector.pendingChanges && !this.needsRecoveryCheckpoint()) return;
     const hasVectorChanges = vector.pendingChanges > 0;
     const epoch = this.dirtyEpoch;

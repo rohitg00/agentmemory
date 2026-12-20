@@ -199,6 +199,50 @@ describe("embedding width discovery", () => {
     expect(await kv.list(KV.vectorPendingLog)).toEqual([]);
   });
 
+  it.each([1, 2])("retries an offline deletion once per save after %i failed writes", async (failures) => {
+    const store = mockKV();
+    await store.set(KV.vectorPendingLog, "mem_pending", { q: 1, id: "mem_pending", e: "AAAAAA==" });
+    let attempts = 0;
+    const kv = {
+      ...store, listKeys: async () => [],
+      set: async (scope: string, id: string, value: unknown) => {
+        if (id === "mem_pending" && ++attempts <= failures) throw new Error("write unavailable");
+        return store.set(scope, id, value);
+      },
+    };
+    const offline = new IndexPersistence(kv as never, null);
+    offline.removeWhileDisabled("mem_pending");
+    await offline.save();
+    expect(attempts).toBe(2);
+    if (failures === 2) expect(offline.status().pendingLogError).toContain("write unavailable");
+    offline.stop();
+    await offline.save();
+    expect(attempts).toBe(failures + 1);
+    expect(offline.status().pendingLogError).toBeNull();
+    expect(await kv.get(KV.vectorPendingLog, "mem_pending")).toMatchObject({ t: 1 });
+  });
+
+  it("pauses on an unreadable pending-only log and recovers the add at restart", async () => {
+    const kv = { ...mockKV(), listGroups: async () => [] };
+    await kv.set(KV.vectorPendingLog, "mem_pending", { q: 1, id: "mem_pending", e: "AAAAAA==" });
+    const list = vi.spyOn(kv, "list").mockRejectedValueOnce(new Error("read unavailable"));
+    const boot = async () => {
+      const vector = new VectorIndex();
+      const persistence = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+      active.push(persistence);
+      await persistence.prepareBackfill(await persistence.load());
+      await persistence.replayPendingLog(1);
+      return { persistence, vector };
+    };
+    const first = await boot();
+    expect(first.persistence.isRecoveryPaused()).toBe(true);
+    expect(first.persistence.status().pendingLogError).toContain("read unavailable");
+    await first.persistence.save();
+    expect(await kv.get(KV.vectorPendingLog, "mem_pending")).toMatchObject({ e: "AAAAAA==" });
+    expect((await boot()).vector.has("mem_pending")).toBe(true);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["openai", "openrouter"])("keeps the %s guard pinned after discovery", async (name) => {
     vi.stubEnv("EMBEDDING_PROVIDER", name);
     const endpoint = mockEndpoint(1024);
