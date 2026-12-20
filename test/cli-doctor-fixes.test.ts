@@ -339,13 +339,23 @@ describe("doctor v2 diagnostic catalog", () => {
     expect((await statusOf({ state: "no-claude" })).ok).toBe(true);
     expect((await statusOf({ state: "off" })).detail).toContain("connect claude-code --with-hooks");
     expect(await statusOf({ state: "ok", from: "/opt/a" })).toEqual({ ok: true, detail: "from /opt/a" });
-    expect(await statusOf({ state: "missing", from: "/opt/a" })).toEqual({ ok: false, detail: "their files are gone from /opt/a" });
-    expect(await statusOf({ state: "doubled", from: ["/opt/a", "/opt/b"], plugin: false })).toEqual({
+    expect(await statusOf({ state: "missing", from: ["/opt/a"] })).toEqual({ ok: false, detail: "their files are gone from /opt/a" });
+    expect(await statusOf({ state: "doubled", from: ["/opt/a", "/opt/b"] })).toEqual({
       ok: false,
-      detail: "every hook runs 2 times, from /opt/a and /opt/b",
+      detail: "hooks run more than once, from /opt/a and /opt/b",
     });
-    const withPlugin = await statusOf({ state: "doubled", from: ["the plugin", "/opt/b"], plugin: true });
-    expect(withPlugin.manualFix).toContain("settings.json");
+    expect(await statusOf({ state: "disabled" })).toMatchObject({ ok: true, detail: expect.stringContaining("disableAllHooks") });
+    expect(await statusOf({ state: "unreadable", reason: "settings.json is not valid JSON" })).toMatchObject({ ok: false, manualFix: "settings.json is not valid JSON" });
+    expect(await statusOf({ state: "plugin-missing", plugin: "agentmemory@agentmemory" })).toMatchObject({
+      ok: false,
+      manualFix: expect.stringContaining("/plugin install agentmemory@agentmemory"),
+    });
+  });
+
+  it("claude-code-hooks prints a command that runs this release", async () => {
+    const off = buildDiagnostics(stubEffects({ claudeHooks: () => ({ state: "off" }) })).find((d) => d.id === "claude-code-hooks")!;
+    const { detail } = await off.check({ ...stubCtx(), command: "npx -y @agentmemory/agentmemory@latest" });
+    expect(detail).toContain("npx -y @agentmemory/agentmemory@latest connect claude-code --with-hooks");
   });
 
   it("stale-pidfile passes when no pidfile exists", async () => {

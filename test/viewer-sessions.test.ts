@@ -16,8 +16,9 @@ function load<T extends Record<string, unknown>>(names: string[], globals: Recor
 
 type Row = Record<string, unknown>;
 const NAMES = [
-  "truncate", "sessionId", "shortSessionId", "summaryText", "stripPastedBanner", "sessionPreview", "sessionTitle", "sessionProject",
+  "truncate", "sessionId", "shortSessionId", "summaryText", "stripPastedBanner", "sessionPreview", "currentSummary", "sessionTitle", "sessionProject",
   "sessionDisplayName", "sessionFullName", "sessionSubtitle", "sessionWentQuiet", "sessionRunning", "sessionStatusBadge", "isEmptySession",
+  "promptDetailHtml",
 ];
 const fns = load<Record<string, (s: Row) => unknown>>(NAMES, { esc: String, timeAgo: () => "5d ago" });
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
@@ -29,6 +30,12 @@ describe("session names in the viewer", () => {
     expect(fns.sessionTitle({ ...row, summary: { title: "Cart fixed" } })).toBe("Cart fixed");
     expect(fns.sessionTitle({ ...row, titleAt: undefined, summary: { title: "Cart fixed" } })).toBe("fix the cart");
     expect(fns.sessionTitle({ ...row, title: undefined })).toBe("Edited cart.ts");
+    const summary = { title: "Cart fixed", createdAt: ago(10) };
+    expect(fns.sessionTitle({ ...row, summary, forgottenAt: ago(5) })).toBe("fix the cart");
+    expect(fns.sessionTitle({ ...row, summary, forgottenAt: ago(15) })).toBe("Cart fixed");
+    const onlyPromptGone = { id: "s1", project: "shop", summary };
+    expect(fns.sessionSubtitle({ ...onlyPromptGone, forgottenAt: ago(5) })).toBe("");
+    expect(fns.sessionPreview({ ...onlyPromptGone, forgottenAt: ago(15) })).toBe("Cart fixed");
     expect(fns.sessionFullName(row)).toBe("fix the cart · shop");
     expect(fns.sessionFullName({ id: "s1", project: "shop", firstPrompt: "status?" })).toBe("shop");
   });
@@ -38,6 +45,10 @@ describe("session names in the viewer", () => {
     expect(fns.sessionSubtitle({ title: "fix the cart total in the shop…", firstPrompt: "fix the cart total in the shop and add tax" })).toBe("");
     expect(fns.sessionSubtitle({ project: "shop", firstPrompt: "status?" })).toBe("status?");
     expect(fns.sessionSubtitle({ project: "shop" })).toBe("");
+    const inPanel = (session: Row) => String((fns.promptDetailHtml as (s: Row, className: string) => unknown)(session, "ses-prompt"));
+    expect(inPanel({ title: "fix the cart", firstPrompt: "fix the\n cart" })).toBe("");
+    expect(inPanel({ title: "fix the cart", firstPrompt: "fix the cart and add tax" })).toContain("and add tax");
+    expect(inPanel({ title: "fix the cart", firstPrompt: "[Image #1] fix the cart" })).toMatch(/^<details.*\[Image #1\] fix the cart/);
   });
 
   it("hides runs that recorded nothing, but not one that may still be running", () => {

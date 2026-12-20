@@ -26,7 +26,7 @@ import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
-import { givenTitle, nextFirstPrompt, titleFromPrompt } from "./session-title.js";
+import { givenTitle, isRenamedSince, takeFromPrompt } from "./session-title.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -459,15 +459,16 @@ export function registerObserveFunction(
             updates.push({ type: "set", path: "status", value: "active" });
             updates.push({ type: "remove", path: "endedAt" });
           }
-          if (agentTitle) {
-            updates.push({ type: "set", path: "title", value: agentTitle }, { type: "remove", path: "titleAt" });
+          if (agentTitle && !isRenamedSince(session, raw.timestamp)) {
+            updates.push(
+              { type: "set", path: "title", value: agentTitle },
+              { type: "set", path: "agentTitleAt", value: raw.timestamp },
+              { type: "remove", path: "titleAt" },
+            );
           } else if (submittedPrompt) {
-            const named = titleFromPrompt(session, submittedPrompt, raw.timestamp);
-            if (named) {
-              updates.push({ type: "set", path: "title", value: named.title }, { type: "set", path: "titleAt", value: named.titleAt });
+            for (const [path, value] of Object.entries(takeFromPrompt(session, submittedPrompt, raw.timestamp))) {
+              updates.push({ type: "set", path, value });
             }
-            const firstPrompt = nextFirstPrompt(session.firstPrompt, submittedPrompt);
-            if (firstPrompt) updates.push({ type: "set", path: "firstPrompt", value: firstPrompt });
           }
           await kv.update(KV.sessions, payload.sessionId, updates);
         } else if (
@@ -484,8 +485,6 @@ export function registerObserveFunction(
           // the observation payload — but only when project + cwd are
           // present (HookPayload contract). Older test payloads without
           // those fields keep their original no-op behaviour.
-          const firstPrompt = submittedPrompt ? nextFirstPrompt(undefined, submittedPrompt) : undefined;
-          const named = submittedPrompt ? titleFromPrompt({}, submittedPrompt, raw.timestamp) : null;
           const ts = new Date().toISOString();
           const startedAt = payload.timestamp ?? ts;
           await kv.set(KV.sessions, payload.sessionId, {
@@ -497,8 +496,8 @@ export function registerObserveFunction(
             status: "active",
             observationCount: 1,
             ...(inheritedAgentId ? { agentId: inheritedAgentId } : {}),
-            ...(agentTitle ? { title: agentTitle } : named),
-            ...(firstPrompt ? { firstPrompt } : {}),
+            ...(agentTitle ? { title: agentTitle, agentTitleAt: raw.timestamp } : {}),
+            ...(submittedPrompt ? takeFromPrompt({}, submittedPrompt, raw.timestamp) : {}),
           });
           await addSessionToProjectIndex(kv, payload.project, {
             id: payload.sessionId,

@@ -2372,6 +2372,9 @@
     var EVENT_LOG_MAX = 500;
     var eventLog = [];
     var eventSeq = 0;
+    var connectedSeq = 0;
+    // The last live event of each session that says all about it. The log can drop it while a list is still on its way.
+    var sessionNews = {};
 
     function esc(s) {
       if (!s) return '';
@@ -2473,11 +2476,17 @@
       var head = Math.max(2, max - tail - 1);
       return id.slice(0, head) + '…' + id.slice(-tail);
     }
+    // The summary of a session, unless somebody has forgotten a part of the session since. An older one can still tell it.
+    function currentSummary(s) {
+      var written = s.summary && typeof s.summary === 'object' ? Date.parse(s.summary.createdAt) : Infinity;
+      return s.forgottenAt && !(written > Date.parse(s.forgottenAt)) ? '' : s.summary;
+    }
     // What a session is about: the agent's own title, the LLM summary, the prompt or the files it edited.
     // The server sends it with every list. A live update carries only what is stored, so the order is the same here.
     function sessionTitle(s) {
-      var summary = s.summary && typeof s.summary === 'object' ? s.summary.title : '';
-      var title = s.title && !s.titleAt ? s.title : summary || s.title || s.fallbackTitle;
+      var summary = currentSummary(s);
+      var summarized = summary && typeof summary === 'object' ? summary.title : '';
+      var title = s.title && !s.titleAt ? s.title : summarized || s.title || s.fallbackTitle;
       return truncate(String(title || '').replace(/\s+/g, ' ').trim(), 80);
     }
     function sessionProject(s) {
@@ -2501,7 +2510,7 @@
 
     function sessionPreview(s) {
       var prompt = String(s.firstPrompt || '').replace(/\s+/g, ' ').trim();
-      var summary = String(summaryText(s.summary)).replace(/\s+/g, ' ').trim();
+      var summary = String(summaryText(currentSummary(s))).replace(/\s+/g, ' ').trim();
       var text = prompt.replace(/^(?:\[Image #\d+\]\s*)+/i, '');
       if (/^<task-notification(?:\s|>)/i.test(text)) {
         var detail = text.match(/<summary>(.*?)(?:<\/summary>|$)/i);
@@ -2554,10 +2563,12 @@
     }
 
     function promptDetailHtml(session, className, label = 'Saved prompt excerpt') {
-      var raw = String(session.firstPrompt || summaryText(session.summary));
+      var raw = String(session.firstPrompt || summaryText(currentSummary(session)));
       var wrapped = session.firstPrompt && /^\s*(?:\[Image #\d+\]|<(?:task-notification|pasted_content)(?:\s|>))/i.test(raw);
       var text = wrapped ? truncate(sessionPreview(session), 600) : raw;
-      return '<div class="' + className + '">' + esc(text) + '</div>' +
+      // The heading above already says a short prompt in full.
+      var repeats = text.replace(/\s+/g, ' ').trim() === sessionTitle(session);
+      return (repeats ? '' : '<div class="' + className + '">' + esc(text) + '</div>') +
         (wrapped ? '<details class="original-prompt"><summary>' + esc(label) + '</summary><pre class="obs-code">' + esc(raw) + '</pre></details>' : '');
     }
 
@@ -3109,6 +3120,9 @@
           var result;
           if (kind === 'crystal') {
             result = await apiGet('crystals?limit=' + state.crystals.limit);
+          } else if (kind === 'session') {
+            result = await fetchSessions(spec.path);
+            if (result) seqAtStart = result.since;
           } else if (spec.allPages) {
             result = await loadAllPages(spec, apiGet);
           } else {
@@ -3136,7 +3150,8 @@
             if ((result[spec.key] || []).length < 100) state.audit.exhausted['|||'] = true;
             seedFeedFromAudit();
           }
-          replayEventsSince(seqAtStart, kind);
+          if (kind === 'session') applySessionNews(seqAtStart);
+          else replayEventsSince(seqAtStart, kind);
           store.loaded[kind] = true;
           if (kind === 'action') state.actions.loadError = false;
         } catch {
@@ -6969,11 +6984,31 @@
       return p + (extra || '');
     }
 
-    function mergeSessionRows(rows) {
+    // Asks for a list of sessions. Live events with a higher number than its "since" are newer than its rows.
+    // Some events are missed while the connection is lost, so a list from before that is asked for again.
+    async function fetchSessions(path) {
+      var since = eventSeq;
+      var res = await apiGet(path);
+      if (since < connectedSeq) return fetchSessions(path);
+      return res && Object.assign(res, { since: since });
+    }
+
+    // Applies what came since a list was asked for, so that an old row cannot bring back what was forgotten or deleted.
+    function applySessionNews(since) {
+      Object.keys(sessionNews).forEach(function(id) {
+        var news = sessionNews[id];
+        if (news.deletedSeq > since) delete store.entities.session[id];
+        if (news.entry.seq > since) reduceLiveEvent(store, news.entry.type, news.entry.data);
+      });
+    }
+
+    // A row in a list is whole, with the LLM summary.
+    function mergeSessionRows(rows, since) {
       (rows || []).forEach(function(row) {
         var id = sessionKey(row);
-        if (id) store.entities.session[id] = Object.assign({}, store.entities.session[id] || {}, row);
+        if (id) store.entities.session[id] = row;
       });
+      applySessionNews(since);
     }
 
     async function applySessionFilters() {
@@ -6986,13 +7021,13 @@
       var path = sessionQueryPath();
       s.query = { path: path, loading: true, failed: false, nextCursor: null };
       renderSessions();
-      var res = await apiGet(path);
+      var res = await fetchSessions(path);
       if (!s.query || s.query.path !== path) return;
       s.query.loading = false;
       if (!res) {
         s.query.failed = true;
       } else {
-        mergeSessionRows(res.sessions);
+        mergeSessionRows(res.sessions, res.since);
         s.query.nextCursor = res.nextCursor || null;
       }
       renderSessions();
@@ -7027,10 +7062,10 @@
       if (!cursor || s.loadingMore) return;
       s.loadingMore = true;
       renderTab(state.activeTab);
-      var res = await apiGet(q ? q.path + '&cursor=' + encodeURIComponent(cursor) : 'sessions?limit=100&cursor=' + encodeURIComponent(cursor));
+      var res = await fetchSessions(q ? q.path + '&cursor=' + encodeURIComponent(cursor) : 'sessions?limit=100&cursor=' + encodeURIComponent(cursor));
       s.loadingMore = false;
       if (res) {
-        mergeSessionRows(res.sessions);
+        mergeSessionRows(res.sessions, res.since);
         if (q && s.query === q) q.nextCursor = res.nextCursor || null;
         else if (!q) s.nextCursor = res.nextCursor || null;
       }
@@ -7311,10 +7346,11 @@
     async function lookupSession(id) {
       if (sessionLookups[id]) return;
       sessionLookups[id] = 'loading';
-      var res = await apiGet('sessions?limit=20&q=' + encodeURIComponent(id));
+      var res = await fetchSessions('sessions?limit=20&q=' + encodeURIComponent(id));
       var hit = res && (res.sessions || []).find(function(r) { return sessionKey(r) === id; });
-      if (hit) mergeSessionRows([hit]);
-      sessionLookups[id] = hit ? 'found' : 'missing';
+      if (hit) mergeSessionRows([hit], res.since);
+      // A live event can have deleted it by now. If its row goes later, also with a reload, it is looked up again.
+      sessionLookups[id] = store.entities.session[id] ? '' : 'missing';
       if (state.activeTab === 'sessions') renderSessions();
     }
 
@@ -9669,6 +9705,8 @@
         var firstConnect = !wsHasConnected;
         wsHasConnected = true;
         wsOpenedAt = Date.now();
+        // A number of its own, so that a list from before is older even when no event came in between.
+        connectedSeq = ++eventSeq;
         setConnection('live');
         updateFooter();
         await resyncAfterConnect(firstConnect);
@@ -9771,9 +9809,10 @@
 
     var LIVE_BUFFER_MAX = 200;
     async function loadRecentObservations() {
-      var sessionResult = await apiGet('sessions?limit=' + ACTIVITY_SESSIONS);
-      var sessions = sortByTimeDesc((sessionResult && sessionResult.sessions) || [], ['startedAt']).filter(function(x) { return sessionId(x); }).slice(0, ACTIVITY_SESSIONS);
-      mergeSessionRows(sessions);
+      var sessionResult = await fetchSessions('sessions?limit=' + ACTIVITY_SESSIONS);
+      if (!sessionResult) return;
+      var sessions = sortByTimeDesc(sessionResult.sessions || [], ['startedAt']).filter(function(x) { return sessionId(x); }).slice(0, ACTIVITY_SESSIONS);
+      mergeSessionRows(sessions, sessionResult.since);
       // Historical observations only update a loaded Activity view or an open session.
       if (!state.activity.loaded) {
         var detail = state.sessions.detail;
@@ -9817,7 +9856,14 @@
         delete bucket[id];
         return true;
       }
-      bucket[id] = Object.assign({}, bucket[id] || {}, row);
+      var old = bucket[id] || {};
+      if (kind === 'session') {
+        // This is all that the session stores, so a field that is missing in it is gone, like a forgotten name.
+        // The LLM summary is stored elsewhere and stays. The row can have the agent's first title in its place.
+        bucket[id] = Object.assign({}, row, old.summary && typeof old.summary === 'object' ? { summary: old.summary } : {});
+        return true;
+      }
+      bucket[id] = Object.assign({}, old, row);
       return true;
     }
 
@@ -9952,6 +9998,12 @@
       var entry = { seq: ++eventSeq, type: type, kind: dot > 0 ? type.slice(0, dot) : type, data: data };
       eventLog.push(entry);
       if (eventLog.length > EVENT_LOG_MAX) eventLog.shift();
+      if (type === 'session.updated' || type === 'session.deleted') {
+        var sid = data && (data.sessionId || sessionKey(data.session));
+        // An import can delete a session and write it again. The summary it had is gone then.
+        var deletedSeq = type === 'session.deleted' ? entry.seq : (sessionNews[sid] || { deletedSeq: 0 }).deletedSeq;
+        if (sid) sessionNews[sid] = { entry: entry, deletedSeq: deletedSeq };
+      }
       return entry;
     }
 
@@ -10746,7 +10798,7 @@
     }
 
     function replayMatches(session, query) {
-      return !query || [sessionId(session), session.project, session.agentId, sessionTitle(session), session.firstPrompt, summaryText(session.summary)].some(function(value) {
+      return !query || [sessionId(session), session.project, session.agentId, sessionTitle(session), session.firstPrompt, summaryText(currentSummary(session))].some(function(value) {
         return String(value || '').toLowerCase().includes(query);
       });
     }

@@ -250,7 +250,7 @@ function installCodexHooks(opts: ConnectOptions): ConnectResult {
   const hooksRead = tryReadJsonForUpdate<HookManifest>(CODEX_HOOKS);
   if (!hooksRead.ok) return { kind: "skipped", reason: hooksRead.reason };
   const existing = hooksRead.value;
-  const merged = buildMergedHooks(existing, pluginRoot);
+  const merged = { ...existing, ...buildMergedHooks(existing, pluginRoot) };
 
   if (opts.dryRun) {
     p.log.info(

@@ -177,6 +177,21 @@ describe("viewer live event reducer", () => {
     expect(s.entities.session.a).toBeUndefined();
   });
 
+  it("takes a forgotten name off the screen, and keeps the LLM summary that only a list carries", () => {
+    const reduce = reducer();
+    const s = emptyStore();
+    const named = { id: "a", title: "call Ada", titleAt: "t", fallbackTitle: "Edited ada.ts", firstPrompt: "call Ada", firstPromptAt: "t", endedAt: "t" };
+    s.entities.session.a = { ...named, summary: { title: "Cart fixed" } };
+    reduce(s, "session.updated", { session: { id: "a", status: "active" } });
+    expect(s.entities.session.a).toEqual({ id: "a", status: "active", summary: { title: "Cart fixed" } });
+    // An agent can send a title at the start of the session, which is stored as its summary.
+    reduce(s, "session.updated", { session: { id: "a", status: "active", summary: "call Ada" } });
+    expect(s.entities.session.a).toEqual({ id: "a", status: "active", summary: { title: "Cart fixed" } });
+    s.entities.session.b = { ...named, id: "b", summary: "call Ada" };
+    reduce(s, "session.updated", { session: { id: "b", title: "add tests", titleAt: "t2" } });
+    expect(s.entities.session.b).toEqual({ id: "b", title: "add tests", titleAt: "t2" });
+  });
+
   it("takes counts, health and graph stats straight from the events", () => {
     const reduce = reducer();
     const s = emptyStore();

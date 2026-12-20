@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { globalInstallVersion, outdatedGlobalInstall } from "../src/cli/global-install.js";
+import { globalInstallVersion, hasAgentmemoryCommand, outdatedGlobalInstall, runProgram, whichBinary } from "../src/cli/global-install.js";
 
 describe("global install", () => {
   let root: string;
@@ -45,5 +45,34 @@ describe("global install", () => {
     for (const current of ["0.9.37", "0.9.38-rc.1", "0.9.38-rc.2"]) expect(outdatedGlobalInstall(current, path("prefix/bin"))).toBeUndefined();
     install("prefix/lib/node_modules", "0.9.38");
     expect(outdatedGlobalInstall("0.9.38-rc.2", path("prefix/bin"))).toBeUndefined();
+  });
+});
+
+describe("the agentmemory command", () => {
+  it("counts from any package manager, but not from npx or a project", () => {
+    const root = mkdtempSync(join(tmpdir(), "am-command-"));
+    const bin = (...folders: string[]) => {
+      const dir = join(root, ...folders);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, process.platform === "win32" ? "agentmemory.cmd" : "agentmemory"), "");
+      return dir;
+    };
+    expect(hasAgentmemoryCommand([root, bin("_npx", "0a1b", "node_modules", ".bin")].join(delimiter))).toBe(false);
+    expect(hasAgentmemoryCommand([root, bin(".bun", "bin")].join(delimiter))).toBe(true);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("programs the CLI starts", () => {
+  // npm is a .cmd file on Windows. Started like any other program it fails there with EINVAL.
+  it("start on this system, also npm", () => {
+    for (const name of ["node", "npm"]) {
+      const result = runProgram(whichBinary(name)!, ["--version"], { encoding: "utf-8" });
+      expect(result).toMatchObject({ status: 0, stdout: expect.stringMatching(/^v?\d+\.\d+\.\d+/) });
+    }
+  });
+
+  it("are null when they are not on PATH", () => {
+    expect(whichBinary("no-such-program-for-agentmemory")).toBeNull();
   });
 });

@@ -50,6 +50,7 @@ import {
   unindexMemory,
 } from "./search.js";
 import { lessonLockKey, resetLessonIndex } from "./lessons.js";
+import { nameSession } from "./session-title.js";
 import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 
@@ -466,6 +467,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         };
       }
 
+      const writtenSessions: string[] = [];
       const stats = {
         sessions: 0,
         observations: 0,
@@ -660,6 +662,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
           }
           await kv.set(KV.sessions, session.id, session);
+          writtenSessions.push(session.id);
           stats.sessions++;
           await addSessionToProjectIndex(kv, session.project, {
             id: session.id,
@@ -697,6 +700,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       try {
         const preflightError = await writeSessions();
         if (preflightError) return preflightError;
+        // Sessions from an older version have no title, and the naming at start runs only once per store.
+        // A session that "skip" left as it was keeps its row unchanged.
+        await runChunked(writtenSessions, async (id) => {
+          await nameSession(kv, id);
+        });
 
         await runChunked(importData.memories, memory =>
           withKeyedLock(`mem:memory:${memory.id}`, async () => {

@@ -312,13 +312,16 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           (await kv.get<ObservationRef>(KV.observations(sessionId), obsId));
         if (!obs) return false;
         // First, because nothing links the session's text to this observation once it is gone. A whole session goes anyway.
-        const putBack = known ? undefined : await forgetInSession(kv, sessionId, obsId);
+        const sessionText = known ? undefined : await forgetInSession(kv, sessionId, obsId);
         try {
+          await sessionText?.remove();
           await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
           await kv.delete(KV.observations(sessionId), obsId);
         } catch (err) {
-          await putBack?.().catch(() => {});
-          throw err;
+          // An error can also mean that the write was made and only its reply got lost. The text returns only with a row that is still there.
+          const row = await kv.get(KV.observations(sessionId), obsId).catch(() => undefined);
+          if (row) await sessionText?.putBack().catch(() => {});
+          if (row !== null) throw err;
         }
         deletedObservationIds.push(obsId);
         getSearchIndex().remove(obsId);

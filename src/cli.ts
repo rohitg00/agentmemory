@@ -87,11 +87,11 @@ import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from
 import { processStatIsRunning } from "./cli/process-state.js";
 import { classifyComposeProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
-import { outdatedGlobalInstall } from "./cli/global-install.js";
+import { hasAgentmemoryCommand, isOlder, outdatedGlobalInstall, runProgram, whichBinary } from "./cli/global-install.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
-import { runOnboarding } from "./cli/onboarding.js";
+import { runOnboarding, shouldSkipInteractiveOnboarding } from "./cli/onboarding.js";
 import { setBootVerbose } from "./logger.js";
-import { getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
+import { envFilePath, getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
 import { III_PINNED_VERSION, VERSION } from "./version.js";
 import { getAllTools, ESSENTIAL_TOOLS } from "./mcp/tools-registry.js";
 import { knownAgents } from "./cli/connect/index.js";
@@ -530,23 +530,6 @@ function warnDataDirResolution(): void {
   }
 }
 
-function whichBinary(name: string): string | null {
-  const cmd = IS_WINDOWS ? "where" : "which";
-  try {
-    const out = execFileSync(cmd, [name], {
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const first = out
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0);
-    return first ?? null;
-  } catch {
-    return null;
-  }
-}
-
 // Private install location agentmemory manages itself. Sits under the
 // agentmemory state dir (~/.agentmemory/bin) so the pinned engine stays
 // isolated from a user-managed iii on PATH or in ~/.local/bin. A
@@ -944,11 +927,15 @@ function cliInvocation(): string {
 // version keep running it.
 async function maybeOfferGlobalInstall(): Promise<void> {
   if (!isInvokedViaNpx()) return;
-  if (!process.stdin.isTTY) return;
+  // With the output in a file, nobody would see the question that the start waits for.
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return;
   if (process.env["CI"]) return;
   const prefs = readPrefs();
   const outdated = outdatedGlobalInstall(VERSION);
-  const declined = outdated ? prefs.skipGlobalUpdate === VERSION : prefs.skipGlobalInstall || prefs.skipNpxHint;
+  // The command works already, with a copy that is as new as this one or newer.
+  if (!outdated && hasAgentmemoryCommand()) return;
+  const askedFor = prefs.skipGlobalUpdate;
+  const declined = outdated ? askedFor && !isOlder(askedFor, VERSION) : prefs.skipGlobalInstall || prefs.skipNpxHint;
   if (declined) return;
 
   const manual = `npm install -g @agentmemory/agentmemory@${VERSION}`;
@@ -962,8 +949,10 @@ async function maybeOfferGlobalInstall(): Promise<void> {
     // Treat Ctrl+C as "not now" rather than "never". Don't persist.
     return;
   }
+  // An update is asked about once per release, whatever the answer and however npm does.
+  if (outdated) writePrefs({ skipGlobalUpdate: VERSION });
   if (answer === false) {
-    writePrefs(outdated ? { skipGlobalUpdate: VERSION } : { skipGlobalInstall: true });
+    if (!outdated) writePrefs({ skipGlobalInstall: true });
     p.log.info(`Skipped. Use \`${DEFAULT_START_COMMAND}\` for every command, or run later: ${manual}`);
     return;
   }
@@ -978,18 +967,25 @@ async function maybeOfferGlobalInstall(): Promise<void> {
     ["install", "-g", `@agentmemory/agentmemory@${VERSION}`],
     { label: `Installing @agentmemory/agentmemory@${VERSION} globally` },
   );
-  if (ok) {
-    p.log.success(
-      outdated
-        ? `Updated the global agentmemory from ${outdated} to ${VERSION}.`
-        : "Installed globally. `agentmemory stop` etc. will now work in new shells.",
-    );
-    // Persist so we never re-prompt even if the user happens to npx
-    // again from a CI-less TTY.
-    writePrefs({ skipGlobalInstall: true });
-  } else {
+  if (!ok) {
     p.log.warn(`Global install failed. Try manually: ${manual}`);
+    return;
   }
+  // Persist so we never re-prompt even if the user happens to npx
+  // again from a CI-less TTY.
+  writePrefs({ skipGlobalInstall: true });
+  const stillFirst = outdatedGlobalInstall(VERSION);
+  if (stillFirst) {
+    p.log.warn(
+      `npm installed ${VERSION}, but \`agentmemory\` still runs ${stillFirst}: the folder of another npm comes first on your PATH. Remove that copy with that npm, or use \`${DEFAULT_START_COMMAND}\`.`,
+    );
+    return;
+  }
+  p.log.success(
+    outdated
+      ? `Updated the global agentmemory from ${outdated} to ${VERSION}.`
+      : "Installed globally. `agentmemory stop` etc. will now work in new shells.",
+  );
 }
 
 async function runIiiInstaller(): Promise<{ ok: boolean; binPath: string | null }> {
@@ -1286,7 +1282,7 @@ async function startIiiBin(iiiBin: string): Promise<boolean> {
     !["state", "http"].every((name) => existsSync(join(resolve(process.cwd(), workerBinDir), name))))) {
     throw new Error(`AGENTMEMORY_WORKER_BIN_DIR must contain executable state and http binaries: ${workerBinDir}`);
   }
-  const envPath = process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+  const envPath = envFilePath();
   const namespace = composeNamespace(getRestPort());
   const projectRoot = resolve(__dirname, "..");
   const ports = { restPort: getRestPort(), viewerPort: getConfiguredViewerPort(), enginePort: getEnginePort() };
@@ -1716,6 +1712,12 @@ async function main() {
 
   if (await reconcilePersistedComposeEngine()) {
     await startWorkerForEngineState();
+    if ((firstRun || IS_RESET) && !shouldSkipInteractiveOnboarding()) {
+      const target = recoveryTargetArgs();
+      p.log.warn(
+        `agentmemory was already running and keeps the settings it started with. To use the new ones, run \`${cliInvocation()} stop${target}\`, then \`${cliInvocation()}${target}\`.`,
+      );
+    }
     await maybeOfferGlobalInstall();
     printReadyHint();
     return;
@@ -2150,7 +2152,7 @@ function checksTitle(checks: DoctorCheck[]): string {
 // inline, and re-checks only the affected diagnostic.
 
 function doctorEnvPath(): string {
-  return process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+  return envFilePath();
 }
 
 function buildDoctorContext(): DoctorContext {
@@ -2163,6 +2165,7 @@ function buildDoctorContext(): DoctorContext {
     pinnedVersion: IIPINNED_VERSION,
     startCommand: recoveryStartCommand(),
     targetArgs: recoveryTargetArgs(),
+    command: cliInvocation(),
   };
 }
 
@@ -2372,10 +2375,14 @@ function buildDoctorEffects(): DoctorEffects {
     },
     claudeHooks,
     installClaudeHooks: async () => {
-      const result = installClaudeHooks({ dryRun: false, force: false, withHooks: true });
-      return result.kind === "skipped"
-        ? { ok: false, message: result.reason }
-        : { ok: true, message: "Claude Code runs one set of agentmemory hooks. Restart it to load them." };
+      try {
+        const result = installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+        return result.kind === "skipped"
+          ? { ok: false, message: result.reason }
+          : { ok: true, message: "Claude Code runs one set of agentmemory hooks. Restart it to load them." };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
     },
   };
 }
@@ -2556,7 +2563,7 @@ async function runDoctor() {
       skipped++;
       if (!autoFixHintShown) {
         autoFixHintShown = true;
-        p.log.info("Not prompting in a non-interactive shell. Run `agentmemory doctor --all` to apply the fixes.");
+        p.log.info(`Not prompting in a non-interactive shell. Run \`${cliInvocation()} doctor --all${recoveryTargetArgs()}\` to apply the fixes.`);
       }
       continue;
     }
@@ -2768,7 +2775,7 @@ function findEnvExample(): string | null {
 
 async function runInit() {
   p.intro("agentmemory init");
-  const target = join(homedir(), ".agentmemory", ".env");
+  const target = envFilePath();
   const template = findEnvExample();
   if (!template) {
     p.log.error(
@@ -2987,7 +2994,7 @@ function runCommand(
 ): boolean {
   const spinner = p.spinner();
   spinner.start(options.label);
-  const result = spawnSync(command, commandArgs, {
+  const result = runProgram(command, commandArgs, {
     cwd: options.cwd || process.cwd(),
     stdio: "pipe",
     encoding: "utf-8",

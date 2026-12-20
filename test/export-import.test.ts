@@ -32,6 +32,11 @@ function mockKV() {
       store.get(scope)!.set(key, data);
       return data;
     },
+    update: async (scope: string, key: string, ops: Array<{ path: string; value?: unknown }>): Promise<void> => {
+      const row = { ...(store.get(scope)?.get(key) as Record<string, unknown>) };
+      for (const { path, value } of ops) row[path] = value;
+      store.get(scope)?.set(key, row);
+    },
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
     },
@@ -217,6 +222,32 @@ describe("Export/Import Functions", () => {
 
     const allSessions = await kv.list("mem:sessions");
     expect(allSessions.length).toBe(2);
+  });
+
+  it.each(["merge", "skip", "replace"])("names the sessions of an older version with %s", async (strategy) => {
+    const prompt = (id: string, narrative: string, timestamp: string) =>
+      ({ ...testObs, id, sessionId: "old", timestamp, type: "conversation", title: "prompt_submit", facts: [], files: [], narrative }) as CompressedObservation;
+    const exportData = {
+      version: VERSION, exportedAt: "2026-02-02T00:00:00Z", memories: [], summaries: [],
+      sessions: [{ ...testSession, id: "old", firstPrompt: "status?" }, { ...testSession, id: "named", title: "Auth work" }],
+      observations: {
+        old: [prompt("p1", "status?", "2026-02-01T10:00:00Z"), prompt("p2", "fix the login redirect", "2026-02-01T10:01:00Z")],
+        named: [{ ...testObs, id: "e1", sessionId: "named" }],
+      },
+    };
+    expect(await sdk.trigger("mem::import", { exportData, strategy })).toMatchObject({ success: true, sessions: 2, observations: 3 });
+    expect(await kv.get("mem:sessions", "old")).toMatchObject({ title: "fix the login redirect", titleAt: "2026-02-01T10:01:00Z", firstPrompt: "status?" });
+    expect(await kv.get("mem:sessions", "named")).toEqual({ ...testSession, id: "named", title: "Auth work" });
+  });
+
+  it("does not name a session that skip leaves as it is", async () => {
+    const own = { ...testSession, id: "own", firstPrompt: "status?" };
+    const edit = { ...testObs, id: "e1", sessionId: "own", type: "file_edit", files: ["/src/cart.ts"] };
+    await kv.set("mem:sessions", "own", own);
+    await kv.set("mem:obs:own", "e1", edit);
+    const exportData = { version: VERSION, exportedAt: "2026-02-02T00:00:00Z", memories: [], summaries: [], sessions: [own], observations: { own: [edit] } };
+    expect(await sdk.trigger("mem::import", { exportData, strategy: "skip" })).toMatchObject({ success: true, sessions: 0 });
+    expect(await kv.get("mem:sessions", "own")).toEqual(own);
   });
 
   it("import adds imported records to the search index", async () => {

@@ -68,7 +68,7 @@ import { isValidEventId } from "../capture/event-id.js";
 import { getCaptureController, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
-import { givenTitle, sessionTitle } from "../functions/session-title.js";
+import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
@@ -1252,8 +1252,11 @@ export function registerApiTriggers(
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
           titleAt: title ? undefined : existing?.titleAt,
+          agentTitleAt: title ? undefined : existing?.agentTitleAt,
           fallbackTitle: existing?.fallbackTitle,
           firstPrompt: freshSession.firstPrompt ?? existing?.firstPrompt,
+          firstPromptAt: title ? undefined : existing?.firstPromptAt,
+          forgottenAt: existing?.forgottenAt,
           summary: freshSession.summary ?? existing?.summary,
           commitShas: existing?.commitShas ?? freshSession.commitShas,
         };
@@ -1616,11 +1619,15 @@ export function registerApiTriggers(
         );
         summaries.push(...results);
       }
-      const rows = filtered.map((s, i) => ({
-        ...s,
-        ...(summaries[i] ? { summary: summaries[i] } : {}),
-        title: sessionTitle(s, summaries[i]),
-      }));
+      const rows = filtered.map((s, i) => {
+        const summary = summaries[i];
+        return {
+          ...s,
+          // The viewer and the Rex palette name a session after its summary, so that title follows the same rules as the row's.
+          ...(summary ? { summary: { ...summary, title: summaryTitle(s, summary) ?? "" } } : {}),
+          title: sessionTitle(s, summary),
+        };
+      });
       return {
         status_code: 200,
         body: { sessions: rows, nextCursor, ...(facets ? { facets } : {}) },
