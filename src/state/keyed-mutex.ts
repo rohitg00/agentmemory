@@ -23,6 +23,11 @@ export function afterKeyedLock(key: string, fn: () => Promise<void>, taskKey?: s
 
 const locks = new Map<string, Promise<void>>();
 
+/** Reserve an idle key synchronously, without queueing behind an existing owner. */
+export function tryWithKeyedLock<T>(key: string, fn: () => Promise<T>): Promise<T> | undefined {
+  return locks.has(key) ? undefined : withKeyedLock(key, fn);
+}
+
 export function withKeyedLock<T>(
   key: string,
   fn: () => Promise<T>,

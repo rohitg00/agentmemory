@@ -9,8 +9,10 @@ import { withoutGraphRecovery } from "./graph-consistency.js";
 export interface GraphIngestionOptions {
   mode?: "merge" | "skip" | "lww";
   replace?: boolean;
-  /** Only for local extraction or verified cleanup, never an archive or peer record. */
+  /** Only for local extraction, never an archive or peer record. */
   localExtraction?: boolean;
+  /** Existing rows trimmed under graph:persist, including legacy lists longer than 32 IDs. */
+  localCleanup?: boolean;
 }
 
 const TOP_N = 500;
@@ -146,7 +148,7 @@ export async function persistGraphRecords(
           }
           // Preserve proof only from an identical row already held locally.
           const row = old && mode === "merge" && stableStringify(old) === stableStringify(incoming)
-            ? old : bounded(incoming, options.localExtraction === true);
+            ? old : options.localCleanup && old ? incoming : bounded(incoming, options.localExtraction === true);
           if (old && JSON.stringify(old) === JSON.stringify(row)) {
             // Still reconcile old imports whose raw row predates the indexes.
             const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(row)));
