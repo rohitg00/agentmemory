@@ -61,6 +61,14 @@ export function normalizeUrl(value: unknown, fallback: string): string {
   }
 }
 
+// A server started with default settings listens on 127.0.0.1 only, so `[::1]` and 127.0.0.2 miss it.
+const DEFAULT_SERVER_URLS = ['http://localhost:3111/', 'http://127.0.0.1:3111/']
+
+/** Whether a server started with default settings answers at `url`. */
+export function isDefaultServer(url: string): boolean {
+  return isLoopbackUrl(url) && DEFAULT_SERVER_URLS.includes(new URL(url).href)
+}
+
 export function resolveSecret(url: string): string {
   const configured = usableSecret(process.env.AGENTMEMORY_SECRET)
   if (configured) return configured
@@ -108,7 +116,7 @@ export async function callServer(
 export function failureText(reply: Reply): string {
   if (reply.refusal === 'credentials') return 'The server URL contains embedded credentials. Remove the username and password from the URL and set AGENTMEMORY_SECRET instead.'
   if (reply.status === -1) return 'Refusing to send memory data over plain HTTP to a remote host. Use HTTPS or a loopback address.'
-  if (reply.status === 0) return 'agentmemory is not running at this URL. Start it with: npx @agentmemory/agentmemory'
+  if (reply.status === 0) return 'agentmemory is not running at this URL. Start it with: npx -y @agentmemory/agentmemory@latest'
   if (reply.status === 401 || reply.status === 403) return 'agentmemory rejected the request. Check AGENTMEMORY_SECRET or ~/.agentmemory/.env.'
   const error = (reply.body as { error?: unknown } | null)?.error
   return typeof error === 'string' && error ? error : `agentmemory answered ${reply.status}.`
@@ -198,9 +206,12 @@ export function memoryItem(value: unknown): MemoryItem | null {
   const memory = (value ?? null) as Record<string, unknown> | null
   if (!memory || !text(memory.id)) return null
   const content = text(memory.content)
+  const firstLine = content.split('\n')[0] ?? ''
+  const title = text(memory.title)
   return {
     id: text(memory.id),
-    title: text(memory.title) || content.split('\n')[0]?.slice(0, 80) || 'Untitled',
+    // The server cuts a title taken from the text mid-word; the whole line lets Orca add the ellipsis.
+    title: (firstLine.startsWith(title) ? firstLine.slice(0, 200) : title) || 'Untitled',
     type: text(memory.type) || 'memory',
     text: content,
     files: files(memory.files),

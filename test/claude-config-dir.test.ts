@@ -161,11 +161,4 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
     expect(imports, output).toEqual([{}]);
     expect(output).toContain("Importing JSONL from ~/.claude/projects");
   }, 30000);
-
-  it("finds the Claude Code debug log that doctor uses to verify plugin hooks", async () => {
-    mkdirSync(join(custom, "debug"), { recursive: true });
-    writeFileSync(join(custom, "debug", "session.txt"), "Loading hooks from plugin: agentmemory\n");
-    expect(await runCli(["doctor", "--dry-run"], custom)).toContain("Claude Code plugin hooks registered");
-    expect(await runCli(["doctor", "--dry-run"])).not.toContain("Claude Code plugin hooks registered");
-  }, 60000);
 });

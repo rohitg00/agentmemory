@@ -21,6 +21,9 @@ export const src = {
   longmemeval: `${REPO_URL}/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md`,
   evaluation: `${REPO_URL}/blob/main/eval/README.md`,
   recall: `${REPO_URL}/blob/main/docs/recall.md`,
+  entire: `${REPO_URL}/tree/main/integrations/entire`,
+  imports: `${REPO_URL}#import-history`,
+  importGuide: `${REPO_URL}/blob/main/docs/import.md`,
   tokens: `${REPO_URL}/blob/main/benchmark/REAL-EMBEDDINGS.md`,
   agentLife: `${REPO_URL}/blob/main/docs/benchmarks/2026-05-20-coding-agent-life-v1.md`,
   gate: `${REPO_URL}/tree/main/scripts/release-gate`,
@@ -36,7 +39,52 @@ export const src = {
   wiki: "https://gist.github.com/rohitg00/2067ab416f7bbe447c1977edaaa681e2",
 };
 
+type ImportExample = { source: string; name: string; file: string; hint?: string };
+
+export function importPreview({ source, file }: ImportExample) {
+  return `agentmemory import ${source} ${file} --project acme-api --dry-run --json`;
+}
+
+export const IMPORT_FILES: { group: string; examples: ImportExample[] }[] = [
+  {
+    group: "Memory exports",
+    examples: [
+      { source: "json", name: "JSON", file: "memories.json", hint: "Use a memory object or a list of records with a memory, text or content field." },
+      { source: "jsonl", name: "JSON Lines (JSONL)", file: "memories.jsonl", hint: "Use one memory record per line. For a conversation, select the agent that recorded it." },
+      { source: "csv", name: "CSV", file: "memories.csv", hint: "Check the header for a column such as memory, fact, text or content." },
+      { source: "agentmemory", name: "AgentMemory", file: "backup.json", hint: "Copy current memory text into this project. To restore a backup, use the import API." },
+    ],
+  },
+  {
+    group: "Notes",
+    examples: [
+      { source: "markdown", name: "Markdown", file: "MEMORY.md", hint: "Choose one notes file. You can also use a registered agent ID with .md, .mdc or .txt files." },
+      { source: "text", name: "Plain text", file: "notes.txt", hint: "Review your notes and remove any private details that the filter misses." },
+    ],
+  },
+  {
+    group: "Conversations",
+    examples: [
+      { source: "codex", name: "Codex CLI", file: "rollout.jsonl" },
+      { source: "claude-code", name: "Claude Code", file: "session.jsonl" },
+      { source: "copilot", name: "Copilot CLI", file: "events.jsonl" },
+      { source: "cursor", name: "Cursor", file: "transcript.jsonl" },
+      { source: "antigravity", name: "Antigravity", file: "session.jsonl" },
+      { source: "gemini", name: "Gemini CLI", file: "session.json" },
+      { source: "chatgpt", name: "ChatGPT", file: "conversations.json" },
+      { source: "claude", name: "Claude", file: "conversations.json" },
+      { source: "opencode", name: "OpenCode", file: "session.json" },
+      { source: "continue", name: "Continue", file: "session.json" },
+      { source: "cline", name: "Cline", file: "ui_messages.json" },
+      { source: "pi", name: "Pi", file: "session.jsonl" },
+      { source: "openclaw", name: "OpenClaw", file: "session.jsonl" },
+      { source: "messages", name: "Messages", file: "messages.json" },
+    ],
+  },
+];
+
 export const NAV = [
+  { label: "Agents", href: "/agents" },
   { label: "Use cases", href: "/use-cases" },
   { label: "How it works", href: "/how-it-works" },
   { label: "Benchmarks", href: "/benchmarks" },
@@ -87,11 +135,17 @@ export const AGENTS: Agent[] = [
   { name: "pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/pi`, support: "plugin", detail: "Install the Pi extension and skills, reload Pi and run /agentmemory-status to check capture and recall.", connect: "pi" },
   { name: "Oh My Pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/omp`, support: "plugin", detail: "Install the native extension and skills. Restart Oh My Pi and check capture and recall with /agentmemory-status.", connect: "omp" },
   {
-    name: "Orca", mcp: false, href: `${REPO_URL}/tree/main/integrations/orca`, support: "plugin",
-    detail: "Use the Orca sidebar to search, save and send project memories. Keep tool capture off for agents that already record their work.",
+    name: "Orca", logo: "/orca.png", href: `${REPO_URL}/tree/main/integrations/orca`, support: "plugin",
+    detail: "Give every agent Orca launches the memory tools, and search, save and send project memories from the sidebar. Keep tool capture off for agents that already record their work.",
     command: `orca plugin install ${REPO_URL}/tree/main/integrations/orca`,
-    setupNote: "Review the sidebar plugin permissions before approving the install.",
-    verification: "Open the AgentMemory sidebar in Orca. Save a test note for the current workspace, refresh and search for that note.",
+    setupNote: "Review the plugin's access before you approve it. If the server isn't running, open a local workspace and press Start agentmemory in the panel. With a Server URL other than the default, start that server yourself.",
+    verification: "Start a new agent in Orca and ask it to save a test memory. Refresh the AgentMemory panel and find it there, then start another agent and ask about it.",
+  },
+  {
+    name: "Rex", logo: "/rex.png", mcp: false, href: `${REPO_URL}/tree/main/integrations/rex`, support: "plugin", connect: "rex",
+    detail: "Search, save and paste project memories from Rex’s command palette, or continue one agent’s session in another. Connect each agent you run in Rex separately.",
+    setupNote: "Run rex config reload after connecting.",
+    verification: "In a Rex terminal, run rex do agentmemory_status --json. Check the project name and the memory counts.",
   },
   { name: "OpenHuman", logo: "https://github.com/tinyhumansai.png", href: "https://github.com/tinyhumansai/openhuman", support: "rest", detail: "Call the local REST API from your OpenHuman integration. Keep the server secret in the client environment." },
   {
@@ -299,8 +353,12 @@ export const FAQ = [
     a: "It depends on the integration. A capture plugin or supported hooks can record prompts, tool calls and parts of their output. An MCP connection alone gives your agent tools it must call to save and recall memories.",
   },
   {
-    q: "Can I use sessions from before I installed it?",
-    a: "You can import existing Claude Code transcripts. With the local server running, open Replay in the viewer and choose Import past transcripts. Enter the path to a file or folder.",
+    q: "Can I import history from another agent?",
+    a: "Yes. Connecting an agent leaves its past chats in place. With a source build, preview a local file using agentmemory import json memories.json --dry-run. You can also bring in notes, your messages from supported conversations or Entire checkpoints. Review the filtered text before saving. For Claude Code session playback, use Import past transcripts in Replay.",
+    guides: [
+      { label: "File import guide", href: src.importGuide },
+      { label: "Entire checkpoints", href: src.entire },
+    ],
   },
   {
     q: "When does data leave my computer?",

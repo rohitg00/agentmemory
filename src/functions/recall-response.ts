@@ -5,6 +5,12 @@ import type { CompactSearchResult, SearchResult } from "../types.js";
 
 export type RecallFormat = "full" | "compact" | "narrative";
 
+export const MAX_RECALL_LIMIT = 100;
+
+export function recallLimitMetadata(requested?: number) {
+  return requested !== undefined && requested > MAX_RECALL_LIMIT ? { applied_limit: MAX_RECALL_LIMIT } : {};
+}
+
 type ClippedResult = { content_truncated?: true };
 type FullResult = SearchResult & ClippedResult;
 type CompactResult = CompactSearchResult & ClippedResult;
@@ -12,6 +18,7 @@ type NarrativeResult = Omit<CompactResult, "type"> & { narrative: string };
 type RecallResult = FullResult | CompactResult | NarrativeResult;
 
 interface RecallMetadata {
+  applied_limit?: number;
   tokens_used: number;
   tokens_budget?: number;
   truncated: boolean;
@@ -321,6 +328,7 @@ export function buildRecallResponse(
   format: RecallFormat,
   tokenBudget?: number,
   query?: string,
+  requestedLimit?: number,
 ): RecallResponse {
   const selected: RecallResult[] = [];
   let used = 0;
@@ -368,6 +376,7 @@ export function buildRecallResponse(
 
   const excluded = results.slice(selected.length);
   const metadata: RecallMetadata = {
+    ...recallLimitMetadata(requestedLimit),
     tokens_used: used,
     tokens_budget: tokenBudget,
     truncated: clipped || excluded.length > 0,

@@ -1,0 +1,77 @@
+.watch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  color: var(--ink);
+  font-size: .875rem;
+  font-weight: 540;
+}
+
+:global(html:not(.js)) .watch { display: none; }
+.runtime { font: 450 .75rem var(--font-mono), monospace; color: var(--muted); }
+
+.dialog {
+  margin: auto;
+  width: min(64rem, 100vw - 28px, (100dvh - 88px) * 16 / 9);
+  max-width: none;
+  max-height: calc(100dvh - 16px);
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 28px 80px #0006;
+}
+
+.dialog::backdrop { background: rgb(12 11 9 / 78%); }
+:global(body):has(.dialog[open]) { overflow: hidden; }
+
+.bar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 52px;
+  padding: 0 6px 0 18px;
+  font-weight: 550;
+  letter-spacing: -.02em;
+}
+.bar button { margin-left: auto; display: grid; place-items: center; width: 44px; height: 44px; }
+.bar button:focus-visible { outline-offset: -4px; }
+.film {
+  display: block;
+  filter: none;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  background: #141413;
+}
+
+.jump { font-size: .875rem; }
+.fallback { width: min(48rem, 90vw); margin: 0 auto 24px; scroll-margin-top: 88px; }
+.fallback figcaption { margin-bottom: 12px; }
+.error {
+  display: grid;
+  place-content: center;
+  gap: 10px;
+  aspect-ratio: 16 / 9;
+  background: var(--bg);
+}
+.error button { min-height: 44px; text-decoration: underline; }
+
+@media (hover: hover) and (pointer: fine) {
+  .watch:hover, .bar button:hover { color: var(--accent-ink); }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .watch svg { transition: transform var(--dur-2) var(--ease-out); }
+  .watch:hover svg { transform: scale(1.12); }
+  .watch:active svg { transform: scale(.96); }
+}
+@media (max-width: 530px) {
+  .watch { gap: 6px; font-size: .8125rem; }
+  .detail { display: none; }
+  .bar { font-size: .875rem; gap: 6px; padding-left: 12px; }
+}
+@media (max-width: 380px) {
+  .watch > span:first-of-type { display: none; }
+}

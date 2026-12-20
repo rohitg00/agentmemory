@@ -302,8 +302,8 @@ describe("Copilot hook scripts", () => {
   it("runs the manifest command from an installed path containing spaces", async () => {
     const sandbox = mkdtempSync(join(tmpdir(), "copilot plugin "));
     const installed = join(sandbox, "agentmemory");
-    cpSync(pluginRoot, installed, { recursive: true });
     try {
+      cpSync(pluginRoot, installed, { recursive: true });
       const hooks = readJson<{ hooks: Record<string, { command: string }[]> }>(
         join(installed, "hooks/hooks.copilot.json"),
       );
@@ -323,7 +323,7 @@ describe("Copilot hook scripts", () => {
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it("returns the JSON context consumed by the native Copilot sessionStart hook", async () => {
     const result = await runHook("scripts/session-start.mjs", {

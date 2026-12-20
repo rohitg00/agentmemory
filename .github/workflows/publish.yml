@@ -1,8 +1,7 @@
 name: Publish to npm
 
+# Maintainers publish releases by hand, so no tag or release may start this.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       packages:
@@ -47,7 +46,7 @@ jobs:
         run: npm run release:prepare -- --out "$RELEASE_OUT" --packages "$RELEASE_PACKAGES"
         env:
           RELEASE_OUT: ${{ runner.temp }}/npm-release
-          RELEASE_PACKAGES: ${{ github.event_name == 'release' && 'agentmemory,mcp' || inputs.packages }}
+          RELEASE_PACKAGES: ${{ inputs.packages }}
 
       - name: Publish gated artifacts and verify registry provenance
         run: npm run release:publish -- --manifest "$RELEASE_OUT/manifest.json"

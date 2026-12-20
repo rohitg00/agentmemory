@@ -31,6 +31,8 @@ describe("resolveProject — hook project basename resolver", () => {
 
   beforeEach(() => {
     delete process.env.AGENTMEMORY_PROJECT_NAME;
+    delete process.env.CLAUDE_PROJECT_DIR;
+    delete process.env.DEVIN_PROJECT_DIR;
   });
 
   afterEach(() => {
@@ -84,6 +86,24 @@ describe("resolveProject — hook project basename resolver", () => {
         process.env.GIT_CEILING_DIRECTORIES = priorCeiling;
       }
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the directory the session started in once the agent has left every repository", () => {
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "amem-scratch-")));
+    const started = realpathSync(mkdtempSync(join(tmpdir(), "amem-started-")));
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", dirname(outside));
+    try {
+      vi.stubEnv("CLAUDE_PROJECT_DIR", nestedDir);
+      expect(resolveProject(outside)).toBe(REPO_NAME);
+      vi.stubEnv("CLAUDE_PROJECT_DIR", started);
+      vi.stubEnv("DEVIN_PROJECT_DIR", " ");
+      expect(resolveProject(outside)).toBe(basename(started));
+      expect(resolveProject(repoDir)).toBe(REPO_NAME);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(outside, { recursive: true, force: true });
+      rmSync(started, { recursive: true, force: true });
     }
   });
 

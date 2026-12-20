@@ -13,7 +13,7 @@ export const OG_CACHE_CONTROL = "public, max-age=86400, s-maxage=604800, stale-w
 const INK = "#f2f2f2";
 const MUTED = "#8f8f8f";
 const ACCENT = "#ff7a17";
-const MARK = `data:image/svg+xml;base64,${readFileSync(join(process.cwd(), "public", SITE_ICON), "base64")}`;
+export const MARK = `data:image/svg+xml;base64,${readFileSync(join(process.cwd(), "public", SITE_ICON), "base64")}`;
 const ART = `data:image/svg+xml;base64,${Buffer.from(OG_ART).toString("base64")}`;
 const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
 

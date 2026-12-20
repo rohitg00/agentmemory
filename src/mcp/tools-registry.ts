@@ -8,12 +8,22 @@ export type McpToolAnnotations = {
   openWorldHint: boolean;
 };
 
+type McpArgumentSchema = {
+  type?: string;
+  enum?: string[];
+  anyOf?: McpArgumentSchema[];
+  items?: McpArgumentSchema;
+  properties?: Record<string, McpArgumentSchema>;
+  required?: string[];
+  additionalProperties?: boolean;
+};
+
 export type McpToolDef = {
   name: string;
   description: string;
   inputSchema: {
     type: "object";
-    properties: Record<string, { type: string; description: string; enum?: string[]; items?: { type: string } }>;
+    properties: Record<string, McpArgumentSchema & { description: string }>;
     required?: string[];
     additionalProperties?: boolean;
   };
@@ -92,7 +102,7 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
         limit: {
           type: "number",
-          description: "Max results to return (default 10)",
+          description: "Max results to return (default 10, max 100). Larger requests return applied_limit when the evidence budget permits.",
         },
         format: {
           type: "string",
@@ -232,8 +242,24 @@ export const CORE_TOOLS: McpToolDef[] = [
       properties: {
         query: { type: "string", description: "Search query" },
         expandIds: {
-          type: "string",
-          description: "Comma-separated memory or observation IDs to expand; query is optional when provided",
+          description: "Expand comma-separated IDs or an array of evidence references. Keep each observation's sessionId when available. The query is optional.",
+          anyOf: [
+            { type: "string" },
+            {
+              type: "array",
+              items: {
+                anyOf: [
+                  { type: "string" },
+                  {
+                    type: "object",
+                    properties: { obsId: { type: "string" }, sessionId: { type: "string" } },
+                    required: ["obsId"],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+          ],
         },
         limit: { type: "number", description: "Max results (default 10)" },
         targetLayer: {

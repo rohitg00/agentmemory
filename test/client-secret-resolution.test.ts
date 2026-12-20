@@ -25,7 +25,9 @@ const python = (() => {
 
 function hermesCredentialState(home: string): { available: boolean; reason: string } {
   const script = [
-    "import importlib.util, json, sys",
+    "import importlib.util, json, sys, types",
+    "from pathlib import Path",
+    "sys.modules['hermes_constants'] = types.SimpleNamespace(get_hermes_home=lambda: Path.home() / '.hermes')",
     "sys.modules['agent.secret_scope'] = None",
     "spec = importlib.util.spec_from_file_location('hermes_plugin', sys.argv[1])",
     "mod = importlib.util.module_from_spec(spec)",

@@ -13,10 +13,16 @@ export const MULTI_HOP_EVIDENCE: Post = {
   categories: ["benchmarks", "engineering"],
   author: "rohit-ghumare",
   tags: ["HotpotQA", "multi-hop retrieval", "evidence selection", "exact match"],
+  brief: {
+    action: "Keep the shortlist fixed. Check which supporting sentences survive the cutoff, then score the model’s answer separately.",
+    limit: "This was an opt-in HotpotQA experiment. The 200 tokens cover the excerpts, headings and separators. The question and instructions cost extra.",
+    reference: 3,
+  },
+  next: "retrieval-budgets",
   body: [
     {
       kind: "p",
-      text: "Imagine asking which of two writers was born first. A search can find both biographies and still leave a model guessing. If one excerpt spends its last line on a book title instead of a birth date, the answer has slipped out of the prompt.",
+      text: "Which of two writers was born first? Search can find both biographies and still leave a model guessing. Spend the last line of the excerpt on a book title and you may cut off the second birth date.",
     },
     {
       kind: "p",

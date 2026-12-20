@@ -39,6 +39,12 @@ if it lists `obs_example`, request the observation directly.
 memory_smart_search {"project":"app","targetLayer":"observation","expandIds":"obs_example"}
 ```
 
+When an evidence packet includes the session ID, preserve it in the expansion.
+
+```text
+memory_smart_search {"project":"app","targetLayer":"observation","expandIds":[{"obsId":"obs_example","sessionId":"ses_one"}]}
+```
+
 Check the returned session ID before attributing it to a specific conversation.
 
 ## No results

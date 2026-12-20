@@ -26,6 +26,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as p from "@clack/prompts";
 import { appendFileSync, readFileSync } from "node:fs";
+import { detectLlmProviderKind } from "../config.js";
 import { readPrefs, writePrefs } from "./preferences.js";
 import { ADAPTERS, resolveAdapter, runAdapter } from "./connect/index.js";
 import type { ConnectResult } from "./connect/types.js";
@@ -196,7 +197,7 @@ export async function runOnboarding(): Promise<OnboardingResult> {
   const providerPicked = await p.select<string>({
     message: "Which LLM provider should agentmemory use for compress/consolidate?",
     options: PROVIDERS.map(({ value, label }) => ({ value, label })),
-    initialValue: "anthropic",
+    initialValue: "skip",
   });
   if (p.isCancel(providerPicked)) {
     p.cancel("Setup cancelled. Re-run any time with: agentmemory --reset");
@@ -243,7 +244,11 @@ export async function runOnboarding(): Promise<OnboardingResult> {
       );
     }
   } else if (providerWritten) {
-    lines.push("  No LLM provider chosen. LLM summaries and compression stay off.");
+    lines.push(
+      detectLlmProviderKind(process.env) === "llm"
+        ? "  No LLM provider chosen. AGENTMEMORY_ALLOW_AGENT_SDK=true is set, so the Claude Agent SDK writes summaries. Remove it to turn them off."
+        : "  No LLM provider chosen. LLM summaries and compression stay off.",
+    );
   } else {
     lines.push(`  ! Could not remove AGENTMEMORY_LLM_PROVIDER from ${envPath}. Delete that line to keep LLM features off.`);
   }
@@ -339,6 +344,7 @@ async function wireSelectedAgents(agents: string[]): Promise<void> {
   const wired: string[] = [];
   const manual: { name: string; docs?: string }[] = [];
   const failed: { name: string; reason: string }[] = [];
+  const next: string[] = [];
 
   for (const name of agents) {
     const adapter = resolveAdapter(name);
@@ -361,6 +367,7 @@ async function wireSelectedAgents(agents: string[]): Promise<void> {
       case "installed":
       case "already-wired":
         wired.push(name);
+        if (result.next) next.push(result.next);
         break;
       case "stub":
         manual.push({ name, docs: adapter.docs });
@@ -388,5 +395,6 @@ async function wireSelectedAgents(agents: string[]): Promise<void> {
   if (summary.length === 0) {
     summary.push("No agents were wired.");
   }
+  summary.push(...next);
   p.note(summary.join("\n"), "wire summary");
 }

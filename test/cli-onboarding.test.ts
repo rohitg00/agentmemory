@@ -15,6 +15,8 @@ const prompts = vi.hoisted(() => ({
   isCancel: vi.fn(() => false),
   cancel: vi.fn(),
   log: {
+    info: vi.fn(),
+    success: vi.fn(),
     warn: vi.fn(),
     step: vi.fn(),
     error: vi.fn(),
@@ -23,6 +25,7 @@ const prompts = vi.hoisted(() => ({
 
 vi.mock("@clack/prompts", () => prompts);
 vi.mock("../src/cli/connect/index.js", () => ({
+  ADAPTERS: [],
   resolveAdapter: vi.fn(),
   runAdapter: vi.fn(),
 }));
@@ -66,6 +69,7 @@ describe("cli onboarding", () => {
     else process.env["HOME"] = ORIGINAL_HOME;
     if (ORIGINAL_USERPROFILE === undefined) delete process.env["USERPROFILE"];
     else process.env["USERPROFILE"] = ORIGINAL_USERPROFILE;
+    vi.unstubAllEnvs();
     rmSync(sandboxHome, { recursive: true, force: true });
   });
 
@@ -90,5 +94,38 @@ describe("cli onboarding", () => {
       skipSplash: true,
     });
     expect(typeof preferences.firstRunAt).toBe("string");
+  });
+
+  it("ends with the step an agent still needs", async () => {
+    setTTY(true);
+    vi.stubEnv("CI", "");
+    prompts.multiselect.mockResolvedValueOnce(["rex", "cursor"] as never);
+    prompts.select.mockResolvedValue("skip" as never);
+    const { runOnboarding } = await freshOnboarding();
+    const { resolveAdapter, runAdapter } = await import("../src/cli/connect/index.js");
+    vi.mocked(resolveAdapter).mockImplementation((name) => ({ name }) as never);
+    vi.mocked(runAdapter).mockImplementation(async (adapter) =>
+      ({ kind: "installed", ...(adapter.name === "rex" && { next: "In a Rex terminal, run `rex config reload`." }) }));
+
+    await runOnboarding();
+
+    const [summary] = prompts.note.mock.calls.find(([, title]) => title === "wire summary")!;
+    expect(summary.split("\n")).toEqual(["Wired: rex, cursor.", "In a Rex terminal, run `rex config reload`."]);
+  });
+
+  it.each([
+    ["stays off", undefined, "LLM summaries and compression stay off."],
+    ["still runs on the Claude Agent SDK", "true", "the Claude Agent SDK writes summaries"],
+  ])("says whether the LLM %s without a provider", async (_, allowed, text) => {
+    setTTY(true);
+    vi.stubEnv("CI", "");
+    vi.stubEnv("AGENTMEMORY_ALLOW_AGENT_SDK", allowed);
+    for (const key of Object.keys(process.env).filter((name) => /_API_KEY$|^AGENTMEMORY_LLM_PROVIDER$/.test(name))) vi.stubEnv(key, undefined);
+    prompts.multiselect.mockResolvedValueOnce([] as never);
+    prompts.select.mockResolvedValue("skip" as never);
+    const { runOnboarding } = await freshOnboarding();
+    await runOnboarding();
+    vi.unstubAllEnvs();
+    expect(prompts.note.mock.calls.find(([, title]) => title === "ready")![0]).toContain(text);
   });
 });

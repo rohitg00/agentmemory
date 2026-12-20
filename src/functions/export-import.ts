@@ -1,6 +1,6 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
-import { MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
+import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
@@ -21,7 +21,6 @@ import type {
   Facet,
   Lesson,
   Insight,
-  ExportPagination,
   AccessLogExport,
 } from "../types.js";
 import { importOrigin } from "../types.js";
@@ -43,6 +42,7 @@ import type { SearchIndexRevision } from "../state/search-index.js";
 import { VERSION } from "../version.js";
 import { recordAudit } from "./audit.js";
 import {
+  describeEmbeddingProvider,
   indexRecords,
   getSearchIndex,
   vectorIndexRemove,
@@ -311,7 +311,12 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
     async (data: {
       exportData: ExportData;
       strategy?: "merge" | "replace" | "skip";
+      expectedEmbeddingProvider?: string;
+      fileImport?: boolean;
     }) => {
+      if (data?.expectedEmbeddingProvider !== undefined && data.expectedEmbeddingProvider !== describeEmbeddingProvider()) {
+        return { success: false, error: "embedding_provider_changed" };
+      }
       const kv = await pinGraphState(state);
       if (
         !data?.exportData ||
@@ -323,7 +328,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const strategy = data.strategy || "merge";
       const importData = data.exportData;
 
-      const supportedVersions = new Set(["0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.6.1", "0.7.0", "0.7.2", "0.7.3", "0.7.4", "0.7.5", "0.7.6", "0.7.7", "0.7.9", "0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5", "0.8.6", "0.8.7", "0.8.8", "0.8.9", "0.8.10", "0.8.11", "0.8.12", "0.8.13", "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8", "0.9.9", "0.9.10", "0.9.11", "0.9.12", "0.9.13", "0.9.14", "0.9.15", "0.9.16", "0.9.17", "0.9.18", "0.9.19", "0.9.20", "0.9.21", "0.9.22", "0.9.23", "0.9.24", "0.9.25", "0.9.26", "0.9.27", "0.9.28", "0.9.29", "0.9.30", "0.9.31", "0.9.32", "0.9.33", "0.9.34", "0.9.35", "0.9.36"]);
+      const supportedVersions = new Set(["0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.6.1", "0.7.0", "0.7.2", "0.7.3", "0.7.4", "0.7.5", "0.7.6", "0.7.7", "0.7.9", "0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5", "0.8.6", "0.8.7", "0.8.8", "0.8.9", "0.8.10", "0.8.11", "0.8.12", "0.8.13", "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8", "0.9.9", "0.9.10", "0.9.11", "0.9.12", "0.9.13", "0.9.14", "0.9.15", "0.9.16", "0.9.17", "0.9.18", "0.9.19", "0.9.20", "0.9.21", "0.9.22", "0.9.23", "0.9.24", "0.9.25", "0.9.26", "0.9.27", "0.9.28", "0.9.29", "0.9.30", "0.9.31", "0.9.32", "0.9.33", "0.9.34", "0.9.35", "0.9.36", "0.9.37", "0.9.38"]);
       if (!supportedVersions.has(importData.version)) {
         return {
           success: false,
@@ -356,6 +361,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       }
       if (!Array.isArray(importData.summaries)) {
         return { success: false, error: "summaries must be an array" };
+      }
+      const scope = data.fileImport === true ? loadAgentScope() : null;
+      if (scope?.mode === "isolated" && importData.memories.some(memory => memory?.agentId !== scope.agentId)) {
+        return { success: false, error: "import_agent_mismatch" };
       }
       const memoryIds = new Set<string>();
       for (const memory of importData.memories) {

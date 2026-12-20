@@ -26,6 +26,7 @@ const tools = COMPETITORS.map((tool) => ({
 })).sort((a, b) => a.name.localeCompare(b.name, "en"));
 
 const scored = tools.filter((tool) => tool.evidence).length;
+const topicHash = (key: RowKey) => key === "retrieval" ? "#feature-retrieval" : "#" + key;
 
 export function Directory() {
   const [filter, setFilter] = useState<typeof filters[number]>("All");
@@ -38,7 +39,7 @@ export function Directory() {
   const [topic, setTopic] = useState<RowKey>(ROWS[0].key);
   useEffect(() => {
     const sync = () => {
-      const selected = ROWS.find(({ key }) => key === location.hash.slice(1));
+      const selected = ROWS.find(({ key }) => topicHash(key) === location.hash);
       if (selected) {
         setTopic(selected.key);
         const table = document.getElementById("features");
@@ -74,7 +75,7 @@ export function Directory() {
       </div>
       <div className={`${s.topics} ${s.switcher}`} role="group" aria-label="Compare by">
         {ROWS.map(({ key, label }) => (
-          <a key={key} href={"#" + key} aria-current={topic === key ? "true" : undefined}>{label}</a>
+          <a key={key} href={topicHash(key)} aria-current={topic === key ? "true" : undefined}>{label}</a>
         ))}
       </div>
       <div className={s.directory}>

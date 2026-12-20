@@ -23,6 +23,7 @@ import { adapter as openhuman } from "./openhuman.js";
 import { adapter as omp } from "./omp.js";
 import { adapter as pi } from "./pi.js";
 import { adapter as qwen } from "./qwen.js";
+import { adapter as rex } from "./rex.js";
 import { adapter as warp } from "./warp.js";
 import { adapter as zed } from "./zed.js";
 
@@ -49,6 +50,7 @@ export const ADAPTERS: readonly ConnectAdapter[] = [
   pi,
   omp,
   openhuman,
+  rex,
 ];
 
 export function resolveAdapter(name: string): ConnectAdapter | null {
@@ -230,7 +232,7 @@ function summarize(
   }
 
   const wiredAny = results.some(
-    (r) => !["hermes", "hermes-agent", "openclaw", "claw", "omp", "pi"].includes(r.name) && (r.result.kind === "installed" || r.result.kind === "already-wired"),
+    (r) => !["hermes", "hermes-agent", "openclaw", "claw", "omp", "pi", "rex"].includes(r.name) && (r.result.kind === "installed" || r.result.kind === "already-wired"),
   );
   if (wiredAny) {
     p.log.info(
@@ -238,5 +240,11 @@ function summarize(
     );
   }
 
+  const next = results.flatMap(({ result }) => ("next" in result && result.next ? [result.next] : []));
+  if (next.length > 0 && next.length === results.length) {
+    p.outro(next.join("\n"));
+    return;
+  }
+  for (const step of next) p.log.info(step);
   p.outro("Restart any wired agent (or open a new session) to pick up agentmemory.");
 }

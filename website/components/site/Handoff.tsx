@@ -54,6 +54,20 @@ export function Handoff() {
 
   return (
     <div ref={frame} className={s.example}>
+      <div className={s.views} role="group" aria-label="Product demo">
+        <button type="button" aria-pressed={tour} aria-controls="hero-demo" onClick={() => setTour(true)}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+            <rect x="1" y="2.5" width="14" height="11" rx="2"/><path d="M6.5 6v4L10 8Z" fill="currentColor"/>
+          </svg>
+          Viewer tour
+        </button>
+        <button type="button" aria-pressed={!tour} aria-controls="hero-demo" onClick={() => setTour(false)}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+            <path d="M1 5h13m-3-3 3 3-3 3M15 11H2m3-3-3 3 3 3"/>
+          </svg>
+          Agent handoff
+        </button>
+      </div>
       <div id="hero-demo" className={s.stage}>
         {tour && <HeroTour />}
         <div className={s.frame} aria-hidden={tour} inert={tour}>
@@ -100,20 +114,6 @@ export function Handoff() {
             </div>
           </div>
         </div>
-      </div>
-      <div className={s.views} role="group" aria-label="Product demo">
-        <button type="button" aria-pressed={tour} aria-controls="hero-demo" onClick={() => setTour(true)}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-            <rect x="1" y="2.5" width="14" height="11" rx="2"/><path d="M6.5 6v4L10 8Z" fill="currentColor"/>
-          </svg>
-          Viewer tour
-        </button>
-        <button type="button" aria-pressed={!tour} aria-controls="hero-demo" onClick={() => setTour(false)}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-            <path d="M1 5h13m-3-3 3 3-3 3M15 11H2m3-3-3 3 3 3"/>
-          </svg>
-          Agent handoff
-        </button>
       </div>
     </div>
   );

@@ -1,25 +1,61 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, unlinkSync } from "node:fs";
 import { unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { getEnvVar } from "../config.js";
+import { DEFAULT_OPENAI_BASE_URL, normalizeBaseUrl } from "../providers/_openai-shared.js";
 import { observationEmbedText } from "../state/memory-utils.js";
 import type { VectorIndex } from "../state/vector-index.js";
 import type { CompressedObservation, EmbeddingProvider } from "../types.js";
 import { VERSION } from "../version.js";
 import { isCaptureKey } from "./event-record.js";
 
-// Local model weights can be replaced in place without changing a configured model ID.
-const SUPPORTED = new Set(["openai", "openrouter", "voyage", "cohere", "gemini"]);
+const SUPPORTED = new Set(["openrouter", "voyage", "cohere", "gemini"]);
 const MAX_ENTRIES = 256;
 const MAX_DIMENSIONS = 4096;
 const MAX_AGE_MS = 60 * 60_000;
 const FILE = /^([0-9a-f]{64})\.([0-9a-f]{24})\.vec$/;
 
+// A cache can be reopened or disabled while a failed unlink is still pending.
+// Keep cleanup separate from the receipts that may be restored.
+const pendingDeletes = new Set<string>();
+let retryTimer: NodeJS.Timeout | undefined;
+
+function deferDelete(path: string): void {
+  pendingDeletes.add(path);
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    for (const file of pendingDeletes) discard(file);
+  }, 30_000).unref();
+}
+
 function discard(path: string): boolean {
-  try { unlinkSync(path); return true; } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  try {
+    if (pendingDeletes.has(path) && !lstatSync(dirname(path)).isDirectory()) {
+      deferDelete(path);
+      return false;
+    }
+    unlinkSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      deferDelete(path);
+      return false;
+    }
   }
+  pendingDeletes.delete(path);
+  if (!pendingDeletes.size && retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+  }
+  return true;
+}
+
+function supportsReceipts(provider: EmbeddingProvider): boolean {
+  if (provider.name !== "openai") return SUPPORTED.has(provider.name);
+  // Custom servers can replace model weights without changing the endpoint or model ID.
+  const base = normalizeBaseUrl(getEnvVar("OPENAI_EMBEDDING_BASE_URL") || getEnvVar("OPENAI_BASE_URL"));
+  return base === DEFAULT_OPENAI_BASE_URL || base === DEFAULT_OPENAI_BASE_URL + "/v1";
 }
 
 function digest(id: string): string {
@@ -31,6 +67,7 @@ function digest(id: string): string {
 export class CaptureVectors {
   private readonly files = new Map<string, { path: string; nonce: Buffer; timer: NodeJS.Timeout }>();
   private writesDisabled = false;
+  private closed = false;
   readonly #key: Buffer;
   readonly #provider: EmbeddingProvider;
 
@@ -54,7 +91,7 @@ export class CaptureVectors {
   static open(dataDir: string, secret: string, provider: EmbeddingProvider | null, ttl: number): CaptureVectors | undefined {
     const dir = join(dataDir, "capture-vectors");
     try {
-      const cache = provider && SUPPORTED.has(provider.name) && secret.trim() && ttl > 0 &&
+      const cache = provider && supportsReceipts(provider) && secret.trim() && ttl > 0 &&
         Number.isInteger(provider.dimensions) && provider.dimensions > 0 && provider.dimensions <= MAX_DIMENSIONS
         ? new CaptureVectors(dir, secret, provider, Math.min(ttl, MAX_AGE_MS)) : undefined;
       if (cache) mkdirSync(dir, { mode: 0o700, recursive: true });
@@ -66,7 +103,7 @@ export class CaptureVectors {
         const path = join(dir, name);
         const stat = lstatSync(path);
         const remaining = stat.mtimeMs + MAX_AGE_MS - Date.now();
-        if (!cache || !stat.isFile() || stat.size !== 16 + 4 * cache.#provider.dimensions ||
+        if (!cache || pendingDeletes.has(path) || !stat.isFile() || stat.size !== 16 + 4 * cache.#provider.dimensions ||
             remaining <= 0 || cache.files.size >= MAX_ENTRIES) {
           if (!discard(path) && cache) cache.writesDisabled = true;
           continue;
@@ -92,7 +129,10 @@ export class CaptureVectors {
     clearTimeout(file.timer);
     if (expired) {
       void unlink(file.path).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") this.writesDisabled = true;
+        if (error.code !== "ENOENT") {
+          this.writesDisabled = true;
+          deferDelete(file.path);
+        }
       });
     } else if (!discard(file.path)) this.writesDisabled = true;
   }
@@ -102,12 +142,13 @@ export class CaptureVectors {
   }
 
   clear(): void {
+    for (const file of pendingDeletes) if (dirname(file) === this.dir) discard(file);
     for (const id of this.files.keys()) this.drop(id);
   }
 
   close(): void {
-    this.writesDisabled = true;
-    this.clear();
+    // Shutdown can precede the last store flush. Completed receipts still expire on their timers.
+    this.closed = true;
   }
 
   private binding(obs: CompressedObservation): Buffer {
@@ -115,7 +156,7 @@ export class CaptureVectors {
   }
 
   async save(obs: CompressedObservation, provider: EmbeddingProvider | null, vector: Float32Array): Promise<void> {
-    if (this.writesDisabled || provider !== this.#provider || !isCaptureKey(obs.captureKey) || vector.length !== provider.dimensions ||
+    if (this.closed || this.writesDisabled || provider !== this.#provider || !isCaptureKey(obs.captureKey) || vector.length !== provider.dimensions ||
         this.files.size >= MAX_ENTRIES || !vector.every(Number.isFinite)) return;
     const id = digest(obs.id);
     let path: string | undefined;
@@ -127,19 +168,19 @@ export class CaptureVectors {
       const bytes = Buffer.concat([cipher.update(vector), cipher.final(), cipher.getAuthTag()]);
       this.track(id, path, nonce, this.ttl);
       await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
-      if (this.files.get(id)?.path !== path && !discard(path)) this.writesDisabled = true;
+      if (!this.closed && this.files.get(id)?.path === path) return;
     } catch {
       if (!path) return;
-      if (this.files.get(id)?.path === path) this.drop(id);
-      else if (!discard(path)) this.writesDisabled = true;
     }
+    if (this.files.get(id)?.path === path) this.drop(id);
+    else if (!discard(path)) this.writesDisabled = true;
   }
 
   restore(index: VectorIndex, obs: CompressedObservation, provider: EmbeddingProvider | null): boolean {
-    if (provider !== this.#provider || !this.files.size || !isCaptureKey(obs.captureKey) || index.has(obs.id)) return false;
+    if (this.closed || provider !== this.#provider || !this.files.size || !isCaptureKey(obs.captureKey) || index.has(obs.id)) return false;
     const id = digest(obs.id);
     const file = this.files.get(id);
-    if (!file) return false;
+    if (!file || pendingDeletes.has(file.path)) return false;
     try {
       const size = 16 + 4 * provider.dimensions;
       const data = Buffer.alloc(size);

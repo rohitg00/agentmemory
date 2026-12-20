@@ -72,7 +72,7 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     process.env.AGENTMEMORY_IMPORT_ROOT = tmpRoot;
   });
 
-  function writeFixture(sessionId: string, ts = "2026-04-17T10:00:00.000Z") {
+  function writeFixture(sessionId: string, ts = "2026-04-17T10:00:00.000Z", prompt = "hello") {
     const dir = join(tmpRoot, "proj");
     rmSync(dir, { recursive: true, force: true });
     require("node:fs").mkdirSync(dir, { recursive: true });
@@ -85,7 +85,7 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
         cwd: tmpRoot,
         message: {
           role: "user",
-          content: [{ type: "text", text: "hello" }],
+          content: [{ type: "text", text: prompt }],
         },
       }),
       JSON.stringify({
@@ -140,6 +140,19 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     // The handler also backfills the missing id field so future reads
     // are well-formed.
     expect((sessionWrites.at(-1)!.value as any).id).toBe("sess-no-id");
+  });
+
+  it("names a new import after the first line of its prompt, as live capture does", async () => {
+    writeFixture("sess-named", undefined, "Fix the login redirect\nAdd a regression test");
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot });
+    expect(await kv.get(KV.sessions, "sess-named")).toMatchObject({
+      title: "Fix the login redirect",
+      titleAt: "2026-04-17T10:00:00.000Z",
+      firstPrompt: "Fix the login redirect Add a regression test",
+    });
   });
 
   it("fresh import (no existing row) still writes session keyed by parsed.sessionId", async () => {

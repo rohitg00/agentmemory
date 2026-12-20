@@ -74,6 +74,13 @@ describe("Docker Worker Compose runtime", () => {
     expect(entrypoint).toContain("entry.value = value");
   });
 
+  it("passes the evidence tokenizer directory through both deployment paths to the worker", () => {
+    const coolify = readFileSync(join(root, "deploy/coolify/docker-compose.yml"), "utf8");
+    for (const manifest of [compose, coolify, workerCompose]) {
+      expect(manifest).toContain('AGENTMEMORY_EVIDENCE_TOKENIZER_DIR: "${AGENTMEMORY_EVIDENCE_TOKENIZER_DIR:-}"');
+    }
+  });
+
   it("sets host and viewer allowlists from runtime environment", () => {
     expect(workerCompose).toContain('AGENTMEMORY_VIEWER_HOST: "${AGENTMEMORY_VIEWER_HOST:-0.0.0.0}"');
     expect(workerCompose).toContain("VIEWER_ALLOWED_HOSTS:");

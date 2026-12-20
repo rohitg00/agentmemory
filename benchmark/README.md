@@ -1,5 +1,7 @@
 # Capture, recovery and load benchmarks
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](../docs/benchmarks/2026-12-15-retrieval.md) on HotpotQA and LoCoMo against archived peer runs. At 400 tokens, it covered 175 of 200 HotpotQA questions and 978 of 1,531 LoCoMo questions.
+
 For the eight evaluation suites, visit the [benchmark guide](../docs/benchmarks/README.md). For cross-tool evidence coverage, see [Choosing a memory system](COMPARISON.md).
 
 This directory contains the isolated capture harness, a legacy HTTP load generator and older retrieval experiments. The [LongMemEval](LONGMEMEVAL.md), [quality](QUALITY.md), [embeddings](REAL-EMBEDDINGS.md) and [scale](SCALE.md) reports retain their original inputs, metrics and version assumptions.

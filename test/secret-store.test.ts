@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  cliClientEnv,
   ensureServerSecret,
   isLoopbackUrl,
   resolveClientSecret,
@@ -219,6 +220,53 @@ describe("stored API secret", () => {
     expect(resolveClientSecret("http://127.0.0.1:3111")).toBe("from-env-file");
   });
 
+  describe("CLI loopback credentials", () => {
+    const local = "http://localhost:3211";
+    const remote = { AGENTMEMORY_URL: "https://memory.example.com", AGENTMEMORY_SECRET: "remote-key" };
+    const localUrl = { AGENTMEMORY_URL: local };
+    const localFile = { AGENTMEMORY_URL: local + "/", AGENTMEMORY_SECRET: "file-key" };
+    const localShell = { ...localUrl, AGENTMEMORY_SECRET: "local-key" };
+    const localIp = { AGENTMEMORY_URL: "http://127.0.0.1:3211", AGENTMEMORY_SECRET: "ip-key" };
+    const otherPort = { AGENTMEMORY_URL: "http://localhost:3111", AGENTMEMORY_SECRET: "other-key" };
+
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it("keeps the credential when the CLI strips a trailing slash from a local base path", () => {
+      const base = local + "/proxy";
+      const shell = { ...localShell, AGENTMEMORY_URL: base + "/" };
+      Object.assign(process.env, shell);
+      expect(resolveClientSecret(base, cliClientEnv(base, shell))).toBe("local-key");
+    });
+
+    it.each([
+      { name: "remote shell", shell: remote, file: null, expected: "stored-key" },
+      { name: "remote .env", shell: {}, file: remote, expected: "stored-key" },
+      { name: "local URL overriding a remote .env", shell: localUrl, file: remote, expected: "stored-key" },
+      { name: "explicit mode", shell: { ...remote, AGENTMEMORY_CREDENTIAL_MODE: "explicit" }, file: localFile, expected: "" },
+      { name: "local shell pair", shell: localShell, file: remote, expected: "local-key" },
+      { name: "matching shell and file pairs", shell: localShell, file: localFile, expected: "local-key" },
+      { name: "remote shell URL only", shell: { AGENTMEMORY_URL: remote.AGENTMEMORY_URL }, file: localFile, expected: "file-key" },
+      { name: "remote shell pair with matching .env", shell: remote, file: localFile, expected: "file-key" },
+      { name: "a different shell host", shell: localIp, file: remote, expected: "stored-key" },
+      { name: "a different file host", shell: remote, file: localIp, expected: "stored-key" },
+      { name: "an IPv6 file host", shell: remote, file: { ...localIp, AGENTMEMORY_URL: "http://[::1]:3211" }, expected: "stored-key" },
+      { name: "a different port in .env", shell: remote, file: otherPort, expected: "stored-key" },
+      { name: "a different shell port", shell: otherPort, file: localFile, expected: "file-key" },
+    ])("chooses the local credential for $name", ({ shell, file, expected }) => {
+      const envPath = join(home, ".agentmemory", ".env");
+      vi.stubEnv("AGENTMEMORY_ENV_FILE", envPath);
+      vi.stubEnv("AGENTMEMORY_CREDENTIAL_MODE", undefined);
+      mkdirSync(join(home, ".agentmemory"), { recursive: true });
+      writeFileSync(secretFilePath(), "stored-key\n");
+      if (file) {
+        writeFileSync(envPath, `AGENTMEMORY_URL=${file.AGENTMEMORY_URL}\nAGENTMEMORY_SECRET=${file.AGENTMEMORY_SECRET}\n`);
+        Object.assign(process.env, file);
+      }
+      Object.assign(process.env, shell);
+      expect(resolveClientSecret(local, cliClientEnv(local, shell))).toBe(expected);
+    });
+  });
+
   it("explicit credential mode never borrows daemon files, including unresolved host references", () => {
     ensureServerSecret();
     writeFileSync(join(home, ".agentmemory", ".env"), "AGENTMEMORY_SECRET=unrelated-profile\n");
@@ -258,7 +306,7 @@ describe("stored API secret", () => {
       return { ok: false, status: 503 };
     });
     try {
-      await resolveHandle();
+      await expect(resolveHandle()).rejects.toMatchObject({ status: 503 });
     } finally {
       resetHandleForTests();
     }

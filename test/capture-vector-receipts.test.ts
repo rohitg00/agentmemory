@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,7 +45,8 @@ beforeEach(() => {
   vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL", "true");
   vi.stubEnv("AGENTMEMORY_AUTO_COMPRESS", "false");
   vi.stubEnv("OPENAI_EMBEDDING_MODEL", "model-a");
-  vi.stubEnv("OPENAI_EMBEDDING_BASE_URL", "http://localhost:5555");
+  vi.stubEnv("OPENAI_EMBEDDING_BASE_URL", "");
+  vi.stubEnv("OPENAI_BASE_URL", "");
   provider.embed.mockClear();
 });
 
@@ -110,6 +111,39 @@ describe("vector recovery before the iii file store flush", () => {
     expect(index.captureVectors!.restore(index, obs, provider)).toBe(false);
   });
 
+  it("keeps completed receipts across shutdown until expiry or invalidation", async () => {
+    const { obs, index, controller } = await firstCapture();
+    controller.stop();
+    expect(receipts()).toHaveLength(1);
+    const recovered = new VectorIndex();
+    expect(index.captureVectors!.restore(recovered, obs, provider)).toBe(false);
+    const reopened = CaptureVectors.open(dir, secret, provider, 5000)!;
+    expect(reopened.restore(recovered, obs, provider)).toBe(true);
+    expect(recovered.get(obs.id)?.embedding).toEqual(vector);
+    index.remove(obs.id);
+    expect(receipts()).toHaveLength(0);
+  });
+
+  it("discards a receipt still being written at shutdown", async () => {
+    const { obs, index, controller } = await firstCapture();
+    const saving = index.captureVectors!.save({ ...obs, id: "in-flight" }, provider, vector);
+    controller.stop();
+    await saving;
+    expect(receipts()).toHaveLength(1);
+    index.remove(obs.id);
+    expect(receipts()).toHaveLength(0);
+  });
+
+  it.each(["OPENAI_EMBEDDING_BASE_URL", "OPENAI_BASE_URL"])("skips replaceable models configured via %s", async key => {
+    await firstCapture();
+    vi.stubEnv(key, "https://custom.example/v1");
+    expect(CaptureVectors.open(dir, secret, provider, 5000)).toBeUndefined();
+    expect(receipts()).toHaveLength(0);
+    const { index } = await firstCapture();
+    expect(index.captureVectors).toBeUndefined();
+    expect(receipts()).toHaveLength(0);
+  });
+
   it("cannot write a receipt when an embedding finishes after shutdown", async () => {
     const { index, sdk, controller } = boot();
     provider.embed.mockImplementationOnce(async () => {
@@ -154,11 +188,35 @@ describe("vector recovery before the iii file store flush", () => {
       if (reason === "provider") active.name = "voyage";
       if (reason === "dimension") active.dimensions = 2;
       next.captureVectors = CaptureVectors.open(dir, reason === "secret" ? randomUUID() : secret, active, 5000);
-      expect(next.captureVectors?.restore(next, obs, active)).toBe(false);
+      expect(next.captureVectors?.restore(next, obs, active) ?? false).toBe(false);
       expect(next.size).toBe(0);
       expect(receipts()).toHaveLength(0);
     },
   );
+
+  it.each(["remove", "clear", "unsupported provider"])("retries an unavailable receipt after %s without restoring it", async reason => {
+    vi.useFakeTimers();
+    const { obs, index } = await firstCapture();
+    const [file] = receipts();
+    const held = join(dir, "held");
+    // A directory at the same path makes unlink fail even for a privileged test runner.
+    renameSync(file, held);
+    mkdirSync(file);
+    if (reason === "remove") { index.remove(obs.id); index.captureVectors!.close(); }
+    else if (reason === "clear") index.captureVectors!.clear();
+    else CaptureVectors.open(dir, secret, null, 5000);
+    rmdirSync(file);
+    renameSync(held, file);
+    const target = new VectorIndex();
+    expect(index.captureVectors!.restore(target, obs, provider)).toBe(false);
+    if (reason === "remove") {
+      const next = CaptureVectors.open(dir, secret, provider, 5000);
+      expect(next!.restore(target, obs, provider)).toBe(false);
+    } else {
+      vi.advanceTimersByTime(60_000);
+    }
+    expect(receipts()).toHaveLength(0);
+  });
 
   it("bounds receipt size and count, then removes them after the flush window", async () => {
     vi.useFakeTimers();

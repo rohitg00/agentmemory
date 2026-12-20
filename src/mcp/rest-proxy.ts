@@ -116,6 +116,12 @@ async function probe(url: string): Promise<boolean> {
   const timeout = probeTimeoutMs();
   try {
     const res = await livezProbe(url, timeout, authHeader(url));
+    if (!res.ok && res.status && res.status >= 400) {
+      const hint = res.status === 401 || res.status === 403
+        ? "Check AGENTMEMORY_SECRET and access to the server."
+        : "Check AGENTMEMORY_URL and retry when the worker is ready.";
+      throw new ProxyCallError(`GET /agentmemory/livez -> ${res.status}. ${hint}`, res.status, undefined);
+    }
     if (!res.ok) {
       process.stderr.write(
         `[@agentmemory/mcp] livez probe ${url}/agentmemory/livez -> ${res.status ?? "?"} ${res.statusText ?? ""}; falling back to local InMemoryKV (set AGENTMEMORY_FORCE_PROXY=1 to skip the probe)\n`,
@@ -123,7 +129,7 @@ async function probe(url: string): Promise<boolean> {
     }
     return res.ok;
   } catch (err) {
-    if (err instanceof InsecureSecretTransportError) throw err;
+    if (err instanceof InsecureSecretTransportError || err instanceof ProxyCallError) throw err;
     process.stderr.write(
       `[@agentmemory/mcp] livez probe ${url}/agentmemory/livez failed in ${timeout}ms: ${err instanceof Error ? err.message : String(err)}; falling back to local InMemoryKV (set AGENTMEMORY_FORCE_PROXY=1 to skip the probe, or raise AGENTMEMORY_PROBE_TIMEOUT_MS)\n`,
     );
@@ -177,6 +183,7 @@ export async function resolveHandle(): Promise<Handle> {
             signal: AbortSignal.timeout(callTimeoutMs()),
             redirect: "error",
           });
+          const isSearch = path === "/agentmemory/search" || path === "/agentmemory/smart-search";
           if (!res.ok) {
             const errText = await res.text().catch(() => "");
             let errBody: unknown = undefined;
@@ -187,14 +194,30 @@ export async function resolveHandle(): Promise<Handle> {
                 errBody = undefined;
               }
             }
+            const error = (errBody as { error?: { code?: string } | string } | undefined)?.error;
+            const stopped = error === "Invocation stopped" ||
+              (typeof error === "object" && error?.code === "invocation_stopped");
+            const hint = stopped && isSearch
+              ? ". Worker invocation stopped. Retry the search after the worker reconnects."
+              : "";
             throw new ProxyCallError(
-              `${init?.method || "GET"} ${path} -> ${res.status} ${res.statusText}`,
+              `${init?.method || "GET"} ${path} -> ${res.status} ${res.statusText}${hint}`,
               res.status,
               errBody,
             );
           }
           const text = await res.text();
-          return text ? JSON.parse(text) : null;
+          if (!isSearch) return text ? JSON.parse(text) : null;
+          let result: unknown;
+          try {
+            result = text.trim() ? JSON.parse(text) : null;
+          } catch {
+            throw new ProxyCallError(`Invalid JSON from ${path}. Retry the search.`, res.status, undefined);
+          }
+          if (result == null) {
+            throw new ProxyCallError(`Empty search response from ${path}. Retry the search.`, res.status, undefined);
+          }
+          return result;
         },
       };
       cached = handle;
