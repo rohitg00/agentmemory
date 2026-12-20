@@ -5237,6 +5237,9 @@
                   "exportData": {
                     "type": "object"
                   },
+                  "fileImport": {
+                    "type": "boolean"
+                  },
                   "strategy": {}
                 },
                 "required": [
