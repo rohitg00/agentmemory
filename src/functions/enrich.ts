@@ -120,7 +120,7 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
       ].filter((q) => q.length > 0);
 
       let searchResult: { results: Array<{ observation: { id: string; narrative: string } }> } = { results: [] };
-      let searchCompleted = false;
+      let searchCompletedBeforeDeadline = false;
       const searchPromise =
         searchQueries.length > 0
           ? sdk
@@ -140,7 +140,7 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
               })
               .then((value) => {
                 searchResult = value;
-                searchCompleted = true;
+                searchCompletedBeforeDeadline = Date.now() < contextDeadline;
                 return value;
               })
               .catch(() => searchResult)
@@ -178,9 +178,7 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         }),
       ]);
       clearTimeout(timer);
-      const returnedSearchResults = searchCompleted && (allSourcesCompleted || Date.now() < contextDeadline)
-        ? searchResult.results
-        : [];
+      const returnedSearchResults = searchCompletedBeforeDeadline ? searchResult.results : [];
 
       if (fileContext.context) {
         parts.push(fileContext.context);
@@ -224,7 +222,7 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         truncated,
       });
 
-      const deliveredSearchIds = allSourcesCompleted && returnedSearchResults.length > 0
+      const deliveredSearchIds = returnedSearchResults.length > 0
         ? returnedSearchResults
             .filter((result) => context.includes(escapeXml(result.observation.narrative)))
             .map((result) => result.observation.id)

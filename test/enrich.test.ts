@@ -223,6 +223,26 @@ expect(result.complete).toBe(true);
     expect(result.complete).toBe(false);
   });
 
+  it("returns search context completed before the enrichment deadline", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const memory = makeMemory({ id: "mem_ready", type: "decision", title: "Ready search", content: "Search finished before other sources." });
+    await kv.set(KV.memories, memory.id, memory);
+    sdk.overrideTrigger("mem::file-context", async () => new Promise(() => {}));
+    sdk.overrideTrigger("mem::search", async () => ({
+      results: [{ observation: { id: memory.id, narrative: memory.content } }],
+    }));
+
+    const pending = sdk.trigger("mem::enrich", {
+      sessionId: "ses_1", files: ["src/handler.ts"], enrichTimeoutMs: 200,
+    }) as Promise<{ context: string; complete: boolean }>;
+    await vi.advanceTimersByTimeAsync(150);
+    const result = await pending;
+
+    expect(result.context).toContain(memory.content);
+    expect(result.complete).toBe(false);
+  });
+
   it("records access for complete search context and skips partial search responses", async () => {
     const memory = makeMemory({ id: "mem_used", type: "decision", title: "Saved decision", content: "A complete saved decision." });
     await kv.set(KV.memories, memory.id, memory);
