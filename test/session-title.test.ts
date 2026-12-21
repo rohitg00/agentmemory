@@ -93,6 +93,21 @@ describe("a title from a prompt", () => {
       expect(nextFirstPrompt({}, envelope(tag, "[Image #1]", runtime), at)?.firstPrompt).toBe("[Image #1]");
     });
 
+    it("keeps a request that is only a paste as the first prompt, with its tags and its time", () => {
+      const paste = '<pasted_content id="a1">\nstack trace line\n</pasted_content id="a1">';
+      const first = nextFirstPrompt({}, envelope("t3_code_instructions", paste, runtime), at);
+      // Long instructions in front must not push the paste out of what is kept.
+      expect(instructions.length).toBeLessThan(200);
+      const long = nextFirstPrompt({}, `<t3_code_instructions>${"x ".repeat(400)}</t3_code_instructions>\n\n<user_request>\n${paste}\n</user_request>`, at);
+      for (const kept of [first, long]) {
+        expect(kept).toEqual({ firstPrompt: '<pasted_content id="a1"> stack trace line </pasted_content id="a1">', firstPromptAt: at });
+        expect(promptPreview(kept?.firstPrompt)).toBe("stack trace line");
+        // A later prompt does not take its place or its time.
+        expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toBeNull();
+        expect(takeFromPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toEqual({ title: "fix the login redirect", titleAt: "2026-12-19T11:00:00.000Z" });
+      }
+    });
+
     it("drops the note about its runtime that T3 Code puts behind a later prompt", () => {
       const note = "<runtime_info>In case you're asked: you are running in T3 Code through the Codex harness, as GPT-6 with high reasoning effort. No need to mention this otherwise.</runtime_info>";
       const linking = "\n\n<pull_request_linking>\nLink each PR you create.\nIf available, call link_issue.\n</pull_request_linking>";
