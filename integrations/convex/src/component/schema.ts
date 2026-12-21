@@ -41,11 +41,18 @@ export default defineSchema({
   })
     .index("by_scope_status", ["scope", "status"])
     .index("by_scope_session_status", ["scope", "session", "status"])
-    .index("by_scope_request", ["scope", "requestId", "status"])
+    .index("by_scope_request", ["scope", "requestId"])
     .index("by_scope_remote", ["scope", "remoteId", "status"])
     .index("by_replaces", ["replaces"]),
 
   payloads: defineTable({ messages: v.array(vMessage), summary: v.optional(v.string()) }),
+
+  // Request IDs of documents that are gone. A replay of such a request finds
+  // the old document ID here and adds nothing.
+  receipts: defineTable({ scope: v.string(), requestId: v.string(), documentId: v.string() }).index(
+    "by_scope_request",
+    ["scope", "requestId"],
+  ),
 
   // Server records that were forgotten a moment ago. Recall drops a passage of
   // one that a search, already under way, still returns.

@@ -29,6 +29,9 @@ export const TOMBSTONE_MS = 5 * 60_000;
 // Longer than a delivery takes: two requests and their timeouts. A delivery
 // without a recorded result after two of these has lost its action.
 export const STALL_AFTER_MS = 2 * 60_000;
+// How long the request ID of a removed document stays taken. A replay that
+// comes later than this adds a new document.
+export const RECEIPT_MS = 7 * 24 * 60 * 60_000;
 export const SWEEP_BATCH = 50;
 // Text handled by one list call or one sweep step. A function reads and
 // writes at most 16 MiB.

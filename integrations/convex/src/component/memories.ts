@@ -16,6 +16,7 @@ import {
   MAX_FORGET_ATTEMPTS,
   MAX_LIST_LIMIT,
   MAX_SAVE_ATTEMPTS,
+  RECEIPT_MS,
   STALL_AFTER_MS,
   SWEEP_BATCH,
   SWEEP_BYTES,
@@ -130,15 +131,21 @@ export const add = mutation({
       throw new Error("This namespace is being deleted. Add again once deletionStatus reports idle.");
     }
     if (args.requestId !== undefined) {
-      for (const status of VISIBLE) {
-        const live = await ctx.db
-          .query("memories")
-          .withIndex("by_scope_request", (q) =>
-            q.eq("scope", scope).eq("requestId", args.requestId).eq("status", status),
-          )
-          .first();
-        if (live) return { documentId: live._id, deduplicated: true };
-      }
+      const requestId = args.requestId;
+      // The document of this request answers for it, also while it is being
+      // deleted.
+      const earlier = await ctx.db
+        .query("memories")
+        .withIndex("by_scope_request", (q) => q.eq("scope", scope).eq("requestId", requestId))
+        .first();
+      if (earlier) return { documentId: earlier._id, deduplicated: true };
+      // So does a document that is gone. A replay of its request must not add
+      // removed or replaced text again.
+      const receipt = await ctx.db
+        .query("receipts")
+        .withIndex("by_scope_request", (q) => q.eq("scope", scope).eq("requestId", requestId))
+        .first();
+      if (receipt) return { documentId: receipt.documentId, deduplicated: true };
     }
     let replaced: Memory | null = null;
     if (args.replaces !== undefined) {
@@ -355,6 +362,16 @@ export const sweep = internalMutation({
         return null;
       }
     }
+    // An emptied namespace keeps no request IDs either.
+    const receipts = await ctx.db
+      .query("receipts")
+      .withIndex("by_scope_request", (q) => q.eq("scope", scope))
+      .take(left);
+    for (const receipt of receipts) await ctx.db.delete(receipt._id);
+    if (receipts.length === left) {
+      await ctx.scheduler.runAfter(0, internal.memories.sweep, { scope });
+      return null;
+    }
     const purge = await purgeOf(ctx, scope);
     if (purge) await ctx.db.patch(purge._id, { swept: true });
     await release(ctx, scope);
@@ -376,19 +393,27 @@ async function release(ctx: MutationCtx, scope: string) {
 async function erase(ctx: MutationCtx, doc: Memory) {
   await ctx.db.delete(doc.payload);
   await ctx.db.delete(doc._id);
-  if (doc.remoteId === undefined) return;
-  // A search that was under way when the server forgot the record can still
-  // carry its text. The record ID stays marked for a while, so recall drops
-  // such a late passage.
-  const forgottenId = await ctx.db.insert("forgotten", { scope: doc.scope, remoteId: doc.remoteId });
-  await ctx.scheduler.runAfter(TOMBSTONE_MS, internal.memories.expire, { forgottenId });
+  if (doc.remoteId !== undefined) {
+    // A search that was under way when the server forgot the record can still
+    // carry its text. The record ID stays marked for a while, so recall drops
+    // such a late passage.
+    const rowId = await ctx.db.insert("forgotten", { scope: doc.scope, remoteId: doc.remoteId });
+    await ctx.scheduler.runAfter(TOMBSTONE_MS, internal.memories.expire, { rowId });
+  }
+  // The request ID stays taken for a while, so a late replay of the request
+  // finds this document's ID and adds nothing. A namespace that is being
+  // emptied keeps nothing.
+  if (doc.requestId !== undefined && !(await purgeOf(ctx, doc.scope))) {
+    const rowId = await ctx.db.insert("receipts", { scope: doc.scope, requestId: doc.requestId, documentId: doc._id });
+    await ctx.scheduler.runAfter(RECEIPT_MS, internal.memories.expire, { rowId });
+  }
 }
 
 export const expire = internalMutation({
-  args: { forgottenId: v.id("forgotten") },
+  args: { rowId: v.union(v.id("forgotten"), v.id("receipts")) },
   returns: v.null(),
-  handler: async (ctx, { forgottenId }) => {
-    if (await ctx.db.get(forgottenId)) await ctx.db.delete(forgottenId);
+  handler: async (ctx, { rowId }) => {
+    if (await ctx.db.get(rowId)) await ctx.db.delete(rowId);
     return null;
   },
 });

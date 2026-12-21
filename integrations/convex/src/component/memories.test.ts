@@ -25,9 +25,15 @@ function setup(options: { transactionLimits?: boolean } = {}) {
       ...(await ctx.db.query("memories").collect()),
       ...(await ctx.db.query("payloads").collect()),
       ...(await ctx.db.query("forgotten").collect()),
+      ...(await ctx.db.query("receipts").collect()),
     ]);
+  // Runs what is due now, without skipping ahead to later timers.
+  const step = async () => {
+    vi.advanceTimersByTime(1);
+    await t.finishInProgressScheduledFunctions();
+  };
   const ops = () => server.requests.map((request) => request.op);
-  return { t, server, settle, rows, ops };
+  return { t, server, settle, step, rows, ops };
 }
 
 afterEach(() => {
@@ -67,7 +73,7 @@ describe("saving", () => {
   });
 
   test("a repeated request ID returns the first document", async () => {
-    const { t, server, settle } = setup();
+    const { t, server, settle, step } = setup();
     const args = { namespace, messages: note("Likes tea"), requestId: "signup-42" };
     const first = await t.mutation(api.memories.add, args);
     const second = await t.mutation(api.memories.add, args);
@@ -75,11 +81,20 @@ describe("saving", () => {
     await settle();
     expect(server.requests).toHaveLength(1);
 
-    // A removed document no longer answers for its request ID.
+    // A removed document keeps answering for its request ID, while the server
+    // forgets it and after that. A late replay must not add the text again.
     await t.mutation(api.memories.remove, { namespace, documentId: first.documentId });
-    const third = await t.mutation(api.memories.add, args);
-    expect(third.deduplicated).toBe(false);
-    expect(third.documentId).not.toBe(first.documentId);
+    expect(await t.mutation(api.memories.add, args)).toEqual({ documentId: first.documentId, deduplicated: true });
+    await step();
+    expect(server.stored(namespace)).toEqual([]);
+    expect(await t.mutation(api.memories.add, args)).toEqual({ documentId: first.documentId, deduplicated: true });
+    expect(await t.query(api.memories.list, { namespace })).toEqual([]);
+
+    // Days later the request ID is free again.
+    await settle();
+    const later = await t.mutation(api.memories.add, args);
+    expect(later.deduplicated).toBe(false);
+    expect(later.documentId).not.toBe(first.documentId);
     await settle();
   });
 
@@ -327,6 +342,24 @@ describe("removing", () => {
     await t.mutation(api.memories.add, { namespace, messages: note("Welcome back") });
   });
 
+  test("an emptied namespace keeps no request IDs", async () => {
+    const { t, settle, step, rows } = setup();
+    const args = { namespace, messages: note("Likes tea"), requestId: "signup-42" };
+    const first = await t.mutation(api.memories.add, args);
+    await settle();
+    await t.mutation(api.memories.remove, { namespace, documentId: first.documentId });
+    await step();
+    const receipts = async () => (await rows()).filter((row) => "requestId" in row && !("payload" in row));
+    expect(await receipts()).toHaveLength(1);
+
+    await t.mutation(api.memories.deleteNamespace, { namespace });
+    await step();
+    expect(await receipts()).toEqual([]);
+    expect((await t.query(api.memories.deletionStatus, { namespace })).state).toBe("idle");
+    expect((await t.mutation(api.memories.add, args)).deduplicated).toBe(false);
+    await settle();
+  });
+
   test("a namespace is emptied, and adds wait until it is done", async () => {
     const { t, server, settle, rows } = setup();
     for (const content of ["Likes jazz", "Hates mornings", "Owns a boat"]) {
@@ -472,6 +505,34 @@ describe("replacing", () => {
 
     expect((await t.query(api.memories.list, { namespace })).map((doc) => doc.documentId)).toEqual([braga.documentId]);
     expect(server.stored(namespace).map((row) => row.messages[0].content)).toEqual(["Lives in Braga"]);
+  });
+
+  test("an older request replayed after a newer replacement does not override it", async () => {
+    const { t, server, settle, step } = setup();
+    const old = await t.mutation(api.memories.add, { namespace, messages: note("Lives in Lisbon") });
+    await settle();
+    const edit = (content: string, requestId: string) =>
+      t.mutation(api.memories.add, { namespace, messages: note(content), replaces: old.documentId, requestId });
+    // Both edits fail, the second one after the first gave way to it.
+    server.failNext(403);
+    const porto = await edit("Lives in Porto", "edit-1");
+    await step();
+    server.failNext(403);
+    const braga = await edit("Lives in Braga", "edit-2");
+    await step();
+    expect(await t.query(api.memories.get, { namespace, documentId: braga.documentId })).toMatchObject({ status: "failed" });
+
+    // The first request arrives once more. It adds nothing and removes nothing.
+    expect(await edit("Lives in Porto", "edit-1")).toEqual({ documentId: porto.documentId, deduplicated: true });
+    expect((await t.query(api.memories.list, { namespace })).map((doc) => doc.documentId)).toEqual([
+      braga.documentId,
+      old.documentId,
+    ]);
+    expect(await t.mutation(api.memories.retry, { namespace, documentId: braga.documentId })).toBe(true);
+    await step();
+    await step();
+    expect(server.stored(namespace).map((row) => row.messages[0].content)).toEqual(["Lives in Braga"]);
+    await settle();
   });
 
   test("a failed replacement whose text reached the server is forgotten there", async () => {

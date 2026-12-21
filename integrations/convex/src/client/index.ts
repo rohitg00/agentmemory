@@ -59,6 +59,8 @@ export type AddArgs = {
   // Indexed with the first passage and returned beside it. Up to 2,048 characters.
   summary?: string;
   // The same value returns the earlier document instead of adding a new one.
+  // It keeps doing so for 7 days after that document was removed or gave way
+  // to a newer replacement, so a late replay cannot bring its text back.
   requestId?: string;
   // A saved document this one replaces. Once the new text is saved, the old
   // text leaves recall and is forgotten. If the save fails, the old text stays.
