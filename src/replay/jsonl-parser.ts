@@ -124,7 +124,7 @@ function extractToolResults(content: unknown): Array<{ toolUseId: string; output
   return out;
 }
 
-export function parseJsonlText(text: string, fallbackSessionId?: string): ParsedTranscript {
+export function parseJsonlText(text: string, fallbackSessionId?: string, legacyIds?: Map<string, string>): ParsedTranscript {
   const lines = text.split("\n").filter((l) => l.trim().length > 0);
   const entries: JsonlEntry[] = [];
   for (const line of lines) {
@@ -136,7 +136,10 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
     }
   }
 
-  let sessionId = "";
+  // Metadata may follow the first messages. Resolve the owner before deriving
+  // any positional ID so unrelated transcripts never share an empty prefix.
+  const firstSession = entries.findIndex(entry => typeof entry.sessionId === "string" && !!entry.sessionId.trim());
+  const sessionId = entries[firstSession]?.sessionId || fallbackSessionId || generateId("sess");
   let cwd = "";
   let firstTs = "";
   let lastTs = "";
@@ -145,9 +148,15 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
 
   for (const [index, entry] of entries.entries()) {
     let produced = 0;
-    const nextId = () =>
-      fingerprintId("obs", `${entry.uuid ?? `${sessionId}:${index}`}:${produced++}`);
-    if (entry.sessionId && !sessionId) sessionId = entry.sessionId;
+    const nextId = () => {
+      const ordinal = produced++;
+      const uuid = typeof entry.uuid === "string" && entry.uuid.trim() ? entry.uuid : undefined;
+      const id = fingerprintId("obs", `${uuid ?? `${sessionId}:${index}`}:${ordinal}`);
+      if (!uuid && (firstSession < 0 || index < firstSession)) {
+        legacyIds?.set(id, fingerprintId("obs", `:${index}:${ordinal}`));
+      }
+      return id;
+    };
     if (typeof entry.cwd === "string" && entry.cwd.trim() && !cwd) cwd = entry.cwd;
     if (entry.timestamp) {
       if (!firstTs) firstTs = entry.timestamp;
@@ -164,7 +173,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
         for (const result of toolResults) {
           observations.push({
             id: nextId(),
-            sessionId: sessionId || "imported",
+            sessionId,
             timestamp: ts,
             hookType: (result.isError ? "post_tool_failure" : "post_tool_use") as HookType,
             toolName: undefined,
@@ -178,7 +187,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
         if (text.trim().length > 0) {
           observations.push({
             id: nextId(),
-            sessionId: sessionId || "imported",
+            sessionId,
             timestamp: ts,
             hookType: "prompt_submit" as HookType,
             userPrompt: text,
@@ -192,7 +201,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
       if (text.trim().length > 0) {
         observations.push({
           id: nextId(),
-          sessionId: sessionId || "imported",
+          sessionId,
           timestamp: ts,
           hookType: "stop" as HookType,
           assistantResponse: text,
@@ -202,7 +211,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
       for (const tool of tools) {
         observations.push({
           id: nextId(),
-          sessionId: sessionId || "imported",
+          sessionId,
           timestamp: ts,
           hookType: "pre_tool_use" as HookType,
           toolName: tool.name,
@@ -215,14 +224,9 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
     }
   }
 
-  const effectiveSessionId = sessionId || fallbackSessionId || generateId("sess");
-  for (const obs of observations) {
-    if (obs.sessionId === "imported") obs.sessionId = effectiveSessionId;
-  }
-
   const nowIso = new Date().toISOString();
   return {
-    sessionId: effectiveSessionId,
+    sessionId,
     project: deriveProject(cwd),
     cwd: cwd || process.cwd(),
     startedAt: firstTs || nowIso,
