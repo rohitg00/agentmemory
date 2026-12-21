@@ -155,6 +155,29 @@ describe.skipIf(!url || !token)("against a real agentmemory server", () => {
     expect((await raw({ op: "get", id: before?.remoteId })).status).toBe(404);
   });
 
+  test("a removed memory that the server still holds does not crowd out a visible one", async () => {
+    const add = (content: string) =>
+      t.mutation(api.memories.add, { namespace, session: "refill", messages: note(content) });
+    const hidden = await add("The refill keyword Marzipan belongs to the first note.");
+    const kept = await add("The refill keyword Marzipan belongs to the second note.");
+    await saved(hidden.documentId);
+    await saved(kept.documentId);
+    // The state after a delete that the server refused.
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query("memories").collect()).find((entry) => entry._id === hidden.documentId)!;
+      await ctx.db.patch(row._id, { status: "deleteFailed" });
+    });
+    const found = async (options: { limit?: number; groupBy?: "session" }) =>
+      (await t.action(api.recall.search, { namespace, query: "Marzipan refill keyword", ...options })).results.map(
+        (row) => row.documentId,
+      );
+    expect(await found({ groupBy: "session" })).toEqual([kept.documentId]);
+    expect(await found({ limit: 1 })).toEqual([kept.documentId]);
+
+    expect(await t.mutation(api.memories.retryDeletes, { namespace })).toBe(1);
+    expect(await idle()).toEqual({ state: "idle", pending: 0, failed: 0 });
+  });
+
   test("namespaces are separate projects on the server", async () => {
     const { documentId } = await t.mutation(api.memories.add, { namespace, messages: note("Only this namespace knows about Obsidian Gate.") });
     await saved(documentId);

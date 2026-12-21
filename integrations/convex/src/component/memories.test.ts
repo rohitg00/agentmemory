@@ -829,6 +829,55 @@ describe("recall", () => {
     await settle();
   });
 
+  test("a removed memory does not crowd a visible one out of the results", async () => {
+    const { t, server, settle } = setup();
+    const add = (content: string) =>
+      t.mutation(api.memories.add, { namespace, session: "standup", messages: note(content) });
+    const gone = await add("Standup is at nine");
+    await add("Standup notes are in the wiki");
+    await settle();
+    // The server refuses to forget, so the removed record stays there and
+    // still ranks first.
+    server.failNext(403);
+    await t.mutation(api.memories.remove, { namespace, documentId: gone.documentId });
+    await settle();
+    expect(server.stored(namespace)).toHaveLength(2);
+    const found = async (options: { limit?: number; groupBy?: "session" }) =>
+      (await t.action(api.recall.search, { namespace, query: "standup", ...options })).results.map((row) => row.content);
+
+    expect(await found({ groupBy: "session" })).toEqual(["Standup notes are in the wiki"]);
+    expect(await found({ limit: 1 })).toEqual(["Standup notes are in the wiki"]);
+    // The second request names the dropped passage.
+    expect(server.requests.at(-1)).toEqual({
+      op: "search",
+      project: namespace,
+      query: "standup",
+      limit: 1,
+      exclude: ["evt_convex:" + gone.documentId + ".0.0"],
+    });
+  });
+
+  test("a search is asked again a few times at most", async () => {
+    const { t, server, settle, ops } = setup();
+    const { documentId } = await t.mutation(api.memories.add, {
+      namespace,
+      messages: ["one", "two", "three", "four"].map((word) => ({ role: "user", content: "Standup " + word })),
+    });
+    await t.mutation(api.memories.add, { namespace, messages: note("Standup notes are in the wiki") });
+    await settle();
+    server.failNext(403);
+    await t.mutation(api.memories.remove, { namespace, documentId });
+    await settle();
+    const before = ops().length;
+    const { results } = await t.action(api.recall.search, { namespace, query: "standup", limit: 1 });
+    // Four passages of the removed memory rank first. Three requests drop three of them.
+    expect(results).toEqual([]);
+    expect(ops().slice(before)).toEqual(["search", "search", "search"]);
+    expect((await t.action(api.recall.search, { namespace, query: "standup" })).results.map((row) => row.content)).toEqual([
+      "Standup notes are in the wiki",
+    ]);
+  });
+
   test("search follows the time bounds and the grouping of the request", async () => {
     const { t, settle } = setup();
     const turn = (content: string, timestamp?: number) => ({ role: "user", content, timestamp });

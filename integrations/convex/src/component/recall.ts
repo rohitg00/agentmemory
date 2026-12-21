@@ -1,7 +1,14 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import { action, type ActionCtx } from "./_generated/server.js";
-import { MAX_EXCLUDE, MAX_QUERY_LENGTH, MAX_SEARCH_LIMIT, MAX_SESSION_LENGTH, MAX_WINDOW } from "./limits.js";
+import {
+  MAX_EXCLUDE,
+  MAX_QUERY_LENGTH,
+  MAX_SEARCH_LIMIT,
+  MAX_SESSION_LENGTH,
+  MAX_WINDOW,
+  REFILL_ROUNDS,
+} from "./limits.js";
 import { UNREADABLE, Unanswered, explain, isRecord, workspace } from "./provider.js";
 import { assertText, scopeArgs, scopeKey, target } from "./scope.js";
 import { vCheck, vSearchResult, vWindow, type Passage, type SearchResult, type Window } from "./validators.js";
@@ -123,11 +130,25 @@ export const search = action({
     if (args.from !== undefined && args.until !== undefined && args.from >= args.until) {
       throw new Error("from must be earlier than until.");
     }
-    const { namespace: _namespace, team: _team, ...options } = args;
-    const answer = found(await ask({ op: "search", ...target(args), ...options }));
-    if (!answer) throw new Error(UNREADABLE);
-    const results = answer.results.flatMap((row) => searchResult(row) ?? []);
-    return { results: await localize(ctx, scope, results), indexedSessions: answer.indexedSessions };
+    const { namespace: _namespace, team: _team, exclude: given = [], ...options } = args;
+    // A passage that is dropped here took a place in the server's answer. With
+    // a limit, or with one passage per session, it can keep a visible passage
+    // out. So the server is asked again without the dropped ones, a few times
+    // at most.
+    let exclude = given;
+    for (let round = 0; ; round++) {
+      const request = { op: "search", ...target(args), ...options, ...(exclude.length > 0 && { exclude }) };
+      const answer = found(await ask(request));
+      if (!answer) throw new Error(UNREADABLE);
+      const passages = answer.results.flatMap((row) => searchResult(row) ?? []);
+      const results = await localize(ctx, scope, passages);
+      const kept = new Set(results.map((row) => row.id));
+      const next = [...exclude, ...passages.filter((row) => !kept.has(row.id)).map((row) => row.id)];
+      if (next.length === exclude.length || round === REFILL_ROUNDS || next.length > MAX_EXCLUDE) {
+        return { results, indexedSessions: answer.indexedSessions };
+      }
+      exclude = next;
+    }
   },
 });
 
