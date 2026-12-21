@@ -179,6 +179,46 @@ describe("connect: T3 Code", () => {
     });
   });
 
+  it.each([
+    [
+      "as another agent's config writes it",
+      { command: EXPECTED_MCP_COMMAND, args: EXPECTED_MCP_ARGS, env: { AGENTMEMORY_URL: "${AGENTMEMORY_URL}", AGENTMEMORY_SECRET: "${env:AGENTMEMORY_SECRET}", AGENTMEMORY_TOOLS: "core", OTHER: "${OTHER}" } },
+      { AGENTMEMORY_URL: "${AGENTMEMORY_URL:-}", AGENTMEMORY_SECRET: "${AGENTMEMORY_SECRET:-}", AGENTMEMORY_TOOLS: "core", OTHER: "${OTHER}" },
+    ],
+    [
+      "as T3 Code saved it",
+      {
+        enabled: true,
+        transport: {
+          ...SAVED_BY_T3.transport,
+          env: [
+            { name: "AGENTMEMORY_URL", value: "${AGENTMEMORY_URL}", sensitive: false },
+            { name: "AGENTMEMORY_SECRET", value: "", sensitive: true, valueRedacted: true },
+            { name: "AGENTMEMORY_TOOLS", value: "${AGENTMEMORY_TOOLS}", sensitive: false },
+            { name: "AGENTMEMORY_WORKSPACE_TOKEN", value: "${AGENTMEMORY_WORKSPACE_TOKEN}", sensitive: false },
+          ],
+        },
+      },
+      [
+        { name: "AGENTMEMORY_URL", value: "${AGENTMEMORY_URL:-}", sensitive: false },
+        { name: "AGENTMEMORY_SECRET", value: "", sensitive: true, valueRedacted: true },
+        { name: "AGENTMEMORY_TOOLS", value: "${AGENTMEMORY_TOOLS:-all}", sensitive: false },
+        { name: "AGENTMEMORY_WORKSPACE_TOKEN", value: "${AGENTMEMORY_WORKSPACE_TOKEN}", sensitive: false },
+      ],
+    ],
+  ])("gives its own variables a fallback, so T3 Code starts the server while they are not set (%s)", async (_, entry, env) => {
+    write({ mcpServers: { agentmemory: entry } });
+    const adapter = await load();
+
+    expect((await adapter.install({ dryRun: true, force: false })).kind).toBe("installed");
+    expect(read().mcpServers.agentmemory).toEqual(entry);
+
+    expect((await adapter.install(RUN)).kind).toBe("installed");
+    const after = read().mcpServers.agentmemory;
+    expect((after.transport ?? after).env).toEqual(env);
+    expect((await adapter.install(RUN)).kind).toBe("already-wired");
+  });
+
   it.runIf(process.platform === "win32").each([
     ["as a server's docs write it", { command: "npx", args: ["-y", "@agentmemory/mcp"], env: { AGENTMEMORY_URL: "http://localhost:3111" } }],
     ["as T3 Code saved it", { enabled: true, transport: { type: "stdio", command: "npx", args: ["-y", "@agentmemory/mcp"], env: [] } }],

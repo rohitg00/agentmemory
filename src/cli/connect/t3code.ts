@@ -59,12 +59,42 @@ function isSwitchedOff(entry: Record<string, unknown>): boolean {
   return "transport" in entry || "enabled" in entry ? entry.enabled === false : entry.disabled === true;
 }
 
-// Only the command is refreshed, and the server switched on. The address, the tools filter and a
-// key that T3 Code holds in its secret store are the user's, and stay.
+// `${AGENTMEMORY_URL}` or `${env:AGENTMEMORY_URL}`, as an entry copied from another agent's config
+// writes it. T3 Code leaves a server out of every session while such a variable is not set.
+const BARE_REFERENCE = /\$\{(?:env:)?(AGENTMEMORY_[A-Z_]+)\}/g;
+const FALLBACKS: Record<string, string> = AGENTMEMORY_MCP_BLOCK.env;
+
+function withFallback(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  return value.replace(BARE_REFERENCE, (bare, name: string) => FALLBACKS[name] ?? bare);
+}
+
+// The variables this command knows get the fallback it writes itself, in both shapes of `env`.
+// A literal value, a reference to another variable and a key in T3 Code's secret store stay.
+function withFallbacks(env: unknown): unknown {
+  if (Array.isArray(env)) {
+    return env.map((variable) => (isRecord(variable) ? { ...variable, value: withFallback(variable.value) } : variable));
+  }
+  if (isRecord(env)) return Object.fromEntries(Object.entries(env).map(([name, value]) => [name, withFallback(value)]));
+  return env;
+}
+
+function lacksFallbacks(entry: unknown): boolean {
+  const env = launchOf(entry)?.env;
+  return JSON.stringify(withFallbacks(env)) !== JSON.stringify(env);
+}
+
+// Only the command and the missing fallbacks are refreshed, and the server switched on. The
+// address, the tools filter and a key that T3 Code holds in its secret store are the user's.
 function refreshed(entry: Record<string, unknown>): Record<string, unknown> {
-  if (isRecord(entry.transport)) return { ...entry, enabled: true, transport: { ...entry.transport, ...RUN } };
+  const run = (launch: Record<string, unknown>) => ({
+    ...launch,
+    ...RUN,
+    ...("env" in launch && { env: withFallbacks(launch.env) }),
+  });
+  if (isRecord(entry.transport)) return { ...entry, enabled: true, transport: run(entry.transport) };
   const { disabled: _disabled, ...kept } = entry;
-  return { ...kept, ...RUN, ...("enabled" in kept && { enabled: true }) };
+  return { ...run(kept), ...("enabled" in kept && { enabled: true }) };
 }
 
 // T3 Code runs on default settings while it cannot read the file, so a file that is not what it
@@ -98,8 +128,9 @@ export const adapter: ConnectAdapter = {
     const next = readObject(readJsonForUpdate<unknown>(path), "The settings", path);
     const servers = readObject(next["mcpServers"], "mcpServers", path);
     const entry = servers["agentmemory"];
-    const outdated = isOutdated(entry);
-    const ours = isWired(entry) || outdated;
+    const ours = isWired(entry) || isOutdated(entry);
+    // Ours, but T3 Code would not start it as it stands.
+    const stale = isOutdated(entry) || (ours && lacksFallbacks(entry));
 
     if (isRecord(entry) && !opts.force) {
       // A server the user set up another way, such as a remote agentmemory over HTTP, is theirs to keep.
@@ -119,7 +150,7 @@ export const adapter: ConnectAdapter = {
           next: "Switch agentmemory on in T3 Code under Settings → Tools, or run the command again with --force. Then start a new thread.",
         };
       }
-      if (!outdated) {
+      if (!stale) {
         logAlreadyWired(this.displayName, path);
         return { kind: "already-wired", mutatedPath: path, next: NEW_THREAD };
       }
