@@ -42,17 +42,20 @@ function matchesAny(toolName: string, patterns: string[]): boolean {
   return patterns.some((pattern) => matchesPattern(toolName, pattern));
 }
 
-export function shouldCaptureTool(toolName: unknown): boolean {
+// Bridges pass the host's own tool name next to the normalized one, and a
+// pattern may name either.
+export function shouldCaptureTool(toolName: unknown, nativeName?: unknown): boolean {
   if (typeof toolName !== "string" || !toolName.trim()) return true;
+  const names = typeof nativeName === "string" && nativeName.trim() ? [toolName, nativeName] : [toolName];
 
   const allow = parseEnvList(process.env["AGENTMEMORY_CAPTURE_ALLOW"]);
-  if (allow) return matchesAny(toolName, allow);
+  if (allow) return names.some((name) => matchesAny(name, allow));
 
   const deny = [
     ...DEFAULT_DENY_PATTERNS,
     ...(parseEnvList(process.env["AGENTMEMORY_CAPTURE_DENY"]) ?? []),
   ];
-  return !matchesAny(toolName, deny);
+  return !names.some((name) => matchesAny(name, deny));
 }
 
 export function captureOutputMax(): number {

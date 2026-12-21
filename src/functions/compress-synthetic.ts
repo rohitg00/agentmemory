@@ -55,6 +55,13 @@ function extractFiles(toolName: string | undefined, input: unknown): string[] {
     const v = o[key];
     if (typeof v === "string" && v.length > 0 && v.length < 512) out.add(v);
   }
+  // Tools that read several files at once, such as Rovo's open_files.
+  const many = o["file_paths"];
+  if (Array.isArray(many)) {
+    for (const v of many) {
+      if (typeof v === "string" && v.length > 0 && v.length < 512) out.add(v);
+    }
+  }
   return [...out];
 }
 

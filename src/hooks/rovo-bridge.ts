@@ -160,6 +160,8 @@ export function capturesFor(raw: Json): Capture[] {
 }
 
 async function main(): Promise<void> {
+  // Decode as one stream so a character split across chunks survives.
+  process.stdin.setEncoding("utf8");
   let input = "";
   for await (const chunk of process.stdin) {
     input += chunk;

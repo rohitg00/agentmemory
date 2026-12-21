@@ -111,6 +111,7 @@ function capturesFor(raw) {
 	}
 }
 async function main() {
+	process.stdin.setEncoding("utf8");
 	let input = "";
 	for await (const chunk of process.stdin) input += chunk;
 	let raw;

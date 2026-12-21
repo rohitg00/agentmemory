@@ -268,7 +268,7 @@ describe("bundled Rovo bridge", () => {
     server = undefined;
   });
 
-  it("answers {} and records the session, prompt, tool call and reply", async () => {
+  it("answers {} and records the session, prompt, tool calls and reply", async () => {
     const plugin = join(root, "plugin");
     symlinkSync(resolve(__dirname, "../plugin"), plugin, process.platform === "win32" ? "junction" : "dir");
     const posts: Array<{ path: string; body: any }> = [];
@@ -286,38 +286,52 @@ describe("bundled Rovo bridge", () => {
       { kind: "response", parts: [{ part_kind: "text", content: "It printed zzprobe." }] },
     ]);
 
-    const run = async (payload: object, input = JSON.stringify(payload)) => {
+    // splitAt cuts stdin into two writes at that byte, the way a pipe can.
+    const run = async (payload: object, opts: { raw?: string; splitAt?: number; env?: Record<string, string> } = {}) => {
       const child = exec(process.execPath, [join(plugin, "scripts/rovo-bridge.mjs")], {
         env: {
           ...process.env,
           AGENTMEMORY_URL: `http://127.0.0.1:${port}`,
           AGENTMEMORY_DATA_DIR: join(root, "capture"),
+          ...opts.env,
         },
         timeout: 15_000,
       });
-      child.child.stdin!.end(input);
+      const bytes = Buffer.from(opts.raw ?? JSON.stringify(payload));
+      const stdin = child.child.stdin!;
+      if (opts.splitAt === undefined) {
+        stdin.end(bytes);
+      } else {
+        stdin.write(bytes.subarray(0, opts.splitAt));
+        await new Promise((done) => setTimeout(done, 200));
+        stdin.end(bytes.subarray(opts.splitAt));
+      }
       return (await child).stdout;
     };
 
-    for (const payload of [
-      captured.on_session_start,
-      captured.on_user_prompt,
-      captured.on_tool_start,
-      captured.on_tool_end,
-      { ...captured.on_complete, transcript_path },
-      captured.on_session_end,
-    ]) {
-      expect(await run({ ...payload, cwd: root })).toBe("{}");
-    }
-    expect(await run({}, "not json")).toBe("{}");
+    const prompt = { ...captured.on_user_prompt, cwd: root, attributes: { user_prompt: "Run the shell command: echo café" } };
+    const promptBytes = Buffer.from(JSON.stringify(prompt));
+    const openFiles = envelope("on_tool_start", {
+      tool_calls: [{ tool_name: "open_files", tool_args: { file_paths: ["src/a.ts", "src/b.ts"] }, tool_call_id: "t-open" }],
+    });
+
+    expect(await run({ ...captured.on_session_start, cwd: root })).toBe("{}");
+    expect(await run(prompt, { splitAt: promptBytes.indexOf(0xc3) + 1 })).toBe("{}");
+    expect(await run({ ...captured.on_tool_start, cwd: root })).toBe("{}");
+    expect(await run({ ...openFiles, cwd: root }, { env: { AGENTMEMORY_CAPTURE_ALLOW: "open_files" } })).toBe("{}");
+    expect(await run({ ...captured.on_tool_end, cwd: root })).toBe("{}");
+    expect(await run({ ...captured.on_complete, transcript_path, cwd: root })).toBe("{}");
+    expect(await run({ ...captured.on_session_end, cwd: root })).toBe("{}");
+    expect(await run({}, { raw: "not json" })).toBe("{}");
 
     expect(posts.filter((p) => p.path.endsWith("/session/start"))).toHaveLength(1);
     const observed = posts.filter((p) => p.path.endsWith("/observe")).map((p) => p.body);
-    expect(observed.map((b) => b.hookType)).toEqual(["prompt_submit", "post_tool_use", "stop"]);
+    expect(observed.map((b) => b.hookType)).toEqual(["prompt_submit", "post_tool_use", "post_tool_use", "stop"]);
     expect(observed.every((b) => b.sessionId === SESSION)).toBe(true);
-    expect(observed[0].data.prompt).toBe("Run the shell command: echo zzprobe");
+    expect(observed[0].data.prompt).toBe("Run the shell command: echo café");
     expect(observed[1].data).toMatchObject({ tool_name: "bash", tool_input: { command: "echo zzprobe" } });
-    expect(observed[2].data.last_assistant_message).toBe("It printed zzprobe.");
+    expect(observed[2].data).toMatchObject({ tool_name: "read", tool_input: { file_paths: ["src/a.ts", "src/b.ts"] } });
+    expect(observed[3].data.last_assistant_message).toBe("It printed zzprobe.");
     expect(posts.filter((p) => p.path.endsWith("/session/end")).map((p) => p.body.final)).toEqual([false, true]);
   }, 60_000);
 });
