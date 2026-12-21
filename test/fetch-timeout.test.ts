@@ -160,6 +160,24 @@ describe("fetchWithTimeout bounded retry (total deadline)", () => {
     expect(q.calls()).toBe(2);
   });
 
+  // 1b. Transient gateway/timeout statuses retry too — a single 504 from a
+  //     load balancer should not fail a call one retry would save (#2035).
+  it.each([408, 500, 502, 504, 529])(
+    "retries once on %i then resolves the follow-up 200",
+    async status => {
+      const q = queuedFetch([{ status }, { status: 200 }]);
+      vi.spyOn(globalThis, "fetch").mockImplementation(q.fetch);
+      vi.useFakeTimers();
+
+      const p = fetchWithTimeout("https://example.com", {}, 60000);
+      await vi.advanceTimersByTimeAsync(500);
+      const res = await p;
+
+      expect(res.status).toBe(200);
+      expect(q.calls()).toBe(2);
+    },
+  );
+
   // 2. 429 with a hostile Retry-After (100000s) must NOT wait that long. The
   //    delay collapses to the low per-delay cap (5000ms) so the retry fires
   //    quickly and total elapsed stays nowhere near 100000s.

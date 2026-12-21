@@ -35,7 +35,7 @@ const HARD_BUDGET_CAP_MS = 170000;
 // A retry only makes sense if there's room for at least a token attempt after
 // the sleep; without this floor we'd sleep, fire, and get instantly cut off.
 const MIN_ATTEMPT_FLOOR_MS = 100;
-const RETRY_STATUS = new Set([429, 503]);
+const RETRY_STATUS = new Set([408, 429, 500, 502, 503, 504, 529]);
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
