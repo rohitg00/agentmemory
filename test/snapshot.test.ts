@@ -345,8 +345,9 @@ const bloatedIds = (prefix: string, n: number) =>
   Array.from({ length: n }, (_, i) => `${prefix}_${String(i).padStart(3, "0")}`);
 
 describe("snapshot-restore bounds graph provenance", () => {
-  it.each(["missing", "edited", "conflicting", "partial", "exact", "legacy"])(
-    "checks pending versions before snapshot writes (%s)", async kind => {
+  it.each(["missing", "edited", "conflicting", "partial", "exact", "legacy"].flatMap(kind =>
+    [true, false].map(graph => ({ kind, graph }))))(
+    "checks pending versions before snapshot writes ($kind, graph=$graph)", async ({ kind, graph }) => {
       const sdk = mockSdk();
       const kv = mockKV();
       registerSnapshotFunction(sdk as never, kv as never, "/tmp/agentmemory-snapshots");
@@ -362,8 +363,8 @@ describe("snapshot-restore bounds graph provenance", () => {
       const rows = kind === "missing" ? [] : kind === "edited" ? [edited] : kind === "conflicting" ? [row, edited] : [row];
       snapshotContent.mockReturnValueOnce(JSON.stringify({
         sessions: [archived], memories: [archived], observations: { s: rows },
-        graphNodes: [{ id: "n", type: "file", name: "n", properties: {},
-          sourceObservationIds: [row.id], createdAt: "2026-03-01T00:00:00Z" }],
+        graphNodes: graph ? [{ id: "n", type: "file", name: "n", properties: {},
+          sourceObservationIds: [row.id], createdAt: "2026-03-01T00:00:00Z" }] : undefined,
       }));
       pendingGraphCleanup.add("s");
       try {
@@ -371,12 +372,14 @@ describe("snapshot-restore bounds graph provenance", () => {
         if (kind === "exact" || kind === "legacy") {
           expect(result).toMatchObject({ success: true });
           expect(await kv.get(KV.pendingForget, "s")).toBeNull();
-          expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceObservationIds: [row.id] });
+          expect(await kv.get(KV.observations("s"), row.id)).toMatchObject(row);
+          if (graph) expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceObservationIds: [row.id] });
         } else {
           expect(result).toMatchObject({ success: false, error: expect.stringMatching(/cleanup pending.*retry/i) });
           expect(await kv.get(KV.sessions, "s")).toEqual(local);
           expect(await kv.get(KV.memories, "s")).toEqual(local);
           expect(await kv.get(KV.pendingForget, "s")).toEqual(intent);
+          expect(await kv.get(KV.observations("s"), row.id)).toBeNull();
         }
       } finally {
         pendingGraphCleanup.delete("s");

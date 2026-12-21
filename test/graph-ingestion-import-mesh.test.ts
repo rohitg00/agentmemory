@@ -10,6 +10,7 @@ import { pendingGraphCleanup, registerGraphFunction } from "../src/functions/gra
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { finishSelectiveForget } from "../src/functions/remember.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
+import { registerTemporalGraphFunctions } from "../src/functions/temporal-graph.js";
 import { registerViewerStreamTriggers } from "../src/triggers/viewer-streams.js";
 import { getViewerCounts, resetViewerCounts } from "../src/state/viewer-counts.js";
 import { setAuditRecordedListener } from "../src/functions/audit.js";
@@ -71,6 +72,7 @@ async function rig(rotated = true) {
   registerGraphFunction(sdk as never, kv, { name: "noop" } as never);
   registerExportImportFunction(sdk as never, kv);
   registerMeshFunction(sdk as never, kv, "fixture-secret");
+  registerTemporalGraphFunctions(sdk as never, kv, { name: "noop" } as never);
   registerViewerStreamTriggers(sdk as never, kv);
   const call = (id: string, payload: any = {}) => sdk.trigger({ function_id: id, payload });
   if (rotated) await call("mem::graph-reset");
@@ -480,7 +482,7 @@ describe("mesh raw graph reconciliation", () => {
     expect(await r.kv.get(KV.graphNodeDegree, "a")).toBe(1);
   });
 
-  it.each(["receive", "paged", "local successor", "later successor", "native closure", "replayed pull", "local replacement"])(
+  it.each(["receive", "paged", "local successor", "later successor", "native closure", "replayed pull", "local replacement", "explicit end"])(
     "reconciles temporal predecessors when mesh drops a version (%s)", async path => {
       const r = await rig();
       await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
@@ -491,11 +493,13 @@ describe("mesh raw graph reconciliation", () => {
       const latest = edge("v3", "a", "b", { version: 3, createdAt: "2026-10-14T12:00:00.000Z",
         isLatest: true, sourceObservationIds: ["live"] });
       const nodes = [node("a"), node("b")];
+      const localReplacement = path === "local replacement" || path === "explicit end";
+      if (path === "explicit end") prior.supersessionClosed = false;
       if (path === "native closure") {
         prior.tvalidEnd = "2026-10-13T12:00:00.007Z";
         lost.tcommit = lost.createdAt;
       }
-      if (path === "replayed pull" || path === "local replacement") {
+      if (path === "replayed pull" || localReplacement) {
         await r.kv.set(KV.mesh, peer.id, peer);
         vi.stubGlobal("fetch", vi.fn()
           .mockResolvedValueOnce(Response.json({ graphNodes: nodes, graphEdges: [prior], nextCursor: "1" }))
@@ -504,8 +508,8 @@ describe("mesh raw graph reconciliation", () => {
         expect(failed.results[0].errors).toContain("pull failed: HTTP 503");
         expect(await r.kv.get(KV.mesh, peer.id)).toMatchObject({ lastSyncAt: checkpoint });
         expect(await r.kv.get(KV.graphEdges, prior.id)).toMatchObject({ isLatest: false });
-        if (path === "local replacement") {
-          await persistGraphRecords(r.kv, [], [{ ...latest, id: "local", version: 1 }], { localExtraction: true });
+        if (localReplacement) {
+          await persistGraphRecords(r.kv, [], [{ ...latest, id: "local", version: 1, tcommit: "2026-10-14T13:00:00.000Z" }], { localExtraction: true });
         }
       }
       if (path === "local successor") {
@@ -522,8 +526,13 @@ describe("mesh raw graph reconciliation", () => {
         await pullPages(r, pages);
       }
       const saved = await r.kv.get<GraphEdge>(KV.graphEdges, prior.id);
-      if (path === "local replacement") {
-        expect(saved).toMatchObject({ isLatest: false, supersededBy: lost.id });
+      if (localReplacement) {
+        const asOf = async (time: string) => (await r.call("mem::temporal-query", { entityName: "a", asOf: time }))
+          .currentEdges.map((e: GraphEdge) => e.id);
+        expect(await asOf("2026-10-14T12:30:00.000Z")).toEqual(prior.supersessionClosed ? ["v1"] : []);
+        expect(await asOf("2026-10-14T13:30:00.000Z")).toEqual(["local"]);
+        expect(saved).toMatchObject({ isLatest: false, supersededBy: "local",
+          tvalidEnd: prior.supersessionClosed ? "2026-10-14T13:00:00.000Z" : next });
         expect(await r.kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe("local");
         const members = JSON.stringify([KV.graphEdgeKey, "a|b|related_to"]);
         expect(await r.kv.get(KV.graphMembership, members)).toEqual({ ids: ["local"] });

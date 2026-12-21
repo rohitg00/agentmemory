@@ -301,9 +301,14 @@ it("recounts a recovered snapshot and detaches legacy evidence before reusing an
   await persistGraphDelta(kv, [{ id: "old", name: "old", type: "concept", properties: {},
     sourceObservationIds: ["a"], createdAt: row.timestamp }], []);
   await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"] });
-  archive.mockReturnValueOnce(JSON.stringify({ sessions: [session], observations: {
+  const content = JSON.stringify({ sessions: [session], observations: {
     s: [row, { ...row, id: "a", sessionId: undefined, narrative: "replacement" }],
-  } }));
+  } });
+  archive.mockReturnValueOnce(content);
+  expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: false });
+  expect(await kv.get(KV.observations("s"), "a")).toBeNull();
+  await finishSelectiveForget(kv, "s");
+  archive.mockReturnValueOnce(content);
 
   expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: true });
   expect(await kv.get(KV.sessions, "s")).toMatchObject({ observationCount: 2 });
@@ -339,7 +344,13 @@ it.each(["snapshot", "merge"])("cleans the active graph before %s acknowledges a
   };
   const data = { version: "0.3.0", exportedAt: timestamp, sessions: [session], memories: [],
     summaries: [], observations: { s: [{ id: "b" }] } };
-  if (kind === "snapshot") archive.mockReturnValueOnce(JSON.stringify(data));
+  if (kind === "snapshot") {
+    archive.mockReturnValueOnce(JSON.stringify(data));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: false });
+    expect(await kv.get(KV.pendingForget, "s")).toBeTruthy();
+    await finishSelectiveForget(kv, "s");
+    archive.mockReturnValueOnce(JSON.stringify(data));
+  }
   const result = kind === "snapshot"
     ? await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })
     : await sdk.trigger("mem::import", { strategy: "merge", exportData: data });
@@ -376,7 +387,14 @@ it.each(["snapshot", "merge"])("retains only fingerprint-matching evidence durin
   pendingGraphCleanup.add("s");
   const data = { version: "0.3.0", exportedAt: rows[0]!.timestamp, sessions: [session], memories: [],
     summaries: [], observations: { s: [rows[0], { ...rows[1], narrative: "replacement" }] } };
-  if (kind === "snapshot") archive.mockReturnValueOnce(JSON.stringify(data));
+  if (kind === "snapshot") {
+    archive.mockReturnValueOnce(JSON.stringify(data));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: false });
+    expect(await kv.get(KV.pendingForget, "s")).toMatchObject({ ids: ["a", "b"] });
+    // Recover b separately. Only the identical a can remain deferred on retry.
+    await finishSelectiveForget(kv, "s", [rows[0]!]);
+    archive.mockReturnValueOnce(JSON.stringify(data));
+  }
   const result = kind === "snapshot"
     ? await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })
     : await sdk.trigger("mem::import", { strategy: "merge", exportData: data });

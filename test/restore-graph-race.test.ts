@@ -183,7 +183,13 @@ it.each(["merge", "snapshot"])("normalizes only identical legacy rows during %s 
   const data = { version: "0.3.0", exportedAt: timestamp, sessions: [], memories: [], summaries: [],
     observations: { s: [rows[0], { ...rows[1], narrative: "changed" }] } };
   try {
-    if (kind === "snapshot") archive.mockReturnValueOnce(JSON.stringify(data));
+    if (kind === "snapshot") {
+      archive.mockReturnValueOnce(JSON.stringify(data));
+      expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: false });
+      expect(await kv.get(KV.pendingForget, "s")).toMatchObject({ ids: ["a", "b"] });
+      await finishSelectiveForget(kv, "s", [rows[0]!]);
+      archive.mockReturnValueOnce(JSON.stringify(data));
+    }
     const result = kind === "snapshot"
       ? await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })
       : await sdk.trigger("mem::import", { strategy: "merge", exportData: data });

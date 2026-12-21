@@ -202,6 +202,54 @@ describe("Mesh Functions", () => {
   });
 
   describe("mesh-sync", () => {
+    it.each(["pending", "mixed", "forgotten"])(
+      "rechecks a predecessor whose source becomes %s between pull pages", async kind => {
+        const client = mockSdk(), state = mockKV();
+        registerMeshFunction(client as never, state as never, "mesh-secret");
+        const checkpoint = "2026-01-01T00:00:00.000Z";
+        const peer = { id: "peer", name: "peer", url: "https://peer.example.com", status: "connected",
+          sharedScopes: ["graph:edges"], lastSyncAt: checkpoint };
+        await state.set(KV.mesh, peer.id, peer);
+        await state.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+        const prior = { id: "v1", sourceNodeId: "a", targetNodeId: "b", type: "related_to", weight: 1,
+          createdAt: "2026-01-02T00:00:00Z", isLatest: false, supersededBy: "v2",
+          sourceObservationIds: kind === "mixed" ? ["held", "other"] : ["held"] };
+        const lost = { ...prior, id: "v2", isLatest: true, supersededBy: undefined,
+          createdAt: "2026-01-03T00:00:00Z", sourceObservationIds: ["gone"] };
+        let first = true;
+        vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+          if (!new URL(url).searchParams.has("cursor")) return Response.json({ graphEdges: [prior], nextCursor: "1" });
+          if (first) {
+            first = false;
+            if (kind === "forgotten") await state.set(KV.forgottenObservations, "held", { sessionId: "busy" });
+            else {
+              await state.set(KV.observations("busy"), "held", { id: "held", sessionId: "busy" });
+              await state.set(KV.pendingForget, "busy", { sessionId: "busy", ids: ["held"] });
+              pendingGraphCleanup.add("busy");
+            }
+          }
+          return Response.json({ graphEdges: [lost] });
+        }));
+        const pull = () => client.trigger("mem::mesh-sync", { peerId: peer.id, direction: "pull" });
+        try {
+          expect((await pull()).results[0].errors).toEqual([]);
+          expect(await state.get(KV.graphEdges, prior.id)).toEqual(prior);
+          expect(await state.get(KV.graphEdgeKey, "a|b|related_to")).toBeNull();
+          if (kind !== "forgotten") {
+            expect(peer.lastSyncAt).toBe(checkpoint);
+            await state.delete(KV.pendingForget, "busy");
+            pendingGraphCleanup.delete("busy");
+            expect((await pull()).results[0].errors).toEqual([]);
+            expect(await state.get(KV.graphEdgeKey, "a|b|related_to")).toBe(prior.id);
+          }
+          expect(peer.lastSyncAt).not.toBe(checkpoint);
+        } finally {
+          vi.unstubAllGlobals();
+          pendingGraphCleanup.delete("busy");
+        }
+      },
+    );
+
     it("requires a configured shared secret", async () => {
       const regResult = (await sdk.trigger("mem::mesh-register", {
         url: "https://peer1.example.com",
