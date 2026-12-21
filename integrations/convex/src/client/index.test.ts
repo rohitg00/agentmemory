@@ -62,6 +62,18 @@ const { api, createTest } = app.defineModules({
       args: {},
       handler: async (ctx) => await memory.check(ctx, { namespace }),
     }),
+    // A wrapper that forwards an options object with a field the types do not
+    // know. The scope of the client must win.
+    mineWithExtraTeam: app.query({
+      args: {},
+      returns: v.array(vDocument),
+      handler: async (ctx) => await memory.list(ctx, { namespace, team: "atlas" } as { namespace: string }),
+    }),
+    recallWithExtraTeam: app.action({
+      args: { query: v.string() },
+      handler: async (ctx, { query }) =>
+        await memory.search(ctx, { namespace, query, team: "atlas" } as { namespace: string; query: string }),
+    }),
     shareWithTeam: app.mutation({
       args: { content: v.string() },
       returns: v.string(),
@@ -139,6 +151,18 @@ test("the team option selects the shared scope", async () => {
   await settle();
   expect(server.requests[0]).toMatchObject({ op: "save", project: namespace, team: "atlas" });
   expect(await t.query(api.memory.mine, {})).toEqual([]);
+});
+
+test("an extra team in the options cannot leave the scope of the client", async () => {
+  const { t, server, settle } = setup();
+  await t.mutation(api.memory.shareWithTeam, { content: "Ship on Friday" });
+  const documentId = await t.mutation(api.memory.remember, { content: "Private note about Friday" });
+  await settle();
+
+  expect((await t.query(api.memory.mineWithExtraTeam, {})).map((doc) => doc.documentId)).toEqual([documentId]);
+  const { results } = await t.action(api.memory.recallWithExtraTeam, { query: "Friday" });
+  expect(results.map((row) => row.content)).toEqual(["Private note about Friday"]);
+  expect(server.requests.at(-1)).toEqual({ op: "search", project: namespace, query: "Friday" });
 });
 
 test("check reports a missing setting as data", async () => {

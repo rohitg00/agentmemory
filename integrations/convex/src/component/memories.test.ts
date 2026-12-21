@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fakeAgentMemory } from "../testing/fake.js";
 import { api, internal } from "./_generated/api.js";
+import type { Id } from "./_generated/dataModel.js";
 import { LIST_BYTES, MAX_FORGET_ATTEMPTS, MAX_SAVE_ATTEMPTS } from "./limits.js";
 import schema from "./schema.js";
 
@@ -333,8 +334,17 @@ describe("removing", () => {
     }
     await t.mutation(api.memories.add, { namespace: "user_2", messages: note("Likes jazz too") });
     await settle();
+    const [{ documentId }] = await t.query(api.memories.list, { namespace, limit: 1 });
 
     await t.mutation(api.memories.deleteNamespace, { namespace });
+    // Nothing is deleted yet, and nothing of the namespace can be read any more.
+    expect(server.stored(namespace)).toHaveLength(3);
+    expect(await t.query(api.memories.list, { namespace })).toEqual([]);
+    expect(await t.query(api.memories.count, { namespace })).toBe(0);
+    expect(await t.query(api.memories.get, { namespace, documentId })).toBeNull();
+    expect(await t.mutation(api.memories.remove, { namespace, documentId })).toBe(false);
+    expect((await t.action(api.recall.search, { namespace, query: "jazz mornings boat" })).results).toEqual([]);
+    expect((await t.action(api.recall.search, { namespace: "user_2", query: "jazz" })).results).toHaveLength(1);
     await expect(t.mutation(api.memories.add, { namespace, messages: note("Too early") })).rejects.toThrow(
       "being deleted",
     );
@@ -445,7 +455,7 @@ describe("replacing", () => {
     await expect(replace("Lives in Braga")).rejects.toThrow("Only a saved memory");
   });
 
-  test("a failed replacement cannot be sent again after a newer one", async () => {
+  test("a failed replacement gives way to a newer one", async () => {
     const { t, server, settle } = setup();
     const old = await t.mutation(api.memories.add, { namespace, messages: note("Lives in Lisbon") });
     await settle();
@@ -454,23 +464,18 @@ describe("replacing", () => {
     server.failNext(403);
     const porto = await replace("Lives in Porto");
     await settle();
-    await replace("Lives in Braga");
+    const braga = await replace("Lives in Braga");
+    // The failed one is gone at once and cannot be sent again.
+    expect(await t.query(api.memories.get, { namespace, documentId: porto.documentId })).toBeNull();
+    expect(await t.mutation(api.memories.retry, { namespace, documentId: porto.documentId })).toBe(false);
     await settle();
 
-    const failed = await t.query(api.memories.get, { namespace, documentId: porto.documentId });
-    expect(failed).toMatchObject({ status: "failed" });
-    expect(failed?.error).toContain("newer replacement");
-    const sent = server.requests.length;
-    await expect(t.mutation(api.memories.retry, { namespace, documentId: porto.documentId })).rejects.toThrow(
-      "newer replacement",
-    );
-    await settle();
-    expect(server.requests).toHaveLength(sent);
+    expect((await t.query(api.memories.list, { namespace })).map((doc) => doc.documentId)).toEqual([braga.documentId]);
     expect(server.stored(namespace).map((row) => row.messages[0].content)).toEqual(["Lives in Braga"]);
   });
 
-  test("a late answer for a replacement that gave way does not bring it back", async () => {
-    const { t, server, settle } = setup();
+  test("a failed replacement whose text reached the server is forgotten there", async () => {
+    const { t, server, settle, rows } = setup();
     const old = await t.mutation(api.memories.add, { namespace, messages: note("Lives in Lisbon") });
     await settle();
     const replace = (content: string) =>
@@ -479,17 +484,22 @@ describe("replacing", () => {
     server.failNext(...Array.from({ length: MAX_SAVE_ATTEMPTS }, () => "unreadable" as const));
     const porto = await replace("Lives in Porto");
     await settle();
-    const braga = await replace("Lives in Braga");
-    await settle();
     expect(server.stored(namespace).map((row) => row.messages[0].content).sort()).toEqual([
-      "Lives in Braga",
+      "Lives in Lisbon",
       "Lives in Porto",
     ]);
+    const memoryId = (await rows()).find((row) => row._id === porto.documentId)!._id as Id<"memories">;
 
-    // One of the lost answers arrives after all.
-    const memoryId = (await t.run(async (ctx) => await ctx.db.query("memories").collect())).find(
-      (row) => row._id === porto.documentId,
-    )!._id;
+    const braga = await replace("Lives in Braga");
+    // Until the server record of the failed one is found, recall holds back
+    // every passage that is not linked to a document.
+    const recalled = await t.action(api.recall.search, { namespace, query: "lives" });
+    expect(recalled.results.map((row) => row.content)).toEqual(["Lives in Lisbon"]);
+    await settle();
+    expect((await t.query(api.memories.list, { namespace })).map((doc) => doc.documentId)).toEqual([braga.documentId]);
+    expect(server.stored(namespace).map((row) => row.messages[0].content)).toEqual(["Lives in Braga"]);
+
+    // One of the lost answers arrives after all, and changes nothing.
     await t.mutation(internal.memories.finish, {
       memoryId,
       kind: "save",
@@ -500,7 +510,7 @@ describe("replacing", () => {
     });
     await settle();
     expect((await t.query(api.memories.list, { namespace })).map((doc) => doc.documentId)).toEqual([braga.documentId]);
-    expect(server.stored(namespace).map((row) => row.messages[0].content)).toEqual(["Lives in Braga"]);
+    expect(await rows()).toHaveLength(2);
   });
 
   test("only a saved memory of the same namespace can be replaced", async () => {
@@ -698,6 +708,29 @@ describe("recall", () => {
     expect((await rows()).map((row) => ("remoteId" in row ? row.remoteId : null))).toEqual(["evt_convex:" + documentId]);
     await settle();
     expect(await rows()).toEqual([]);
+  });
+
+  test("a memory whose ID only the delete learned is marked as forgotten too", async () => {
+    const { t, server, settle } = setup();
+    server.failNext(...Array.from({ length: MAX_SAVE_ATTEMPTS }, () => "unreadable" as const));
+    const { documentId } = await t.mutation(api.memories.add, { namespace, messages: note("Plays the cello") });
+    await settle();
+    expect(await t.query(api.memories.get, { namespace, documentId })).toMatchObject({ status: "failed" });
+    expect(server.stored(namespace)).toHaveLength(1);
+    // The server answers the search. Before the action reads that answer, the
+    // memory is removed: the delete learns the record's ID and forgets it.
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await server.fetch(input, init);
+      if (JSON.parse(String(init?.body)).op === "search") {
+        await t.mutation(api.memories.remove, { namespace, documentId });
+        vi.advanceTimersByTime(1);
+        await t.finishInProgressScheduledFunctions();
+      }
+      return answer;
+    });
+    expect((await t.action(api.recall.search, { namespace, query: "cello" })).results).toEqual([]);
+    expect(server.stored(namespace)).toEqual([]);
+    await settle();
   });
 
   test("search follows the time bounds and the grouping of the request", async () => {

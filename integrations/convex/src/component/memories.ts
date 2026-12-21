@@ -31,8 +31,6 @@ type Memory = Doc<"memories">;
 const VISIBLE = ["pending", "saved", "failed"] as const;
 const HIDDEN = ["deleting", "deleteFailed"] as const;
 
-const OUTDATED = "A newer replacement of the same memory was added. Remove this document.";
-
 function isVisible(doc: Memory): boolean {
   return doc.status === "pending" || doc.status === "saved" || doc.status === "failed";
 }
@@ -55,8 +53,10 @@ async function toDocument(ctx: QueryCtx, doc: Memory): Promise<Document> {
 }
 
 // A document is only ever read through its scope, so an ID from another
-// namespace finds nothing.
+// namespace finds nothing. A namespace that is being emptied shows none of
+// its documents, also those the sweep has not reached yet.
 async function find(ctx: QueryCtx, scope: string, documentId: string): Promise<Memory | null> {
+  if (await purgeOf(ctx, scope)) return null;
   const id = ctx.db.normalizeId("memories", documentId);
   const doc = id && (await ctx.db.get(id));
   return doc && doc.scope === scope ? doc : null;
@@ -134,9 +134,9 @@ export const add = mutation({
         .collect();
       for (const rival of rivals) {
         if (rival.status === "pending") throw new Error("Another replacement of this memory is still being saved.");
-        // A failed one gives way to this one. It cannot be sent again, and a
-        // late answer for it no longer makes it the replacement.
-        if (rival.status === "failed") await ctx.db.patch(rival._id, { outdated: true, error: OUTDATED });
+        // A failed one gives way to this one. The server may hold its text
+        // from a save without an answer, so it is removed there as well.
+        if (rival.status === "failed") await discard(ctx, rival);
       }
     }
     const payload = await ctx.db.insert("payloads", { messages: args.messages, summary: args.summary });
@@ -181,6 +181,7 @@ export const list = query({
     const scope = scopeKey(args);
     const { session, before } = args;
     const limit = Math.min(MAX_LIST_LIMIT, positive(args.limit ?? 50, "limit"));
+    if (await purgeOf(ctx, scope)) return [];
     // The newest documents overall are among the newest of each status.
     const newest = await Promise.all(
       VISIBLE.map((status) => byStatus(ctx, scope, status, session, { before }).order("desc").take(limit)),
@@ -219,6 +220,7 @@ export const count = query({
   handler: async (ctx, args) => {
     const scope = scopeKey(args);
     let left = Math.min(MAX_COUNT, positive(args.max ?? MAX_COUNT, "max"));
+    if (await purgeOf(ctx, scope)) return 0;
     let total = 0;
     for (const status of VISIBLE) {
       const found = (await byStatus(ctx, scope, status).take(left)).length;
@@ -247,7 +249,6 @@ export const retry = mutation({
   handler: async (ctx, args) => {
     const doc = await find(ctx, scopeKey(args), args.documentId);
     if (!doc || doc.status !== "failed") return false;
-    if (doc.outdated) throw new Error(OUTDATED);
     await requeue(ctx, doc, { status: "pending", attempts: 0, error: undefined });
     return true;
   },
@@ -298,6 +299,7 @@ export const locate = internalQuery({
     unresolved: v.boolean(),
   }),
   handler: async (ctx, { scope, remoteIds }) => {
+    const purge = await purgeOf(ctx, scope);
     const records = [];
     for (const remoteId of remoteIds) {
       const doc = await ctx.db
@@ -305,7 +307,7 @@ export const locate = internalQuery({
         .withIndex("by_scope_remote", (q) => q.eq("scope", scope).eq("remoteId", remoteId))
         .first();
       if (doc) {
-        records.push({ remoteId, documentId: doc._id as string, hidden: !isVisible(doc) });
+        records.push({ remoteId, documentId: doc._id as string, hidden: purge !== null || !isVisible(doc) });
         continue;
       }
       const forgotten = await ctx.db
@@ -315,8 +317,9 @@ export const locate = internalQuery({
       if (forgotten) records.push({ remoteId, documentId: null, hidden: true });
     }
     // A removed memory whose save may have landed has a record on the server
-    // under an ID the component has not learned yet.
-    let unresolved = false;
+    // under an ID the component has not learned yet. So can any document of a
+    // namespace that the sweep has not passed.
+    let unresolved = purge !== null && !purge.swept;
     for (const status of HIDDEN) {
       const unknown = await ctx.db
         .query("memories")
@@ -514,13 +517,16 @@ async function forget(job: Job): Promise<Outcome> {
   }
   const { project, team } = job;
   const reply = await ask({ op: "forget", project, team, id: remoteId });
-  // A failed delete keeps the ID it learned, so the next attempt skips the resend.
+  // Every outcome carries the ID. A failed delete then skips the resend next
+  // time, and a finished one can mark the record as forgotten.
   if ("result" in reply) return { ...reply, remoteId };
-  if (gone(reply)) return { result: "ok" };
+  if (gone(reply)) return { result: "ok", remoteId };
   if (reply.status !== 200) return { ...refusal(reply), remoteId };
   // Only the server's own confirmation ends a delete. Any other 200 came from
   // something between the component and the server.
-  return recordId(reply.body) === remoteId ? { result: "ok" } : { result: "retry", error: UNREADABLE, remoteId };
+  return recordId(reply.body) === remoteId
+    ? { result: "ok", remoteId }
+    : { result: "retry", error: UNREADABLE, remoteId };
 }
 
 export const deliver = internalAction({
@@ -575,12 +581,6 @@ async function settleSave(ctx: MutationCtx, doc: Memory, { queued, result, error
     // A late success still counts, also after the attempts ran out. A memory
     // that is being deleted keeps that state: its ID is recorded above.
     if (doc.status !== "pending" && doc.status !== "failed") return;
-    if (doc.outdated) {
-      // The answer came after a newer replacement took over. The server holds
-      // this text now, so it is forgotten there.
-      await discard(ctx, doc);
-      return;
-    }
     await ctx.db.patch(doc._id, { status: "saved", savedAt: Date.now(), error: undefined });
     const replaced = doc.replaces && (await ctx.db.get(doc.replaces));
     // The new text is saved, so the text it replaces leaves recall and is forgotten.

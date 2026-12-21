@@ -113,6 +113,8 @@ export class AgentMemory {
     public options: AgentMemoryOptions = {},
   ) {}
 
+  // Spread this after a caller's options. An extra `team` in an options object
+  // must not replace the scope this client was made for.
   private scope(namespace: string) {
     return { namespace, team: this.options.team };
   }
@@ -154,7 +156,7 @@ export class AgentMemory {
     args: { namespace: string; session?: string; limit?: number; before?: number },
   ): Promise<Document[]> {
     const { namespace, ...options } = args;
-    return await ctx.runQuery(this.component.memories.list, { ...this.scope(namespace), ...options });
+    return await ctx.runQuery(this.component.memories.list, { ...options, ...this.scope(namespace) });
   }
 
   /** Documents in the namespace, counted up to max (1,000 at most). */
@@ -184,13 +186,13 @@ export class AgentMemory {
   /** Recall from an action: passages ranked for the query, each with its source. */
   async search(ctx: ActionCtx, args: SearchArgs): Promise<{ results: SearchResult[]; indexedSessions: number }> {
     const { namespace, ...options } = args;
-    return await ctx.runAction(this.component.recall.search, { ...this.scope(namespace), ...options });
+    return await ctx.runAction(this.component.recall.search, { ...options, ...this.scope(namespace) });
   }
 
   /** The passages around a search result, inside its session. */
   async window(ctx: ActionCtx, args: WindowArgs): Promise<Window> {
     const { namespace, ...options } = args;
-    return await ctx.runAction(this.component.recall.window, { ...this.scope(namespace), ...options });
+    return await ctx.runAction(this.component.recall.window, { ...options, ...this.scope(namespace) });
   }
 
   /**

@@ -183,7 +183,7 @@ returns `{ ok, status, message }` and names the setting to fix.
 | `search(ctx, { namespace, query, limit?, ranking?, session?, from?, until?, exclude?, groupBy?, expand? })` | action | Ranked passages. Returns `{ results, indexedSessions }` |
 | `window(ctx, { namespace, sourceId, message, start?, before?, after? })` | action | The passages around a search result, inside its session |
 | `context(ctx, { namespace, query, maxChars?, ...searchOptions })` | action | The matching memories as one `{ role: "system", content }` message, or `null` |
-| `deleteNamespace(ctx, { namespace })` | mutation | Removes every document this component holds for the namespace. Adds are refused until the server has confirmed every delete |
+| `deleteNamespace(ctx, { namespace })` | mutation | Removes every document this component holds for the namespace. They leave `get`, `list`, `count` and recall at once. Adds are refused until the server has confirmed every delete |
 | `deletionStatus(ctx, { namespace })` | query | `{ state, pending, failed }` with state `idle`, `deleting` or `failed` |
 | `retryDeletes(ctx, { namespace })` | mutation | Retries deletes that ran out of attempts, 100 per call |
 | `check(ctx, { namespace })` | action | Verifies the URL, the token and read access |
@@ -321,7 +321,7 @@ token's private records are separate scopes.
 | The server refuses a delete, or 8 attempts fail | The delete stays counted in `deletionStatus` until `retryDeletes` succeeds |
 | A 404 or a 200 from a proxy or a wrong URL during a delete | Not treated as deleted. Only the server's own answers end a delete: the confirmation with the record's ID, or "Record not found" |
 | A replacement fails, or is removed before it is saved | The earlier memory stays in place and stays searchable. Removing the replacement leaves the earlier memory alone. After a timeout the server can hold the new text as well, so recall can return both until you retry or remove the replacement |
-| Two replacements of the same memory | The second `add` is refused while the first is still being saved. A failed replacement gives way to a newer one: it shows the reason, `retry` refuses it, and a late answer for it does not bring it back |
+| Two replacements of the same memory | The second `add` is refused while the first is still being saved. A failed replacement gives way to a newer one: it is removed, also on the server if its text got there |
 | The server cannot forget the text a replacement replaced | The old text stays out of this component's recall, and the delete stays counted in `deletionStatus` |
 | `remove` before the component knows the server record's ID | Until the delete has learned the ID, recall returns only passages of this component's own documents. The removed text cannot come back as a passage without a document |
 | A search is under way while the server forgets a memory | The record's ID stays marked for 5 minutes, and recall drops a late passage of it |
@@ -351,8 +351,12 @@ the one place where its memories live. It cannot see which principal a token
 belongs to, and the server gives the same answer for a record it forgot and a
 record it never held.
 
-- **A new token for the same principal** changes nothing. Add the new digest to
-  `workspaces.json`, set the variable, then drop the old digest.
+- **A new token for the same principal** changes nothing for the stored
+  memories. Keep the principal's `id` in `workspaces.json`, replace its
+  `tokenSha256` with the new digest, and set `AGENTMEMORY_WORKSPACE_TOKEN` to
+  the new token. A principal has one digest, so the server answers 401 between
+  those two steps. A memory added in that gap becomes `failed`, and a delete
+  stays in `deletionStatus`. Call `retry` and `retryDeletes` afterwards.
 - **The same server under a new address** changes nothing either. Set
   `AGENTMEMORY_URL` to the new origin.
 - **Another server, an empty data directory or another principal** does not

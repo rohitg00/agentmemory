@@ -26,9 +26,6 @@ export default defineSchema({
     session: v.optional(v.string()),
     requestId: v.optional(v.string()),
     replaces: v.optional(v.id("memories")),
-    // A failed replacement that a newer replacement of the same memory took
-    // the place of.
-    outdated: v.optional(v.boolean()),
     remoteId: v.optional(v.string()),
     // Deliveries queued in the current phase. Drives backoff and the attempt limit.
     attempts: v.number(),
