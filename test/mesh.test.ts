@@ -266,7 +266,7 @@ describe("Mesh Functions", () => {
             expect(row?.isLatest).toBe(kind === "trimmed");
             expect(row?.supersededBy).toBe(kind === "trimmed" ? undefined : "v2");
             expect(await state.get(KV.graphEdgeKey, "a|b|related_to")).toBe(kind === "trimmed" ? prior.id : null);
-            expect(peer.lastSyncAt).not.toBe(checkpoint);
+            expect((await state.get<MeshPeer>(KV.mesh, peer.id))!.syncCheckpoints!.pull).not.toBe(checkpoint);
             return;
           }
           expect(await state.get(KV.graphEdges, prior.id)).toEqual(prior);
@@ -278,7 +278,7 @@ describe("Mesh Functions", () => {
             expect((await pull()).results[0].errors).toEqual([]);
             expect(await state.get(KV.graphEdgeKey, "a|b|related_to")).toBe(prior.id);
           }
-          expect(peer.lastSyncAt).not.toBe(checkpoint);
+          expect((await state.get<MeshPeer>(KV.mesh, peer.id))!.syncCheckpoints!.pull).not.toBe(checkpoint);
         } finally {
           vi.unstubAllGlobals();
           pendingGraphCleanup.delete("busy");
@@ -446,6 +446,51 @@ describe("Mesh Functions", () => {
       vi.unstubAllGlobals();
     });
 
+    it.each(["push", "pull"])("does not resurrect a forgotten memory after a narrow %s or skip an omitted scope", async direction => {
+      const client = mockSdk(), state = mockKV();
+      registerMeshFunction(client as never, state as never, "mesh-secret");
+      const checkpoint = "2026-01-01T00:00:00.000Z";
+      const peer = { id: "narrow", name: "narrow", url: "https://peer.example.com", status: "connected",
+        sharedScopes: ["memories", "actions"], lastSyncAt: checkpoint };
+      await state.set(KV.mesh, peer.id, peer);
+      const memory = { id: "m", updatedAt: "2026-01-02T00:00:00.000Z" };
+      const action = { ...memory, id: "a" };
+      if (direction === "push") {
+        await state.set(KV.memories, memory.id, memory);
+        await state.set(KV.actions, action.id, action);
+      }
+      let remote: typeof memory | undefined;
+      let gotAction = false;
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+        if (direction === "pull") return Response.json(new URL(url).searchParams.get("since")! < memory.updatedAt
+          ? { memories: [memory], actions: [action] } : {});
+        const payload = JSON.parse(String(init.body));
+        if (payload.memories?.length) remote = payload.memories[0];
+        if (payload.actions?.length) gotAction = true;
+        return Response.json({ accepted: 1 });
+      }));
+      const sync = async (scopes?: string[]) => {
+        const result = await client.trigger("mem::mesh-sync", { peerId: peer.id, direction, scopes });
+        expect(result.results[0].errors).toEqual([]);
+      };
+      const read = () => direction === "pull" ? state.get(KV.memories, memory.id) : remote ?? null;
+      try {
+        await sync(["memories"]);
+        expect(await read()).toMatchObject(memory);
+        remote = undefined;
+        if (direction === "pull") await state.delete(KV.memories, memory.id);
+        await sync(["memories"]);
+        expect.soft(await read()).toBeNull();
+        await sync();
+        expect.soft(await read()).toBeNull();
+        expect(direction === "pull" ? !!await state.get(KV.actions, action.id) : gotAction).toBe(true);
+        // Older workers use lastSyncAt for the opposite direction too.
+        expect((await state.get<MeshPeer>(KV.mesh, peer.id))?.lastSyncAt).toBe(checkpoint);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it("stamps push-only success with the sync start time", async () => {
       const authedSdk = mockSdk();
       const authedKv = mockKV();
@@ -473,8 +518,8 @@ describe("Mesh Functions", () => {
 
       expect(result.results[0].errors).toEqual([]);
       const peer = await authedKv.get<MeshPeer>(KV.mesh, regResult.peer.id);
-      expect(peer!.lastSyncAt).toBe("2026-03-02T12:00:00.000Z");
-      expect(peer!.syncCheckpoints).toEqual({ push: peer!.lastSyncAt });
+      expect(peer!.lastSyncAt).toBeUndefined();
+      expect(peer!.syncCheckpoints).toEqual({ push: "2026-03-02T12:00:00.000Z" });
 
       const since: string[] = [];
       vi.stubGlobal("fetch", vi.fn(async (url: string) => {
@@ -486,12 +531,13 @@ describe("Mesh Functions", () => {
       await authedSdk.trigger("mem::mesh-sync", pull);
       await authedSdk.trigger("mem::mesh-sync", pull);
       expect(since).toEqual(["", "", "2026-03-02T12:04:00.000Z"]);
+      expect((await authedKv.get<MeshPeer>(KV.mesh, peer!.id))!.lastSyncAt).toBe(start.toISOString());
 
       vi.unstubAllGlobals();
       vi.useRealTimers();
     });
 
-    it("stamps lastSyncAt with the sync start time after a successful pull", async () => {
+    it("stamps the pull checkpoint with the sync start time after a successful pull", async () => {
       const authedSdk = mockSdk();
       const authedKv = mockKV();
       registerMeshFunction(authedSdk as never, authedKv as never, "mesh-secret");
@@ -518,7 +564,8 @@ describe("Mesh Functions", () => {
 
       expect(result.results[0].errors).toEqual([]);
       const peer = await authedKv.get<MeshPeer>(KV.mesh, regResult.peer.id);
-      expect(peer!.lastSyncAt).toBe("2026-03-01T12:00:00.000Z");
+      expect(peer!.lastSyncAt).toBeUndefined();
+      expect(peer!.syncCheckpoints?.pull).toBe("2026-03-01T12:00:00.000Z");
 
       vi.unstubAllGlobals();
       vi.useRealTimers();

@@ -1,12 +1,13 @@
 import { expect, it } from "vitest";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
-import { finishSelectiveForget, observationVersion } from "../src/functions/remember.js";
+import { finishSelectiveForget, observationVersion, resumeSelectiveForget } from "../src/functions/remember.js";
 import { detachForgottenSources, pendingGraphCleanup, persistGraphDelta } from "../src/functions/graph.js";
 import { persistGraphRecords } from "../src/state/graph-ingestion.js";
 import type { StateKV } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import type { GraphEdge, GraphNode, GraphSnapshot } from "../src/types.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
+import { createStatusReporter } from "../src/triggers/api.js";
 
 const proof = {
   sourceObservationIds: ["a"], sourceIdsComplete: true, sourceIdsWitness: '["a"]',
@@ -16,6 +17,25 @@ const node = (id: string): GraphNode => ({ ...proof, id, name: id, type: "concep
 const edge: GraphEdge = {
   ...proof, id: "xy", sourceNodeId: "x", targetNodeId: "y", type: "uses", weight: 1,
 };
+
+it("reports interrupted deletion until a journal-aware worker drains it before downgrade", async () => {
+  const kv = mockKV() as unknown as StateKV;
+  const report = createStatusReporter(mockSdk({ looseTrigger: true }) as never, kv, {});
+  // Crash after the observation delete. Legacy readers still see the graph.
+  await persistGraphRecords(kv, [node("x")], [], { localExtraction: true });
+  await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"] });
+  expect(await kv.get(KV.graphNodes, "x")).toBeTruthy();
+  const before = await report();
+  expect(before.service.stateStore).toMatchObject({ pendingForgetSessions: 1 });
+  expect(before.problems.some(p => p.code === "forget_pending")).toBe(true);
+  await resumeSelectiveForget(kv);
+  expect(await kv.get(KV.graphNodes, "x")).toBeNull();
+  expect((await report()).service.stateStore).toMatchObject({ pendingForgetSessions: 0 });
+  const unavailable = createStatusReporter(mockSdk() as never, Object.assign(kv, {
+    count: async () => { throw new Error("offline"); },
+  }), {});
+  expect((await unavailable()).service.stateStore).toMatchObject({ pendingForgetSessions: null });
+});
 
 it("requires retry for a graph-only merge while a live source is quarantined", async () => {
   const kv = mockKV() as unknown as StateKV;

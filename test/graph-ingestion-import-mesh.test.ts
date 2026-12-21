@@ -459,6 +459,10 @@ describe("mesh raw graph reconciliation", () => {
         peerId: peer.id, direction: direction === "push" ? "pull" : "push",
       });
       expect(opposite.results[0].errors).toEqual([]);
+      // A rollback worker uses this shared cutoff even for the deferred direction.
+      const legacy = (await syncer.kv.get<typeof peer>(KV.mesh, peer.id))!;
+      expect(legacy.lastSyncAt).toBe(checkpoint);
+      expect(Date.parse(row.createdAt)).toBeGreaterThan(Date.parse(legacy.lastSyncAt));
       await finishSelectiveForget(receiver.kv, "busy");
       const second = await sync();
       expect(second.results[0].errors).toEqual([]);
@@ -484,7 +488,7 @@ describe("mesh raw graph reconciliation", () => {
       { graphEdges: [edge("ab", "a", "b", { sourceObservationIds: ["live"] })] },
     ]);
     expect(!!await r.kv.get(KV.graphEdges, "ab")).toBe(state !== "absent");
-    expect((await r.kv.get<typeof peer>(KV.mesh, peer.id))?.lastSyncAt).not.toBe(checkpoint);
+    expect((await r.kv.get<{ syncCheckpoints: { pull: string } }>(KV.mesh, peer.id))!.syncCheckpoints.pull).not.toBe(checkpoint);
   });
 
   it.each(["commit", "validity", "explicit"])(

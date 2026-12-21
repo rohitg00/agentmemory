@@ -37,6 +37,7 @@ vi.mock("node:fs", () => ({
 }));
 
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { pendingGraphCleanup } from "../src/functions/graph.js";
 import { finishSelectiveForget, observationVersion, registerRememberFunction } from "../src/functions/remember.js";
 import { currentAuditScope } from "./helpers/mocks.js";
@@ -125,6 +126,35 @@ describe("Snapshot Functions", () => {
       isLatest: true,
     };
     await kv.set("mem:memories", "mem_1", mem);
+  });
+
+  it("recovers legacy snapshot clocks using a valid creation time", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    const edge = {
+      id: "legacy", sourceNodeId: "a", targetNodeId: "b", type: "uses", weight: 1,
+      createdAt: "2026-01-01T00:00:00Z", tcommit: "bad-clock",
+      tvalidEnd: "2026-01-31T00:00:00Z", sourceObservationIds: [],
+    };
+    await kv.set(KV.graphEdges, edge.id, edge);
+    expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject({ success: true });
+    const archive = JSON.parse(vi.mocked(writeFileSync).mock.calls[0][1] as string);
+    const recovered = { ...edge, tcommit: edge.createdAt };
+    expect.soft(archive.graphEdges).toEqual([recovered]);
+    expect.soft(await sdk.trigger("mem::export", {})).toMatchObject({ graphEdges: [recovered] });
+    expect(edge.tcommit).toBe("bad-clock");
+
+    // Also recover snapshots created before the writer normalized the clock.
+    await kv.delete(KV.graphEdges, edge.id);
+    await kv.delete(KV.memories, "mem_1");
+    snapshotContent.mockReturnValueOnce(JSON.stringify({ ...archive, graphEdges: [edge] }));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: true });
+    expect(await kv.get(KV.memories, "mem_1")).toMatchObject({ title: "Test pattern" });
+    expect(await kv.get(KV.graphEdges, edge.id)).toMatchObject(recovered);
+
+    const broken = { ...edge, createdAt: "invalid" };
+    snapshotContent.mockReturnValueOnce(JSON.stringify({ ...archive, graphEdges: [broken] }));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: false });
+    expect(await kv.get(KV.graphEdges, edge.id)).toMatchObject(recovered);
   });
 
   it("snapshot-create serializes state and returns meta", async () => {

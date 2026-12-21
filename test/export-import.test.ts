@@ -8,7 +8,8 @@ import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerLessonsFunctions } from "../src/functions/lessons.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
-import { registerRememberFunction } from "../src/functions/remember.js";
+import { finishSelectiveForget, registerRememberFunction } from "../src/functions/remember.js";
+import { pendingGraphCleanup } from "../src/functions/graph.js";
 import { VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
@@ -138,6 +139,65 @@ describe("Export/Import Functions", () => {
     await kv.set("mem:summaries", "ses_1", testSummary);
     await kv.set("mem:lessons", "les_1", testLesson);
     await kv.set("mem:access", "mem_1", testAccessLog);
+  });
+
+  it.each(["merge", "skip"].flatMap(strategy => ["source", "target"].map(kind => ({ strategy, kind }))))(
+    "rejects a pending graph $kind before $strategy writes", async ({ strategy, kind }) => {
+      const node = { id: "node", name: "node", type: "concept", properties: {},
+        sourceObservationIds: ["pending"], createdAt: testSession.startedAt };
+      const target = kind === "target";
+      if (target) await kv.set(KV.graphNodes, node.id, node);
+      const exportData = { version: VERSION, exportedAt: testSession.startedAt,
+        sessions: [{ ...testSession, id: "local" }],
+        observations: { local: [{ ...testObs, sessionId: "local", id: "new-obs" }] },
+        summaries: [{ ...testSummary, sessionId: "local" }],
+        memories: [{ ...testMemory, id: "new-memory" }],
+        graphNodes: [target ? { ...node, sourceObservationIds: ["new-obs"] } : node] };
+      const restore = () => sdk.trigger("mem::import", { strategy, exportData });
+      await kv.set(KV.observations("busy"), "pending", { id: "pending", sessionId: "busy" });
+      await kv.set(KV.pendingForget, "busy", { sessionId: "busy", ids: ["pending"] });
+      pendingGraphCleanup.add("busy");
+      try {
+        const result = await withKeyedLock("obs:busy", restore)
+          .catch((error: Error) => ({ success: false, error: error.message }));
+        expect(result).toMatchObject({ success: false, error: expect.stringMatching(/graph cleanup pending.*retry/i) });
+        expect(await kv.get(KV.sessions, "local")).toBeNull();
+        expect(await kv.get(KV.observations("local"), "new-obs")).toBeNull();
+        expect(await kv.get(KV.summaries, "local")).toBeNull();
+        expect(await kv.get(KV.memories, "new-memory")).toBeNull();
+        expect(getSearchIndex().layerOf("new-obs")).toBeUndefined();
+        await finishSelectiveForget(kv as never, "busy");
+        expect(await restore()).toMatchObject({ success: true });
+        expect(await kv.get(KV.memories, "new-memory")).toBeTruthy();
+      } finally {
+        pendingGraphCleanup.delete("busy");
+      }
+    });
+
+  it("orders a concurrent outside forget after import graph publication", async () => {
+    registerRememberFunction(sdk as never, kv as never);
+    const writes: string[] = [];
+    let forget: Promise<unknown> | undefined;
+    const set = kv.set;
+    kv.set = async <T>(scope: string, key: string, value: T) => {
+      if (scope === KV.graphNodes || scope === KV.pendingForget) writes.push(scope);
+      if (scope === KV.memories && key === "local") {
+        forget = sdk.trigger("mem::forget", { sessionId: testSession.id, observationIds: [testObs.id] });
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      return set(scope, key, value);
+    };
+    const result = await sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: VERSION, exportedAt: testSession.startedAt, sessions: [], observations: {}, summaries: [],
+      memories: [{ ...testMemory, id: "local" }],
+      graphNodes: [{ id: "node", name: "node", type: "concept", properties: {},
+        sourceObservationIds: [testObs.id], createdAt: testSession.startedAt }],
+    } });
+    await forget;
+    expect(result).toMatchObject({ success: true });
+    expect(writes.slice(0, 2)).toEqual([KV.graphNodes, KV.pendingForget]);
+    expect(await kv.get(KV.observations(testSession.id), testObs.id)).toBeNull();
+    expect(await kv.get(KV.graphNodes, "node")).toMatchObject({ sourceObservationIds: [] });
   });
 
   it("export produces valid ExportData structure", async () => {
