@@ -66,11 +66,12 @@ describe("agentmemory connect — dispatcher", () => {
         "omp",
         "qwen",
         "rex",
+        "t3code",
         "warp",
         "zed",
       ].sort(),
     );
-    expect(ADAPTERS.length).toBe(23);
+    expect(ADAPTERS.length).toBe(24);
   });
 
   it("every adapter exposes detect() and install()", () => {

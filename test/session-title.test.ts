@@ -69,6 +69,98 @@ describe("a title from a prompt", () => {
     }
   });
 
+  describe("from a prompt that T3 Code sent in its envelope", () => {
+    const instructions = "## T3 Code orchestration\n\nOrdinary coding tasks need no T3 tools.\n- Subagents: use your native tool.";
+    const at = "2026-12-19T10:00:00.000Z";
+    const envelope = (tag: string, request: string, behind = "") => `<${tag}>${instructions}</${tag}>\n\n<user_request>\n${request}\n</user_request>${behind}`;
+    const runtime = "\n\n<runtime_info>In case you're asked: you are running in T3 Code through the Codex harness.</runtime_info>\n<pull_request_linking>Link each PR.</pull_request_linking>";
+
+    it.each(["t3_code_instructions", "t3_code_orchestration_instructions"])("is the request and not the instructions (%s)", (tag) => {
+      for (const sent of [envelope(tag, "fix the login redirect"), envelope(tag, "fix the login redirect", runtime), envelope(tag, "fix the login redirect").replace(/\n/g, "\r\n")]) {
+        expect(title(sent)).toBe("fix the login redirect");
+        expect(nextFirstPrompt({}, sent, at)?.firstPrompt).toBe("fix the login redirect");
+        expect(promptPreview(sent)).toBe("fix the login redirect");
+      }
+      // The request ends at its closing tag, also when what T3 Code put behind it was cut off.
+      expect(nextFirstPrompt({}, envelope(tag, "fix the login redirect", "\n\n<runtime_in"), at)?.firstPrompt).toBe("fix the login redirect");
+      // Cut off inside the request, what is there still counts. Cut off before it, nobody typed anything.
+      expect(promptPreview(envelope(tag, "fix the login redirect").slice(0, -"redirect\n</user_request>".length))).toBe("fix the login");
+      expect(promptPreview(`<${tag}>${instructions}`)).toBe("");
+      expect(title(`<${tag}>${instructions}</${tag}>`)).toBeUndefined();
+      // With nothing typed in it, the instructions still do not become the first prompt.
+      expect(nextFirstPrompt({}, `<${tag}>${instructions}`, at)).toBeNull();
+      expect(nextFirstPrompt({}, envelope(tag, ""), at)).toBeNull();
+      expect(nextFirstPrompt({}, envelope(tag, "[Image #1]", runtime), at)?.firstPrompt).toBe("[Image #1]");
+    });
+
+    it("keeps a quoted or pasted runtime note as the person's words once it is the kept first prompt", () => {
+      const note = "<runtime_info>In case you're asked: you are running in T3 Code through the Codex harness.</runtime_info>";
+      const later = "2026-12-19T11:00:00.000Z";
+      // Kept on one line, a quotation reads the same as a note T3 Code added, so the kept text is never cut back.
+      for (const sent of [`Explain: ${note}`, `status? ${note} <workspace_folders>x</workspace_folders> explain this suffix`, `<pasted_content id="a1">\n${note}\n</pasted_content id="a1">`]) {
+        const kept = nextFirstPrompt({}, sent, at);
+        expect(kept?.firstPrompt, sent).toBe(sent.replace(/\s+/g, " ").slice(0, 200));
+        expect(nextFirstPrompt(kept ?? {}, "Why is this included?", later), sent).toBeNull();
+      }
+      const named = takeFromPrompt({}, `Explain: ${note}`, at);
+      expect(named.title).toMatch(/^Explain: <runtime_info>/);
+      expect(titleFromPrompt(named, "fix the login redirect", later)).toBeNull();
+    });
+
+    it("keeps a request that is only a paste as the first prompt, with its tags and its time", () => {
+      const paste = '<pasted_content id="a1">\nstack trace line\n</pasted_content id="a1">';
+      const first = nextFirstPrompt({}, envelope("t3_code_instructions", paste, runtime), at);
+      // Long instructions in front must not push the paste out of what is kept.
+      expect(instructions.length).toBeLessThan(200);
+      const long = nextFirstPrompt({}, `<t3_code_instructions>${"x ".repeat(400)}</t3_code_instructions>\n\n<user_request>\n${paste}\n</user_request>`, at);
+      for (const kept of [first, long]) {
+        expect(kept).toEqual({ firstPrompt: '<pasted_content id="a1"> stack trace line </pasted_content id="a1">', firstPromptAt: at });
+        expect(promptPreview(kept?.firstPrompt)).toBe("stack trace line");
+        // A later prompt does not take its place or its time.
+        expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toBeNull();
+        expect(takeFromPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toEqual({ title: "fix the login redirect", titleAt: "2026-12-19T11:00:00.000Z" });
+      }
+    });
+
+    it("drops the note about its runtime that T3 Code puts behind a later prompt", () => {
+      const note = "<runtime_info>In case you're asked: you are running in T3 Code through the Codex harness, as GPT-6 with high reasoning effort. No need to mention this otherwise.</runtime_info>";
+      const linking = "\n\n<pull_request_linking>\nLink each PR you create.\nIf available, call link_issue.\n</pull_request_linking>";
+      const feedback = "\nUse `t3_feedback` only when the user asks you to send T3 feedback.";
+      const folders = "\n\n<workspace_folders>\n- /src/app\n</workspace_folders>";
+      for (const behind of [note, note + linking, note + linking + feedback, note + feedback + folders, note + linking + feedback + folders]) {
+        const sent = `what is the status of the deploy?\n\n${behind}`;
+        expect(nextFirstPrompt({}, sent, at)?.firstPrompt, behind).toBe("what is the status of the deploy?");
+        expect(title(sent), behind).toBe("what is the status of the deploy?");
+      }
+      // Quoted inside a line, or with the person's own words behind it, it is theirs. So is a line that only names the tool.
+      for (const quoted of [`why does T3 Code add ${note} to my prompt?`, `Explain this exact note: ${note}`, `status?\n\n${note}\nand what does it mean?`, `status?\n\n${note}\n\`t3_feedback\` fix the login redirect`]) {
+        expect(nextFirstPrompt({}, quoted, at)?.firstPrompt, quoted).toBe(quoted.replace(/\s+/g, " ").slice(0, 200));
+      }
+    });
+
+    it("keeps the words of a prompt that is about these tags", () => {
+      const plain = "Explain the <t3_code_instructions> tag and how T3 Code puts a prompt in <user_request>";
+      expect(nextFirstPrompt({}, plain, at)?.firstPrompt).toBe(plain);
+      expect(title(plain)).toBe("Explain the <t3_code_instructions> tag and how T3 Code puts a prompt in…");
+
+      const closed = "why does <t3_code_instructions>x</t3_code_instructions> end at </user_request> here?";
+      expect(nextFirstPrompt({}, closed, at)?.firstPrompt).toBe(closed);
+
+      // Also when the tag opens the prompt: instructions with no request behind them are not T3 Code's envelope.
+      const leading = "<t3_code_instructions>example</t3_code_instructions> what does this tag mean?";
+      expect(nextFirstPrompt({}, leading, at)?.firstPrompt).toBe(leading);
+      expect(title(leading)).toBe(leading);
+      // Cut off where the request would start, it still is the envelope, with nothing typed in it.
+      expect(promptPreview("<t3_code_instructions>example</t3_code_instructions>\n\n<user_req")).toBe("");
+
+      // The same words inside a request stay too, and the request ends at its last closing tag.
+      for (const request of [plain, closed]) {
+        expect(nextFirstPrompt({}, envelope("t3_code_instructions", request), at)?.firstPrompt).toBe(request);
+        expect(nextFirstPrompt({}, envelope("t3_code_instructions", request, runtime), at)?.firstPrompt).toBe(request);
+      }
+    });
+  });
+
   it.each([
     ["on its own", "", ""],
     ["in the tags of a query", "<user_query>\n", "\n</user_query>"],
@@ -152,12 +244,12 @@ describe("a title from a prompt", () => {
   });
 
   it("takes no time to speak of, whatever is pasted", async () => {
-    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
+    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions><user_request>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
       "<command-message>", "<command-message>a</command-message><command-name>/a</command-name><command-args>", "Another Claude session sent a message:", "[A"];
     const bodies = ["a", "A", "1", "a1", "a1B", " ", "\n", "/", "\\", ".", "-", "a.", "/a", "/a@", "a\\", "1 ", "A - ", ").", "\u4fee", "\u2026"];
     const fill = (text: string): string => text.repeat(Math.ceil(50_000 / text.length));
     const texts = openers.flatMap((opener) => [opener ? fill(opener) : "", ...bodies.map((body) => opener + fill(body))]).filter(Boolean);
-    for (const text of [...texts, fill("</pasted_content "), fill("</ide_a"), fill("</command-args>"), fill("01234567-0123-0123-0123-0123456789a")]) {
+    for (const text of [...texts, fill("</pasted_content "), fill("</ide_a"), fill("</command-args>"), `<t3_code_instructions>${fill("</t3_code_instructions> ")}`, `<t3_code_instructions>a</t3_code_instructions><user_request>${fill("</user_request> a")}`, `<t3_code_instructions>a</t3_code_instructions><user_request>${fill("</user_request> <")}`, fill("<runtime_info>In case you're asked: you are running in T3 Code</runtime_info><pull_request_linking>"), `a\n<runtime_info>In case you're asked: you are running in T3 Code</runtime_info>\nUse \`t3_feedback\`${fill(" ")}\nX`, `a\n<runtime_info>In case you're asked: you are running in T3 Code</runtime_info>${fill("\n<pull_request_linking></pull_request_linking>")}X`, fill("01234567-0123-0123-0123-0123456789a")]) {
       const started = performance.now();
       takeFromPrompt({}, text, "2026-12-19T10:00:00.000Z");
       givenTitle(text);
