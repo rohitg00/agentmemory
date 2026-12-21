@@ -1104,10 +1104,11 @@ export interface MeshPeer {
   id: string;
   url: string;
   name: string;
-  /** Latest successful sync for reporting. Legacy peers used this for both directions. */
+  /** Conservative cutoff for older workers which use one timestamp for both directions. */
   lastSyncAt?: string;
-  /** Once initialized, a missing direction means it has never completed. */
+  /** Common cutoff across shared scopes in each direction. */
   syncCheckpoints?: { push?: string; pull?: string };
+  scopeCheckpoints?: { push: Record<string, string>; pull: Record<string, string> };
   status: "connected" | "disconnected" | "syncing" | "error";
   sharedScopes: string[];
   syncFilter?: { project?: string };
