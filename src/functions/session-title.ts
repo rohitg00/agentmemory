@@ -91,10 +91,9 @@ const HOST_NOTE_TAIL = ["<pull_request_linking>", "Use `t3_feedback`", "`t3_feed
 // follows it but what T3 Code writes there. A note the person pasted is theirs, and a row that is not text is returned as it is.
 function keptFirstPrompt<T>(firstPrompt: T): T | string {
   if (typeof firstPrompt !== "string") return firstPrompt;
-  const note = firstPrompt.lastIndexOf(HOST_NOTE_START);
+  // Pastes are blanked out by the same pattern that reads them, so what counts as a paste is decided in one place.
+  const note = firstPrompt.replace(PASTED, (paste) => " ".repeat(paste.length)).lastIndexOf(HOST_NOTE_START);
   if (note < 1) return firstPrompt;
-  const paste = firstPrompt.lastIndexOf("<pasted_content", note);
-  if (paste !== -1 && !firstPrompt.slice(paste, note).includes("</pasted_content")) return firstPrompt;
   const end = firstPrompt.indexOf(HOST_NOTE_END, note);
   const behind = end === -1 ? "" : firstPrompt.slice(end + HOST_NOTE_END.length).trimStart();
   const isTail = HOST_NOTE_TAIL.some((part) => behind.startsWith(part) || part.startsWith(behind));

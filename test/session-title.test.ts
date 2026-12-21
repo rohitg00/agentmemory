@@ -110,6 +110,12 @@ describe("a title from a prompt", () => {
         expect(kept?.firstPrompt, pasted).toMatch(/^<pasted_content id="a1"> <runtime_info>/);
         expect(nextFirstPrompt(kept ?? {}, "Why is this included?", "2026-12-19T11:00:00.000Z"), pasted).toBeNull();
       }
+      // A tag that only starts like a paste is not one, so the note behind it is still T3 Code's.
+      const lookalike = { firstPrompt: `<pasted_content_type> ${note}`, firstPromptAt: at };
+      expect(titleFromPrompt(lookalike, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toEqual({ title: "fix the login redirect", titleAt: "2026-12-19T11:00:00.000Z" });
+      // Behind a paste that is closed, the note is T3 Code's as well.
+      const afterPaste = { firstPrompt: `<pasted_content id="a1"> a log </pasted_content id="a1"> ${note}`, firstPromptAt: at };
+      expect(titleFromPrompt(afterPaste, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toEqual({ title: "fix the login redirect", titleAt: "2026-12-19T11:00:00.000Z" });
       // Other tags behind the note are not T3 Code's, so the note is a quotation there too.
       expect(titleFromPrompt({ firstPrompt: `compare ${note} <b>with this</b>`, firstPromptAt: at }, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toBeNull();
       // With the person's own words behind it, a kept note is a quotation and names the session.
