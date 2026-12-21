@@ -40,7 +40,7 @@ import { registerSnapshotFunction } from "../src/functions/snapshot.js";
 import { pendingGraphCleanup } from "../src/functions/graph.js";
 import { finishSelectiveForget, observationVersion } from "../src/functions/remember.js";
 import { currentAuditScope } from "./helpers/mocks.js";
-import { withKeyedLock } from "../src/state/keyed-mutex.js";
+import { isKeyedLockHeld, withKeyedLock } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
 import { getProjectSessionIndex } from "../src/state/session-index.js";
 import type { Session, Memory, SnapshotMeta } from "../src/types.js";
@@ -345,6 +345,39 @@ const bloatedIds = (prefix: string, n: number) =>
   Array.from({ length: n }, (_, i) => `${prefix}_${String(i).padStart(3, "0")}`);
 
 describe("snapshot-restore bounds graph provenance", () => {
+  it("rejects a forget queued after preview before overwriting any bucket, session or memory", async () => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerSnapshotFunction(sdk as never, kv as never, "/tmp/agentmemory-snapshots");
+    const live = { id: "a", title: "live" };
+    const archived = { ...live, title: "archive" };
+    await kv.set(KV.sessions, "a", live);
+    await kv.set(KV.memories, "a", live);
+    snapshotContent.mockReturnValueOnce(JSON.stringify({
+      sessions: [archived], memories: [archived],
+      observations: { a: [{ id: "first" }], z: [{ id: "last", title: "archive" }] },
+    }));
+    const intent = { sessionId: "z", ids: ["last"],
+      versions: { last: observationVersion({ id: "last", title: "live", sessionId: "z" }) } };
+    const list = kv.list;
+    kv.list = async <T>(scope: string) => {
+      const rows = await list<T>(scope);
+      if (scope === KV.pendingForget && isKeyedLockHeld("graph:persist")) {
+        // Queue behind the preview, in the same lock order as selective forget.
+        void withKeyedLock("obs:z", () => withKeyedLock("graph:persist",
+          () => kv.set(KV.pendingForget, "z", intent)));
+      }
+      return rows;
+    };
+    const result = await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/cleanup pending.*retry/i) });
+    expect(await kv.get(KV.sessions, "a")).toEqual(live);
+    expect(await kv.get(KV.memories, "a")).toEqual(live);
+    expect(await kv.get(KV.observations("a"), "first")).toBeNull();
+    expect(await kv.get(KV.observations("z"), "last")).toBeNull();
+    expect(await kv.get(KV.pendingForget, "z")).toEqual(intent);
+  });
+
   it.each(["missing", "edited", "conflicting", "partial", "exact", "legacy"].flatMap(kind =>
     [true, false].map(graph => ({ kind, graph }))))(
     "checks pending versions before snapshot writes ($kind, graph=$graph)", async ({ kind, graph }) => {

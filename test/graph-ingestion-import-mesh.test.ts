@@ -482,7 +482,30 @@ describe("mesh raw graph reconciliation", () => {
     expect(await r.kv.get(KV.graphNodeDegree, "a")).toBe(1);
   });
 
-  it.each(["receive", "paged", "local successor", "later successor", "native closure", "replayed pull", "local replacement", "explicit end"])(
+  it.each(["source", "target", "type", "time", "future"])(
+    "validates a stored successor beyond a filtered Mesh version (%s)", async path => {
+      const r = await rig();
+      await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+      const next = "2026-10-13T12:00:00.000Z";
+      const expected = "2026-10-14T12:00:00.000Z";
+      const future = "2026-10-16T12:00:00.000Z";
+      const prior = edge("v1", "a", "b", { version: 1, isLatest: false, supersededBy: "v2",
+        supersessionClosed: true, tvalidEnd: next, sourceObservationIds: ["live"] });
+      const lost = edge("v2", "a", "b", { version: 2, createdAt: next, isLatest: false, supersededBy: "v3",
+        supersessionClosed: true, tvalidEnd: expected, sourceObservationIds: ["gone"] });
+      const local = edge("v3", path === "source" ? "c" : "a", path === "target" ? "c" : "b", {
+        createdAt: path === "time" ? timestamp : expected, isLatest: true, version: 3,
+        ...(path === "future" ? { tvalid: future } : {}),
+      });
+      if (path === "type") local.type = "depends_on";
+      await persistGraphRecords(r.kv, [node("a"), node("b"), node("c")], [local]);
+      await pullPages(r, [{ graphEdges: [prior] }, { graphEdges: [lost] }]);
+      expect(await r.kv.get(KV.graphEdges, prior.id)).toMatchObject(path === "future"
+        ? { ...prior, supersededBy: local.id, tvalidEnd: future } : prior);
+    },
+  );
+
+  it.each(["receive", "paged", "local successor", "later successor", "native closure", "replayed pull", "local replacement", "future replacement", "explicit end"])(
     "reconciles temporal predecessors when mesh drops a version (%s)", async path => {
       const r = await rig();
       await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
@@ -493,7 +516,8 @@ describe("mesh raw graph reconciliation", () => {
       const latest = edge("v3", "a", "b", { version: 3, createdAt: "2026-10-14T12:00:00.000Z",
         isLatest: true, sourceObservationIds: ["live"] });
       const nodes = [node("a"), node("b")];
-      const localReplacement = path === "local replacement" || path === "explicit end";
+      const localReplacement = path.endsWith("replacement") || path === "explicit end";
+      if (path === "future replacement") latest.tvalid = "2026-10-14T14:00:00.000Z";
       if (path === "explicit end") prior.supersessionClosed = false;
       if (path === "native closure") {
         prior.tvalidEnd = "2026-10-13T12:00:00.007Z";
@@ -530,9 +554,10 @@ describe("mesh raw graph reconciliation", () => {
         const asOf = async (time: string) => (await r.call("mem::temporal-query", { entityName: "a", asOf: time }))
           .currentEdges.map((e: GraphEdge) => e.id);
         expect(await asOf("2026-10-14T12:30:00.000Z")).toEqual(prior.supersessionClosed ? ["v1"] : []);
-        expect(await asOf("2026-10-14T13:30:00.000Z")).toEqual(["local"]);
+        expect(await asOf("2026-10-14T13:30:00.000Z")).toEqual(latest.tvalid ? ["v1"] : ["local"]);
+        expect(await asOf("2026-10-14T14:30:00.000Z")).toEqual(["local"]);
         expect(saved).toMatchObject({ isLatest: false, supersededBy: "local",
-          tvalidEnd: prior.supersessionClosed ? "2026-10-14T13:00:00.000Z" : next });
+          tvalidEnd: prior.supersessionClosed ? latest.tvalid ?? "2026-10-14T13:00:00.000Z" : next });
         expect(await r.kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe("local");
         const members = JSON.stringify([KV.graphEdgeKey, "a|b|related_to"]);
         expect(await r.kv.get(KV.graphMembership, members)).toEqual({ ids: ["local"] });

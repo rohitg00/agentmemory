@@ -12,7 +12,7 @@ vi.mock("node:dns/promises", () => ({
   },
 }));
 
-import { pendingGraphCleanup } from "../src/functions/graph.js";
+import { detachForgottenSources, pendingGraphCleanup } from "../src/functions/graph.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { KV } from "../src/state/schema.js";
 import type {
@@ -202,7 +202,7 @@ describe("Mesh Functions", () => {
   });
 
   describe("mesh-sync", () => {
-    it.each(["pending", "mixed", "forgotten"])(
+    it.each(["pending", "mixed", "forgotten", "trimmed", "edited"])(
       "rechecks a predecessor whose source becomes %s between pull pages", async kind => {
         const client = mockSdk(), state = mockKV();
         registerMeshFunction(client as never, state as never, "mesh-secret");
@@ -213,7 +213,7 @@ describe("Mesh Functions", () => {
         await state.set(KV.forgottenObservations, "gone", { sessionId: "s" });
         const prior = { id: "v1", sourceNodeId: "a", targetNodeId: "b", type: "related_to", weight: 1,
           createdAt: "2026-01-02T00:00:00Z", isLatest: false, supersededBy: "v2",
-          sourceObservationIds: kind === "mixed" ? ["held", "other"] : ["held"] };
+          sourceObservationIds: ["mixed", "trimmed", "edited"].includes(kind) ? ["held", "other"] : ["held"] };
         const lost = { ...prior, id: "v2", isLatest: true, supersededBy: undefined,
           createdAt: "2026-01-03T00:00:00Z", sourceObservationIds: ["gone"] };
         let first = true;
@@ -222,7 +222,13 @@ describe("Mesh Functions", () => {
           if (first) {
             first = false;
             if (kind === "forgotten") await state.set(KV.forgottenObservations, "held", { sessionId: "busy" });
-            else {
+            else if (kind === "trimmed" || kind === "edited") {
+              await detachForgottenSources(state as never, new Set(["held"]), "busy");
+              if (kind === "edited") {
+                const row = await state.get<GraphEdge>(KV.graphEdges, prior.id);
+                await state.set(KV.graphEdges, prior.id, { ...row, weight: 2 });
+              }
+            } else {
               await state.set(KV.observations("busy"), "held", { id: "held", sessionId: "busy" });
               await state.set(KV.pendingForget, "busy", { sessionId: "busy", ids: ["held"] });
               pendingGraphCleanup.add("busy");
@@ -233,6 +239,16 @@ describe("Mesh Functions", () => {
         const pull = () => client.trigger("mem::mesh-sync", { peerId: peer.id, direction: "pull" });
         try {
           expect((await pull()).results[0].errors).toEqual([]);
+          if (kind === "trimmed" || kind === "edited") {
+            const row = await state.get<GraphEdge>(KV.graphEdges, prior.id);
+            expect(row?.sourceObservationIds).toEqual(["other"]);
+            expect(row?.weight).toBe(kind === "edited" ? 2 : 1);
+            expect(row?.isLatest).toBe(kind === "trimmed");
+            expect(row?.supersededBy).toBe(kind === "trimmed" ? undefined : "v2");
+            expect(await state.get(KV.graphEdgeKey, "a|b|related_to")).toBe(kind === "trimmed" ? prior.id : null);
+            expect(peer.lastSyncAt).not.toBe(checkpoint);
+            return;
+          }
           expect(await state.get(KV.graphEdges, prior.id)).toEqual(prior);
           expect(await state.get(KV.graphEdgeKey, "a|b|related_to")).toBeNull();
           if (kind !== "forgotten") {

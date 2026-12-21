@@ -54,6 +54,29 @@ it("rebuilds numeric counts for imported types that shadow object properties", a
   expect(snapshot?.stats.edgesByType["__proto__"]).toBe(1);
 });
 
+it.each([true, false])("keeps the predecessor historical while another current edge survives (generated end %s)", async supersessionClosed => {
+  const kv = mockKV() as unknown as StateKV;
+  const oldEnd = "2025-02-01T00:00:00.000Z";
+  const first = { ...edge, id: "first", createdAt: "2025-01-01T00:00:00.000Z",
+    sourceObservationIds: ["old"], sourceIdsWitness: '["old"]', isLatest: false,
+    supersededBy: edge.id, supersessionClosed, tvalidEnd: oldEnd };
+  const other = { ...edge, id: "other", createdAt: "2025-03-01T00:00:00.000Z",
+    tvalid: "2025-04-01T00:00:00.000Z", sourceObservationIds: ["other"], sourceIdsWitness: '["other"]' };
+  await persistGraphRecords(kv, [node("x"), node("y")], [first, other, { ...edge, createdAt: oldEnd }], { localExtraction: true });
+  await kv.set(KV.graphEdgeHistory, first.id, first);
+  await detachForgottenSources(kv, new Set(["a"]), "s");
+  for (const scope of [KV.graphEdges, KV.graphEdgeHistory]) {
+    expect(await kv.get(scope, first.id)).toMatchObject({
+      isLatest: false, supersededBy: other.id, tvalidEnd: supersessionClosed ? other.tvalid : oldEnd,
+    });
+  }
+  expect(await kv.get(KV.graphEdgeKey, "x|y|uses")).toBe(other.id);
+  expect(await kv.get(KV.graphNodeDegree, "x")).toBe(1);
+  await detachForgottenSources(kv, new Set(["other"]), "s");
+  expect(await kv.get(KV.graphEdgeKey, "x|y|uses")).toBe(first.id);
+  expect(await kv.get(KV.graphEdgeHistory, first.id)).toBeNull();
+});
+
 it("reactivates native membership and degrees without truncating the predecessor on retry", async () => {
   const kv = mockKV() as unknown as StateKV;
   const ids = Array.from({ length: 40 }, (_, i) => "live-" + i);

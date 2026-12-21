@@ -303,6 +303,31 @@ describe("Export/Import Functions", () => {
     expect(memHit.some((r) => r.obsId === "mem_imported")).toBe(true);
   });
 
+  it.each([false, true])("keeps Mesh writes during graph publication (same ID in archive: %s)", async (sameId) => {
+    registerMeshFunction(sdk as never, kv as never);
+    const newer = { ...testMemory, title: "Valkey", content: "Valkey configuration",
+      updatedAt: "2026-04-10T00:00:00Z" };
+    const write = kv.set;
+    let accepted = 0;
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope.startsWith(`${KV.graphNodes}:generation:`) && key === "gn_sync") {
+        const result = await sdk.trigger("mem::mesh-receive", { memories: [newer] });
+        accepted += result.accepted;
+      }
+      return write(scope, key, value);
+    });
+    expect(await sdk.trigger("mem::import", { strategy: "replace", exportData: {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [], observations: {},
+      memories: sameId ? [testMemory] : [], summaries: [],
+      graphNodes: [{ id: "gn_sync", type: "file", name: "sync.ts", properties: {},
+        sourceObservationIds: [], createdAt: testMemory.createdAt }],
+    } })).toMatchObject({ success: true });
+    expect(accepted).toBe(1);
+    expect(await kv.get(KV.memories, newer.id)).toMatchObject(newer);
+    expect(await kv.get(KV.accessLog, newer.id)).toEqual(testAccessLog);
+    expect(getSearchIndex().search("Valkey", 5, "memory")).toMatchObject([{ obsId: newer.id }]);
+  });
+
   it("keeps a newer mesh revision that arrives while later collections are restored", async () => {
     registerMeshFunction(sdk as never, kv as never);
     const backup = { ...testMemory, title: "Redis", content: "Redis configuration", project: "old" };
