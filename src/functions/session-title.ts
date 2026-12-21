@@ -83,23 +83,6 @@ function isHostNote(text: string): boolean {
   return behindSection(rest, "<workspace_folders>", "</workspace_folders>") === "";
 }
 
-// What T3 Code writes behind its runtime note, each part whole or cut off where the kept text ends.
-const HOST_NOTE_TAIL = ["<pull_request_linking>", "Use `t3_feedback`", "`t3_feedback`", "<workspace_folders>"];
-
-// A first prompt is kept as one line of at most 200 characters. The runtime note that an earlier version kept with it no longer
-// starts a line there, and can be cut off anywhere. So behind a kept first prompt the note ends the person's words when nothing
-// follows it but what T3 Code writes there. A note the person pasted is theirs, and a row that is not text is returned as it is.
-function keptFirstPrompt<T>(firstPrompt: T): T | string {
-  if (typeof firstPrompt !== "string") return firstPrompt;
-  // Pastes are blanked out by the same pattern that reads them, so what counts as a paste is decided in one place.
-  const note = firstPrompt.replace(PASTED, (paste) => " ".repeat(paste.length)).lastIndexOf(HOST_NOTE_START);
-  if (note < 1) return firstPrompt;
-  const end = firstPrompt.indexOf(HOST_NOTE_END, note);
-  const behind = end === -1 ? "" : firstPrompt.slice(end + HOST_NOTE_END.length).trimStart();
-  const isTail = HOST_NOTE_TAIL.some((part) => behind.startsWith(part) || part.startsWith(behind));
-  return isTail ? firstPrompt.slice(0, note) : firstPrompt;
-}
-
 // A prompt without what T3 Code put around it.
 function withoutHost(prompt: string): string {
   const envelope = HOST_ENVELOPE.exec(prompt);
@@ -220,7 +203,7 @@ function isEarlier(at: string, stored: string | undefined): boolean {
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
   const text = excerpt(readPrompt(prompt)?.own || withoutHost(prompt));
   const isTyped = Boolean(promptPreview(prompt));
-  const wasTyped = Boolean(promptPreview(keptFirstPrompt(firstPrompt)));
+  const wasTyped = Boolean(promptPreview(firstPrompt));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
   return text && isBetter ? { firstPrompt: text, firstPromptAt: at } : null;
 }
@@ -234,7 +217,7 @@ export function givenTitle(title: unknown): string | undefined {
 // A session is named after its earliest prompt that says what it is about, whatever order the prompts arrive in.
 // A title without titleAt came from the agent itself, so it stays. A row from before titles counts as named by its first prompt.
 export function titleFromPrompt({ title, titleAt, firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "title" | "titleAt">> | null {
-  const [name, namedAt] = title ? [title, titleAt] : [promptTitle(keptFirstPrompt(firstPrompt)), firstPromptAt];
+  const [name, namedAt] = title ? [title, titleAt] : [promptTitle(firstPrompt), firstPromptAt];
   const next = name && !isEarlier(at, namedAt) ? undefined : promptTitle(prompt);
   return next ? { title: next, titleAt: at } : null;
 }
@@ -259,7 +242,7 @@ export function summaryTitle(session: Session, summary?: SessionSummary | null):
 // Undefined when nothing says what the session is about. A list then shows its project and its prompt.
 export function sessionTitle(session: Session, summary?: SessionSummary | null): string | undefined {
   if (session.title && !session.titleAt) return session.title;
-  return summaryTitle(session, summary) ?? session.title ?? promptTitle(keptFirstPrompt(session.firstPrompt)) ?? session.fallbackTitle;
+  return summaryTitle(session, summary) ?? session.title ?? promptTitle(session.firstPrompt) ?? session.fallbackTitle;
 }
 
 type Captured = Partial<Pick<ObservationSource, "userPrompt" | "payload" | "truncated">> & { hookType?: string };
@@ -368,7 +351,7 @@ function titleFromCapture({ firstPrompt, firstPromptAt, startedAt, summary }: Se
   const given = givenTitle(summary);
   if (given) return { title: given };
   // A full session drops its oldest observations, so its first prompt can be gone. It still names the session.
-  const first = promptTitle(keptFirstPrompt(firstPrompt));
+  const first = promptTitle(firstPrompt);
   if (first && !observations.some((observation) => isPromptOf(observation, firstPrompt))) {
     return { title: first, titleAt: firstPromptAt ?? startedAt };
   }
@@ -422,7 +405,7 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
   const gaveTitle = titleAt ? gave(title, titleAt, "prompt_submit") : gave(title, agentTitleAt, "session_updated");
   const gaveFirstPrompt = gave(firstPrompt, firstPromptAt, "prompt_submit") || (!firstPromptAt && isPromptOf(forgotten, firstPrompt));
   // A title that says the same as the first prompt, or has its time, came from it, so one does not outlive the other.
-  const isSame = Boolean(title && (title === promptTitle(keptFirstPrompt(firstPrompt)) || (titleAt && titleAt === (firstPromptAt ?? startedAt))));
+  const isSame = Boolean(title && (title === promptTitle(firstPrompt) || (titleAt && titleAt === (firstPromptAt ?? startedAt))));
   return {
     title: gaveTitle || (isSame && gaveFirstPrompt),
     firstPrompt: gaveFirstPrompt || (isSame && gaveTitle),

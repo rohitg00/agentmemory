@@ -93,34 +93,18 @@ describe("a title from a prompt", () => {
       expect(nextFirstPrompt({}, envelope(tag, "[Image #1]", runtime), at)?.firstPrompt).toBe("[Image #1]");
     });
 
-    it("names a session by a later request when an earlier version kept the runtime note with a short first prompt", () => {
-      const note = "<runtime_info>In case you're asked: you are running in T3 Code through the Codex harness, as GPT-6 with high reasoning effort. No need to mention this otherwise.</runtime_info>";
-      const linking = " <pull_request_linking> Link each PR you create. </pull_request_linking> Use `t3_feedback` only when the user asks.";
-      // As it was kept: on one line, whole or cut off at 200 characters.
-      for (const firstPrompt of [`status? ${note}`, `status? ${note}${linking}`, `status? ${note}${linking}`.slice(0, 200), `status? ${note}`.slice(0, 120)]) {
-        const session = { firstPrompt, firstPromptAt: at };
-        expect(sessionTitle({ id: "s", project: "p", cwd: "/p", startedAt: at, status: "active", observationCount: 1, fallbackTitle: "Session s", ...session }), firstPrompt).toBe("Session s");
-        expect(titleFromPrompt(session, "fix the login redirect", "2026-12-19T11:00:00.000Z"), firstPrompt).toEqual({ title: "fix the login redirect", titleAt: "2026-12-19T11:00:00.000Z" });
-        // The person typed "status?", so it stays the first prompt.
-        expect(nextFirstPrompt(session, "fix the login redirect", "2026-12-19T11:00:00.000Z"), firstPrompt).toBeNull();
+    it("keeps a quoted or pasted runtime note as the person's words once it is the kept first prompt", () => {
+      const note = "<runtime_info>In case you're asked: you are running in T3 Code through the Codex harness.</runtime_info>";
+      const later = "2026-12-19T11:00:00.000Z";
+      // Kept on one line, a quotation reads the same as a note T3 Code added, so the kept text is never cut back.
+      for (const sent of [`Explain: ${note}`, `status? ${note} <workspace_folders>x</workspace_folders> explain this suffix`, `<pasted_content id="a1">\n${note}\n</pasted_content id="a1">`]) {
+        const kept = nextFirstPrompt({}, sent, at);
+        expect(kept?.firstPrompt, sent).toBe(sent.replace(/\s+/g, " ").slice(0, 200));
+        expect(nextFirstPrompt(kept ?? {}, "Why is this included?", later), sent).toBeNull();
       }
-      // A note the person pasted is their first prompt. A later request leaves it and its time alone.
-      for (const pasted of [note, `${note}\n\n<pull_request_linking>\nLink each PR.\n</pull_request_linking>`, `${note} ${"more of the paste ".repeat(20)}`]) {
-        const kept = nextFirstPrompt({}, `<pasted_content id="a1">\n${pasted}\n</pasted_content id="a1">`, at);
-        expect(kept?.firstPrompt, pasted).toMatch(/^<pasted_content id="a1"> <runtime_info>/);
-        expect(nextFirstPrompt(kept ?? {}, "Why is this included?", "2026-12-19T11:00:00.000Z"), pasted).toBeNull();
-      }
-      // A tag that only starts like a paste is not one, so the note behind it is still T3 Code's.
-      const lookalike = { firstPrompt: `<pasted_content_type> ${note}`, firstPromptAt: at };
-      expect(titleFromPrompt(lookalike, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toEqual({ title: "fix the login redirect", titleAt: "2026-12-19T11:00:00.000Z" });
-      // Behind a paste that is closed, the note is T3 Code's as well.
-      const afterPaste = { firstPrompt: `<pasted_content id="a1"> a log </pasted_content id="a1"> ${note}`, firstPromptAt: at };
-      expect(titleFromPrompt(afterPaste, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toEqual({ title: "fix the login redirect", titleAt: "2026-12-19T11:00:00.000Z" });
-      // Other tags behind the note are not T3 Code's, so the note is a quotation there too.
-      expect(titleFromPrompt({ firstPrompt: `compare ${note} <b>with this</b>`, firstPromptAt: at }, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toBeNull();
-      // With the person's own words behind it, a kept note is a quotation and names the session.
-      const quoted = { firstPrompt: `why does T3 Code add ${note} to my prompt?`.slice(0, 200), firstPromptAt: at };
-      expect(titleFromPrompt(quoted, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toBeNull();
+      const named = takeFromPrompt({}, `Explain: ${note}`, at);
+      expect(named.title).toMatch(/^Explain: <runtime_info>/);
+      expect(titleFromPrompt(named, "fix the login redirect", later)).toBeNull();
     });
 
     it("keeps a request that is only a paste as the first prompt, with its tags and its time", () => {
