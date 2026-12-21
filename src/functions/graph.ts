@@ -1274,7 +1274,7 @@ async function isolatePendingTargets(kv: StateKV, pending: Set<string>, nodes: G
 export interface MeshGraphFilter {
   retry: boolean;
   droppedNodes: Set<string>;
-  removedVersions: Map<string, string | undefined>;
+  removedVersions: Map<string, Pick<GraphEdge, "createdAt" | "supersededBy" | "tvalidEnd" | "supersessionClosed">>;
 }
 
 export async function filterGraphSources(
@@ -1396,7 +1396,8 @@ export async function filterGraphSources(
           && (dropped.has(row.sourceNodeId) || dropped.has(row.targetNodeId)))) {
         if (!("sourceNodeId" in row)) dropped.add(row.id);
         else if (mesh && sources.length && !live.length && !sources.some(id => pending?.has(id))) {
-          mesh.removedVersions.set(row.id, row.supersededBy);
+          const { createdAt, supersededBy, tvalidEnd, supersessionClosed } = row;
+          mesh.removedVersions.set(row.id, { createdAt, supersededBy, tvalidEnd, supersessionClosed });
         }
         rows.splice(i, 1);
       } else if (live.length !== sources.length) {

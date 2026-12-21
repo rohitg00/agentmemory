@@ -1,4 +1,5 @@
 import { pinGraphState } from "../state/graph-generation.js";
+import { stableStringify } from "../capture/event-id.js";
 import { filterGraphSources, retryPendingForget, setTemporalSuccessor, type MeshGraphFilter } from "./graph.js";
 import { isValidGraphRecord, persistGraphRecords } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
@@ -474,7 +475,7 @@ async function collectSyncData(
 }
 
 // A valid successor may already be local or arrive on a later pull page.
-function meshBatch(): MeshGraphFilter & { predecessors: Map<string, { next: string; retry?: GraphEdge }> } {
+function meshBatch(): MeshGraphFilter & { predecessors: Map<string, { next: string; retry?: GraphEdge; accepted?: GraphEdge }> } {
   return { retry: false, droppedNodes: new Set(), removedVersions: new Map(), predecessors: new Map() };
 }
 
@@ -495,25 +496,33 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
     }
     const eligible = new Set(candidates);
     const retries: GraphEdge[] = [];
-    for (const [id, { next, retry }] of batch.predecessors) {
+    for (const [id, { next, retry, accepted }] of batch.predecessors) {
       if (!batch.removedVersions.has(next)) continue;
       const stored = await kv.get<GraphEdge>(KV.graphEdges, id);
       if (!stored || stored.stale) continue;
-      const repair = stored.supersededBy === next && stored.isLatest === false;
+      // A rejected peer row cannot authorize local cleanup. A later page or
+      // concurrent local change can also supersede a previously accepted row.
+      const repair = accepted && stored.supersededBy === next && stored.isLatest === false
+        && stableStringify(stored) === stableStringify(accepted);
       const candidate = repair ? stored : retry;
       if (!candidate || (!repair && (!eligible.has(candidate) || candidate.createdAt !== stored.createdAt))) continue;
       const seen = new Set([id]);
       let successor: string | undefined = next;
       let live: GraphEdge | null = null;
+      let closedAt = candidate.supersessionClosed ? candidate.tvalidEnd : undefined;
+      let mismatch = false;
       while (successor) {
         if (seen.has(successor)) throw Error("Cycle in mesh temporal versions");
         seen.add(successor);
         live = await kv.get<GraphEdge>(KV.graphEdges, successor);
         if (live && !live.stale) break;
-        if (!batch.removedVersions.has(successor)) break;
-        successor = batch.removedVersions.get(successor);
+        const removed = batch.removedVersions.get(successor);
+        if (!removed) break;
+        if (closedAt && removed.createdAt !== closedAt) { mismatch = true; break; }
+        closedAt = removed.supersessionClosed ? removed.tvalidEnd : undefined;
+        successor = removed.supersededBy;
       }
-      if (successor === next) continue;
+      if (mismatch || successor === next) continue;
       // Normalize a replay only after confirming the original successor
       // was filtered out. LWW still checks every other field and source.
       const repaired = { ...candidate };
@@ -546,9 +555,15 @@ async function persistMeshGraph(kv: StateKV, incomingNodes: GraphNode[], incomin
       const prior = edge.isLatest === false ? await kv.get<GraphEdge>(KV.graphEdges, edge.id) : null;
       const retry = prior && prior.createdAt === edge.createdAt && prior.supersededBy !== next
         && (edge.sourceObservationIds?.length ?? 0) > (prior.sourceObservationIds?.length ?? 0);
-      batch.predecessors.set(edge.id, retry ? { next, retry: edge } : { next });
+      if (retry) batch.predecessors.set(edge.id, { next, retry: edge });
     }
-    return persistGraphRecords(kv, nodes, edges, { mode: "lww" });
+    const acceptedEdges = new Map<string, GraphEdge>();
+    const result = await persistGraphRecords(kv, nodes, edges, { mode: "lww", acceptedEdges });
+    for (const [id, accepted] of acceptedEdges) {
+      if (accepted.supersededBy) batch.predecessors.set(id, { next: accepted.supersededBy, accepted });
+      else batch.predecessors.delete(id);
+    }
+    return result;
   });
 }
 

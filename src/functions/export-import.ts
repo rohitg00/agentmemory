@@ -1,5 +1,5 @@
 import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners, withRestoreOwnership } from "./graph.js";
-import { beginReplacementJournal, finishSelectiveForget, observationVersion } from "./remember.js";
+import { beginReplacementJournal, finishSelectiveForget, observationVersion, validatePendingDuplicates } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
@@ -480,7 +480,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       };
 
       const logsByTarget = new Map(importData.accessLogs?.map((log) => [log.memoryId, log]));
-      const retainedHistory = new Set<string>();
+      type AccessReceipt = string | { pair: string; retained: string };
+      const logFingerprint = (value: unknown) => fingerprintId("history", stableStringify(value));
+      const retainedHistory = new Map<string, AccessLogExport>();
       const deferredHistory = new Map<string, () => Promise<void>>();
       let journal: Awaited<ReturnType<typeof beginReplacementJournal>> | undefined;
       const restoreTarget = async (
@@ -516,20 +518,21 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         const history = normalizeAccessLog(log);
         await withKeyedLock(`mem:access:${id}`, async () => {
-          const pending = existing ? await kv.get<string>(KV.config, key) : null;
+          const pending = existing ? await kv.get<AccessReceipt>(KV.config, key) : null;
           if (existing && !pending) return;
           const receipt = fingerprintId("pair", stableStringify([
             importData.exportedAt, source, existing ?? row, history,
           ]));
           if (existing) {
-            if (pending !== receipt) return;
+            if ((typeof pending === "string" ? pending : pending?.pair) !== receipt) return;
           } else {
             // Stage recovery before changing the target. Only an identical local
             // row would match the receipt even if its overwrite were rejected.
             const previous = strategy === "skip" ? null : await kv.get(scope, id);
             const identical = previous != null && stableStringify(previous) === stableStringify(row);
             if (identical) await write();
-            await kv.set(KV.config, key, receipt);
+            const retained = observationSession && retainedHistory.get(id);
+            await kv.set(KV.config, key, retained ? { pair: receipt, retained: logFingerprint(retained) } : receipt);
             if (!identical) await write();
           }
           // An incoming observation can share a log key with a local memory.
@@ -541,7 +544,12 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             });
             return;
           }
-          if (strategy === "skip" && await kv.get(KV.accessLog, id)) {
+          // Only the unchanged log of a removed memory is safe to replace.
+          // A publication failure may still leave its original owner alive.
+          const handoff = pending && typeof pending !== "string" ? pending : null;
+          if (handoff && await kv.get(KV.memories, id)) return;
+          const current = strategy === "skip" ? await kv.get(KV.accessLog, id) : null;
+          if (current && (!handoff || handoff.retained !== logFingerprint(current))) {
             if (!existing) stats.skipped++;
           } else {
             await kv.set(KV.accessLog, id, history);
@@ -606,6 +614,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           stats.sourceTruncated += planned.sourceTruncated;
           stats.sourceOmitted += planned.sourceOmitted;
         }
+        if (strategy === "replace") {
+          try {
+            await validatePendingDuplicates(state, plannedObservations);
+          } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) };
+          }
+        }
         for (const [sessionId, rows] of plannedObservations) await finishSelectiveForget(state, sessionId, rows);
 
         const replacementCounts = new Map<string, number>();
@@ -649,9 +664,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const profiles = await kv.list<ProjectProfile>(KV.profiles);
           const accessLogs = await collectAll<AccessLogExport>(kv, KV.accessLog);
           const memoryIds = new Set(replacedMemories.map(m => m.id));
-          const otherLogs = accessLogs.filter(({ memoryId }) => {
-            if (!memoryIds.has(memoryId)) return true;
-            retainedHistory.add(memoryId);
+          const otherLogs = accessLogs.filter(log => {
+            if (!memoryIds.has(log.memoryId)) return true;
+            retainedHistory.set(log.memoryId, log);
             return false;
           });
           // Collect observation deletes across all sessions, then run them in

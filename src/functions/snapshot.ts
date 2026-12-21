@@ -253,7 +253,10 @@ export function registerSnapshotFunction(
             await withKeyedLock("graph:persist", async () => {
               const nodes = archive.graphNodes ?? [];
               const edges = archive.graphEdges ?? [];
-              await filterGraphSources(kv, nodes, edges, undefined, undefined, [], { allowEmpty: true });
+              // Recovery finishes the forget, but cannot replay this snapshot.
+              await filterGraphSources(kv, nodes, edges, undefined, undefined, [], {
+                allowEmpty: true, retryOnPending: true,
+              });
               await persistGraphRecords(kv, nodes, edges, { mode: "merge" });
             });
           }

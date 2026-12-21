@@ -549,6 +549,31 @@ async function storeIntent(kv: StateKV, intent: PendingForget) {
   replacements.get(kv)?.set(intent.sessionId, intent);
 }
 
+// Check every bucket before preflight can narrow any pending intent. The
+// archive planner has already normalized owners and budgeted source fields.
+export async function validatePendingDuplicates(
+  kv: StateKV, buckets: ReadonlyMap<string, readonly { id: string }[]>,
+) {
+  for (const [sessionId, rows] of buckets) {
+    if (rows.length < 2) continue;
+    const seen = new Map<string, { id: string } | string>();
+    let pending: Set<string> | undefined;
+    for (const row of rows) {
+      const first = seen.get(row.id);
+      if (!first) {
+        seen.set(row.id, row);
+        continue;
+      }
+      pending ??= new Set((await kv.get<PendingForget>(KV.pendingForget, sessionId))?.ids);
+      if (!pending.size) break;
+      if (!pending.has(row.id)) continue;
+      const version = typeof first === "string" ? first : observationVersion(first);
+      if (version !== observationVersion(row)) throw Error("Conflicting pending observation versions");
+      seen.set(row.id, version);
+    }
+  }
+}
+
 export async function finishSelectiveForget(
   kv: StateKV, sessionId: string, restoring?: { id: string }[],
   onSummaryDeleted?: () => void,
