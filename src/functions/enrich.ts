@@ -8,7 +8,9 @@ import { getEnvVar } from "../config.js";
 import { isLoopbackUrl } from "../secret-store.js";
 
 const MAX_CONTEXT_LENGTH = 4000;
+const DEFAULT_ENRICH_TIMEOUT_MS = 2000;
 const ENRICH_RERANK_BUDGET_MS = 1000;
+const ENRICH_RESPONSE_RESERVE_MS = 100;
 
 function currentBug(row: Memory | null): row is Memory {
   return row?.type === "bug" && Boolean(row.isLatest);
@@ -77,6 +79,7 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
       terms?: string[];
       toolName?: string;
       project?: string;
+      enrichTimeoutMs?: number;
     }) => {
       const project =
         typeof data.project === "string" && data.project.trim().length > 0
@@ -84,8 +87,15 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
           : undefined;
 
       const parts: string[] = [];
-      const searchDeadline = Date.now() + ENRICH_RERANK_BUDGET_MS;
+      const requestedBudget = data.enrichTimeoutMs;
+      const totalBudget = typeof requestedBudget === "number" && Number.isSafeInteger(requestedBudget) && requestedBudget > 0
+        ? Math.min(requestedBudget, 2_147_483_647)
+        : DEFAULT_ENRICH_TIMEOUT_MS;
+      const started = Date.now();
+      const contextDeadline = started + Math.max(1, totalBudget - ENRICH_RESPONSE_RESERVE_MS);
+      const searchDeadline = started + Math.min(ENRICH_RERANK_BUDGET_MS, Math.max(1, totalBudget - ENRICH_RESPONSE_RESERVE_MS));
 
+      let fileContext = { context: "" };
       const fileContextPromise = sdk
         .trigger<{ sessionId: string; files: string[]; project?: string }, { context: string }>({
           function_id: "mem::file-context",
@@ -95,18 +105,23 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
             ...(project !== undefined && { project }),
           },
         })
-        .catch(() => ({ context: "" }));
+        .then((value) => {
+          fileContext = value;
+          return value;
+        })
+        .catch(() => fileContext);
 
       const searchQueries: string[] = [
         ...data.files.map((f) => f.split("/").pop() || f),
         ...(data.terms || []),
       ].filter((q) => q.length > 0);
 
+      let searchResult: { results: Array<{ observation: { narrative: string } }> } = { results: [] };
       const searchPromise =
         searchQueries.length > 0
           ? sdk
               .trigger<
-                { query: string; limit: number; project?: string; rerankDeadline: number; rerankDeadlineIsHard: boolean },
+                { query: string; limit: number; project?: string; rerankDeadline: number; rerankDeadlineIsHard: boolean; suppressAccessTracking: boolean },
                 { results: Array<{ observation: { narrative: string } }> }
               >({
                 function_id: "mem::search",
@@ -116,11 +131,17 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
                   ...(project !== undefined && { project }),
                   rerankDeadline: searchDeadline,
                   rerankDeadlineIsHard: true,
+                  suppressAccessTracking: true,
                 },
               })
-              .catch(() => ({ results: [] }))
-          : Promise.resolve({ results: [] });
+              .then((value) => {
+                searchResult = value;
+                return value;
+              })
+              .catch(() => searchResult)
+          : Promise.resolve(searchResult);
 
+      let bugMemories: Memory[] = [];
       const bugMemoriesPromise = (data.files.length ? readBugs() : Promise.resolve([]))
         .then((memories) =>
           memories
@@ -138,13 +159,20 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
                 new Date(a.updatedAt || a.createdAt).getTime(),
             ),
         )
-        .catch(() => []);
+        .then((value) => {
+          bugMemories = value;
+          return value;
+        })
+        .catch(() => bugMemories);
 
-      const [fileContext, searchResult, bugMemories] = await Promise.all([
-        fileContextPromise,
-        searchPromise,
-        bugMemoriesPromise,
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all([fileContextPromise, searchPromise, bugMemoriesPromise]),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(1, contextDeadline - Date.now()));
+        }),
       ]);
+      clearTimeout(timer);
 
       if (fileContext.context) {
         parts.push(fileContext.context);

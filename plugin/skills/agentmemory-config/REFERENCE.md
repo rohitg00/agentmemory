@@ -108,7 +108,7 @@ Changing backends selects the target backend's existing data; a new target start
 
 - `RERANK_ENABLED=true` opts into reranking the first 20 hybrid-search candidates.
 - `RERANK_BASE_URL` selects a Cohere-compatible endpoint. The worker posts to `<base URL>/rerank`; HTTP sends query and candidate text in plaintext, so use it only on trusted networks. Authenticated non-loopback endpoints require HTTPS; HTTP requests to other hosts omit the bearer key. HTTPS is recommended outside trusted networks.
-- `RERANK_API_KEY` is optional and sent as a bearer token over HTTPS or loopback HTTP; non-loopback HTTP requests omit the key. `OPENAI_API_KEY` is reused only over HTTPS when the configured rerank base URL matches `OPENAI_BASE_URL`.
+- `RERANK_API_KEY` is optional and sent as a bearer token over HTTPS or loopback HTTP. A non-loopback HTTP endpoint with a configured key is rejected before any request is sent; remove the key only for an intentionally unauthenticated HTTP endpoint. `OPENAI_API_KEY` is reused only over HTTPS when the configured rerank base URL matches `OPENAI_BASE_URL`.
 - `RERANK_MODEL` selects the remote model.
 - `RERANK_TIMEOUT_MS` defaults to 30000 ms; values above 170000 ms or invalid values use the default.
 - If no endpoint is configured, AgentMemory uses the local Xenova cross-encoder. Remote request failures fall back to local reranking, then preserve the original order if the local model is unavailable. See [reranking](https://github.com/rohitg00/agentmemory/blob/main/docs/reranking.md).

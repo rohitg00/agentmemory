@@ -197,6 +197,18 @@ describe("Enrich Function", () => {
     expect(result.context).toContain("Ready search context");
     expect(rerankDeadline).toBeGreaterThanOrEqual(started);
     expect(rerankDeadline - started).toBeLessThanOrEqual(1000);
+    expect(sdk.getFunction("mem::enrich")).toBeTypeOf("function");
+  });
+
+  it("returns ready context when search exceeds its hard rerank budget", async () => {
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: "Ready file context" }));
+    sdk.overrideTrigger("mem::search", async () => new Promise(() => {}));
+    const result = await sdk.trigger("mem::enrich", {
+      sessionId: "ses_1",
+      files: ["src/handler.ts"],
+      enrichTimeoutMs: 50,
+    }) as { context: string };
+    expect(result.context).toContain("Ready file context");
   });
 
   it("includes bug memories that overlap with requested files", async () => {

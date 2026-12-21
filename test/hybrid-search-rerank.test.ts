@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HybridSearch } from "../src/state/hybrid-search.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import type { CompressedObservation, HybridSearchResult } from "../src/types.js";
@@ -26,6 +26,10 @@ beforeEach(() => {
   rerank.mockImplementation(async (_query: string, results: HybridSearchResult[], topK: number) =>
     results.slice(0, topK).reverse().map((r, i) => ({ ...r, rerankScore: -i, rerankPosition: i + 1 })).concat(results.slice(topK)),
   );
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("hybrid cross-encoder ordering", () => {
@@ -75,6 +79,18 @@ describe("hybrid cross-encoder ordering", () => {
 
     expect(deadline).toBeTypeOf("number");
     expect(rerank.mock.calls[1][3]).toBe(deadline);
+  });
+
+  it("continues ranking when external authorization rejects", async () => {
+    vi.stubEnv("RERANK_BASE_URL", "http://localhost:4000");
+    const hybrid = await setup();
+    const baseline = await setup(false).search("query", 2);
+    const output = await hybrid.search("query", 2, "all", async () => {
+      throw new Error("authorization read failed");
+    });
+    expect(rerank).toHaveBeenCalledOnce();
+    expect(rerank.mock.calls[0][5]).toHaveLength(0);
+    expect(output[0].observation.id).toBe("obs-19");
   });
 
   it("preserves merged hybrid ranking when reranking fails", async () => {

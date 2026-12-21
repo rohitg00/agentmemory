@@ -61,10 +61,32 @@ function recordExternalFailure(baseUrl: string): void {
   externalRetryAfter = Date.now() + EXTERNAL_RETRY_MS;
 }
 
+function rerankDeadlineReserve(deadline?: number, hardDeadline = false, timeout = rerankTimeoutMs()): number {
+  if (deadline === undefined) return 0;
+  const remaining = Math.max(0, deadline - Date.now());
+  return hardDeadline
+    ? Math.min(RERANK_RETURN_RESERVE_MS, Math.floor(remaining / 4))
+    : Math.min(RERANK_RETURN_RESERVE_MS, Math.max(0, remaining - timeout));
+}
+
+async function withinRerankDeadline<T>(work: Promise<T>, deadline?: number, hardDeadline = false): Promise<T | null> {
+  if (!hardDeadline || deadline === undefined) return work;
+  const remaining = deadline - Date.now() - rerankDeadlineReserve(deadline, true);
+  if (remaining <= 0) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), remaining);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 async function rerankExternal(
   query: string,
   results: HybridSearchResult[],
   deadline?: number,
+  hardDeadline = false,
 ): Promise<HybridSearchResult[] | null> {
   const configuredBaseUrl = getEnvVar("RERANK_BASE_URL")?.trim();
   if (!configuredBaseUrl) return null;
@@ -116,8 +138,9 @@ async function rerankExternal(
       ? configuredTimeout
       : 30_000;
   const candidates = results.slice(0, 20);
-  const deadlineReserve = deadline === undefined ? 0 : Math.min(RERANK_RETURN_RESERVE_MS, Math.max(0, deadline - Date.now() - timeout));
-  const remaining = deadline === undefined ? timeout : Math.min(timeout, deadline - Date.now() - deadlineReserve);
+  const deadlineReserve = rerankDeadlineReserve(deadline, hardDeadline, timeout);
+  const remainingBudget = deadline === undefined ? timeout : Math.max(0, deadline - Date.now());
+  const remaining = deadline === undefined ? timeout : Math.min(timeout, remainingBudget - deadlineReserve);
   if (remaining <= 0) return null;
 
   try {
@@ -150,6 +173,7 @@ async function rerankExternal(
     }
 
     const payload = await readExternalRerankPayload(response) as { results?: unknown };
+    if (hardDeadline && deadline !== undefined && Date.now() >= deadline - deadlineReserve) return null;
     const providerResults = payload?.results;
     const scores = new Map<number, number>();
     if (!Array.isArray(providerResults) || providerResults.length !== candidates.length) {
@@ -198,12 +222,15 @@ async function rerankExternal(
     logger.warn("External reranker request failed", {
       error: error instanceof Error ? error.name : "Unknown error",
     });
-    recordExternalFailure(baseUrl);
+    if (!hardDeadline || deadline === undefined || Date.now() < deadline - deadlineReserve) {
+      recordExternalFailure(baseUrl);
+    }
     return null;
   }
 }
 
-async function loadScorer(): Promise<ScorePair | null> {
+async function loadScorer(deadline?: number, hardDeadline = false): Promise<ScorePair | null> {
+  if (hardDeadline && deadline !== undefined && Date.now() >= deadline - RERANK_RETURN_RESERVE_MS) return null;
   if (scorer) return scorer;
   if (scorerLoading) return scorerLoading;
   if (Date.now() < retryAfter) return null;
@@ -276,26 +303,30 @@ export async function rerank(
   deadline?: number,
   allowExternalRerank = true,
   externalCandidates = results,
+  hardDeadline = false,
 ): Promise<HybridSearchResult[]> {
   if (results.length <= 1 || !query.trim() || !Number.isSafeInteger(topK) || topK <= 1) return results;
 
-  const remoteCandidates = results.slice(0, topK).filter((result) => externalCandidates.includes(result));
+  const remoteCandidates = results.slice(0, topK).filter((result) => Array.isArray(externalCandidates) && externalCandidates.includes(result));
   const external = allowExternalRerank && remoteCandidates.length > 1
-    ? await rerankExternal(query, remoteCandidates, deadline)
+    ? await withinRerankDeadline(rerankExternal(query, remoteCandidates, deadline, hardDeadline), deadline, hardDeadline)
     : null;
   if (external) {
     const reranked = new Map(remoteCandidates.map((result, index) => [result, external[index]!]));
     return results.map((result) => reranked.get(result) ?? result);
   }
 
-  const scorePair = await loadScorer();
+  const scorePair = await withinRerankDeadline(loadScorer(deadline, hardDeadline), deadline, hardDeadline);
   if (!scorePair) return results;
   const candidates = results.slice(0, topK);
   const scores: Array<{ result: HybridSearchResult; score: number; position: number }> = [];
   try {
     for (const [position, result] of candidates.entries()) {
+      if (hardDeadline && deadline !== undefined && Date.now() >= deadline - RERANK_RETURN_RESERVE_MS) return results;
       const document = `${result.observation.title || ""} ${result.observation.narrative || ""}`.trim();
-      scores.push({ result, score: await scorePair(query, document), position });
+      const score = await withinRerankDeadline(scorePair(query, document), deadline, hardDeadline);
+      if (score === null) return results;
+      scores.push({ result, score, position });
     }
   } catch {
     // A partially scored window cannot compare model logits with hybrid scores.

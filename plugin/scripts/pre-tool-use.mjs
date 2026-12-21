@@ -459,7 +459,8 @@ async function main() {
 				files,
 				terms,
 				toolName,
-				project
+				project,
+				enrichTimeoutMs: enrichTimeoutMs()
 			}),
 			signal: AbortSignal.timeout(enrichTimeoutMs())
 		});

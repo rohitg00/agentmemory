@@ -1758,6 +1758,7 @@ export function registerApiTriggers(
         terms?: string[];
         toolName?: string;
         project?: string;
+        enrichTimeoutMs?: number;
       }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
@@ -1795,6 +1796,10 @@ export function registerApiTriggers(
           body: { error: "project must be a non-empty string" },
         };
       }
+      if (req.body.enrichTimeoutMs !== undefined &&
+        (!Number.isSafeInteger(req.body.enrichTimeoutMs) || req.body.enrichTimeoutMs < 1 || req.body.enrichTimeoutMs > 2_147_483_647)) {
+        return { status_code: 400, body: { error: "enrichTimeoutMs must be a positive integer" } };
+      }
       const result = await sdk.trigger({
         function_id: "mem::enrich",
         payload: {
@@ -1803,6 +1808,7 @@ export function registerApiTriggers(
           ...(req.body.terms !== undefined && { terms: req.body.terms }),
           ...(req.body.toolName !== undefined && { toolName: req.body.toolName }),
           ...(req.body.project !== undefined && { project: req.body.project }),
+          ...(req.body.enrichTimeoutMs !== undefined && { enrichTimeoutMs: req.body.enrichTimeoutMs }),
         },
       });
       return { status_code: 200, body: result };

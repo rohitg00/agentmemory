@@ -248,6 +248,18 @@ describe("cross-encoder reranker", () => {
     expect(loadTokenizer).toHaveBeenCalledOnce();
   });
 
+  it("returns original results when hard deadline expires during local scoring", async () => {
+    const { model } = fixture();
+    const { rerank } = await import("../src/state/reranker.js");
+    model.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return { logits: new Tensor("float32", [8], [1, 1]) };
+    });
+    const input = [result("first"), result("second")];
+    const output = await rerank("query", input, 20, Date.now() + 20, true, [], true);
+    expect(output).toBe(input);
+  });
+
   it("falls back to local scoring after a bounded provider outage without retrying each search", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
