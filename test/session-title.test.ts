@@ -81,10 +81,31 @@ describe("a title from a prompt", () => {
         expect(nextFirstPrompt({}, sent, at)?.firstPrompt).toBe("fix the login redirect");
         expect(promptPreview(sent)).toBe("fix the login redirect");
       }
+      // The request ends at its closing tag, also when what T3 Code put behind it was cut off.
+      expect(nextFirstPrompt({}, envelope(tag, "fix the login redirect", "\n\n<runtime_in"), at)?.firstPrompt).toBe("fix the login redirect");
       // Cut off inside the request, what is there still counts. Cut off before it, nobody typed anything.
       expect(promptPreview(envelope(tag, "fix the login redirect").slice(0, -"redirect\n</user_request>".length))).toBe("fix the login");
       expect(promptPreview(`<${tag}>${instructions}`)).toBe("");
       expect(title(`<${tag}>${instructions}</${tag}>`)).toBeUndefined();
+      // With nothing typed in it, the instructions still do not become the first prompt.
+      expect(nextFirstPrompt({}, `<${tag}>${instructions}`, at)).toBeNull();
+      expect(nextFirstPrompt({}, envelope(tag, ""), at)).toBeNull();
+      expect(nextFirstPrompt({}, envelope(tag, "[Image #1]", runtime), at)?.firstPrompt).toBe("[Image #1]");
+    });
+
+    it("drops the note about its runtime that T3 Code puts behind a later prompt", () => {
+      const note = "<runtime_info>In case you're asked: you are running in T3 Code through the Codex harness, as GPT-6 with high reasoning effort. No need to mention this otherwise.</runtime_info>";
+      const linking = "\n\n<pull_request_linking>\nLink each PR you create.\nIf available, call link_issue.\n</pull_request_linking>";
+      const feedback = "\nUse `t3_feedback` only when the user asks you to send T3 feedback.";
+      const folders = "\n\n<workspace_folders>\n- /src/app\n</workspace_folders>";
+      for (const behind of [note, note + linking, note + linking + feedback, note + feedback + folders, note + linking + feedback + folders]) {
+        const sent = `what is the status of the deploy?\n\n${behind}`;
+        expect(nextFirstPrompt({}, sent, at)?.firstPrompt, behind).toBe("what is the status of the deploy?");
+        expect(title(sent), behind).toBe("what is the status of the deploy?");
+      }
+      // Quoted with the person's own words behind it, it is theirs.
+      const quoted = `why does T3 Code add ${note} to my prompt?`;
+      expect(nextFirstPrompt({}, quoted, at)?.firstPrompt).toBe(quoted.slice(0, 200));
     });
 
     it("keeps the words of a prompt that is about these tags", () => {
@@ -191,7 +212,7 @@ describe("a title from a prompt", () => {
     const bodies = ["a", "A", "1", "a1", "a1B", " ", "\n", "/", "\\", ".", "-", "a.", "/a", "/a@", "a\\", "1 ", "A - ", ").", "\u4fee", "\u2026"];
     const fill = (text: string): string => text.repeat(Math.ceil(50_000 / text.length));
     const texts = openers.flatMap((opener) => [opener ? fill(opener) : "", ...bodies.map((body) => opener + fill(body))]).filter(Boolean);
-    for (const text of [...texts, fill("</pasted_content "), fill("</ide_a"), fill("</command-args>"), `<t3_code_instructions>${fill("</t3_code_instructions> ")}`, `<t3_code_instructions>a</t3_code_instructions><user_request>${fill("</user_request> a")}`, fill("01234567-0123-0123-0123-0123456789a")]) {
+    for (const text of [...texts, fill("</pasted_content "), fill("</ide_a"), fill("</command-args>"), `<t3_code_instructions>${fill("</t3_code_instructions> ")}`, `<t3_code_instructions>a</t3_code_instructions><user_request>${fill("</user_request> a")}`, `<t3_code_instructions>a</t3_code_instructions><user_request>${fill("</user_request> <")}`, fill("<runtime_info>In case you're asked: you are running in T3 Code</runtime_info><pull_request_linking>"), fill("01234567-0123-0123-0123-0123456789a")]) {
       const started = performance.now();
       takeFromPrompt({}, text, "2026-12-19T10:00:00.000Z");
       givenTitle(text);

@@ -6,6 +6,7 @@ import {
   AGENTMEMORY_MCP_BLOCK,
   backupFile,
   isAgentmemoryMcpEntry,
+  isLegacyMcpCommand,
   logAlreadyWired,
   logBackup,
   logInstalled,
@@ -21,6 +22,7 @@ import {
 // Source: https://t3.codes/docs/tools
 const NEW_THREAD =
   "Start a new thread in T3 Code to load agentmemory. Running threads keep the servers they started with.";
+const RUN = { command: AGENTMEMORY_MCP_BLOCK.command, args: AGENTMEMORY_MCP_BLOCK.args };
 
 type Settings = Record<string, unknown>;
 
@@ -32,16 +34,45 @@ function settingsPath(): string {
   return join(resolveT3Home(), "userdata", "settings.json");
 }
 
-// T3 Code reads the entry the way a server's docs write it, and saves it back as
-// { enabled, transport: { type: "stdio", command, args, env } } on its next settings save.
-function isWired(entry: unknown): boolean {
-  return isRecord(entry) && isAgentmemoryMcpEntry(isRecord(entry.transport) ? entry.transport : entry);
+// The part of an entry that says what to run. T3 Code reads an entry the way a server's docs write
+// it, and saves it back as { enabled, transport: { type: "stdio", command, args, env } }. Once an
+// entry has a `transport`, T3 Code reads only that, so one it cannot read is not this command's.
+function launchOf(entry: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(entry)) return undefined;
+  const launch = "transport" in entry ? entry.transport : entry;
+  return isRecord(launch) ? launch : undefined;
 }
 
-// Settings → Tools switches a server off without removing it. An entry pasted from
-// another agent's config can say `disabled` instead, and an explicit `enabled` wins.
+function isWired(entry: unknown): boolean {
+  return isAgentmemoryMcpEntry(launchOf(entry));
+}
+
+// The bare `npx` an older agentmemory wrote on Windows, where the bridge now starts through `cmd`.
+function isOutdated(entry: unknown): boolean {
+  const launch = launchOf(entry);
+  return !!launch && isLegacyMcpCommand(launch.command, launch.args);
+}
+
+// Settings → Tools switches a server off without removing it. Only an entry still written the way
+// another agent's config writes one can say `disabled` instead, and an explicit `enabled` wins.
 function isSwitchedOff(entry: Record<string, unknown>): boolean {
-  return "enabled" in entry ? entry.enabled === false : entry.disabled === true;
+  return "transport" in entry || "enabled" in entry ? entry.enabled === false : entry.disabled === true;
+}
+
+// Only the command is refreshed, and the server switched on. The address, the tools filter and a
+// key that T3 Code holds in its secret store are the user's, and stay.
+function refreshed(entry: Record<string, unknown>): Record<string, unknown> {
+  if (isRecord(entry.transport)) return { ...entry, enabled: true, transport: { ...entry.transport, ...RUN } };
+  const { disabled: _disabled, ...kept } = entry;
+  return { ...kept, ...RUN, ...("enabled" in kept && { enabled: true }) };
+}
+
+// T3 Code runs on default settings while it cannot read the file, so a file that is not what it
+// expects is left for the user to fix. Writing into it would hide what was there.
+function readObject(value: unknown, what: string, path: string): Record<string, unknown> {
+  if (value === null || value === undefined) return {};
+  if (isRecord(value)) return { ...value };
+  throw new Error(`${what} in ${path} is not an object, so the file was left unchanged. Fix the file, then run the command again.`);
 }
 
 export const adapter: ConnectAdapter = {
@@ -59,33 +90,41 @@ export const adapter: ConnectAdapter = {
 
   async install(opts: ConnectOptions): Promise<ConnectResult> {
     const path = settingsPath();
-    const existing = readJsonForUpdate<Settings>(path);
-    const next: Settings = isRecord(existing) ? { ...existing } : {};
-    const servers: Record<string, unknown> = isRecord(next["mcpServers"]) ? { ...next["mcpServers"] } : {};
+    const next = readObject(readJsonForUpdate<unknown>(path), "The settings", path);
+    const servers = readObject(next["mcpServers"], "mcpServers", path);
     const entry = servers["agentmemory"];
+    const outdated = isOutdated(entry);
+    const ours = isWired(entry) || outdated;
 
     if (isRecord(entry) && !opts.force) {
       // A server the user set up another way, such as a remote agentmemory over HTTP, is theirs to keep.
-      if (!isWired(entry)) {
-        p.log.warn(
-          `${this.displayName} already has its own server named agentmemory in ${path}. It was left unchanged. Pass --force to replace it.`,
-        );
-        return { kind: "already-wired", mutatedPath: path };
+      if (!ours) {
+        p.log.warn(`${this.displayName} already has its own server named agentmemory in ${path}. It was left unchanged.`);
+        return {
+          kind: "already-wired",
+          mutatedPath: path,
+          next: "To replace T3 Code's own agentmemory server with the local bridge, run the command again with --force.",
+        };
       }
       if (isSwitchedOff(entry)) {
-        p.log.warn(
-          `agentmemory is switched off in ${this.displayName}. Switch it on in Settings → Tools, or pass --force to re-install it.`,
-        );
-        return { kind: "already-wired", mutatedPath: path };
+        p.log.warn(`agentmemory is switched off in ${this.displayName}. It was left off.`);
+        return {
+          kind: "already-wired",
+          mutatedPath: path,
+          next: "Switch agentmemory on in T3 Code under Settings → Tools, or run the command again with --force. Then start a new thread.",
+        };
       }
-      logAlreadyWired(this.displayName, path);
-      return { kind: "already-wired", mutatedPath: path, next: NEW_THREAD };
+      if (!outdated) {
+        logAlreadyWired(this.displayName, path);
+        return { kind: "already-wired", mutatedPath: path, next: NEW_THREAD };
+      }
     }
 
     if (opts.dryRun) {
-      p.log.info(
-        `[dry-run] Would ${entry === undefined ? "add" : "replace"} mcpServers.agentmemory in ${path}`,
-      );
+      let change = "replace";
+      if (entry === undefined) change = "add";
+      else if (ours) change = "refresh";
+      p.log.info(`[dry-run] Would ${change} mcpServers.agentmemory in ${path}`);
       return { kind: "installed", mutatedPath: path };
     }
 
@@ -95,7 +134,7 @@ export const adapter: ConnectAdapter = {
       logBackup(backupPath);
     }
 
-    servers["agentmemory"] = { ...AGENTMEMORY_MCP_BLOCK };
+    servers["agentmemory"] = ours && isRecord(entry) ? refreshed(entry) : { ...AGENTMEMORY_MCP_BLOCK };
     next["mcpServers"] = servers;
     writeJsonAtomic(path, next);
 

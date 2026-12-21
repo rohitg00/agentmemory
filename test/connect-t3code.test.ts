@@ -141,15 +141,56 @@ describe("connect: T3 Code", () => {
 
     const kept = await adapter.install(RUN);
     expect(kept.kind).toBe("already-wired");
-    expect("next" in kept ? kept.next : undefined).toBeUndefined();
+    expect("next" in kept && kept.next).toMatch(/Settings → Tools/);
     expect(readFileSync(settings, "utf-8")).toBe(before);
 
     const forced = await adapter.install({ dryRun: false, force: true });
     expect(forced.kind).toBe("installed");
     const after = read().mcpServers.agentmemory;
-    expect(after.enabled).toBeUndefined();
     expect(after.disabled).toBeUndefined();
-    expect(after.command).toBe(EXPECTED_MCP_COMMAND);
+    expect(after.enabled).toBe("transport" in entry ? true : undefined);
+    expect((after.transport ?? after).command).toBe(EXPECTED_MCP_COMMAND);
+    expect((await adapter.install(RUN)).kind).toBe("already-wired");
+  });
+
+  it("reads `disabled` only where T3 Code does: not on an entry it already saved", async () => {
+    write({ mcpServers: { agentmemory: { ...SAVED_BY_T3, disabled: true } } });
+
+    const result = await (await load()).install(RUN);
+
+    expect(result.kind).toBe("already-wired");
+    expect("next" in result && result.next).toMatch(/new thread/);
+  });
+
+  it("keeps the address and the stored key of its own entry on --force", async () => {
+    const env = [
+      { name: "AGENTMEMORY_URL", value: "https://memory.example.com", sensitive: false },
+      { name: "AGENTMEMORY_SECRET", value: "", sensitive: true, valueRedacted: true },
+    ];
+    write({ mcpServers: { agentmemory: { enabled: false, transport: { ...SAVED_BY_T3.transport, args: ["@agentmemory/mcp"], env } } } });
+
+    const result = await (await load()).install({ dryRun: false, force: true });
+
+    expect(result.kind).toBe("installed");
+    expect(read().mcpServers.agentmemory).toEqual({
+      enabled: true,
+      transport: { type: "stdio", command: EXPECTED_MCP_COMMAND, args: EXPECTED_MCP_ARGS, env },
+    });
+  });
+
+  it.runIf(process.platform === "win32").each([
+    ["as a server's docs write it", { command: "npx", args: ["-y", "@agentmemory/mcp"], env: { AGENTMEMORY_URL: "http://localhost:3111" } }],
+    ["as T3 Code saved it", { enabled: true, transport: { type: "stdio", command: "npx", args: ["-y", "@agentmemory/mcp"], env: [] } }],
+  ])("starts an older bare npx entry through cmd on Windows (%s)", async (_, entry) => {
+    write({ mcpServers: { agentmemory: entry } });
+
+    const result = await (await load()).install(RUN);
+
+    expect(result.kind).toBe("installed");
+    const after = read().mcpServers.agentmemory;
+    expect((after.transport ?? after).command).toBe("cmd");
+    expect((after.transport ?? after).args).toEqual(EXPECTED_MCP_ARGS);
+    expect((after.transport ?? after).env).toEqual(("transport" in entry ? entry.transport : entry).env);
   });
 
   it("leaves a server the user set up another way unchanged until --force", async () => {
@@ -157,11 +198,23 @@ describe("connect: T3 Code", () => {
     write({ mcpServers: { agentmemory: own } });
     const adapter = await load();
 
-    expect((await adapter.install(RUN)).kind).toBe("already-wired");
+    const kept = await adapter.install(RUN);
+    expect(kept.kind).toBe("already-wired");
+    expect("next" in kept && kept.next).toMatch(/--force/);
     expect(read().mcpServers.agentmemory).toEqual(own);
 
     expect((await adapter.install({ dryRun: false, force: true })).kind).toBe("installed");
     expect(read().mcpServers.agentmemory.args).toContain("@agentmemory/mcp");
+  });
+
+  it("does not take an entry for its own when T3 Code cannot read its transport", async () => {
+    const broken = { transport: "stdio", command: EXPECTED_MCP_COMMAND, args: EXPECTED_MCP_ARGS };
+    write({ mcpServers: { agentmemory: broken } });
+
+    const result = await (await load()).install(RUN);
+
+    expect("next" in result && result.next).toMatch(/--force/);
+    expect(read().mcpServers.agentmemory).toEqual(broken);
   });
 
   it("writes nothing on a dry run", async () => {
@@ -183,6 +236,21 @@ describe("connect: T3 Code", () => {
 
     expect(readFileSync(settings, "utf-8")).toBe('{ "mcpServers": { ');
     expect(readdirSync(join(settings, ".."))).toEqual(["settings.json"]);
+  });
+
+  it.each([
+    ["the settings are a list", '["mcpServers"]'],
+    ["the settings are a string", '"mcpServers"'],
+    ["mcpServers is a list", '{ "mcpGatewayEnabled": true, "mcpServers": [] }'],
+    ["mcpServers is a string", '{ "mcpServers": "none" }'],
+  ])("refuses to write when %s", async (_, text) => {
+    mkdirSync(join(settings, ".."), { recursive: true });
+    writeFileSync(settings, text);
+
+    await expect((await load()).install(RUN)).rejects.toThrow(/not an object/);
+
+    expect(readFileSync(settings, "utf-8")).toBe(text);
+    expect(existsSync(join(home, ".agentmemory", "backups"))).toBe(false);
   });
 
   it("does not warn about capture, because each agent T3 Code runs captures for itself", async () => {

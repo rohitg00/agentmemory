@@ -14,11 +14,17 @@ const MAX_READ = 2000;
 
 // The VS Code extension of Claude Code puts the open file and the selected text in front of a prompt.
 const EDITOR_NOTE = /<(ide_[a-z_]+)>[\s\S]*?(?:<\/\1>|$)/g;
-// T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, the prompt in <user_request>,
-// and sometimes a note about its runtime behind it. Only an envelope at the very start counts, and what is in the request stays
-// as it is, so a prompt that is about these tags keeps its words. Cut off inside the instructions, nobody typed any of it.
+// T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, then the prompt in <user_request>.
+// Only an envelope at the very start counts, and what is in the request stays as it is, so a prompt that is about these tags keeps
+// its words. The request ends at its last closing tag, with at most T3 Code's own tags behind it. Cut off inside the instructions,
+// nobody typed any of it.
 const HOST_ENVELOPE =
-  /^\s*<(t3_code(?:_orchestration)?_instructions)>(?:[\s\S]*?<\/\1>\s*<user_request>(?:([\s\S]*)<\/user_request>(?:\s*<runtime_info>[\s\S]*)?\s*$|([\s\S]*)$)|[\s\S]*$)/;
+  /^\s*<(t3_code(?:_orchestration)?_instructions)>(?:[\s\S]*?<\/\1>\s*<user_request>(?:([\s\S]*)<\/user_request>(?:\s*<[\s\S]*)?\s*$|([\s\S]*)$)|[\s\S]*$)/;
+// Behind a later prompt T3 Code puts a note about its runtime: one line in <runtime_info>, then at most its lines about pull
+// requests, feedback and workspace folders. Anything else behind that line is the person's own.
+const HOST_NOTE_START = "<runtime_info>In case you're asked: you are running in T3 Code";
+const HOST_NOTE =
+  /^<runtime_info>[^\r\n]*<\/runtime_info>\s*(?:<pull_request_linking>[\s\S]*?<\/pull_request_linking>\s*)?(?:(?:Use )?`t3_feedback`[^\r\n]*\s*)?(?:<workspace_folders>[\s\S]*?<\/workspace_folders>\s*)?$/;
 const PASTED = /<pasted_content\b[^<>]*(?:>|$)([\s\S]*?)(?:<\/pasted_content\b[^<>]*>|$)/g;
 // "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
 const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d|: source:)[^\][]*\]/gi;
@@ -57,13 +63,19 @@ function fromHarness(text: string): boolean {
   return HARNESS_TEXT.test(text) || UNMARKED_HARNESS_TEXT.test(text);
 }
 
+// A prompt without what T3 Code put around it.
+function withoutHost(prompt: string): string {
+  const envelope = HOST_ENVELOPE.exec(prompt);
+  if (envelope) return envelope[2] ?? envelope[3] ?? "";
+  const note = prompt.lastIndexOf(HOST_NOTE_START);
+  return note !== -1 && HOST_NOTE.test(prompt.slice(note)) ? prompt.slice(0, note) : prompt;
+}
+
 // What the person typed and what they pasted, or null when their agent's harness wrote the whole prompt.
 function readPrompt(prompt: unknown): { own: string; pasted: string } | null {
   if (typeof prompt !== "string") return null;
   // A typed command only counts at the start, so what a tool put around it goes first.
-  const envelope = HOST_ENVELOPE.exec(prompt);
-  const sent = envelope ? envelope[2] ?? envelope[3] ?? "" : prompt;
-  const text = sent.replace(EDITOR_NOTE, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
+  const text = withoutHost(prompt).replace(EDITOR_NOTE, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
   if (!text || fromHarness(text) || PLACEHOLDER.test(text)) return null;
   const pasted: string[] = [];
   const own = text
@@ -168,7 +180,7 @@ function isEarlier(at: string, stored: string | undefined): boolean {
 // Null when it stays as it is.
 // A prompt that is only a paste keeps its tags. Without them the paste would pass for the person's own words and name the session.
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
-  const text = excerpt(readPrompt(prompt)?.own || prompt);
+  const text = excerpt(readPrompt(prompt)?.own || withoutHost(prompt));
   const isTyped = Boolean(promptPreview(prompt));
   const wasTyped = Boolean(promptPreview(firstPrompt));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
