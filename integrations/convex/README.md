@@ -173,7 +173,7 @@ returns `{ ok, status, message }` and names the setting to fix.
 
 | Method | Context | What it does |
 | --- | --- | --- |
-| `add(ctx, { namespace, content, role?, timestamp?, session?, summary?, requestId?, replaces? })` | mutation | Queues one text. Returns `{ documentId, deduplicated }`. A repeated `requestId` returns the first document, also while that document is being deleted and for 7 days after the server confirmed the delete, so a late replay cannot bring its text back. `deleteNamespace` ends that protection for its namespace. `replaces` takes the ID of a saved document |
+| `add(ctx, { namespace, content, role?, timestamp?, session?, summary?, requestId?, replaces? })` | mutation | Queues one text. Returns `{ documentId, deduplicated }`. A repeated `requestId` returns the first document, also while that document is being deleted and for 7 days after it is gone, so a late replay cannot bring its text back. `deleteNamespace` ends that protection for its namespace. `replaces` takes the ID of a saved document |
 | `add(ctx, { namespace, messages, session?, summary?, requestId?, replaces? })` | mutation | Queues a conversation as `{ role, content, timestamp? }` messages |
 | `get(ctx, { namespace, documentId })` | query | One document, or `null` if the namespace does not hold it |
 | `list(ctx, { namespace, session?, limit?, before? })` | query | Newest first, 50 by default, at most 100. `before` takes the last document of the previous page |
@@ -326,7 +326,7 @@ token's private records are separate scopes.
 | A 404 or a 200 from a proxy or a wrong URL during a delete | Not treated as deleted. Only the server's own answers end a delete: the confirmation with the record's ID, or "Record not found" |
 | A replacement fails, or is removed before it is saved | The earlier memory stays in place and stays searchable. Removing the replacement leaves the earlier memory alone. After a timeout the server can hold the new text as well, so recall can return both until you retry or remove the replacement |
 | Two replacements of the same memory | The second `add` is refused while the first is still being saved. A failed replacement gives way to a newer one: it is removed, also on the server if its text got there |
-| A request is replayed after its document was removed or gave way to a newer replacement | `add` returns the old document ID with `deduplicated: true` and adds nothing. The newer replacement stays as it is. This holds as long as the delete is open, also a failed one, and for 7 days from the moment the server confirmed it. After that time, or after `deleteNamespace` finished for the namespace, the replay is a new request |
+| A request is replayed after its document was removed or gave way to a newer replacement | `add` returns the old document ID with `deduplicated: true` and adds nothing. The newer replacement stays as it is. This holds as long as the delete is open, also a failed one, and for 7 days from the moment the component erases the document. That moment is the removal itself when nothing was sent to the server, and otherwise the server's confirmation of the delete. After that time, or after `deleteNamespace` finished for the namespace, the replay is a new request |
 | A request is replayed after `deleteNamespace` | An emptied namespace keeps nothing, so it keeps no request IDs. Once `deletionStatus` reports `idle`, a replay of an old request is a new request: it adds its text again if its arguments are still valid. A replay with `replaces` is refused, because the document it names is gone. Stop or drop the retries of a namespace before you empty it |
 | The server cannot forget the text a replacement replaced | The old text stays out of this component's recall, and the delete stays counted in `deletionStatus` |
 | `remove` before the component knows the server record's ID | Until the delete has learned the ID, recall returns only passages of this component's own documents. The removed text cannot come back as a passage without a document |
@@ -381,12 +381,13 @@ record it never held.
 When the URL and the token both change, a request between the two updates
 would carry one token to the other server, and searches keep running while you
 change them. Take the token away first, so the component sends nothing in
-between:
+between. Each step runs only if the one before it succeeded, so the URL never
+changes while the old token is still set:
 
 ```sh
-npx convex env remove AGENTMEMORY_WORKSPACE_TOKEN
-npx convex env set AGENTMEMORY_URL https://new-memory.example.com
-npx convex env set AGENTMEMORY_WORKSPACE_TOKEN "$NEW_TOKEN"
+npx convex env remove AGENTMEMORY_WORKSPACE_TOKEN &&
+  npx convex env set AGENTMEMORY_URL https://new-memory.example.com &&
+  npx convex env set AGENTMEMORY_WORKSPACE_TOKEN "$NEW_TOKEN"
 ```
 
 Without a token, a memory added in between becomes `failed`, a delete stays in

@@ -60,8 +60,8 @@ export type AddArgs = {
   summary?: string;
   // The same value returns the earlier document instead of adding a new one.
   // It keeps doing so while that document is being deleted and for 7 days
-  // after the server confirmed the delete, so a late replay cannot bring back
-  // text that was removed or replaced. `deleteNamespace` ends this.
+  // after it is gone, so a late replay cannot bring back text that was
+  // removed or replaced. `deleteNamespace` ends this.
   requestId?: string;
   // A saved document this one replaces. Once the new text is saved, the old
   // text leaves recall and is forgotten. If the save fails, the old text stays.
