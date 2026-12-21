@@ -178,6 +178,28 @@ describe.skipIf(!url || !token)("against a real agentmemory server", () => {
     expect(await idle()).toEqual({ state: "idle", pending: 0, failed: 0 });
   });
 
+  test("a visible note found next to a removed one stays in the results", async () => {
+    const add = (content: string) =>
+      t.mutation(api.memories.add, { namespace, session: "shipping", messages: note(content) });
+    const hidden = await add("The Quillfeather shipment left the warehouse.");
+    const kept = await add("It arrives on Friday.");
+    await saved(hidden.documentId);
+    await saved(kept.documentId);
+    // The state after a delete that the server refused.
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query("memories").collect()).find((entry) => entry._id === hidden.documentId)!;
+      await ctx.db.patch(row._id, { status: "deleteFailed" });
+    });
+    // The second note does not hold the word. The server finds it next to the
+    // first one, and no longer when that one is excluded.
+    const { results } = await search("Quillfeather");
+    expect(results.map((row) => row.documentId)).toEqual([kept.documentId]);
+    expect(results[0]).toMatchObject({ content: "It arrives on Friday.", relation: "neighbor" });
+
+    expect(await t.mutation(api.memories.retryDeletes, { namespace })).toBe(1);
+    expect(await idle()).toEqual({ state: "idle", pending: 0, failed: 0 });
+  });
+
   test("namespaces are separate projects on the server", async () => {
     const { documentId } = await t.mutation(api.memories.add, { namespace, messages: note("Only this namespace knows about Obsidian Gate.") });
     await saved(documentId);

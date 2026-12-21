@@ -1,7 +1,8 @@
 // An in-memory stand-in for the agentmemory workspace endpoint, for tests of
 // apps that install the component. It follows the server's answers for save,
-// search, get and forget. Ranking is a plain word match, and the `ranking`
-// and `expand` options change nothing.
+// search, get and forget. Ranking is a plain word match. A match also brings
+// the passages next to it in its session, as the server does, unless `expand`
+// is false. The `ranking` option changes nothing.
 
 type Message = { role: string; content: string; timestamp?: number };
 
@@ -86,12 +87,30 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
       return (from === undefined || time >= from) && (until === undefined || time < until);
     };
     const sessions = new Set<string>();
-    const hits = current(scope)
+    const candidates = current(scope)
       .flatMap(passages)
       .filter((row) => request.session === undefined || row.session === request.session)
-      .filter((row) => !exclude.has(row.id) && inTime(row.date))
-      .map((row) => ({ ...row, score: words.filter((word) => row.content.toLowerCase().includes(word)).length }))
-      .filter((row) => row.score > 0)
+      .filter((row) => !exclude.has(row.id) && inTime(row.date));
+    type Hit = (typeof candidates)[number] & { score: number; via?: string; relation?: "neighbor" };
+    const found = new Map<string, Hit>();
+    for (const row of candidates) {
+      const score = words.filter((word) => row.content.toLowerCase().includes(word)).length;
+      if (score > 0) found.set(row.id, { ...row, score });
+    }
+    // Like the server: an excluded passage is no match, so it brings no
+    // neighbors either.
+    if (request.expand !== false) {
+      for (const seed of [...found.values()]) {
+        const timeline = candidates.filter((row) => row.session === seed.session);
+        const at = timeline.findIndex((row) => row.id === seed.id);
+        for (const neighbor of [timeline[at - 1], timeline[at + 1]]) {
+          if (neighbor && !found.has(neighbor.id)) {
+            found.set(neighbor.id, { ...neighbor, score: seed.score * 0.57, via: seed.id, relation: "neighbor" });
+          }
+        }
+      }
+    }
+    const hits = [...found.values()]
       .sort((a, b) => b.score - a.score)
       .filter((row) => {
         if (request.groupBy !== "session") return true;

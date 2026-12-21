@@ -336,7 +336,7 @@ token's private records are separate scopes.
 | A request is replayed after `deleteNamespace` | An emptied namespace keeps nothing, so it keeps no request IDs. Once `deletionStatus` reports `idle`, a replay of an old request is a new request: it adds its text again if its arguments are still valid. A replay with `replaces` is refused, because the document it names is gone. Stop or drop the retries of a namespace before you empty it |
 | The server cannot forget the text a replacement replaced | The old text stays out of this component's recall, and the delete stays counted in `deletionStatus` |
 | `remove` before the component knows the server record's ID | Until the delete has learned the ID, recall returns only passages of this component's own documents. The removed text cannot come back as a passage without a document |
-| The server still holds a removed memory, and it ranks first | Recall drops its passages and asks the server again without them, up to two more times. A removed memory then does not take the place of a visible one under `limit` or `groupBy` |
+| The server still holds a removed memory, and it ranks first | Recall drops its passages and asks the server again without them, up to two more times. A removed memory then does not take the place of a visible one under `limit` or `groupBy`. Visible passages of every answer are kept, also one that the server found next to a removed passage |
 | A search is under way while the server forgets a memory | The record's ID stays marked for 5 minutes, and recall drops a late passage of it |
 | `add` while its namespace is being deleted | Rejected until the server has confirmed every delete and `deletionStatus` reports `idle`. After a failed delete, `retryDeletes` reopens the namespace once it succeeds |
 
@@ -419,7 +419,8 @@ vi.stubEnv("AGENTMEMORY_WORKSPACE_TOKEN", server.token);
 
 `fakeAgentMemory` answers like the workspace endpoint for save, search, get and
 forget. Search is a plain word match that follows `limit`, `session`, `from`,
-`until`, `exclude` and `groupBy`. It ignores `ranking` and `expand`.
+`until`, `exclude`, `groupBy` and `expand`: a match also brings the passages
+next to it in its session. It ignores `ranking`.
 `server.failNext(503, "network")` makes the next requests fail, and
 `server.requests` lists what was sent. `"unreadable"` lets the server handle a
 request and loses its answer. Use fake timers and

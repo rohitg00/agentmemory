@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import { action, type ActionCtx } from "./_generated/server.js";
 import {
+  DEFAULT_SEARCH_LIMIT,
   MAX_EXCLUDE,
   MAX_QUERY_LENGTH,
   MAX_SEARCH_LIMIT,
@@ -99,6 +100,21 @@ async function localize<T extends { sourceId: string }>(
     .map((row) => ({ ...row, documentId: local.get(row.sourceId)?.documentId ?? null }));
 }
 
+// The page a caller asked for, out of passages from several answers: the
+// highest scores first, one passage per session when grouped.
+function page<T extends { session: string; score: number }>(rows: T[], limit: number, grouped: boolean): T[] {
+  const sessions = new Set<string>();
+  return [...rows]
+    .sort((a, b) => b.score - a.score)
+    .filter((row) => {
+      if (!grouped) return true;
+      if (sessions.has(row.session)) return false;
+      sessions.add(row.session);
+      return true;
+    })
+    .slice(0, limit);
+}
+
 function bounded(label: string, value: number | undefined, min: number, max: number) {
   if (value !== undefined && (!Number.isInteger(value) || value < min || value > max)) {
     throw new Error(label + " must be a whole number from " + min + " to " + max + ".");
@@ -136,6 +152,10 @@ export const search = action({
     // out. So the server is asked again without the dropped ones, a few times
     // at most.
     let exclude = given;
+    // The visible passages of every answer. A later answer fills gaps and does
+    // not replace an earlier one: the server reaches some passages only
+    // through a match, and that match is gone once it is excluded.
+    const visible = new Map<string, Remote<SearchResult>>();
     for (let round = 0; ; round++) {
       const request = { op: "search", ...target(args), ...options, ...(exclude.length > 0 && { exclude }) };
       const answer = found(await ask(request));
@@ -144,8 +164,15 @@ export const search = action({
       const results = await localize(ctx, scope, passages);
       const kept = new Set(results.map((row) => row.id));
       const next = [...exclude, ...passages.filter((row) => !kept.has(row.id)).map((row) => row.id)];
-      if (next.length === exclude.length || round === REFILL_ROUNDS || next.length > MAX_EXCLUDE) {
-        return { results, indexedSessions: answer.indexedSessions };
+      const done = next.length === exclude.length || round === REFILL_ROUNDS || next.length > MAX_EXCLUDE;
+      // The usual case: nothing was dropped from the first answer.
+      if (done && round === 0) return { results, indexedSessions: answer.indexedSessions };
+      for (const row of passages) if (kept.has(row.id) && !visible.has(row.id)) visible.set(row.id, row);
+      if (done) {
+        const chosen = page([...visible.values()], args.limit ?? DEFAULT_SEARCH_LIMIT, args.groupBy === "session");
+        // An earlier answer was checked a moment ago. A memory removed since
+        // then must not come back through it.
+        return { results: await localize(ctx, scope, chosen), indexedSessions: answer.indexedSessions };
       }
       exclude = next;
     }

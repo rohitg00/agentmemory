@@ -857,6 +857,49 @@ describe("recall", () => {
     });
   });
 
+  test("a visible passage found through a removed one is kept", async () => {
+    const { t, server, settle } = setup();
+    const add = (content: string) =>
+      t.mutation(api.memories.add, { namespace, session: "shipping", messages: note(content) });
+    const gone = await add("Marzipan shipment");
+    const kept = await add("It arrives Friday.");
+    await settle();
+    server.failNext(403);
+    await t.mutation(api.memories.remove, { namespace, documentId: gone.documentId });
+    await settle();
+
+    // The server finds the visible note only next to the removed one. Asked
+    // again without the removed passage, it finds nothing.
+    const { results } = await t.action(api.recall.search, { namespace, query: "Marzipan" });
+    expect(results).toMatchObject([
+      { documentId: kept.documentId, content: "It arrives Friday.", relation: "neighbor" },
+    ]);
+    expect(server.requests.at(-1)).toMatchObject({ op: "search", exclude: ["evt_convex:" + gone.documentId + ".0.0"] });
+  });
+
+  test("answers of several rounds keep the limit and the grouping", async () => {
+    const { t, server, settle } = setup();
+    const add = (session: string, content: string) => t.mutation(api.memories.add, { namespace, session, messages: note(content) });
+    const gone = await add("monday", "Standup standup at nine");
+    await add("monday", "Bring the laptop.");
+    await add("tuesday", "Standup is cancelled");
+    await add("tuesday", "Standup notes are in the wiki");
+    await settle();
+    server.failNext(403);
+    await t.mutation(api.memories.remove, { namespace, documentId: gone.documentId });
+    await settle();
+    const found = async (options: { limit?: number; groupBy?: "session" }) =>
+      (await t.action(api.recall.search, { namespace, query: "standup", ...options })).results.map((row) => row.content);
+
+    // Without a limit the first answer holds the neighbor of the removed
+    // passage, and it stays.
+    expect(await found({})).toEqual(["Standup is cancelled", "Standup notes are in the wiki", "Bring the laptop."]);
+    expect(await found({ limit: 2 })).toEqual(["Standup is cancelled", "Standup notes are in the wiki"]);
+    // One passage per session. The removed passage stood for Monday in the
+    // first answer, and no other Monday passage matches without it.
+    expect(await found({ groupBy: "session" })).toEqual(["Standup is cancelled"]);
+  });
+
   test("a search is asked again a few times at most", async () => {
     const { t, server, settle, ops } = setup();
     const { documentId } = await t.mutation(api.memories.add, {

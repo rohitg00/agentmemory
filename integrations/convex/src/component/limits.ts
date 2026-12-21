@@ -15,6 +15,8 @@ export const MAX_TIMESTAMP = 8_640_000_000_000_000;
 
 export const MAX_QUERY_LENGTH = 4096;
 export const MAX_SEARCH_LIMIT = 100;
+// What the server returns when a search names no limit.
+export const DEFAULT_SEARCH_LIMIT = 10;
 export const MAX_EXCLUDE = 100;
 // How often a search is asked again after passages were dropped from its answer.
 export const REFILL_ROUNDS = 2;
