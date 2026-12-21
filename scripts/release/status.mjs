@@ -43,7 +43,6 @@ export function imageVersion(tags) {
 }
 
 export function surfaces(version, engine) {
-  const shim = read("packages/mcp/package.json");
   // A version used on npm or ClawHub cannot be used again, so publish only the files of the
   // release tag. The second command lists local changes and stops when there are any.
   const fromTag = (...commands) => [`git checkout v${version}`, "! git status --porcelain | grep .", ...commands].join(" && ");
@@ -69,6 +68,7 @@ export function surfaces(version, engine) {
     {
       name: "MCP Registry",
       find: async () => {
+        const shim = read("packages/mcp/package.json");
         const url = `https://registry.modelcontextprotocol.io/v0.1/servers/${encodeURIComponent(shim.mcpName)}/versions/latest`;
         const { server, _meta } = await getJSON(url);
         if (!server) return;
