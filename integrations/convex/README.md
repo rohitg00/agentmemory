@@ -173,7 +173,7 @@ returns `{ ok, status, message }` and names the setting to fix.
 
 | Method | Context | What it does |
 | --- | --- | --- |
-| `add(ctx, { namespace, content, role?, timestamp?, session?, summary?, requestId?, replaces? })` | mutation | Queues one text. Returns `{ documentId, deduplicated }`. A repeated `requestId` returns the first document, also for 7 days after that document was removed, so a late replay cannot bring its text back. `deleteNamespace` ends that protection for its namespace. `replaces` takes the ID of a saved document |
+| `add(ctx, { namespace, content, role?, timestamp?, session?, summary?, requestId?, replaces? })` | mutation | Queues one text. Returns `{ documentId, deduplicated }`. A repeated `requestId` returns the first document, also while that document is being deleted and for 7 days after the server confirmed the delete, so a late replay cannot bring its text back. `deleteNamespace` ends that protection for its namespace. `replaces` takes the ID of a saved document |
 | `add(ctx, { namespace, messages, session?, summary?, requestId?, replaces? })` | mutation | Queues a conversation as `{ role, content, timestamp? }` messages |
 | `get(ctx, { namespace, documentId })` | query | One document, or `null` if the namespace does not hold it |
 | `list(ctx, { namespace, session?, limit?, before? })` | query | Newest first, 50 by default, at most 100. `before` takes the last document of the previous page |
@@ -326,8 +326,8 @@ token's private records are separate scopes.
 | A 404 or a 200 from a proxy or a wrong URL during a delete | Not treated as deleted. Only the server's own answers end a delete: the confirmation with the record's ID, or "Record not found" |
 | A replacement fails, or is removed before it is saved | The earlier memory stays in place and stays searchable. Removing the replacement leaves the earlier memory alone. After a timeout the server can hold the new text as well, so recall can return both until you retry or remove the replacement |
 | Two replacements of the same memory | The second `add` is refused while the first is still being saved. A failed replacement gives way to a newer one: it is removed, also on the server if its text got there |
-| A request is replayed after its document was removed or gave way to a newer replacement | For 7 days, `add` returns the old document ID with `deduplicated: true` and adds nothing. The newer replacement stays as it is. After that time, or after `deleteNamespace` finished for the namespace, the replay adds a new document |
-| A request is replayed after `deleteNamespace` | An emptied namespace keeps nothing, so it keeps no request IDs. Once `deletionStatus` reports `idle`, a replay of an old request adds its text again. Stop or drop the retries of a namespace before you empty it |
+| A request is replayed after its document was removed or gave way to a newer replacement | `add` returns the old document ID with `deduplicated: true` and adds nothing. The newer replacement stays as it is. This holds as long as the delete is open, also a failed one, and for 7 days from the moment the server confirmed it. After that time, or after `deleteNamespace` finished for the namespace, the replay is a new request |
+| A request is replayed after `deleteNamespace` | An emptied namespace keeps nothing, so it keeps no request IDs. Once `deletionStatus` reports `idle`, a replay of an old request is a new request: it adds its text again if its arguments are still valid. A replay with `replaces` is refused, because the document it names is gone. Stop or drop the retries of a namespace before you empty it |
 | The server cannot forget the text a replacement replaced | The old text stays out of this component's recall, and the delete stays counted in `deletionStatus` |
 | `remove` before the component knows the server record's ID | Until the delete has learned the ID, recall returns only passages of this component's own documents. The removed text cannot come back as a passage without a document |
 | A search is under way while the server forgets a memory | The record's ID stays marked for 5 minutes, and recall drops a late passage of it |
@@ -377,6 +377,22 @@ record it never held.
   records on the old server yourself. If you keep the documents, make sure
   that none is `pending` or `failed` and that `deletionStatus` reports `idle`
   for every namespace before you change the variables.
+
+When the URL and the token both change, a request between the two updates
+would carry one token to the other server, and searches keep running while you
+change them. Take the token away first, so the component sends nothing in
+between:
+
+```sh
+npx convex env remove AGENTMEMORY_WORKSPACE_TOKEN
+npx convex env set AGENTMEMORY_URL https://new-memory.example.com
+npx convex env set AGENTMEMORY_WORKSPACE_TOKEN "$NEW_TOKEN"
+```
+
+Without a token, a memory added in between becomes `failed`, a delete stays in
+`deletionStatus`, and recall reports the missing setting. Call `retry` and
+`retryDeletes` afterwards. If a token did reach a server that should not have
+it, replace that token's digest in `workspaces.json`.
 
 ## Testing with convex-test
 
