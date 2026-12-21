@@ -431,6 +431,78 @@ describe("replacing", () => {
     expect(server.stored(namespace).map((row) => row.messages[0].content)).toEqual(["Lives in Lisbon"]);
   });
 
+  test("a second replacement waits until the first one is settled", async () => {
+    const { t, server, settle } = setup();
+    const old = await t.mutation(api.memories.add, { namespace, messages: note("Lives in Lisbon") });
+    await settle();
+    const replace = (content: string) =>
+      t.mutation(api.memories.add, { namespace, messages: note(content), replaces: old.documentId });
+    await replace("Lives in Porto");
+    await expect(replace("Lives in Braga")).rejects.toThrow("still being saved");
+    await settle();
+    expect(server.stored(namespace).map((row) => row.messages[0].content)).toEqual(["Lives in Porto"]);
+    // The original is gone now, so a new edit has to replace the current text.
+    await expect(replace("Lives in Braga")).rejects.toThrow("Only a saved memory");
+  });
+
+  test("a failed replacement cannot be sent again after a newer one", async () => {
+    const { t, server, settle } = setup();
+    const old = await t.mutation(api.memories.add, { namespace, messages: note("Lives in Lisbon") });
+    await settle();
+    const replace = (content: string) =>
+      t.mutation(api.memories.add, { namespace, messages: note(content), replaces: old.documentId });
+    server.failNext(403);
+    const porto = await replace("Lives in Porto");
+    await settle();
+    await replace("Lives in Braga");
+    await settle();
+
+    const failed = await t.query(api.memories.get, { namespace, documentId: porto.documentId });
+    expect(failed).toMatchObject({ status: "failed" });
+    expect(failed?.error).toContain("newer replacement");
+    const sent = server.requests.length;
+    await expect(t.mutation(api.memories.retry, { namespace, documentId: porto.documentId })).rejects.toThrow(
+      "newer replacement",
+    );
+    await settle();
+    expect(server.requests).toHaveLength(sent);
+    expect(server.stored(namespace).map((row) => row.messages[0].content)).toEqual(["Lives in Braga"]);
+  });
+
+  test("a late answer for a replacement that gave way does not bring it back", async () => {
+    const { t, server, settle } = setup();
+    const old = await t.mutation(api.memories.add, { namespace, messages: note("Lives in Lisbon") });
+    await settle();
+    const replace = (content: string) =>
+      t.mutation(api.memories.add, { namespace, messages: note(content), replaces: old.documentId });
+    // The server stores this replacement, and every answer is lost.
+    server.failNext(...Array.from({ length: MAX_SAVE_ATTEMPTS }, () => "unreadable" as const));
+    const porto = await replace("Lives in Porto");
+    await settle();
+    const braga = await replace("Lives in Braga");
+    await settle();
+    expect(server.stored(namespace).map((row) => row.messages[0].content).sort()).toEqual([
+      "Lives in Braga",
+      "Lives in Porto",
+    ]);
+
+    // One of the lost answers arrives after all.
+    const memoryId = (await t.run(async (ctx) => await ctx.db.query("memories").collect())).find(
+      (row) => row._id === porto.documentId,
+    )!._id;
+    await t.mutation(internal.memories.finish, {
+      memoryId,
+      kind: "save",
+      queued: MAX_SAVE_ATTEMPTS,
+      uncertainBefore: true,
+      result: "ok",
+      remoteId: "evt_convex:" + porto.documentId,
+    });
+    await settle();
+    expect((await t.query(api.memories.list, { namespace })).map((doc) => doc.documentId)).toEqual([braga.documentId]);
+    expect(server.stored(namespace).map((row) => row.messages[0].content)).toEqual(["Lives in Braga"]);
+  });
+
   test("only a saved memory of the same namespace can be replaced", async () => {
     const { t, settle } = setup();
     const pending = await t.mutation(api.memories.add, { namespace, messages: note("Lives in Lisbon") });

@@ -31,6 +31,8 @@ type Memory = Doc<"memories">;
 const VISIBLE = ["pending", "saved", "failed"] as const;
 const HIDDEN = ["deleting", "deleteFailed"] as const;
 
+const OUTDATED = "A newer replacement of the same memory was added. Remove this document.";
+
 function isVisible(doc: Memory): boolean {
   return doc.status === "pending" || doc.status === "saved" || doc.status === "failed";
 }
@@ -123,6 +125,19 @@ export const add = mutation({
     if (args.replaces !== undefined) {
       replaced = await find(ctx, scope, args.replaces);
       if (replaced?.status !== "saved") throw new Error("Only a saved memory of this namespace can be replaced.");
+      // One memory has one replacement at a time. Two that were both saved
+      // would both stay in recall.
+      const target = replaced._id;
+      const rivals = await ctx.db
+        .query("memories")
+        .withIndex("by_replaces", (q) => q.eq("replaces", target))
+        .collect();
+      for (const rival of rivals) {
+        if (rival.status === "pending") throw new Error("Another replacement of this memory is still being saved.");
+        // A failed one gives way to this one. It cannot be sent again, and a
+        // late answer for it no longer makes it the replacement.
+        if (rival.status === "failed") await ctx.db.patch(rival._id, { outdated: true, error: OUTDATED });
+      }
     }
     const payload = await ctx.db.insert("payloads", { messages: args.messages, summary: args.summary });
     const documentId = await ctx.db.insert("memories", {
@@ -232,6 +247,7 @@ export const retry = mutation({
   handler: async (ctx, args) => {
     const doc = await find(ctx, scopeKey(args), args.documentId);
     if (!doc || doc.status !== "failed") return false;
+    if (doc.outdated) throw new Error(OUTDATED);
     await requeue(ctx, doc, { status: "pending", attempts: 0, error: undefined });
     return true;
   },
@@ -559,6 +575,12 @@ async function settleSave(ctx: MutationCtx, doc: Memory, { queued, result, error
     // A late success still counts, also after the attempts ran out. A memory
     // that is being deleted keeps that state: its ID is recorded above.
     if (doc.status !== "pending" && doc.status !== "failed") return;
+    if (doc.outdated) {
+      // The answer came after a newer replacement took over. The server holds
+      // this text now, so it is forgotten there.
+      await discard(ctx, doc);
+      return;
+    }
     await ctx.db.patch(doc._id, { status: "saved", savedAt: Date.now(), error: undefined });
     const replaced = doc.replaces && (await ctx.db.get(doc.replaces));
     // The new text is saved, so the text it replaces leaves recall and is forgotten.
