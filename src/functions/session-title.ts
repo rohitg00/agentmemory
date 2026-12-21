@@ -76,7 +76,8 @@ function isHostNote(text: string): boolean {
   if (end === -1 || /[\r\n]/.test(text.slice(0, end))) return false;
   let rest = behindSection(text.slice(end + HOST_NOTE_END.length).trimStart(), "<pull_request_linking>", "</pull_request_linking>");
   if (rest === null) return false;
-  if (/^(?:Use )?`t3_feedback`/.test(rest)) {
+  // The start of T3 Code's two feedback lines. Any other line that names the tool is the person's own.
+  if (/^(?:Use `t3_feedback` only when the user asks|`t3_feedback` reports are wanted and cheap)/.test(rest)) {
     const lineEnd = rest.search(/[\r\n]/);
     rest = lineEnd === -1 ? "" : rest.slice(lineEnd).trimStart();
   }

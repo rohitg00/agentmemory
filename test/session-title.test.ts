@@ -132,8 +132,8 @@ describe("a title from a prompt", () => {
         expect(nextFirstPrompt({}, sent, at)?.firstPrompt, behind).toBe("what is the status of the deploy?");
         expect(title(sent), behind).toBe("what is the status of the deploy?");
       }
-      // Quoted inside a line, or with the person's own words behind it, it is theirs.
-      for (const quoted of [`why does T3 Code add ${note} to my prompt?`, `Explain this exact note: ${note}`, `status?\n\n${note}\nand what does it mean?`]) {
+      // Quoted inside a line, or with the person's own words behind it, it is theirs. So is a line that only names the tool.
+      for (const quoted of [`why does T3 Code add ${note} to my prompt?`, `Explain this exact note: ${note}`, `status?\n\n${note}\nand what does it mean?`, `status?\n\n${note}\n\`t3_feedback\` fix the login redirect`]) {
         expect(nextFirstPrompt({}, quoted, at)?.firstPrompt, quoted).toBe(quoted.replace(/\s+/g, " ").slice(0, 200));
       }
     });
