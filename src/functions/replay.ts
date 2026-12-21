@@ -19,7 +19,7 @@ import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { assertObservationIdsAvailable, indexObservationSession, withObservationIds } from "../state/obs-index.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
-import { checkPayloadFrameSize } from "../state/frame-guard.js";
+import { checkPayloadFrameSize, payloadByteLength } from "../state/frame-guard.js";
 import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
@@ -27,7 +27,7 @@ import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
-import { rawFromObservationSource } from "./observation-source.js";
+import { normalizeObservationSource, rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
@@ -476,7 +476,15 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
                 const row = knownIds.get(legacy);
                 if (!row || claimed.has(legacy)) continue;
                 if (row.narrative !== obs.narrative || row.title !== obs.title) continue;
-                if (row.source && stableStringify(row.source) !== stableStringify(obs.source)) continue;
+                if (row.source) {
+                  // A session budget can trim a source below the per-row cap.
+                  // Reproduce that representation, including originalBytes, without
+                  // depending on how much space the session has left today.
+                  const comparable = row.source.truncated
+                    ? normalizeObservationSource(obs.source, payloadByteLength(row.source))
+                    : obs.source;
+                  if (stableStringify(row.source) !== stableStringify(comparable)) continue;
+                }
                 const raw = parsed.observations[i].raw as { timestamp?: string; entry?: { timestamp?: string } };
                 if ((raw.timestamp || raw.entry?.timestamp) && row.timestamp !== obs.timestamp) continue;
                 claimed.add(legacy);
