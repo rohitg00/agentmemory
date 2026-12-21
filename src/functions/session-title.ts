@@ -16,10 +16,11 @@ const MAX_READ = 2000;
 const EDITOR_NOTE = /<(ide_[a-z_]+)>[\s\S]*?(?:<\/\1>|$)/g;
 // T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, then the prompt in <user_request>.
 // Only an envelope at the very start counts, and what is in the request stays as it is, so a prompt that is about these tags keeps
-// its words. The request ends at its last closing tag, with at most T3 Code's own tags behind it. Cut off inside the instructions,
-// nobody typed any of it.
-const HOST_ENVELOPE =
-  /^\s*<(t3_code(?:_orchestration)?_instructions)>(?:[\s\S]*?<\/\1>\s*<user_request>(?:([\s\S]*)<\/user_request>(?:\s*<[\s\S]*)?\s*$|([\s\S]*)$)|[\s\S]*$)/;
+// its words.
+const HOST_ENVELOPE_START = /^\s*<(t3_code(?:_orchestration)?_instructions)>/;
+const HOST_REQUEST_START = "<user_request>";
+// The request ends at its last closing tag, with at most T3 Code's own tags behind it.
+const HOST_REQUEST = /^([\s\S]*)<\/user_request>(?:\s*<[\s\S]*)?\s*$/;
 // Behind a later prompt T3 Code puts a note about its runtime, as a section of its own: one line in <runtime_info>, then at most
 // its lines about pull requests, feedback and workspace folders. Quoted inside a line, or with anything else behind it, the
 // note is the person's own words.
@@ -84,10 +85,25 @@ function isHostNote(text: string): boolean {
   return behindSection(rest, "<workspace_folders>", "</workspace_folders>") === "";
 }
 
+// The request inside T3 Code's envelope, or null when the prompt is not one. The envelope is the instructions and then the
+// request, so instructions with other text behind them are the person's own prompt about that tag. Cut off before the request
+// starts, the envelope holds nothing a person typed.
+function requestIn(prompt: string): string | null {
+  const start = HOST_ENVELOPE_START.exec(prompt);
+  if (!start) return null;
+  const close = `</${start[1]}>`;
+  const end = prompt.indexOf(close, start[0].length);
+  if (end === -1) return "";
+  const behind = prompt.slice(end + close.length).trimStart();
+  if (!behind.startsWith(HOST_REQUEST_START)) return HOST_REQUEST_START.startsWith(behind) ? "" : null;
+  const request = behind.slice(HOST_REQUEST_START.length);
+  return HOST_REQUEST.exec(request)?.[1] ?? request;
+}
+
 // A prompt without what T3 Code put around it.
 function withoutHost(prompt: string): string {
-  const envelope = HOST_ENVELOPE.exec(prompt);
-  if (envelope) return envelope[2] ?? envelope[3] ?? "";
+  const request = requestIn(prompt);
+  if (request !== null) return request;
   const note = prompt.lastIndexOf(HOST_NOTE_START);
   const ownSection = note === 0 || prompt[note - 1] === "\n" || prompt[note - 1] === "\r";
   return ownSection && isHostNote(prompt.slice(note)) ? prompt.slice(0, note) : prompt;

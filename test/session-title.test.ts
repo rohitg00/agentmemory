@@ -146,6 +146,13 @@ describe("a title from a prompt", () => {
       const closed = "why does <t3_code_instructions>x</t3_code_instructions> end at </user_request> here?";
       expect(nextFirstPrompt({}, closed, at)?.firstPrompt).toBe(closed);
 
+      // Also when the tag opens the prompt: instructions with no request behind them are not T3 Code's envelope.
+      const leading = "<t3_code_instructions>example</t3_code_instructions> what does this tag mean?";
+      expect(nextFirstPrompt({}, leading, at)?.firstPrompt).toBe(leading);
+      expect(title(leading)).toBe(leading);
+      // Cut off where the request would start, it still is the envelope, with nothing typed in it.
+      expect(promptPreview("<t3_code_instructions>example</t3_code_instructions>\n\n<user_req")).toBe("");
+
       // The same words inside a request stay too, and the request ends at its last closing tag.
       for (const request of [plain, closed]) {
         expect(nextFirstPrompt({}, envelope("t3_code_instructions", request), at)?.firstPrompt).toBe(request);
