@@ -515,6 +515,33 @@ describe("Mesh Functions", () => {
       },
     );
 
+    it.each(["exact", "enriched", "edited", "proven"])(
+      "replays a predecessor after cleanup trimmed an interrupted transfer (%s)", async kind => {
+        const prior = { id: "v1", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,
+          createdAt: "2026-10-12T12:00:00.000Z", isLatest: false, supersededBy: "v2",
+          sourceObservationIds: ["held", "live"] };
+        const lost = { ...prior, id: "v2", isLatest: true, supersededBy: undefined,
+          createdAt: "2026-10-13T12:00:00.000Z", sourceObservationIds: ["gone"] };
+        const receive = (graphEdges: (typeof prior | typeof lost)[]) =>
+          sdk.trigger("mem::mesh-receive", { graphEdges });
+        expect(await receive([prior])).toMatchObject({ accepted: 1 });
+        await detachForgottenSources(kv as never, new Set(["held", "gone"]), "s");
+        const trimmed = await kv.get<GraphEdge>(KV.graphEdges, prior.id);
+        expect(trimmed).toMatchObject({ sourceIdsComplete: false, sourceObservationIds: ["live"] });
+        if (kind === "proven") {
+          await kv.set(KV.graphEdges, prior.id, { ...trimmed, sourceIdsComplete: true, sourceIdsWitness: '["live"]' });
+        }
+        const enriched = kind === "enriched" || kind === "proven";
+        await receive([{ ...prior, weight: kind === "edited" ? 2 : 1,
+          sourceObservationIds: enriched ? ["held", "live", "added"] : prior.sourceObservationIds }, lost]);
+        expect(await kv.get(KV.graphEdges, prior.id)).toMatchObject({
+          weight: 1, isLatest: kind === "exact" || kind === "enriched",
+          sourceObservationIds: kind === "enriched" ? ["live", "added"] : ["live"],
+          ...(kind === "proven" ? { sourceIdsComplete: true, sourceIdsWitness: '["live"]' } : {}),
+        });
+      },
+    );
+
     it("accepts only source additions when replaying a repaired temporal predecessor", async () => {
       const next = "2026-10-13T12:00:00.000Z";
       const prior = { id: "v1", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,

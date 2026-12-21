@@ -6,7 +6,7 @@ import { StateKV, applyUpdateOps } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import { payloadByteLength, SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
 import { setGraphGenerationListener } from "../src/state/graph-generation.js";
-import { pendingGraphCleanup, registerGraphFunction } from "../src/functions/graph.js";
+import { completeSources, detachForgottenSources, pendingGraphCleanup, registerGraphFunction } from "../src/functions/graph.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { finishSelectiveForget } from "../src/functions/remember.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
@@ -467,6 +467,42 @@ describe("mesh raw graph reconciliation", () => {
     expect(!!await r.kv.get(KV.graphEdges, "ab")).toBe(state !== "absent");
     expect((await r.kv.get<typeof peer>(KV.mesh, peer.id))?.lastSyncAt).not.toBe(checkpoint);
   });
+
+  it.each(["commit", "validity", "explicit"])(
+    "round-trips a locally shortened chain through paged Mesh (%s)", async kind => {
+      const sender = await rig();
+      const receiver = await rig();
+      const nodes = [node("a"), node("b")];
+      const next = "2026-10-13T12:00:00.000Z";
+      const last = "2026-10-14T12:00:00.000Z";
+      const start = "2026-10-15T12:00:00.000Z";
+      const chain = [
+        edge("v1", "a", "b", { version: 1, isLatest: false, supersededBy: "v2",
+          supersessionClosed: kind !== "explicit", tvalidEnd: next }),
+        edge("v2", "a", "b", { version: 2, isLatest: false, supersededBy: "v3",
+          createdAt: next, supersessionClosed: true, tvalidEnd: last }),
+        edge("v3", "a", "b", { version: 3, isLatest: true, createdAt: last,
+          tcommit: kind === "commit" ? start : last, tvalid: kind === "validity" ? start : undefined }),
+      ];
+      for (const row of chain) {
+        row.sourceObservationIds = [row.id];
+        Object.assign(row, completeSources(row));
+      }
+      await persistGraphRecords(sender.kv, nodes, chain, { localExtraction: true });
+      await detachForgottenSources(sender.kv, new Set(["v2"]), "s");
+      const read = async (id: string) => (await sender.kv.get<GraphEdge>(KV.graphEdges, id))!;
+      const prior = await read("v1");
+      expect(prior).toMatchObject({ supersededBy: "v3", tvalidEnd: kind === "explicit" ? next : start });
+      await receiver.kv.set(KV.forgottenObservations, "v3", { sessionId: "s" });
+      await pullPages(receiver, [{ graphNodes: nodes, graphEdges: [prior] }, { graphEdges: [await read("v3")] }]);
+      const saved = await receiver.kv.get<GraphEdge>(KV.graphEdges, "v1");
+      expect(saved?.isLatest).toBe(true);
+      expect(saved?.supersededBy).toBeUndefined();
+      expect(saved?.tvalidEnd).toBe(kind === "explicit" ? next : undefined);
+      expect(await receiver.kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe("v1");
+      expect(await receiver.kv.get(KV.graphNodeDegree, "a")).toBe(1);
+    },
+  );
 
   it("keeps one current edge when a batch repairs competing histories", async () => {
     const r = await rig();

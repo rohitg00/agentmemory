@@ -93,6 +93,23 @@ describe("selective mem::forget", () => {
     expect(await kv.get(KV.graphNodes, "evicted")).toMatchObject({ sourceObservationIds: ["b"] });
   });
 
+  it("isolates old graph payloads when an observation ID was reused before recovery", async () => {
+    const { kv } = await fixture();
+    await persistGraphDelta(kv, [{ ...node("private", "a"), properties: { role: "old" } }], []);
+    const { observationVersion } = await import("../src/functions/remember.js");
+    await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"],
+      versions: { a: observationVersion({ id: "a", sessionId: "s" }) } });
+    await kv.set(KV.observations("s"), "a", { id: "a", sessionId: "s", title: "replacement" });
+    deferForgetScan();
+    try {
+      await persistGraphDelta(kv, [{ ...node("alias", "b"), name: "private" }, node("safe", "b")], []);
+      expect(await kv.get(KV.graphNodes, "safe")).toBeTruthy();
+    } finally {
+      await resumeSelectiveForget(kv);
+    }
+    expect(await kv.get(KV.graphNodes, "private")).toBeNull();
+  });
+
   it("isolates canonical nodes and edges while a marker write keeps failing", async () => {
     const { kv } = await fixture();
     await persistGraphDelta(kv, [node("x", "b"), node("y", "b"),
@@ -269,6 +286,60 @@ describe("selective mem::forget", () => {
     const { kv, forget } = await fixture();
     expect(await forget()).toMatchObject({ success: false, deleted: 0 });
     expect(await kv.list(KV.observations("s"))).toHaveLength(2);
+  });
+
+  it.each(["interrupted", "lost reply", "other owner"])("reconciles observation indexes on journal recovery (%s)", async path => {
+    const { kv, forget } = await fixture();
+    const { indexObservationSession, readObservationSession } = await import("../src/state/obs-index.js");
+    const { getSearchIndex } = await import("../src/functions/search.js");
+    const owner = path === "other owner" ? "other" : "s";
+    const index = getSearchIndex();
+    index.add({ id: "a", sessionId: owner, title: "indexed", narrative: "", files: [], concepts: [], facts: [] } as never);
+    await indexObservationSession(kv, "a", owner);
+    try {
+      if (path === "lost reply") {
+        const del = kv.delete.bind(kv);
+        kv.delete = async (scope, id) => {
+          await del(scope, id);
+          if (scope === KV.observations("s") && id === "a") {
+            vi.spyOn(kv, "get").mockRejectedValueOnce(Error("read unavailable"));
+            throw Error("lost acknowledgement");
+          }
+        };
+        await forget("a");
+      } else {
+        await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: ["a"] });
+        await kv.delete(KV.observations("s"), "a");
+        await resumeSelectiveForget(kv);
+      }
+      expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+      expect(index.has("a")).toBe(owner === "other");
+      expect(await readObservationSession(kv, "a")).toBe(owner === "other" ? owner : null);
+    } finally {
+      index.remove("a");
+    }
+  });
+
+  it("retries reverse-index cleanup without delaying graph detachment", async () => {
+    const { kv, forget } = await fixture();
+    const { indexObservationSession, readObservationSession } = await import("../src/state/obs-index.js");
+    await indexObservationSession(kv, "a", "s");
+    await persistGraphDelta(kv, [node("x", "a")], []);
+    const del = kv.delete.bind(kv);
+    const fault = vi.spyOn(kv, "delete").mockImplementation(async (scope, id) => {
+      if (scope.startsWith("mem:idx:obs:")) throw Error("index unavailable");
+      return del(scope, id);
+    });
+    try {
+      await forget("a");
+      expect(await kv.get(KV.graphNodes, "x")).toBeNull();
+      expect(await kv.get(KV.pendingForget, "s")).toBeTruthy();
+    } finally {
+      fault.mockRestore();
+      await resumeSelectiveForget(kv);
+    }
+    expect(await readObservationSession(kv, "a")).toBeNull();
+    expect(await kv.get(KV.pendingForget, "s")).toBeNull();
   });
 
   it("recovers interrupted deletes without detaching undeleted sources", async () => {

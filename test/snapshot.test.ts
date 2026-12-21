@@ -378,7 +378,20 @@ describe("snapshot-restore bounds graph provenance", () => {
     expect(await kv.get(KV.pendingForget, "z")).toEqual(intent);
   });
 
-  it.each(["missing", "edited", "conflicting", "partial", "exact", "legacy"].flatMap(kind =>
+  it("recounts surviving local rows when the snapshot omitted an empty observation bucket", async () => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerSnapshotFunction(sdk as never, kv as never, "/tmp/agentmemory-snapshots");
+    await kv.set(KV.sessions, "s", { id: "s", observationCount: 1 });
+    await kv.set(KV.observations("s"), "kept", { id: "kept", sessionId: "s" });
+    snapshotContent.mockReturnValueOnce(JSON.stringify({
+      sessions: [{ id: "s", observationCount: 0, title: "archive" }], observations: {},
+    }));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: true });
+    expect(await kv.get(KV.sessions, "s")).toMatchObject({ observationCount: 1, title: "archive" });
+  });
+
+  it.each(["omitted", "missing", "edited", "conflicting", "partial", "exact", "legacy"].flatMap(kind =>
     [true, false].map(graph => ({ kind, graph }))))(
     "checks pending versions before snapshot writes ($kind, graph=$graph)", async ({ kind, graph }) => {
       const sdk = mockSdk();
@@ -395,7 +408,7 @@ describe("snapshot-restore bounds graph provenance", () => {
       const archived = { id: "s", title: "archive" };
       const rows = kind === "missing" ? [] : kind === "edited" ? [edited] : kind === "conflicting" ? [row, edited] : [row];
       snapshotContent.mockReturnValueOnce(JSON.stringify({
-        sessions: [archived], memories: [archived], observations: { s: rows },
+        sessions: [archived], memories: [archived], observations: kind === "omitted" ? {} : { s: rows },
         graphNodes: graph ? [{ id: "n", type: "file", name: "n", properties: {},
           sourceObservationIds: [row.id], createdAt: "2026-03-01T00:00:00Z" }] : undefined,
       }));

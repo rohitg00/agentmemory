@@ -184,6 +184,27 @@ describe("memory_save arguments across surfaces", () => {
   });
 });
 
+it("rejects malformed selective forget requests before dispatch without changing valid deletion modes", async () => {
+  const sdk = captureSdk();
+  const dispatch = vi.spyOn(sdk, "trigger");
+  registerApiTriggers(sdk as never, kvStub as never);
+  const forget = (body: Payload) => sdk.fn("api::forget")({
+    method: "POST", headers: { "content-type": "application/json" }, body,
+  });
+  for (const body of [
+    { sessionId: "s", observationIds: [] }, { sessionId: "s", observationIds: ["a", " "] },
+    { sessionId: "s", observationIds: null }, { memoryId: "m", observationIds: ["a"] },
+  ]) {
+    expect(await forget(body)).toMatchObject({ status_code: 400, body: { error: "Invalid selective deletion" } });
+  }
+  expect(await forget({ sessionId: ["s"] })).toMatchObject({ status_code: 400 });
+  expect(dispatch).not.toHaveBeenCalled();
+  for (const body of [{ memoryId: "m" }, { sessionId: "s" }, { sessionId: "s", observationIds: ["a"] }]) {
+    expect(await forget(body)).toMatchObject({ status_code: 200 });
+    expect(dispatch).toHaveBeenLastCalledWith({ function_id: "mem::forget", payload: body });
+  }
+});
+
 describe("memory_save argument validation", () => {
   const originalFetch = globalThis.fetch;
 

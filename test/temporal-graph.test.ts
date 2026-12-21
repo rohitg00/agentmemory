@@ -127,7 +127,7 @@ describe("TemporalGraph", () => {
     expect(storedEdges[0].version).toBe(1);
   });
 
-  it("appends new edge version instead of overwriting", async () => {
+  it.each(["2025-01-01", "2099-01-01"])("preserves history before a replacement valid from %s", async validFrom => {
     const { registerTemporalGraphFunctions } = await import(
       "../src/functions/temporal-graph.js"
     );
@@ -171,7 +171,7 @@ describe("TemporalGraph", () => {
     </entity>
   </entities>
   <relationships>
-    <relationship type="works_at" source="Alice" target="Acme Corp" weight="0.95" valid_from="2025-01-01" valid_to="current">
+    <relationship type="works_at" source="Alice" target="Acme Corp" weight="0.95" valid_from="${validFrom}" valid_to="current">
       <reasoning>Alice was promoted to senior engineer</reasoning>
       <sentiment>positive</sentiment>
     </relationship>
@@ -214,7 +214,12 @@ describe("TemporalGraph", () => {
     const newEdge = allEdges.find((e) => e.id !== "ge_old");
     expect(newEdge?.isLatest).toBe(true);
     expect(newEdge?.version).toBe(2);
-    expect(newEdge?.tvalid).toBe("2025-01-01");
+    expect(newEdge?.tvalid).toBe(validFrom);
+    expect(oldEdge?.tvalidEnd).toBe(validFrom === "2099-01-01" ? validFrom : newEdge?.tcommit);
+    if (validFrom === "2099-01-01") {
+      const before = await sdk.trigger("mem::temporal-query", { entityName: "Alice", asOf: "2098-12-31" });
+      expect(before.currentEdges).toMatchObject([{ id: existingEdge.id }]);
+    }
   });
 
   it("temporal query returns current state", async () => {

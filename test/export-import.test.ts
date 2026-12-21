@@ -8,6 +8,7 @@ import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerLessonsFunctions } from "../src/functions/lessons.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
+import { registerRememberFunction } from "../src/functions/remember.js";
 import { VERSION } from "../src/version.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
@@ -326,6 +327,50 @@ describe("Export/Import Functions", () => {
     expect(await kv.get(KV.memories, newer.id)).toMatchObject(newer);
     expect(await kv.get(KV.accessLog, newer.id)).toEqual(testAccessLog);
     expect(getSearchIndex().search("Valkey", 5, "memory")).toMatchObject([{ obsId: newer.id }]);
+  });
+
+  it.each(["merge", "replace"])("does not reindex observations forgotten during a %s import", async strategy => {
+    registerRememberFunction(sdk as never, kv as never);
+    const write = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.lessons) {
+        expect(await sdk.trigger("mem::forget", {
+          sessionId: testSession.id, observationIds: [testObs.id],
+        })).toMatchObject({ success: true, deleted: 1 });
+      }
+      return write(scope, key, value);
+    });
+    expect(await sdk.trigger("mem::import", { strategy, exportData: {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [testSession],
+      observations: { [testSession.id]: [testObs] }, memories: [], summaries: [], lessons: [testLesson],
+    } })).toMatchObject({ success: true });
+    expect(await kv.get(KV.observations(testSession.id), testObs.id)).toBeNull();
+    expect(getSearchIndex().has(testObs.id)).toBe(false);
+  });
+
+  it("keeps an unlogged memory free of incoming history when publication fails", async () => {
+    await kv.delete(KV.accessLog, testMemory.id);
+    await search.indexRecords([], [testMemory]);
+    const write = kv.set;
+    const fault = vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.graphControl && key === "generation") throw Error("publication failed");
+      return write(scope, key, value);
+    });
+    const exportData = {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [testSession],
+      observations: { [testSession.id]: [{ ...testObs, id: testMemory.id }] },
+      memories: [], summaries: [], accessLogs: [testAccessLog],
+    };
+    await expect(sdk.trigger("mem::import", { strategy: "replace", exportData })).rejects.toThrow("publication failed");
+    expect(await kv.get(KV.memories, testMemory.id)).toEqual(testMemory);
+    expect(await kv.get(KV.accessLog, testMemory.id)).toBeNull();
+    await sdk.trigger("mem::import", { strategy: "skip", exportData });
+    expect(await kv.get(KV.accessLog, testMemory.id)).toBeNull();
+    expect(getSearchIndex().search("tokens", 5, "memory")).toMatchObject([{ obsId: testMemory.id }]);
+    fault.mockRestore();
+    expect(await sdk.trigger("mem::import", { strategy: "replace", exportData })).toMatchObject({ success: true });
+    expect(await kv.get(KV.accessLog, testMemory.id)).toMatchObject({ count: testAccessLog.count });
+    expect(getSearchIndex().has(testMemory.id)).toBe(true);
   });
 
   it("keeps a newer mesh revision that arrives while later collections are restored", async () => {

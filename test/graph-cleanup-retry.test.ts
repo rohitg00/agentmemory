@@ -77,6 +77,27 @@ it.each([true, false])("keeps the predecessor historical while another current e
   expect(await kv.get(KV.graphEdgeHistory, first.id)).toBeNull();
 });
 
+it.each([true, false])("restores just the newest surviving predecessor across competing chains (reverse=%s)", async reverse => {
+  const kv = mockKV() as unknown as StateKV;
+  const prior = (id: string, day: string) => ({ ...edge, id, isLatest: false,
+    createdAt: "2025-01-" + day + "T00:00:00.000Z", sourceObservationIds: [id],
+    sourceIdsWitness: JSON.stringify([id]), supersededBy: id + "-lost",
+    supersessionClosed: true, tvalidEnd: edge.createdAt });
+  const rows = [prior("older", "01"), prior("newer", "02")];
+  const chains = rows.flatMap(row => [row, { ...edge, id: row.supersededBy, isLatest: true }]);
+  await persistGraphRecords(kv, [node("x"), node("y")], reverse ? chains.reverse() : chains, { localExtraction: true });
+  for (const row of rows) await kv.set(KV.graphEdgeHistory, row.id, row);
+  await detachForgottenSources(kv, new Set(["a"]), "s");
+  for (const scope of [KV.graphEdges, KV.graphEdgeHistory]) {
+    expect(await kv.get(scope, "older")).toMatchObject({ isLatest: false, supersededBy: "newer", tvalidEnd: rows[1].createdAt });
+  }
+  expect(await kv.get(KV.graphEdgeHistory, "newer")).toBeNull();
+  expect(await kv.get(KV.graphEdgeKey, "x|y|uses")).toBe("newer");
+  expect(await kv.get(KV.graphNodeDegree, "x")).toBe(1);
+  await detachForgottenSources(kv, new Set(["newer"]), "s");
+  expect(await kv.get(KV.graphEdgeKey, "x|y|uses")).toBe("older");
+});
+
 it("reactivates native membership and degrees without truncating the predecessor on retry", async () => {
   const kv = mockKV() as unknown as StateKV;
   const ids = Array.from({ length: 40 }, (_, i) => "live-" + i);
