@@ -84,12 +84,21 @@ function lacksFallbacks(entry: unknown): boolean {
   return JSON.stringify(withFallbacks(env)) !== JSON.stringify(env);
 }
 
-// Only the command and the missing fallbacks are refreshed, and the server switched on. The
-// address, the tools filter and a key that T3 Code holds in its secret store are the user's.
+// What starts the bridge stays, with the options the user gave npx, such as another registry: an
+// entry is only ours while its command works. The one change is the older bare `npx` on Windows,
+// which is started through `cmd` and keeps its options too.
+function relaunched(launch: Record<string, unknown>): Record<string, unknown> {
+  if (!isLegacyMcpCommand(launch.command, launch.args)) return {};
+  const throughCmd = RUN.args.slice(0, RUN.args.indexOf("npx") + 1);
+  return { command: RUN.command, args: [...throughCmd, ...(launch.args as string[])] };
+}
+
+// Our own entry, made to start: switched on, with the fallbacks it lacks. The address, the tools
+// filter and a key that T3 Code holds in its secret store are the user's, and stay.
 function refreshed(entry: Record<string, unknown>): Record<string, unknown> {
   const run = (launch: Record<string, unknown>) => ({
     ...launch,
-    ...RUN,
+    ...relaunched(launch),
     ...("env" in launch && { env: withFallbacks(launch.env) }),
   });
   if (isRecord(entry.transport)) return { ...entry, enabled: true, transport: run(entry.transport) };

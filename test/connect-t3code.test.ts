@@ -168,7 +168,7 @@ describe("connect: T3 Code", () => {
       { name: "AGENTMEMORY_URL", value: "https://memory.example.com", sensitive: false },
       { name: "AGENTMEMORY_SECRET", value: "", sensitive: true, valueRedacted: true },
     ];
-    write({ mcpServers: { agentmemory: { enabled: false, transport: { ...SAVED_BY_T3.transport, args: ["@agentmemory/mcp"], env } } } });
+    write({ mcpServers: { agentmemory: { enabled: false, transport: { ...SAVED_BY_T3.transport, env } } } });
 
     const result = await (await load()).install({ dryRun: false, force: true });
 
@@ -219,9 +219,22 @@ describe("connect: T3 Code", () => {
     expect((await adapter.install(RUN)).kind).toBe("already-wired");
   });
 
+  it("keeps the options the user gave npx, also on --force", async () => {
+    const args = [...EXPECTED_MCP_ARGS.slice(0, -2), "--registry=https://npm.example.com", "-y", "@agentmemory/mcp"];
+    write({ mcpServers: { agentmemory: { command: EXPECTED_MCP_COMMAND, args, env: { AGENTMEMORY_URL: "${AGENTMEMORY_URL}" } } } });
+    const adapter = await load();
+
+    expect((await adapter.install(RUN)).kind).toBe("installed");
+    expect(read().mcpServers.agentmemory).toEqual({ command: EXPECTED_MCP_COMMAND, args, env: { AGENTMEMORY_URL: "${AGENTMEMORY_URL:-}" } });
+
+    expect((await adapter.install({ dryRun: false, force: true })).kind).toBe("installed");
+    expect(read().mcpServers.agentmemory.args).toEqual(args);
+  });
+
   it.runIf(process.platform === "win32").each([
     ["as a server's docs write it", { command: "npx", args: ["-y", "@agentmemory/mcp"], env: { AGENTMEMORY_URL: "http://localhost:3111" } }],
     ["as T3 Code saved it", { enabled: true, transport: { type: "stdio", command: "npx", args: ["-y", "@agentmemory/mcp"], env: [] } }],
+    ["with the user's own npx options", { command: "npx", args: ["--registry=https://npm.example.com", "-y", "@agentmemory/mcp"] }],
   ])("starts an older bare npx entry through cmd on Windows (%s)", async (_, entry) => {
     write({ mcpServers: { agentmemory: entry } });
 
@@ -230,8 +243,9 @@ describe("connect: T3 Code", () => {
     expect(result.kind).toBe("installed");
     const after = read().mcpServers.agentmemory;
     expect((after.transport ?? after).command).toBe("cmd");
-    expect((after.transport ?? after).args).toEqual(EXPECTED_MCP_ARGS);
-    expect((after.transport ?? after).env).toEqual(("transport" in entry ? entry.transport : entry).env);
+    const before = "transport" in entry ? entry.transport : entry;
+    expect((after.transport ?? after).args).toEqual(["/c", "npx", ...before.args]);
+    expect((after.transport ?? after).env).toEqual("env" in before ? before.env : undefined);
   });
 
   it("leaves a server the user set up another way unchanged until --force", async () => {
