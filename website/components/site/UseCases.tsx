@@ -325,7 +325,7 @@ function ImportScene() {
           </p>
         </div>
         <div className={s.importActions}>
-          <a href={src.importGuide}>Source build guide</a>
+          <a href={src.importGuide}>File import guide</a>
           <CopyButton key={example.source} text={command} label="Copy file preview command" className={s.copy}
             labels={{ idle: "Copy preview", done: "Copied" }} />
         </div>
@@ -397,7 +397,7 @@ const CASES: UseCase[] = [
   {
     id: "import",
     title: "Import history",
-    why: "Preview notes, conversations or memory exports with a source build. Replace the example file and project with yours.",
+    why: "File and Entire imports require AgentMemory 0.9.39 or later. For files, replace the example path and project with yours.",
     scene: () => <ImportScene />,
   },
 ];

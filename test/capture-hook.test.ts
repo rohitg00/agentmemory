@@ -1,9 +1,10 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const HOOKS_DIR = join(import.meta.dirname, "..", "plugin", "scripts");
 
@@ -264,15 +265,32 @@ describe("hooks keep accepted observations until the server saved them", () => {
   it("retries only the local recovery write and warns safely if the spool stays locked", async () => {
     const dir = mkdtempSync(join(tmpdir(), "am-hook-keep-"));
     const received: Array<Record<string, unknown>> = [];
-    const port = await markServer(received, () => {
-      if (received.length === 1) setTimeout(() => unlinkSync(lock), 650);
-      return { bootId: "originalBoot", durableAfterMs: 60_000 };
-    });
+    const port = await markServer(received, () => ({ bootId: "originalBoot", durableAfterMs: 60_000 }));
     const lock = join(dir, `local-${port}.lock`);
     const env = { AGENTMEMORY_URL: `http://127.0.0.1:${port}`, AGENTMEMORY_CAPTURE_SPOOL_DIR: dir };
-    writeFileSync(lock, "busy");
-    const recovered = await runHook("post-tool-use.mjs", toolPayload("transient"), env);
+
+    // Fail the first append in the child instead of racing the hook's deadline with a parent timer.
+    const preload = join(dir, "busy-once.mjs");
+    writeFileSync(preload, `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const open = fs.openSync;
+      let attempts = 0;
+      fs.openSync = (path, flags, mode) => {
+        if (flags === "a" && String(path).includes(".sent-")) {
+          fs.writeFileSync(new URL("./attempts", import.meta.url), String(++attempts));
+          if (attempts === 1) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        }
+        return open(path, flags, mode);
+      };
+      syncBuiltinESMExports();
+    `);
+    const recovered = await runHook("post-tool-use.mjs", toolPayload("transient"), {
+      ...env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+    });
     expect(recovered).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(readFileSync(join(dir, "attempts"), "utf8")).toBe("2");
+    expect(received).toHaveLength(1);
     expect(sentRecords(dir).map(r => r.eventId)).toEqual([received[0]!.eventId]);
 
     writeFileSync(lock, "busy");

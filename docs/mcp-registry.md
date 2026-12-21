@@ -44,6 +44,6 @@ mcp-publisher login github &&
   mcp-publisher publish data-registry/server.json
 ```
 
-Check the [public listing](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.rohitg00%2Fagentmemory&version=latest)
-for the exact server name, package identifier and version. Include the new
-listing in `npm run release:status` once the first version is live.
+Run `npm run release:status` to check the [public listing](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.rohitg00%2Fagentmemory/versions/latest).
+The active server and its npm package must match the release version.
+The check also verifies the server name, package identifier and stdio transport.

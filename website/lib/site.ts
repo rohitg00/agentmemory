@@ -354,7 +354,7 @@ export const FAQ = [
   },
   {
     q: "Can I import history from another agent?",
-    a: "Yes. Connecting an agent leaves its past chats in place. With a source build, preview a local file using agentmemory import json memories.json --dry-run. You can also bring in notes, your messages from supported conversations or Entire checkpoints. Review the filtered text before saving. For Claude Code session playback, use Import past transcripts in Replay.",
+    a: "Yes. Connecting an agent leaves its past chats in place. From AgentMemory 0.9.39, you can import notes, memory exports, your messages from supported conversations or Entire checkpoints. Preview a local file with agentmemory import json memories.json --dry-run. Review the filtered text before saving. For Claude Code session playback, use Import past transcripts in Replay.",
     guides: [
       { label: "File import guide", href: src.importGuide },
       { label: "Entire checkpoints", href: src.entire },

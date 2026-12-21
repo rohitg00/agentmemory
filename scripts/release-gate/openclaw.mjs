@@ -104,6 +104,23 @@ async function stopBackend() {
   await waitFor(async () => (await Promise.all(portBlock.map(portFree))).every(Boolean));
 }
 function objects(value) { return value && typeof value === "object" ? [value, ...Object.values(value).flatMap(objects)] : []; }
+function toolNames(payload) {
+  return (payload.tools || []).map((tool) => tool.function?.name).filter(Boolean);
+}
+function hasDirectMemoryTools(names) {
+  return names.includes("agentmemory__memory_save") && names.includes("agentmemory__memory_smart_search");
+}
+function toolResults(payload) {
+  return (payload.messages || []).filter((message) => message.role === "tool").map((message) => message.content);
+}
+function assertNoMemoryTools(models) {
+  for (const { payload } of models) {
+    assert(!toolNames(payload).some((name) => name.startsWith("agentmemory__")), "Failed MCP server exposed direct tools");
+    const results = JSON.stringify(toolResults(payload));
+    assert(!results.includes("mcp:agentmemory:"), "Failed MCP server exposed deferred tools");
+    assert(!/mem_[a-z0-9]/i.test(results), "Failed save reported a local memory ID");
+  }
+}
 const model = await listen(async (req, res) => {
   let raw = ""; for await (const chunk of req) raw += chunk;
   const payload = raw ? JSON.parse(raw) : {};
@@ -111,18 +128,26 @@ const model = await listen(async (req, res) => {
   modelWire.push(record); appendFileSync(join(root, "model-wire.jsonl"), JSON.stringify(record) + "\n");
   if (!req.url?.endsWith("/chat/completions")) { res.writeHead(404); res.end(); return; }
   const id = `fixture-${++modelCalls}`;
-  const toolMessages = (payload.messages || []).filter((message) => message.role === "tool");
   let name, args;
   if (modelMode === "mcp") {
-    if (!toolMessages.length) { name = "tool_search"; args = { queries: [{ query: "memory_save", limit: 1 }, { query: "memory_smart_search", limit: 1 }] }; }
-    else {
+    const names = toolNames(payload);
+    const results = toolResults(payload);
+    const saveArgs = { content: `${mcpMarker} packaged OpenClaw persistence`, type: "fact", project: mcpProject };
+    const searchArgs = { query: mcpMarker, project: mcpProject, limit: 5 };
+    if (hasDirectMemoryTools(names)) {
+      if (!results.length) { name = "agentmemory__memory_save"; args = saveArgs; }
+      else if (results.length === 1) { name = "agentmemory__memory_smart_search"; args = searchArgs; }
+    } else if (!results.length && names.includes("tool_search")) {
+      name = "tool_search";
+      args = { queries: [{ query: "memory_save", limit: 1 }, { query: "memory_smart_search", limit: 1 }] };
+    } else if (results.length) {
       let parsed;
-      try { const text = toolMessages[0].content; parsed = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch {}
+      try { const text = results[0]; parsed = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch {}
       const found = objects(parsed);
       const save = found.find((item) => String(item.id || item.name || "").includes("memory_save"));
       const recall = found.find((item) => String(item.id || item.name || "").includes("memory_smart_search"));
-      if (toolMessages.length === 1 && save) { name = "tool_call"; args = { id: save.id || save.name, args: { content: `${mcpMarker} packaged OpenClaw persistence`, type: "fact", project: mcpProject } }; }
-      else if (toolMessages.length === 2 && recall) { name = "tool_call"; args = { id: recall.id || recall.name, args: { query: mcpMarker, project: mcpProject, limit: 5 } }; }
+      if (results.length === 1 && save) { name = "tool_call"; args = { id: save.id || save.name, args: saveArgs }; }
+      else if (results.length === 2 && recall) { name = "tool_call"; args = { id: recall.id || recall.name, args: searchArgs }; }
     }
   }
   const answer = `Completed packaged native turn ${activeScenario}.`;
@@ -246,7 +271,7 @@ try {
       try {
         const validation = await run([nativeCli, "config", "validate", "--json"], env, home, `${label}-prompt-policy`);
         if (validation.code !== 0) {
-          const { issues } = JSON.parse(validation.output);
+          const { issues } = JSON.parse(validation.stdout);
           assert(issues?.length === 1 && issues[0].path === "plugins.entries.agentmemory.hooks"
             && issues[0].message.includes("allowPromptInjection"), validation.output);
           delete hooks.allowPromptInjection;
@@ -281,9 +306,11 @@ try {
         modelMode = "mcp";
         try {
           const result = await turn("mcp", "Use AgentMemory to save and then recall a test memory.");
-          const text = JSON.stringify(result.models);
-          assert(text.includes("NATIVE_MCP_COBALT_9271"));
-          assert(result.models.some((item) => (item.payload.messages || []).filter((message) => message.role === "tool").length >= 3), "Expected discovery, save and search tool results");
+          const results = toolResults(result.models.at(-1).payload);
+          const direct = hasDirectMemoryTools(toolNames(result.models[0].payload));
+          assert.equal(results.length, direct ? 2 : 3, "Expected save and search results, preceded by discovery for deferred tools");
+          const text = JSON.stringify(results.at(-1));
+          assert(text.includes(mcpMarker), "Native MCP search did not return the saved marker");
           const saved = await backend("smart-search", { query: "NATIVE_MCP_COBALT_9271", project: "native-mcp" });
           assert(JSON.stringify(saved.results).includes("NATIVE_MCP_COBALT_9271"), "Native MCP save did not persist the requested record");
           assert(saved.results.some((item) => text.includes(item.obsId)), "Saved memory ID absent from native MCP tool results");
@@ -294,12 +321,10 @@ try {
         modelMode = "mcp"; mcpMarker = "UNAUTHORIZED_NATIVE_MCP_SAVE"; mcpProject = "native-mcp-denied";
         try {
           const result = await turn("mcp-denied", "Use AgentMemory to save and then recall a test memory.");
-          const toolResponses = result.models.flatMap((item) => (item.payload.messages || []).filter((message) => message.role === "tool")).map((message) => message.content);
           assert(result.output.includes('failed to start server "agentmemory"') && /401 Unauthorized/i.test(result.output), "Native MCP startup must expose authorization failure");
-          assert(!JSON.stringify(toolResponses).includes("mcp:agentmemory:"), "Rejected MCP server must not expose callable tools");
+          assertNoMemoryTools(result.models);
           const absent = await backend("smart-search", { query: mcpMarker, project: mcpProject });
           assert.equal(absent.results.length, 0, "Rejected save must not create backend memory");
-          assert(!toolResponses.some((text) => /mem_[a-z0-9]/i.test(String(text))), "Rejected save must not report a locally created memory ID");
         } finally { modelMode = "conversation"; delete config.mcp.servers.agentmemory.env.AGENTMEMORY_SECRET; saveConfig(); }
       });
       await check(`${label}: native MCP startup reports offline backend without local success`, async () => {
@@ -307,10 +332,8 @@ try {
         modelMode = "mcp"; mcpMarker = "OFFLINE_NATIVE_MCP_SAVE"; mcpProject = "native-mcp-offline";
         try {
           const result = await turn("mcp-offline", "Use AgentMemory to save and then recall a test memory.");
-          const toolResponses = result.models.flatMap((item) => (item.payload.messages || []).filter((message) => message.role === "tool")).map((message) => message.content);
           assert(result.output.includes('failed to start server "agentmemory"') && /fetch failed|ECONNREFUSED|connect.*failed/i.test(result.output), "Native MCP startup must expose the unavailable backend");
-          assert(!JSON.stringify(toolResponses).includes("mcp:agentmemory:"), "Unavailable MCP server must not expose callable tools");
-          assert(!toolResponses.some((text) => /mem_[a-z0-9]/i.test(String(text))), "Offline save must not report a locally created memory ID");
+          assertNoMemoryTools(result.models);
         } finally { modelMode = "conversation"; await startBackend(); }
         const absent = await backend("smart-search", { query: mcpMarker, project: mcpProject });
         assert.equal(absent.results.length, 0, "Failed offline save must not be reported as persisted");
