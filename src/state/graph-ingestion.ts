@@ -12,6 +12,12 @@ export function temporalStart(edge: Pick<GraphEdge, "createdAt" | "tcommit" | "t
   return edge.tvalid && Date.parse(edge.tvalid) > Date.parse(commit) ? edge.tvalid : commit;
 }
 
+// Prefer the newest version independently of page or storage iteration order.
+export function newestFirst(a: GraphEdge, b: GraphEdge): number {
+  return Date.parse(b.tcommit || b.createdAt) - Date.parse(a.tcommit || a.createdAt)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 export interface GraphIngestionOptions {
   mode?: "merge" | "skip" | "lww";
   replace?: boolean;
@@ -67,6 +73,13 @@ function bounded<T extends GraphNode | GraphEdge>(record: T, localExtraction: bo
   return row;
 }
 
+// Cleanup marks an imported row explicitly incomplete. Peer ingestion omits
+// that flag. Only these two representations of missing proof are equivalent.
+function matchesReplay(old: GraphNode | GraphEdge, peer: GraphNode | GraphEdge) {
+  const comparable = old.sourceIdsComplete === false ? { ...old, sourceIdsComplete: undefined } : old;
+  return stableStringify(comparable) === stableStringify(peer);
+}
+
 // A retry can deliver the same row with previously quarantined sources.
 // Keep equal-timestamp LWW ties closed to payload edits and local proof loss.
 function addsSources(old: GraphNode | GraphEdge, incoming: GraphNode | GraphEdge) {
@@ -74,7 +87,7 @@ function addsSources(old: GraphNode | GraphEdge, incoming: GraphNode | GraphEdge
   const ids = old.sourceObservationIds ?? [];
   return row.sourceObservationIds.length > ids.length
     && ids.every(id => row.sourceObservationIds.includes(id))
-    && stableStringify({ ...row, sourceObservationIds: ids }) === stableStringify(old);
+    && matchesReplay(old, { ...row, sourceObservationIds: ids });
 }
 
 function changeCount(counts: Record<string, number>, type: string, amount: number): void {
@@ -202,7 +215,7 @@ export async function persistGraphRecords(
             // later page failed. Replay can finish repair without a new write.
             if (options.acceptedEdges && item.edge && mode === "lww" && old &&
                 (old as GraphEdge).supersededBy && old.createdAt === incoming.createdAt &&
-                stableStringify(old) === stableStringify(bounded(incoming, false))) {
+                matchesReplay(old, bounded(incoming, false))) {
               options.acceptedEdges.set(old.id, old as GraphEdge);
             }
             result[`${count}Skipped`] += 1;
