@@ -104,6 +104,14 @@ describe("a title from a prompt", () => {
         // The person typed "status?", so it stays the first prompt.
         expect(nextFirstPrompt(session, "fix the login redirect", "2026-12-19T11:00:00.000Z"), firstPrompt).toBeNull();
       }
+      // A note the person pasted is their first prompt. A later request leaves it and its time alone.
+      for (const pasted of [note, `${note}\n\n<pull_request_linking>\nLink each PR.\n</pull_request_linking>`, `${note} ${"more of the paste ".repeat(20)}`]) {
+        const kept = nextFirstPrompt({}, `<pasted_content id="a1">\n${pasted}\n</pasted_content id="a1">`, at);
+        expect(kept?.firstPrompt, pasted).toMatch(/^<pasted_content id="a1"> <runtime_info>/);
+        expect(nextFirstPrompt(kept ?? {}, "Why is this included?", "2026-12-19T11:00:00.000Z"), pasted).toBeNull();
+      }
+      // Other tags behind the note are not T3 Code's, so the note is a quotation there too.
+      expect(titleFromPrompt({ firstPrompt: `compare ${note} <b>with this</b>`, firstPromptAt: at }, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toBeNull();
       // With the person's own words behind it, a kept note is a quotation and names the session.
       const quoted = { firstPrompt: `why does T3 Code add ${note} to my prompt?`.slice(0, 200), firstPromptAt: at };
       expect(titleFromPrompt(quoted, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toBeNull();

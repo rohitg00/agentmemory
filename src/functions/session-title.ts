@@ -83,16 +83,22 @@ function isHostNote(text: string): boolean {
   return behindSection(rest, "<workspace_folders>", "</workspace_folders>") === "";
 }
 
+// What T3 Code writes behind its runtime note, each part whole or cut off where the kept text ends.
+const HOST_NOTE_TAIL = ["<pull_request_linking>", "Use `t3_feedback`", "`t3_feedback`", "<workspace_folders>"];
+
 // A first prompt is kept as one line of at most 200 characters. The runtime note that an earlier version kept with it no longer
 // starts a line there, and can be cut off anywhere. So behind a kept first prompt the note ends the person's words when nothing
-// follows it but what T3 Code writes there. A row that is not text is returned as it is, for its reader to turn down.
+// follows it but what T3 Code writes there. A note the person pasted is theirs, and a row that is not text is returned as it is.
 function keptFirstPrompt<T>(firstPrompt: T): T | string {
   if (typeof firstPrompt !== "string") return firstPrompt;
   const note = firstPrompt.lastIndexOf(HOST_NOTE_START);
   if (note < 1) return firstPrompt;
+  const paste = firstPrompt.lastIndexOf("<pasted_content", note);
+  if (paste !== -1 && !firstPrompt.slice(paste, note).includes("</pasted_content")) return firstPrompt;
   const end = firstPrompt.indexOf(HOST_NOTE_END, note);
   const behind = end === -1 ? "" : firstPrompt.slice(end + HOST_NOTE_END.length).trimStart();
-  return behind === "" || /^(?:<|(?:Use )?`t3_feedback`)/.test(behind) ? firstPrompt.slice(0, note) : firstPrompt;
+  const isTail = HOST_NOTE_TAIL.some((part) => behind.startsWith(part) || part.startsWith(behind));
+  return isTail ? firstPrompt.slice(0, note) : firstPrompt;
 }
 
 // A prompt without what T3 Code put around it.
