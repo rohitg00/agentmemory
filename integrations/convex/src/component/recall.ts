@@ -178,10 +178,12 @@ export const search = action({
       // score replaces the earlier one.
       for (const row of passages) if (kept.has(row.id)) visible.set(row.id, row);
       if (done) {
-        const chosen = page([...visible.values()], args.limit ?? DEFAULT_SEARCH_LIMIT, args.groupBy === "session");
         // An earlier answer was checked a moment ago. A memory removed since
-        // then must not come back through it.
-        return { results: await localize(ctx, scope, chosen), indexedSessions: answer.indexedSessions };
+        // then must not come back through it, and must not take a place in
+        // the page either, so all of them are checked before the page is cut.
+        const current = await localize(ctx, scope, [...visible.values()]);
+        const results = page(current, args.limit ?? DEFAULT_SEARCH_LIMIT, args.groupBy === "session");
+        return { results, indexedSessions: answer.indexedSessions };
       }
       exclude = next;
     }

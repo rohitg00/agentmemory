@@ -72,9 +72,11 @@ export function fakeAgentMemory(options: FakeOptions = {}) {
   function save(request: FakeRequest, scope: string, writer: string) {
     const messages = request.messages as Message[];
     const eventId = request.eventId as string | undefined;
-    // The server derives the ID from the author as well.
-    const event = writer === author ? eventId : writer + ":" + eventId;
-    const id = eventId === undefined ? "note_" + ++created : "evt_" + event;
+    // The server derives the ID from the author and the event ID. Here the
+    // first author keeps a readable ID. The others get a prefix of their own
+    // and both parts as a pair, so no two pairs share an ID.
+    const event = writer === author ? "evt_" + eventId : "evt@" + JSON.stringify([writer, eventId]);
+    const id = eventId === undefined ? "note_" + ++created : event;
     const session = (request.session as string | undefined) ?? id;
     const summary = request.summary as string | undefined;
     const fingerprint = JSON.stringify([session, messages, summary]);
@@ -102,24 +104,25 @@ export function fakeAgentMemory(options: FakeOptions = {}) {
       return (from === undefined || time >= from) && (until === undefined || time < until);
     };
     const sessions = new Set<string>();
-    const candidates = current(scope)
-      .flatMap(passages)
-      .filter((row) => request.session === undefined || row.session === request.session)
-      .filter((row) => !exclude.has(row.id) && inTime(row.date));
-    type Hit = (typeof candidates)[number] & { score: number; via?: string; relation?: "neighbor" };
+    const everything = current(scope).flatMap(passages);
+    const accepts = (row: (typeof everything)[number]) =>
+      (request.session === undefined || row.session === request.session) && !exclude.has(row.id) && inTime(row.date);
+    type Hit = (typeof everything)[number] & { score: number; via?: string; relation?: "neighbor" };
     const found = new Map<string, Hit>();
-    for (const row of candidates) {
+    for (const row of everything.filter(accepts)) {
       const score = words.filter((word) => row.content.toLowerCase().includes(word)).length;
       if (score > 0) found.set(row.id, { ...row, score });
     }
     // Like the server: an excluded passage is no match, so it brings no
-    // neighbors either.
+    // neighbors. A neighbor is the passage next to a match in the whole
+    // conversation, and it has to pass the filters itself. A filtered passage
+    // in between does not make the one after it a neighbor.
     if (request.expand !== false) {
       for (const seed of [...found.values()]) {
-        const timeline = candidates.filter((row) => conversation(row) === conversation(seed));
+        const timeline = everything.filter((row) => conversation(row) === conversation(seed));
         const at = timeline.findIndex((row) => row.id === seed.id);
         for (const neighbor of [timeline[at - 1], timeline[at + 1]]) {
-          if (neighbor && !found.has(neighbor.id)) {
+          if (neighbor && accepts(neighbor) && !found.has(neighbor.id)) {
             found.set(neighbor.id, { ...neighbor, score: seed.score * 0.57, via: seed.id, relation: "neighbor" });
           }
         }

@@ -953,6 +953,32 @@ describe("recall", () => {
     expect(results.map((row) => row.content)).toEqual(["alpha beta", "alpha"]);
   });
 
+  test("a memory removed between two answers takes no place in the page", async () => {
+    const { t, server, settle } = setup();
+    const add = (content: string) => t.mutation(api.memories.add, { namespace, messages: note(content) });
+    const gone = await add("alpha beta gamma delta");
+    const early = await add("alpha beta gamma");
+    await add("alpha beta");
+    await add("alpha");
+    await settle();
+    server.failNext(403);
+    await t.mutation(api.memories.remove, { namespace, documentId: gone.documentId });
+    await settle();
+
+    // The first answer holds the removed memory and the best visible one.
+    // That one is removed while the search asks again.
+    let searches = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (JSON.parse(String(init?.body)).op === "search" && ++searches === 2) {
+        await t.mutation(api.memories.remove, { namespace, documentId: early.documentId });
+      }
+      return await server.fetch(input, init);
+    });
+    const { results } = await t.action(api.recall.search, { namespace, query: "alpha beta gamma delta", limit: 2 });
+    expect(results.map((row) => row.content)).toEqual(["alpha beta", "alpha"]);
+    await settle();
+  });
+
   test("a search is asked again a few times at most", async () => {
     const { t, server, settle, ops } = setup();
     const { documentId } = await t.mutation(api.memories.add, {
@@ -1140,5 +1166,54 @@ describe("large namespaces", () => {
     await settle();
     expect(await t.query(api.memories.deletionStatus, { namespace })).toEqual({ state: "idle", pending: 0, failed: 0 });
     expect(server.stored(namespace)).toEqual([]);
+  });
+});
+
+describe("the fake endpoint", () => {
+  const post = async (server: ReturnType<typeof fakeAgentMemory>, token: string, request: Record<string, unknown>) =>
+    (
+      await server.fetch(server.url + "/agentmemory/workspace", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token },
+        body: JSON.stringify({ project: "docs", team: "atlas", ...request }),
+      })
+    ).json();
+
+  test("two authors never share a record ID", async () => {
+    const bob = "bob-workspace-token-0123456789abcdef0123";
+    const server = fakeAgentMemory({ principals: { [bob]: "bob" } });
+    const save = (token: string, eventId: string) => post(server, token, { op: "save", eventId, messages: note(eventId) });
+    const his = await save(bob, "x");
+    expect(his.replay).toBe(false);
+    // Event IDs of the first author that look like his.
+    for (const eventId of ["bob:x", JSON.stringify(["bob", "x"])]) {
+      const mine = await save(server.token, eventId);
+      expect(mine).toMatchObject({ replay: false });
+      expect(mine.id).not.toBe(his.id);
+    }
+    expect(await save(bob, "x")).toEqual({ id: his.id, replay: true });
+    expect(server.stored("docs", "atlas")).toHaveLength(3);
+  });
+
+  test("a neighbor is the next passage of the whole conversation", async () => {
+    const server = fakeAgentMemory();
+    const { id } = await post(server, server.token, {
+      op: "save",
+      session: "order",
+      messages: ["Marzipan order", "Paid by card", "Ships Friday"].map((content, index) => ({
+        role: "user",
+        content,
+        timestamp: 1_000 * (index + 1),
+      })),
+    });
+    const found = async (options: Record<string, unknown>) =>
+      (await post(server, server.token, { op: "search", query: "Marzipan", ...options })).results.map(
+        (row: { content: string }) => row.content,
+      );
+    expect(await found({})).toEqual(["Marzipan order", "Paid by card"]);
+    // With the neighbor left out, the passage after it does not take its place.
+    expect(await found({ exclude: [id + ".1.0"] })).toEqual(["Marzipan order"]);
+    expect(await found({ until: 2_000 })).toEqual(["Marzipan order"]);
+    expect(await found({ expand: false })).toEqual(["Marzipan order"]);
   });
 });
