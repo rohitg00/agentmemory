@@ -4,7 +4,7 @@ import { SearchIndex } from "../src/state/search-index.js";
 import type { CompressedObservation, HybridSearchResult } from "../src/types.js";
 
 const { rerank } = vi.hoisted(() => ({ rerank: vi.fn() }));
-vi.mock("../src/state/reranker.js", () => ({ rerank }));
+vi.mock("../src/state/reranker.js", () => ({ rerank, rerankTimeoutMs: () => 30_000 }));
 
 function setup(enabled = true) {
   const index = new SearchIndex();
@@ -63,6 +63,18 @@ describe("hybrid cross-encoder ordering", () => {
     expect(rerank.mock.calls[0][1]).toHaveLength(20);
     expect(output).toHaveLength(1);
     expect(output[0].observation.id).toBe(baseline[19].observation.id);
+  });
+
+  it("shares a rerank deadline across repeated searches in one request", async () => {
+    const hybrid = await setup();
+    const request = {};
+
+    await hybrid.search("query", 20, "all", undefined, request);
+    const deadline = rerank.mock.calls[0][3];
+    await hybrid.search("query", 20, "all", undefined, request);
+
+    expect(deadline).toBeTypeOf("number");
+    expect(rerank.mock.calls[1][3]).toBe(deadline);
   });
 
   it("preserves merged hybrid ranking when reranking fails", async () => {

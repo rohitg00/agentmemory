@@ -1,10 +1,12 @@
 import type { HybridSearchResult } from "../types.js";
 import { getEnvVar } from "../config.js";
 import { logger } from "../logger.js";
+import { isLoopbackUrl } from "../secret-store.js";
 
 const MODEL = "Xenova/ms-marco-MiniLM-L-6-v2";
 const MAX_TOKENS = 512;
 const LOAD_RETRY_MS = 60_000;
+const RERANK_RETURN_RESERVE_MS = 250;
 type ScorePair = (query: string, document: string) => Promise<number>;
 
 let scorer: ScorePair | null = null;
@@ -21,6 +23,7 @@ async function rerankExternal(
   query: string,
   results: HybridSearchResult[],
   topK: number,
+  deadline?: number,
 ): Promise<HybridSearchResult[] | null> {
   const configuredBaseUrl = getEnvVar("RERANK_BASE_URL")?.trim();
   if (!configuredBaseUrl) return null;
@@ -46,14 +49,14 @@ async function rerankExternal(
   }
   const baseUrl = configuredBaseUrl.replace(/\/+$/, "");
 
-  const openaiBaseUrl = (getEnvVar("OPENAI_BASE_URL") || "https://api.openai.com")
-    .trim()
-    .replace(/\/+$/, "");
-  const apiKey =
-    getEnvVar("RERANK_API_KEY")?.trim() ||
-    (parsedBaseUrl.protocol === "https:" && baseUrl === openaiBaseUrl
-      ? getEnvVar("OPENAI_API_KEY")?.trim()
-      : undefined);
+  const configuredApiKey = getEnvVar("RERANK_API_KEY")?.trim();
+  let apiKey = parsedBaseUrl.protocol === "https:" || isLoopbackUrl(baseUrl) ? configuredApiKey : undefined;
+  if (parsedBaseUrl.protocol === "https:" && !apiKey) {
+    const openaiBaseUrl = (getEnvVar("OPENAI_BASE_URL") || "https://api.openai.com")
+      .trim()
+      .replace(/\/+$/, "");
+    if (baseUrl === openaiBaseUrl) apiKey = getEnvVar("OPENAI_API_KEY")?.trim();
+  }
   const configuredTimeout = Number(getEnvVar("RERANK_TIMEOUT_MS"));
   const timeout =
     Number.isSafeInteger(configuredTimeout) &&
@@ -62,6 +65,8 @@ async function rerankExternal(
       ? configuredTimeout
       : 30_000;
   const candidates = results.slice(0, topK);
+  const remaining = deadline === undefined ? timeout : Math.min(timeout, deadline - Date.now() - RERANK_RETURN_RESERVE_MS);
+  if (remaining <= 0) return null;
 
   try {
     const response = await fetch(`${baseUrl}/rerank`, {
@@ -79,8 +84,12 @@ async function rerankExternal(
         ),
         top_n: candidates.length,
       }),
-      signal: AbortSignal.timeout(timeout),
+      signal: AbortSignal.timeout(remaining),
     });
+    if (deadline !== undefined && Date.now() >= deadline - RERANK_RETURN_RESERVE_MS) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       logger.warn("External reranker request failed", { status: response.status });
@@ -190,15 +199,25 @@ async function loadScorer(): Promise<ScorePair | null> {
   return scorerLoading;
 }
 
+export function rerankTimeoutMs(): number {
+  const configuredTimeout = Number(getEnvVar("RERANK_TIMEOUT_MS"));
+  return Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 170_000
+    ? configuredTimeout
+    : 30_000;
+}
+
 export async function rerank(
   query: string,
   results: HybridSearchResult[],
   topK = 20,
+  deadline?: number,
 ): Promise<HybridSearchResult[]> {
   if (results.length <= 1 || !query.trim() || !Number.isSafeInteger(topK) || topK <= 1) return results;
 
-  const external = await rerankExternal(query, results, topK);
+  const hasExternalEndpoint = Boolean(getEnvVar("RERANK_BASE_URL")?.trim());
+  const external = await rerankExternal(query, results, topK, deadline);
   if (external) return external;
+  if (deadline !== undefined && hasExternalEndpoint) return results;
 
   const scorePair = await loadScorer();
   if (!scorePair) return results;

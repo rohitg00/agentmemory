@@ -1033,6 +1033,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       targetLayer?: SearchLayer
       agentId?: string
       callerAgentId?: string
+      rerankDeadline?: number
     }) => {
       const idx = getSearchIndex()
 
@@ -1170,7 +1171,12 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         observation: CompressedObservation
         layer: SearchResultLayer
       } | null>>()
-      const hybridRequest: HybridSearchRequest = { accepts }
+      const hybridRequest: HybridSearchRequest = {
+        accepts,
+        ...(typeof data.rerankDeadline === "number" && Number.isFinite(data.rerankDeadline)
+          ? { rerankDeadline: data.rerankDeadline }
+          : {}),
+      }
       if (window > hybridLimit) hybridRequest.candidateWindow = window
       let enriched: SearchResult[] = []
       let useHybridRanker = hybridRanker !== null

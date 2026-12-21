@@ -18,7 +18,7 @@ import {
   type GraphObservationAuthorization,
 } from "../functions/graph-retrieval.js";
 import { extractEntitiesFromQuery } from "../functions/query-expansion.js";
-import { rerank } from "./reranker.js";
+import { rerank, rerankTimeoutMs } from "./reranker.js";
 import { logger } from "../logger.js";
 
 const RRF_K = 60;
@@ -41,6 +41,7 @@ export interface HybridSearchRequest {
   candidateWindow?: number;
   graphSkipped?: boolean;
   graphSpentMs?: number;
+  rerankDeadline?: number;
 }
 
 export class HybridSearch {
@@ -61,7 +62,8 @@ export class HybridSearch {
   }
 
   async search(query: string, limit = 20, targetLayer: SearchLayer = "all", authorizeGraph?: GraphObservationAuthorization, request?: HybridSearchRequest): Promise<HybridSearchResult[]> {
-    return this.tripleStreamSearch(query, limit, targetLayer, this.graphRetrieval.createQuery(authorizeGraph), undefined, true, request);
+    const rerankRequest = request ?? (this.rerankEnabled ? { rerankDeadline: Date.now() + rerankTimeoutMs() } : undefined);
+    return this.tripleStreamSearch(query, limit, targetLayer, this.graphRetrieval.createQuery(authorizeGraph), undefined, true, rerankRequest);
   }
 
   async searchWithExpansion(
@@ -70,6 +72,7 @@ export class HybridSearch {
     expansion: QueryExpansion,
     targetLayer: SearchLayer = "all",
     authorizeGraph?: GraphObservationAuthorization,
+    request?: HybridSearchRequest,
   ): Promise<HybridSearchResult[]> {
     const allQueries = [
       query,
@@ -84,8 +87,11 @@ export class HybridSearch {
 
     const graphQuery = this.graphRetrieval.createQuery(authorizeGraph);
     const retrievalLimit = this.rerankEnabled ? Math.max(limit, 20) : limit;
+    const rerankRequest = request ?? (this.rerankEnabled
+      ? { rerankDeadline: Date.now() + rerankTimeoutMs() }
+      : {});
     const resultSets = await Promise.all(
-      allQueries.map((q) => this.tripleStreamSearch(q, retrievalLimit, targetLayer, graphQuery, allEntities, false)),
+      allQueries.map((q) => this.tripleStreamSearch(q, retrievalLimit, targetLayer, graphQuery, allEntities, false, rerankRequest)),
     );
 
     const merged = new Map<string, HybridSearchResult>();
@@ -104,7 +110,7 @@ export class HybridSearch {
           b.combinedScore - a.combinedScore ||
           (a.observation.id < b.observation.id ? -1 : a.observation.id > b.observation.id ? 1 : 0),
       );
-    return this.rerankResults(query, combined, limit);
+    return this.rerankResults(query, combined, limit, rerankRequest);
   }
 
   private async tripleStreamSearch(
@@ -286,7 +292,7 @@ export class HybridSearch {
 
     // Linked recall can inspect the already enriched tail without widening graph search or fusion.
     const outputLimit = Math.max(limit, request?.candidateWindow ?? 0);
-    return applyReranking ? this.rerankResults(query, enriched, outputLimit) : enriched.slice(0, limit);
+    return applyReranking ? this.rerankResults(query, enriched, outputLimit, request) : enriched.slice(0, limit);
   }
 
   private async graphResults(
@@ -337,10 +343,16 @@ export class HybridSearch {
     }
   }
 
-  private async rerankResults(query: string, results: HybridSearchResult[], limit: number): Promise<HybridSearchResult[]> {
+  private async rerankResults(
+    query: string,
+    results: HybridSearchResult[],
+    limit: number,
+    request?: HybridSearchRequest,
+  ): Promise<HybridSearchResult[]> {
     if (this.rerankEnabled && results.length > 1) {
       try {
-        return (await rerank(query, results, 20)).slice(0, limit);
+        if (request) request.rerankDeadline ??= Date.now() + rerankTimeoutMs();
+        return (await rerank(query, results, 20, request?.rerankDeadline)).slice(0, limit);
       } catch {
         return results.slice(0, limit);
       }

@@ -6,6 +6,7 @@ vi.mock("../src/logger.js", () => ({
 
 import { registerEnrichFunction } from "../src/functions/enrich.js";
 import type { Memory } from "../src/types.js";
+const ENRICH_BUDGET_MS_FOR_TEST = 1000;
 
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
@@ -177,6 +178,26 @@ describe("Enrich Function", () => {
 
     expect(result.context).toBeDefined();
     expect(result.truncated).toBe(false);
+  });
+
+  it("returns ready file and bug context when search exceeds its budget", async () => {
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: "Ready file context" }));
+    let rerankDeadline = 0;
+    sdk.overrideTrigger("mem::search", async (data: { rerankDeadline?: number }) => {
+      rerankDeadline = data.rerankDeadline ?? 0;
+      return new Promise(() => {});
+    });
+    const bug = makeMemory({ id: "bug_ready", title: "Ready bug context", files: ["src/handler.ts"] });
+    await kv.set("mem:memories", bug.id, bug);
+
+    const started = Date.now();
+    const result = await sdk.trigger("mem::enrich", { sessionId: "ses_1", files: ["src/handler.ts"] }) as { context: string };
+
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(result.context).toContain("Ready file context");
+    expect(result.context).toContain("Ready bug context");
+    expect(rerankDeadline).toBeGreaterThan(started);
+    expect(rerankDeadline - started).toBeLessThanOrEqual(ENRICH_BUDGET_MS_FOR_TEST);
   });
 
   it("includes bug memories that overlap with requested files", async () => {
