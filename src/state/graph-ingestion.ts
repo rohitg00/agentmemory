@@ -15,7 +15,7 @@ export interface GraphIngestionOptions {
   localExtraction?: boolean;
   /** Existing rows trimmed under graph:persist, including legacy lists longer than 32 IDs. */
   localCleanup?: boolean;
-  /** Mesh uses the exact rows accepted by LWW to authorize later temporal repair. */
+  /** Mesh may reconcile accepted rows and exact replays of interrupted pulls. */
   acceptedEdges?: Map<string, GraphEdge>;
 }
 
@@ -159,6 +159,13 @@ export async function persistGraphRecords(
           const priorTime = mode === "lww" && old ? Date.parse(oldTs ?? "") : NaN;
           if ((mode === "skip" && old) || (mode === "lww" && old &&
               (priorTime > Date.parse(timestamp) || (priorTime === Date.parse(timestamp) && !addsSources(old, incoming))))) {
+            // The previous pull may have stored this predecessor before a
+            // later page failed. Replay can finish repair without a new write.
+            if (options.acceptedEdges && item.edge && mode === "lww" && old &&
+                (old as GraphEdge).supersededBy && old.createdAt === incoming.createdAt &&
+                stableStringify(old) === stableStringify(bounded(incoming, false))) {
+              options.acceptedEdges.set(old.id, old as GraphEdge);
+            }
             result[`${count}Skipped`] += 1;
             continue;
           }
