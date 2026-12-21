@@ -140,16 +140,9 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         )
         .catch(() => []);
 
-      let searchTimer: ReturnType<typeof setTimeout> | undefined;
-      const boundedSearch = Promise.race([
-        searchPromise,
-        new Promise<{ results: Array<{ observation: { narrative: string } }> }>((resolve) => {
-          searchTimer = setTimeout(() => resolve({ results: [] }), ENRICH_RERANK_BUDGET_MS);
-        }),
-      ]).finally(() => clearTimeout(searchTimer));
       const [fileContext, searchResult, bugMemories] = await Promise.all([
         fileContextPromise,
-        boundedSearch,
+        searchPromise,
         bugMemoriesPromise,
       ]);
 
