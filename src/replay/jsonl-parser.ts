@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { basename, dirname, resolve } from "node:path";
 import type { HookType, RawObservation } from "../types.js";
+import { stableStringify } from "../capture/event-id.js";
 import { fingerprintId, generateId } from "../state/schema.js";
 
 interface JsonlEntry {
@@ -124,7 +125,7 @@ function extractToolResults(content: unknown): Array<{ toolUseId: string; output
   return out;
 }
 
-export function parseJsonlText(text: string, fallbackSessionId?: string, legacyIds?: Map<string, string>): ParsedTranscript {
+export function parseJsonlText(text: string, fallbackSessionId?: string, legacyIds?: Map<string, string[]>): ParsedTranscript {
   const lines = text.split("\n").filter((l) => l.trim().length > 0);
   const entries: JsonlEntry[] = [];
   for (const line of lines) {
@@ -148,12 +149,24 @@ export function parseJsonlText(text: string, fallbackSessionId?: string, legacyI
 
   for (const [index, entry] of entries.entries()) {
     let produced = 0;
+    let messageKey: string | undefined;
     const nextId = () => {
       const ordinal = produced++;
-      const uuid = typeof entry.uuid === "string" && entry.uuid.trim() ? entry.uuid : undefined;
-      const id = fingerprintId("obs", `${uuid ?? `${sessionId}:${index}`}:${ordinal}`);
-      if (!uuid && (firstSession < 0 || index < firstSession)) {
-        legacyIds?.set(id, fingerprintId("obs", `:${index}:${ordinal}`));
+      if (typeof entry.uuid === "string" && entry.uuid.trim()) {
+        return fingerprintId("obs", `${entry.uuid}:${ordinal}`);
+      }
+      // Separate transcript fragments can start at the same position in one
+      // session. Use the recorded message, never the generated timestamp or path.
+      messageKey ??= fingerprintId("msg", stableStringify([entry.type, entry.timestamp, entry.message]));
+      const id = fingerprintId("obs", JSON.stringify([sessionId, index, ordinal, messageKey]));
+      if (legacyIds) {
+        const candidates = [fingerprintId("obs", `${sessionId}:${index}:${ordinal}`)];
+        // Before session resolution, even a blank UUID took precedence over
+        // the positional fallback. Entries preceding metadata used an empty scope.
+        const prior = entry.uuid ?? `${firstSession < 0 || index < firstSession ? "" : sessionId}:${index}`;
+        const oldId = fingerprintId("obs", `${prior}:${ordinal}`);
+        if (oldId !== candidates[0]) candidates.push(oldId);
+        legacyIds.set(id, candidates);
       }
       return id;
     };
