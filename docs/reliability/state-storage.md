@@ -2,6 +2,16 @@
 
 AgentMemory stores sessions, observations, memories and related records in a file-backed key-value store by default. Redis is an optional backend. `agentmemory status` and the viewer's Health page report the active backend and whether it responds, without exposing its connection URL.
 
+## Before downgrading after selective forget
+
+Stop incoming writes and sync jobs. Keep one worker that supports selective forget running on the same store. Check `service.stateStore.pendingForgetSessions` in the JSON response from `GET /agentmemory/status`. Wait for a numeric zero with a healthy store. A missing field, a null value or a failed request cannot confirm cleanup.
+
+An interruption after deleting an observation can leave derived graph or index data behind. Older workers ignore the pending cleanup journal. If the count stays positive, inspect recovery warnings, resolve the storage error and let the current worker retry. Never clear the journal manually. If already downgraded, stop the older worker and resume recovery with the journal-aware version before serving requests.
+
+Once cleanup finishes, stop the worker cleanly and preserve the matching store and recovery files. This check covers selective forget only.
+
+For Mesh, finish both directions across all shared scopes before downgrading. Check for errors and deferred retries. Older workers use a single cutoff, so unequal checkpoints can cause them to replay previously delivered rows, including records deleted locally. If an earlier worker already skipped an interval, reconcile both stores before resuming incremental sync.
+
 ## File storage
 
 The default store holds records in memory and periodically writes them to `state_store.db` under the selected data directory. CLI and Docker deployments use a two-second save interval. `AGENTMEMORY_STATE_SAVE_INTERVAL_MS` changes that interval, from 100 to 3,600,000 milliseconds.
