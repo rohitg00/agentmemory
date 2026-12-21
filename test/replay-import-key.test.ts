@@ -10,6 +10,7 @@ vi.mock("../src/logger.js", () => ({
 import { registerRememberFunction } from "../src/functions/remember.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { nameSession } from "../src/functions/session-title.js";
+import { parseJsonlText } from "../src/replay/jsonl-parser.js";
 import { fingerprintId, KV } from "../src/state/schema.js";
 import {
   getSearchIndex,
@@ -327,10 +328,38 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     const second = (await load("second")).sessionIds[0];
     expect(second).not.toBe(first);
     const [other] = await kv.list<{ id: string }>(KV.observations(second));
-    expect(other.id).toBe(fingerprintId("obs", second + ":0:0"));
+    expect(other.id).toBe(parseJsonlText(JSON.stringify({ type: "user", message: { role: "user", content: "second" } }), second).observations[0].id);
     expect(other.id).not.toBe(row.id);
     expect(await load("second")).toMatchObject({ success: true, observations: 0 });
     expect(await kv.get(KV.forgottenObservations, row.id)).toMatchObject({ sessionId: first });
+  });
+
+  it.each([undefined, "", "  "])("keeps old and new same-position messages separate (uuid %j)", async uuid => {
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const sessionId = "shared";
+    const scope = KV.observations(sessionId);
+    const load = (content: string, late: boolean) => {
+      const path = join(tmpRoot, content + ".jsonl");
+      const message = { type: "user", uuid, message: { role: "user", content } };
+      writeFileSync(path, late
+        ? JSON.stringify(message) + "\n" + JSON.stringify({ type: "system", sessionId })
+        : JSON.stringify({ ...message, sessionId }));
+      return sdk.trigger("mem::replay::import-jsonl", { path });
+    };
+    await load("original", false);
+    const [row] = await kv.list<{ id: string }>(scope);
+    const id = fingerprintId("obs", (uuid ?? "shared:0") + ":0");
+    await kv.delete(scope, row.id);
+    await kv.set(scope, id, { ...row, id });
+    for (const added of [1, 0]) {
+      expect(await load("different", true)).toMatchObject({ observations: added });
+      expect(await load("original", false)).toMatchObject({ observations: 0 });
+    }
+    expect(await kv.get(scope, id)).toMatchObject({ narrative: "original" });
+    expect(await kv.list(scope)).toHaveLength(2);
+    expect(await kv.get(KV.sessions, sessionId)).toMatchObject({ observationCount: 2 });
   });
 
   it("reuses a pre-upgrade positional ID only in its existing session", async () => {
@@ -346,7 +375,7 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     await expect(sdk.trigger("mem::replay::import-jsonl", { path })).rejects.toThrow(/deletion still pending/);
     expect(await kv.list(KV.observations(sessionId))).toEqual([]);
     await kv.delete(KV.pendingForget, sessionId);
-    await kv.set(KV.observations(sessionId), id, { id, sessionId });
+    await kv.set(KV.observations(sessionId), id, { id, sessionId, narrative: "legacy", title: "prompt_submit" });
     expect(await sdk.trigger("mem::replay::import-jsonl", { path })).toMatchObject({ success: true, observations: 0 });
     expect(await kv.list(KV.observations(sessionId))).toMatchObject([{ id, sessionId }]);
   });

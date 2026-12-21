@@ -439,6 +439,25 @@ describe("Export/Import Functions", () => {
     expect.soft(await skip()).toMatchObject({ observations: 0, deferredObservationIndexes: 1 });
     expect(getSearchIndex().layerOf(id)).toBe("memory");
     expect(await kv.get(KV.observations(testSession.id), id)).toMatchObject({ title: "Zanzibar" });
+    // Once publication exits, even after a failure, the observation can
+    // be read without charging those reads to the surviving memory.
+    registerTimelineFunction(sdk as never, kv as never);
+    registerContextFunction(sdk as never, kv as never, 4000);
+    registerFileIndexFunction(sdk as never, kv as never);
+    const before = structuredClone(await kv.get(KV.accessLog, id));
+    for (const anchor of ["Zanzibar", testObs.timestamp]) {
+      const timeline = await sdk.trigger("mem::timeline", { anchor, before: 0, after: 0 });
+      expect.soft(timeline.entries).toMatchObject([{ observation: { id, title: "Zanzibar" } }]);
+    }
+    const context = await sdk.trigger("mem::context", { sessionId: "reader", project: testSession.project });
+    const files = await sdk.trigger("mem::file-context", { sessionId: "reader", files: testObs.files });
+    expect.soft(context.context).toContain("Zanzibar");
+    expect.soft(files.context).toContain("Zanzibar");
+    await withKeyedLock(`mem:access:${id}`, async () => {});
+    expect(await kv.get(KV.accessLog, id)).toEqual(before);
+    if (kind === "Mesh update") {
+      expect(await kv.get(KV.memories, id)).toMatchObject({ content: "Valkey configuration" });
+    }
     await kv.delete(KV.memories, id);
     getSearchIndex().remove(id);
     await sdk.trigger("mem::import", { strategy: "skip", exportData: {
