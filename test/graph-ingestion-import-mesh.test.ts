@@ -264,6 +264,29 @@ describe("raw graph import reconciliation", () => {
     }
   });
 
+  it.each([false, true])("recovers deferred history on skip without overwriting live accesses (changed: %s)", async changed => {
+    const r = await rig();
+    const id = "shared";
+    const history = { memoryId: id, count: 10, lastAt: timestamp, recent: [Date.parse(timestamp)] };
+    await r.kv.set(KV.memories, id, { id, content: "old" });
+    await r.kv.set(KV.accessLog, id, history);
+    const backup = () => ({
+      ...exported(), sessions: [{ id: "s" }], observations: { s: [{ id }] },
+      accessLogs: [{ ...history, count: 3 }],
+    });
+    r.intercept(async (operation, payload) => {
+      if (operation === "state::set" && payload.scope === KV.accessLog) throw Error("history unavailable");
+    });
+    await expect(r.call("mem::import", { strategy: "replace", exportData: backup() }))
+      .rejects.toThrow("history unavailable");
+    r.intercept();
+    expect(await r.kv.get(KV.memories, id)).toBeNull();
+    expect(await r.kv.get(KV.accessLog, id)).toEqual(history);
+    if (changed) await r.kv.set(KV.accessLog, id, { ...history, count: 11 });
+    expect(await r.call("mem::import", { strategy: "skip", exportData: backup() })).toMatchObject({ success: true });
+    expect(await r.kv.get(KV.accessLog, id)).toMatchObject({ count: changed ? 11 : 3 });
+  });
+
   it.each([false, true])("retains memory history until publication (shared log key: %s)", async shared => {
     const r = await rig();
     const original = { id: "local", content: "keep" };
@@ -289,6 +312,10 @@ describe("raw graph import reconciliation", () => {
     expect(await r.kv.get(KV.accessLog, original.id)).toEqual(history);
     expect(await r.kv.get(KV.graphControl, "generation")).toBe(generation);
     r.intercept();
+    if (shared) {
+      expect(await r.call("mem::import", { strategy: "skip", exportData: backup() })).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.accessLog, original.id)).toEqual(history);
+    }
     expect(await r.call("mem::import", { strategy: "replace", exportData: backup() }))
       .toMatchObject({ success: true });
     expect(await r.kv.get(KV.memories, original.id)).toBeNull();

@@ -73,6 +73,28 @@ it.each(["session lookup", "observation scan", "control", "deferred session look
   },
 );
 
+it.each([false, true])("rejects conflicting pending duplicates before replace deletes data (reversed: %s)", async reversed => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerExportImportFunction(sdk as never, kv);
+  const local = { id: "local", sessionId: "s" };
+  const row = { id: "a", sessionId: "s", title: "same" };
+  const rows = [row, { ...row, title: "changed" }];
+  const intent = { sessionId: "s", ids: ["a"], versions: { a: observationVersion(row) } };
+  await kv.set(KV.sessions, "s", { id: "s", observationCount: 1 });
+  await kv.set(KV.observations("s"), local.id, local);
+  await kv.set(KV.pendingForget, "s", intent);
+  const del = vi.spyOn(kv, "delete");
+  const result = await sdk.trigger("mem::import", { strategy: "replace", exportData: {
+    version: "0.3.0", exportedAt: "2026-03-01T00:00:00Z", summaries: [], memories: [],
+    sessions: [{ id: "s" }], observations: { s: reversed ? rows.reverse() : rows },
+  } });
+  expect(result).toMatchObject({ success: false, error: "Conflicting pending observation versions" });
+  expect(del).not.toHaveBeenCalled();
+  expect(await kv.list(KV.observations("s"))).toEqual([local]);
+  expect(await kv.get(KV.pendingForget, "s")).toEqual(intent);
+});
+
 it("keeps the deferred intent if the replacement write fails", async () => {
   const sdk = mockSdk({ looseTrigger: true });
   const kv = mockKV() as unknown as StateKV;

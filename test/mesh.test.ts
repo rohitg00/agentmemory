@@ -430,6 +430,25 @@ describe("Mesh Functions", () => {
   });
 
   describe("mesh-receive", () => {
+    it.each(["older", "equal", "wrong successor time"])(
+      "does not reopen a temporal edge from rejected or mismatched peer history (%s)", async scenario => {
+        const prior = { id: "v1", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,
+          version: 1, createdAt: "2026-10-12T12:00:00.000Z", isLatest: false, supersededBy: "v2",
+          supersessionClosed: true, tvalidEnd: "2026-10-13T12:00:00.000Z", sourceObservationIds: ["live"] };
+        const mismatch = scenario === "wrong successor time";
+        const lost = { ...prior, id: "v2", version: 2, isLatest: true, supersededBy: undefined,
+          createdAt: mismatch ? "2026-10-12T13:00:00.000Z" : prior.tvalidEnd, sourceObservationIds: ["gone"] };
+        await kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+        if (!mismatch) await kv.set(KV.graphEdges, prior.id, prior);
+        const peer = mismatch ? prior : { ...prior, weight: 2,
+          createdAt: scenario === "older" ? "2026-10-11T12:00:00.000Z" : prior.createdAt };
+        expect(await sdk.trigger("mem::mesh-receive", { graphEdges: [peer, lost] }))
+          .toMatchObject({ accepted: mismatch ? 1 : 0 });
+        expect(await kv.get(KV.graphEdges, prior.id)).toEqual(prior);
+        expect(await kv.get(KV.graphEdgeKey, "a|b|related_to")).toBeNull();
+      },
+    );
+
     it("accepts only source additions when replaying a repaired temporal predecessor", async () => {
       const next = "2026-10-13T12:00:00.000Z";
       const prior = { id: "v1", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,

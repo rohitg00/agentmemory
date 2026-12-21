@@ -37,6 +37,8 @@ vi.mock("node:fs", () => ({
 }));
 
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
+import { pendingGraphCleanup } from "../src/functions/graph.js";
+import { finishSelectiveForget } from "../src/functions/remember.js";
 import { currentAuditScope } from "./helpers/mocks.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
@@ -343,6 +345,41 @@ const bloatedIds = (prefix: string, n: number) =>
   Array.from({ length: n }, (_, i) => `${prefix}_${String(i).padStart(3, "0")}`);
 
 describe("snapshot-restore bounds graph provenance", () => {
+  it.each(["source", "target", "deleted"])("handles a blocked snapshot graph %s", async kind => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerSnapshotFunction(sdk as never, kv as never, "/tmp/agentmemory-snapshots");
+    const node = { id: "node", type: "file", name: "file.ts", properties: {},
+      sourceObservationIds: ["pending"], createdAt: "2026-03-01T00:00:00Z" };
+    const incoming = kind === "target" ? { ...node, sourceObservationIds: ["other"] } : node;
+    const restore = () => {
+      snapshotContent.mockReturnValueOnce(JSON.stringify({ graphNodes: [incoming] }));
+      return sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+    };
+    if (kind === "deleted") {
+      await kv.set(KV.forgottenObservations, "pending", { sessionId: "busy", deleted: true });
+      expect(await restore()).toMatchObject({ success: true });
+      expect(await kv.get(KV.graphNodes, node.id)).toBeNull();
+      return;
+    }
+    if (kind === "target") await kv.set(KV.graphNodes, node.id, node);
+    await kv.set(KV.pendingForget, "busy", { sessionId: "busy", ids: ["pending"] });
+    await kv.set(KV.observations("busy"), "pending", { id: "pending", sessionId: "busy" });
+    pendingGraphCleanup.add("busy");
+    try {
+      expect(await withKeyedLock("obs:busy", restore)).toMatchObject({
+        success: false, error: expect.stringMatching(/graph cleanup pending.*retry/i),
+      });
+      expect(await kv.get(KV.graphNodes, node.id)).toEqual(kind === "target" ? node : null);
+      await finishSelectiveForget(kv as never, "busy");
+      expect(await restore()).toMatchObject({ success: true });
+      const saved = await kv.get<{ sourceObservationIds: string[] }>(KV.graphNodes, node.id);
+      expect(saved?.sourceObservationIds).toContain(incoming.sourceObservationIds[0]);
+    } finally {
+      pendingGraphCleanup.delete("busy");
+    }
+  });
+
   it("caps sourceObservationIds on restored graph nodes", async () => {
     const sdk = mockSdk();
     const kv = mockKV();
