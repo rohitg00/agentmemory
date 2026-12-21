@@ -1,5 +1,5 @@
 import { readObservationSession } from "../state/obs-index.js";
-import { newestFirst, persistGraphRecords, temporalStart } from "../state/graph-ingestion.js";
+import { newestFirst, persistGraphRecords, supersessionEnd } from "../state/graph-ingestion.js";
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, refreshRestorePin, resetGraphGeneration } from "../state/graph-generation.js";
@@ -1441,7 +1441,7 @@ export async function filterGraphSources(
 export function setTemporalSuccessor(edge: GraphEdge, id?: string, successor?: GraphEdge) {
   if (id) {
     edge.supersededBy = id;
-    if (edge.supersessionClosed && successor) edge.tvalidEnd = temporalStart(successor);
+    if (edge.supersessionClosed && successor) edge.tvalidEnd = supersessionEnd(edge, successor);
   } else {
     delete edge.supersededBy;
     edge.isLatest = true;
@@ -1522,11 +1522,7 @@ async function cleanGraphSources(state: StateKV, removed: Set<string>, sessionId
     const key = relation(edge);
     const survivor = survivors.get(key) ?? promotions.get(key);
     if (!id && survivor && survivor.id !== edge.id) {
-      // An older competing row still blocks promotion, but cannot supply
-      // a new validity end before the historical row's own start.
-      const start = temporalStart(survivor);
-      setTemporalSuccessor(edge, survivor.id,
-        Date.parse(start) > Date.parse(temporalStart(edge)) ? survivor : undefined);
+      setTemporalSuccessor(edge, survivor.id, survivor);
       return;
     }
     setTemporalSuccessor(edge, id, id ? versions.get(id) : undefined);

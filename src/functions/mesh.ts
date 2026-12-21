@@ -1,7 +1,7 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import { stableStringify } from "../capture/event-id.js";
 import { filterGraphSources, retryPendingForget, setTemporalSuccessor, trimmedSourceEvidence, type MeshGraphFilter, type MeshVersion } from "./graph.js";
-import { isValidGraphRecord, newestFirst, persistGraphRecords, temporalStart } from "../state/graph-ingestion.js";
+import { isValidGraphRecord, newestFirst, persistGraphRecords, supersessionEnd, temporalStart } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
@@ -209,15 +209,16 @@ export function registerMeshFunction(
         pushed: number;
         pulled: number;
         errors: string[];
+        retry?: boolean;
       }> = [];
 
       for (const peer of peers) {
-        const result = {
+        const result: (typeof results)[number] = {
           peerId: peer.id,
           peerName: peer.name,
           pushed: 0,
           pulled: 0,
-          errors: [] as string[],
+          errors: [],
         };
 
         peer.status = "syncing";
@@ -320,6 +321,8 @@ export function registerMeshFunction(
           }
 
           peer.status = result.errors.length > 0 ? "error" : "connected";
+          // Transport can succeed while quarantined graph data still needs replay.
+          if (batch.retry) result.retry = true;
           if (result.errors.length === 0 && !batch.retry) {
             peer.lastSyncAt = syncStartedAt;
           }
@@ -330,7 +333,8 @@ export function registerMeshFunction(
 
         await kv.set(KV.mesh, peer.id, peer);
         await recordAudit(kv, "mesh_sync", "mem::mesh-sync", [peer.id], {
-          action: result.errors.length > 0 ? "mesh.sync.error" : "mesh.sync.complete",
+          action: result.errors.length > 0 ? "mesh.sync.error" : result.retry ? "mesh.sync.deferred" : "mesh.sync.complete",
+          ...(result.retry ? { retry: true } : {}),
           direction,
           scopes,
           pushed: result.pushed,
@@ -341,7 +345,7 @@ export function registerMeshFunction(
         results.push(result);
       }
 
-      return { success: true, results };
+      return { success: true, results, ...(results.some(result => result.retry) ? { retry: true } : {}) };
     },
   );
 
@@ -386,6 +390,7 @@ export function registerMeshFunction(
       await recordAudit(kv, "mesh_sync", "mem::mesh-receive", [], {
         action: "mesh.receive",
         accepted,
+        ...(batch.retry ? { retry: true } : {}),
       });
 
       return { success: true, accepted, ...(batch.retry ? { retry: true } : {}) };
@@ -490,9 +495,12 @@ function matchesSuccessor(previous: MeshVersion, target: MeshVersion) {
   if (!(Date.parse(target.tcommit || target.createdAt) >= Date.parse(previous.tcommit || previous.createdAt))) return false;
   const end = previous.tvalidEnd;
   if (!previous.supersessionClosed || !end) return true;
-  if (end === temporalStart(target) || end === target.createdAt) return true;
-  return target.tcommit === target.createdAt && target.version === (previous.version || 1) + 1 &&
-    Date.parse(target.createdAt) <= Date.parse(end);
+  const closed = Date.parse(end);
+  const created = Date.parse(target.createdAt);
+  if (closed === Date.parse(supersessionEnd(previous, target)) ||
+      closed === Date.parse(temporalStart(target)) || closed === created) return true;
+  return !!target.tcommit && Date.parse(target.tcommit) === created &&
+    target.version === (previous.version || 1) + 1 && created <= closed;
 }
 
 async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {

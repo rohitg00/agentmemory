@@ -15,7 +15,7 @@ import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { recordAudit } from "./audit.js";
 import { forgetInSession } from "./session-title.js";
-import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
+import { getSearchIndex, getVectorIndex, getIndexPersistenceStatus, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
 import { forgetSelectionError, MEMORY_TYPES, TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
@@ -618,16 +618,13 @@ export async function finishSelectiveForget(
     // A crash or a lost delete acknowledgement and failed readback can skip
     // foreground cleanup. Only remove entries owned by this absent observation.
     const index = getSearchIndex();
-    let repairedSearch = false;
+    const vectors = getVectorIndex();
     for (const id of removed) {
       if (live.has(id)) continue;
       if (index.layerOf(id) === "observation" && index.sessionOf(id) === sessionId) {
         index.remove(id);
-        vectorIndexRemove(id);
-        repairedSearch = true;
       }
     }
-    if (repairedSearch) await flushIndexSave();
     await detachForgottenSources(kv, removed, sessionId);
     if (!kept.length) {
       if (await kv.get(KV.summaries, sessionId)) {
@@ -643,9 +640,21 @@ export async function finishSelectiveForget(
     // Retry a missing or failed reverse-index cleanup last so its failure
     // cannot strand graph evidence or a stale summary.
     for (const id of removed) {
-      if (!live.has(id) && await readObservationSession(kv, id) === sessionId) {
-        await unindexObservationSession(kv, id);
-      }
+      if (live.has(id)) continue;
+      const owner = await readObservationSession(kv, id);
+      if (owner && owner !== sessionId) continue;
+      // Boot replays vector storage before rebuilding keyword search. The
+      // absence of a keyword entry is not evidence that a vector is gone.
+      if (index.layerOf(id) === undefined && !(await kv.get(KV.memories, id)) &&
+          (!vectors || vectors.get(id)?.sessionId === sessionId)) vectorIndexRemove(id);
+      if (owner === sessionId) await unindexObservationSession(kv, id);
+    }
+    // save() records failures instead of throwing. Retain the durable intent
+    // if checkpointing or a disabled-provider tombstone still needs a retry.
+    await flushIndexSave();
+    const status = getIndexPersistenceStatus();
+    if (status?.vector?.lastError || status?.pendingLogError) {
+      throw new Error("Selective forget vector cleanup pending");
     }
   }
   if (deferred.size) {

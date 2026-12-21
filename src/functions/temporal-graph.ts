@@ -1,5 +1,5 @@
 import { createGraphIndexReader, graphEdgeLookupKey, normalizeGraphIndexText } from "../state/graph-retrieval-index.js";
-import { persistGraphRecords, temporalStart } from "../state/graph-ingestion.js";
+import { persistGraphRecords, supersessionEnd } from "../state/graph-ingestion.js";
 import { readIndexedEntity } from "./graph-index-temporal.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -276,7 +276,7 @@ export function registerTemporalGraphFunctions(
                 ...existingEdge,
                 isLatest: false,
                 supersessionClosed: !existingEdge.tvalidEnd,
-                tvalidEnd: existingEdge.tvalidEnd || temporalStart(edge),
+                tvalidEnd: existingEdge.tvalidEnd || supersessionEnd(existingEdge, edge),
                 supersededBy: edge.id,
               };
               edge.version = (existingEdge.version || 1) + 1;

@@ -16,7 +16,7 @@ import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } f
 import { recordAccessBatch } from './access-tracker.js'
 import { logger } from "../logger.js";
 import { withoutObservationSource } from "./observation-source.js";
-import { withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { watchKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import {
   getAgentId,
@@ -730,22 +730,21 @@ async function runKeywordRebuild(
   const failedSessions: string[] = []
   for (let batch = 0; batch < sessions.length; batch += 10) {
     const chunk = sessions.slice(batch, batch + 10)
-    const results = await Promise.all(
-      chunk.map(async (s) => {
-        try {
-          return await kv.list<CompressedObservation>(KV.observations(s.id))
-        } catch {
-          failedSessions.push(s.id)
-          return [] as CompressedObservation[]
-        }
-      })
-    )
-    for (const obs of results.flat()) {
-      if (!obs.title || !obs.narrative) continue
-      idx.add(obs)
-      if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
-      consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
-      documents++
+    // A stale add would invalidate a concurrent import's indexing revision.
+    // Keep the guard through the entire batch wait, then publish synchronously.
+    const results = await readKeywordBatch(kv, chunk.map(s => s.id))
+    for (const { id, rows } of finishKeywordBatch(results)) {
+      if (!rows) {
+        failedSessions.push(id)
+        continue
+      }
+      for (const obs of rows) {
+        if (!obs.title || !obs.narrative) continue
+        idx.add(obs)
+        if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
+        consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
+        documents++
+      }
     }
   }
   if (failedSessions.length > 0) {
@@ -859,6 +858,23 @@ async function listSessionObservations(kv: StateKV, scope: string, pageSize: num
   return out
 }
 
+async function readKeywordBatch(kv: StateKV, ids: string[], pageSize?: number) {
+  return Promise.all(ids.map(async id => {
+    const finish = watchKeyedLock(`obs:${id}`)
+    const scope = KV.observations(id)
+    try {
+      const rows = await (pageSize ? listSessionObservations(kv, scope, pageSize) : kv.list<CompressedObservation>(scope))
+      return { id, rows, finish }
+    } catch {
+      return { id, rows: null, finish }
+    }
+  }))
+}
+
+function finishKeywordBatch(results: Awaited<ReturnType<typeof readKeywordBatch>>) {
+  return results.map(({ id, rows, finish }) => ({ id, rows: finish() ? rows : null }))
+}
+
 async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<void> {
   keywordRetry.runningGeneration = generation
   keywordRetry.attempts++
@@ -893,18 +909,17 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
     const pending = [...keywordRetry.sessions]
     for (let batch = 0; batch < pending.length; batch += KEYWORD_RETRY_CONCURRENCY) {
       const chunk = pending.slice(batch, batch + KEYWORD_RETRY_CONCURRENCY)
-      const results = await Promise.all(chunk.map((id) =>
-        listSessionObservations(kv, KV.observations(id), pageSize).catch(() => null)))
+      const results = await readKeywordBatch(kv, chunk, pageSize)
+      const ready = finishKeywordBatch(results)
       if (!current()) return
-      for (let i = 0; i < chunk.length; i++) {
-        const observations = results[i]
+      for (const { id, rows: observations } of ready) {
         if (!observations) continue
         for (const obs of observations) {
           if (!obs.title || !obs.narrative || idx.has(obs.id)) continue
           idx.add(obs)
           added++
         }
-        keywordRetry.sessions.delete(chunk[i])
+        keywordRetry.sessions.delete(id)
       }
     }
   } catch (err) {

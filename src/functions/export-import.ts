@@ -495,7 +495,22 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       ) => {
         const { id } = row;
         const existing = strategy === "skip" ? await kv.get(scope, id) : null;
-        if (existing) stats.skipped++;
+        if (existing) {
+          stats.skipped++;
+          // A previous replacement may have written this observation before
+          // retiring the memory that owns its search key. Retry only an exact
+          // match, without treating it as another observation write.
+          if (observationSession && stableStringify(existing) === stableStringify(row)) {
+            await withKeyedLock(`mem:memory:${id}`, async () => {
+              const index = getSearchIndex();
+              const blocked = await kv.get(KV.memories, id);
+              if (!blocked && index.has(id)) return;
+              indexObs.get(id)?.revision?.release();
+              indexObs.set(id, { row: row as CompressedObservation,
+                revision: blocked ? undefined : index.watchRevision(id) });
+            });
+          }
+        }
         const write = async () => {
           if (observationSession) {
             await withKeyedLock("graph:persist", async () => {
@@ -826,6 +841,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         }
         return null;
       });
+      let deferredObservationIndexes = 0;
       try {
         const preflightError = await writeSessions();
         if (preflightError) return preflightError;
@@ -998,8 +1014,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             }
             const observations: CompressedObservation[] = [];
             for (const { row, revision } of indexObs.values()) {
-              if (revision?.isCurrent()) observations.push(row);
+              if (!revision) deferredObservationIndexes++;
+              else if (revision.isCurrent()) observations.push(row);
             }
+            if (deferredObservationIndexes) logger.warn(
+              "Memory owns an imported observation search key. Retry with skip after resolving the ID collision.",
+              { deferredObservationIndexes },
+            );
             await indexRecords(observations, current);
           } catch (err) {
             logger.warn("Import indexing failed; restart rebuild will recover", {
@@ -1012,12 +1033,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         }
       }
 
-      logger.info("Import complete", { strategy, ...stats });
+      const result = { ...stats, ...(deferredObservationIndexes ? { deferredObservationIndexes } : {}) };
+      logger.info("Import complete", { strategy, ...result });
       await recordAudit(kv, "import", "mem::import", [], {
         strategy,
-        stats,
+        stats: result,
       });
-      return { success: true, strategy, ...stats };
+      return { success: true, strategy, ...result };
     }),
   );
 }
