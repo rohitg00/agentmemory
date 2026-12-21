@@ -27,14 +27,14 @@ const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 
 // Rovo's built-in tools, mapped onto the names the capture pipeline already
 // classifies (read/edit/write/grep/glob). bash and the rest pass through.
-const TOOL_NAME_MAP: Record<string, string> = {
-  open_files: "read",
-  expand_code_chunks: "read",
-  create_file: "write",
-  find_and_replace_code: "edit",
-  grep: "grep",
-  expand_folder: "glob",
-};
+const TOOL_NAME_MAP = new Map<string, string>([
+  ["open_files", "read"],
+  ["expand_code_chunks", "read"],
+  ["create_file", "write"],
+  ["find_and_replace_code", "edit"],
+  ["grep", "grep"],
+  ["expand_folder", "glob"],
+]);
 
 // The single-path keys the capture pipeline reads, filled from Rovo's own.
 const ARG_KEY_MAP: Record<string, string> = {
@@ -115,7 +115,7 @@ function toolCapture(raw: Json, call: Json): Json {
   const rawName = firstString(call["tool_name"]);
   const out: Json = { ...base(raw), tool_input: normalizeToolArgs(asObject(call["tool_args"])) };
   if (rawName) {
-    out["tool_name"] = TOOL_NAME_MAP[rawName] ?? rawName;
+    out["tool_name"] = TOOL_NAME_MAP.get(rawName) ?? rawName;
     // Keep the name Rovo used so observations trace back to the real tool.
     out["native_tool_name"] = rawName;
   }
@@ -159,6 +159,16 @@ export function capturesFor(raw: Json): Capture[] {
   }
 }
 
+// JSON with every non-ASCII character escaped. The bundled hooks decode
+// stdin chunk by chunk, which would break a character split between two
+// reads of a large payload.
+function asciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[\u0080-\uffff]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 async function main(): Promise<void> {
   // Decode as one stream so a character split across chunks survives.
   process.stdin.setEncoding("utf8");
@@ -180,7 +190,7 @@ async function main(): Promise<void> {
     // Synchronous so this process outlives the capture requests. Each
     // bundled hook caps its own run time, which bounds the wait here.
     spawnSync(process.execPath, [join(SCRIPTS_DIR, script)], {
-      input: JSON.stringify(payload),
+      input: asciiJson(payload),
       stdio: ["pipe", "ignore", "ignore"],
       windowsHide: true,
     });

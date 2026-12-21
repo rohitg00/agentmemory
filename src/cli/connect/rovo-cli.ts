@@ -41,7 +41,10 @@ export const ROVO_HOOK_EVENTS = [
   "on_session_end",
 ] as const;
 
-const BRIDGE_SCRIPT = /[\\/]scripts[\\/]rovo-bridge\.mjs\b/;
+// `node <path>/scripts/rovo-bridge.mjs` with the path quoted or bare, as
+// installed. Commands that only mention the path are the user's.
+const BRIDGE_COMMAND =
+  /^\s*(?:\S*[\\/])?node(?:\.exe)?\s+(?:"[^"]*[\\/]scripts[\\/]rovo-bridge\.mjs"|'[^']*[\\/]scripts[\\/]rovo-bridge\.mjs'|[^\s"']*[\\/]scripts[\\/]rovo-bridge\.mjs)\s*$/;
 
 export const adapter = createJsonMcpAdapter({
   name: "rovo-cli",
@@ -66,13 +69,14 @@ function isUnset(node: unknown): boolean {
 function isBridgeCommand(item: unknown): boolean {
   if (!isMap(item)) return false;
   const command = item.get("command");
-  return typeof command === "string" && BRIDGE_SCRIPT.test(command);
+  return typeof command === "string" && BRIDGE_COMMAND.test(command);
 }
 
 /**
  * Return `text` with `command` added to each of ROVO_HOOK_EVENTS. Bridge
  * commands from an earlier install are removed first, along with entries
- * that held nothing else. Everything else in the file is kept.
+ * that held nothing else, unless Rovo would then run a different entry for
+ * that event. Everything else in the file is kept.
  * Throws when the file is not YAML Rovo could read.
  */
 export function mergeRovoEventHooks(text: string, command: string): string {
@@ -89,13 +93,19 @@ export function mergeRovoEventHooks(text: string, command: string): string {
   const events = eventHooks.get("events", true);
   if (!isSeq(events)) throw new Error("eventHooks.events is not a list");
 
-  events.items = events.items.filter((entry) => {
+  const names = events.items.map((entry) => (isMap(entry) ? entry.get("name") : undefined));
+  const hookEvents: readonly unknown[] = ROVO_HOOK_EVENTS;
+  events.items = events.items.filter((entry, i) => {
     const commands = isMap(entry) ? entry.get("commands", true) : undefined;
     if (!isSeq(commands)) return true;
     const kept = commands.items.filter((item) => !isBridgeCommand(item));
     if (kept.length === commands.items.length) return true;
     commands.items = kept;
-    return kept.length > 0;
+    if (kept.length > 0) return true;
+    // An emptied first entry stays, so the bridge goes back into it and a
+    // later entry Rovo has been skipping does not start running.
+    const name = names[i];
+    return names.indexOf(name) === i && (hookEvents.includes(name) || names.includes(name, i + 1));
   });
 
   for (const name of ROVO_HOOK_EVENTS) {

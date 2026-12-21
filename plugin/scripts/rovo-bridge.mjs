@@ -5,14 +5,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 //#region src/hooks/rovo-bridge.ts
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
-const TOOL_NAME_MAP = {
-	open_files: "read",
-	expand_code_chunks: "read",
-	create_file: "write",
-	find_and_replace_code: "edit",
-	grep: "grep",
-	expand_folder: "glob"
-};
+const TOOL_NAME_MAP = new Map([
+	["open_files", "read"],
+	["expand_code_chunks", "read"],
+	["create_file", "write"],
+	["find_and_replace_code", "edit"],
+	["grep", "grep"],
+	["expand_folder", "glob"]
+]);
 const ARG_KEY_MAP = {
 	folder_path: "path",
 	content_pattern: "pattern"
@@ -62,7 +62,7 @@ function toolCapture(raw, call) {
 		tool_input: normalizeToolArgs(asObject(call["tool_args"]))
 	};
 	if (rawName) {
-		out["tool_name"] = TOOL_NAME_MAP[rawName] ?? rawName;
+		out["tool_name"] = TOOL_NAME_MAP.get(rawName) ?? rawName;
 		out["native_tool_name"] = rawName;
 	}
 	const callId = firstString(call["tool_call_id"]);
@@ -110,6 +110,9 @@ function capturesFor(raw) {
 		default: return [];
 	}
 }
+function asciiJson(value) {
+	return JSON.stringify(value).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
 async function main() {
 	process.stdin.setEncoding("utf8");
 	let input = "";
@@ -123,7 +126,7 @@ async function main() {
 	const event = asObject(raw);
 	if (!event) return;
 	for (const { script, payload } of capturesFor(event)) spawnSync(process.execPath, [join(SCRIPTS_DIR, script)], {
-		input: JSON.stringify(payload),
+		input: asciiJson(payload),
 		stdio: [
 			"pipe",
 			"ignore",

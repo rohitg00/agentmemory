@@ -120,6 +120,13 @@ describe("Rovo bridge payload mapping", () => {
     expect(payloads[3]!["tool_input"]).toMatchObject({ path: "src" });
   });
 
+  it("keeps tool names that match built-in object keys", () => {
+    const raw = envelope("on_tool_start", {
+      tool_calls: ["constructor", "toString", "__proto__"].map((tool_name) => ({ tool_name, tool_args: {} })),
+    });
+    expect(capturesFor(raw).map((c) => c.payload["tool_name"])).toEqual(["constructor", "toString", "__proto__"]);
+  });
+
   it("reads the reply for on_complete from the transcript Rovo passes", () => {
     const transcript_path = writeTranscript([
       { kind: "request", parts: [{ part_kind: "user-prompt", content: "Run the shell command: echo zzprobe" }] },
@@ -192,6 +199,47 @@ describe("mergeRovoEventHooks", () => {
     expect(mergeRovoEventHooks(merged, command)).toBe(merged);
     const complete = eventsOf(merged).find((e) => e.name === "on_complete")!;
     expect(complete.commands).toEqual([{ command: "./mine.sh" }, { command }]);
+  });
+
+  it("keeps the first entry for an event when it held only the old bridge", () => {
+    const text = [
+      "eventHooks:",
+      "  events:",
+      "  - name: on_tool_start",
+      "    commands:",
+      '    - command: node "/old/plugin/scripts/rovo-bridge.mjs"',
+      "  - name: on_tool_start",
+      "    commands:",
+      "    - command: ./never-runs.sh",
+      "",
+    ].join("\n");
+    const toolStart = eventsOf(mergeRovoEventHooks(text, command)).filter((e) => e.name === "on_tool_start");
+    expect(toolStart).toEqual([
+      { name: "on_tool_start", commands: [{ command }] },
+      { name: "on_tool_start", commands: [{ command: "./never-runs.sh" }] },
+    ]);
+  });
+
+  it("removes only commands that run the bridge", () => {
+    const mentions = [
+      'echo "/opt/agentmemory/plugin/scripts/rovo-bridge.mjs"',
+      'node "/opt/agentmemory/plugin/scripts/rovo-bridge.mjs.backup"',
+    ];
+    const text = [
+      "eventHooks:",
+      "  events:",
+      "  - name: on_error",
+      "    commands:",
+      ...mentions.map((m) => `    - command: '${m}'`),
+      "  - name: on_complete",
+      "    commands:",
+      "    - command: node /old/plugin/scripts/rovo-bridge.mjs",
+      "    - command: /usr/local/bin/node '/old two/plugin/scripts/rovo-bridge.mjs'",
+      "",
+    ].join("\n");
+    const events = eventsOf(mergeRovoEventHooks(text, command));
+    expect(events.find((e) => e.name === "on_error")!.commands).toEqual(mentions.map((m) => ({ command: m })));
+    expect(events.find((e) => e.name === "on_complete")!.commands).toEqual([{ command }]);
   });
 
   it("keeps the list style Rovo writes", () => {
@@ -274,6 +322,7 @@ describe("bundled Rovo bridge", () => {
     const posts: Array<{ path: string; body: any }> = [];
     server = createServer(async (req, res) => {
       let raw = "";
+      req.setEncoding("utf8");
       for await (const chunk of req) raw += chunk;
       posts.push({ path: req.url!, body: JSON.parse(raw || "{}") });
       res.setHeader("content-type", "application/json");
@@ -309,7 +358,11 @@ describe("bundled Rovo bridge", () => {
       return (await child).stdout;
     };
 
-    const prompt = { ...captured.on_user_prompt, cwd: root, attributes: { user_prompt: "Run the shell command: echo café" } };
+    // Long enough that the hook the bridge starts reads it in several chunks.
+    // The space shifts the second run by one byte, so whatever the chunk
+    // size, a boundary lands inside an "é" in one of the runs.
+    const promptText = `Run the shell command: echo café ${"é".repeat(40_000)} ${"é".repeat(40_000)} 🙂`;
+    const prompt = { ...captured.on_user_prompt, cwd: root, attributes: { user_prompt: promptText } };
     const promptBytes = Buffer.from(JSON.stringify(prompt));
     const openFiles = envelope("on_tool_start", {
       tool_calls: [{ tool_name: "open_files", tool_args: { file_paths: ["src/a.ts", "src/b.ts"] }, tool_call_id: "t-open" }],
@@ -328,7 +381,7 @@ describe("bundled Rovo bridge", () => {
     const observed = posts.filter((p) => p.path.endsWith("/observe")).map((p) => p.body);
     expect(observed.map((b) => b.hookType)).toEqual(["prompt_submit", "post_tool_use", "post_tool_use", "stop"]);
     expect(observed.every((b) => b.sessionId === SESSION)).toBe(true);
-    expect(observed[0].data.prompt).toBe("Run the shell command: echo café");
+    expect(observed[0].data.prompt).toBe(promptText);
     expect(observed[1].data).toMatchObject({ tool_name: "bash", tool_input: { command: "echo zzprobe" } });
     expect(observed[2].data).toMatchObject({ tool_name: "read", tool_input: { file_paths: ["src/a.ts", "src/b.ts"] } });
     expect(observed[3].data.last_assistant_message).toBe("It printed zzprobe.");
