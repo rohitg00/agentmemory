@@ -14,6 +14,18 @@ const MAX_READ = 2000;
 
 // The VS Code extension of Claude Code puts the open file and the selected text in front of a prompt.
 const EDITOR_NOTE = /<(ide_[a-z_]+)>[\s\S]*?(?:<\/\1>|$)/g;
+// T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, then the prompt in <user_request>.
+// Only an envelope at the very start counts, and what is in the request stays as it is, so a prompt that is about these tags keeps
+// its words.
+const HOST_ENVELOPE_START = /^\s*<(t3_code(?:_orchestration)?_instructions)>/;
+const HOST_REQUEST_START = "<user_request>";
+// The request ends at its last closing tag, with at most T3 Code's own tags behind it.
+const HOST_REQUEST = /^([\s\S]*)<\/user_request>(?:\s*<[\s\S]*)?\s*$/;
+// Behind a later prompt T3 Code puts a note about its runtime, as a section of its own: one line in <runtime_info>, then at most
+// its lines about pull requests, feedback and workspace folders. Quoted inside a line, or with anything else behind it, the
+// note is the person's own words.
+const HOST_NOTE_START = "<runtime_info>In case you're asked: you are running in T3 Code";
+const HOST_NOTE_END = "</runtime_info>";
 const PASTED = /<pasted_content\b[^<>]*(?:>|$)([\s\S]*?)(?:<\/pasted_content\b[^<>]*>|$)/g;
 // "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
 const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d|: source:)[^\][]*\]/gi;
@@ -52,11 +64,56 @@ function fromHarness(text: string): boolean {
   return HARNESS_TEXT.test(text) || UNMARKED_HARNESS_TEXT.test(text);
 }
 
+// What is left of a text behind an optional section, or null when the section never closes. indexOf keeps the scan linear.
+function behindSection(text: string, open: string, close: string): string | null {
+  if (!text.startsWith(open)) return text;
+  const end = text.indexOf(close, open.length);
+  return end === -1 ? null : text.slice(end + close.length).trimStart();
+}
+
+// Whether a text is T3 Code's runtime note and nothing else. Read part by part, so no input makes it slow.
+function isHostNote(text: string): boolean {
+  const end = text.indexOf(HOST_NOTE_END);
+  if (end === -1 || /[\r\n]/.test(text.slice(0, end))) return false;
+  let rest = behindSection(text.slice(end + HOST_NOTE_END.length).trimStart(), "<pull_request_linking>", "</pull_request_linking>");
+  if (rest === null) return false;
+  // The start of T3 Code's two feedback lines. Any other line that names the tool is the person's own.
+  if (/^(?:Use `t3_feedback` only when the user asks|`t3_feedback` reports are wanted and cheap)/.test(rest)) {
+    const lineEnd = rest.search(/[\r\n]/);
+    rest = lineEnd === -1 ? "" : rest.slice(lineEnd).trimStart();
+  }
+  return behindSection(rest, "<workspace_folders>", "</workspace_folders>") === "";
+}
+
+// The request inside T3 Code's envelope, or null when the prompt is not one. The envelope is the instructions and then the
+// request, so instructions with other text behind them are the person's own prompt about that tag. Cut off before the request
+// starts, the envelope holds nothing a person typed.
+function requestIn(prompt: string): string | null {
+  const start = HOST_ENVELOPE_START.exec(prompt);
+  if (!start) return null;
+  const close = `</${start[1]}>`;
+  const end = prompt.indexOf(close, start[0].length);
+  if (end === -1) return "";
+  const behind = prompt.slice(end + close.length).trimStart();
+  if (!behind.startsWith(HOST_REQUEST_START)) return HOST_REQUEST_START.startsWith(behind) ? "" : null;
+  const request = behind.slice(HOST_REQUEST_START.length);
+  return HOST_REQUEST.exec(request)?.[1] ?? request;
+}
+
+// A prompt without what T3 Code put around it.
+function withoutHost(prompt: string): string {
+  const request = requestIn(prompt);
+  if (request !== null) return request;
+  const note = prompt.lastIndexOf(HOST_NOTE_START);
+  const ownSection = note === 0 || prompt[note - 1] === "\n" || prompt[note - 1] === "\r";
+  return ownSection && isHostNote(prompt.slice(note)) ? prompt.slice(0, note) : prompt;
+}
+
 // What the person typed and what they pasted, or null when their agent's harness wrote the whole prompt.
 function readPrompt(prompt: unknown): { own: string; pasted: string } | null {
   if (typeof prompt !== "string") return null;
   // A typed command only counts at the start, so what a tool put around it goes first.
-  const text = prompt.replace(EDITOR_NOTE, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
+  const text = withoutHost(prompt).replace(EDITOR_NOTE, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
   if (!text || fromHarness(text) || PLACEHOLDER.test(text)) return null;
   const pasted: string[] = [];
   const own = text
@@ -161,7 +218,7 @@ function isEarlier(at: string, stored: string | undefined): boolean {
 // Null when it stays as it is.
 // A prompt that is only a paste keeps its tags. Without them the paste would pass for the person's own words and name the session.
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
-  const text = excerpt(readPrompt(prompt)?.own || prompt);
+  const text = excerpt(readPrompt(prompt)?.own || withoutHost(prompt));
   const isTyped = Boolean(promptPreview(prompt));
   const wasTyped = Boolean(promptPreview(firstPrompt));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
