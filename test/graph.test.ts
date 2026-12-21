@@ -6,7 +6,10 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { registerGraphFunction } from "../src/functions/graph.js";
+import {
+  batchGraphExtractionObservations,
+  registerGraphFunction,
+} from "../src/functions/graph.js";
 import { pinGraphState } from "../src/state/graph-generation.js";
 import type {
   CompressedObservation,
@@ -199,6 +202,62 @@ describe("Graph Functions", () => {
     expect(result.nodesByType.file).toBe(1);
     expect(result.nodesByType.function).toBe(1);
     expect(result.edgesByType.uses).toBe(1);
+  });
+
+  it("graph-extract batches a long session instead of one unbounded LLM prompt", async () => {
+    const observations = Array.from({ length: 60 }, (_, i) => ({
+      ...testObs,
+      id: `obs_${i}`,
+      title: `Edit file ${i}`,
+      narrative: "x".repeat(2_000),
+    }));
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations,
+    })) as { success: boolean; llm: boolean; llmBatches: number };
+
+    expect(result.success).toBe(true);
+    expect(result.llm).toBe(true);
+    expect(result.llmBatches).toBeGreaterThan(1);
+    expect(mockProvider.compress.mock.calls.length).toBe(result.llmBatches);
+    for (const [, prompt] of mockProvider.compress.mock.calls) {
+      expect(Buffer.byteLength(prompt as string, "utf8")).toBeLessThan(
+        32 * 1024,
+      );
+    }
+  });
+
+  it("graph-extract reports llmFailed instead of plain success when the LLM call fails", async () => {
+    mockProvider.compress.mockRejectedValueOnce(
+      new Error("context length exceeded"),
+    );
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations: [{ ...testObs, concepts: ["auth"], files: ["src/a.ts"] }],
+    })) as { success: boolean; llm: boolean; llmFailed?: string };
+
+    // Heuristic nodes still persist, but the verdict is explicit.
+    expect(result.success).toBe(true);
+    expect(result.llm).toBe(false);
+    expect(result.llmFailed).toContain("context length exceeded");
+  });
+
+  it("batchGraphExtractionObservations caps count and bytes and truncates one oversized narrative", () => {
+    const make = (narrative: string) => ({
+      title: "t",
+      narrative,
+      concepts: [] as string[],
+      files: [] as string[],
+      type: "file_edit",
+    });
+    expect(
+      batchGraphExtractionObservations(
+        Array.from({ length: 60 }, () => make("small")),
+      ).map((b) => b.length),
+    ).toEqual([25, 25, 10]);
+    const oversized = batchGraphExtractionObservations([
+      make("y".repeat(100_000)),
+    ]);
+    expect(oversized).toHaveLength(1);
+    expect(oversized[0][0].narrative.length).toBeLessThan(25 * 1024);
   });
 
   it("graph-extract returns error for empty observations", async () => {

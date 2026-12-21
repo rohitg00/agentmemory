@@ -24,6 +24,67 @@ import { logger } from "../logger.js";
 import { scrubRecord } from "./privacy.js";
 const DEFAULT_GRAPH_QUERY_LIMIT = 500;
 
+// One LLM extraction call must stay bounded no matter how long the
+// session was: cap each batch by observation count (matching the
+// api::graph-build default) and by prompt bytes, then run batches
+// sequentially so no observation is silently dropped.
+export const GRAPH_EXTRACT_MAX_OBSERVATIONS_PER_BATCH = 25;
+export const GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH = 24 * 1024;
+
+type GraphPromptObservation = {
+  title: string;
+  narrative: string;
+  concepts: string[];
+  files: string[];
+  type: string;
+};
+
+function graphPromptObservationBytes(o: GraphPromptObservation): number {
+  return Buffer.byteLength(
+    [o.type, o.title, o.narrative, ...o.concepts, ...o.files].join("\n"),
+    "utf8",
+  );
+}
+
+export function batchGraphExtractionObservations(
+  observations: GraphPromptObservation[],
+): GraphPromptObservation[][] {
+  const batches: GraphPromptObservation[][] = [];
+  let batch: GraphPromptObservation[] = [];
+  let bytes = 0;
+  for (const observation of observations) {
+    let item = observation;
+    let itemBytes = graphPromptObservationBytes(item);
+    if (itemBytes > GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH) {
+      // A single oversized observation still gets one bounded call:
+      // truncate only the prompt copy of its narrative.
+      const overflow =
+        itemBytes - GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH;
+      item = {
+        ...observation,
+        narrative: observation.narrative.slice(
+          0,
+          Math.max(0, observation.narrative.length - overflow),
+        ),
+      };
+      itemBytes = graphPromptObservationBytes(item);
+    }
+    if (
+      batch.length > 0 &&
+      (batch.length >= GRAPH_EXTRACT_MAX_OBSERVATIONS_PER_BATCH ||
+        bytes + itemBytes > GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH)
+    ) {
+      batches.push(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(item);
+    bytes += itemBytes;
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
+
 const SNAPSHOT_TOP_NODES = DEFAULT_GRAPH_QUERY_LIMIT;
 const SNAPSHOT_KEY = "current";
 
@@ -739,8 +800,9 @@ export function registerGraphFunction(
       const llmEnabled =
         isGraphExtractionEnabled() && !provider.name.includes("noop");
       let llmError: string | undefined;
+      let llmBatches = 0;
       if (llmEnabled) {
-        const prompt = buildGraphExtractionPrompt(
+        const batches = batchGraphExtractionObservations(
           data.observations.map((o) => ({
             title: o.title,
             narrative: o.narrative,
@@ -749,24 +811,36 @@ export function registerGraphFunction(
             type: o.type,
           })),
         );
-        try {
-          const response = await provider.compress(
-            GRAPH_EXTRACTION_SYSTEM,
-            prompt,
-          );
-          const parsed = parseGraphXml(response, obsIds);
-          nodes = nodes.concat(parsed.nodes);
-          edges = edges.concat(parsed.edges);
-        } catch (err) {
-          llmError = err instanceof Error ? err.message : String(err);
-          logger.error("LLM graph extraction failed", { error: llmError });
+        llmBatches = batches.length;
+        for (const batch of batches) {
+          try {
+            const response = await provider.compress(
+              GRAPH_EXTRACTION_SYSTEM,
+              buildGraphExtractionPrompt(batch),
+            );
+            const parsed = parseGraphXml(response, obsIds);
+            nodes = nodes.concat(parsed.nodes);
+            edges = edges.concat(parsed.edges);
+          } catch (err) {
+            // Keep going: later batches may succeed, and the caller
+            // is told the LLM pass was not fully successful below.
+            llmError ??= err instanceof Error ? err.message : String(err);
+            logger.error("LLM graph extraction failed", {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
         }
       }
+      const llmVerdict = {
+        llm: llmEnabled && !llmError,
+        ...(llmError ? { llmFailed: llmError } : {}),
+        llmBatches,
+      };
 
       if (nodes.length === 0 && edges.length === 0) {
         return llmError
-          ? { success: false, error: llmError }
-          : { success: true, nodesAdded: 0, edgesAdded: 0 };
+          ? { success: false, error: llmError, ...llmVerdict }
+          : { success: true, nodesAdded: 0, edgesAdded: 0, ...llmVerdict };
       }
 
       try {
@@ -792,6 +866,7 @@ export function registerGraphFunction(
           success: true,
           nodesAdded: nodes.length,
           edgesAdded: edges.length,
+          ...llmVerdict,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
