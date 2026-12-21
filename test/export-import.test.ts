@@ -15,6 +15,9 @@ import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { getSearchIndex } from "../src/functions/search.js";
 import { recordAccess } from "../src/functions/access-tracker.js";
+import { registerTimelineFunction } from "../src/functions/timeline.js";
+import { registerContextFunction } from "../src/functions/context.js";
+import { registerFileIndexFunction } from "../src/functions/file-index.js";
 import { VectorIndex } from "../src/state/vector-index.js";
 import * as search from "../src/functions/search.js";
 import type {
@@ -503,6 +506,43 @@ describe("Export/Import Functions", () => {
       expect(await kv.get(KV.accessLog, id)).toBeNull();
     }
     expect(await kv.get(KV.memories, id)).toBeNull();
+  });
+
+  it.each([false, true])("withholds Timeline access until the observation owns its log (archive history: %s)", async archived => {
+    registerTimelineFunction(sdk as never, kv as never);
+    registerContextFunction(sdk as never, kv as never, 4000);
+    registerFileIndexFunction(sdk as never, kv as never);
+    const context = () => sdk.trigger("mem::context", { sessionId: "reader", project: testSession.project });
+    const files = () => sdk.trigger("mem::file-context", { sessionId: "reader", files: testObs.files });
+    const id = testMemory.id;
+    const read = (anchor: string) => sdk.trigger("mem::timeline", { anchor, before: 0, after: 0 });
+    const write = kv.set;
+    const fault = vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.graphControl && key === "generation") {
+        expect(await kv.get(KV.observations(testSession.id), id)).toBeTruthy();
+        expect.soft((await read(testObs.timestamp)).entries).toEqual([]);
+        expect.soft(await read("Edit auth")).toMatchObject({ entries: [], reason: "no_match" });
+        expect((await context()).context).not.toContain(testObs.title);
+        expect((await files()).context).not.toContain(testObs.title);
+        await withKeyedLock(`mem:access:${id}`, async () => {});
+        expect.soft(await kv.get(KV.accessLog, id)).toEqual(testAccessLog);
+      }
+      return write(scope, key, value);
+    });
+    const history = { ...testAccessLog, count: 9 };
+    const exportData = { version: VERSION, exportedAt: testMemory.createdAt, sessions: [testSession],
+      observations: { [testSession.id]: [{ ...testObs, id }] }, memories: [], summaries: [],
+      accessLogs: archived ? [history] : [] };
+    try {
+      expect(await sdk.trigger("mem::import", { strategy: "replace", exportData })).toMatchObject({ success: true });
+    } finally {
+      fault.mockRestore();
+    }
+    expect((await read("Edit auth")).entries).toMatchObject([{ observation: { id } }]);
+    await withKeyedLock(`mem:access:${id}`, async () => {});
+    expect(await kv.get(KV.accessLog, id)).toMatchObject({ count: archived ? 10 : 1 });
+    expect((await context()).context).toContain(testObs.title);
+    expect((await files()).context).toContain(testObs.title);
   });
 
   it("preserves both retained memory indexes through repeated publication failures", async () => {
