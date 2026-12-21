@@ -105,6 +105,21 @@ describe("connect: T3 Code", () => {
     if (process.platform !== "win32") expect(statSync(backup ?? "").mode & 0o777).toBe(0o600);
   });
 
+  it("gives each backup a file of its own when two are taken at the same moment", async () => {
+    write({ mcpGatewayEnabled: true });
+    vi.useFakeTimers({ now: new Date("2026-12-21T12:00:00.000Z") });
+    try {
+      const { backupFile } = await import("../src/cli/connect/util.js");
+      const first = backupFile(settings, "t3code");
+      const second = backupFile(settings, "t3code");
+      expect(second).not.toBe(first);
+      expect(readdirSync(join(home, ".agentmemory", "backups")).sort()).toEqual(["t3code-2026-12-21T12-00-00-000Z-1.json", "t3code-2026-12-21T12-00-00-000Z.json"]);
+      if (process.platform !== "win32") expect(statSync(second).mode & 0o777).toBe(0o600);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ["with a leading ~ read as the home directory", "~/work/t3-home"],
     ["trimmed the way T3 Code trims it", "  ~/work/t3-home \t"],

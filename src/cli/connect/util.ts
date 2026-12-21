@@ -7,7 +7,6 @@ import {
   realpathSync,
   statSync,
   writeFileSync,
-  copyFileSync,
   renameSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -114,12 +113,20 @@ export function backupFile(
   ext = "json",
 ): string {
   ensureBackupsDir();
-  const stamp = timestampSlug();
-  const target = join(backupsDir(), `${agent}-${stamp}.${ext}`);
-  copyFileSync(sourcePath, target);
-  // Settings can hold tokens, and their own folder may be what kept other accounts out. The copy is for its owner only.
-  chmodSync(target, 0o600);
-  return target;
+  const content = readFileSync(sourcePath);
+  const stem = join(backupsDir(), `${agent}-${timestampSlug()}`);
+  // Settings can hold tokens, and their own folder may be what kept other accounts out, so the copy is created for its
+  // owner only, never opened up first. It is created only when the name is free: two runs in one millisecond each get
+  // their own file, and neither can remove the other's.
+  for (let n = 0; ; n++) {
+    const target = `${stem}${n === 0 ? "" : `-${n}`}.${ext}`;
+    try {
+      writeFileSync(target, content, { mode: 0o600, flag: "wx" });
+      return target;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+  }
 }
 
 function stripJsonComments(text: string): string {
