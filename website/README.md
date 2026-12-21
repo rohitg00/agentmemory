@@ -162,6 +162,20 @@ against a deployment.
 Import the repository into Vercel and set **Root Directory** to `website/`, or
 run `npx vercel` from this directory. No environment variables are required.
 
+Two optional variables connect the site to Google. Set them for the Production
+environment only, so previews and forks send no data.
+
+- `NEXT_PUBLIC_GA_MEASUREMENT_ID` is the Google Analytics 4 measurement ID, such
+  as `G-XXXXXXXXXX`. When it is set, every page loads the Google tag and the
+  privacy page gains a section about the website.
+- `GOOGLE_SITE_VERIFICATION` is the `content` value of the HTML tag that Google
+  Search Console offers for a URL-prefix property. A Domain property verified by
+  DNS needs no variable.
+
+Both are read at build time, so redeploy after changing them. Submit
+`/sitemap.xml` in Search Console. The `/docs` pages are served by Mintlify and
+take their own measurement ID in the Mintlify settings.
+
 ## Third-party assets
 
 The ChatGPT, Claude, Perplexity and Gemini marks in `components/site/AiLogos.tsx` come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (`@lobehub/icons-static-svg` 1.107.0), MIT License, Copyright (c) 2023 LobeHub. The marks are trademarks of their owners and are used only to link to each assistant.

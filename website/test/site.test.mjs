@@ -1216,6 +1216,14 @@ describe("trust pages", () => {
     }
   });
 
+  test("the privacy page describes Google Analytics exactly when the site loads it", async () => {
+    const [home, privacy] = await Promise.all(["/", "/privacy"].map((path) => accept(path, "text/html").then((r) => r.text())));
+    const loaded = home.includes("googletagmanager.com/gtag/js");
+    assert.equal(privacy.includes("googletagmanager.com/gtag/js"), loaded, "every page shares the root layout");
+    const main = text(privacy.slice(privacy.indexOf("<main"), privacy.indexOf("</main>")));
+    assert.equal(/\bGoogle Analytics\b/.test(main), loaded);
+  });
+
   for (const path of ["/about", "/contact"]) {
     test(`${path} has substantial content and links to the official channels`, async () => {
       const html = await accept(path, "text/html").then((r) => r.text());
