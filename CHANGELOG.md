@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `agentmemory connect t3code` adds agentmemory to the MCP servers that T3 Code gives the agents it runs: Claude, Codex, Grok Build, OpenCode and ACP agents. It follows `T3CODE_HOME`, keeps every other setting, and recognizes its entry after T3 Code saves it in its own format. A server you switched off or set up yourself stays unchanged unless you pass `--force`. Each agent keeps its own connection for automatic capture.
+
+### Fixed
+
+- A session started from T3 Code is named after the request you typed. The instructions T3 Code puts in front of a prompt no longer become the session's name or first prompt.
+
 ## [0.9.39] — 2026-12-20
 
 ### Upgrade notes

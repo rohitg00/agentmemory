@@ -25,6 +25,7 @@ import { adapter as pi } from "./pi.js";
 import { adapter as qwen } from "./qwen.js";
 import { adapter as rex } from "./rex.js";
 import { adapter as rovoCli } from "./rovo-cli.js";
+import { adapter as t3code } from "./t3code.js";
 import { adapter as warp } from "./warp.js";
 import { adapter as zed } from "./zed.js";
 
@@ -53,6 +54,7 @@ export const ADAPTERS: readonly ConnectAdapter[] = [
   omp,
   openhuman,
   rex,
+  t3code,
 ];
 
 export function resolveAdapter(name: string): ConnectAdapter | null {
