@@ -6,6 +6,12 @@ import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
+// Match the two independent lower bounds used by temporal-query asOf.
+export function temporalStart(edge: Pick<GraphEdge, "createdAt" | "tcommit" | "tvalid">): string {
+  const commit = edge.tcommit || edge.createdAt;
+  return edge.tvalid && Date.parse(edge.tvalid) > Date.parse(commit) ? edge.tvalid : commit;
+}
+
 export interface GraphIngestionOptions {
   mode?: "merge" | "skip" | "lww";
   replace?: boolean;
@@ -178,10 +184,9 @@ export async function persistGraphRecords(
             const prior = old as GraphEdge;
             const current = await otherCurrentEdge(prior);
             if (current) {
-              // Temporal queries use commit time. Bridge the discarded version
-              // only to a later edge, keeping explicit validity ends intact.
-              const start = current.tcommit || current.createdAt;
-              if (!(Date.parse(start) > Date.parse(prior.tcommit || prior.createdAt))) {
+              // Bridge only to a later edge, keeping explicit validity ends intact.
+              const start = temporalStart(current);
+              if (!(Date.parse(current.tcommit || current.createdAt) > Date.parse(prior.tcommit || prior.createdAt))) {
                 result.edgesSkipped++;
                 continue;
               }
