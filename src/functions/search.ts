@@ -161,9 +161,11 @@ export async function rankMemoryIds(
   return { ids, mode: semantic.length > 0 ? "hybrid" : "keyword" }
 }
 
-export function vectorIndexRemove(id: string): void {
+export function vectorIndexRemove(id: string, sessionId?: string): void {
+  const entry = vectorIndex?.get(id);
+  if (entry && sessionId !== undefined && entry.sessionId !== sessionId) return;
   getSearchIndex().invalidateRevision(id);
-  if (!vectorIndex?.has(id)) indexPersistence?.removeWhileDisabled?.(id);
+  if (!entry) indexPersistence?.removeWhileDisabled?.(id, sessionId);
   vectorIndex?.remove(id);
 }
 
@@ -174,7 +176,7 @@ export function vectorIndexRemove(id: string): void {
 // until then so unit tests that exercise the delete paths in
 // isolation don't need to wire persistence.
 type IndexPersistenceHook = {
-  removeWhileDisabled?: (id: string) => void;
+  removeWhileDisabled?: (id: string, sessionId?: string) => void;
   scheduleSave: () => void;
   save: () => Promise<void>;
   status?: () => IndexPersistenceStatus;
@@ -728,23 +730,34 @@ async function runKeywordRebuild(
     return { documents, vectorJobs, fullBackfillPending, historicalVectorGaps }
   }
   const failedSessions: string[] = []
+  const publish = (rows: CompressedObservation[]) => {
+    for (const obs of rows) {
+      if (!obs.title || !obs.narrative) continue
+      idx.add(obs)
+      if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
+      consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
+      documents++
+    }
+  }
   for (let batch = 0; batch < sessions.length; batch += 10) {
     const chunk = sessions.slice(batch, batch + 10)
     // A stale add would invalidate a concurrent import's indexing revision.
     // Keep the guard through the entire batch wait, then publish synchronously.
     const results = await readKeywordBatch(kv, chunk.map(s => s.id))
-    for (const { id, rows } of finishKeywordBatch(results)) {
-      if (!rows) {
-        failedSessions.push(id)
-        continue
-      }
-      for (const obs of rows) {
-        if (!obs.title || !obs.narrative) continue
-        idx.add(obs)
-        if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
-        consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
-        documents++
-      }
+    const busy: string[] = []
+    for (const { id, rows, invalidated } of finishKeywordBatch(results)) {
+      if (rows) publish(rows)
+      else if (backfillEligible && invalidated) busy.push(id)
+      else failedSessions.push(id)
+    }
+    // Keyword-only retries cannot recover a discarded startup vector plan.
+    // Re-read just the contended sessions under their own lock before returning.
+    for (const id of busy) {
+      await withReentrantKeyedLock(`obs:${id}`, async () => {
+        const rows = await kv.list<CompressedObservation>(KV.observations(id)).catch(() => null)
+        if (rows) publish(rows)
+        else failedSessions.push(id)
+      })
     }
   }
   if (failedSessions.length > 0) {
@@ -872,7 +885,10 @@ async function readKeywordBatch(kv: StateKV, ids: string[], pageSize?: number) {
 }
 
 function finishKeywordBatch(results: Awaited<ReturnType<typeof readKeywordBatch>>) {
-  return results.map(({ id, rows, finish }) => ({ id, rows: finish() ? rows : null }))
+  return results.map(({ id, rows, finish }) => {
+    const current = finish()
+    return { id, rows: current ? rows : null, invalidated: !current && rows !== null }
+  })
 }
 
 async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<void> {

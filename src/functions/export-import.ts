@@ -492,6 +492,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         onWrite?: () => void | Promise<void>,
         source: unknown = row,
         observationSession?: string,
+        replacementRow?: () => CompressedObservation | undefined,
       ) => {
         const { id } = row;
         const existing = strategy === "skip" ? await kv.get(scope, id) : null;
@@ -500,13 +501,19 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           // A previous replacement may have written this observation before
           // retiring the memory that owns its search key. Retry only an exact
           // match, without treating it as another observation write.
-          if (observationSession && stableStringify(existing) === stableStringify(row)) {
+          const matches = () => {
+            const stored = stableStringify(existing);
+            if (stored === stableStringify(row)) return true;
+            const replacement = replacementRow?.();
+            return replacement && stored === stableStringify(replacement);
+          };
+          if (observationSession && matches()) {
             await withKeyedLock(`mem:memory:${id}`, async () => {
               const index = getSearchIndex();
               const blocked = await kv.get(KV.memories, id);
               if (!blocked && index.has(id)) return;
               indexObs.get(id)?.revision?.release();
-              indexObs.set(id, { row: row as CompressedObservation,
+              indexObs.set(id, { row: existing as CompressedObservation,
                 revision: blocked ? undefined : index.watchRevision(id) });
             });
           }
@@ -619,12 +626,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         } catch (error) {
           return { success: false, error: error instanceof Error ? error.message : String(error) };
         }
+        const importedRows = (sessionId: string) => importData.observations[sessionId]!.map((row) => ({
+          ...row, sessionId, origin: importOrigin(row.origin, row.timestamp),
+        }));
         const plannedObservations = new Map<string, CompressedObservation[]>();
-        for (const [sessionId, observations] of Object.entries(importData.observations)) {
+        for (const sessionId of Object.keys(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
-          const planned = budgetImportedObservationSources(observations.map((row) => ({
-            ...row, sessionId, origin: importOrigin(row.origin, row.timestamp),
-          })), existing, strategy);
+          const planned = budgetImportedObservationSources(importedRows(sessionId), existing, strategy);
           if (!planned.success) return planned;
           plannedObservations.set(sessionId, planned.observations);
           stats.sourceTruncated += planned.sourceTruncated;
@@ -777,6 +785,14 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
 
         for (const [sessionId, obs] of plannedObservations) {
+          // Skip excludes existing rows from its source budget. Reconstruct
+          // the original replacement plan once, only on a source mismatch.
+          let replacement: ReturnType<typeof budgetImportedObservationSources> | undefined;
+          const archive = importData.observations[sessionId]!;
+          const replacementAt = (index: number) => {
+            replacement ??= budgetImportedObservationSources(importedRows(sessionId), [], "replace");
+            return replacement.success ? replacement.observations[index] : undefined;
+          };
           await runChunked(obs, (o, index) =>
             restoreTarget(KV.observations(sessionId), o, async () => {
               await indexObservationSession(kv, o.id, sessionId).catch(() => {});
@@ -786,7 +802,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               indexObs.get(o.id)?.revision?.release();
               indexObs.set(o.id, { row: o,
                 revision: retainedHistory.has(o.id) ? undefined : getSearchIndex().watchRevision(o.id) });
-            }, importData.observations[sessionId]![index], sessionId),
+            }, archive[index], sessionId, o.source ? () => replacementAt(index) : undefined),
           );
           if (journal) {
             await journal.complete(sessionId, obs);

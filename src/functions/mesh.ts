@@ -246,8 +246,13 @@ export function registerMeshFunction(
 
           const batch = meshBatch();
           const syncStartedAt = new Date().toISOString();
+          // Seed both directions once, before lastSyncAt can change. A one-way
+          // success must not skip the opposite direction's deferred rows.
+          const checkpoints = peer.syncCheckpoints ?? { push: peer.lastSyncAt, pull: peer.lastSyncAt };
+          const withinShared = scopes.every(scope => peer.sharedScopes.includes(scope));
+          const coversShared = peer.sharedScopes.every(scope => scopes.includes(scope));
           if (direction === "push" || direction === "both") {
-            const pushData = await collectSyncData(kv, scopes, peer.lastSyncAt, peer.syncFilter);
+            const pushData = await collectSyncData(kv, scopes, withinShared ? checkpoints.push : undefined, peer.syncFilter);
             try {
               const response = await fetch(`${peer.url}/agentmemory/mesh/receive`, {
                 method: "POST",
@@ -274,13 +279,14 @@ export function registerMeshFunction(
 
           if (direction === "pull" || direction === "both") {
             try {
+              const since = withinShared ? checkpoints.pull ?? "" : "";
               let cursor: string | undefined;
               let pulled = 0;
               let failed = false;
               let pages = 0;
               for (;;) {
                 const response = await fetch(
-                  `${peer.url}/agentmemory/mesh/export?since=${peer.lastSyncAt || ""}&limit=${MESH_PULL_PAGE_LIMIT}${peer.syncFilter?.project ? `&project=${encodeURIComponent(peer.syncFilter.project)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+                  `${peer.url}/agentmemory/mesh/export?since=${since}&limit=${MESH_PULL_PAGE_LIMIT}${peer.syncFilter?.project ? `&project=${encodeURIComponent(peer.syncFilter.project)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
                   {
                     headers: {
                       Authorization: `Bearer ${meshAuthToken}`,
@@ -324,6 +330,10 @@ export function registerMeshFunction(
           // Transport can succeed while quarantined graph data still needs replay.
           if (batch.retry) result.retry = true;
           if (result.errors.length === 0 && !batch.retry) {
+            // A subset cannot acknowledge rows in omitted scopes.
+            if (coversShared && (direction === "push" || direction === "both")) checkpoints.push = syncStartedAt;
+            if (coversShared && (direction === "pull" || direction === "both")) checkpoints.pull = syncStartedAt;
+            peer.syncCheckpoints = checkpoints;
             peer.lastSyncAt = syncStartedAt;
           }
         } catch (err) {

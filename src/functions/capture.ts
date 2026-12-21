@@ -195,23 +195,29 @@ export interface CaptureController {
   stop(): void;
 }
 
+// Replay must be able to invalidate receipts before capture handlers accept requests.
+export function prepareCaptureVectors(kv: StateKV, secret?: string, durableAfterMs = serverDurableAfterMs()) {
+  const dir = process.env.AGENTMEMORY_DATA_DIR;
+  const vectors = dir && secret ? getVectorIndex() : null;
+  if (dir && secret) {
+    const provider = vectors && kv.backend === "file" && spoolPolicy().enabled ? getEmbeddingProvider() : null;
+    const receipts = CaptureVectors.open(dir, secret, provider, durableAfterMs);
+    if (vectors) vectors.captureVectors = receipts;
+  }
+  return { vectors, durableAfterMs };
+}
+
 export function registerCaptureFunctions(
   sdk: IIIClient,
   kv: StateKV,
-  options: { restPort?: number; durableAfterMs?: number; secret?: string } = {},
+  options: { restPort?: number; durableAfterMs?: number; secret?: string; prepared?: ReturnType<typeof prepareCaptureVectors> } = {},
 ): CaptureController {
   const policy = capturePolicy();
+  const { vectors, durableAfterMs } = options.prepared ?? prepareCaptureVectors(kv, options.secret, options.durableAfterMs);
   const mark: SentMark = {
     bootId: randomBytes(12).toString("hex"),
-    durableAfterMs: options.durableAfterMs ?? serverDurableAfterMs(),
+    durableAfterMs,
   };
-  const dir = process.env.AGENTMEMORY_DATA_DIR;
-  const vectors = dir && options.secret ? getVectorIndex() : null;
-  if (dir && options.secret) {
-    const provider = vectors && kv.backend === "file" && spoolPolicy().enabled ? getEmbeddingProvider() : null;
-    const receipts = CaptureVectors.open(dir, options.secret, provider, mark.durableAfterMs);
-    if (vectors) vectors.captureVectors = receipts;
-  }
   const counters: CaptureStatus["sinceStart"] = {
     accepted: 0,
     completed: 0,

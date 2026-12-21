@@ -331,7 +331,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         }
         deletedObservationIds.push(obsId);
         getSearchIndex().remove(obsId);
-        vectorIndexRemove(obsId);
+        vectorIndexRemove(obsId, sessionId);
         indexCleaned = true;
         await unindexObservationSession(kv, obsId).catch(() => {});
         await cleanup(obsId, async () => {
@@ -485,9 +485,15 @@ export function observationVersion(row: unknown) {
   return createHash("sha256").update(stableStringify(content)).digest("hex");
 }
 
+// Lock order: observation buckets, then intent creation, then graph:persist.
+// Snapshot publication can exclude new intents without blocking graph resets.
+export function withForgetBarrier<T>(run: () => Promise<T>): Promise<T> {
+  return withKeyedLock("forget:prepare", run);
+}
+
 // Graph IDs are global. Refuse ambiguous deletes before touching either session.
 async function prepareSelectiveForget(kv: StateKV, sessionId: string, ids: string[], notFound: string[]) {
-  return withKeyedLock("graph:persist", async () => {
+  return withForgetBarrier(() => withKeyedLock("graph:persist", async () => {
     const versions: Record<string, string> = Object.create(null);
     const found: string[] = [];
     for (const id of ids) {
@@ -510,7 +516,7 @@ async function prepareSelectiveForget(kv: StateKV, sessionId: string, ids: strin
     await storeIntent(kv, { sessionId, ids: found, versions });
     pendingGraphCleanup.add(sessionId);
     return found;
-  });
+  }));
 }
 
 // restore:ownership permits one replacement at a time. Read the durable
@@ -646,7 +652,7 @@ export async function finishSelectiveForget(
       // Boot replays vector storage before rebuilding keyword search. The
       // absence of a keyword entry is not evidence that a vector is gone.
       if (index.layerOf(id) === undefined && !(await kv.get(KV.memories, id)) &&
-          (!vectors || vectors.get(id)?.sessionId === sessionId)) vectorIndexRemove(id);
+          (!vectors || vectors.get(id)?.sessionId === sessionId)) vectorIndexRemove(id, sessionId);
       if (owner === sessionId) await unindexObservationSession(kv, id);
     }
     // save() records failures instead of throwing. Retain the durable intent

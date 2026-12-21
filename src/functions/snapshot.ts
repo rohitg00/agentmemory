@@ -1,5 +1,5 @@
 import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners, withRestoreOwnership } from "./graph.js";
-import { finishSelectiveForget, observationVersion } from "./remember.js";
+import { finishSelectiveForget, observationVersion, withForgetBarrier } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import { execFile } from "node:child_process";
@@ -223,35 +223,35 @@ export function registerSnapshotFunction(
         for (const { id } of archive.sessions ?? []) {
           if (!plannedWrites.has(id)) plannedWrites.set(id, []);
         }
-        if (hasGraph || plannedWrites.size) {
-          // Check existing quarantine before overwriting any destination rows.
-          // Recheck at publication because new forgets can start during restore.
-          await withKeyedLock("graph:persist", async () => {
-            const journal = new Map<string, PendingForget>();
-            for (const intent of await collectAll<PendingForget>(kv, KV.pendingForget)) {
-              const { sessionId } = intent;
-              journal.set(sessionId, intent);
-              const rows = plannedWrites.get(sessionId);
-              if (rows) checkPendingRows(intent, rows);
-            }
-            if (hasGraph) await filterGraphSources(
-              kv, [...(archive.graphNodes ?? [])], [...(archive.graphEdges ?? [])], undefined, undefined, [],
-              { allowEmpty: true, retryOnPending: true, plannedWrites, journal },
-            );
-          });
-        }
+        const preview = () => withKeyedLock("graph:persist", async () => {
+          const journal = new Map<string, PendingForget>();
+          for (const intent of await collectAll<PendingForget>(kv, KV.pendingForget)) {
+            const { sessionId } = intent;
+            journal.set(sessionId, intent);
+            const rows = plannedWrites.get(sessionId);
+            if (rows) checkPendingRows(intent, rows);
+          }
+          if (hasGraph) await filterGraphSources(
+            kv, [...(archive.graphNodes ?? [])], [...(archive.graphEdges ?? [])], undefined, undefined, [],
+            { allowEmpty: true, retryOnPending: true, plannedWrites, journal },
+          );
+        });
+        if (hasGraph || plannedWrites.size) await preview();
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         let restoreError: unknown;
         try {
-          // A forget can queue during preview. Check every bucket again before
-          // any restore writes, then keep the locks through observation writes.
-          // Release them before retryPendingForget acquires observation locks.
           const sessionKeys = [...plannedWrites.keys()].map(id => `obs:${id}`);
-          await withKeyedLocks(sessionKeys, async () => {
-            for (const [sessionId, observations] of plannedWrites) {
-              const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
-              if (intent) checkPendingRows(intent, observations);
+          const writeSnapshot = async () => {
+            // A queued forget outside the archive can block a source or merge
+            // target. Recheck under the barrier before the first overwrite.
+            if (hasGraph) {
+              await preview();
+            } else {
+              for (const [sessionId, observations] of plannedWrites) {
+                const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
+                if (intent) checkPendingRows(intent, observations);
+              }
             }
             if (archive.sessions) {
               for (const session of archive.sessions) {
@@ -295,8 +295,7 @@ export function registerSnapshotFunction(
                 }
               }
             }
-          });
-          if (hasGraph) {
+            if (!hasGraph) return;
             await retryPendingForget(kv);
             await withKeyedLock("graph:persist", async () => {
               const nodes = archive.graphNodes ?? [];
@@ -307,7 +306,8 @@ export function registerSnapshotFunction(
               });
               await persistGraphRecords(kv, nodes, edges, { mode: "merge" });
             });
-          }
+          };
+          await withKeyedLocks(sessionKeys, () => hasGraph ? withForgetBarrier(writeSnapshot) : writeSnapshot());
           for (const log of archive.accessLogs ?? []) {
             await kv.set(KV.accessLog, log.memoryId, log);
           }
