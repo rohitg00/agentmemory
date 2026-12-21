@@ -123,7 +123,13 @@ describe("OpenRouter incomplete completion retry", () => {
   });
 
   it("returns the first partial answer when the retry request fails", async () => {
-    respond(cutMidAnswer, new Response("upstream down", { status: 500 }));
+    // 500 is retried at the fetch layer (#2035), so queue all three attempts.
+    respond(
+      cutMidAnswer,
+      new Response("upstream down", { status: 500 }),
+      new Response("upstream down", { status: 500 }),
+      new Response("upstream down", { status: 500 }),
+    );
     const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
     expect(await provider.compress("s", "u")).toBe("<facts>partial");
   });
@@ -197,11 +203,25 @@ describe("OpenRouter incomplete completion retry", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it.each([400, 401, 500])("does not add a completion retry on HTTP %s", async (status) => {
+  it.each([400, 401])("does not add a completion retry on HTTP %s", async (status) => {
     const fetch = respond(new Response("upstream failure", { status }));
     const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
     await expect(provider.compress("s", "u")).rejects.toThrow(String(status));
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not add a completion retry on HTTP 500 beyond the fetch-layer retries", async () => {
+    // 500 is a transient status retried inside fetchWithTimeout (#2035):
+    // initial attempt + two bounded retries, then the error surfaces with
+    // no extra completion retry on top.
+    const fetch = respond(
+      new Response("upstream failure", { status: 500 }),
+      new Response("upstream failure", { status: 500 }),
+      new Response("upstream failure", { status: 500 }),
+    );
+    const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
+    await expect(provider.compress("s", "u")).rejects.toThrow("500");
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it.each(["false", "0"])(

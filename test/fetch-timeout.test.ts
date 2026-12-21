@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { fetchWithTimeout } from "../src/providers/_fetch.js";
+import {
+  fetchWithTimeout,
+  withLlmDeadline,
+} from "../src/providers/_fetch.js";
+import { FallbackChainProvider } from "../src/providers/fallback-chain.js";
+import type { MemoryProvider } from "../src/types.js";
 import { MinimaxProvider } from "../src/providers/minimax.js";
 import { OpenRouterProvider } from "../src/providers/openrouter.js";
 import { OpenAIProvider } from "../src/providers/openai.js";
@@ -177,6 +182,115 @@ describe("fetchWithTimeout bounded retry (total deadline)", () => {
       expect(q.calls()).toBe(2);
     },
   );
+
+  // 1c. Gateway retries must not starve a pending fallback (#2042 review):
+  //     a late 504 followed by a stalled retry used to hold the fallback
+  //     chain until the caller deadline, so the healthy fallback never ran.
+  //     The retry now aborts at a cutoff that reserves half the remaining
+  //     caller time, and the fallback finishes inside the deadline.
+  it("cuts a stalled retry off so the fallback finishes within the caller deadline", async () => {
+    // Drive AbortSignal.timeout from the fake clock, as in test 0.
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(
+        () => controller.abort(new DOMException("Timed out", "TimeoutError")),
+        ms,
+      );
+      return controller.signal;
+    });
+    let primaryCalls = 0;
+    const primaryFetch = ((_url: string, init?: RequestInit) => {
+      primaryCalls++;
+      if (primaryCalls === 1) {
+        // Late gateway failure: 504 after 35s of a 60s caller deadline.
+        return new Promise<Response>(resolve =>
+          setTimeout(() => resolve(new Response(null, { status: 504 })), 35000),
+        );
+      }
+      // The retry stalls until its signal aborts it.
+      return new Promise<Response>((_resolve, reject) => {
+        init!.signal!.addEventListener("abort", () =>
+          reject(new DOMException("AbortError", "AbortError")),
+        );
+      });
+    }) as typeof fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(primaryFetch);
+    vi.useFakeTimers();
+    const start = Date.now();
+
+    const primary: MemoryProvider = {
+      name: "primary",
+      compress: async () => {
+        const res = await fetchWithTimeout("https://example.com", {}, 60000);
+        if (!res.ok) throw new Error(`primary ${res.status}`);
+        return "primary";
+      },
+      summarize: async () => "primary",
+    };
+    let fallbackCalls = 0;
+    const fallback: MemoryProvider = {
+      name: "fallback",
+      compress: () =>
+        new Promise<string>(resolve =>
+          setTimeout(() => {
+            fallbackCalls++;
+            resolve("fallback-ok");
+          }, 2000),
+        ),
+      summarize: async () => "fallback-ok",
+    };
+    const chain = new FallbackChainProvider([primary, fallback]);
+
+    const p = withLlmDeadline(start + 60000, () =>
+      chain.compress("system", "user"),
+    );
+    // 35s to the 504, 500ms backoff, then the stalled retry is cut at the
+    // reserve cutoff (47.5s: half of the 25s left at the 504 is reserved),
+    // and the fallback answers 2s later — well inside the 60s deadline.
+    // Pre-fix the retry held the chain to 60s and this never resolved.
+    await vi.advanceTimersByTimeAsync(35000);
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(12000);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    await expect(p).resolves.toBe("fallback-ok");
+    expect(primaryCalls).toBe(2);
+    expect(fallbackCalls).toBe(1);
+    expect(Date.now() - start).toBeLessThan(60000);
+  });
+
+  // 1d. The reserve only bounds retries; a prompt 504 whose retry succeeds
+  //     quickly still resolves from the primary when a fallback is pending.
+  it("still retries promptly when a fallback is pending and the retry succeeds", async () => {
+    const q = queuedFetch([{ status: 504 }, { status: 200 }]);
+    vi.spyOn(globalThis, "fetch").mockImplementation(q.fetch);
+    vi.useFakeTimers();
+    const start = Date.now();
+
+    const primary: MemoryProvider = {
+      name: "primary",
+      compress: async () => {
+        const res = await fetchWithTimeout("https://example.com", {}, 60000);
+        if (!res.ok) throw new Error(`primary ${res.status}`);
+        return "primary-ok";
+      },
+      summarize: async () => "primary-ok",
+    };
+    const fallback: MemoryProvider = {
+      name: "fallback",
+      compress: async () => "fallback-ok",
+      summarize: async () => "fallback-ok",
+    };
+    const chain = new FallbackChainProvider([primary, fallback]);
+
+    const p = withLlmDeadline(start + 60000, () =>
+      chain.compress("system", "user"),
+    );
+    await vi.advanceTimersByTimeAsync(500);
+
+    await expect(p).resolves.toBe("primary-ok");
+    expect(q.calls()).toBe(2);
+  });
 
   // 2. 429 with a hostile Retry-After (100000s) must NOT wait that long. The
   //    delay collapses to the low per-delay cap (5000ms) so the retry fires
