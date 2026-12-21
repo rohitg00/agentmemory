@@ -13,7 +13,6 @@
     "lint": "next lint"
   },
   "dependencies": {
-    "@next/third-parties": "^16.2.7",
     "next": "^16.2.7",
     "react": "^19.2.7",
     "react-dom": "^19.2.7"

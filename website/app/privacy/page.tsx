@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Article, DocPage } from "@/components/site/Doc";
-import { GA_MEASUREMENT_ID } from "@/lib/analytics";
+import { GOOGLE_TAG_ID } from "@/lib/analytics";
 import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
@@ -8,6 +8,30 @@ export const metadata: Metadata = pageMetadata({
   title: "Privacy",
   description: "What agentmemory records, where it keeps it, how long, what can leave your machine, and how to view and delete it.",
 });
+
+// An array, not a fragment: Article reads its direct children to build the page index.
+const websiteSection = GOOGLE_TAG_ID
+  ? [
+      <h2 key="heading">This website</h2>,
+      <p key="collects">
+        This website loads the Google tag, which runs Google Analytics to count visits. Google sets cookies in
+        your browser and receives the pages you view, the page that referred you, your browser and device type,
+        and an approximate location derived from your IP address. Google handles this data under its{" "}
+        <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">
+          privacy policy
+        </a>
+        .
+      </p>,
+      <p key="opt-out">
+        The website is separate from the software. The agentmemory server, its plugins and its MCP server never
+        contact Google Analytics, and the website cannot read anything they record. To opt out, install the{" "}
+        <a href="https://tools.google.com/dlpage/gaoptout" target="_blank" rel="noreferrer">
+          Google Analytics opt-out add-on
+        </a>{" "}
+        or use a content blocker that blocks the Google tag. Blocking cookies alone does not stop the requests.
+      </p>,
+    ]
+  : null;
 
 export default function PrivacyPage() {
   return (
@@ -22,7 +46,7 @@ export default function PrivacyPage() {
         <p>
           <em>Last updated: 21 December 2026.</em> This policy covers the agentmemory server, its plugins for coding
           agents such as the Claude Code plugin, and its MCP server.
-          {GA_MEASUREMENT_ID ? " It also covers this website." : null}
+          {GOOGLE_TAG_ID ? " It also covers this website." : null}
         </p>
 
         <h2>What agentmemory records</h2>
@@ -153,29 +177,7 @@ export default function PrivacyPage() {
           None. agentmemory sends no usage data, and it starts the iii engine with its usage telemetry turned off.
         </p>
 
-        {GA_MEASUREMENT_ID ? (
-          <>
-            <h2>This website</h2>
-            <p>
-              This website uses Google Analytics to count visits. Google sets cookies in your browser and receives
-              the pages you view, the page that referred you, your browser and device type, and an approximate
-              location derived from your IP address. Google handles this data under its{" "}
-              <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">
-                privacy policy
-              </a>
-              .
-            </p>
-            <p>
-              The website is separate from the software. The agentmemory server, its plugins and its MCP server
-              never contact Google Analytics, and the website cannot read anything they record. To opt out, block
-              cookies for this site or install the{" "}
-              <a href="https://tools.google.com/dlpage/gaoptout" target="_blank" rel="noreferrer">
-                Google Analytics opt-out add-on
-              </a>
-              .
-            </p>
-          </>
-        ) : null}
+        {websiteSection}
 
         <h2>Children</h2>
         <p>agentmemory is a developer tool and is not intended for people under 18.</p>

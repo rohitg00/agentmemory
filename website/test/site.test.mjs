@@ -1218,10 +1218,20 @@ describe("trust pages", () => {
 
   test("the privacy page describes Google Analytics exactly when the site loads it", async () => {
     const [home, privacy] = await Promise.all(["/", "/privacy"].map((path) => accept(path, "text/html").then((r) => r.text())));
-    const loaded = home.includes("googletagmanager.com/gtag/js");
-    assert.equal(privacy.includes("googletagmanager.com/gtag/js"), loaded, "every page shares the root layout");
+    const loaded = home.includes("googletagmanager.com/gtm.js");
+    assert.equal(privacy.includes("googletagmanager.com/gtm.js"), loaded, "every page shares the root layout");
     const main = text(privacy.slice(privacy.indexOf("<main"), privacy.indexOf("</main>")));
     assert.equal(/\bGoogle Analytics\b/.test(main), loaded);
+    assert.equal(privacy.includes('<h2 id="this-website">'), loaded, "the section is in the page index");
+  });
+
+  test("the Search Console verification file is served whatever the Accept header", async () => {
+    const path = "/google014dc95dc5ad9865.html";
+    for (const value of ["*/*", "text/html", "application/json", "text/markdown"]) {
+      const res = await accept(path, value);
+      assert.equal(res.status, 200, value);
+      assert.equal((await res.text()).trim(), `google-site-verification: ${path.slice(1)}`, value);
+    }
   });
 
   for (const path of ["/about", "/contact"]) {
