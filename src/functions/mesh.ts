@@ -1,6 +1,6 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import { stableStringify } from "../capture/event-id.js";
-import { filterGraphSources, retryPendingForget, setTemporalSuccessor, type MeshGraphFilter } from "./graph.js";
+import { filterGraphSources, retryPendingForget, setTemporalSuccessor, type MeshGraphFilter, type MeshVersion } from "./graph.js";
 import { isValidGraphRecord, persistGraphRecords } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
@@ -500,8 +500,8 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
       if (!batch.removedVersions.has(next)) continue;
       const stored = await kv.get<GraphEdge>(KV.graphEdges, id);
       if (!stored || stored.stale) continue;
-      // A rejected peer row cannot authorize local cleanup. A later page or
-      // concurrent local change can also supersede a previously accepted row.
+      // Only accepted rows or exact normalized replays can authorize cleanup.
+      // A later page or concurrent local change can supersede either one.
       const repair = accepted && stored.supersededBy === next && stored.isLatest === false
         && stableStringify(stored) === stableStringify(accepted);
       const candidate = repair ? stored : retry;
@@ -509,7 +509,7 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
       const seen = new Set([id]);
       let successor: string | undefined = next;
       let live: GraphEdge | null = null;
-      let closedAt = candidate.supersessionClosed ? candidate.tvalidEnd : undefined;
+      let previous: MeshVersion = candidate;
       let mismatch = false;
       while (successor) {
         if (seen.has(successor)) throw Error("Cycle in mesh temporal versions");
@@ -518,8 +518,17 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
         if (live && !live.stale) break;
         const removed = batch.removedVersions.get(successor);
         if (!removed) break;
-        if (closedAt && removed.createdAt !== closedAt) { mismatch = true; break; }
-        closedAt = removed.supersessionClosed ? removed.tvalidEnd : undefined;
+        // Native extraction stamps creation and commit together, then closes
+        // the predecessor after index work. Its closure is a separate clock read.
+        const nativeNext = removed.tcommit === removed.createdAt &&
+          removed.version === (previous.version || 1) + 1;
+        if (removed.sourceNodeId !== previous.sourceNodeId || removed.targetNodeId !== previous.targetNodeId ||
+            removed.type !== previous.type || (previous.supersessionClosed && previous.tvalidEnd &&
+              previous.tvalidEnd !== removed.createdAt && !nativeNext)) {
+          mismatch = true;
+          break;
+        }
+        previous = removed;
         successor = removed.supersededBy;
       }
       if (mismatch || successor === next) continue;

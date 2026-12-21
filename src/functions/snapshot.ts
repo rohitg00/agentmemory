@@ -198,6 +198,15 @@ export function registerSnapshotFunction(
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         await validateRestoreOwners(kv, archive.observations ?? {}, false,
           [...(archive.graphNodes ?? []), ...(archive.graphEdges ?? [])]);
+        if (archive.graphNodes?.length || archive.graphEdges?.length) {
+          // Check existing quarantine before overwriting any destination rows.
+          // Recheck at publication because new forgets can start during restore.
+          await retryPendingForget(kv);
+          await withKeyedLock("graph:persist", () => filterGraphSources(
+            kv, [...(archive.graphNodes ?? [])], [...(archive.graphEdges ?? [])], undefined, undefined, [],
+            { allowEmpty: true, retryOnPending: true, plannedWrites: new Map(Object.entries(archive.observations ?? {})) },
+          ));
+        }
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         let restoreError: unknown;
@@ -231,8 +240,8 @@ export function registerSnapshotFunction(
               await finishSelectiveForget(state, sessionId, rows);
               for (const observation of rows) {
                 await withKeyedLock("graph:persist", async () => {
-                  await trackGraphRestore(kv, observation.id, sessionId, observationVersion(observation));
-                  await kv.set(KV.observations(sessionId), observation.id, observation);
+                  await trackGraphRestore(kv, observation.id, sessionId, observationVersion(observation),
+                    undefined, observation, () => kv.set(KV.observations(sessionId), observation.id, observation));
                 });
                 getSearchIndex().remove(observation.id);
                 vectorIndexRemove(observation.id);

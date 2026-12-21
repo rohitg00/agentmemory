@@ -1271,10 +1271,13 @@ async function isolatePendingTargets(kv: StateKV, pending: Set<string>, nodes: G
   }
 }
 
+export type MeshVersion = Pick<GraphEdge, "createdAt" | "supersededBy" | "tvalidEnd" | "supersessionClosed"
+  | "sourceNodeId" | "targetNodeId" | "type" | "version" | "tcommit">;
+
 export interface MeshGraphFilter {
   retry: boolean;
   droppedNodes: Set<string>;
-  removedVersions: Map<string, Pick<GraphEdge, "createdAt" | "supersededBy" | "tvalidEnd" | "supersessionClosed">>;
+  removedVersions: Map<string, MeshVersion>;
 }
 
 export async function filterGraphSources(
@@ -1326,6 +1329,16 @@ export async function filterGraphSources(
   if ((mesh || retryOnPending) && [...ids].some(id => invalid.has(id))) {
     if (retryOnPending) throw Error("Graph cleanup pending. Retry the import after cleanup.");
     if (mesh) mesh.retry = true;
+  }
+  if (plannedWrites && retryOnPending) {
+    // Snapshot preview must not clear deletion markers or mutate source lists.
+    // Treat unresolved targets as quarantined until recovery has finished.
+    if (invalid.size) {
+      const before = nodes.length + edges.length;
+      await isolatePendingTargets(kv, invalid, nodes, edges);
+      if (before !== nodes.length + edges.length) throw Error("Graph cleanup pending. Retry the import after cleanup.");
+    }
+    return;
   }
   for (const input of inputs) ids.add(input.id);
   let sessions: { id: string }[] | undefined;
@@ -1397,7 +1410,9 @@ export async function filterGraphSources(
         if (!("sourceNodeId" in row)) dropped.add(row.id);
         else if (mesh && sources.length && !live.length && !sources.some(id => pending?.has(id))) {
           const { createdAt, supersededBy, tvalidEnd, supersessionClosed } = row;
-          mesh.removedVersions.set(row.id, { createdAt, supersededBy, tvalidEnd, supersessionClosed });
+          const { sourceNodeId, targetNodeId, type, version, tcommit } = row;
+          mesh.removedVersions.set(row.id, { createdAt, supersededBy, tvalidEnd, supersessionClosed,
+            sourceNodeId, targetNodeId, type, version, tcommit });
         }
         rows.splice(i, 1);
       } else if (live.length !== sources.length) {
