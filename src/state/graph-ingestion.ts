@@ -6,10 +6,20 @@ import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
+type TemporalBounds = Pick<GraphEdge, "createdAt" | "tcommit" | "tvalid">;
+
 // Match the two independent lower bounds used by temporal-query asOf.
-export function temporalStart(edge: Pick<GraphEdge, "createdAt" | "tcommit" | "tvalid">): string {
+export function temporalStart(edge: TemporalBounds): string {
   const commit = edge.tcommit || edge.createdAt;
   return edge.tvalid && Date.parse(edge.tvalid) > Date.parse(commit) ? edge.tvalid : commit;
+}
+
+// Competing chains can start together or become valid in reverse order.
+// A generated interval can collapse to its start but must never invert.
+export function supersessionEnd(previous: TemporalBounds, successor: TemporalBounds): string {
+  const start = temporalStart(previous);
+  const next = temporalStart(successor);
+  return Date.parse(next) < Date.parse(start) ? start : next;
 }
 
 // Prefer the newest version independently of page or storage iteration order.
@@ -197,14 +207,13 @@ export async function persistGraphRecords(
             const prior = old as GraphEdge;
             const current = await otherCurrentEdge(prior);
             if (current) {
-              // Bridge only to a later edge, keeping explicit validity ends intact.
-              const start = temporalStart(current);
-              if (!(Date.parse(current.tcommit || current.createdAt) > Date.parse(prior.tcommit || prior.createdAt))) {
+              // Equal commits can belong to competing chains in the same batch.
+              if (!(Date.parse(current.tcommit || current.createdAt) >= Date.parse(prior.tcommit || prior.createdAt))) {
                 result.edgesSkipped++;
                 continue;
               }
               incoming = { ...prior, supersededBy: current.id,
-                ...(prior.supersessionClosed ? { tvalidEnd: start } : {}) };
+                ...(prior.supersessionClosed ? { tvalidEnd: supersessionEnd(prior, current) } : {}) };
             }
           }
           const oldTs = item.edge ? old?.createdAt : (old as GraphNode)?.updatedAt || old?.createdAt;
