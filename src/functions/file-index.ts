@@ -1,7 +1,7 @@
 import type { IIIClient } from "iii-sdk";
 import type { CompressedObservation, Session } from "../types.js";
 import { KV } from "../state/schema.js";
-import { memoryAccessOwners } from "../state/obs-index.js";
+import { memoryAccessOwners, stagingObservation } from "../state/obs-index.js";
 import { StateKV } from "../state/kv.js";
 import { ensureProjectSessionIndex, getProjectSessionIndex } from "../state/session-index.js";
 import { recordAudit } from "./audit.js";
@@ -120,7 +120,7 @@ export function registerFileIndexFunction(sdk: IIIClient, kv: StateKV): void {
           const observations = obsCache.get(session.id) || [];
 
           for (const obs of observations) {
-            if (!obs.files || !obs.title || owners.has(obs.id)) continue;
+            if (!obs.files || !obs.title || stagingObservation(kv, obs.id)) continue;
             const matches = obs.files.some(
               (f) =>
                 f === file ||
@@ -165,7 +165,7 @@ export function registerFileIndexFunction(sdk: IIIClient, kv: StateKV): void {
 
       const accessedIds: string[] = [];
       for (const fh of results) {
-        for (const obs of fh.observations) accessedIds.push(obs.obsId);
+        for (const obs of fh.observations) if (!owners.has(obs.obsId)) accessedIds.push(obs.obsId);
       }
       void recordAccessBatch(kv, accessedIds);
 

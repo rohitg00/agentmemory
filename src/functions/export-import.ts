@@ -40,6 +40,7 @@ import {
 import {
   indexObservationSession,
   unindexObservationSession,
+  withObservationHandoffs,
 } from "../state/obs-index.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
@@ -625,6 +626,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
         if (!plannedWrites && graph) stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
       };
+      const staging = new Set<string>();
       const writeSessions = async () => {
         const retired = new Set(replaceSessions.map(session => session.id));
         try {
@@ -702,6 +704,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const profiles = await kv.list<ProjectProfile>(KV.profiles);
           const accessLogs = await collectAll<AccessLogExport>(kv, KV.accessLog);
           for (const memory of replacedMemories) retainedHistory.set(memory.id, null);
+          for (const rows of plannedObservations.values()) {
+            for (const row of rows) if (retainedHistory.has(row.id)) staging.add(row.id);
+          }
           const otherLogs = accessLogs.filter(log => {
             if (!retainedHistory.has(log.memoryId)) return true;
             retainedHistory.set(log.memoryId, log);
@@ -918,7 +923,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await writeMemories();
           await reconcileGraph();
           return null;
-        }) : writeSessions());
+        }) : strategy === "replace" ? withObservationHandoffs(state, staging, writeSessions) : writeSessions());
         if (preflightError) return preflightError;
         // Naming reacquires the session lock. Leave skipped sessions alone.
         await runChunked(writtenSessions, async (id) => {

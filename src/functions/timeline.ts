@@ -5,7 +5,7 @@ import type {
   TimelineEntry,
 } from "../types.js";
 import { KV } from "../state/schema.js";
-import { memoryAccessOwners } from "../state/obs-index.js";
+import { memoryAccessOwners, stagingObservation } from "../state/obs-index.js";
 import { StateKV } from "../state/kv.js";
 import { recordAccessBatch } from "./access-tracker.js";
 import { logger } from "../logger.js";
@@ -53,7 +53,7 @@ export function registerTimelineFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const owners = await memoryAccessOwners(kv);
-      const allObs = candidates.filter(obs => !owners.has(obs.id));
+      const allObs = candidates.filter(obs => !stagingObservation(kv, obs.id));
       allObs.sort(
         (a, b) =>
           new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
@@ -99,7 +99,7 @@ export function registerTimelineFunction(sdk: IIIClient, kv: StateKV): void {
 
       void recordAccessBatch(
         kv,
-        entries.map((e) => e.observation.id),
+        entries.map((e) => e.observation.id).filter(id => !owners.has(id)),
       );
 
       logger.info("Timeline retrieved", {

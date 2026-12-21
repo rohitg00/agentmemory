@@ -1,3 +1,4 @@
+import { stableStringify } from "../capture/event-id.js";
 import { homedir } from "node:os";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { resolve, join } from "node:path";
@@ -16,7 +17,7 @@ import type { StateKV } from "../state/kv.js";
 import { KV, fingerprintId } from "../state/schema.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import { assertObservationIdsAvailable, withObservationIds } from "../state/obs-index.js";
+import { assertObservationIdsAvailable, indexObservationSession, withObservationIds } from "../state/obs-index.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
 import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
@@ -447,7 +448,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           continue;
         }
 
-        const legacyIds = new Map<string, string>();
+        const legacyIds = new Map<string, string[]>();
         const parsed = parseJsonlText(text, fingerprintId("sess", file), legacyIds);
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
@@ -457,22 +458,31 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           synthetic.origin = importOrigin(synthetic.origin, synthetic.timestamp, isUntyped(obs) ? UNTYPED_PROMPT : "jsonl");
           return synthetic;
         });
-        const ids = [...incoming.map(obs => obs.id), ...legacyIds.values()];
+        const ids = [...incoming.map(obs => obs.id), ...Array.from(legacyIds.values()).flat()];
         const commit = async () => {
           const existingRows = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
-          const knownIds = new Set(existingRows.map(row => row.id));
-          // Preserve references on re-import only when this bucket already
-          // contains the old key. Never adopt a different file's marker.
+          const knownIds = new Map(existingRows.map(row => [row.id, row]));
+          // Positional IDs are ambiguous across fragments. Only migrate an
+          // existing row with the same stored content, once per import.
           if (legacyIds.size) {
             const pending = await kv.get<{ ids: string[] }>(KV.pendingForget, parsed.sessionId);
             const reserved = new Set(pending?.ids);
+            const claimed = new Set(incoming.map(obs => obs.id));
             for (const [i, obs] of incoming.entries()) {
-              const legacy = legacyIds.get(obs.id);
-              if (!legacy || knownIds.has(obs.id)) continue;
-              if (reserved.has(legacy)) throw Error("Observation deletion still pending. Retry after cleanup.");
-              if (knownIds.has(legacy)) {
+              const candidates = legacyIds.get(obs.id);
+              if (!candidates || knownIds.has(obs.id)) continue;
+              if (candidates.some(id => reserved.has(id))) throw Error("Observation deletion still pending. Retry after cleanup.");
+              for (const legacy of candidates) {
+                const row = knownIds.get(legacy);
+                if (!row || claimed.has(legacy)) continue;
+                if (row.narrative !== obs.narrative || row.title !== obs.title) continue;
+                if (row.source && stableStringify(row.source) !== stableStringify(obs.source)) continue;
+                const raw = parsed.observations[i].raw as { timestamp?: string; entry?: { timestamp?: string } };
+                if ((raw.timestamp || raw.entry?.timestamp) && row.timestamp !== obs.timestamp) continue;
+                claimed.add(legacy);
                 obs.id = legacy;
                 parsed.observations[i].id = legacy;
+                break;
               }
             }
           }
@@ -500,7 +510,12 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           for (let i = 0; i < planned.observations.length; i += 20) {
             const batch = planned.observations.slice(i, i + 20);
-            const results = await Promise.allSettled(batch.map((obs) => kv.set(KV.observations(parsed.sessionId), obs.id, obs)));
+            const results = await Promise.allSettled(batch.map(async obs => {
+              // Publish ownership first. A failed row write leaves a stale
+              // pointer (ignored by the guard), never an unowned live row.
+              await indexObservationSession(kv, obs.id, parsed.sessionId);
+              await kv.set(KV.observations(parsed.sessionId), obs.id, obs);
+            }));
             const failure = results.find((result) => result.status === "rejected");
             if (failure) throw failure.reason;
           }
