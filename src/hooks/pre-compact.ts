@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { preCompactBudget } from "./_capture-filter.js";
+import { contextInjectionEnabled, hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { resolveProject, hookCwd } from "./_project.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -6,13 +9,11 @@ function isSdkChildContext(payload: unknown): boolean {
   return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
 }
 
-const REST_URL = process.env["AGENTMEMORY_URL"] || "http://localhost:3111";
-const SECRET = process.env["AGENTMEMORY_SECRET"] || "";
+const ENDPOINT = resolveHookEndpoint();
+const REST_URL = ENDPOINT.url;
 
 function authHeaders(): Record<string, string> {
-  const h: Record<string, string> = { "Content-Type": "application/json" };
-  if (SECRET) h["Authorization"] = `Bearer ${SECRET}`;
-  return h;
+  return hookAuthHeaders(ENDPOINT);
 }
 
 async function main() {
@@ -28,14 +29,17 @@ async function main() {
     return;
   }
 
+  if (!data || typeof data !== "object") return;
   if (isSdkChildContext(data)) return;
+  if (reportBlockedTransport(ENDPOINT)) return;
 
-  const sessionId = (data.session_id as string) || "unknown";
-  const project = (data.cwd as string) || process.cwd();
+  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const project = resolveProject(hookCwd(data));
 
   if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") {
     try {
       await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+        redirect: "error",
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({}),
@@ -46,11 +50,16 @@ async function main() {
     }
   }
 
+  if (!contextInjectionEnabled()) return;
+  const budget = preCompactBudget();
+  if (budget === 0) return;
+
   try {
     const res = await fetch(`${REST_URL}/agentmemory/context`, {
+      redirect: "error",
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ sessionId, project, budget: 1500 }),
+      body: JSON.stringify({ sessionId, project, budget }),
       signal: AbortSignal.timeout(5000),
     });
 
@@ -65,4 +74,4 @@ async function main() {
   }
 }
 
-main();
+main().catch(() => process.exit(0));

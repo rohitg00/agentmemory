@@ -10,9 +10,13 @@ dist/
 .DS_Store
 .claude/
 
-plugin/scripts/*.map
-plugin/scripts/*.d.mts
+plugin/scripts/**/*.map
+plugin/scripts/**/*.d.mts
 data/
+!eval/data/
+!eval/data/**
+data-*/
+agentmemory-debug/
 .gstack/
 
 # Lock files — never commit (see feedback_no_lockfiles memory)
@@ -20,3 +24,31 @@ package-lock.json
 pnpm-lock.yaml
 yarn.lock
 integrations/hermes/__pycache__/
+
+# Eval reports (transient; published scorecards live in docs/benchmarks/)
+eval/reports/
+# LongMemEval download is 278MB; fetched on demand
+eval/data/longmemeval/
+# LoCoMo download is fetched on demand at its pinned revision
+eval/data/locomo/
+# MemoryAgentBench files and evaluator runtime are fetched on demand
+eval/data/memoryagentbench/
+# BEAM parquet downloads are fetched on demand at pinned revisions
+eval/data/beam/
+# PersonaMem downloads are verified against per-split pins
+eval/data/personamem/
+eval/data/dolphinbench/
+eval/data/enterpriseragbench/
+eval/data/atmbench/
+
+benchmark/results/capture-costs-*
+
+# Generated native package resources
+integrations/openclaw/skills/
+integrations/openclaw/LICENSE
+integrations/omp/skills/
+integrations/omp/LICENSE
+integrations/pi/skills/
+
+# Packed npm files from a release
+/agentmemory-*.tgz

@@ -1,10 +1,12 @@
-import type { ISdk } from "iii-sdk";
+import type { IIIClient } from "iii-sdk";
 import type { MemorySlot, CompressedObservation } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
+import { getEnvVar } from "../config.js";
 import { logger } from "../logger.js";
+import { escapeXmlText } from "../prompts/xml.js";
 
 type SlotScope = "project" | "global";
 
@@ -96,11 +98,11 @@ export const DEFAULT_SLOTS: ReadonlyArray<
 ];
 
 export function isSlotsEnabled(): boolean {
-  return process.env["AGENTMEMORY_SLOTS"] === "true";
+  return getEnvVar("AGENTMEMORY_SLOTS") === "true";
 }
 
 export function isReflectEnabled(): boolean {
-  return process.env["AGENTMEMORY_REFLECT"] === "true";
+  return getEnvVar("AGENTMEMORY_REFLECT") === "true";
 }
 
 function scopeKv(scope: SlotScope): string {
@@ -144,7 +146,7 @@ function validateScope(raw: unknown): SlotScope | null {
   return null;
 }
 
-function validateSizeLimit(raw: unknown): number | null | undefined {
+function validateSizeLimit(raw: unknown): number | null {
   if (raw === undefined || raw === null) return DEFAULT_SIZE_LIMIT;
   if (typeof raw !== "number") return null;
   if (!Number.isInteger(raw) || raw < 1 || raw > 20000) return null;
@@ -183,14 +185,14 @@ export function renderPinnedContext(slots: MemorySlot[]): string {
   if (slots.length === 0) return "";
   const lines: string[] = ["# agentmemory pinned slots", ""];
   for (const slot of slots) {
-    lines.push(`## ${slot.label}`);
-    lines.push(slot.content.trim());
+    lines.push(`## ${escapeXmlText(slot.label)}`);
+    lines.push(escapeXmlText(slot.content.trim()));
     lines.push("");
   }
   return lines.join("\n");
 }
 
-export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
+export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
   void seedDefaults(kv).catch((err) => {
     logger.warn("slot defaults seed failed", {
       error: err instanceof Error ? err.message : String(err),
@@ -255,7 +257,7 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
         const slot: MemorySlot = {
           label,
           content,
-          sizeLimit: sizeLimit as number,
+          sizeLimit,
           description,
           pinned,
           readOnly: false,
@@ -312,26 +314,27 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
     async (data: { label?: string; content?: string }) => {
       const label = validateLabel(data?.label);
       if (!label) return { success: false, error: "label required" };
-      if (typeof data?.content !== "string") return { success: false, error: "content required (string)" };
+      const content = data.content;
+      if (typeof content !== "string") return { success: false, error: "content required (string)" };
       return withKeyedLock(`slot:${label}`, async () => {
         const { slot, scope } = await readSlot(kv, label);
         if (!slot) return { success: false, error: "slot not found (use mem::slot-create first)" };
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
-        if (data.content.length > slot.sizeLimit) {
+        if (content.length > slot.sizeLimit) {
           return {
             success: false,
-            error: `content exceeds sizeLimit (${data.content.length} > ${slot.sizeLimit})`,
+            error: `content exceeds sizeLimit (${content.length} > ${slot.sizeLimit})`,
             sizeLimit: slot.sizeLimit,
           };
         }
-        const updated: MemorySlot = { ...slot, content: data.content, updatedAt: nowIso() };
+        const updated: MemorySlot = { ...slot, content, updatedAt: nowIso() };
         await kv.set(scopeKv(scope), label, updated);
         await recordAudit(kv, "slot_replace", "mem::slot-replace", [label], {
           scope,
           before: slot.content.length,
-          after: data.content.length,
+          after: content.length,
         });
-        return { success: true, slot: updated, size: data.content.length };
+        return { success: true, slot: updated, size: content.length };
       });
     },
   );

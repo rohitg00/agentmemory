@@ -1,4 +1,4 @@
-import type { ISdk } from "iii-sdk";
+import type { IIIClient } from "iii-sdk";
 import type {
   Memory,
   SemanticMemory,
@@ -7,15 +7,19 @@ import type {
 } from "../types.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
+import { collectAll } from "../state/kv.js";
+import { deleteMemoryUnderLock } from "../state/memory-utils.js";
 import type { AccessLog } from "./access-tracker.js";
 import {
   emptyAccessLog,
   deleteAccessLog,
   normalizeAccessLog,
 } from "./access-tracker.js";
-import { recordAudit } from "./audit.js";
+import { recordAudit, runAuditRetentionSweep } from "./audit.js";
+import { deleteFacetsForTargets } from "./facets.js";
+import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { logger } from "../logger.js";
-
+import { getAuditRetentionMonths } from "../config.js";
 const DEFAULT_DECAY: DecayConfig = {
   lambda: 0.01,
   sigma: 0.3,
@@ -77,22 +81,6 @@ function computeReinforcementBoost(
   return boost * sigma;
 }
 
-function computeRetention(
-  salience: number,
-  createdAt: string,
-  accessTimestamps: number[],
-  config: DecayConfig,
-): number {
-  const deltaT =
-    (Date.now() - new Date(createdAt).getTime()) / (1000 * 60 * 60 * 24);
-  const temporalDecay = Math.exp(-config.lambda * deltaT);
-  const reinforcementBoost = computeReinforcementBoost(
-    accessTimestamps,
-    config.sigma,
-  );
-  return Math.min(1, salience * temporalDecay + reinforcementBoost);
-}
-
 function computeSalience(
   memory: Memory | SemanticMemory,
   accessCount: number,
@@ -120,7 +108,7 @@ function computeSalience(
 }
 
 export function registerRetentionFunctions(
-  sdk: ISdk,
+  sdk: IIIClient,
   kv: StateKV,
 ): void {
   sdk.registerFunction("mem::retention-score",
@@ -132,8 +120,8 @@ export function registerRetentionFunctions(
       const { config } = resolved;
 
       const [memories, semanticMems, allLogs] = await Promise.all([
-        kv.list<Memory>(KV.memories),
-        kv.list<SemanticMemory>(KV.semantic),
+        collectAll<Memory>(kv, KV.memories),
+        collectAll<SemanticMemory>(kv, KV.semantic),
         kv.list<unknown>(KV.accessLog).catch(() => [] as unknown[]),
       ]);
       const logsById = new Map<string, AccessLog>();
@@ -303,7 +291,7 @@ export function registerRetentionFunctions(
           ? data.maxEvict
           : 50;
       const maxEvict = Math.min(1000, Math.max(0, maxEvictRaw));
-      const { decrementImageRef } = await import("./image-refs.js");
+      const { releaseImageRef } = await import("./image-refs.js");
 
       const allScores = await kv.list<RetentionScore>(KV.retentionScores);
       const candidates = allScores
@@ -323,61 +311,85 @@ export function registerRetentionFunctions(
         };
       }
 
-      // Branch on source (#124). Pre-0.8.10 rows have no `source` field,
-      // and that includes semantic retention rows that were written by
-      // the old scorer — so we can't just default to episodic, that
-      // would silently no-op the delete and leave the stranded semantic
-      // memory alive (the exact bug #124 is about). When `source` is
-      // missing, probe both namespaces to find where the memoryId
-      // actually lives and route the delete there. After one re-score
-      // (mem::retention-score) every row will have the correct tag.
       let evicted = 0;
       let evictedEpisodic = 0;
       let evictedSemantic = 0;
       const evictedIds: string[] = [];
+      const missingIds: string[] = [];
       for (const candidate of candidates) {
         try {
           let scope: string | null = null;
           let resolvedSource: "episodic" | "semantic" | null = null;
+          let mem: Memory | null = null;
           if (candidate.source === "semantic") {
-            scope = KV.semantic;
-            resolvedSource = "semantic";
+            mem = await kv.get<Memory>(KV.semantic, candidate.memoryId);
+            if (mem) {
+              scope = KV.semantic;
+              resolvedSource = "semantic";
+            }
           } else if (candidate.source === "episodic") {
-            scope = KV.memories;
-            resolvedSource = "episodic";
-          } else {
-            const episodic = await kv.get(KV.memories, candidate.memoryId);
-            if (episodic !== null) {
+            mem = await kv.get<Memory>(KV.memories, candidate.memoryId);
+            if (mem) {
+              scope = KV.memories;
+              resolvedSource = "episodic";
+            }
+          }
+          if (!mem && !candidate.source) {
+            mem = await kv.get<Memory>(KV.memories, candidate.memoryId);
+            if (mem) {
               scope = KV.memories;
               resolvedSource = "episodic";
             } else {
-              const semantic = await kv.get(KV.semantic, candidate.memoryId);
-              if (semantic !== null) {
+              mem = await kv.get<Memory>(KV.semantic, candidate.memoryId);
+              if (mem) {
                 scope = KV.semantic;
                 resolvedSource = "semantic";
               }
             }
           }
 
-          if (!scope || !resolvedSource) {
+          if (!scope || !mem) {
+            if (candidate.source) {
+              const other =
+                candidate.source === "semantic" ? KV.memories : KV.semantic;
+              if (await kv.get(other, candidate.memoryId)) continue;
+            }
+            missingIds.push(candidate.memoryId);
             continue;
           }
 
-          const mem = await kv.get<Memory>(scope, candidate.memoryId);
-          if (mem && mem.imageRef) {
-            await decrementImageRef(kv, sdk, mem.imageRef);
+          const removed = await deleteMemoryUnderLock(kv, scope, candidate.memoryId);
+          if (!removed) {
+            missingIds.push(candidate.memoryId);
+            continue;
           }
-          await kv.delete(scope, candidate.memoryId);
-          await kv.delete(KV.retentionScores, candidate.memoryId);
-          await deleteAccessLog(kv, candidate.memoryId);
-          evicted++;
+          if (removed.imageRef) await releaseImageRef(kv, sdk, candidate.memoryId, removed.imageRef);
           evictedIds.push(candidate.memoryId);
+          evicted++;
           if (resolvedSource === "semantic") evictedSemantic++;
           else evictedEpisodic++;
-        } catch {
+          await kv.delete(KV.retentionScores, candidate.memoryId);
+          await deleteAccessLog(kv, candidate.memoryId);
+          getSearchIndex().remove(candidate.memoryId);
+          vectorIndexRemove(candidate.memoryId);
+        } catch (err) {
+          logger.warn("Retention delete failed", {
+            resource: "memory",
+            id: candidate.memoryId,
+            reason: "retention_eviction",
+            error: err instanceof Error ? err.message : String(err),
+          });
           continue;
         }
       }
+
+      const orphanScoreIds: string[] = [];
+      for (const id of missingIds) {
+        if (await kv.get(KV.memories, id) || await kv.get(KV.semantic, id)) continue;
+        await kv.delete(KV.retentionScores, id);
+        orphanScoreIds.push(id);
+      }
+      await deleteFacetsForTargets(kv, [...evictedIds, ...missingIds]);
 
       // Retention eviction is a structural delete path that removes
       // memories, retention scores, and access logs, so it needs to
@@ -386,12 +398,20 @@ export function registerRetentionFunctions(
       // one record per invocation — per-candidate audits would flood
       // the audit log during normal eviction sweeps.
       if (evicted > 0) {
+        await flushIndexSave();
         await recordAudit(kv, "delete", "mem::retention-evict", evictedIds, {
           threshold,
           evicted,
           evictedEpisodic,
           evictedSemantic,
           reason: "retention score below threshold",
+        });
+      }
+      if (orphanScoreIds.length > 0) {
+        await recordAudit(kv, "delete", "mem::retention-evict", orphanScoreIds, {
+          resource: "retention_score",
+          removed: orphanScoreIds.length,
+          reason: "retention score for a memory that no longer exists",
         });
       }
 
@@ -403,6 +423,24 @@ export function registerRetentionFunctions(
       });
 
       return { success: true, evicted, evictedEpisodic, evictedSemantic };
+    },
+  );
+
+  sdk.registerFunction("mem::audit-retention-sweep",
+    async (data?: { retentionMonths?: number }) => {
+      const retentionMonths =
+        typeof data?.retentionMonths === "number" &&
+        Number.isFinite(data.retentionMonths)
+          ? data.retentionMonths
+          : getAuditRetentionMonths();
+
+      const result = await runAuditRetentionSweep(kv, retentionMonths);
+
+      if (result.droppedRows > 0) {
+        logger.info("Audit retention sweep dropped old month scopes", result);
+      }
+
+      return { success: true, ...result };
     },
   );
 }

@@ -1,0 +1,28 @@
+{
+  "documents": [
+    {
+      "dataset_doc_uuid": "dsid_11111111111111111111111111111111",
+      "title_field_name": "title",
+      "content_field_names": ["content"],
+      "title": "Lantern support incident escalation",
+      "content": "The Lantern support team escalates incidents after 17 minutes."
+    },
+    {
+      "dataset_doc_uuid": "dsid_22222222222222222222222222222222",
+      "title_field_name": "title",
+      "content_field_names": ["content"],
+      "title": "Multiple teams",
+      "content": "The Cedar team handles Lantern billing reviews."
+    }
+  ],
+  "questions": [
+    {
+      "question_id": "qst_0001",
+      "question_type": "basic",
+      "question": "When does the Lantern support team escalate incidents?",
+      "expected_doc_ids": ["dsid_11111111111111111111111111111111"],
+      "gold_answer": "The Lantern support team escalates incidents after 17 minutes.",
+      "answer_facts": ["The escalation threshold is 17 minutes."]
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { join, resolve } from "node:path";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -8,11 +9,33 @@ const writtenFiles = new Map<string, string>();
 const createdDirs = new Set<string>();
 
 vi.mock("node:fs/promises", () => ({
+  realpath: vi.fn(async (path: string) => path),
   mkdir: vi.fn(async (dir: string) => {
     createdDirs.add(dir);
   }),
   writeFile: vi.fn(async (path: string, content: string) => {
     writtenFiles.set(path, content);
+  }),
+  lstat: vi.fn(async (path: string) => {
+    if (!writtenFiles.has(path)) {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    }
+    return { isSymbolicLink: () => false, mode: 0o644 };
+  }),
+  open: vi.fn(async (path: string) => ({
+    writeFile: vi.fn(async (content: string) => {
+      writtenFiles.set(path, content);
+    }),
+    close: vi.fn(async () => {}),
+  })),
+  rename: vi.fn(async (from: string, to: string) => {
+    const value = writtenFiles.get(from);
+    if (value === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    writtenFiles.set(to, value);
+    writtenFiles.delete(from);
+  }),
+  rm: vi.fn(async (path: string) => {
+    writtenFiles.delete(path);
   }),
 }));
 
@@ -121,7 +144,7 @@ function makeSession(id: string): Session {
 describe("Obsidian Export", () => {
   let sdk: ReturnType<typeof mockSdk>;
   let kv: ReturnType<typeof mockKV>;
-  const exportRoot = "/tmp/agentmemory-export-root";
+  const exportRoot = resolve("/tmp/agentmemory-export-root");
 
   beforeEach(() => {
     process.env.AGENTMEMORY_EXPORT_ROOT = exportRoot;
@@ -164,7 +187,7 @@ describe("Obsidian Export", () => {
     expect(result.exported.memories).toBe(1);
 
     const memFile = [...writtenFiles.entries()].find(([k]) =>
-      k.includes("memories/mem_001.md"),
+      k.includes(join("memories", "mem_001.md")),
     );
     expect(memFile).toBeDefined();
     const content = memFile![1];
@@ -186,7 +209,7 @@ describe("Obsidian Export", () => {
     expect(result.exported.lessons).toBe(1);
 
     const lsnFile = [...writtenFiles.entries()].find(([k]) =>
-      k.includes("lessons/lsn_001.md"),
+      k.includes(join("lessons", "lsn_001.md")),
     );
     expect(lsnFile).toBeDefined();
     const content = lsnFile![1];
@@ -202,7 +225,7 @@ describe("Obsidian Export", () => {
     await sdk.trigger("mem::obsidian-export", {});
 
     const crysFile = [...writtenFiles.entries()].find(([k]) =>
-      k.includes("crystals/crys_001.md"),
+      k.includes(join("crystals", "crys_001.md")),
     );
     expect(crysFile).toBeDefined();
     expect(crysFile![1]).toContain("[[act_1]]");
@@ -223,18 +246,18 @@ describe("Obsidian Export", () => {
 
   it("respects custom vaultDir", async () => {
     await sdk.trigger("mem::obsidian-export", {
-      vaultDir: "/tmp/agentmemory-export-root/test-vault",
+      vaultDir: join(exportRoot, "test-vault"),
     });
 
     const hasCustomPath = [...createdDirs].some((d) =>
-      d.startsWith("/tmp/agentmemory-export-root/test-vault"),
+      d.startsWith(join(exportRoot, "test-vault")),
     );
     expect(hasCustomPath).toBe(true);
   });
 
   it("rejects vaultDir outside the export root", async () => {
     const result = (await sdk.trigger("mem::obsidian-export", {
-      vaultDir: "/tmp/outside-root",
+      vaultDir: resolve("/tmp/outside-root"),
     })) as { success: boolean; error: string };
 
     expect(result.success).toBe(false);
@@ -296,5 +319,133 @@ describe("Obsidian Export", () => {
 
     expect(result.success).toBe(true);
     expect(result.errors).toBeUndefined();
+  });
+
+  it("skips records that are missing an id and keeps exporting the rest", async () => {
+    await kv.set("mem:memories", "orphan-memory", { ...makeMemory("mem_missing"), id: undefined } as any);
+    await kv.set("mem:lessons", "orphan-lesson", { ...makeLesson("lsn_missing"), id: undefined } as any);
+    await kv.set("mem:crystals", "orphan-crystal", { ...makeCrystal("crys_missing"), id: undefined } as any);
+    await kv.set("mem:sessions", "orphan-session", { ...makeSession("ses_missing"), id: undefined } as any);
+    await kv.set("mem:sessions", "valid-session", makeSession("ses_valid"));
+
+    const result = (await sdk.trigger("mem::obsidian-export", {})) as {
+      success: boolean;
+      exported: Record<string, number>;
+      errors?: unknown[];
+    };
+
+    expect(result.success).toBe(true);
+    expect(result.exported.memories).toBe(0);
+    expect(result.exported.lessons).toBe(0);
+    expect(result.exported.crystals).toBe(0);
+    expect(result.exported.sessions).toBe(1);
+    expect(result.errors).toBeUndefined();
+    expect([...writtenFiles.keys()].some((path) => path.includes("undefined.md"))).toBe(false);
+    expect([...writtenFiles.keys()].some((path) => path.includes(join("sessions", "ses_valid.md")))).toBe(true);
+  });
+
+  it("tolerates malformed startedAt timestamps when sorting sessions", async () => {
+    await kv.set("mem:sessions", "ses_recent", { ...makeSession("ses_recent"), startedAt: "2026-04-02T00:00:00Z" });
+    await kv.set("mem:sessions", "ses_bad", { ...makeSession("ses_bad"), startedAt: "not-a-date" } as any);
+    await kv.set("mem:sessions", "ses_undef", { ...makeSession("ses_undef"), startedAt: undefined } as any);
+
+    const result = (await sdk.trigger("mem::obsidian-export", {})) as {
+      success: boolean;
+      exported: Record<string, number>;
+    };
+
+    expect(result.success).toBe(true);
+    expect(result.exported.sessions).toBe(3);
+  });
+
+  it("exports memories whose optional array fields are missing or null", async () => {
+    const incomplete = {
+      ...makeMemory("mem_incomplete"),
+      concepts: undefined,
+      files: null,
+      relatedIds: null,
+      supersedes: undefined,
+    } as any;
+    await kv.set("mem:memories", incomplete.id, incomplete);
+
+    const result = (await sdk.trigger("mem::obsidian-export", {})) as {
+      success: boolean;
+      exported: Record<string, number>;
+    };
+
+    expect(result.success).toBe(true);
+    expect(result.exported.memories).toBe(1);
+
+    const memFile = [...writtenFiles.entries()].find(([k]) =>
+      k.includes(join("memories", "mem_incomplete.md")),
+    );
+    expect(memFile).toBeDefined();
+    const content = memFile![1];
+    expect(content).toContain("# Memory mem_incomplete");
+    expect(content).not.toContain("## Related");
+    expect(content).not.toContain("## Supersedes");
+  });
+
+  it("falls back to the id when title / content / narrative are missing", async () => {
+    await kv.set("mem:memories", "mem_no_title", {
+      ...makeMemory("mem_no_title"),
+      title: undefined,
+      content: undefined,
+    } as any);
+    await kv.set("mem:lessons", "lsn_no_content", {
+      ...makeLesson("lsn_no_content"),
+      content: undefined,
+    } as any);
+    await kv.set("mem:crystals", "crys_no_narr", {
+      ...makeCrystal("crys_no_narr"),
+      narrative: undefined,
+    } as any);
+
+    const result = (await sdk.trigger("mem::obsidian-export", {})) as {
+      success: boolean;
+      exported: Record<string, number>;
+    };
+
+    expect(result.success).toBe(true);
+    expect(result.exported.memories).toBe(1);
+    expect(result.exported.lessons).toBe(1);
+    expect(result.exported.crystals).toBe(1);
+
+    const memFile = [...writtenFiles.entries()].find(([k]) =>
+      k.includes(join("memories", "mem_no_title.md")),
+    );
+    expect(memFile![1]).toContain("# mem_no_title");
+
+    const lsnFile = [...writtenFiles.entries()].find(([k]) =>
+      k.includes(join("lessons", "lsn_no_content.md")),
+    );
+    expect(lsnFile![1]).toContain("# Lesson: lsn_no_content");
+
+    const crysFile = [...writtenFiles.entries()].find(([k]) =>
+      k.includes(join("crystals", "crys_no_narr.md")),
+    );
+    expect(crysFile![1]).toContain("# Crystal: crys_no_narr");
+  });
+
+  it("never throws out to the engine — returns {success: false, error: <string>} on internal failure", async () => {
+    // Force mkdir to throw to simulate an unexpected runtime error so we
+    // can assert the outer try/catch turns it into a serializable error.
+    const fsModule = await import("node:fs/promises");
+    const original = fsModule.mkdir;
+    (fsModule.mkdir as any) = vi.fn(async () => {
+      throw new TypeError("simulated disk failure");
+    });
+
+    try {
+      const result = (await sdk.trigger("mem::obsidian-export", {})) as {
+        success: boolean;
+        error?: string;
+      };
+      expect(result.success).toBe(false);
+      expect(typeof result.error).toBe("string");
+      expect(result.error).toContain("simulated disk failure");
+    } finally {
+      (fsModule.mkdir as any) = original;
+    }
   });
 });

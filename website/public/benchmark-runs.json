@@ -1,0 +1,343 @@
+{
+  "date": "2026-12-12",
+  "scope": "Local development builds of AgentMemory. Mean values are fractions. Counts are successes out of n. Check values are execution counts only.",
+  "suites": [
+    {
+      "id": "atmbench",
+      "name": "ATM-Bench",
+      "kind": "Retrieval",
+      "mode": "mean",
+      "question": "Can an agent find the right emails, photos and videos in an archive of 11,034 items?",
+      "method": "Recall@10 averages the fraction of required sources found in the first ten results for each question. Each search uses the same email text and media descriptions. Local hybrid combines BM25 keyword search with MiniLM embeddings. Workspace ranks whole sessions over HTTP. The hard set is a separate run.",
+      "rows": [
+        {
+          "label": "Local hybrid",
+          "revision": "b478ecfb16b1e51949fb44867e03e95151cec803"
+        },
+        {
+          "label": "Scoped BM25",
+          "revision": "965ac960d0f71191e83689faf9254276456e4fca"
+        },
+        {
+          "label": "Workspace",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "Main",
+          "revision": "d23b2d1a771bccb23cd86aca5d182ffdfaf61482"
+        }
+      ],
+      "views": [
+        {
+          "id": "all",
+          "label": "All",
+          "metric": "Recall@10",
+          "n": 1013,
+          "unit": "questions",
+          "values": [0.7094638743947728,0.6939465519672826,0.6883197010294739,0.6380905373008036],
+          "insight": "Hybrid search found more evidence on list questions than scoped BM25, but less on open-ended questions."
+        },
+        {
+          "id": "list",
+          "label": "List",
+          "metric": "Recall@10",
+          "n": 139,
+          "unit": "questions",
+          "values": [0.5699640287769783,0.44682254196642684,0.4522182254196642,0.3336930455635492],
+          "insight": "Asking for a set of related items produced the largest gain over scoped BM25. Hybrid search still missed about 43% of the requested evidence."
+        },
+        {
+          "id": "number",
+          "label": "Number",
+          "metric": "Recall@10",
+          "n": 360,
+          "unit": "questions",
+          "values": [0.7537037037037038,0.7400462962962961,0.7372685185185184,0.7002314814814816],
+          "insight": "A question about total spending can require several receipts. Each missing receipt reduces the score, even when the first result is relevant."
+        },
+        {
+          "id": "open",
+          "label": "Open-ended",
+          "metric": "Recall@10",
+          "n": 514,
+          "unit": "questions",
+          "values": [0.7162034463590883,0.7284880489160644,0.7178849360755976,0.6768853066518437],
+          "insight": "Scoped BM25 found slightly more evidence than hybrid search on this group, which accounts for over half of the full set."
+        },
+        {
+          "id": "hard",
+          "label": "Hard",
+          "metric": "Recall@10",
+          "n": 31,
+          "unit": "questions",
+          "values": [0.3263395680852987,0.18697583251662947,0.20873421328829297,0.1143093465674111],
+          "insight": "Even the strongest of these four searches recovered less than a third of the evidence. With only 31 questions, a few results can move the average."
+        }
+      ]
+    },
+    {
+      "id": "longmemeval",
+      "name": "LongMemEval-S",
+      "kind": "Retrieval",
+      "mode": "count",
+      "question": "When an answer spans several conversations, can the agent bring back every session it needs?",
+      "method": "The first five distinct sessions are scored against the same 470 answerable questions. All 500 ran. The other 30 lack a reference session and are excluded from both scores. Workspace groups results by session on the local server. BM25 runs in process.",
+      "rows": [
+        {
+          "label": "Workspace",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "BM25",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        }
+      ],
+      "views": [
+        {
+          "id": "all",
+          "label": "All sources",
+          "metric": "All@5",
+          "n": 470,
+          "unit": "questions",
+          "values": [408,404],
+          "insight": "Grouping by session recovered every source on seven more questions and lost full coverage on three, a net gain of four."
+        },
+        {
+          "id": "hit",
+          "label": "Any source",
+          "metric": "Hit@5",
+          "n": 470,
+          "unit": "questions",
+          "values": [460,457],
+          "insight": "Workspace found a relevant session for 460 questions. For 52 of those, at least one necessary session was still missing."
+        }
+      ]
+    },
+    {
+      "id": "locomo",
+      "name": "LoCoMo",
+      "kind": "Retrieval",
+      "mode": "count",
+      "question": "Can an agent trace a detail back to earlier conversations between the same two people?",
+      "method": "We ran 1,540 non-adversarial questions and excluded six without labeled sources. Each method returns up to ten sessions. Session ranking groups hits on the server. Passage ranking takes the first match per source. Hybrid adds local embeddings to keyword search.",
+      "rows": [
+        {
+          "label": "BM25",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "Workspace session",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "Workspace passage",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "Hybrid session",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "Hybrid passage",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        }
+      ],
+      "views": [
+        {
+          "id": "all",
+          "label": "All sources",
+          "metric": "All@10",
+          "n": 1534,
+          "unit": "questions",
+          "values": [1343,1341,1321,1311,1324],
+          "insight": "BM25 led on complete coverage. Workspace session ranking gained 16 questions and lost 18 compared with BM25."
+        },
+        {
+          "id": "hit",
+          "label": "Any source",
+          "metric": "Hit@10",
+          "n": 1534,
+          "unit": "questions",
+          "values": [1480,1477,1474,1452,1461],
+          "insight": "BM25 returned at least one useful session on 1,480 questions. For 137 of those, it missed part of the evidence."
+        }
+      ]
+    },
+    {
+      "id": "dolphinbench",
+      "name": "DolphinBench",
+      "kind": "Retrieval",
+      "mode": "count",
+      "question": "Before taking an action, can an agent recover the facts it needs about a person?",
+      "method": "For each task, workspace search retrieves ten sources. We check those IDs against the annotated sources for each required fact. This local diagnostic covers three personas and stops before the agent chooses an action.",
+      "rows": [
+        {
+          "label": "Workspace",
+          "revision": "65c5019864257333d6b471bc85a0b9a81f1a019a"
+        }
+      ],
+      "views": [
+        {
+          "id": "facts",
+          "label": "Facts",
+          "metric": "Fact coverage",
+          "n": 1247,
+          "unit": "fact references",
+          "values": [778],
+          "insight": "A fact counts when at least one of its supporting sources appears in the first ten results."
+        },
+        {
+          "id": "tasks",
+          "label": "Tasks",
+          "metric": "Full coverage",
+          "n": 600,
+          "unit": "tasks",
+          "values": [334],
+          "insight": "For 266 tasks, at least one required fact had no supporting source in the results. Action quality remains untested."
+        }
+      ]
+    },
+    {
+      "id": "personamem",
+      "name": "PersonaMem",
+      "kind": "Answer accuracy",
+      "mode": "count",
+      "question": "Can a small local model use a person’s history to choose the right answer?",
+      "method": "The reader was Qwen2.5-0.5B-Instruct Q4_K_M running locally with ten retrieved results. The official parser scored the answers. Invalid choices count as misses. The 128K and 1M runs cover only the first questions of each tier.",
+      "rows": [
+        {
+          "label": "Local reader",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        }
+      ],
+      "views": [
+        {
+          "id": "32k",
+          "label": "32K",
+          "metric": "Accuracy",
+          "n": 589,
+          "unit": "questions",
+          "values": [64],
+          "insight": "The parser could not identify a single valid choice in 343 responses. This result reflects both retrieval and the local reader."
+        },
+        {
+          "id": "128k",
+          "label": "128K sample",
+          "metric": "Accuracy",
+          "n": 20,
+          "unit": "questions",
+          "values": [1],
+          "insight": "This small sample checks the longer context setup. One correct answer gives little information about the full tier."
+        },
+        {
+          "id": "1m",
+          "label": "1M sample",
+          "metric": "Accuracy",
+          "n": 10,
+          "unit": "questions",
+          "values": [3],
+          "insight": "Only the first ten questions ran. This sample is too small to compare with the full 32K run."
+        }
+      ]
+    },
+    {
+      "id": "beam",
+      "name": "BEAM",
+      "kind": "Pipeline check",
+      "mode": "check",
+      "question": "Can the local server index long histories and complete retrieval at four context sizes?",
+      "method": "Workspace retrieval ran at depth ten. Simulated answers and grading exercise the pipeline without measuring answer quality. The 10M rerun used incremental indexing and a fresh host between large histories.",
+      "rows": [
+        {
+          "label": "100K tokens",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "500K tokens",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "1M tokens",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "10M tokens",
+          "revision": "b1bf403b4a255fe4e617e3639e28fa17106edd61"
+        }
+      ],
+      "views": [
+        {
+          "id": "runs",
+          "label": "Execution",
+          "metric": "Completed",
+          "n": 2000,
+          "unit": "questions",
+          "values": [400,700,700,200],
+          "insight": "The first 10M attempt hit 32 errors in 100 questions. The corrected run finished all 200 across ten histories."
+        }
+      ]
+    },
+    {
+      "id": "memoryagentbench",
+      "name": "MemoryAgentBench",
+      "kind": "Pipeline check",
+      "mode": "check",
+      "question": "Can all four task types run end to end with a local memory server?",
+      "method": "The runner used real workspace retrieval at depth ten with simulated answers and grading. The counts show completed requests for each task type. They cannot establish how well a model learns or resolves conflicting memories.",
+      "rows": [
+        {
+          "label": "Accurate retrieval",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "Test-time learning",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "Long-range understanding",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        },
+        {
+          "label": "Conflict resolution",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        }
+      ],
+      "views": [
+        {
+          "id": "runs",
+          "label": "Execution",
+          "metric": "Completed",
+          "n": 3671,
+          "unit": "questions",
+          "values": [2000,700,171,800],
+          "insight": "All four task groups completed without execution errors. Measuring answer accuracy requires a real reader and grader."
+        }
+      ]
+    },
+    {
+      "id": "enterpriseragbench",
+      "name": "EnterpriseRAG-Bench",
+      "kind": "Pipeline check",
+      "mode": "check",
+      "question": "Can the evaluation process queries against a sample of enterprise documents?",
+      "method": "The estimate scanned 511,958 distinct documents and indexed a subset of 978. Workspace retrieval ran at depth ten. The answer and evaluation steps used simulated outputs.",
+      "rows": [
+        {
+          "label": "Sampled index",
+          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+        }
+      ],
+      "views": [
+        {
+          "id": "runs",
+          "label": "Execution",
+          "metric": "Processed",
+          "n": 500,
+          "unit": "queries",
+          "values": [500],
+          "insight": "Only a small part of the corpus was searchable. This run establishes neither full-corpus performance nor answer quality."
+        }
+      ]
+    }
+  ]
+}

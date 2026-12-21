@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "yaml";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -8,6 +10,8 @@ vi.mock("../src/logger.js", () => ({
 
 import { getAllTools } from "../src/mcp/tools-registry.js";
 import { VERSION } from "../src/version.js";
+import { carriesReleaseVersion, OWN_VERSION } from "../scripts/release/surfaces.mjs";
+import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
 
 const ROOT = join(import.meta.dirname, "..");
 
@@ -15,18 +19,49 @@ function readText(relativePath: string): string {
   return readFileSync(join(ROOT, relativePath), "utf-8");
 }
 
+const tracked = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8" }).split("\n");
+const manifestVersion = (path: string): unknown => parse(readText(path)).version;
+
+function countRestApiEndpoints(): number {
+  return collectRestEndpointsInDirectory(join(ROOT, "src/triggers")).length;
+}
+
 describe("Consistency checks", () => {
   const toolCount = getAllTools().length;
+  const restEndpointCount = countRestApiEndpoints();
 
   it("version.ts matches package.json", () => {
     const pkg = JSON.parse(readText("package.json"));
     expect(VERSION).toBe(pkg.version);
   });
 
-  it("plugin.json version matches package.json", () => {
-    const pkg = JSON.parse(readText("package.json"));
-    const plugin = JSON.parse(readText("plugin/.claude-plugin/plugin.json"));
-    expect(plugin.version).toBe(pkg.version);
+  it("gives every plugin and package manifest the release version", () => {
+    const manifests = tracked.filter(carriesReleaseVersion);
+    expect(manifests).toEqual(expect.arrayContaining([
+      "gemini-extension.json",
+      ".cursor-plugin/plugin.json",
+      "plugin/.claude-plugin/plugin.json",
+      "packages/mcp/package.json",
+      "integrations/openclaw/openclaw.plugin.json",
+      "integrations/openclaw/plugin.yaml",
+      "integrations/pi/package.json",
+      "integrations/filesystem-watcher/package.json",
+    ]));
+    expect(manifests.filter((path) => manifestVersion(path) !== VERSION)).toEqual([]);
+  });
+
+  it("lists only real manifests as having their own version", () => {
+    for (const path of OWN_VERSION) {
+      expect(tracked).toContain(path);
+      expect(carriesReleaseVersion(path)).toBe(false);
+      expect(manifestVersion(path)).toMatch(/^\d+\.\d+\.\d+$/);
+    }
+  });
+
+  it("keeps install commands in the guides free of a fixed version", () => {
+    const dated = /^(CHANGELOG\.md$|benchmark\/|eval\/|docs\/(benchmarks|upgrades)\/)/;
+    const guides = tracked.filter((path) => path.endsWith(".md") && !dated.test(path));
+    expect(guides.filter((path) => /@agentmemory\/[\w-]+@\d/.test(readText(path)))).toEqual([]);
   });
 
   it("export-import.ts supports current version", () => {
@@ -40,6 +75,45 @@ describe("Consistency checks", () => {
     expect(readme).toMatch(toolCountPattern);
     const toolResourcePattern = new RegExp(`${toolCount}\\s+tools,\\s+6\\s+resources`);
     expect(readme).toMatch(toolResourcePattern);
+  });
+
+  it("keeps motion and theme selection separate in every GitHub viewer preview", () => {
+    const guides = readdirSync(join(ROOT, "READMEs")).filter((name) => /^README\..+\.md$/.test(name));
+    for (const path of ["README.md", ...guides.map((name) => "READMEs/" + name)]) {
+      const pictures = readText(path).match(/<picture>[\s\S]*?<\/picture>/g) ?? [];
+      const tour = pictures.find((picture) => picture.includes("assets/demo.gif"));
+      // GitHub rewrites the entire query on sources that specify a color scheme.
+      const queries = Array.from(tour?.matchAll(/<source\b[^>]*\bmedia="([^"]+)"/g) ?? [], (m) => m[1]);
+      expect(queries, path).toEqual(["(prefers-reduced-motion: reduce)", "(prefers-color-scheme: light)"]);
+    }
+  });
+
+  it("keeps translated setup guides on authenticated health and the shared tool inventory", () => {
+    const locales = readdirSync(join(ROOT, "READMEs")).filter((name) => /^README\..+\.md$/.test(name));
+    expect(locales.length).toBeGreaterThan(0);
+    for (const locale of locales) {
+      const text = readText(`READMEs/${locale}`);
+      expect(text, locale).toContain("<!-- mcp-visibility -->");
+      expect(text, locale).toContain("../plugin/skills/agentmemory-workspaces/SKILL.md");
+      expect(text, locale).toContain("curl -fsS http://localhost:3111/agentmemory/livez");
+      const healthCalls = text.replace(/\\\r?\n/g, "").split(/\r?\n/)
+        .filter((line) => /\bcurl\b.*\/agentmemory\/health\b/.test(line));
+      expect(healthCalls.length, locale).toBeGreaterThan(0);
+      for (const call of healthCalls) {
+        expect(call, locale).toMatch(/(?:-H|--header)\s+"Authorization: Bearer \$\{AGENTMEMORY_SECRET\b/);
+      }
+    }
+  });
+
+  it("documented REST endpoint counts match registered API paths", () => {
+    const readme = readText("README.md");
+    const agents = readText("AGENTS.md");
+    const index = readText("src/index.ts");
+
+    expect(restEndpointCount).toBeGreaterThan(0);
+    if (readme.includes("endpoints on port")) expect(readme).toContain(`${restEndpointCount} endpoints on port`);
+    expect(agents).toContain(`${restEndpointCount} REST endpoints`);
+    expect(index).toContain(`REST API: ${restEndpointCount} endpoints`);
   });
 
   it("all tool names are unique", () => {
@@ -57,37 +131,14 @@ describe("Consistency checks", () => {
     }
   });
 
-  it("every host-path bind mount in docker-compose.yml is in the published files list (#136)", () => {
-    // Regression guard for #136: docker-compose.yml references
-    // ./iii-config.docker.yaml as a read-only bind mount, but the file
-    // was missing from the published tarball. Docker silently creates
-    // missing bind sources as empty directories, so the engine crashed
-    // with "Is a directory (os error 21)" at /app/config.yaml.
+  it("keeps the repository self-host Docker Compose file out of the npm package", () => {
     const compose = readText("docker-compose.yml");
     const pkg = JSON.parse(readText("package.json"));
     const files: string[] = pkg.files ?? [];
-
-    // Match `./<path>:<container-path>` style bind mounts. We only care
-    // about files that live in the repo root (so they'd be shipped via
-    // the `files` field). `iii-data:/data` (a named volume) has no `./`
-    // prefix and is correctly skipped.
-    const bindRe = /^\s*-\s+\.\/([^\s:]+):[^\s]+/gm;
-    const sources: string[] = [];
-    for (const m of compose.matchAll(bindRe)) sources.push(m[1]!);
-
-    expect(sources.length).toBeGreaterThan(0);
-    for (const src of sources) {
-      // Any nested path would need a directory entry in `files` (e.g.
-      // `dist/`); for top-level files, the exact name must be listed.
-      const topLevel = src.split("/")[0]!;
-      const covered =
-        files.includes(src) ||
-        files.includes(topLevel) ||
-        files.includes(`${topLevel}/`);
-      expect(
-        covered,
-        `docker-compose.yml mounts ./${src} but package.json "files" does not ship it — ${topLevel} would be auto-created as an empty dir on install, breaking \`npx @agentmemory/agentmemory\``,
-      ).toBe(true);
-    }
+    expect(compose).toContain("- ${AGENTMEMORY_DATA_DIR:-iii-data}:/data");
+    expect(files).not.toContain("docker-compose.yml");
+    // Neither removed legacy config template is part of the published package.
+    expect(files).not.toContain("iii-config.yaml");
+    expect(files).not.toContain("iii-config.docker.yaml");
   });
 });

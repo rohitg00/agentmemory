@@ -1,0 +1,86 @@
+.head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(18px, 4vw, 80px);
+  padding: var(--section-y) 0 clamp(28px, 3vw, 56px);
+}
+
+.art {
+  width: clamp(248px, 26vw, 392px);
+  color: var(--ink);
+  display: grid;
+  justify-items: end;
+}
+
+.head h1 {
+  margin: 12px 0 16px;
+  max-width: 24ch;
+  font-size: clamp(2.375rem, 4.65vw, 4.25rem);
+  letter-spacing: -.052em;
+}
+
+.head p {
+  max-width: 41rem;
+  color: var(--ink-2);
+  font-size: var(--t-lead);
+  line-height: 1.5;
+}
+
+.head p a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+}
+
+.actions {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 22px;
+  color: var(--ink);
+  font-size: var(--t-14);
+  font-weight: 520;
+}
+
+.actions > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 8px;
+  transition: color var(--dur-1) ease;
+}
+
+.actions > a span[aria-hidden] { color: var(--accent-ink); }
+
+@media (hover: hover) and (pointer: fine) {
+  .head a:hover { color: var(--accent-ink); }
+}
+
+@media (max-width: 860px) {
+  .head { position: relative; grid-template-columns: minmax(0, 1fr); }
+  .head h1 { font-size: clamp(2.25rem, 6vw, 3.25rem); }
+  .head > div:first-child { padding-right: 21%; }
+  .art { position: absolute; width: 23%; right: 0; top: 65px; }
+}
+
+@media (max-width: 630px) {
+  .head { padding: 32px 0 20px; gap: 10px; }
+  .head > div:first-child { padding-right: 0; }
+  .art { width: 5rem; top: 14px; }
+  .head h1 { margin: 18px 0 10px; }
+  .actions { column-gap: 16px; margin-top: 8px; }
+}
+
+.head[data-interactive] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr);
+  gap: clamp(28px, 3vw, 64px);
+}
+
+@media (max-width: 930px) {
+  .head[data-interactive] { grid-template-columns: minmax(0, 1fr); }
+  .head[data-interactive] > div:first-child { padding-right: 0; }
+  .head[data-interactive] h1 { max-width: 20ch; }
+}

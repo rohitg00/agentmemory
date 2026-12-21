@@ -30,7 +30,7 @@ function wire() {
     registerFunction: vi.fn((id: string, cb) => {
       handlers[id] = cb;
     }),
-  } as unknown as import("iii-sdk").ISdk;
+  } as unknown as import("iii-sdk").IIIClient;
   registerSlotsFunctions(sdk, kv as never);
   return { kv, handlers };
 }
@@ -105,6 +105,15 @@ describe("slots — primitive", () => {
     };
     expect(tooBig.success).toBe(false);
     expect(tooBig.error).toMatch(/exceed sizeLimit/);
+  });
+
+  it("uses the validated content while a replacement waits for the slot lock", async () => {
+    const created = await handlers["mem::slot-create"]({ label: "inbox" });
+    expect(created.slot).toMatchObject({ sizeLimit: 2000 });
+    const input = { label: "inbox", content: "first" };
+    const replacing = handlers["mem::slot-replace"](input);
+    input.content = "later";
+    expect(await replacing).toMatchObject({ success: true, slot: { content: "first" }, size: 5 });
   });
 
   it("replace refuses content above sizeLimit", async () => {

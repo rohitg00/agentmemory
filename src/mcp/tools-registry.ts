@@ -1,18 +1,98 @@
+import { MEMORY_TYPES } from "./remember-arguments.js";
+import { workspaceTools } from "./workspace-tools.js";
+
+export type McpToolAnnotations = {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+};
+
+type McpArgumentSchema = {
+  type?: string;
+  enum?: string[];
+  anyOf?: McpArgumentSchema[];
+  items?: McpArgumentSchema;
+  properties?: Record<string, McpArgumentSchema>;
+  required?: string[];
+  additionalProperties?: boolean;
+};
+
 export type McpToolDef = {
   name: string;
   description: string;
   inputSchema: {
     type: "object";
-    properties: Record<string, { type: string; description: string }>;
+    properties: Record<string, McpArgumentSchema & { description: string }>;
     required?: string[];
+    additionalProperties?: boolean;
   };
+  annotations?: McpToolAnnotations;
 };
+
+export const READ_ONLY_TOOLS = new Set([
+  "memory_recall",
+  "memory_file_history",
+  "memory_patterns",
+  "memory_sessions",
+  "memory_smart_search",
+  "memory_vision_search",
+  "memory_timeline",
+  "memory_export",
+  "memory_relations",
+  "memory_commit_lookup",
+  "memory_commits",
+  "memory_graph_query",
+  "memory_team_feed",
+  "memory_audit",
+  "memory_frontier",
+  "memory_next",
+  "memory_diagnose",
+  "memory_facet_query",
+  "memory_verify",
+  "memory_lesson_recall",
+  "memory_insight_list",
+  "memory_slot_list",
+  "memory_slot_get",
+]);
+
+export const DESTRUCTIVE_TOOLS = new Set([
+  "memory_action_update",
+  "memory_compress_file",
+  "memory_claude_bridge_sync",
+  "memory_governance_delete",
+  "memory_heal",
+  "memory_lesson_delete",
+  "memory_obsidian_export",
+  "memory_slot_replace",
+  "memory_slot_delete",
+]);
+
+const IDEMPOTENT_WRITE_TOOLS = new Set([
+  "memory_governance_delete",
+  "memory_lesson_delete",
+  "memory_slot_replace",
+  "memory_slot_delete",
+  "memory_claude_bridge_sync",
+]);
+
+const OPEN_WORLD_TOOLS = new Set(["memory_mesh_sync"]);
+
+export function toolAnnotations(name: string): McpToolAnnotations {
+  const readOnly = READ_ONLY_TOOLS.has(name);
+  return {
+    readOnlyHint: readOnly,
+    destructiveHint: !readOnly && DESTRUCTIVE_TOOLS.has(name),
+    idempotentHint: readOnly || IDEMPOTENT_WRITE_TOOLS.has(name),
+    openWorldHint: OPEN_WORLD_TOOLS.has(name),
+  };
+}
 
 export const CORE_TOOLS: McpToolDef[] = [
   {
     name: "memory_recall",
     description:
-      "Search past session observations for relevant context. Use when you need to recall what happened in previous sessions, find past decisions, or look up how a file was modified before.",
+      "Search stored memories and session observations for relevant context. Use when you need to recall what happened in previous sessions, find past decisions, or look up how a file was modified before. Does not return lessons: use memory_lesson_recall or memory_smart_search for those.",
     inputSchema: {
       type: "object",
       properties: {
@@ -22,16 +102,24 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
         limit: {
           type: "number",
-          description: "Max results to return (default 10)",
+          description: "Max results to return (default 10, max 100). Larger requests return applied_limit when the evidence budget permits.",
         },
         format: {
           type: "string",
-          description: "Result format: full, compact, or narrative (default full)",
+          description: "Result format: full (default), compact, narrative, or evidence. Evidence returns verbatim quotes as [source, UTF-16 offset, quote, ...] for each cited source.",
         },
         token_budget: {
           type: "number",
-          description: "Optional token budget to trim returned results",
+          description: "Optional estimated content budget. Evidence caps the entire compact JSON at this many local tokenizer tokens or UTF-8 bytes without a tokenizer (default 200, minimum 48).",
         },
+        targetLayer: {
+          type: "string",
+          enum: ["all", "memory", "observation"],
+          description: "Search all indexed layers (default), durable memories, or raw observations before ranking",
+        },
+        project: { type: "string", description: "Filter by project path" },
+        cwd: { type: "string", description: "Filter by session working directory" },
+        agentId: { type: "string", description: "Filter by owning agent; '*' reads across agents" },
       },
       required: ["query"],
     },
@@ -64,16 +152,39 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
         type: {
           type: "string",
-          description:
-            "Memory type: pattern, preference, architecture, bug, workflow, or fact",
+          enum: [...MEMORY_TYPES],
+          description: "Choose the closest category for the decision or omit this field to save a fact.",
         },
         concepts: {
           type: "string",
-          description: "Comma-separated key concepts",
+          description: "Comma-separated key concepts (an array of strings is also accepted)",
         },
         files: {
           type: "string",
-          description: "Comma-separated relevant file paths",
+          description: "Comma-separated relevant file paths (an array of strings is also accepted)",
+        },
+        ttlDays: {
+          type: "number",
+          description: "Number of days until expiry. For a permanent memory, omit this field instead of sending null.",
+        },
+        sourceObservationIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Ids of the observations this memory was derived from",
+        },
+        project: {
+          type: "string",
+          description:
+            "Stable canonical project identifier this memory belongs to (e.g. a slug, " +
+            "UUID, or registry key). Must match the value used when the session was " +
+            "started. Do not use filesystem paths or ad-hoc display names — those " +
+            "change across machines and will silently break project scoping.",
+        },
+        agentId: {
+          type: "string",
+          description:
+            "Agent identity to scope this memory to. When set, agent-scoped recall " +
+            "and search only surface it for the same agentId. Omit for shared memory.",
         },
       },
       required: ["content"],
@@ -101,29 +212,65 @@ export const CORE_TOOLS: McpToolDef[] = [
       type: "object",
       properties: {
         project: { type: "string", description: "Project path to analyze" },
+        limit: {
+          type: "integer",
+          description:
+            "Most recent sessions to scan (default 50, max 500)",
+        },
       },
     },
   },
   {
     name: "memory_sessions",
     description:
-      "List recent sessions with their status and observation counts.",
-    inputSchema: { type: "object", properties: {} },
+      "List recent sessions with status, observation counts, summaries and a continuation cursor. Filters apply before pagination; retain them when requesting the next page.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Exact project identifier used when sessions were started" },
+        agentId: { type: "string", description: "Filter by owning agent; '*' reads across agents" },
+        limit: { type: "integer", description: "Page size (default 20, max 100)" },
+        cursor: { type: "string", description: "nextCursor from the previous page; omit for the first page" },
+      },
+    },
   },
   {
     name: "memory_smart_search",
-    description: "Hybrid semantic+keyword search with progressive disclosure.",
+    description: "Hybrid semantic+keyword search with progressive disclosure. Pass query to search, or expandIds to recover full results.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Search query" },
         expandIds: {
-          type: "string",
-          description: "Comma-separated observation IDs to expand",
+          description: "Expand comma-separated IDs or an array of evidence references. Keep each observation's sessionId when available. The query is optional.",
+          anyOf: [
+            { type: "string" },
+            {
+              type: "array",
+              items: {
+                anyOf: [
+                  { type: "string" },
+                  {
+                    type: "object",
+                    properties: { obsId: { type: "string" }, sessionId: { type: "string" } },
+                    required: ["obsId"],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+          ],
         },
         limit: { type: "number", description: "Max results (default 10)" },
+        targetLayer: {
+          type: "string",
+          enum: ["all", "memory", "observation"],
+          description: "Search all indexed layers (default), durable memories, or raw observations before ranking",
+        },
+        project: { type: "string", description: "Filter by project path" },
+        agentId: { type: "string", description: "Filter by owning agent; '*' reads across agents" },
+        includeLessons: { type: "boolean", description: "Include lesson matches when targetLayer is all (default true)" },
       },
-      required: ["query"],
     },
   },
   {
@@ -181,8 +328,32 @@ export const CORE_TOOLS: McpToolDef[] = [
   },
   {
     name: "memory_export",
-    description: "Export all memory data as JSON.",
-    inputSchema: { type: "object", properties: {} },
+    description:
+      "Export memory data as JSON. Past the transport size limit the export is refused, so use the paging arguments on a large store.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        maxSessions: {
+          type: "number",
+          description: "Sessions per page (with their observations)",
+        },
+        offset: { type: "number", description: "Session offset" },
+        collectionLimit: {
+          type: "number",
+          description:
+            "Rows per page for memories, summaries, graphNodes, lessons and other top-level collections. Use maxSessions and offset for sessions and their observations. Access logs follow their targets on each page.",
+        },
+        collectionOffset: {
+          type: "number",
+          description: "Row offset for the top-level collections",
+        },
+        collections: {
+          type: "string",
+          description:
+            "Comma-separated collections to return. Select sessions for observations. Pair accessLogs with memories, lessons or sessions to include their logs. Selecting accessLogs alone returns no rows. Unknown names are ignored. Omit for everything. A paged or selected export cannot be imported with strategy replace.",
+        },
+      },
+    },
   },
   {
     name: "memory_relations",
@@ -204,6 +375,31 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
       },
       required: ["memoryId"],
+    },
+  },
+  {
+    name: "memory_commit_lookup",
+    description:
+      "Look up the agent session(s) that produced a specific git commit, given its SHA. Returns the commit metadata and linked sessions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sha: { type: "string", description: "Full git commit SHA" },
+      },
+      required: ["sha"],
+    },
+  },
+  {
+    name: "memory_commits",
+    description:
+      "List recent commits linked to agent sessions, optionally filtered by branch or repo.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        branch: { type: "string", description: "Filter by branch name" },
+        repo: { type: "string", description: "Filter by remote URL" },
+        limit: { type: "number", description: "Max results (default 100, max 500)" },
+      },
     },
   },
 ];
@@ -355,6 +551,7 @@ export const V050_TOOLS: McpToolDef[] = [
           description:
             "Comma-separated action IDs that must complete before this",
         },
+        agentId: { type: "string", description: "Agent creating the action" },
       },
       required: ["title"],
     },
@@ -726,7 +923,7 @@ export const V070_TOOLS: McpToolDef[] = [
   {
     name: "memory_lesson_save",
     description:
-      "Save a lesson learned from this session. Lessons have confidence scores that strengthen when reinforced and decay when not used. Duplicate content auto-strengthens the existing lesson.",
+      "Save a lesson in the specified project. Resaving the same rule strengthens it once per batch of new evidence or deliberate save without sourceIds. Retrying known sourceIds does not increase confidence.",
     inputSchema: {
       type: "object",
       properties: {
@@ -744,6 +941,11 @@ export const V070_TOOLS: McpToolDef[] = [
         },
         project: { type: "string", description: "Project this lesson is about" },
         tags: { type: "string", description: "Comma-separated tags" },
+        sourceIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Ids of the session, memory, observation or crystal this lesson came from (max 50)",
+        },
       },
       required: ["content"],
     },
@@ -764,6 +966,18 @@ export const V070_TOOLS: McpToolDef[] = [
         limit: { type: "number", description: "Max results (default 10)" },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: "memory_lesson_delete",
+    description:
+      "Soft-delete a lesson by id. Replaying known sourceIds leaves it deleted. An intentional save without sourceIds creates a fresh lesson.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lessonId: { type: "string", description: "The lesson id (lsn_...)" },
+      },
+      required: ["lessonId"],
     },
   },
   {
@@ -892,7 +1106,7 @@ export const V010_SLOTS_TOOLS: McpToolDef[] = [
   },
 ];
 
-const ESSENTIAL_TOOLS = new Set([
+export const ESSENTIAL_TOOLS = new Set([
   "memory_save",
   "memory_recall",
   "memory_consolidate",
@@ -900,10 +1114,12 @@ const ESSENTIAL_TOOLS = new Set([
   "memory_sessions",
   "memory_diagnose",
   "memory_lesson_save",
+  "memory_lesson_recall",
   "memory_reflect",
 ]);
 
-export function getAllTools(): McpToolDef[] {
+export function getAllTools(mode?: "workspace"): McpToolDef[] {
+  if (mode === "workspace") return workspaceTools();
   return [
     ...CORE_TOOLS,
     ...V040_TOOLS,
@@ -913,11 +1129,16 @@ export function getAllTools(): McpToolDef[] {
     ...V070_TOOLS,
     ...V073_TOOLS,
     ...V010_SLOTS_TOOLS,
-  ];
+  ].map((tool) => ({ ...tool, annotations: toolAnnotations(tool.name) }));
 }
 
+// default switched from "core" (8 essential tools) to "all"
+// (full 54-tool surface). README and plugin manifests have always
+// advertised 54 tools "in proxy mode"; the old default left OpenCode /
+// Claude Code users seeing 8 with no indication the other tools existed.
+// Users who want the lean essentials can still set AGENTMEMORY_TOOLS=core.
 export function getVisibleTools(): McpToolDef[] {
-  const mode = process.env["AGENTMEMORY_TOOLS"] || "core";
-  if (mode === "all") return getAllTools();
-  return getAllTools().filter((t) => ESSENTIAL_TOOLS.has(t.name));
+  const mode = process.env["AGENTMEMORY_TOOLS"] || "all";
+  if (mode === "core") return getAllTools().filter((t) => ESSENTIAL_TOOLS.has(t.name));
+  return getAllTools();
 }

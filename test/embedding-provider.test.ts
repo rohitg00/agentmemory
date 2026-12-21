@@ -18,36 +18,46 @@ describe("createEmbeddingProvider", () => {
     delete process.env["COHERE_API_KEY"];
     delete process.env["OPENROUTER_API_KEY"];
     delete process.env["EMBEDDING_PROVIDER"];
+    process.env["OPENAI_EMBEDDING_MODEL"] = "text-embedding-3-small";
+    process.env["OPENAI_EMBEDDING_DIMENSIONS"] = "";
   });
 
   afterEach(() => {
     process.env = originalEnv;
   });
 
-  it("returns null when no API keys are set", () => {
-    const provider = createEmbeddingProvider();
+  it("returns null when no API keys are set", async () => {
+    const provider = await createEmbeddingProvider();
     expect(provider).toBeNull();
   });
 
-  it("returns GeminiEmbeddingProvider when GEMINI_API_KEY is set", () => {
+  it("returns no provider when only a cloud key is set", async () => {
     process.env["GEMINI_API_KEY"] = "test-key-123";
-    const provider = createEmbeddingProvider();
+    process.env["OPENAI_API_KEY"] = "test-key-456";
+    expect(await createEmbeddingProvider()).toBeNull();
+  });
+
+  it("returns GeminiEmbeddingProvider when EMBEDDING_PROVIDER=gemini", async () => {
+    process.env["EMBEDDING_PROVIDER"] = "gemini";
+    process.env["GEMINI_API_KEY"] = "test-key-123";
+    const provider = await createEmbeddingProvider();
     expect(provider).toBeInstanceOf(GeminiEmbeddingProvider);
     expect(provider!.name).toBe("gemini");
   });
 
-  it("returns OpenAIEmbeddingProvider when OPENAI_API_KEY is set", () => {
+  it("returns OpenAIEmbeddingProvider when EMBEDDING_PROVIDER=openai", async () => {
+    process.env["EMBEDDING_PROVIDER"] = "openai";
     process.env["OPENAI_API_KEY"] = "test-key-456";
-    const provider = createEmbeddingProvider();
+    const provider = await createEmbeddingProvider();
     expect(provider).toBeInstanceOf(OpenAIEmbeddingProvider);
     expect(provider!.name).toBe("openai");
   });
 
-  it("EMBEDDING_PROVIDER override takes precedence", () => {
+  it("EMBEDDING_PROVIDER override takes precedence", async () => {
     process.env["GEMINI_API_KEY"] = "test-key-123";
     process.env["OPENAI_API_KEY"] = "test-key-456";
     process.env["EMBEDDING_PROVIDER"] = "openai";
-    const provider = createEmbeddingProvider();
+    const provider = await createEmbeddingProvider();
     expect(provider).toBeInstanceOf(OpenAIEmbeddingProvider);
   });
 });
@@ -58,6 +68,8 @@ describe("OpenAIEmbeddingProvider", () => {
   beforeEach(() => {
     process.env = { ...originalEnv };
     delete process.env["OPENAI_BASE_URL"];
+    delete process.env["OPENAI_EMBEDDING_BASE_URL"];
+    delete process.env["OPENAI_EMBEDDING_API_KEY"];
     delete process.env["OPENAI_EMBEDDING_MODEL"];
     delete process.env["OPENAI_EMBEDDING_DIMENSIONS"];
   });
@@ -74,7 +86,8 @@ describe("OpenAIEmbeddingProvider", () => {
 
   it("throws when no API key is provided", () => {
     delete process.env["OPENAI_API_KEY"];
-    expect(() => new OpenAIEmbeddingProvider()).toThrow("OPENAI_API_KEY is required");
+    delete process.env["OPENAI_EMBEDDING_API_KEY"];
+    expect(() => new OpenAIEmbeddingProvider()).toThrow(/API key is required.*OPENAI_EMBEDDING_API_KEY.*OPENAI_API_KEY/);
   });
 
   it("respects OPENAI_BASE_URL env var", async () => {
@@ -130,10 +143,10 @@ describe("OpenAIEmbeddingProvider", () => {
     expect(provider.dimensions).toBe(768);
   });
 
-  it("falls back to 1536 for unknown custom models", () => {
+  it("leaves unknown widths unresolved until the startup probe", () => {
     process.env["OPENAI_EMBEDDING_MODEL"] = "mystery-self-hosted-model";
     const provider = new OpenAIEmbeddingProvider("test-key");
-    expect(provider.dimensions).toBe(1536);
+    expect(provider.dimensions).toBeUndefined();
   });
 
   it("rejects invalid OPENAI_EMBEDDING_DIMENSIONS values", () => {
