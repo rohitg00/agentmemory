@@ -93,6 +93,22 @@ describe("a title from a prompt", () => {
       expect(nextFirstPrompt({}, envelope(tag, "[Image #1]", runtime), at)?.firstPrompt).toBe("[Image #1]");
     });
 
+    it("names a session by a later request when an earlier version kept the runtime note with a short first prompt", () => {
+      const note = "<runtime_info>In case you're asked: you are running in T3 Code through the Codex harness, as GPT-6 with high reasoning effort. No need to mention this otherwise.</runtime_info>";
+      const linking = " <pull_request_linking> Link each PR you create. </pull_request_linking> Use `t3_feedback` only when the user asks.";
+      // As it was kept: on one line, whole or cut off at 200 characters.
+      for (const firstPrompt of [`status? ${note}`, `status? ${note}${linking}`, `status? ${note}${linking}`.slice(0, 200), `status? ${note}`.slice(0, 120)]) {
+        const session = { firstPrompt, firstPromptAt: at };
+        expect(sessionTitle({ id: "s", project: "p", cwd: "/p", startedAt: at, status: "active", observationCount: 1, fallbackTitle: "Session s", ...session }), firstPrompt).toBe("Session s");
+        expect(titleFromPrompt(session, "fix the login redirect", "2026-12-19T11:00:00.000Z"), firstPrompt).toEqual({ title: "fix the login redirect", titleAt: "2026-12-19T11:00:00.000Z" });
+        // The person typed "status?", so it stays the first prompt.
+        expect(nextFirstPrompt(session, "fix the login redirect", "2026-12-19T11:00:00.000Z"), firstPrompt).toBeNull();
+      }
+      // With the person's own words behind it, a kept note is a quotation and names the session.
+      const quoted = { firstPrompt: `why does T3 Code add ${note} to my prompt?`.slice(0, 200), firstPromptAt: at };
+      expect(titleFromPrompt(quoted, "fix the login redirect", "2026-12-19T11:00:00.000Z")).toBeNull();
+    });
+
     it("keeps a request that is only a paste as the first prompt, with its tags and its time", () => {
       const paste = '<pasted_content id="a1">\nstack trace line\n</pasted_content id="a1">';
       const first = nextFirstPrompt({}, envelope("t3_code_instructions", paste, runtime), at);
