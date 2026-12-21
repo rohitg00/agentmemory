@@ -1226,12 +1226,15 @@ describe("trust pages", () => {
     assert.equal(privacy.includes('<h2 id="this-website">'), loaded, "the section is in the page index");
   });
 
-  test("the Search Console verification file is served whatever the Accept header", async () => {
-    const path = "/google014dc95dc5ad9865.html";
-    for (const value of ["*/*", "text/html", "application/json", "text/markdown"]) {
-      const res = await accept(path, value);
-      assert.equal(res.status, 200, value);
-      assert.equal((await res.text()).trim(), `google-site-verification: ${path.slice(1)}`, value);
+  // Reads public/ so a fork that deletes its copy of the file still passes.
+  test("a Search Console verification file is served whatever the Accept header", async () => {
+    const names = readdirSync(join(websiteDir, "public")).filter((name) => /^google[0-9a-f]+\.html$/.test(name));
+    for (const name of names) {
+      for (const value of ["*/*", "text/html", "application/json", "text/markdown"]) {
+        const res = await accept(`/${name}`, value);
+        assert.equal(res.status, 200, `${name} ${value}`);
+        assert.equal((await res.text()).trim(), `google-site-verification: ${name}`, `${name} ${value}`);
+      }
     }
   });
 
