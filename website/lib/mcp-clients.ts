@@ -136,12 +136,6 @@ const clients: Omit<Agent, "support" | "connect">[] = [
     command: `qoder mcp add agentmemory -- ${run}`, skill: "qoder",
   },
   {
-    name: "Rovo CLI", aliases: ["Rovo Dev CLI"], logo: icon("atlassian"),
-    href: "https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta",
-    detail: "Run rovo mcp to edit ~/.rovo/mcp.json. Merge this entry into the existing file. On Rovo Dev CLI, acli rovodev mcp opens ~/.rovodev/mcp.json, which takes the same entry.",
-    config: json("mcpServers", { transport: "stdio" }), skill: "rovodev",
-  },
-  {
     name: "Tabnine CLI", logo: "https://github.com/codota.png", href: "https://docs.tabnine.com/main/getting-started/tabnine-agent/mcp-intro-and-setup/mcp-server-config",
     detail: "Merge this entry into ~/.tabnine/agent/settings.json.",
     config: json(), skill: "tabnine-cli",
