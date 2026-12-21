@@ -895,6 +895,7 @@ A developer can save a decision privately, share a separate copy with a team, an
 | Cloud agent with Streamable HTTP | `/agentmemory/workspace/mcp` and its own bearer token | List tools, then call `workspace_search` in an authorized project. |
 | Local stdio agent | Set `AGENTMEMORY_URL` and `AGENTMEMORY_WORKSPACE_TOKEN` in its MCP process. | Check for `workspace_*` tools. This mode disables personal tools and local fallback. |
 | Bot or service in any language | `POST /agentmemory/workspace` with its own bearer token | Use `op: "search"` or [claim a scheduled job](docs/workspaces.md#scheduled-work-and-handoff). |
+| Convex app | The [Convex component](integrations/convex/) with its own bearer token | Run its `check` from an action. |
 
 For example, a client with read access to team `atlas` can call `workspace_search` with the following arguments.
 
@@ -911,6 +912,7 @@ Omit `team` to search the token owner’s private records. Keep `project` stable
 | Save and search from any language | [Authenticated REST with JSON](#validate-a-fresh-install-and-restart-persistence) |
 | Give an agent memory tools | [MCP server](#mcp-server) |
 | Grant a cloud agent or scheduled bot private or team access | [Scoped workspace credentials](docs/workspaces.md) |
+| Add memory to a Convex app | [Convex component](integrations/convex/) |
 | Call the local memory functions directly | [Python client examples](examples/python/) |
 | Register your own memory functions | [Python, Go and Rust workers](examples/workers/) |
 

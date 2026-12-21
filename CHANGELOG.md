@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `@agentmemory/convex` is a Convex component that gives a Convex app long-term memory on your own agentmemory server. `add` runs in a mutation and is delivered in the background, a reactive query shows whether each memory is saved, and search runs from an action. It signs in with a workspace token, so the app never holds the server secret. See the [Convex guide](integrations/convex/).
 - `agentmemory connect t3code` adds agentmemory to the MCP servers that T3 Code gives the agents it runs: Claude, Codex, Grok Build, OpenCode and ACP agents. It follows `T3CODE_HOME`, keeps every other setting, and recognizes its entry after T3 Code saves it in its own format. A server you switched off or set up yourself stays unchanged unless you pass `--force`. Each agent keeps its own connection for automatic capture.
 
 ### Fixed

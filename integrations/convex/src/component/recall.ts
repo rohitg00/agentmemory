@@ -1,0 +1,163 @@
+import { v } from "convex/values";
+import { internal } from "./_generated/api.js";
+import { action, type ActionCtx } from "./_generated/server.js";
+import { MAX_EXCLUDE, MAX_QUERY_LENGTH, MAX_SEARCH_LIMIT, MAX_SESSION_LENGTH, MAX_WINDOW } from "./limits.js";
+import { Unanswered, explain, isRecord, workspace } from "./provider.js";
+import { assertText, scopeArgs, scopeKey, target } from "./scope.js";
+import { vCheck, vSearchResult, vWindow, type Passage, type SearchResult, type Window } from "./validators.js";
+
+async function ask(request: Record<string, unknown>): Promise<unknown> {
+  const reply = await workspace(request);
+  if (reply.status !== 200) throw new Error(explain(reply.status));
+  return reply.body;
+}
+
+type Remote<T> = Omit<T, "documentId">;
+
+// The server's answer is copied field by field: a return validator refuses
+// unknown fields, and a newer server may add some.
+function passage(row: unknown): Remote<Passage> | null {
+  if (!isRecord(row)) return null;
+  const { id, sourceId, content, date, summary } = row;
+  if (typeof id !== "string" || typeof sourceId !== "string" || typeof content !== "string") return null;
+  const text = (value: unknown) => (typeof value === "string" ? value : "");
+  const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+  return {
+    id,
+    sourceId,
+    session: text(row.session),
+    author: text(row.author),
+    role: text(row.role),
+    message: count(row.message),
+    start: count(row.start),
+    end: count(row.end),
+    content,
+    ...(typeof date === "string" && { date }),
+    ...(typeof summary === "string" && { summary }),
+  };
+}
+
+function searchResult(row: unknown): Remote<SearchResult> | null {
+  const base = passage(row);
+  if (!base || !isRecord(row)) return null;
+  const { score, relation, via } = row;
+  return {
+    ...base,
+    score: typeof score === "number" && Number.isFinite(score) ? score : 0,
+    ...((relation === "reference" || relation === "neighbor") && { relation }),
+    ...(typeof via === "string" && { via }),
+  };
+}
+
+function rows(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+type Located = { remoteId: string; documentId: string; hidden: boolean };
+
+// Links each passage to the component document that produced it, and drops
+// passages of memories the app removed while the server still holds them.
+// The return types here and on the handlers are written out because inferring
+// them through `internal` would refer back to this module.
+async function localize<T extends { sourceId: string }>(
+  ctx: ActionCtx,
+  scope: string,
+  passages: T[],
+): Promise<Array<T & { documentId: string | null }>> {
+  const remoteIds = [...new Set(passages.map((row) => row.sourceId))];
+  const found: Located[] =
+    remoteIds.length > 0 ? await ctx.runQuery(internal.memories.locate, { scope, remoteIds }) : [];
+  const local = new Map(found.map((row) => [row.remoteId, row]));
+  return passages
+    .filter((row) => !local.get(row.sourceId)?.hidden)
+    .map((row) => ({ ...row, documentId: local.get(row.sourceId)?.documentId ?? null }));
+}
+
+function bounded(label: string, value: number | undefined, min: number, max: number) {
+  if (value !== undefined && (!Number.isInteger(value) || value < min || value > max)) {
+    throw new Error(label + " must be a whole number from " + min + " to " + max + ".");
+  }
+}
+
+export const search = action({
+  args: {
+    ...scopeArgs,
+    query: v.string(),
+    limit: v.optional(v.number()),
+    ranking: v.optional(v.union(v.literal("lexical"), v.literal("hybrid"))),
+    session: v.optional(v.string()),
+    from: v.optional(v.number()),
+    until: v.optional(v.number()),
+    exclude: v.optional(v.array(v.string())),
+    groupBy: v.optional(v.literal("session")),
+    expand: v.optional(v.boolean()),
+  },
+  returns: v.object({ results: v.array(vSearchResult), indexedSessions: v.number() }),
+  handler: async (ctx, args): Promise<{ results: SearchResult[]; indexedSessions: number }> => {
+    const scope = scopeKey(args);
+    assertText("The query", args.query, MAX_QUERY_LENGTH);
+    bounded("limit", args.limit, 1, MAX_SEARCH_LIMIT);
+    if (args.session !== undefined) assertText("The session", args.session, MAX_SESSION_LENGTH);
+    if (args.exclude !== undefined && args.exclude.length > MAX_EXCLUDE) {
+      throw new Error("exclude holds at most " + MAX_EXCLUDE + " passage IDs.");
+    }
+    if (args.from !== undefined && args.until !== undefined && args.from >= args.until) {
+      throw new Error("from must be earlier than until.");
+    }
+    const { namespace: _namespace, team: _team, ...options } = args;
+    const body = await ask({ op: "search", ...target(args), ...options });
+    const found = isRecord(body) ? body : {};
+    const results = rows(found.results).flatMap((row) => searchResult(row) ?? []);
+    return {
+      results: await localize(ctx, scope, results),
+      indexedSessions: typeof found.indexedSessions === "number" ? found.indexedSessions : 0,
+    };
+  },
+});
+
+export const window = action({
+  args: {
+    ...scopeArgs,
+    sourceId: v.string(),
+    message: v.number(),
+    start: v.optional(v.number()),
+    before: v.optional(v.number()),
+    after: v.optional(v.number()),
+  },
+  returns: vWindow,
+  handler: async (ctx, args): Promise<Window> => {
+    const scope = scopeKey(args);
+    bounded("message", args.message, 0, 511);
+    bounded("start", args.start, 0, Number.MAX_SAFE_INTEGER);
+    bounded("before", args.before, 0, MAX_WINDOW);
+    bounded("after", args.after, 0, MAX_WINDOW);
+    const { sourceId, message, start, before, after } = args;
+    const body = await ask({ op: "get", ...target(args), id: sourceId, window: { message, start, before, after } });
+    const found = isRecord(body) && isRecord(body.window) ? body.window : {};
+    const passages = rows(found.passages).flatMap((row) => passage(row) ?? []);
+    return {
+      anchor: typeof found.anchor === "string" ? found.anchor : "",
+      passages: await localize(ctx, scope, passages),
+      hasBefore: found.hasBefore === true,
+      hasAfter: found.hasAfter === true,
+    };
+  },
+});
+
+// Reports a wrong setting as data, so a setup script can print it.
+export const check = action({
+  args: scopeArgs,
+  returns: vCheck,
+  handler: async (_ctx, args) => {
+    scopeKey(args);
+    try {
+      const { status } = await workspace({ op: "search", ...target(args), query: "connection check", limit: 1 });
+      return status === 200
+        ? { ok: true, status, message: "agentmemory answered and the token can read this namespace." }
+        : { ok: false, status, message: explain(status) };
+    } catch (cause) {
+      if (cause instanceof Unanswered) return { ok: false, status: null, message: cause.message };
+      throw cause;
+    }
+  },
+});

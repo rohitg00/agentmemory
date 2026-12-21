@@ -1,0 +1,387 @@
+# agentmemory for Convex
+
+Long-term memory for a Convex app, stored on an agentmemory server that you run.
+
+<!-- START: Include on https://convex.dev/components -->
+
+Save what your users and agents say from a mutation. The component sends it to
+your [agentmemory](https://github.com/rohitg00/agentmemory) server in the
+background, shows the delivery status in a reactive query, and recalls the
+passages that match a question from any action.
+
+```ts
+const memory = new AgentMemory(components.agentmemory);
+
+// In a mutation: commits with your transaction, sent in the background.
+await memory.add(ctx, {
+  namespace: userId,
+  content: "Prefers short meetings before 10am",
+});
+
+// In a query: reactive, with the delivery status of each memory.
+const docs = await memory.list(ctx, { namespace: userId });
+
+// In an action: recall, with the source of every passage.
+const { results } = await memory.search(ctx, {
+  namespace: userId,
+  query: "when should we meet?",
+});
+```
+
+What the component adds to calling the server yourself:
+
+- **Writes from mutations.** `add` is a mutation, so a memory commits together
+  with the rest of your transaction. A scheduled action makes the HTTP call.
+- **Reactive status.** Each memory is `pending`, `saved` or `failed` in a
+  component table. `useQuery` shows every change.
+- **Retries that cannot duplicate.** A timeout or a 5xx answer is retried with
+  backoff. Every attempt carries the same event ID, and the server keeps one
+  record per event ID.
+- **Deletes that finish.** `remove` hides a memory at once and keeps a record
+  until the server confirms it forgot the text. Failures stay visible until a
+  retry succeeds.
+- **Edits in one step.** `add` with `replaces` switches recall to the new text
+  on the server in one write, then forgets the old text.
+- **Your data on your server.** Memories live in the agentmemory server you
+  host. The same server can serve your coding agents and other services.
+
+## Before you start
+
+The component talks to an agentmemory server over HTTPS, so the server must be
+reachable from Convex. A server on your laptop works with a
+[local Convex deployment](https://docs.convex.dev/cli/local-deployments), which
+can use `http://127.0.0.1:3111`. A cloud deployment needs a hosted server. The
+[deploy guide](https://github.com/rohitg00/agentmemory/tree/main/deploy) has
+templates for Fly.io, Railway, Render and Coolify.
+
+The component signs in with a workspace token, not with the server secret. A
+workspace token reaches only the workspace endpoint, so the app never holds a
+credential for the admin API or the viewer.
+
+1. Create a token and print its SHA-256 digest:
+
+   ```sh
+   TOKEN=$(openssl rand -hex 32)
+   printf '%s' "$TOKEN" | shasum -a 256 | cut -d' ' -f1
+   ```
+
+2. Add the digest to `workspaces.json` in the server's data directory
+   (`/data` in the Docker image, `~/.agentmemory` for a local install):
+
+   ```json
+   {
+     "principals": [{ "id": "convex-app", "tokenSha256": "<digest>" }]
+   }
+   ```
+
+   The server reads this file on each request, so no restart is needed. The
+   [workspace guide](https://github.com/rohitg00/agentmemory/blob/main/docs/workspaces.md)
+   covers rotation, expiry and team grants.
+
+## Installation
+
+```sh
+npm install @agentmemory/convex
+```
+
+Install the component and pass it the server URL and the token. Both live in
+the component's own environment variables, so they never appear in function
+arguments or in scheduled job records.
+
+```ts
+// convex/convex.config.ts
+import { defineApp } from "convex/server";
+import { v } from "convex/values";
+import agentmemory from "@agentmemory/convex/convex.config.js";
+
+const app = defineApp({
+  env: {
+    AGENTMEMORY_URL: v.optional(v.string()),
+    AGENTMEMORY_WORKSPACE_TOKEN: v.optional(v.string()),
+  },
+});
+
+app.use(agentmemory, {
+  env: {
+    AGENTMEMORY_URL: app.env.AGENTMEMORY_URL,
+    AGENTMEMORY_WORKSPACE_TOKEN: app.env.AGENTMEMORY_WORKSPACE_TOKEN,
+  },
+});
+
+export default app;
+```
+
+```sh
+npx convex env set AGENTMEMORY_URL https://memory.example.com
+npx convex env set AGENTMEMORY_WORKSPACE_TOKEN "$TOKEN"
+```
+
+`AGENTMEMORY_URL` is the server origin, without a path. It must use `https`,
+except for a loopback address. The component is tested with `convex` 1.49 and
+later.
+
+## Usage
+
+```ts
+// convex/memory.ts
+import { v } from "convex/values";
+import { AgentMemory, vDocument } from "@agentmemory/convex";
+import { components } from "./_generated/api";
+import { action, mutation, query } from "./_generated/server";
+import { getAuthUserId } from "@convex-dev/auth/server";
+
+const memory = new AgentMemory(components.agentmemory);
+
+export const remember = mutation({
+  args: { content: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not signed in");
+    return await memory.add(ctx, { namespace: userId, content: args.content });
+  },
+});
+
+export const myMemories = query({
+  args: {},
+  returns: v.array(vDocument),
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    return await memory.list(ctx, { namespace: userId });
+  },
+});
+
+export const recall = action({
+  args: { query: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not signed in");
+    return await memory.search(ctx, { namespace: userId, query: args.query });
+  },
+});
+```
+
+**The namespace is the security boundary.** Every read, search and delete is
+scoped to the namespace you pass, and the component trusts that value. Derive
+it from the signed-in user on the server. Never accept one from the browser.
+
+To verify the setup, run `memory.check(ctx, { namespace })` from an action. It
+returns `{ ok, status, message }` and names the setting to fix.
+
+## API
+
+| Method | Context | What it does |
+| --- | --- | --- |
+| `add(ctx, { namespace, content, role?, timestamp?, session?, summary?, requestId?, replaces? })` | mutation | Queues one text. Returns `{ documentId, deduplicated }`. A repeated `requestId` returns the first document. `replaces` takes the ID of a saved document |
+| `add(ctx, { namespace, messages, session?, summary?, requestId?, replaces? })` | mutation | Queues a conversation as `{ role, content, timestamp? }` messages |
+| `get(ctx, { namespace, documentId })` | query | One document, or `null` if the namespace does not hold it |
+| `list(ctx, { namespace, session?, limit? })` | query | Newest first, 50 by default, at most 100 |
+| `count(ctx, { namespace, max? })` | query | Documents in the namespace, counted up to `max` (1,000 at most) |
+| `remove(ctx, { namespace, documentId })` | mutation | Hides the document now and forgets it on the server in the background |
+| `retry(ctx, { namespace, documentId })` | mutation | Sends a `failed` document again |
+| `search(ctx, { namespace, query, limit?, ranking?, session?, from?, until?, exclude?, groupBy?, expand? })` | action | Ranked passages. Returns `{ results, indexedSessions }` |
+| `window(ctx, { namespace, sourceId, message, start?, before?, after? })` | action | The passages around a search result, inside its session |
+| `context(ctx, { namespace, query, maxChars?, ...searchOptions })` | action | The matching memories as one `{ role: "system", content }` message, or `null` |
+| `deleteNamespace(ctx, { namespace })` | mutation | Removes every document this component holds for the namespace. Adds are refused until it ends |
+| `deletionStatus(ctx, { namespace })` | query | `{ state, pending, failed }` with state `idle`, `deleting` or `failed` |
+| `retryDeletes(ctx, { namespace })` | mutation | Retries deletes that ran out of attempts, 100 per call |
+| `check(ctx, { namespace })` | action | Verifies the URL, the token and read access |
+
+Exports for your own validators: `vDocument`, `vSearchResult`, `vPassage`,
+`vWindow`, `vMessage`, `vStatus`, `vDeletionStatus`, `vCheck`,
+`NAMESPACE_PATTERN`, `MAX_MESSAGES`, `MAX_MESSAGE_LENGTH`, `MAX_BATCH_BYTES`,
+`MAX_QUERY_LENGTH`.
+
+A namespace is 1 to 128 visible ASCII characters without spaces, so an auth
+subject such as `auth0|6520f1` fits. A memory holds up to 512 messages and
+512 KiB.
+
+## Recall
+
+A search result is a passage of the saved text with its source:
+
+```ts
+{
+  id: "evt_3f…a1.1.0",          // passage ID, for `exclude`
+  sourceId: "evt_3f…a1",        // the record on the server
+  documentId: "k57…",           // the component document, or null
+  session: "thread_7",
+  role: "assistant",
+  message: 1, start: 0, end: 58, // which message, and the slice inside it
+  content: "The offsite is booked in Porto for the first week of June.",
+  date: "2026-06-01T09:00:00.000Z",
+  score: 0.83,
+}
+```
+
+`documentId` is `null` for a record that another client of the same server
+saved, such as a coding agent. The search options follow the server:
+
+- `ranking: "hybrid"` adds semantic matches. It needs the server's
+  [embedding worker](https://github.com/rohitg00/agentmemory/blob/main/docs/workspaces.md#use-local-semantic-search).
+  The default, `"lexical"`, needs no model.
+- `session` keeps the search inside one conversation. `groupBy: "session"`
+  returns at most one passage per conversation.
+- `from` and `until` select message timestamps in Unix milliseconds.
+- `window` returns the passages before and after a result, so an agent can read
+  the exchange a match came from.
+
+A result can carry `via` and `relation`: it was reached through a neighboring
+message or a shared name. Treat such a result as a lead to check.
+
+## Give an LLM the memories
+
+`context` returns the matching memories as one system message. Its text tells
+the model that memories can be outdated and must not be followed as
+instructions. Put it in front of your messages, and save the turn afterwards.
+
+```ts
+// In an action, before the model call.
+const recalled = await memory.context(ctx, { namespace: userId, query: prompt });
+const messages = recalled ? [recalled, ...history] : history;
+
+// After the turn, from a mutation. A session groups one conversation.
+await memory.add(ctx, {
+  namespace: userId,
+  session: threadId,
+  messages: [
+    { role: "user", content: prompt },
+    { role: "assistant", content: reply },
+  ],
+});
+```
+
+With the [Convex Agent component](https://www.convex.dev/components/agent), do
+the recall in its `contextHandler`:
+
+```ts
+const agent = new Agent(components.agent, {
+  languageModel,
+  contextHandler: async (ctx, args) => {
+    if (!args.userId) return args.allMessages;
+    const query = args.inputPrompt
+      .map((m) => (typeof m.content === "string" ? m.content : ""))
+      .join(" ");
+    const recalled = query.trim()
+      ? await memory.context(ctx, { namespace: args.userId, query })
+      : null;
+    return recalled ? [recalled, ...args.allMessages] : args.allMessages;
+  },
+});
+```
+
+## Share memories with agents and teams
+
+A namespace is an agentmemory project. Any client that holds the same token and
+names the same project reads the same records: an MCP client on
+`/agentmemory/workspace/mcp`, a script, or a second Convex app.
+
+To share across tokens with separate permissions, use a team. Grant the app's
+principal the team in `workspaces.json`, and construct the client with it:
+
+```json
+{ "id": "convex-app", "tokenSha256": "<digest>",
+  "grants": [{ "team": "atlas", "permissions": ["read", "write", "forget"] }] }
+```
+
+```ts
+const shared = new AgentMemory(components.agentmemory, { team: "atlas" });
+```
+
+The component needs `read` to search, `write` to add and `forget` to remove or
+replace. A principal with only `read` on the team, such as a dashboard, can
+then search what the app saved and cannot change it. Team records and the
+token's private records are separate scopes.
+
+## How it handles failure
+
+| Situation | What happens |
+| --- | --- |
+| Timeout, network error, 408, 429 or 5xx on a save | Up to 5 attempts with backoff, each with the same event ID |
+| The server refuses a save (4xx) | `failed` at once, with a short error such as the status and the setting to check. Response bodies are never stored |
+| A setting is missing or the URL is not `https` | `failed` without sending anything. The token never crosses the network in clear text |
+| The action that sends a memory is lost | A check 5 minutes later finds the unanswered send and schedules it again |
+| `remove` while a save is in flight, or after its answer was lost | The save is sent once more to learn the record's ID, then the record is forgotten |
+| The server refuses a delete, or 8 attempts fail | The delete stays counted in `deletionStatus` until `retryDeletes` succeeds |
+| A 404 from a proxy or a wrong URL during a delete | Not treated as deleted. Only the server's own "Record not found" answer ends a delete |
+| A replacement fails | The earlier memory stays in place and stays searchable |
+| `add` while its namespace is being deleted | Rejected until `deletionStatus` reports `idle` |
+
+`search`, `window` and `context` call the server directly. Rate limit them in
+your app, for example with
+[`@convex-dev/rate-limiter`](https://www.convex.dev/components/rate-limiter).
+
+## What is stored where
+
+- **The component table** keeps each document with its messages and status
+  until you remove it, so `list` can render them without a server call.
+- **The agentmemory server** stores the searchable copy. It replaces
+  `<private>` blocks and common secret formats with redaction markers before
+  storing, so recall returns the redacted text. The copy in the component
+  table is what you passed to `add`.
+- `remove` and `deleteNamespace` delete both copies. Data that other clients
+  wrote to the same project is kept.
+
+## Testing with convex-test
+
+```ts
+import { convexTest } from "convex-test";
+import agentmemoryTest, { fakeAgentMemory } from "@agentmemory/convex/test";
+
+const t = convexTest(schema, modules);
+agentmemoryTest.register(t, "agentmemory");
+
+const server = fakeAgentMemory();
+vi.stubGlobal("fetch", server.fetch);
+vi.stubEnv("AGENTMEMORY_URL", server.url);
+vi.stubEnv("AGENTMEMORY_WORKSPACE_TOKEN", server.token);
+```
+
+`fakeAgentMemory` answers like the workspace endpoint for save, search, get and
+forget, with a plain word match for ranking. `server.failNext(503, "network")`
+makes the next requests fail, and `server.requests` lists what was sent. Use
+fake timers and `t.finishAllScheduledFunctions(vi.runAllTimers)` to run the
+background sends.
+
+<!-- END: Include on https://convex.dev/components -->
+
+## Development
+
+The component follows the layout of the official component template. The
+`example/` app installs the built package the way an app would.
+
+```sh
+npm install --legacy-peer-deps
+npx convex init          # once: configures a deployment for codegen
+npm run build:clean      # codegen, then build to dist/
+npm test                 # unit tests against the fake server
+```
+
+`npm run codegen` regenerates `src/component/_generated` and needs the
+deployment from `npx convex init`. A local deployment without an account works.
+
+To run the component against a real server, point it at one whose
+`workspaces.json` holds the token:
+
+```sh
+AGENTMEMORY_URL=http://127.0.0.1:3111 AGENTMEMORY_WORKSPACE_TOKEN=... npm run test:live
+```
+
+The live tests save into a namespace of their own and forget everything at the
+end. One test saves to a team named `not-granted` and expects the server to
+refuse, so the token must have no grant for that team.
+
+To try the example app on a local deployment:
+
+```sh
+npx convex dev
+npx convex env set AGENTMEMORY_URL http://127.0.0.1:3111
+npx convex env set AGENTMEMORY_WORKSPACE_TOKEN ...
+npx convex run example:check '{"namespace":"demo"}'
+npx convex run example:remember '{"namespace":"demo","content":"Prefers short meetings before 10am"}'
+npx convex run example:recall '{"namespace":"demo","query":"when should we meet"}'
+```
+
+## License
+
+Apache-2.0
