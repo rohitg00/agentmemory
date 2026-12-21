@@ -901,19 +901,23 @@ describe("agent setup guides", () => {
     }
   });
 
-  test("Rovo CLI is set up through ~/.rovo/mcp.json and the Rovo Dev CLI guide redirects to it", async () => {
+  test("Rovo CLI connects with capture hooks and Rovo Dev CLI keeps a manual MCP entry", async () => {
     const rovo = catalog.agents.find((agent) => agent.id === "rovo-cli");
     assert.ok(rovo, "rovo-cli");
-    assert.deepEqual(rovo.aliases, ["Rovo Dev CLI"]);
-    assert.match(rovo.description, /^Run rovo mcp to edit ~\/\.rovo\/mcp\.json\./);
-    assert.match(rovo.description, /acli rovodev mcp opens ~\/\.rovodev\/mcp\.json/);
-    assert.deepEqual(JSON.parse(rovo.setup.value), {
-      mcpServers: { agentmemory: { transport: "stdio", command: "npx", args: ["-y", "@agentmemory/mcp"] } },
-    });
-    for (const [from, to] of [["/agents/rovo-dev-cli", "/agents/rovo-cli"], ["/agents/rovo-dev-cli.md", "/agents/rovo-cli.md"]]) {
-      const res = await get(from);
-      assert.equal(res.status, 308, from);
-      assert.equal(new URL(res.headers.get("location"), base).pathname, to, from);
+    assert.match(rovo.description, /~\/\.rovo\/mcp\.json, the file rovo mcp opens/);
+    assert.match(rovo.description, /eventHooks in ~\/\.rovo\/config\.yml/);
+    assert.equal(rovo.setup.type, "terminal");
+    assert.match(rovo.setup.value, / connect rovo-cli --with-hooks$/);
+    const dev = catalog.agents.find((agent) => agent.id === "rovo-dev-cli");
+    assert.ok(dev, "rovo-dev-cli");
+    assert.match(dev.description, /^Run acli rovodev mcp to edit ~\/\.rovodev\/mcp\.json\./);
+    assert.equal(dev.setup.type, "configuration");
+    const entry = { mcpServers: { agentmemory: { transport: "stdio", command: "npx", args: ["-y", "@agentmemory/mcp"] } } };
+    assert.deepEqual(JSON.parse(dev.setup.value), entry);
+    for (const path of ["/agents/rovo-dev-cli", "/agents/rovo-dev-cli.md"]) {
+      const res = await get(path);
+      assert.equal(res.status, 200, path);
+      assert.ok((await res.text()).replaceAll("&quot;", '"').includes('"transport": "stdio"'), path);
     }
   });
 });

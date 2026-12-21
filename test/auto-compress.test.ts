@@ -228,6 +228,22 @@ describe("buildSyntheticCompression", () => {
     expect(synth.type).toBe("file_edit");
   });
 
+  it("records every file of a batch read", async () => {
+    const { buildSyntheticCompression } = await import(
+      "../src/functions/compress-synthetic.js"
+    );
+    const synth = buildSyntheticCompression({
+      id: "obs_batch",
+      sessionId: "ses_1",
+      timestamp: new Date().toISOString(),
+      hookType: "post_tool_use",
+      toolName: "read",
+      toolInput: { file_path: "src/a.ts", file_paths: ["src/a.ts", "src/b.ts", 7, ""] },
+      raw: {},
+    });
+    expect(synth.files).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+
   it("does not record search paths or patterns as files", async () => {
     const { buildSyntheticCompression } = await import(
       "../src/functions/compress-synthetic.js"

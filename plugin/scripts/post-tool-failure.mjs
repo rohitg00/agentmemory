@@ -122,11 +122,13 @@ function matchesPattern(toolName, pattern) {
 function matchesAny(toolName, patterns) {
 	return patterns.some((pattern) => matchesPattern(toolName, pattern));
 }
-function shouldCaptureTool(toolName) {
+function shouldCaptureTool(toolName, nativeName) {
 	if (typeof toolName !== "string" || !toolName.trim()) return true;
+	const names = typeof nativeName === "string" && nativeName.trim() ? [toolName, nativeName] : [toolName];
 	const allow = parseEnvList(process.env["AGENTMEMORY_CAPTURE_ALLOW"]);
-	if (allow) return matchesAny(toolName, allow);
-	return !matchesAny(toolName, [...DEFAULT_DENY_PATTERNS, ...parseEnvList(process.env["AGENTMEMORY_CAPTURE_DENY"]) ?? []]);
+	if (allow) return names.some((name) => matchesAny(name, allow));
+	const deny = [...DEFAULT_DENY_PATTERNS, ...parseEnvList(process.env["AGENTMEMORY_CAPTURE_DENY"]) ?? []];
+	return !names.some((name) => matchesAny(name, deny));
 }
 function cut(value, max) {
 	if (value.length <= max) return value;

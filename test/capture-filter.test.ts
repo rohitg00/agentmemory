@@ -81,6 +81,16 @@ describe("shouldCaptureTool", () => {
     expect(shouldCaptureTool("Bash")).toBe(true);
     expect(shouldCaptureTool("Edit")).toBe(false);
   });
+
+  it("matches the host's own tool name that a bridge passes along", () => {
+    process.env.AGENTMEMORY_CAPTURE_ALLOW = "open_files";
+    expect(shouldCaptureTool("read", "open_files")).toBe(true);
+    expect(shouldCaptureTool("read", "expand_code_chunks")).toBe(false);
+    delete process.env.AGENTMEMORY_CAPTURE_ALLOW;
+    process.env.AGENTMEMORY_CAPTURE_DENY = "open_files";
+    expect(shouldCaptureTool("read", "open_files")).toBe(false);
+    expect(shouldCaptureTool("read", "expand_code_chunks")).toBe(true);
+  });
 });
 
 describe("captureOutputMax", () => {

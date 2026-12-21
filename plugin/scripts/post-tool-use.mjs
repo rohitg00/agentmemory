@@ -122,11 +122,13 @@ function matchesPattern(toolName, pattern) {
 function matchesAny(toolName, patterns) {
 	return patterns.some((pattern) => matchesPattern(toolName, pattern));
 }
-function shouldCaptureTool(toolName) {
+function shouldCaptureTool(toolName, nativeName) {
 	if (typeof toolName !== "string" || !toolName.trim()) return true;
+	const names = typeof nativeName === "string" && nativeName.trim() ? [toolName, nativeName] : [toolName];
 	const allow = parseEnvList(process.env["AGENTMEMORY_CAPTURE_ALLOW"]);
-	if (allow) return matchesAny(toolName, allow);
-	return !matchesAny(toolName, [...DEFAULT_DENY_PATTERNS, ...parseEnvList(process.env["AGENTMEMORY_CAPTURE_DENY"]) ?? []]);
+	if (allow) return names.some((name) => matchesAny(name, allow));
+	const deny = [...DEFAULT_DENY_PATTERNS, ...parseEnvList(process.env["AGENTMEMORY_CAPTURE_DENY"]) ?? []];
+	return !names.some((name) => matchesAny(name, deny));
 }
 function captureOutputMax() {
 	const raw = process.env["AGENTMEMORY_CAPTURE_OUTPUT_MAX"];
@@ -254,7 +256,7 @@ async function main() {
 	if (isSdkChildContext(data)) return;
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
 	const toolName = data.tool_name ?? data.toolName;
-	if (!shouldCaptureTool(toolName)) return;
+	if (!shouldCaptureTool(toolName, data.native_tool_name)) return;
 	const toolInput = data.tool_input ?? data.toolArgs;
 	const agent = {
 		...typeof data.agent_id === "string" && data.agent_id ? { agent_id: data.agent_id } : {},
