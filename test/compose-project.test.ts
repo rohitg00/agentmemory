@@ -226,7 +226,7 @@ describe("Worker Compose project", () => {
       "deploy/coolify/docker-compose.yml": parse(readFileSync(new URL("../deploy/coolify/docker-compose.yml", import.meta.url), "utf8")).services.agentmemory.environment,
     };
     for (const [file, environment] of Object.entries(files)) {
-      for (const key of Object.keys(selectors)) {
+      for (const key of [...Object.keys(selectors), "RERANK_ENABLED", "RERANK_BASE_URL", "RERANK_API_KEY", "RERANK_MODEL", "RERANK_TIMEOUT_MS", "OPENAI_BASE_URL", "OPENAI_API_KEY"]) {
         expect(environment[key], `${file} forwards ${key}`).toBe("${" + key + ":-}");
       }
     }
@@ -254,6 +254,13 @@ describe("Worker Compose project", () => {
       AGENTMEMORY_REFLECT_BUDGET_MS: "900000",
       AGENTMEMORY_GRAPH_BUDGET_MS: "2500",
       GRAPH_EXTRACTION_BATCH_SIZE: "5",
+      RERANK_ENABLED: "true",
+      RERANK_BASE_URL: "http://127.0.0.1:4558",
+      RERANK_API_KEY: "rerank-secret",
+      RERANK_MODEL: "bge-reranker-v2-m3",
+      RERANK_TIMEOUT_MS: "30000",
+      OPENAI_BASE_URL: "https://api.openai.com",
+      OPENAI_API_KEY: "openai-secret",
       AUTO_FORGET_ENABLED: "false",
       LESSON_DECAY_ENABLED: "false",
       INSIGHT_DECAY_ENABLED: "false",

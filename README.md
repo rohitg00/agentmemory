@@ -1494,6 +1494,15 @@ EMBEDDING_PROVIDER=local
 # Show only the essential MCP tools
 # AGENTMEMORY_TOOLS=core
 
+# Search tuning
+# BM25_WEIGHT=0.4
+# VECTOR_WEIGHT=0.6
+# RERANK_ENABLED=false
+# RERANK_BASE_URL=http://localhost:4000
+# RERANK_API_KEY=your-reranker-key  # optional; omit for unauthenticated endpoints
+# RERANK_MODEL=bge-reranker-v2-m3
+# RERANK_TIMEOUT_MS=30000  # max 170000 ms; invalid or higher values use default
+
 # Disable scheduled auto-forget and lesson/insight decay
 # AUTO_FORGET_ENABLED=false
 # AUTO_FORGET_INTERVAL_MS=3600000 (60000–2147483647 ms; invalid values use 3600000)
@@ -1503,7 +1512,7 @@ EMBEDDING_PROVIDER=local
 
 Set `AGENTMEMORY_INJECT_CONTEXT=true` in the host agent's environment to enable context injection through the shared hooks. Set `AGENTMEMORY_ENRICH_TIMEOUT_MS` there to override the PreToolUse timeout (default 2,000 ms). Setting these in the server's env file alone does not set them for hooks.
 
-The complete reference is [`.env.example`](.env.example), including provider credentials, capture filters, retention, storage, team scope and optional features. `AGENTMEMORY_ENV_FILE` selects another file. Never commit a populated `.env` or bearer secret.
+The complete reference is [`.env.example`](.env.example), including provider credentials, capture filters, retention, storage, team scope and optional features. See [reranking configuration](docs/reranking.md) for local and external reranker settings. `AGENTMEMORY_ENV_FILE` selects another file. Never commit a populated `.env` or bearer secret.
 
 ---
 
