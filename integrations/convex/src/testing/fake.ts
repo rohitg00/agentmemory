@@ -1,6 +1,7 @@
 // An in-memory stand-in for the agentmemory workspace endpoint, for tests of
 // apps that install the component. It follows the server's answers for save,
-// search, get and forget. Ranking is a plain word match.
+// search, get and forget. Ranking is a plain word match, and the `ranking`
+// and `expand` options change nothing.
 
 type Message = { role: string; content: string; timestamp?: number };
 
@@ -11,14 +12,15 @@ type Stored = {
   fingerprint: string;
   messages: Message[];
   summary?: string;
-  supersedes?: string;
   forgotten: boolean;
 };
 
 export type FakeRequest = { op: string; project: string; team?: string } & Record<string, unknown>;
 
-// A number answers with that HTTP status. "network" fails the connection.
-export type FakeFailure = number | "network";
+// A number answers with that HTTP status and a body that is not the server's,
+// without handling the request. "network" fails the connection. "unreadable"
+// lets the server handle the request and loses its answer on the way back.
+export type FakeFailure = number | "network" | "unreadable";
 
 export function fakeAgentMemory(options: { token?: string; author?: string } = {}) {
   const token = options.token ?? "test-workspace-token-0123456789abcdef";
@@ -34,9 +36,7 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
   function current(scope: string): Stored[] {
-    const all = [...records.values()].filter((row) => row.scope === scope);
-    const superseded = new Set(all.flatMap((row) => (row.supersedes ? [row.supersedes] : [])));
-    return all.filter((row) => !row.forgotten && !superseded.has(row.id));
+    return [...records.values()].filter((row) => row.scope === scope && !row.forgotten);
   }
 
   function passages(row: Stored) {
@@ -61,8 +61,7 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
     const id = eventId === undefined ? "note_" + ++created : "evt_" + eventId;
     const session = (request.session as string | undefined) ?? id;
     const summary = request.summary as string | undefined;
-    const supersedes = request.supersedes as string | undefined;
-    const fingerprint = JSON.stringify([session, messages, summary, supersedes]);
+    const fingerprint = JSON.stringify([session, messages, summary]);
     const previous = records.get(key(scope, id));
     if (previous?.forgotten) return reply(410, { error: "Record forgotten" });
     if (previous) {
@@ -70,27 +69,36 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
         ? reply(200, { id, replay: true })
         : reply(409, { error: "Event conflicts with an earlier write" });
     }
-    if (supersedes !== undefined) {
-      const replaced = records.get(key(scope, supersedes));
-      if (!replaced || replaced.forgotten) return reply(404, { error: "Record not found" });
-      if ([...records.values()].some((row) => row.scope === scope && row.supersedes === supersedes)) {
-        return reply(409, { error: "Record already superseded" });
-      }
-    }
-    records.set(key(scope, id), { id, scope, session, fingerprint, messages, summary, supersedes, forgotten: false });
+    records.set(key(scope, id), { id, scope, session, fingerprint, messages, summary, forgotten: false });
     return reply(201, { id, replay: false });
   }
 
   function search(request: FakeRequest, scope: string) {
     const words = String(request.query).toLowerCase().split(/\W+/).filter((word) => word.length > 1);
     const exclude = new Set((request.exclude as string[] | undefined) ?? []);
+    const from = request.from as number | undefined;
+    const until = request.until as number | undefined;
+    // Like the server: with a bound set, a passage without a date is left out.
+    const inTime = (date?: string) => {
+      if (from === undefined && until === undefined) return true;
+      if (date === undefined) return false;
+      const time = Date.parse(date);
+      return (from === undefined || time >= from) && (until === undefined || time < until);
+    };
+    const sessions = new Set<string>();
     const hits = current(scope)
       .flatMap(passages)
       .filter((row) => request.session === undefined || row.session === request.session)
-      .filter((row) => !exclude.has(row.id))
+      .filter((row) => !exclude.has(row.id) && inTime(row.date))
       .map((row) => ({ ...row, score: words.filter((word) => row.content.toLowerCase().includes(word)).length }))
       .filter((row) => row.score > 0)
       .sort((a, b) => b.score - a.score)
+      .filter((row) => {
+        if (request.groupBy !== "session") return true;
+        if (sessions.has(row.session)) return false;
+        sessions.add(row.session);
+        return true;
+      })
       .slice(0, (request.limit as number | undefined) ?? 10);
     return reply(200, { indexedSessions: new Set(current(scope).map((row) => row.session)).size, results: hits });
   }
@@ -121,15 +129,7 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
     return reply(200, { id: row.id });
   }
 
-  async function fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-    if (url.pathname !== "/agentmemory/workspace") return reply(404, { error: "Not found" });
-    const request = JSON.parse(String(init?.body)) as FakeRequest;
-    requests.push(request);
-    const failure = failures.shift();
-    if (failure === "network") throw new TypeError("fetch failed");
-    if (failure !== undefined) return reply(failure, { error: "Injected failure" });
-    const authorization = new Headers(init?.headers).get("Authorization");
+  function handle(request: FakeRequest, authorization: string | null): Response {
     if (authorization !== "Bearer " + token) return reply(401, { error: "Unauthorized" });
     const scope = scopeOf(request);
     switch (request.op) {
@@ -144,6 +144,18 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
       default:
         return reply(400, { error: "Invalid workspace request" });
     }
+  }
+
+  async function fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.pathname !== "/agentmemory/workspace") return reply(404, { error: "Not found" });
+    const request = JSON.parse(String(init?.body)) as FakeRequest;
+    requests.push(request);
+    const failure = failures.shift();
+    if (failure === "network") throw new TypeError("fetch failed");
+    if (typeof failure === "number") return reply(failure, { error: "Injected failure" });
+    const answer = handle(request, new Headers(init?.headers).get("Authorization"));
+    return failure === "unreadable" ? new Response("<html></html>", { status: answer.status }) : answer;
   }
 
   return {

@@ -2,14 +2,20 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import { action, type ActionCtx } from "./_generated/server.js";
 import { MAX_EXCLUDE, MAX_QUERY_LENGTH, MAX_SEARCH_LIMIT, MAX_SESSION_LENGTH, MAX_WINDOW } from "./limits.js";
-import { Unanswered, explain, isRecord, workspace } from "./provider.js";
+import { UNREADABLE, Unanswered, explain, isRecord, workspace } from "./provider.js";
 import { assertText, scopeArgs, scopeKey, target } from "./scope.js";
 import { vCheck, vSearchResult, vWindow, type Passage, type SearchResult, type Window } from "./validators.js";
 
+// The server's own answers for a record or passage it does not hold.
+const ABSENT = new Set(["Record not found", "Passage not found"]);
+
 async function ask(request: Record<string, unknown>): Promise<unknown> {
-  const reply = await workspace(request);
-  if (reply.status !== 200) throw new Error(explain(reply.status));
-  return reply.body;
+  const { status, body } = await workspace(request);
+  if (status === 200) return body;
+  if (status === 404 && isRecord(body) && typeof body.error === "string" && ABSENT.has(body.error)) {
+    throw new Error("agentmemory does not hold that passage. Its memory may have been removed.");
+  }
+  throw new Error(explain(status));
 }
 
 type Remote<T> = Omit<T, "documentId">;
@@ -49,11 +55,15 @@ function searchResult(row: unknown): Remote<SearchResult> | null {
   };
 }
 
-function rows(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
+// A 200 counts only in the server's own shape. Anything else came from
+// something between the component and the server, and says nothing about
+// what the namespace holds.
+function found(body: unknown): { results: unknown[]; indexedSessions: number } | null {
+  if (!isRecord(body) || !Array.isArray(body.results)) return null;
+  return { results: body.results, indexedSessions: typeof body.indexedSessions === "number" ? body.indexedSessions : 0 };
 }
 
-type Located = { remoteId: string; documentId: string; hidden: boolean };
+type Located = { remoteId: string; documentId: string | null; hidden: boolean };
 
 // Links each passage to the component document that produced it, and drops
 // passages of memories the app removed while the server still holds them.
@@ -64,12 +74,21 @@ async function localize<T extends { sourceId: string }>(
   scope: string,
   passages: T[],
 ): Promise<Array<T & { documentId: string | null }>> {
+  if (passages.length === 0) return [];
   const remoteIds = [...new Set(passages.map((row) => row.sourceId))];
-  const found: Located[] =
-    remoteIds.length > 0 ? await ctx.runQuery(internal.memories.locate, { scope, remoteIds }) : [];
-  const local = new Map(found.map((row) => [row.remoteId, row]));
+  const located: { records: Located[]; unresolved: boolean } = await ctx.runQuery(internal.memories.locate, {
+    scope,
+    remoteIds,
+  });
+  const local = new Map(located.records.map((row) => [row.remoteId, row]));
   return passages
-    .filter((row) => !local.get(row.sourceId)?.hidden)
+    .filter((row) => {
+      const record = local.get(row.sourceId);
+      // A passage without a component document normally comes from another
+      // client. While the record ID of a removed memory is unknown, it can be
+      // that memory's text, so it is left out.
+      return record ? !record.hidden : !located.unresolved;
+    })
     .map((row) => ({ ...row, documentId: local.get(row.sourceId)?.documentId ?? null }));
 }
 
@@ -105,13 +124,10 @@ export const search = action({
       throw new Error("from must be earlier than until.");
     }
     const { namespace: _namespace, team: _team, ...options } = args;
-    const body = await ask({ op: "search", ...target(args), ...options });
-    const found = isRecord(body) ? body : {};
-    const results = rows(found.results).flatMap((row) => searchResult(row) ?? []);
-    return {
-      results: await localize(ctx, scope, results),
-      indexedSessions: typeof found.indexedSessions === "number" ? found.indexedSessions : 0,
-    };
+    const answer = found(await ask({ op: "search", ...target(args), ...options }));
+    if (!answer) throw new Error(UNREADABLE);
+    const results = answer.results.flatMap((row) => searchResult(row) ?? []);
+    return { results: await localize(ctx, scope, results), indexedSessions: answer.indexedSessions };
   },
 });
 
@@ -133,13 +149,14 @@ export const window = action({
     bounded("after", args.after, 0, MAX_WINDOW);
     const { sourceId, message, start, before, after } = args;
     const body = await ask({ op: "get", ...target(args), id: sourceId, window: { message, start, before, after } });
-    const found = isRecord(body) && isRecord(body.window) ? body.window : {};
-    const passages = rows(found.passages).flatMap((row) => passage(row) ?? []);
+    const around = isRecord(body) && isRecord(body.window) ? body.window : {};
+    if (!Array.isArray(around.passages)) throw new Error(UNREADABLE);
+    const passages = around.passages.flatMap((row) => passage(row) ?? []);
     return {
-      anchor: typeof found.anchor === "string" ? found.anchor : "",
+      anchor: typeof around.anchor === "string" ? around.anchor : "",
       passages: await localize(ctx, scope, passages),
-      hasBefore: found.hasBefore === true,
-      hasAfter: found.hasAfter === true,
+      hasBefore: around.hasBefore === true,
+      hasAfter: around.hasAfter === true,
     };
   },
 });
@@ -151,10 +168,11 @@ export const check = action({
   handler: async (_ctx, args) => {
     scopeKey(args);
     try {
-      const { status } = await workspace({ op: "search", ...target(args), query: "connection check", limit: 1 });
-      return status === 200
+      const { status, body } = await workspace({ op: "search", ...target(args), query: "connection check", limit: 1 });
+      if (status !== 200) return { ok: false, status, message: explain(status) };
+      return found(body)
         ? { ok: true, status, message: "agentmemory answered and the token can read this namespace." }
-        : { ok: false, status, message: explain(status) };
+        : { ok: false, status, message: UNREADABLE };
     } catch (cause) {
       if (cause instanceof Unanswered) return { ok: false, status: null, message: cause.message };
       throw cause;

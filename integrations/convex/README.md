@@ -40,8 +40,9 @@ What the component adds to calling the server yourself:
 - **Deletes that finish.** `remove` hides a memory at once and keeps a record
   until the server confirms it forgot the text. Failures stay visible until a
   retry succeeds.
-- **Edits in one step.** `add` with `replaces` switches recall to the new text
-  on the server in one write, then forgets the old text.
+- **Edits that cannot lose text.** `add` with `replaces` saves the new text
+  first. Then the old text leaves recall and is forgotten. If the save fails,
+  the old text stays.
 - **Your data on your server.** Memories live in the agentmemory server you
   host. The same server can serve your coding agents and other services.
 
@@ -175,14 +176,14 @@ returns `{ ok, status, message }` and names the setting to fix.
 | `add(ctx, { namespace, content, role?, timestamp?, session?, summary?, requestId?, replaces? })` | mutation | Queues one text. Returns `{ documentId, deduplicated }`. A repeated `requestId` returns the first document. `replaces` takes the ID of a saved document |
 | `add(ctx, { namespace, messages, session?, summary?, requestId?, replaces? })` | mutation | Queues a conversation as `{ role, content, timestamp? }` messages |
 | `get(ctx, { namespace, documentId })` | query | One document, or `null` if the namespace does not hold it |
-| `list(ctx, { namespace, session?, limit? })` | query | Newest first, 50 by default, at most 100 |
+| `list(ctx, { namespace, session?, limit?, before? })` | query | Newest first, 50 by default, at most 100. `before` takes the `createdAt` of the last document for the next page |
 | `count(ctx, { namespace, max? })` | query | Documents in the namespace, counted up to `max` (1,000 at most) |
 | `remove(ctx, { namespace, documentId })` | mutation | Hides the document now and forgets it on the server in the background |
 | `retry(ctx, { namespace, documentId })` | mutation | Sends a `failed` document again |
 | `search(ctx, { namespace, query, limit?, ranking?, session?, from?, until?, exclude?, groupBy?, expand? })` | action | Ranked passages. Returns `{ results, indexedSessions }` |
 | `window(ctx, { namespace, sourceId, message, start?, before?, after? })` | action | The passages around a search result, inside its session |
 | `context(ctx, { namespace, query, maxChars?, ...searchOptions })` | action | The matching memories as one `{ role: "system", content }` message, or `null` |
-| `deleteNamespace(ctx, { namespace })` | mutation | Removes every document this component holds for the namespace. Adds are refused until it ends |
+| `deleteNamespace(ctx, { namespace })` | mutation | Removes every document this component holds for the namespace. Adds are refused until the server has confirmed every delete |
 | `deletionStatus(ctx, { namespace })` | query | `{ state, pending, failed }` with state `idle`, `deleting` or `failed` |
 | `retryDeletes(ctx, { namespace })` | mutation | Retries deletes that ran out of attempts, 100 per call |
 | `check(ctx, { namespace })` | action | Verifies the URL, the token and read access |
@@ -195,6 +196,20 @@ Exports for your own validators: `vDocument`, `vSearchResult`, `vPassage`,
 A namespace is 1 to 128 visible ASCII characters without spaces, so an auth
 subject such as `auth0|6520f1` fits. A memory holds up to 512 messages and
 512 KiB.
+
+One `list` call returns about 4 MiB of text at most, so a page of long
+memories can hold fewer documents than `limit`. A page never ends between two
+documents created in the same instant. Page until the list is empty:
+
+```ts
+let before: number | undefined;
+for (;;) {
+  const page = await memory.list(ctx, { namespace, before });
+  if (page.length === 0) break;
+  // use the page
+  before = page[page.length - 1].createdAt;
+}
+```
 
 ## Recall
 
@@ -300,12 +315,16 @@ token's private records are separate scopes.
 | Timeout, network error, 408, 429 or 5xx on a save | Up to 5 attempts with backoff, each with the same event ID |
 | The server refuses a save (4xx) | `failed` at once, with a short error such as the status and the setting to check. Response bodies are never stored |
 | A setting is missing or the URL is not `https` | `failed` without sending anything. The token never crosses the network in clear text |
-| The action that sends a memory is lost | A check 5 minutes later finds the unanswered send and schedules it again |
+| The action that delivers a memory never starts, or is lost in flight | Each delivery is queued together with a check. About 4 minutes after the delivery was due, the check finds that no result was recorded and queues it again |
+| A success status without the server's own result, such as a proxy page or a cut answer | Not trusted. A save is asked again and the event ID returns the same record. A delete stays open. `search`, `window` and `check` report the unreadable answer |
 | `remove` while a save is in flight, or after its answer was lost | The save is sent once more to learn the record's ID, then the record is forgotten |
 | The server refuses a delete, or 8 attempts fail | The delete stays counted in `deletionStatus` until `retryDeletes` succeeds |
-| A 404 from a proxy or a wrong URL during a delete | Not treated as deleted. Only the server's own "Record not found" answer ends a delete |
-| A replacement fails | The earlier memory stays in place and stays searchable |
-| `add` while its namespace is being deleted | Rejected until `deletionStatus` reports `idle` |
+| A 404 or a 200 from a proxy or a wrong URL during a delete | Not treated as deleted. Only the server's own answers end a delete: the confirmation with the record's ID, or "Record not found" |
+| A replacement fails, or is removed before it is saved | The earlier memory stays in place and stays searchable. Removing the replacement leaves the earlier memory alone. After a timeout the server can hold the new text as well, so recall can return both until you retry or remove the replacement |
+| The server cannot forget the text a replacement replaced | The old text stays out of this component's recall, and the delete stays counted in `deletionStatus` |
+| `remove` before the component knows the server record's ID | Until the delete has learned the ID, recall returns only passages of this component's own documents. The removed text cannot come back as a passage without a document |
+| A search is under way while the server forgets a memory | The record's ID stays marked for 5 minutes, and recall drops a late passage of it |
+| `add` while its namespace is being deleted | Rejected until the server has confirmed every delete and `deletionStatus` reports `idle`. After a failed delete, `retryDeletes` reopens the namespace once it succeeds |
 
 `search`, `window` and `context` call the server directly. Rate limit them in
 your app, for example with
@@ -313,14 +332,34 @@ your app, for example with
 
 ## What is stored where
 
-- **The component table** keeps each document with its messages and status
-  until you remove it, so `list` can render them without a server call.
+- **The component tables** keep each document with its messages and status
+  until you remove it, so `list` can render them without a server call. The
+  text sits in a table of its own, so counts, lists and deletes stay inside
+  Convex's limits for one function, however long the memories are.
 - **The agentmemory server** stores the searchable copy. It replaces
   `<private>` blocks and common secret formats with redaction markers before
   storing, so recall returns the redacted text. The copy in the component
-  table is what you passed to `add`.
+  tables is what you passed to `add`.
 - `remove` and `deleteNamespace` delete both copies. Data that other clients
   wrote to the same project is kept.
+
+## Changing the server or the token
+
+The component treats the configured server and the principal of its token as
+the one place where its memories live. It cannot see which principal a token
+belongs to, and the server gives the same answer for a record it forgot and a
+record it never held.
+
+- **A new token for the same principal** changes nothing. Add the new digest to
+  `workspaces.json`, set the variable, then drop the old digest.
+- **The same server under a new address** changes nothing either. Set
+  `AGENTMEMORY_URL` to the new origin.
+- **Another server, an empty data directory or another principal** does not
+  hold the records of the existing documents. Recall no longer finds them, and
+  a `remove` then deletes only the component's copy, because the new place
+  answers that it holds no such record. Before such a switch, call
+  `deleteNamespace` for each namespace and wait until `deletionStatus` reports
+  `idle`, or forget the records on the old server yourself.
 
 ## Testing with convex-test
 
@@ -338,10 +377,12 @@ vi.stubEnv("AGENTMEMORY_WORKSPACE_TOKEN", server.token);
 ```
 
 `fakeAgentMemory` answers like the workspace endpoint for save, search, get and
-forget, with a plain word match for ranking. `server.failNext(503, "network")`
-makes the next requests fail, and `server.requests` lists what was sent. Use
-fake timers and `t.finishAllScheduledFunctions(vi.runAllTimers)` to run the
-background sends.
+forget. Search is a plain word match that follows `limit`, `session`, `from`,
+`until`, `exclude` and `groupBy`. It ignores `ranking` and `expand`.
+`server.failNext(503, "network")` makes the next requests fail, and
+`server.requests` lists what was sent. `"unreadable"` lets the server handle a
+request and loses its answer. Use fake timers and
+`t.finishAllScheduledFunctions(vi.runAllTimers)` to run the background sends.
 
 <!-- END: Include on https://convex.dev/components -->
 

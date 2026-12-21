@@ -14,7 +14,7 @@ const token = process.env.AGENTMEMORY_WORKSPACE_TOKEN;
 const namespace = "convex-live-" + Date.now().toString(36);
 const note = (content: string) => [{ role: "user", content }];
 
-const t = convexTest(schema, modules);
+const t = convexTest({ schema, modules, transactionLimits: true });
 
 async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
   for (let attempt = 0; attempt < 300; attempt++) {
@@ -174,6 +174,28 @@ describe.skipIf(!url || !token)("against a real agentmemory server", () => {
     expect(await t.mutation(api.memories.remove, { namespace, team: "not-granted", documentId })).toBe(true);
   });
 
+  test("memories close to the size limit are saved, listed in pages and forgotten", async () => {
+    const large = (label: string) => [
+      { role: "user", content: label },
+      ...Array.from({ length: 4 }, () => ({ role: "assistant", content: "ballast ".repeat(15_500) })),
+    ];
+    const ids: string[] = [];
+    for (const label of ["Large note Alder.", "Large note Birch.", "Large note Cedar."]) {
+      ids.push((await t.mutation(api.memories.add, { namespace, session: "large", messages: large(label) })).documentId);
+    }
+    for (const documentId of ids) expect(await saved(documentId)).toMatchObject({ status: "saved", attempts: 1 });
+    expect((await search("Birch")).results[0]).toMatchObject({ documentId: ids[1] });
+
+    const page = await t.query(api.memories.list, { namespace, session: "large", limit: 2 });
+    expect(page.map((doc) => doc.documentId)).toEqual([ids[2], ids[1]]);
+    const rest = await t.query(api.memories.list, { namespace, session: "large", before: page[1].createdAt });
+    expect(rest.map((doc) => doc.documentId)).toEqual([ids[0]]);
+
+    for (const documentId of ids) await t.mutation(api.memories.remove, { namespace, documentId });
+    expect(await idle()).toEqual({ state: "idle", pending: 0, failed: 0 });
+    expect((await search("Birch")).results).toEqual([]);
+  });
+
   test("deleting the namespace leaves nothing on the server or in the component", async () => {
     for (const content of ["Cleanup note one about Halcyon.", "Cleanup note two about Halcyon."]) {
       await saved((await t.mutation(api.memories.add, { namespace, messages: note(content) })).documentId);
@@ -183,5 +205,7 @@ describe.skipIf(!url || !token)("against a real agentmemory server", () => {
     expect(await t.query(api.memories.list, { namespace })).toEqual([]);
     expect((await search("Halcyon")).results).toEqual([]);
     expect((await rows()).filter((row) => row.namespace === namespace)).toEqual([]);
+    // The namespace takes memories again once every delete is confirmed.
+    await saved((await t.mutation(api.memories.add, { namespace, messages: note("Back after the cleanup.") })).documentId);
   });
 });

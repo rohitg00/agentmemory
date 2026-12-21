@@ -94,7 +94,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       list: FunctionReference<
         "query",
         "internal",
-        { limit?: number; namespace: string; session?: string; team?: string },
+        {
+          before?: number;
+          limit?: number;
+          namespace: string;
+          session?: string;
+          team?: string;
+        },
         Array<{
           attempts: number;
           createdAt: number;

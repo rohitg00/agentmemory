@@ -23,10 +23,17 @@ export const MAX_COUNT = 1000;
 export const MAX_SAVE_ATTEMPTS = 5;
 export const MAX_FORGET_ATTEMPTS = 8;
 export const REQUEST_TIMEOUT_MS = 30_000;
-// Longer than a request and the longest backoff together, so a send that is
-// still unanswered after this long has lost its action.
-export const STALL_AFTER_MS = 5 * 60_000;
+// How long a forgotten record stays marked. Far longer than a recall request
+// can be under way.
+export const TOMBSTONE_MS = 5 * 60_000;
+// Longer than a delivery takes: two requests and their timeouts. A delivery
+// without a recorded result after two of these has lost its action.
+export const STALL_AFTER_MS = 2 * 60_000;
 export const SWEEP_BATCH = 50;
+// Text handled by one list call or one sweep step. A function reads and
+// writes at most 16 MiB.
+export const LIST_BYTES = 4 * 1024 * 1024;
+export const SWEEP_BYTES = 4 * 1024 * 1024;
 
 export function backoffMs(attempts: number): number {
   return Math.min(60_000, 5_000 * 2 ** Math.max(0, attempts - 1));

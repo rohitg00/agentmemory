@@ -60,8 +60,8 @@ export type AddArgs = {
   summary?: string;
   // The same value returns the earlier document instead of adding a new one.
   requestId?: string;
-  // A saved document this one replaces. The server switches to the new text in
-  // one step, and the old text is then forgotten.
+  // A saved document this one replaces. Once the new text is saved, the old
+  // text leaves recall and is forgotten. If the save fails, the old text stays.
   replaces?: string;
 } & (
   | { content: string; role?: string; timestamp?: number; messages?: undefined }
@@ -143,13 +143,18 @@ export class AgentMemory {
     });
   }
 
-  /** Newest first, 50 by default and at most 100. */
-  async list(ctx: QueryCtx, args: { namespace: string; session?: string; limit?: number }): Promise<Document[]> {
-    return await ctx.runQuery(this.component.memories.list, {
-      ...this.scope(args.namespace),
-      session: args.session,
-      limit: args.limit,
-    });
+  /**
+   * Newest first, 50 by default and at most 100. One call returns about 4 MiB
+   * of text at most, so it can hold fewer documents than the limit. For the
+   * next page, pass the `createdAt` of the last document as `before`. An empty
+   * list means there are no more.
+   */
+  async list(
+    ctx: QueryCtx,
+    args: { namespace: string; session?: string; limit?: number; before?: number },
+  ): Promise<Document[]> {
+    const { namespace, ...options } = args;
+    return await ctx.runQuery(this.component.memories.list, { ...this.scope(namespace), ...options });
   }
 
   /** Documents in the namespace, counted up to max (1,000 at most). */
@@ -208,7 +213,8 @@ export class AgentMemory {
 
   /**
    * Removes every document this component holds for the namespace, locally at
-   * once and on the server in the background. Adds are refused until it ends.
+   * once and on the server in the background. Adds are refused until the
+   * server has confirmed every delete and `deletionStatus` reports "idle".
    */
   async deleteNamespace(ctx: MutationCtx, args: { namespace: string }): Promise<null> {
     return await ctx.runMutation(this.component.memories.deleteNamespace, this.scope(args.namespace));

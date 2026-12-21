@@ -57,7 +57,15 @@ export async function workspace(request: Record<string, unknown>): Promise<Reply
       // A redirect must not carry the token to another host.
       redirect: "manual",
     });
-    const body: unknown = await response.json().catch(() => undefined);
+    // A read that fails after the headers, such as a reset or the timeout,
+    // must reach the catch below. Only a body that is not JSON is unreadable.
+    const text = await response.text();
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = undefined;
+    }
     return { status: response.status, body };
   } catch {
     throw controller.signal.aborted
@@ -86,6 +94,11 @@ export function gone({ status, body }: Reply): boolean {
   return (status === 404 && reason(body) === "Record not found") || (status === 410 && reason(body) === "Record forgotten");
 }
 
+// A success status without the server's own result. Something between the
+// component and the server answered, so nothing is known about the record.
+export const UNREADABLE =
+  "agentmemory answered without a readable result. Check AGENTMEMORY_URL and anything between Convex and the server.";
+
 // Text that is safe to store and show: the status only, never a response body.
 export function explain(status: number): string {
   // A manual redirect surfaces as its 3xx status, or as 0 in some runtimes.
@@ -98,9 +111,7 @@ export function explain(status: number): string {
     case 403:
       return "The token lacks a permission for this team (403). Check its grants in workspaces.json.";
     case 404:
-      return "agentmemory returned 404. Check AGENTMEMORY_URL, or the memory this one replaces is gone.";
-    case 409:
-      return "agentmemory reported a conflict (409). The replaced memory may already have a replacement.";
+      return "agentmemory returned 404. Check AGENTMEMORY_URL.";
     case 410:
       return "agentmemory has forgotten this record (410).";
     case 413:

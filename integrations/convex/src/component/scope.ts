@@ -38,7 +38,8 @@ export function assertText(label: string, value: string, max: number) {
   if (value.length > max) throw new Error(label + " is longer than " + max + " characters.");
 }
 
-export function assertMessages(messages: Message[]) {
+// Returns the size of the batch in bytes.
+export function assertMessages(messages: Message[]): number {
   if (messages.length === 0) throw new Error("A memory needs at least one message.");
   if (messages.length > MAX_MESSAGES) throw new Error("A memory holds at most " + MAX_MESSAGES + " messages.");
   for (const { role, content, timestamp } of messages) {
@@ -48,9 +49,9 @@ export function assertMessages(messages: Message[]) {
       throw new Error("A message timestamp must be a whole number of milliseconds.");
     }
   }
-  if (new TextEncoder().encode(JSON.stringify(messages)).length > MAX_BATCH_BYTES) {
-    throw new Error("A memory is limited to " + MAX_BATCH_BYTES + " bytes.");
-  }
+  const bytes = new TextEncoder().encode(JSON.stringify(messages)).length;
+  if (bytes > MAX_BATCH_BYTES) throw new Error("A memory is limited to " + MAX_BATCH_BYTES + " bytes.");
+  return bytes;
 }
 
 export function assertOptions(options: { session?: string; summary?: string; requestId?: string }) {

@@ -18,31 +18,43 @@ export default defineSchema({
       v.literal("deleting"),
       v.literal("deleteFailed"),
     ),
-    messages: v.array(vMessage),
+    // The text lives in its own table. Lists, counts and sweeps then read
+    // small rows, however long the memories are.
+    payload: v.id("payloads"),
+    // Size of the text in bytes. Bounds how much text one function reads.
+    bytes: v.number(),
     session: v.optional(v.string()),
-    summary: v.optional(v.string()),
     requestId: v.optional(v.string()),
     replaces: v.optional(v.id("memories")),
-    replacesRemoteId: v.optional(v.string()),
     remoteId: v.optional(v.string()),
-    // Sends started in the current phase. Drives backoff and the attempt limit.
+    // Deliveries queued in the current phase. Drives backoff and the attempt limit.
     attempts: v.number(),
-    // Number of the latest send, across phases. Results and stall checks of an
-    // older send are told apart by it.
-    send: v.number(),
-    // The latest send whose result was recorded. A send above it is in flight.
+    // Number of the latest delivery queued, across phases. An older delivery,
+    // its result and its check are told apart by it.
+    queued: v.number(),
+    // The latest delivery whose result was recorded.
     answered: v.number(),
     // A save may have reached the server without its answer reaching us.
     uncertain: v.boolean(),
     error: v.optional(v.string()),
     savedAt: v.optional(v.number()),
   })
-    .index("by_scope", ["scope"])
     .index("by_scope_status", ["scope", "status"])
-    .index("by_scope_request", ["scope", "requestId"])
-    .index("by_scope_session", ["scope", "session"])
-    .index("by_scope_remote", ["scope", "remoteId"]),
+    .index("by_scope_session_status", ["scope", "session", "status"])
+    .index("by_scope_request", ["scope", "requestId", "status"])
+    .index("by_scope_remote", ["scope", "remoteId", "status"]),
 
-  // One row while a namespace is being emptied. Adds are refused until it goes.
-  sweeps: defineTable({ scope: v.string() }).index("by_scope", ["scope"]),
+  payloads: defineTable({ messages: v.array(vMessage), summary: v.optional(v.string()) }),
+
+  // Server records that were forgotten a moment ago. Recall drops a passage of
+  // one that a search, already under way, still returns.
+  forgotten: defineTable({ scope: v.string(), remoteId: v.string() }).index("by_scope_remote", ["scope", "remoteId"]),
+
+  // One row from the request to empty a namespace until the server has
+  // confirmed every delete. Adds are refused while it exists.
+  purges: defineTable({
+    scope: v.string(),
+    // The sweep has passed every document of the namespace.
+    swept: v.boolean(),
+  }).index("by_scope", ["scope"]),
 });

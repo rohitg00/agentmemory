@@ -1,6 +1,6 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { internal } from "./_generated/api.js";
-import type { Doc } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import {
   internalAction,
   internalMutation,
@@ -11,34 +11,39 @@ import {
   type QueryCtx,
 } from "./_generated/server.js";
 import {
+  LIST_BYTES,
   MAX_COUNT,
   MAX_FORGET_ATTEMPTS,
   MAX_LIST_LIMIT,
   MAX_SAVE_ATTEMPTS,
   STALL_AFTER_MS,
   SWEEP_BATCH,
+  SWEEP_BYTES,
+  TOMBSTONE_MS,
   backoffMs,
 } from "./limits.js";
-import { Unanswered, explain, gone, isRecord, retryable, workspace, type Reply } from "./provider.js";
+import { UNREADABLE, Unanswered, explain, gone, isRecord, retryable, workspace, type Reply } from "./provider.js";
 import { assertMessages, assertOptions, scopeArgs, scopeKey, target } from "./scope.js";
 import { vDeletionStatus, vDocument, vMessage, type Document } from "./validators.js";
 
 type Memory = Doc<"memories">;
 
 const VISIBLE = ["pending", "saved", "failed"] as const;
+const HIDDEN = ["deleting", "deleteFailed"] as const;
 
 function isVisible(doc: Memory): boolean {
   return doc.status === "pending" || doc.status === "saved" || doc.status === "failed";
 }
 
-function toDocument(doc: Memory): Document {
+async function toDocument(ctx: QueryCtx, doc: Memory): Promise<Document> {
+  const payload = await ctx.db.get(doc.payload);
   return {
     documentId: doc._id,
     namespace: doc.namespace,
     status: doc.status as Document["status"],
-    messages: doc.messages,
+    messages: payload?.messages ?? [],
     session: doc.session,
-    summary: doc.summary,
+    summary: payload?.summary,
     remoteId: doc.remoteId,
     error: doc.error,
     attempts: doc.attempts,
@@ -55,13 +60,28 @@ async function find(ctx: QueryCtx, scope: string, documentId: string): Promise<M
   return doc && doc.scope === scope ? doc : null;
 }
 
-function byStatus(ctx: QueryCtx, scope: string, status: Memory["status"]) {
-  return ctx.db.query("memories").withIndex("by_scope_status", (q) => q.eq("scope", scope).eq("status", status));
+type Created = { before?: number; at?: number };
+
+// Lists, counts and sweeps read through one status. Documents that are being
+// deleted are then never read by a list or a count, however many wait.
+function byStatus(ctx: QueryCtx, scope: string, status: Memory["status"], session?: string, created: Created = {}) {
+  if (session === undefined) {
+    return ctx.db.query("memories").withIndex("by_scope_status", (q) => {
+      const rows = q.eq("scope", scope).eq("status", status);
+      if (created.at !== undefined) return rows.eq("_creationTime", created.at);
+      return created.before === undefined ? rows : rows.lt("_creationTime", created.before);
+    });
+  }
+  return ctx.db.query("memories").withIndex("by_scope_session_status", (q) => {
+    const rows = q.eq("scope", scope).eq("session", session).eq("status", status);
+    if (created.at !== undefined) return rows.eq("_creationTime", created.at);
+    return created.before === undefined ? rows : rows.lt("_creationTime", created.before);
+  });
 }
 
-function sweepOf(ctx: QueryCtx, scope: string) {
+function purgeOf(ctx: QueryCtx, scope: string) {
   return ctx.db
-    .query("sweeps")
+    .query("purges")
     .withIndex("by_scope", (q) => q.eq("scope", scope))
     .first();
 }
@@ -83,43 +103,44 @@ export const add = mutation({
   returns: v.object({ documentId: v.string(), deduplicated: v.boolean() }),
   handler: async (ctx, args) => {
     const scope = scopeKey(args);
-    assertMessages(args.messages);
+    const bytes = assertMessages(args.messages);
     assertOptions(args);
-    if (await sweepOf(ctx, scope)) {
+    if (await purgeOf(ctx, scope)) {
       throw new Error("This namespace is being deleted. Add again once deletionStatus reports idle.");
     }
     if (args.requestId !== undefined) {
-      const earlier = await ctx.db
-        .query("memories")
-        .withIndex("by_scope_request", (q) => q.eq("scope", scope).eq("requestId", args.requestId))
-        .collect();
-      const live = earlier.find(isVisible);
-      if (live) return { documentId: live._id, deduplicated: true };
+      for (const status of VISIBLE) {
+        const live = await ctx.db
+          .query("memories")
+          .withIndex("by_scope_request", (q) =>
+            q.eq("scope", scope).eq("requestId", args.requestId).eq("status", status),
+          )
+          .first();
+        if (live) return { documentId: live._id, deduplicated: true };
+      }
     }
     let replaced: Memory | null = null;
     if (args.replaces !== undefined) {
       replaced = await find(ctx, scope, args.replaces);
-      if (!replaced || replaced.status !== "saved" || replaced.remoteId === undefined) {
-        throw new Error("Only a saved memory of this namespace can be replaced.");
-      }
+      if (replaced?.status !== "saved") throw new Error("Only a saved memory of this namespace can be replaced.");
     }
+    const payload = await ctx.db.insert("payloads", { messages: args.messages, summary: args.summary });
     const documentId = await ctx.db.insert("memories", {
       scope,
       namespace: args.namespace,
       team: args.team,
       status: "pending",
-      messages: args.messages,
+      payload,
+      bytes,
       session: args.session,
-      summary: args.summary,
       requestId: args.requestId,
       replaces: replaced?._id,
-      replacesRemoteId: replaced?.remoteId,
-      attempts: 0,
-      send: 0,
+      attempts: 1,
+      queued: 1,
       answered: 0,
       uncertain: false,
     });
-    await ctx.scheduler.runAfter(0, internal.memories.deliver, { memoryId: documentId });
+    await schedule(ctx, documentId, 1);
     return { documentId, deduplicated: false };
   },
 });
@@ -129,29 +150,51 @@ export const get = query({
   returns: v.union(vDocument, v.null()),
   handler: async (ctx, args) => {
     const doc = await find(ctx, scopeKey(args), args.documentId);
-    return doc && isVisible(doc) ? toDocument(doc) : null;
+    return doc && isVisible(doc) ? await toDocument(ctx, doc) : null;
   },
 });
 
 export const list = query({
-  args: { ...scopeArgs, session: v.optional(v.string()), limit: v.optional(v.number()) },
+  args: {
+    ...scopeArgs,
+    session: v.optional(v.string()),
+    limit: v.optional(v.number()),
+    before: v.optional(v.number()),
+  },
   returns: v.array(vDocument),
   handler: async (ctx, args) => {
     const scope = scopeKey(args);
+    const { session, before } = args;
     const limit = Math.min(MAX_LIST_LIMIT, positive(args.limit ?? 50, "limit"));
-    const { session } = args;
-    const rows =
-      session === undefined
-        ? ctx.db.query("memories").withIndex("by_scope", (q) => q.eq("scope", scope))
-        : ctx.db.query("memories").withIndex("by_scope_session", (q) => q.eq("scope", scope).eq("session", session));
-    const docs = [];
-    // Rows waiting for the server to forget them are few and short-lived, so
-    // skipping them here costs less than a second index.
-    for await (const doc of rows.order("desc")) {
-      if (isVisible(doc)) docs.push(toDocument(doc));
-      if (docs.length === limit) break;
+    // The newest documents overall are among the newest of each status.
+    const newest = await Promise.all(
+      VISIBLE.map((status) => byStatus(ctx, scope, status, session, { before }).order("desc").take(limit)),
+    );
+    const rows = newest
+      .flat()
+      .sort((a, b) => b._creationTime - a._creationTime)
+      .slice(0, limit);
+    const page: Memory[] = [];
+    let bytes = 0;
+    for (const row of rows) {
+      // One document always fits. After that, the text read by one call stays
+      // within a budget, far below what a query may read.
+      if (page.length > 0 && bytes + row.bytes > LIST_BYTES) break;
+      page.push(row);
+      bytes += row.bytes;
     }
-    return docs;
+    // Documents created in the same instant share a creation time, and the
+    // next page starts before the time of this page's last document. So a
+    // page takes every document of that instant.
+    const last = page.at(-1);
+    if (last) {
+      const listed = new Set(page.map((row) => row._id));
+      for (const status of VISIBLE) {
+        const twins = await byStatus(ctx, scope, status, session, { at: last._creationTime }).collect();
+        page.push(...twins.filter((row) => !listed.has(row._id)));
+      }
+    }
+    return await Promise.all(page.map((row) => toDocument(ctx, row)));
   },
 });
 
@@ -189,8 +232,7 @@ export const retry = mutation({
   handler: async (ctx, args) => {
     const doc = await find(ctx, scopeKey(args), args.documentId);
     if (!doc || doc.status !== "failed") return false;
-    await ctx.db.patch(doc._id, { status: "pending", attempts: 0, error: undefined });
-    await ctx.scheduler.runAfter(0, internal.memories.deliver, { memoryId: doc._id });
+    await requeue(ctx, doc, { status: "pending", attempts: 0, error: undefined });
     return true;
   },
 });
@@ -200,8 +242,8 @@ export const deleteNamespace = mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const scope = scopeKey(args);
-    if (await sweepOf(ctx, scope)) return null;
-    await ctx.db.insert("sweeps", { scope });
+    if (await purgeOf(ctx, scope)) return null;
+    await ctx.db.insert("purges", { scope, swept: false });
     await ctx.scheduler.runAfter(0, internal.memories.sweep, { scope });
     return null;
   },
@@ -215,7 +257,7 @@ export const deletionStatus = query({
     const pending = (await byStatus(ctx, scope, "deleting").take(MAX_COUNT)).length;
     const failed = (await byStatus(ctx, scope, "deleteFailed").take(MAX_COUNT)).length;
     if (failed > 0) return { state: "failed" as const, pending, failed };
-    const busy = pending > 0 || (await sweepOf(ctx, scope)) !== null;
+    const busy = pending > 0 || (await purgeOf(ctx, scope)) !== null;
     return { state: busy ? ("deleting" as const) : ("idle" as const), pending, failed };
   },
 });
@@ -225,10 +267,7 @@ export const retryDeletes = mutation({
   returns: v.number(),
   handler: async (ctx, args) => {
     const docs = await byStatus(ctx, scopeKey(args), "deleteFailed").take(MAX_LIST_LIMIT);
-    for (const doc of docs) {
-      await ctx.db.patch(doc._id, { status: "deleting", attempts: 0, error: undefined });
-      await ctx.scheduler.runAfter(0, internal.memories.deliver, { memoryId: doc._id });
-    }
+    for (const doc of docs) await requeue(ctx, doc, { status: "deleting", attempts: 0, error: undefined });
     return docs.length;
   },
 });
@@ -236,17 +275,40 @@ export const retryDeletes = mutation({
 // Maps server records back to component documents for the recall actions.
 export const locate = internalQuery({
   args: { scope: v.string(), remoteIds: v.array(v.string()) },
-  returns: v.array(v.object({ remoteId: v.string(), documentId: v.string(), hidden: v.boolean() })),
+  returns: v.object({
+    records: v.array(
+      v.object({ remoteId: v.string(), documentId: v.union(v.string(), v.null()), hidden: v.boolean() }),
+    ),
+    unresolved: v.boolean(),
+  }),
   handler: async (ctx, { scope, remoteIds }) => {
-    const found = [];
+    const records = [];
     for (const remoteId of remoteIds) {
       const doc = await ctx.db
         .query("memories")
         .withIndex("by_scope_remote", (q) => q.eq("scope", scope).eq("remoteId", remoteId))
         .first();
-      if (doc) found.push({ remoteId, documentId: doc._id as string, hidden: !isVisible(doc) });
+      if (doc) {
+        records.push({ remoteId, documentId: doc._id as string, hidden: !isVisible(doc) });
+        continue;
+      }
+      const forgotten = await ctx.db
+        .query("forgotten")
+        .withIndex("by_scope_remote", (q) => q.eq("scope", scope).eq("remoteId", remoteId))
+        .first();
+      if (forgotten) records.push({ remoteId, documentId: null, hidden: true });
     }
-    return found;
+    // A removed memory whose save may have landed has a record on the server
+    // under an ID the component has not learned yet.
+    let unresolved = false;
+    for (const status of HIDDEN) {
+      const unknown = await ctx.db
+        .query("memories")
+        .withIndex("by_scope_remote", (q) => q.eq("scope", scope).eq("remoteId", undefined).eq("status", status))
+        .first();
+      if (unknown) unresolved = true;
+    }
+    return { records, unresolved };
   },
 });
 
@@ -255,19 +317,54 @@ export const sweep = internalMutation({
   returns: v.null(),
   handler: async (ctx, { scope }) => {
     let left = SWEEP_BATCH;
+    let bytes = 0;
     for (const status of VISIBLE) {
-      const docs = await byStatus(ctx, scope, status).take(left);
-      for (const doc of docs) await discard(ctx, doc);
-      left -= docs.length;
-      if (left === 0) break;
+      for (const doc of await byStatus(ctx, scope, status).take(left)) {
+        if (bytes >= SWEEP_BYTES) break;
+        await discard(ctx, doc);
+        bytes += doc.bytes;
+        left--;
+      }
+      if (left === 0 || bytes >= SWEEP_BYTES) {
+        // A full step means more may remain. The pause spreads the deletes out.
+        await ctx.scheduler.runAfter(1000, internal.memories.sweep, { scope });
+        return null;
+      }
     }
-    if (left === 0) {
-      // A full batch means more may remain. The pause spreads the deletes out.
-      await ctx.scheduler.runAfter(1000, internal.memories.sweep, { scope });
-      return null;
-    }
-    const lock = await sweepOf(ctx, scope);
-    if (lock) await ctx.db.delete(lock._id);
+    const purge = await purgeOf(ctx, scope);
+    if (purge) await ctx.db.patch(purge._id, { swept: true });
+    await release(ctx, scope);
+    return null;
+  },
+});
+
+// Ends a purge once the sweep has passed every document and the server has
+// confirmed every delete. Until then the namespace takes no new memories.
+async function release(ctx: MutationCtx, scope: string) {
+  const purge = await purgeOf(ctx, scope);
+  if (!purge?.swept) return;
+  for (const status of HIDDEN) {
+    if (await byStatus(ctx, scope, status).first()) return;
+  }
+  await ctx.db.delete(purge._id);
+}
+
+async function erase(ctx: MutationCtx, doc: Memory) {
+  await ctx.db.delete(doc.payload);
+  await ctx.db.delete(doc._id);
+  if (doc.remoteId === undefined) return;
+  // A search that was under way when the server forgot the record can still
+  // carry its text. The record ID stays marked for a while, so recall drops
+  // such a late passage.
+  const forgottenId = await ctx.db.insert("forgotten", { scope: doc.scope, remoteId: doc.remoteId });
+  await ctx.scheduler.runAfter(TOMBSTONE_MS, internal.memories.expire, { forgottenId });
+}
+
+export const expire = internalMutation({
+  args: { forgottenId: v.id("forgotten") },
+  returns: v.null(),
+  handler: async (ctx, { forgottenId }) => {
+    if (await ctx.db.get(forgottenId)) await ctx.db.delete(forgottenId);
     return null;
   },
 });
@@ -275,71 +372,85 @@ export const sweep = internalMutation({
 async function discard(ctx: MutationCtx, doc: Memory) {
   if (doc.remoteId === undefined && !doc.uncertain) {
     // Nothing can be on the server: no send started, or the server refused it.
-    await ctx.db.delete(doc._id);
+    await erase(ctx, doc);
     return;
   }
-  await ctx.db.patch(doc._id, { status: "deleting", attempts: 0, error: undefined });
-  await ctx.scheduler.runAfter(0, internal.memories.deliver, { memoryId: doc._id });
+  await requeue(ctx, doc, { status: "deleting", attempts: 0, error: undefined });
+}
+
+// A scheduled action runs at most once, so a delivery can be lost before it
+// starts as well as in flight. Each one is queued together with a check that
+// it reported back.
+async function schedule(ctx: MutationCtx, memoryId: Id<"memories">, queued: number, delayMs = 0) {
+  await ctx.scheduler.runAfter(delayMs, internal.memories.deliver, { memoryId, queued });
+  await ctx.scheduler.runAfter(delayMs + STALL_AFTER_MS, internal.memories.stalled, {
+    memoryId,
+    queued,
+    confirm: false,
+  });
+}
+
+async function requeue(
+  ctx: MutationCtx,
+  doc: Memory,
+  changes: Partial<Pick<Memory, "status" | "attempts" | "error">>,
+  delayMs = 0,
+) {
+  const queued = doc.queued + 1;
+  await ctx.db.patch(doc._id, { ...changes, attempts: (changes.attempts ?? doc.attempts) + 1, queued });
+  await schedule(ctx, doc._id, queued, delayMs);
 }
 
 const vKind = v.union(v.literal("save"), v.literal("forget"));
 
-const vSave = v.object({
-  op: v.literal("save"),
-  project: v.string(),
-  team: v.optional(v.string()),
-  eventId: v.string(),
-  messages: v.array(vMessage),
-  session: v.optional(v.string()),
-  summary: v.optional(v.string()),
-  supersedes: v.optional(v.string()),
-});
-
 const vJob = v.object({
   kind: vKind,
-  send: v.number(),
   uncertainBefore: v.boolean(),
-  save: vSave,
+  project: v.string(),
+  team: v.optional(v.string()),
   remoteId: v.optional(v.string()),
+  // The save request. A delete that knows the record's ID goes without it.
+  text: v.optional(
+    v.object({
+      eventId: v.string(),
+      messages: v.array(vMessage),
+      session: v.optional(v.string()),
+      summary: v.optional(v.string()),
+    }),
+  ),
 });
+type Job = Infer<typeof vJob>;
 
 export const begin = internalMutation({
-  args: { memoryId: v.id("memories") },
+  args: { memoryId: v.id("memories"), queued: v.number() },
   returns: v.union(vJob, v.null()),
-  handler: async (ctx, { memoryId }) => {
+  handler: async (ctx, { memoryId, queued }) => {
     const doc = await ctx.db.get(memoryId);
-    if (!doc || (doc.status !== "pending" && doc.status !== "deleting")) return null;
+    // A newer delivery replaces this one, for example after its check fired.
+    if (!doc || doc.queued !== queued || (doc.status !== "pending" && doc.status !== "deleting")) return null;
     const kind = doc.status === "pending" ? ("save" as const) : ("forget" as const);
-    const send = doc.send + 1;
-    await ctx.db.patch(memoryId, {
-      attempts: doc.attempts + 1,
-      send,
-      // Until the answer is recorded, the save may or may not have landed.
-      ...(kind === "save" && { uncertain: true }),
-    });
-    await ctx.scheduler.runAfter(STALL_AFTER_MS, internal.memories.stalled, { memoryId, send });
+    // Until the answer is recorded, the save may or may not have landed.
+    if (kind === "save" && !doc.uncertain) await ctx.db.patch(memoryId, { uncertain: true });
+    const payload = kind === "save" || doc.remoteId === undefined ? await ctx.db.get(doc.payload) : null;
     return {
       kind,
-      send,
       uncertainBefore: doc.uncertain,
-      save: {
-        op: "save" as const,
-        ...target(doc),
-        // The server keeps one record per event ID, so a resend cannot duplicate it.
-        eventId: "convex:" + doc._id,
-        messages: doc.messages,
-        session: doc.session,
-        summary: doc.summary,
-        supersedes: doc.replacesRemoteId,
-      },
+      ...target(doc),
       remoteId: doc.remoteId,
+      ...(payload && {
+        text: {
+          // The server keeps one record per event ID, so a resend cannot duplicate it.
+          eventId: "convex:" + doc._id,
+          messages: payload.messages,
+          session: doc.session,
+          summary: payload.summary,
+        },
+      }),
     };
   },
 });
 
 type Outcome = { result: "ok" | "retry" | "reject"; remoteId?: string; error?: string };
-
-const UNREADABLE = "agentmemory sent an unreadable answer. Check AGENTMEMORY_URL.";
 
 async function ask(request: Record<string, unknown>): Promise<Reply | Outcome> {
   try {
@@ -351,6 +462,10 @@ async function ask(request: Record<string, unknown>): Promise<Reply | Outcome> {
   }
 }
 
+function resend({ project, team, text }: Job) {
+  return ask({ op: "save", project, team, ...text });
+}
+
 function refusal({ status }: Reply): Outcome {
   return { result: retryable(status) ? "retry" : "reject", error: explain(status) };
 }
@@ -359,47 +474,50 @@ function recordId(body: unknown): string | undefined {
   return isRecord(body) && typeof body.id === "string" ? body.id : undefined;
 }
 
-async function save(request: SaveRequest): Promise<Outcome> {
-  const reply = await ask(request);
+async function save(job: Job): Promise<Outcome> {
+  const reply = await resend(job);
   if ("result" in reply) return reply;
   if (reply.status !== 200 && reply.status !== 201) return refusal(reply);
   const remoteId = recordId(reply.body);
-  return remoteId === undefined ? { result: "reject", error: UNREADABLE } : { result: "ok", remoteId };
+  // A success without a readable record ID proves nothing either way: the
+  // server may have stored the record. Asking again returns the ID.
+  return remoteId === undefined ? { result: "retry", error: UNREADABLE } : { result: "ok", remoteId };
 }
 
-type SaveRequest = Record<string, unknown> & { project: string; team?: string };
-
-async function forget(job: { save: SaveRequest; remoteId?: string }): Promise<Outcome> {
+async function forget(job: Job): Promise<Outcome> {
   let remoteId = job.remoteId;
   if (remoteId === undefined) {
     // The save may have landed without its answer. Sending it again is safe
     // and is the only way to learn the record's ID.
-    const reply = await ask(job.save);
+    const reply = await resend(job);
     if ("result" in reply) return reply;
     if (gone(reply)) return { result: "ok" };
     if (reply.status !== 200 && reply.status !== 201) return refusal(reply);
     remoteId = recordId(reply.body);
-    if (remoteId === undefined) return { result: "reject", error: UNREADABLE };
+    if (remoteId === undefined) return { result: "retry", error: UNREADABLE };
   }
-  const { project, team } = job.save;
+  const { project, team } = job;
   const reply = await ask({ op: "forget", project, team, id: remoteId });
   // A failed delete keeps the ID it learned, so the next attempt skips the resend.
   if ("result" in reply) return { ...reply, remoteId };
-  if (reply.status === 200 || gone(reply)) return { result: "ok" };
-  return { ...refusal(reply), remoteId };
+  if (gone(reply)) return { result: "ok" };
+  if (reply.status !== 200) return { ...refusal(reply), remoteId };
+  // Only the server's own confirmation ends a delete. Any other 200 came from
+  // something between the component and the server.
+  return recordId(reply.body) === remoteId ? { result: "ok" } : { result: "retry", error: UNREADABLE, remoteId };
 }
 
 export const deliver = internalAction({
-  args: { memoryId: v.id("memories") },
+  args: { memoryId: v.id("memories"), queued: v.number() },
   returns: v.null(),
-  handler: async (ctx, { memoryId }) => {
-    const job = await ctx.runMutation(internal.memories.begin, { memoryId });
+  handler: async (ctx, { memoryId, queued }) => {
+    const job: Job | null = await ctx.runMutation(internal.memories.begin, { memoryId, queued });
     if (!job) return null;
-    const outcome: Outcome = job.kind === "save" ? await save(job.save) : await forget(job);
+    const outcome = job.kind === "save" ? await save(job) : await forget(job);
     await ctx.runMutation(internal.memories.finish, {
       memoryId,
       kind: job.kind,
-      send: job.send,
+      queued,
       uncertainBefore: job.uncertainBefore,
       ...outcome,
     });
@@ -411,7 +529,7 @@ export const finish = internalMutation({
   args: {
     memoryId: v.id("memories"),
     kind: vKind,
-    send: v.number(),
+    queued: v.number(),
     uncertainBefore: v.boolean(),
     result: v.union(v.literal("ok"), v.literal("retry"), v.literal("reject")),
     remoteId: v.optional(v.string()),
@@ -422,7 +540,7 @@ export const finish = internalMutation({
     let doc = await ctx.db.get(args.memoryId);
     if (!doc) return null;
     const learned = {
-      answered: Math.max(doc.answered, args.send),
+      answered: Math.max(doc.answered, args.queued),
       ...(args.remoteId !== undefined && doc.remoteId === undefined && { remoteId: args.remoteId }),
     };
     await ctx.db.patch(doc._id, learned);
@@ -434,21 +552,21 @@ export const finish = internalMutation({
   },
 });
 
-type Settled = { send: number; result: Outcome["result"]; error: string; uncertainBefore: boolean };
+type Settled = { queued: number; result: Outcome["result"]; error: string; uncertainBefore: boolean };
 
-async function settleSave(ctx: MutationCtx, doc: Memory, { send, result, error, uncertainBefore }: Settled) {
+async function settleSave(ctx: MutationCtx, doc: Memory, { queued, result, error, uncertainBefore }: Settled) {
   if (result === "ok") {
     // A late success still counts, also after the attempts ran out. A memory
     // that is being deleted keeps that state: its ID is recorded above.
     if (doc.status !== "pending" && doc.status !== "failed") return;
     await ctx.db.patch(doc._id, { status: "saved", savedAt: Date.now(), error: undefined });
     const replaced = doc.replaces && (await ctx.db.get(doc.replaces));
-    // The server serves the replacement from now on, so the earlier text goes.
+    // The new text is saved, so the text it replaces leaves recall and is forgotten.
     if (replaced && isVisible(replaced)) await discard(ctx, replaced);
     return;
   }
-  // Only the latest send of a memory that still waits decides what comes next.
-  if (doc.status !== "pending" || doc.send !== send) return;
+  // Only the latest delivery of a memory that still waits decides what comes next.
+  if (doc.status !== "pending" || doc.queued !== queued) return;
   if (result === "reject") {
     // A refusal is certain for this send. Earlier sends keep their doubt.
     await ctx.db.patch(doc._id, { status: "failed", error, uncertain: uncertainBefore });
@@ -457,12 +575,14 @@ async function settleSave(ctx: MutationCtx, doc: Memory, { send, result, error, 
   await retryLater(ctx, doc, error);
 }
 
-async function settleForget(ctx: MutationCtx, doc: Memory, { send, result, error }: Settled) {
+async function settleForget(ctx: MutationCtx, doc: Memory, { queued, result, error }: Settled) {
   if (result === "ok") {
-    if (doc.status === "deleting" || doc.status === "deleteFailed") await ctx.db.delete(doc._id);
+    if (doc.status !== "deleting" && doc.status !== "deleteFailed") return;
+    await erase(ctx, doc);
+    await release(ctx, doc.scope);
     return;
   }
-  if (doc.status !== "deleting" || doc.send !== send) return;
+  if (doc.status !== "deleting" || doc.queued !== queued) return;
   if (result === "reject") {
     await ctx.db.patch(doc._id, { status: "deleteFailed", error });
     return;
@@ -476,20 +596,26 @@ async function retryLater(ctx: MutationCtx, doc: Memory, error: string) {
     await ctx.db.patch(doc._id, { status: saving ? "failed" : "deleteFailed", error });
     return;
   }
-  await ctx.db.patch(doc._id, { error });
-  await ctx.scheduler.runAfter(backoffMs(doc.attempts), internal.memories.deliver, { memoryId: doc._id });
+  await requeue(ctx, doc, { error }, backoffMs(doc.attempts));
 }
 
 export const stalled = internalMutation({
-  args: { memoryId: v.id("memories"), send: v.number() },
+  args: { memoryId: v.id("memories"), queued: v.number(), confirm: v.boolean() },
   returns: v.null(),
-  handler: async (ctx, { memoryId, send }) => {
-    const doc = await ctx.db.get(memoryId);
-    // The latest send has no recorded result this long after it started, so
-    // its action was lost.
-    if (doc && doc.send === send && doc.answered < send && (doc.status === "pending" || doc.status === "deleting")) {
-      await retryLater(ctx, doc, "agentmemory did not answer in time.");
+  handler: async (ctx, args) => {
+    const doc = await ctx.db.get(args.memoryId);
+    if (!doc || doc.queued !== args.queued || doc.answered >= args.queued) return null;
+    if (doc.status !== "pending" && doc.status !== "deleting") return null;
+    if (!args.confirm) {
+      // The check looks twice before it acts. Where timers are skipped ahead,
+      // as in a test with fake timers, a delivery and its check come due at the
+      // same moment, and the first look can run before the delivery reports.
+      await ctx.scheduler.runAfter(STALL_AFTER_MS, internal.memories.stalled, { ...args, confirm: true });
+      return null;
     }
+    // The latest delivery recorded no result this long after it was due: its
+    // action never started or never reported back.
+    await retryLater(ctx, doc, "agentmemory did not answer in time.");
     return null;
   },
 });
