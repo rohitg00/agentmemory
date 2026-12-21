@@ -1,5 +1,7 @@
 import { KV } from "./schema.js";
-import { StateKV } from "./kv.js";
+import { StateKV, collectAll } from "./kv.js";
+import { withKeyedLocks } from "./keyed-mutex.js";
+import type { PendingForget } from "../types.js";
 
 const OBS_INDEX_SHARDS = 64;
 
@@ -9,6 +11,27 @@ function shardFor(obsId: string): number {
     hash = ((hash << 5) + hash + obsId.charCodeAt(i)) | 0;
   }
   return Math.abs(hash) % OBS_INDEX_SHARDS;
+}
+
+// Take the session lock first. Bound lock count even for large replay batches.
+// A concurrent forget must see the new owner or reserve the ID before its reuse.
+export function withObservationIds<T>(ids: string[], run: () => Promise<T>): Promise<T> {
+  return withKeyedLocks(ids.map(id => `obs-owner:${shardFor(id)}`), run);
+}
+
+export async function assertObservationIdsAvailable(kv: StateKV, sessionId: string, ids: string[]) {
+  const requested = new Set(ids);
+  for (const intent of await collectAll<PendingForget>(kv, KV.pendingForget)) {
+    if (intent.ids.some(id => requested.has(id))) throw Error("Observation deletion still pending. Retry after cleanup.");
+  }
+  for (let i = 0; i < ids.length; i += 16) {
+    await Promise.all(ids.slice(i, i + 16).map(async id => {
+      const marker = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id);
+      if (marker?.sessionId && marker.sessionId !== sessionId) throw Error("Observation owner mismatch");
+      const owner = await readObservationSession(kv, id);
+      if (owner && owner !== sessionId && await kv.get(KV.observations(owner), id)) throw Error("Observation owner mismatch");
+    }));
+  }
 }
 
 export async function indexObservationSession(
