@@ -20,11 +20,11 @@ const EDITOR_NOTE = /<(ide_[a-z_]+)>[\s\S]*?(?:<\/\1>|$)/g;
 // nobody typed any of it.
 const HOST_ENVELOPE =
   /^\s*<(t3_code(?:_orchestration)?_instructions)>(?:[\s\S]*?<\/\1>\s*<user_request>(?:([\s\S]*)<\/user_request>(?:\s*<[\s\S]*)?\s*$|([\s\S]*)$)|[\s\S]*$)/;
-// Behind a later prompt T3 Code puts a note about its runtime: one line in <runtime_info>, then at most its lines about pull
-// requests, feedback and workspace folders. Anything else behind that line is the person's own.
+// Behind a later prompt T3 Code puts a note about its runtime, as a section of its own: one line in <runtime_info>, then at most
+// its lines about pull requests, feedback and workspace folders. Quoted inside a line, or with anything else behind it, the
+// note is the person's own words.
 const HOST_NOTE_START = "<runtime_info>In case you're asked: you are running in T3 Code";
-const HOST_NOTE =
-  /^<runtime_info>[^\r\n]*<\/runtime_info>\s*(?:<pull_request_linking>[\s\S]*?<\/pull_request_linking>\s*)?(?:(?:Use )?`t3_feedback`[^\r\n]*\s*)?(?:<workspace_folders>[\s\S]*?<\/workspace_folders>\s*)?$/;
+const HOST_NOTE_END = "</runtime_info>";
 const PASTED = /<pasted_content\b[^<>]*(?:>|$)([\s\S]*?)(?:<\/pasted_content\b[^<>]*>|$)/g;
 // "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
 const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d|: source:)[^\][]*\]/gi;
@@ -63,12 +63,33 @@ function fromHarness(text: string): boolean {
   return HARNESS_TEXT.test(text) || UNMARKED_HARNESS_TEXT.test(text);
 }
 
+// What is left of a text behind an optional section, or null when the section never closes. indexOf keeps the scan linear.
+function behindSection(text: string, open: string, close: string): string | null {
+  if (!text.startsWith(open)) return text;
+  const end = text.indexOf(close, open.length);
+  return end === -1 ? null : text.slice(end + close.length).trimStart();
+}
+
+// Whether a text is T3 Code's runtime note and nothing else. Read part by part, so no input makes it slow.
+function isHostNote(text: string): boolean {
+  const end = text.indexOf(HOST_NOTE_END);
+  if (end === -1 || /[\r\n]/.test(text.slice(0, end))) return false;
+  let rest = behindSection(text.slice(end + HOST_NOTE_END.length).trimStart(), "<pull_request_linking>", "</pull_request_linking>");
+  if (rest === null) return false;
+  if (/^(?:Use )?`t3_feedback`/.test(rest)) {
+    const lineEnd = rest.search(/[\r\n]/);
+    rest = lineEnd === -1 ? "" : rest.slice(lineEnd).trimStart();
+  }
+  return behindSection(rest, "<workspace_folders>", "</workspace_folders>") === "";
+}
+
 // A prompt without what T3 Code put around it.
 function withoutHost(prompt: string): string {
   const envelope = HOST_ENVELOPE.exec(prompt);
   if (envelope) return envelope[2] ?? envelope[3] ?? "";
   const note = prompt.lastIndexOf(HOST_NOTE_START);
-  return note !== -1 && HOST_NOTE.test(prompt.slice(note)) ? prompt.slice(0, note) : prompt;
+  const ownSection = note === 0 || prompt[note - 1] === "\n" || prompt[note - 1] === "\r";
+  return ownSection && isHostNote(prompt.slice(note)) ? prompt.slice(0, note) : prompt;
 }
 
 // What the person typed and what they pasted, or null when their agent's harness wrote the whole prompt.

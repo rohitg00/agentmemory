@@ -103,9 +103,10 @@ describe("a title from a prompt", () => {
         expect(nextFirstPrompt({}, sent, at)?.firstPrompt, behind).toBe("what is the status of the deploy?");
         expect(title(sent), behind).toBe("what is the status of the deploy?");
       }
-      // Quoted with the person's own words behind it, it is theirs.
-      const quoted = `why does T3 Code add ${note} to my prompt?`;
-      expect(nextFirstPrompt({}, quoted, at)?.firstPrompt).toBe(quoted.slice(0, 200));
+      // Quoted inside a line, or with the person's own words behind it, it is theirs.
+      for (const quoted of [`why does T3 Code add ${note} to my prompt?`, `Explain this exact note: ${note}`, `status?\n\n${note}\nand what does it mean?`]) {
+        expect(nextFirstPrompt({}, quoted, at)?.firstPrompt, quoted).toBe(quoted.replace(/\s+/g, " ").slice(0, 200));
+      }
     });
 
     it("keeps the words of a prompt that is about these tags", () => {
@@ -212,7 +213,7 @@ describe("a title from a prompt", () => {
     const bodies = ["a", "A", "1", "a1", "a1B", " ", "\n", "/", "\\", ".", "-", "a.", "/a", "/a@", "a\\", "1 ", "A - ", ").", "\u4fee", "\u2026"];
     const fill = (text: string): string => text.repeat(Math.ceil(50_000 / text.length));
     const texts = openers.flatMap((opener) => [opener ? fill(opener) : "", ...bodies.map((body) => opener + fill(body))]).filter(Boolean);
-    for (const text of [...texts, fill("</pasted_content "), fill("</ide_a"), fill("</command-args>"), `<t3_code_instructions>${fill("</t3_code_instructions> ")}`, `<t3_code_instructions>a</t3_code_instructions><user_request>${fill("</user_request> a")}`, `<t3_code_instructions>a</t3_code_instructions><user_request>${fill("</user_request> <")}`, fill("<runtime_info>In case you're asked: you are running in T3 Code</runtime_info><pull_request_linking>"), fill("01234567-0123-0123-0123-0123456789a")]) {
+    for (const text of [...texts, fill("</pasted_content "), fill("</ide_a"), fill("</command-args>"), `<t3_code_instructions>${fill("</t3_code_instructions> ")}`, `<t3_code_instructions>a</t3_code_instructions><user_request>${fill("</user_request> a")}`, `<t3_code_instructions>a</t3_code_instructions><user_request>${fill("</user_request> <")}`, fill("<runtime_info>In case you're asked: you are running in T3 Code</runtime_info><pull_request_linking>"), `a\n<runtime_info>In case you're asked: you are running in T3 Code</runtime_info>\nUse \`t3_feedback\`${fill(" ")}\nX`, `a\n<runtime_info>In case you're asked: you are running in T3 Code</runtime_info>${fill("\n<pull_request_linking></pull_request_linking>")}X`, fill("01234567-0123-0123-0123-0123456789a")]) {
       const started = performance.now();
       takeFromPrompt({}, text, "2026-12-19T10:00:00.000Z");
       givenTitle(text);
