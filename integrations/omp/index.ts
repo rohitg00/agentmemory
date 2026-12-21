@@ -134,6 +134,7 @@ async function requestAgentMemory(
   const secret = resolveSecret(baseUrl, process.env["AGENTMEMORY_SECRET"]);
   if (options?.body !== undefined) headers["Content-Type"] = "application/json";
   if (secret) headers["Authorization"] = `Bearer ${secret}`;
+  let status = 0;
   try {
     assertSecureTransport(baseUrl);
     const response = await fetch(url, {
@@ -143,16 +144,15 @@ async function requestAgentMemory(
       body: options?.body !== undefined ? JSON.stringify(scrubRecord(options.body, { scrubKeys: true })) : undefined,
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const body = await response.json().catch((error: unknown) => {
-      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) throw error;
-      return null;
-    });
-    if (response.status < 200 || response.status >= 300) return { status: response.status, body, error: "http" };
-    if (body === null) return { status: response.status, body, error: "invalid" };
-    return { status: response.status, body };
+    // Capture uses the received status to decide whether to retry, even if the body fails.
+    status = response.status;
+    if (!response.ok) return { status, body: await response.json().catch(() => null), error: "http" };
+    const body = await response.json();
+    return body === null ? { status, body, error: "invalid" } : { status, body };
   } catch (error) {
+    if (status && error instanceof SyntaxError) return { status, body: null, error: "invalid" };
     const name = (error as { name?: string } | undefined)?.name;
-    return { status: 0, body: null, error: name === "TimeoutError" || name === "AbortError" ? "timeout" : "connection" };
+    return { status, body: null, error: name === "TimeoutError" || name === "AbortError" ? "timeout" : "connection" };
   }
 }
 

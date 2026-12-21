@@ -232,13 +232,32 @@ describe("omp extension", () => {
     expect(result.content[0].text).not.toContain("secret-canary-in-body");
   });
 
-  it("reports a timeout while reading the response body", async () => {
-    const response = Response.json({});
-    vi.spyOn(response, "json").mockRejectedValue(new DOMException("Aborted", "AbortError"));
+  it.each([
+    [200, new DOMException("Aborted", "AbortError"), "timeout"],
+    [200, new TypeError("Connection reset"), "connection"],
+    [401, new DOMException("Aborted", "AbortError"), "http"],
+    [503, new TypeError("Connection reset"), "http"],
+  ] as const)("classifies HTTP %i with a body read failure (%s) as %s", async (status, failure, error) => {
+    const response = Response.json({}, { status });
+    vi.spyOn(response, "json").mockRejectedValue(failure);
     vi.mocked(fetch).mockResolvedValue(response);
     const { tools } = extension();
     const result = await tools.get("memory_search").execute("search", { query: "hello" });
-    expect(result.details).toMatchObject({ ok: false, error: "timeout" });
+    expect(result.details).toMatchObject({ ok: false, error });
+    if (error === "http") expect(result.content[0].text).toContain(`HTTP ${status}`);
+  });
+
+  it.each([200, 413])("does not retry an HTTP %i capture when its body aborts", async status => {
+    const { handlers, ctx } = extension();
+    await handlers.get("session_start")!({}, ctx);
+    const response = Response.json({}, { status });
+    const read = vi.spyOn(response, "json").mockRejectedValue(new DOMException("Aborted", "AbortError"));
+    vi.mocked(fetch).mockImplementation(async url =>
+      String(url).endsWith("observe") ? response : Response.json({ status: "healthy", results: [] }));
+    await handlers.get("before_agent_start")!({ prompt: "hello", systemPrompt: [] }, ctx);
+    await handlers.get("session_shutdown")!({});
+    expect(read).toHaveBeenCalledOnce();
+    expect(spoolSummary(process.env.AGENTMEMORY_URL!).records).toBe(0);
   });
 
   it.each(["not json", "{}"])("reports invalid search data: %s", async body => {
