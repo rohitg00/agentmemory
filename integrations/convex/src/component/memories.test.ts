@@ -800,6 +800,35 @@ describe("recall", () => {
     await settle();
   });
 
+  test("a delete that never learns the ID still keeps a late passage out", async () => {
+    const { t, server, settle, step } = setup();
+    await t.mutation(api.memories.add, { namespace, messages: note("Owns a cello shop") });
+    await settle();
+    server.failNext(...Array.from({ length: MAX_SAVE_ATTEMPTS }, () => "unreadable" as const));
+    const { documentId } = await t.mutation(api.memories.add, { namespace, messages: note("Plays the cello") });
+    await settle();
+    // The server answers the search. Before the action reads that answer,
+    // another client forgets the record, and the memory is removed here. The
+    // delete sends the save again and only hears that the record is forgotten.
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await server.fetch(input, init);
+      if (JSON.parse(String(init?.body)).op === "search") {
+        await server.fetch(server.url + "/agentmemory/workspace", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + server.token },
+          body: JSON.stringify({ op: "forget", project: namespace, id: "evt_convex:" + documentId }),
+        });
+        await t.mutation(api.memories.remove, { namespace, documentId });
+        await step();
+        expect(await t.query(api.memories.deletionStatus, { namespace })).toMatchObject({ state: "idle" });
+      }
+      return answer;
+    });
+    const { results } = await t.action(api.recall.search, { namespace, query: "cello" });
+    expect(results.map((row) => row.content)).toEqual(["Owns a cello shop"]);
+    await settle();
+  });
+
   test("search follows the time bounds and the grouping of the request", async () => {
     const { t, settle } = setup();
     const turn = (content: string, timestamp?: number) => ({ role: "user", content, timestamp });

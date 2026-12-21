@@ -318,6 +318,12 @@ export const locate = internalQuery({
         .first();
       if (unknown) unresolved = true;
     }
+    // So has a memory whose delete ended a moment ago without learning the ID.
+    const unmarked = await ctx.db
+      .query("forgotten")
+      .withIndex("by_scope_remote", (q) => q.eq("scope", scope).eq("remoteId", undefined))
+      .first();
+    if (unmarked) unresolved = true;
     return { records, unresolved };
   },
 });
@@ -372,10 +378,12 @@ async function release(ctx: MutationCtx, scope: string) {
 async function erase(ctx: MutationCtx, doc: Memory) {
   await ctx.db.delete(doc.payload);
   await ctx.db.delete(doc._id);
-  if (doc.remoteId !== undefined) {
+  if (doc.remoteId !== undefined || doc.uncertain) {
     // A search that was under way when the server forgot the record can still
     // carry its text. The record ID stays marked for a while, so recall drops
-    // such a late passage.
+    // such a late passage. A delete can end without learning the ID, when the
+    // server had forgotten the record already. The mark then carries no ID,
+    // and recall holds back every passage without a document for that time.
     const rowId = await ctx.db.insert("forgotten", { scope: doc.scope, remoteId: doc.remoteId });
     await ctx.scheduler.runAfter(TOMBSTONE_MS, internal.memories.expire, { rowId });
   }

@@ -173,7 +173,7 @@ returns `{ ok, status, message }` and names the setting to fix.
 
 | Method | Context | What it does |
 | --- | --- | --- |
-| `add(ctx, { namespace, content, role?, timestamp?, session?, summary?, requestId?, replaces? })` | mutation | Queues one text. Returns `{ documentId, deduplicated }`. A repeated `requestId` returns the first document, also for 7 days after that document was removed, so a late replay cannot bring its text back. `replaces` takes the ID of a saved document |
+| `add(ctx, { namespace, content, role?, timestamp?, session?, summary?, requestId?, replaces? })` | mutation | Queues one text. Returns `{ documentId, deduplicated }`. A repeated `requestId` returns the first document, also for 7 days after that document was removed, so a late replay cannot bring its text back. `deleteNamespace` ends that protection for its namespace. `replaces` takes the ID of a saved document |
 | `add(ctx, { namespace, messages, session?, summary?, requestId?, replaces? })` | mutation | Queues a conversation as `{ role, content, timestamp? }` messages |
 | `get(ctx, { namespace, documentId })` | query | One document, or `null` if the namespace does not hold it |
 | `list(ctx, { namespace, session?, limit?, before? })` | query | Newest first, 50 by default, at most 100. `before` takes the last document of the previous page |
@@ -202,6 +202,8 @@ memories can hold fewer documents than `limit`. Pass the last document of a
 page as `before` to get the next one, and page until the list is empty:
 
 ```ts
+import type { Document } from "@agentmemory/convex";
+
 let before: Document | undefined;
 for (;;) {
   const page = await memory.list(ctx, { namespace, before });
@@ -304,7 +306,9 @@ const shared = new AgentMemory(components.agentmemory, { team: "atlas" });
 ```
 
 The component needs `read` to search, `write` to add and `forget` to remove or
-replace. A principal with only `read` on the team, such as a dashboard, can
+replace. A delete of a memory whose save got no answer also needs `write`: it
+sends the save again to learn the record's ID. Let such deletes finish before
+you take `write` away. A principal with only `read` on the team, such as a dashboard, can
 then search what the app saved and cannot change it. Team records and the
 token's private records are separate scopes.
 
@@ -322,7 +326,8 @@ token's private records are separate scopes.
 | A 404 or a 200 from a proxy or a wrong URL during a delete | Not treated as deleted. Only the server's own answers end a delete: the confirmation with the record's ID, or "Record not found" |
 | A replacement fails, or is removed before it is saved | The earlier memory stays in place and stays searchable. Removing the replacement leaves the earlier memory alone. After a timeout the server can hold the new text as well, so recall can return both until you retry or remove the replacement |
 | Two replacements of the same memory | The second `add` is refused while the first is still being saved. A failed replacement gives way to a newer one: it is removed, also on the server if its text got there |
-| A request is replayed after its document was removed or gave way to a newer replacement | `add` returns the old document ID with `deduplicated: true` and adds nothing. The newer replacement stays as it is |
+| A request is replayed after its document was removed or gave way to a newer replacement | For 7 days, `add` returns the old document ID with `deduplicated: true` and adds nothing. The newer replacement stays as it is. After that time, or after `deleteNamespace` finished for the namespace, the replay adds a new document |
+| A request is replayed after `deleteNamespace` | An emptied namespace keeps nothing, so it keeps no request IDs. Once `deletionStatus` reports `idle`, a replay of an old request adds its text again. Stop or drop the retries of a namespace before you empty it |
 | The server cannot forget the text a replacement replaced | The old text stays out of this component's recall, and the delete stays counted in `deletionStatus` |
 | `remove` before the component knows the server record's ID | Until the delete has learned the ID, recall returns only passages of this component's own documents. The removed text cannot come back as a passage without a document |
 | A search is under way while the server forgets a memory | The record's ID stays marked for 5 minutes, and recall drops a late passage of it |
@@ -363,9 +368,15 @@ record it never held.
 - **Another server, an empty data directory or another principal** does not
   hold the records of the existing documents. Recall no longer finds them, and
   a `remove` then deletes only the component's copy, because the new place
-  answers that it holds no such record. Before such a switch, call
-  `deleteNamespace` for each namespace and wait until `deletionStatus` reports
-  `idle`, or forget the records on the old server yourself.
+  answers that it holds no such record. A delete of a memory whose save got no
+  answer sends that save again to learn the record's ID, so after the switch
+  it would send the text to the new place.
+
+  Before such a switch, stop adding memories. Then call `deleteNamespace` for
+  each namespace and wait until `deletionStatus` reports `idle`, or forget the
+  records on the old server yourself. If you keep the documents, make sure
+  that none is `pending` or `failed` and that `deletionStatus` reports `idle`
+  for every namespace before you change the variables.
 
 ## Testing with convex-test
 

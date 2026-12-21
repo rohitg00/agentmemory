@@ -59,7 +59,11 @@ export default defineSchema({
 
   // Server records that were forgotten a moment ago. Recall drops a passage of
   // one that a search, already under way, still returns.
-  forgotten: defineTable({ scope: v.string(), remoteId: v.string() }).index("by_scope_remote", ["scope", "remoteId"]),
+  // A row without an ID stands for a record whose ID was never learned.
+  forgotten: defineTable({ scope: v.string(), remoteId: v.optional(v.string()) }).index("by_scope_remote", [
+    "scope",
+    "remoteId",
+  ]),
 
   // One row from the request to empty a namespace until the server has
   // confirmed every delete. Adds are refused while it exists.
