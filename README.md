@@ -1512,7 +1512,7 @@ EMBEDDING_PROVIDER=local
 
 Set `AGENTMEMORY_INJECT_CONTEXT=true` in the host agent's environment to enable context injection through the shared hooks. Set `AGENTMEMORY_ENRICH_TIMEOUT_MS` there to override the PreToolUse timeout (default 2,000 ms). Setting these in the server's env file alone does not set them for hooks.
 
-The complete reference is [`.env.example`](.env.example), including provider credentials, capture filters, retention, storage, team scope and optional features. See [reranking configuration](docs/reranking.md) for local and external reranker settings. `AGENTMEMORY_ENV_FILE` selects another file. Never commit a populated `.env` or bearer secret.
+The complete reference is [`.env.example`](.env.example), including provider credentials, capture filters, retention, storage, team scope and optional features. `AGENTMEMORY_ENV_FILE` selects another file. Never commit a populated `.env` or bearer secret.
 
 ---
 

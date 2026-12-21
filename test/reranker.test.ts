@@ -141,7 +141,8 @@ describe("cross-encoder reranker", () => {
     expect((vi.mocked(fetch).mock.calls[0][1]?.headers as Record<string, string>).authorization).toBe("Bearer openai-secret");
   });
 
-  it.each(["http://user:password@reranker.test", "http://reranker.test"])("rejects unsupported external endpoint URL %s", async (baseUrl) => {
+  it("rejects external rerank URLs with embedded credentials", async () => {
+    const baseUrl = "http://user:password@reranker.test";
     process.env.RERANK_BASE_URL = baseUrl;
     vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
     const fetchMock = vi.fn();
@@ -151,6 +152,69 @@ describe("cross-encoder reranker", () => {
 
     expect(await rerank("query", input)).toBe(input);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not forward OPENAI_API_KEY to an HTTP rerank endpoint", async () => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    process.env.OPENAI_BASE_URL = "http://localhost:4000";
+    process.env.OPENAI_API_KEY = "openai-secret";
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      results: [{ index: 0, relevance_score: 0.9 }, { index: 1, relevance_score: 0.1 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+
+    await rerank("query", [result("first"), result("second")]);
+
+    expect(fetchMock.mock.calls[0][1]?.headers).toEqual({ "content-type": "application/json" });
+  });
+
+  it("allows remote HTTP rerank endpoints by default", async () => {
+    process.env.RERANK_BASE_URL = "http://reranker.test";
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      results: [{ index: 1, relevance_score: 0.9 }, { index: 0, relevance_score: 0.1 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+    const ranked = await rerank("query", [result("first"), result("second")]);
+
+    expect(ranked.map((item) => item.observation.id)).toEqual(["second", "first"]);
+    expect(fetchMock).toHaveBeenCalledWith("http://reranker.test/rerank", expect.objectContaining({ redirect: "error" }));
+  });
+
+  it("calls an external HTTP reranker through the configured endpoint", async () => {
+    process.env.RERANK_BASE_URL = "http://192.168.3.22:7838/v1";
+    process.env.RERANK_MODEL = "Qwen3-Reranker-0.6B";
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      model: "Qwen3-Reranker-0.6B",
+      results: [{ index: 1, relevance_score: 0.97 }, { index: 0, relevance_score: 0.02 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [
+      result("wrong", 0.9, "The reranker matches documents against a query."),
+      result("right", 0.2, "AgentMemory persists sessions in the configured state backend."),
+    ];
+
+    const output = await rerank("Where does AgentMemory persist sessions?", input);
+
+    expect(fetchMock).toHaveBeenCalledWith("http://192.168.3.22:7838/v1/rerank", expect.objectContaining({
+      method: "POST",
+      redirect: "error",
+      signal: expect.any(AbortSignal),
+      body: JSON.stringify({
+        model: "Qwen3-Reranker-0.6B",
+        query: "Where does AgentMemory persist sessions?",
+        documents: [
+          "wrong The reranker matches documents against a query.",
+          "right AgentMemory persists sessions in the configured state backend.",
+        ],
+        top_n: 2,
+      }),
+    }));
+    expect(output.map((item) => item.observation.id)).toEqual(["right", "wrong"]);
+    expect(output[0].rerankScore).toBe(0.97);
+    expect(output.map((item) => item.rerankPosition)).toEqual([1, 2]);
   });
 
   it("falls back to original results when local reranking is unavailable", async () => {

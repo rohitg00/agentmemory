@@ -31,21 +31,16 @@ async function rerankExternal(
     logger.warn("External reranker configuration is invalid", { reason: "invalid URL" });
     return null;
   }
-  const hostname = parsedBaseUrl.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  const ipv4Parts = hostname.split(".");
-  const isIpv4Loopback = ipv4Parts.length === 4 && ipv4Parts[0] === "127" && ipv4Parts.every((part) => /^\d+$/.test(part) && Number(part) <= 255);
-  const isLoopback = hostname === "localhost" || hostname === "::1" || isIpv4Loopback;
   if (
     !["http:", "https:"].includes(parsedBaseUrl.protocol) ||
     parsedBaseUrl.username ||
     parsedBaseUrl.password ||
     parsedBaseUrl.search ||
     parsedBaseUrl.hash ||
-    /\s/.test(configuredBaseUrl) ||
-    (parsedBaseUrl.protocol !== "https:" && !isLoopback)
+    /\s/.test(configuredBaseUrl)
   ) {
     logger.warn("External reranker configuration is invalid", {
-      reason: "URL must use HTTPS remotely and contain no credentials, query, or fragment",
+      reason: "URL must use HTTP(S) and contain no credentials, query, or fragment",
     });
     return null;
   }
@@ -56,7 +51,9 @@ async function rerankExternal(
     .replace(/\/+$/, "");
   const apiKey =
     getEnvVar("RERANK_API_KEY")?.trim() ||
-    (baseUrl === openaiBaseUrl ? getEnvVar("OPENAI_API_KEY")?.trim() : undefined);
+    (parsedBaseUrl.protocol === "https:" && baseUrl === openaiBaseUrl
+      ? getEnvVar("OPENAI_API_KEY")?.trim()
+      : undefined);
   const configuredTimeout = Number(getEnvVar("RERANK_TIMEOUT_MS"));
   const timeout =
     Number.isSafeInteger(configuredTimeout) &&
@@ -64,7 +61,7 @@ async function rerankExternal(
     configuredTimeout <= 170_000
       ? configuredTimeout
       : 30_000;
-  const candidates = results.slice(0, Math.min(results.length, topK));
+  const candidates = results.slice(0, topK);
 
   try {
     const response = await fetch(`${baseUrl}/rerank`, {
@@ -121,11 +118,6 @@ async function rerankExternal(
       }
       scores.set(index, score);
     }
-    if (scores.size !== candidates.length) {
-      logger.warn("External reranker returned invalid results", { resultCount: providerResults.length });
-      return null;
-    }
-
     const reranked: HybridSearchResult[] = candidates
       .map((result, position) => ({ result, score: scores.get(position)!, position }))
       .sort((a, b) => b.score - a.score || a.position - b.position)
