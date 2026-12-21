@@ -44,7 +44,7 @@ import { SHUTDOWN_FLUSH_TIMEOUT_MS, SHUTDOWN_HARD_EXIT_MS, runStartupCleanup, se
 import { registerPrivacyFunction, withWriteScrubbing } from "./functions/privacy.js";
 import { withRegistrationDefaults } from "./runtime/registration.js";
 import { registerObserveFunction } from "./functions/observe.js";
-import { registerCaptureFunctions } from "./functions/capture.js";
+import { prepareCaptureVectors, registerCaptureFunctions } from "./functions/capture.js";
 import { registerImageQuotaCleanup } from "./functions/image-quota-cleanup.js";
 import { registerVisionSearchFunctions } from "./functions/vision-search.js";
 import { registerSlotsFunctions, isSlotsEnabled, isReflectEnabled } from "./functions/slots.js";
@@ -367,6 +367,7 @@ async function main() {
     }
   }
 
+  const preparedCapture = prepareCaptureVectors(kv, secret);
   if (vectorIndex && loaded && loaded.state !== "unavailable") {
     const replay = await indexPersistence.replayPendingLog(embeddingProvider?.dimensions ?? 0);
     if (replay.skipped > 0) vectorBackfillSince = null;
@@ -381,7 +382,7 @@ async function main() {
 
   registerPrivacyFunction(sdk);
   registerObserveFunction(sdk, kv, dedupMap, config.maxObservationsPerSession);
-  const capture = registerCaptureFunctions(sdk, kv, { restPort: config.restPort, secret });
+  const capture = registerCaptureFunctions(sdk, kv, { restPort: config.restPort, prepared: preparedCapture });
   registerImageQuotaCleanup(sdk, kv);
   registerVisionSearchFunctions(sdk, kv, imageEmbeddingProvider);
   if (isSlotsEnabled()) {

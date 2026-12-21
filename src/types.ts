@@ -1104,7 +1104,10 @@ export interface MeshPeer {
   id: string;
   url: string;
   name: string;
+  /** Latest successful sync for reporting. Legacy peers used this for both directions. */
   lastSyncAt?: string;
+  /** Once initialized, a missing direction means it has never completed. */
+  syncCheckpoints?: { push?: string; pull?: string };
   status: "connected" | "disconnected" | "syncing" | "error";
   sharedScopes: string[];
   syncFilter?: { project?: string };
