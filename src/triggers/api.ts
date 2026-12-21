@@ -60,7 +60,7 @@ import { getGraphCompactBootStatus } from "../functions/graph-compact-boot.js";
 import { getGraphIndexMigrationStatus } from "../state/graph-index-migration.js";
 import { GraphIndexError } from "../state/graph-retrieval-index.js";
 import { registerGraphIndexApi } from "./graph-index-api.js";
-import { normalizeRememberFields, rememberFieldsError } from "../mcp/remember-arguments.js";
+import { forgetSelectionError, normalizeRememberFields, rememberFieldsError } from "../mcp/remember-arguments.js";
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { logger } from "../logger.js";
 import { getLiveEventsStats } from "../viewer/live-events.js";
@@ -1884,6 +1884,12 @@ export function registerApiTriggers(
           status_code: 400,
           body: { error: "sessionId or memoryId is required" },
         };
+      }
+      const error = forgetSelectionError(req.body);
+      if (error) return { status_code: 400, body: { error } };
+      // A non-string session ID can otherwise coerce to a real observation bucket.
+      if (req.body.sessionId !== undefined && typeof req.body.sessionId !== "string") {
+        return { status_code: 400, body: { error: "sessionId must be a string" } };
       }
       const result = await sdk.trigger({ function_id: "mem::forget", payload: req.body });
       return { status_code: 200, body: result };
