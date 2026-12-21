@@ -447,7 +447,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           continue;
         }
 
-        const parsed = parseJsonlText(text, fingerprintId("sess", file));
+        const legacyIds = new Map<string, string>();
+        const parsed = parseJsonlText(text, fingerprintId("sess", file), legacyIds);
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
@@ -456,10 +457,26 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           synthetic.origin = importOrigin(synthetic.origin, synthetic.timestamp, isUntyped(obs) ? UNTYPED_PROMPT : "jsonl");
           return synthetic;
         });
-        const ids = incoming.map(obs => obs.id);
+        const ids = [...incoming.map(obs => obs.id), ...legacyIds.values()];
         const commit = async () => {
-          await assertObservationIdsAvailable(kv, parsed.sessionId, ids);
           const existingRows = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
+          const knownIds = new Set(existingRows.map(row => row.id));
+          // Preserve references on re-import only when this bucket already
+          // contains the old key. Never adopt a different file's marker.
+          if (legacyIds.size) {
+            const pending = await kv.get<{ ids: string[] }>(KV.pendingForget, parsed.sessionId);
+            const reserved = new Set(pending?.ids);
+            for (const [i, obs] of incoming.entries()) {
+              const legacy = legacyIds.get(obs.id);
+              if (!legacy || knownIds.has(obs.id)) continue;
+              if (reserved.has(legacy)) throw Error("Observation deletion still pending. Retry after cleanup.");
+              if (knownIds.has(legacy)) {
+                obs.id = legacy;
+                parsed.observations[i].id = legacy;
+              }
+            }
+          }
+          await assertObservationIdsAvailable(kv, parsed.sessionId, incoming.map(obs => obs.id));
           const planned = budgetImportedObservationSources(incoming, existingRows);
           if (!planned.success) return planned;
           const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
@@ -474,7 +491,6 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             tags: ["jsonl-import"],
           };
           sessionRow.id ||= parsed.sessionId;
-          const knownIds = new Set(existingRows.map((row) => row.id));
           const added = planned.observations.filter((obs) => !knownIds.has(obs.id)).length;
           sessionRow.observationCount = (sessionRow.observationCount || 0) + added;
           if (parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
