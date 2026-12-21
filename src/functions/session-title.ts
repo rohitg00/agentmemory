@@ -14,12 +14,15 @@ const MAX_READ = 2000;
 
 // The VS Code extension of Claude Code puts the open file and the selected text in front of a prompt.
 const EDITOR_NOTE = /<(ide_[a-z_]+)>[\s\S]*?(?:<\/\1>|$)/g;
-// T3 Code puts its own instructions in front of a prompt for an agent that takes them no other way, and the prompt in <user_request>.
-const HOST_NOTE = /<(t3_code(?:_orchestration)?_instructions)>[\s\S]*?(?:<\/\1>|$)/g;
+// T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, the prompt in <user_request>,
+// and sometimes a note about its runtime behind it. Only an envelope at the very start counts, and what is in the request stays
+// as it is, so a prompt that is about these tags keeps its words. Cut off inside the instructions, nobody typed any of it.
+const HOST_ENVELOPE =
+  /^\s*<(t3_code(?:_orchestration)?_instructions)>(?:[\s\S]*?<\/\1>\s*<user_request>(?:([\s\S]*)<\/user_request>(?:\s*<runtime_info>[\s\S]*)?\s*$|([\s\S]*)$)|[\s\S]*$)/;
 const PASTED = /<pasted_content\b[^<>]*(?:>|$)([\s\S]*?)(?:<\/pasted_content\b[^<>]*>|$)/g;
 // "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
 const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d|: source:)[^\][]*\]/gi;
-const WRAPPER = /<\/?(?:user_query|user_request|USER_REQUEST)>/g;
+const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
 const CODE_BLOCK = /```[\s\S]*?(?:```|$)/g;
 const LINE_MARK = /^[\s#>*-]+/;
 const LINK = /\bhttps?:\/\/[^\s<>"'`]+/g;
@@ -58,7 +61,9 @@ function fromHarness(text: string): boolean {
 function readPrompt(prompt: unknown): { own: string; pasted: string } | null {
   if (typeof prompt !== "string") return null;
   // A typed command only counts at the start, so what a tool put around it goes first.
-  const text = prompt.replace(EDITOR_NOTE, " ").replace(HOST_NOTE, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
+  const envelope = HOST_ENVELOPE.exec(prompt);
+  const sent = envelope ? envelope[2] ?? envelope[3] ?? "" : prompt;
+  const text = sent.replace(EDITOR_NOTE, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
   if (!text || fromHarness(text) || PLACEHOLDER.test(text)) return null;
   const pasted: string[] = [];
   const own = text

@@ -102,8 +102,11 @@ describe("connect: T3 Code", () => {
     expect(backup && read(backup)).toEqual(before);
   });
 
-  it("follows T3CODE_HOME, with a leading ~ read as the home directory", async () => {
-    process.env["T3CODE_HOME"] = "~/work/t3-home";
+  it.each([
+    ["with a leading ~ read as the home directory", "~/work/t3-home"],
+    ["trimmed the way T3 Code trims it", "  ~/work/t3-home \t"],
+  ])("follows T3CODE_HOME, %s", async (_, value) => {
+    process.env["T3CODE_HOME"] = value;
     const moved = join(home, "work", "t3-home");
     const adapter = await load();
     expect(adapter.detect()).toBe(false);

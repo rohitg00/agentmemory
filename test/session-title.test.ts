@@ -69,17 +69,38 @@ describe("a title from a prompt", () => {
     }
   });
 
-  it("skips the instructions that T3 Code puts in front for an agent that takes them no other way", () => {
+  describe("from a prompt that T3 Code sent in its envelope", () => {
     const instructions = "## T3 Code orchestration\n\nOrdinary coding tasks need no T3 tools.\n- Subagents: use your native tool.";
-    for (const tag of ["t3_code_instructions", "t3_code_orchestration_instructions"]) {
-      const sent = `<${tag}>${instructions}</${tag}>\n\n<user_request>\nfix the login redirect\n</user_request>`;
-      expect(title(sent), tag).toBe("fix the login redirect");
-      expect(nextFirstPrompt({}, sent, "2026-12-19T10:00:00.000Z")?.firstPrompt, tag).toBe("fix the login redirect");
-      expect(promptPreview(sent), tag).toBe("fix the login redirect");
-      // Cut off before the request, there is nothing a person typed.
-      expect(promptPreview(`<${tag}>${instructions}`), tag).toBe("");
-      expect(title(`<${tag}>${instructions}`), tag).toBeUndefined();
-    }
+    const at = "2026-12-19T10:00:00.000Z";
+    const envelope = (tag: string, request: string, behind = "") => `<${tag}>${instructions}</${tag}>\n\n<user_request>\n${request}\n</user_request>${behind}`;
+    const runtime = "\n\n<runtime_info>In case you're asked: you are running in T3 Code through the Codex harness.</runtime_info>\n<pull_request_linking>Link each PR.</pull_request_linking>";
+
+    it.each(["t3_code_instructions", "t3_code_orchestration_instructions"])("is the request and not the instructions (%s)", (tag) => {
+      for (const sent of [envelope(tag, "fix the login redirect"), envelope(tag, "fix the login redirect", runtime), envelope(tag, "fix the login redirect").replace(/\n/g, "\r\n")]) {
+        expect(title(sent)).toBe("fix the login redirect");
+        expect(nextFirstPrompt({}, sent, at)?.firstPrompt).toBe("fix the login redirect");
+        expect(promptPreview(sent)).toBe("fix the login redirect");
+      }
+      // Cut off inside the request, what is there still counts. Cut off before it, nobody typed anything.
+      expect(promptPreview(envelope(tag, "fix the login redirect").slice(0, -"redirect\n</user_request>".length))).toBe("fix the login");
+      expect(promptPreview(`<${tag}>${instructions}`)).toBe("");
+      expect(title(`<${tag}>${instructions}</${tag}>`)).toBeUndefined();
+    });
+
+    it("keeps the words of a prompt that is about these tags", () => {
+      const plain = "Explain the <t3_code_instructions> tag and how T3 Code puts a prompt in <user_request>";
+      expect(nextFirstPrompt({}, plain, at)?.firstPrompt).toBe(plain);
+      expect(title(plain)).toBe("Explain the <t3_code_instructions> tag and how T3 Code puts a prompt in…");
+
+      const closed = "why does <t3_code_instructions>x</t3_code_instructions> end at </user_request> here?";
+      expect(nextFirstPrompt({}, closed, at)?.firstPrompt).toBe(closed);
+
+      // The same words inside a request stay too, and the request ends at its last closing tag.
+      for (const request of [plain, closed]) {
+        expect(nextFirstPrompt({}, envelope("t3_code_instructions", request), at)?.firstPrompt).toBe(request);
+        expect(nextFirstPrompt({}, envelope("t3_code_instructions", request, runtime), at)?.firstPrompt).toBe(request);
+      }
+    });
   });
 
   it.each([
@@ -165,12 +186,12 @@ describe("a title from a prompt", () => {
   });
 
   it("takes no time to speak of, whatever is pasted", async () => {
-    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<t3_code_instructions>", "<user_query>", "<user_request>", "```", "https://", "https://a/", "/a", "a:\\",
+    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions><user_request>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
       "<command-message>", "<command-message>a</command-message><command-name>/a</command-name><command-args>", "Another Claude session sent a message:", "[A"];
     const bodies = ["a", "A", "1", "a1", "a1B", " ", "\n", "/", "\\", ".", "-", "a.", "/a", "/a@", "a\\", "1 ", "A - ", ").", "\u4fee", "\u2026"];
     const fill = (text: string): string => text.repeat(Math.ceil(50_000 / text.length));
     const texts = openers.flatMap((opener) => [opener ? fill(opener) : "", ...bodies.map((body) => opener + fill(body))]).filter(Boolean);
-    for (const text of [...texts, fill("</pasted_content "), fill("</ide_a"), fill("</command-args>"), fill("01234567-0123-0123-0123-0123456789a")]) {
+    for (const text of [...texts, fill("</pasted_content "), fill("</ide_a"), fill("</command-args>"), `<t3_code_instructions>${fill("</t3_code_instructions> ")}`, `<t3_code_instructions>a</t3_code_instructions><user_request>${fill("</user_request> a")}`, fill("01234567-0123-0123-0123-0123456789a")]) {
       const started = performance.now();
       takeFromPrompt({}, text, "2026-12-19T10:00:00.000Z");
       givenTitle(text);

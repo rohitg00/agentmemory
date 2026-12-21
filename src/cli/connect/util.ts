@@ -89,8 +89,9 @@ export function resolveDshHome(home: string = homedir()): string {
 }
 
 // T3 Code's data directory. `t3 --base-dir` and T3CODE_HOME move it; settings live in `userdata` under it.
+// T3 Code trims the value before it reads it, so a padded one must name the same directory here.
 export function resolveT3Home(home: string = homedir()): string {
-  return resolveHomeOverride(process.env["T3CODE_HOME"], join(home, ".t3"), home);
+  return resolveHomeOverride(process.env["T3CODE_HOME"]?.trim(), join(home, ".t3"), home);
 }
 
 export function backupsDir(): string {
