@@ -5,6 +5,7 @@ import { StateKV, collectAll } from "../state/kv.js";
 import { logger } from "../logger.js";
 import { escapeXml } from "../prompts/xml.js";
 import { getEnvVar } from "../config.js";
+import { recordAccessBatch } from "./access-tracker.js";
 import { isLoopbackUrl } from "../secret-store.js";
 
 const MAX_CONTEXT_LENGTH = 4000;
@@ -92,8 +93,10 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         ? Math.min(requestedBudget, 2_147_483_647)
         : DEFAULT_ENRICH_TIMEOUT_MS;
       const started = Date.now();
-      const contextDeadline = started + Math.max(1, totalBudget - ENRICH_RESPONSE_RESERVE_MS);
-      const searchDeadline = started + Math.min(ENRICH_RERANK_BUDGET_MS, Math.max(1, totalBudget - ENRICH_RESPONSE_RESERVE_MS));
+      const responseReserve = Math.min(ENRICH_RESPONSE_RESERVE_MS, Math.floor(totalBudget / 4));
+      const contextBudget = Math.max(1, totalBudget - responseReserve);
+      const contextDeadline = started + contextBudget;
+      const searchDeadline = started + Math.min(ENRICH_RERANK_BUDGET_MS, contextBudget);
 
       let fileContext = { context: "" };
       const fileContextPromise = sdk
@@ -116,13 +119,14 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         ...(data.terms || []),
       ].filter((q) => q.length > 0);
 
-      let searchResult: { results: Array<{ observation: { narrative: string } }> } = { results: [] };
+      let searchResult: { results: Array<{ observation: { id: string; narrative: string } }> } = { results: [] };
+      let searchCompleted = false;
       const searchPromise =
         searchQueries.length > 0
           ? sdk
               .trigger<
                 { query: string; limit: number; project?: string; rerankDeadline: number; rerankDeadlineIsHard: boolean; suppressAccessTracking: boolean },
-                { results: Array<{ observation: { narrative: string } }> }
+                { results: Array<{ observation: { id: string; narrative: string } }> }
               >({
                 function_id: "mem::search",
                 payload: {
@@ -136,6 +140,7 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
               })
               .then((value) => {
                 searchResult = value;
+                searchCompleted = true;
                 return value;
               })
               .catch(() => searchResult)
@@ -166,20 +171,23 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         .catch(() => bugMemories);
 
       let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        Promise.all([fileContextPromise, searchPromise, bugMemoriesPromise]),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, Math.max(1, contextDeadline - Date.now()));
+      const allSourcesCompleted = await Promise.race([
+        Promise.all([fileContextPromise, searchPromise, bugMemoriesPromise]).then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), Math.max(1, contextDeadline - Date.now()));
         }),
       ]);
       clearTimeout(timer);
+      const returnedSearchResults = searchCompleted && (allSourcesCompleted || Date.now() < contextDeadline)
+        ? searchResult.results
+        : [];
 
       if (fileContext.context) {
         parts.push(fileContext.context);
       }
 
-      if (searchResult.results.length > 0) {
-        const observations = searchResult.results
+      if (returnedSearchResults.length > 0) {
+        const observations = returnedSearchResults
           .map((r) => r.observation?.narrative)
           .filter(Boolean)
           .map((n) => escapeXml(n as string))
@@ -216,7 +224,14 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         truncated,
       });
 
-      return { context, truncated };
+      const deliveredSearchIds = allSourcesCompleted && returnedSearchResults.length > 0
+        ? returnedSearchResults
+            .filter((result) => context.includes(escapeXml(result.observation.narrative)))
+            .map((result) => result.observation.id)
+        : [];
+      if (deliveredSearchIds.length > 0) void recordAccessBatch(kv, deliveredSearchIds);
+
+      return { context, truncated, complete: allSourcesCompleted };
     },
   );
 }

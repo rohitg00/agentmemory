@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
 import { registerEnrichFunction } from "../src/functions/enrich.js";
+import { KV } from "../src/state/schema.js";
 import type { Memory } from "../src/types.js";
 
 function mockKV() {
@@ -83,6 +84,10 @@ describe("Enrich Function", () => {
     sdk = mockSdk();
     kv = mockKV();
     registerEnrichFunction(sdk as never, kv as never);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("returns file context and relevant memories", async () => {
@@ -180,6 +185,8 @@ describe("Enrich Function", () => {
   });
 
   it("passes a bounded rerank deadline to memory search without truncating enrichment", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
     sdk.overrideTrigger("mem::file-context", async () => ({ context: "Ready file context" }));
     const bug = makeMemory({ id: "bug_ready", title: "Ready bug context", files: ["src/handler.ts"] });
     await kv.set("mem:memories", bug.id, bug);
@@ -190,25 +197,56 @@ describe("Enrich Function", () => {
     });
 
     const started = Date.now();
-    const result = await sdk.trigger("mem::enrich", { sessionId: "ses_1", files: ["src/handler.ts"] }) as { context: string };
+    const result = await sdk.trigger("mem::enrich", { sessionId: "ses_1", files: ["src/handler.ts"], enrichTimeoutMs: 200 }) as { context: string; complete: boolean };
 
     expect(result.context).toContain("Ready file context");
     expect(result.context).toContain("Ready bug context");
     expect(result.context).toContain("Ready search context");
     expect(rerankDeadline).toBeGreaterThanOrEqual(started);
-    expect(rerankDeadline - started).toBeLessThanOrEqual(1000);
+    expect(rerankDeadline - started).toBeLessThanOrEqual(200);
+expect(result.complete).toBe(true);
     expect(sdk.getFunction("mem::enrich")).toBeTypeOf("function");
   });
 
-  it("returns ready context when search exceeds its hard rerank budget", async () => {
+  it("returns ready context when search stalls", async () => {
+    vi.useFakeTimers();
     sdk.overrideTrigger("mem::file-context", async () => ({ context: "Ready file context" }));
     sdk.overrideTrigger("mem::search", async () => new Promise(() => {}));
-    const result = await sdk.trigger("mem::enrich", {
+    const pending = sdk.trigger("mem::enrich", {
       sessionId: "ses_1",
       files: ["src/handler.ts"],
-      enrichTimeoutMs: 50,
-    }) as { context: string };
+      enrichTimeoutMs: 200,
+    }) as Promise<{ context: string; complete: boolean }>;
+    await vi.advanceTimersByTimeAsync(150);
+    const result = await pending;
     expect(result.context).toContain("Ready file context");
+    expect(result.complete).toBe(false);
+  });
+
+  it("records access for complete search context and skips partial search responses", async () => {
+    const memory = makeMemory({ id: "mem_used", type: "decision", title: "Saved decision", content: "A complete saved decision." });
+    await kv.set(KV.memories, memory.id, memory);
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: "File context ready." }));
+    sdk.overrideTrigger("mem::search", async () => ({
+      results: [{ observation: { id: memory.id, narrative: memory.content } }],
+    }));
+
+    await sdk.trigger("mem::enrich", { sessionId: "ses_1", files: ["src/handler.ts"], enrichTimeoutMs: 200 });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await kv.get(KV.accessLog, memory.id)).toMatchObject({ count: 1 });
+
+    const partial = mockSdk();
+    const partialKv = mockKV();
+    registerEnrichFunction(partial as never, partialKv as never);
+    partial.overrideTrigger("mem::file-context", async () => ({ context: "Ready file context" }));
+    partial.overrideTrigger("mem::search", async () => new Promise(() => {}));
+    vi.useFakeTimers();
+    const pending = partial.trigger("mem::enrich", {
+      sessionId: "ses_2", files: ["src/handler.ts"], enrichTimeoutMs: 200,
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    await pending;
+    expect(await kv.get(KV.accessLog, memory.id)).toMatchObject({ count: 1 });
   });
 
   it("includes bug memories that overlap with requested files", async () => {

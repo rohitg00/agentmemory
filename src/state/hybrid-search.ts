@@ -18,7 +18,7 @@ import {
   type GraphObservationAuthorization,
 } from "../functions/graph-retrieval.js";
 import { extractEntitiesFromQuery } from "../functions/query-expansion.js";
-import { rerank, rerankSearchBudgetMs } from "./reranker.js";
+import { rerank, rerankReturnReserveMs, rerankSearchBudgetMs } from "./reranker.js";
 import { getEnvVar } from "../config.js";
 import { logger } from "../logger.js";
 
@@ -33,6 +33,26 @@ export function graphBudgetMs(): number {
   return n >= MIN_GRAPH_BUDGET_MS && n <= MAX_GRAPH_BUDGET_MS ? n : GRAPH_BUDGET_MS;
 }
 const MIN_FUSION_POOL = 40;
+
+async function withinAuthorizationDeadline(
+  work: Promise<boolean[]>,
+  deadline: number | undefined,
+  hardDeadline: boolean,
+  count: number,
+): Promise<boolean[]> {
+  if (deadline === undefined) return work;
+  const remainingBudget = Math.max(0, deadline - Date.now());
+  const reserve = rerankReturnReserveMs(deadline, hardDeadline);
+  const remaining = remainingBudget - reserve;
+  if (remaining <= 0) return Array(count).fill(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<boolean[]>((resolve) => {
+      timer = setTimeout(() => resolve(Array(count).fill(false)), remaining);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 export interface HybridSearchRequest {
   embedding?: { query: string; value: Promise<Float32Array> };
@@ -50,15 +70,14 @@ export interface HybridSearchRequest {
 export class HybridSearch {
   private graphRetrieval: GraphRetrieval;
   private lastGraphTimeoutWarningAt = -Infinity;
+  private readonly memorySnapshots = new WeakMap<HybridSearchResult, Memory>();
 
   private async authorizeExternalSnapshot(
     result: HybridSearchResult,
     authorizeGraph: GraphObservationAuthorization,
   ): Promise<boolean> {
     try {
-      const record = result.layer === "memory"
-        ? await this.kv.get<Memory>(KV.memories, result.observation.id)
-        : result.observation;
+      const record = result.layer === "memory" ? this.memorySnapshots.get(result) : result.observation;
       if (!record || record.id !== result.observation.id || record.title !== result.observation.title ||
           ("content" in record ? record.content : record.narrative) !== result.observation.narrative) return false;
       return await authorizeGraph(record, result.sessionId, <T>(scope: string, id: string) => this.kv.get<T>(scope, id));
@@ -378,17 +397,23 @@ export class HybridSearch {
     if (this.rerankEnabled && results.length > 1) {
       try {
         if (request && this.rerankEnabled) request.rerankDeadline ??= Date.now() + rerankSearchBudgetMs();
-        const authorize = request?.authorizeExternalRerank;
+        const authorize = getEnvVar("RERANK_BASE_URL")?.trim() && request?.authorizeExternalRerank ? request.authorizeExternalRerank : undefined;
         let externalAllowed = results;
         if (authorize) {
           const candidates = results.slice(0, 20);
-          const decisions = await Promise.all(candidates.map(async (result) => {
+          const authorization = Promise.all(candidates.map(async (result) => {
             try {
               return await authorize(result);
             } catch {
               return false;
             }
           }));
+          const decisions = await withinAuthorizationDeadline(
+            authorization,
+            request?.rerankDeadline,
+            request?.rerankDeadlineIsHard === true,
+            candidates.length,
+          );
           externalAllowed = candidates.filter((_, index) => decisions[index]);
         }
         const ranked = await rerank(
@@ -488,7 +513,7 @@ export class HybridSearch {
         const obs = await this.kv
           .get<CompressedObservation>(KV.observations(r.sessionId), r.obsId)
           .catch(() => null);
-        if (obs) return { observation: obs, layer: "observation" as const };
+        if (obs) return { observation: obs, layer: "observation" as const, memory: undefined };
         // Fallback: indexed entry may originate from mem::remember, which
         // writes to KV.memories with a synthetic sessionId ("memory" or the
         // memory's first associated session). Coerce the Memory record into
@@ -496,14 +521,16 @@ export class HybridSearch {
         const mem = await this.kv
           .get<Memory>(KV.memories, r.obsId)
           .catch(() => null);
-        return mem && mem.isLatest !== false ? { observation: memoryToObservation(mem), layer: "memory" as const } : null;
+        if (!mem || mem.isLatest === false) return null;
+        const memory = { ...mem };
+        return { observation: memoryToObservation(memory), layer: "memory" as const, memory };
       }),
     );
     const enriched: HybridSearchResult[] = [];
     for (let i = 0; i < sliced.length; i++) {
       const resolved = observations[i];
       if (resolved) {
-        enriched.push({
+        const result: HybridSearchResult = {
           observation: resolved.observation,
           layer: resolved.layer,
           bm25Score: sliced[i].bm25Score,
@@ -512,7 +539,9 @@ export class HybridSearch {
           combinedScore: sliced[i].combinedScore,
           sessionId: sliced[i].sessionId,
           graphContext: sliced[i].graphContext,
-        });
+        };
+        if (resolved.memory) this.memorySnapshots.set(result, resolved.memory);
+        enriched.push(result);
       }
     }
     return enriched;

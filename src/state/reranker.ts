@@ -6,7 +6,8 @@ import { isLoopbackUrl } from "../secret-store.js";
 const MODEL = "Xenova/ms-marco-MiniLM-L-6-v2";
 const MAX_TOKENS = 512;
 const LOAD_RETRY_MS = 60_000;
-const RERANK_RETURN_RESERVE_MS = 10_000;
+const RERANK_RETURN_RESERVE_MS = 250;
+const LOCAL_RERANK_BUDGET_MS = 9_750;
 const MAX_EXTERNAL_RESPONSE_BYTES = 256 * 1024;
 const EXTERNAL_RETRY_MS = 60_000;
 type ScorePair = (query: string, document: string) => Promise<number>;
@@ -61,17 +62,32 @@ function recordExternalFailure(baseUrl: string): void {
   externalRetryAfter = Date.now() + EXTERNAL_RETRY_MS;
 }
 
-function rerankDeadlineReserve(deadline?: number, hardDeadline = false, timeout = rerankTimeoutMs()): number {
+function rerankDeadlineReserve(deadline?: number, hardDeadline = false): number {
   if (deadline === undefined) return 0;
   const remaining = Math.max(0, deadline - Date.now());
   return hardDeadline
     ? Math.min(RERANK_RETURN_RESERVE_MS, Math.floor(remaining / 4))
-    : Math.min(RERANK_RETURN_RESERVE_MS, Math.max(0, remaining - timeout));
+    : Math.min(LOCAL_RERANK_BUDGET_MS + RERANK_RETURN_RESERVE_MS, remaining);
 }
 
-async function withinRerankDeadline<T>(work: Promise<T>, deadline?: number, hardDeadline = false): Promise<T | null> {
-  if (!hardDeadline || deadline === undefined) return work;
-  const remaining = deadline - Date.now() - rerankDeadlineReserve(deadline, true);
+export function rerankReturnReserveMs(deadline: number, hardDeadline: boolean): number {
+  const remaining = Math.max(0, deadline - Date.now());
+  return hardDeadline
+    ? Math.min(RERANK_RETURN_RESERVE_MS, Math.floor(remaining / 4))
+    : Math.min(LOCAL_RERANK_BUDGET_MS + RERANK_RETURN_RESERVE_MS, remaining);
+}
+
+function localDeadlineReserve(deadline?: number, hardDeadline = false): number {
+  if (deadline === undefined) return 0;
+  const remaining = Math.max(0, deadline - Date.now());
+  return hardDeadline
+    ? Math.min(RERANK_RETURN_RESERVE_MS, Math.floor(remaining / 4))
+    : Math.min(RERANK_RETURN_RESERVE_MS, remaining);
+}
+
+async function withinDeadline<T>(work: Promise<T>, deadline?: number, reserve = 0): Promise<T | null> {
+  if (deadline === undefined) return work;
+  const remaining = deadline - Date.now() - reserve;
   if (remaining <= 0) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
@@ -80,6 +96,14 @@ async function withinRerankDeadline<T>(work: Promise<T>, deadline?: number, hard
       timer = setTimeout(() => resolve(null), remaining);
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+async function withinRerankDeadline<T>(work: Promise<T>, deadline?: number, hardDeadline = false): Promise<T | null> {
+  return withinDeadline(work, deadline, rerankDeadlineReserve(deadline, hardDeadline));
+}
+
+async function withinLocalRerankDeadline<T>(work: Promise<T>, deadline?: number, hardDeadline = false): Promise<T | null> {
+  return withinDeadline(work, deadline, localDeadlineReserve(deadline, hardDeadline));
 }
 
 async function rerankExternal(
@@ -138,7 +162,7 @@ async function rerankExternal(
       ? configuredTimeout
       : 30_000;
   const candidates = results.slice(0, 20);
-  const deadlineReserve = rerankDeadlineReserve(deadline, hardDeadline, timeout);
+  const deadlineReserve = rerankDeadlineReserve(deadline, hardDeadline);
   const remainingBudget = deadline === undefined ? timeout : Math.max(0, deadline - Date.now());
   const remaining = deadline === undefined ? timeout : Math.min(timeout, remainingBudget - deadlineReserve);
   if (remaining <= 0) return null;
@@ -230,7 +254,7 @@ async function rerankExternal(
 }
 
 async function loadScorer(deadline?: number, hardDeadline = false): Promise<ScorePair | null> {
-  if (hardDeadline && deadline !== undefined && Date.now() >= deadline - RERANK_RETURN_RESERVE_MS) return null;
+  if (hardDeadline && deadline !== undefined && Date.now() >= deadline - localDeadlineReserve(deadline, true)) return null;
   if (scorer) return scorer;
   if (scorerLoading) return scorerLoading;
   if (Date.now() < retryAfter) return null;
@@ -286,7 +310,8 @@ async function loadScorer(deadline?: number, hardDeadline = false): Promise<Scor
 }
 
 export function rerankSearchBudgetMs(): number {
-  return rerankTimeoutMs() + RERANK_RETURN_RESERVE_MS;
+  const externalBudget = getEnvVar("RERANK_BASE_URL")?.trim() ? rerankTimeoutMs() : 0;
+  return externalBudget + LOCAL_RERANK_BUDGET_MS + RERANK_RETURN_RESERVE_MS;
 }
 
 export function rerankTimeoutMs(): number {
@@ -316,15 +341,17 @@ export async function rerank(
     return results.map((result) => reranked.get(result) ?? result);
   }
 
-  const scorePair = await withinRerankDeadline(loadScorer(deadline, hardDeadline), deadline, hardDeadline);
+  if (hardDeadline && deadline !== undefined && Date.now() >= deadline - localDeadlineReserve(deadline, true)) return results;
+  const localDeadline = deadline;
+  const scorePair = await withinLocalRerankDeadline(loadScorer(localDeadline, hardDeadline), localDeadline, hardDeadline);
   if (!scorePair) return results;
   const candidates = results.slice(0, topK);
   const scores: Array<{ result: HybridSearchResult; score: number; position: number }> = [];
   try {
     for (const [position, result] of candidates.entries()) {
-      if (hardDeadline && deadline !== undefined && Date.now() >= deadline - RERANK_RETURN_RESERVE_MS) return results;
+      if (hardDeadline && localDeadline !== undefined && Date.now() >= localDeadline) return results;
       const document = `${result.observation.title || ""} ${result.observation.narrative || ""}`.trim();
-      const score = await withinRerankDeadline(scorePair(query, document), deadline, hardDeadline);
+      const score = await withinLocalRerankDeadline(scorePair(query, document), localDeadline, hardDeadline);
       if (score === null) return results;
       scores.push({ result, score, position });
     }
