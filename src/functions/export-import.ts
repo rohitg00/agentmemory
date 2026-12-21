@@ -1,17 +1,19 @@
 import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners, withRestoreOwnership } from "./graph.js";
-import { beginReplacementJournal, finishSelectiveForget, observationVersion, validatePendingDuplicates } from "./remember.js";
+import { beginReplacementJournal, finishSelectiveForget, observationVersion, validatePendingDuplicates, withForgetBarrier } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
-import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
+import { persistGraphRecords, recoverStoredClock, validateGraphRecords } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
   Session,
+  PendingForget,
   CompressedObservation,
   Memory,
   SessionSummary,
   ProjectProfile,
   ExportData,
+  GraphEdge,
   Action,
   ActionEdge,
   Routine,
@@ -223,7 +225,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const collections: Partial<ExportData> = {};
       for (const [field, scope] of EXPORT_COLLECTIONS) {
         const rows = await collectAll<unknown>(kv, scope);
-        const items = sliceCollection(field, rows);
+        const page = sliceCollection(field, rows);
+        const items = field === "graphEdges" ? (page as GraphEdge[]).map(recoverStoredClock) : page;
         if (items.length === 0) continue;
         if (!budget.fits(items, field)) return refuse(field);
         (collections as Record<string, unknown>)[field] = items;
@@ -601,6 +604,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       }
       const indexObs = new Map<string, { row: CompressedObservation; revision?: SearchIndexRevision }>();
       const indexMems = new Map<Memory, SearchIndexRevision>();
+      const mergeGraph = strategy !== "replace" && graphRows.length > 0;
       const reconcileGraph = async (plannedWrites?: ReadonlyMap<string, CompressedObservation[]>) => {
         if (!journal) await retryPendingForget(kv);
         const graph = await withKeyedLock("graph:persist", async () => {
@@ -608,17 +612,23 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const nodes = (importData.graphNodes ?? []).map(row => ({ ...row }));
           const edges = (importData.graphEdges ?? []).map(row => ({ ...row }));
           const replace = strategy === "replace";
+          // The durable journal includes sessions outside this archive's locks.
+          // Preview their sources and existing merge targets without publishing.
+          const pending = !replace && plannedWrites
+            ? new Map((await collectAll<PendingForget>(kv, KV.pendingForget)).map(intent => [intent.sessionId, intent]))
+            : journal?.intents;
           await filterGraphSources(kv, nodes, edges, undefined, undefined, [], {
-            allowEmpty: true, freshGeneration: replace, journal: journal?.intents, retryOnPending: !replace, plannedWrites,
+            allowEmpty: true, freshGeneration: replace, journal: pending, retryOnPending: !replace, plannedWrites,
           });
+          if (plannedWrites && !replace) return;
           return persistGraphRecords(kv, nodes, edges, {
             mode: strategy === "skip" ? "skip" : "merge",
             replace, preflightReplacement: !!plannedWrites,
           });
         });
-        if (!plannedWrites) stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
+        if (!plannedWrites && graph) stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
       };
-      const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
+      const writeSessions = async () => {
         const retired = new Set(replaceSessions.map(session => session.id));
         try {
           await validateRestoreOwners(kv, importData.observations, strategy === "skip", graphRows,
@@ -641,6 +651,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         if (strategy === "replace") {
           try {
             await validatePendingDuplicates(state, plannedObservations);
+          } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) };
+          }
+        }
+        if (mergeGraph) {
+          try {
+            await reconcileGraph(plannedObservations);
           } catch (error) {
             return { success: false, error: error instanceof Error ? error.message : String(error) };
           }
@@ -856,17 +873,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await flushIndexSave();
         }
         return null;
-      });
-      let deferredObservationIndexes = 0;
-      try {
-        const preflightError = await writeSessions();
-        if (preflightError) return preflightError;
-        // Sessions from an older version have no title, and the naming at start runs only once per store.
-        // A session that "skip" left as it was keeps its row unchanged.
-        await runChunked(writtenSessions, async (id) => {
-          await nameSession(kv, id);
-        });
-
+      };
+      const writeMemories = async () => {
         await runChunked(importData.memories, memory =>
           withKeyedLock(`mem:memory:${memory.id}`, async () => {
             // Any row still present after retirement belongs to a concurrent writer.
@@ -887,8 +895,24 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             });
           }),
         );
-
-        if (strategy !== "replace" && (importData.graphNodes || importData.graphEdges)) await reconcileGraph();
+      };
+      let deferredObservationIndexes = 0;
+      try {
+        // Match selective forget's lock order. New intents must wait from
+        // graph preview until publication, including those in other sessions.
+        const preflightError = await withKeyedLocks(sessionKeys, () => mergeGraph ? withForgetBarrier(async () => {
+          const error = await writeSessions();
+          if (error) return error;
+          await writeMemories();
+          await reconcileGraph();
+          return null;
+        }) : writeSessions());
+        if (preflightError) return preflightError;
+        // Naming reacquires the session lock. Leave skipped sessions alone.
+        await runChunked(writtenSessions, async (id) => {
+          await nameSession(kv, id);
+        });
+        if (!mergeGraph) await writeMemories();
         if (importData.semanticMemories) {
           await runChunked(importData.semanticMemories, async (sem) => {
             if (strategy === "skip") {

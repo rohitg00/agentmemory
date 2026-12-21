@@ -246,13 +246,10 @@ export function registerMeshFunction(
 
           const batch = meshBatch();
           const syncStartedAt = new Date().toISOString();
-          // Seed both directions once, before lastSyncAt can change. A one-way
-          // success must not skip the opposite direction's deferred rows.
-          const checkpoints = peer.syncCheckpoints ?? { push: peer.lastSyncAt, pull: peer.lastSyncAt };
-          const withinShared = scopes.every(scope => peer.sharedScopes.includes(scope));
-          const coversShared = peer.sharedScopes.every(scope => scopes.includes(scope));
+          const checkpoints = scopeCheckpoints(peer);
           if (direction === "push" || direction === "both") {
-            const pushData = await collectSyncData(kv, scopes, withinShared ? checkpoints.push : undefined, peer.syncFilter);
+            const pushData = await collectSyncData(kv, scopes, peer.syncFilter);
+            filterDelta(pushData, checkpoints.push);
             try {
               const response = await fetch(`${peer.url}/agentmemory/mesh/receive`, {
                 method: "POST",
@@ -279,7 +276,7 @@ export function registerMeshFunction(
 
           if (direction === "pull" || direction === "both") {
             try {
-              const since = withinShared ? checkpoints.pull ?? "" : "";
+              const since = commonCutoff(scopes, checkpoints.pull) ?? "";
               let cursor: string | undefined;
               let pulled = 0;
               let failed = false;
@@ -301,6 +298,9 @@ export function registerMeshFunction(
                   break;
                 }
                 const pullData = (await response.json()) as MeshSyncPayload & { nextCursor?: string };
+                // The wire format has one cursor. A broader pull can include
+                // already consumed rows from a previously narrower request.
+                filterDelta(pullData, checkpoints.pull, since);
                 pulled += await applySyncData(kv, pullData, scopes, batch);
                 pages++;
                 const next = typeof pullData.nextCursor === "string" ? pullData.nextCursor : undefined;
@@ -330,11 +330,17 @@ export function registerMeshFunction(
           // Transport can succeed while quarantined graph data still needs replay.
           if (batch.retry) result.retry = true;
           if (result.errors.length === 0 && !batch.retry) {
-            // A subset cannot acknowledge rows in omitted scopes.
-            if (coversShared && (direction === "push" || direction === "both")) checkpoints.push = syncStartedAt;
-            if (coversShared && (direction === "pull" || direction === "both")) checkpoints.pull = syncStartedAt;
-            peer.syncCheckpoints = checkpoints;
-            peer.lastSyncAt = syncStartedAt;
+            for (const scope of DEFAULT_SHARED_SCOPES) {
+              if (!scopes.includes(scope)) continue;
+              if (direction === "push" || direction === "both") checkpoints.push[scope] = syncStartedAt;
+              if (direction === "pull" || direction === "both") checkpoints.pull[scope] = syncStartedAt;
+            }
+            peer.scopeCheckpoints = checkpoints;
+            const push = commonCutoff(peer.sharedScopes, checkpoints.push);
+            const pull = commonCutoff(peer.sharedScopes, checkpoints.pull);
+            peer.syncCheckpoints = { push, pull };
+            // Rollback workers read only lastSyncAt, including for deferred work.
+            peer.lastSyncAt = push && pull ? (Date.parse(push) < Date.parse(pull) ? push : pull) : undefined;
           }
         } catch (err) {
           peer.status = "disconnected";
@@ -421,32 +427,51 @@ export function registerMeshFunction(
   );
 }
 
-function deltaFilter<T>(
-  items: T[],
-  sinceTime: number,
-  tsField: "updatedAt" | "createdAt",
-): T[] {
-  return items.filter(
-    (item) => new Date((item as Record<string, unknown>)[tsField] as string).getTime() > sinceTime,
-  );
+function scopeCheckpoints(peer: MeshPeer) {
+  const legacy = peer.syncCheckpoints ?? { push: peer.lastSyncAt, pull: peer.lastSyncAt };
+  const seed = (cutoff?: string): Record<string, string> =>
+    Object.fromEntries(cutoff ? peer.sharedScopes.map(scope => [scope, cutoff]) : []);
+  return peer.scopeCheckpoints ?? { push: seed(legacy.push), pull: seed(legacy.pull) };
+}
+
+function commonCutoff(scopes: string[], times: Record<string, string>): string | undefined {
+  let oldest: string | undefined;
+  for (const scope of scopes) {
+    if (!Object.hasOwn(times, scope) || !Number.isFinite(Date.parse(times[scope]))) return;
+    if (!oldest || Date.parse(times[scope]) < Date.parse(oldest)) oldest = times[scope];
+  }
+  return oldest;
+}
+
+function filterDelta(data: MeshSyncPayload, times: Record<string, string>, since?: string) {
+  function delta<T>(scope: string, rows: T[] | undefined, timestamp: (row: T) => string) {
+    if (!Array.isArray(rows)) return rows;
+    const cutoff = Date.parse(times[scope]) || 0;
+    if (since !== undefined && cutoff <= (Date.parse(since) || 0)) return rows;
+    return rows.filter(row => row && Date.parse(timestamp(row)) > cutoff);
+  }
+  data.memories = delta("memories", data.memories, row => row.updatedAt);
+  data.actions = delta("actions", data.actions, row => row.updatedAt);
+  data.semantic = delta("semantic", data.semantic, row => row.updatedAt);
+  data.procedural = delta("procedural", data.procedural, row => row.updatedAt);
+  data.relations = delta("relations", data.relations, row => row.createdAt);
+  data.graphNodes = delta("graph:nodes", data.graphNodes, graphNodeTs);
+  data.graphEdges = delta("graph:edges", data.graphEdges, row => row.createdAt);
 }
 
 async function collectSyncData(
   kv: StateKV,
   scopes: string[],
-  since?: string,
   syncFilter?: { project?: string },
 ): Promise<MeshSyncPayload> {
   const result: MeshSyncPayload = {};
-  const parsed = since ? new Date(since).getTime() : 0;
-  const sinceTime = Number.isNaN(parsed) ? 0 : parsed;
 
   if (scopes.includes("memories")) {
     let all = await collectAll<Memory>(kv, KV.memories);
     if (syncFilter?.project) {
       all = all.filter((m) => m.project === syncFilter.project);
     }
-    result.memories = deltaFilter(all, sinceTime, "updatedAt");
+    result.memories = all;
   }
 
   if (scopes.includes("actions")) {
@@ -454,36 +479,29 @@ async function collectSyncData(
     if (syncFilter?.project) {
       all = all.filter((a) => a.project === syncFilter.project);
     }
-    result.actions = deltaFilter(all, sinceTime, "updatedAt");
+    result.actions = all;
   }
 
   const projectScoped = !!syncFilter?.project;
 
   if (scopes.includes("semantic") && !projectScoped) {
-    const all = await collectAll<SemanticMemory>(kv, KV.semantic);
-    result.semantic = deltaFilter(all, sinceTime, "updatedAt");
+    result.semantic = await collectAll<SemanticMemory>(kv, KV.semantic);
   }
 
   if (scopes.includes("procedural") && !projectScoped) {
-    const all = await collectAll<ProceduralMemory>(kv, KV.procedural);
-    result.procedural = deltaFilter(all, sinceTime, "updatedAt");
+    result.procedural = await collectAll<ProceduralMemory>(kv, KV.procedural);
   }
 
   if (scopes.includes("relations") && !projectScoped) {
-    const all = await collectAll<MemoryRelation>(kv, KV.relations);
-    result.relations = deltaFilter(all, sinceTime, "createdAt");
+    result.relations = await collectAll<MemoryRelation>(kv, KV.relations);
   }
 
   if (scopes.includes("graph:nodes") && !projectScoped) {
-    const all = await collectAll<GraphNode>(kv, KV.graphNodes);
-    result.graphNodes = all.filter(
-      (n) => new Date(graphNodeTs(n)).getTime() > sinceTime,
-    );
+    result.graphNodes = await collectAll<GraphNode>(kv, KV.graphNodes);
   }
 
   if (scopes.includes("graph:edges") && !projectScoped) {
-    const all = await collectAll<GraphEdge>(kv, KV.graphEdges);
-    result.graphEdges = deltaFilter(all, sinceTime, "createdAt");
+    result.graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
   }
 
   return result;

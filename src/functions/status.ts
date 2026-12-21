@@ -90,7 +90,7 @@ export interface StatusInputs {
   graphIndex?: GraphIndexMigrationStatus | null;
   auditLegacy: { status: string; sizeBytes?: number } | null;
   indexPersistence?: IndexPersistenceStatus | null;
-  stateStore?: { ok: boolean; latencyMs?: number } | null;
+  stateStore?: { ok: boolean; latencyMs?: number; pendingForgetSessions?: number | null } | null;
   capture?: CaptureStatus | null;
   observeDedup?: ObserveDedupStatus | null;
 }
@@ -115,7 +115,7 @@ export interface StatusReport {
     enginePinnedVersion: string;
     uptimeSeconds: number;
     stateBackend: StatusInputs["stateBackend"];
-    stateStore: { ok: boolean; latencyMs?: number } | null;
+    stateStore: NonNullable<StatusInputs["stateStore"]> | null;
     ports: StatusInputs["ports"];
   };
   health: StatusInputs["health"];
@@ -537,6 +537,16 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
     problems.push({ level: "warn", code: "no-hook-capture", ...NO_HOOK_CAPTURE });
   }
 
+  const pending = input.stateStore?.pendingForgetSessions;
+  if (pending === null || (pending !== undefined && pending > 0)) {
+    problems.push({
+      level: "warn",
+      code: pending === null ? "forget_unknown" : "forget_pending",
+      message: pending === null ? "Could not check selective forget cleanup."
+        : `Selective forget cleanup is pending for ${pending} session(s).`,
+      fix: "Keep the current worker running. Before downgrading, stop writes and verify service.stateStore.pendingForgetSessions is zero.",
+    });
+  }
   if (input.stateStore && !input.stateStore.ok) {
     problems.push({
       level: "error",

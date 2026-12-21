@@ -651,8 +651,12 @@ export async function finishSelectiveForget(
       if (owner && owner !== sessionId) continue;
       // Boot replays vector storage before rebuilding keyword search. The
       // absence of a keyword entry is not evidence that a vector is gone.
-      if (index.layerOf(id) === undefined && !(await kv.get(KV.memories, id)) &&
-          (!vectors || vectors.get(id)?.sessionId === sessionId)) vectorIndexRemove(id, sessionId);
+      if (index.layerOf(id) === undefined && !(await kv.get(KV.memories, id))) {
+        // An empty slot can still have a receipt. Avoid tombstoning a journal
+        // add whose owner has not been loaded yet.
+        if (vectors && !vectors.has(id)) vectors.captureVectors?.remove(id, sessionId);
+        else vectorIndexRemove(id, sessionId);
+      }
       if (owner === sessionId) await unindexObservationSession(kv, id);
     }
     // save() records failures instead of throwing. Retain the durable intent

@@ -23,7 +23,7 @@ import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
-import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
+import { persistGraphRecords, recoverStoredClock, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
 import { VERSION } from "../version.js";
@@ -108,7 +108,7 @@ export function registerSnapshotFunction(
           sessions,
           memories,
           graphNodes,
-          graphEdges,
+          graphEdges: graphEdges.map(recoverStoredClock),
           observations,
           accessLogs,
         };
@@ -213,6 +213,7 @@ export function registerSnapshotFunction(
           observations?: Record<string, CompressedObservation[]>;
           accessLogs?: AccessLogExport[];
         };
+        if (Array.isArray(archive.graphEdges)) archive.graphEdges = archive.graphEdges.map(recoverStoredClock);
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         await validateRestoreOwners(kv, archive.observations ?? {}, false,
           [...(archive.graphNodes ?? []), ...(archive.graphEdges ?? [])]);
