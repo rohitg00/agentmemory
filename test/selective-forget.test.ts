@@ -34,6 +34,62 @@ function edge(id: string, targetNodeId: string, ...sourceObservationIds: string[
 }
 
 describe("selective mem::forget", () => {
+  it.each(["checkpoint", "journal", "foreign", "memory", "disabled", "failed save"])(
+    "finishes vector cleanup before clearing a recovered intent (%s)", async kind => {
+      const { kv } = await fixture();
+      const { VectorIndex } = await import("../src/state/vector-index.js");
+      const { IndexPersistence, vectorBucketScope } = await import("../src/state/index-persistence.js");
+      kv.listGroups = async () => [];
+      const { setVectorIndex, setIndexPersistence } = await import("../src/functions/search.js");
+      const original = new VectorIndex();
+      const first = new IndexPersistence(kv, original);
+      const id = "restart-vector";
+      original.add(id, kind === "foreign" ? "other" : "s", new Float32Array([1, 2]));
+      if (kind === "journal") await first.flushPendingLog();
+      else await first.save();
+      first.stop();
+      if (kind === "memory") await kv.set(KV.memories, id, { id });
+      await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: [id] });
+      const boot = async (enabled = true) => {
+        const index = enabled ? new VectorIndex() : null;
+        const p = new IndexPersistence(kv, index, { requireRecoveryPlan: true });
+        const loaded = await p.load();
+        await p.prepareBackfill(loaded);
+        if (loaded.vector) index?.restoreFrom(loaded.vector);
+        await p.replayPendingLog();
+        return { index, p };
+      };
+      const { index, p } = await boot(kind !== "disabled");
+      setVectorIndex(index);
+      setIndexPersistence(p);
+      try {
+        if (index) expect(index.has(id)).toBe(true);
+        if (kind === "failed save") {
+          const del = kv.delete.bind(kv);
+          const fault = vi.spyOn(kv, "delete").mockImplementation(async (scope, key) => {
+            if (scope === vectorBucketScope(0) && key === id) throw Error("checkpoint unavailable");
+            return del(scope, key);
+          });
+          try {
+            await resumeSelectiveForget(kv);
+            expect(await kv.get(KV.pendingForget, "s")).toBeTruthy();
+          } finally {
+            fault.mockRestore();
+          }
+        }
+        await resumeSelectiveForget(kv);
+        expect(await kv.get(KV.pendingForget, "s")).toBeNull();
+        const restarted = await boot();
+        restarted.p.stop();
+        expect(restarted.index?.has(id)).toBe(kind === "foreign" || kind === "memory");
+      } finally {
+        p.stop();
+        setVectorIndex(null);
+        setIndexPersistence(null);
+      }
+    },
+  );
+
   it.each(["graph", "temporal-graph"])("discards stale %s model output but keeps independent evidence", async kind => {
     const { kv, forget, sdk } = await fixture();
     await initializeGraphIndex(kv, { status: "ready" });

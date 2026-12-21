@@ -202,6 +202,26 @@ describe("Mesh Functions", () => {
   });
 
   describe("mesh-sync", () => {
+    it("reports deferred work only for affected peers and preserves the aggregate retry flag", async () => {
+      const client = mockSdk();
+      const state = mockKV();
+      registerMeshFunction(client as never, state as never, "mesh-secret");
+      for (const name of ["waiting", "done"]) {
+        await client.trigger("mem::mesh-register", { name, url: "https://" + name + ".example.com" });
+      }
+      vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+        Response.json({ accepted: 1, retry: url.startsWith("https://waiting.") })));
+      try {
+        const result = await client.trigger("mem::mesh-sync", { direction: "push" }) as {
+          retry?: boolean; results: Array<{ peerName: string; retry?: boolean }>;
+        };
+        expect(result.retry).toBe(true);
+        expect(result.results.map(row => [row.peerName, row.retry])).toEqual([["waiting", true], ["done", undefined]]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it.each(["pending", "mixed", "forgotten", "trimmed", "edited"])(
       "rechecks a predecessor whose source becomes %s between pull pages", async kind => {
         const client = mockSdk(), state = mockKV();

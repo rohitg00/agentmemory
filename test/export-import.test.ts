@@ -348,6 +348,42 @@ describe("Export/Import Functions", () => {
     expect(getSearchIndex().has(testObs.id)).toBe(false);
   });
 
+  it.each(["publication failure", "Mesh update"])("reports and retries a blocked observation index after %s", async kind => {
+    registerMeshFunction(sdk as never, kv as never);
+    const id = testMemory.id;
+    await search.indexRecords([], [testMemory]);
+    const write = kv.set;
+    const fault = vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.graphControl && key === "generation") {
+        if (kind === "publication failure") throw Error("publication failed");
+        const newer = { ...testMemory, content: "Valkey configuration", updatedAt: "2026-04-10T00:00:00Z" };
+        expect((await sdk.trigger("mem::mesh-receive", { memories: [newer] })).accepted).toBe(1);
+      }
+      return write(scope, key, value);
+    });
+    const exportData = {
+      version: VERSION, exportedAt: testMemory.createdAt, sessions: [testSession],
+      observations: { [testSession.id]: [{ ...testObs, id, title: "Zanzibar" }] },
+      memories: [], summaries: [],
+    };
+    const replace = sdk.trigger("mem::import", { strategy: "replace", exportData });
+    if (kind === "publication failure") await expect(replace).rejects.toThrow("publication failed");
+    else expect.soft(await replace).toMatchObject({ observations: 1, deferredObservationIndexes: 1 });
+    fault.mockRestore();
+    const skip = () => sdk.trigger("mem::import", { strategy: "skip", exportData });
+    expect.soft(await skip()).toMatchObject({ observations: 0, deferredObservationIndexes: 1 });
+    expect(getSearchIndex().layerOf(id)).toBe("memory");
+    expect(await kv.get(KV.observations(testSession.id), id)).toMatchObject({ title: "Zanzibar" });
+    await kv.delete(KV.memories, id);
+    getSearchIndex().remove(id);
+    await sdk.trigger("mem::import", { strategy: "skip", exportData: {
+      ...exportData, observations: { [testSession.id]: [{ ...testObs, id, title: "Unrelated" }] },
+    } });
+    expect(getSearchIndex().has(id)).toBe(false);
+    expect(await skip()).not.toHaveProperty("deferredObservationIndexes");
+    expect(getSearchIndex().search("Zanzibar", 5, "observation")).toMatchObject([{ obsId: id }]);
+  });
+
   it("keeps an unlogged memory free of incoming history when publication fails", async () => {
     await kv.delete(KV.accessLog, testMemory.id);
     await search.indexRecords([], [testMemory]);

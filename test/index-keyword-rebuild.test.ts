@@ -14,6 +14,9 @@ import {
   stopKeywordRebuildRetry,
 } from "../src/functions/search.js";
 import { VectorIndex } from "../src/state/vector-index.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { mockKV as importKV, mockSdk } from "./helpers/mocks.js";
+import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { supersededButLatest } from "../src/state/memory-utils.js";
 import type { CompressedObservation, EmbeddingProvider, Memory, Session } from "../src/types.js";
@@ -153,6 +156,39 @@ function seedConversation(kv: { store: Map<string, Map<string, unknown>> }, id =
 }
 
 describe("rebuildKeywordIndex", () => {
+  it("does not publish a stale observation over a concurrent import", async () => {
+    const kv = importKV();
+    const sdk = mockSdk({ looseTrigger: true });
+    registerExportImportFunction(sdk as never, kv as never);
+    const old = makeObs("o", "s", 0, "2026-01-01T00:00:00Z");
+    const incoming = { ...old, title: "quartzchange" };
+    await kv.set(KV.sessions, "s", { id: "s", observationCount: 1 });
+    await kv.set(KV.observations("s"), "o", old);
+    let read!: () => void, resume!: () => void;
+    const snapshot = new Promise<void>(resolve => { read = resolve; });
+    const publish = new Promise<void>(resolve => { resume = resolve; });
+    const rebuild = rebuildKeywordIndex({ ...kv, list: async (scope: string) => {
+      const rows = await kv.list(scope);
+      if (scope === KV.observations("s")) { read(); await publish; }
+      return rows;
+    } } as never);
+    await snapshot;
+    // Summaries follow observation writes but precede delayed indexing.
+    const set = kv.set;
+    kv.set = async (scope, key, value) => {
+      if (scope === KV.summaries) { resume(); await rebuild; }
+      return set(scope, key, value);
+    };
+    const importing = sdk.trigger("mem::import", { strategy: "merge", exportData: {
+      version: "0.9.39", exportedAt: old.timestamp, sessions: [], memories: [],
+      observations: { s: [incoming] }, summaries: [{ sessionId: "s" }],
+    } });
+    expect(await importing).toMatchObject({ success: true, observations: 1 });
+    expect(getKeywordRetryStatus().failedSessions).toBe(1);
+    expect(await kv.get(KV.observations("s"), "o")).toMatchObject(incoming);
+    expect(getSearchIndex().search("quartzchange")).toMatchObject([{ obsId: "o" }]);
+  });
+
   afterEach(() => {
     stopKeywordRebuildRetry();
     getSearchIndex().clear();

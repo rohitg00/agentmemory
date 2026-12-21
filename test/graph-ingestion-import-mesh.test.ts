@@ -439,14 +439,24 @@ describe("mesh raw graph reconciliation", () => {
       return Response.json({ graphNodes: since < row.createdAt ? [row, mixed] : [] });
     }));
     const sync = () => syncer.call("mem::mesh-sync", { peerId: peer.id, direction });
+    const audit: unknown[] = [];
+    setAuditRecordedListener(entry => {
+      if (entry.functionId === "mem::mesh-sync") audit.push(entry.details);
+    });
     try {
       const first = await sync();
-      expect(first.results[0]).toMatchObject({ errors: [], [direction === "push" ? "pushed" : "pulled"]: 1 });
+      expect(first).toMatchObject({ success: true, retry: true });
+      expect(first.results[0]).toMatchObject({ errors: [], retry: true, [direction === "push" ? "pushed" : "pulled"]: 1 });
+      expect(audit.at(-1)).toMatchObject({ action: "mesh.sync.deferred", retry: true, lastSyncAt: checkpoint });
       expect(await receiver.kv.get(KV.graphNodes, mixed.id)).toMatchObject({ sourceObservationIds: ["live"] });
       expect(await receiver.kv.get(KV.graphNodes, row.id)).toBeNull();
       expect(await syncer.kv.get(KV.mesh, peer.id)).toMatchObject({ lastSyncAt: checkpoint });
       await finishSelectiveForget(receiver.kv, "busy");
-      expect((await sync()).results[0].errors).toEqual([]);
+      const second = await sync();
+      expect(second.results[0].errors).toEqual([]);
+      expect(second.retry).toBeUndefined();
+      expect(second.results[0].retry).toBeUndefined();
+      expect(audit.at(-1)).toMatchObject({ action: "mesh.sync.complete" });
       expect(await receiver.kv.get(KV.graphNodes, mixed.id)).toMatchObject({ sourceObservationIds: ["live", "pending"] });
       expect(await receiver.kv.get(KV.graphNodes, row.id)).toMatchObject({ sourceObservationIds: ["pending"] });
       expect((await syncer.kv.get<typeof peer>(KV.mesh, peer.id))?.lastSyncAt).not.toBe(checkpoint);
@@ -504,6 +514,34 @@ describe("mesh raw graph reconciliation", () => {
     },
   );
 
+  it.each(["equal", "earlier", "explicit"])("replays competing chains after the promoted row is filtered (%s)", async kind => {
+    const sender = await rig();
+    const receiver = await rig();
+    const nodes = [node("a"), node("b")];
+    const start = "2026-11-01T00:00:00Z";
+    const end = "2026-12-01T00:00:00Z";
+    const chains = ["first", "second"].flatMap(id => [
+      edge(id, "a", "b", { version: 1, createdAt: id === "first" ? timestamp : "2026-10-14T00:00:00Z",
+        tvalid: kind === "earlier" && id === "second" ? "2026-10-20T00:00:00Z" : start,
+        isLatest: false, supersededBy: id + "-next", supersessionClosed: kind !== "explicit",
+        tvalidEnd: end, sourceObservationIds: [id] }),
+      edge(id + "-next", "a", "b", { version: 2, createdAt: end, isLatest: true, sourceObservationIds: ["gone"] }),
+    ]);
+    for (const row of chains) Object.assign(row, completeSources(row));
+    await persistGraphRecords(sender.kv, nodes, chains, { localExtraction: true });
+    await detachForgottenSources(sender.kv, new Set(["gone"]), "s");
+    const read = async (id: string) => (await sender.kv.get<GraphEdge>(KV.graphEdges, id))!;
+    const prior = await read("first");
+    expect(prior.supersededBy).toBe("second");
+    await receiver.kv.set(KV.forgottenObservations, "second", { sessionId: "s" });
+    await pullPages(receiver, [{ graphNodes: nodes, graphEdges: [prior] }, { graphEdges: [await read("second")] }]);
+    expect(await receiver.kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe("first");
+    expect(await receiver.kv.get(KV.graphNodeDegree, "a")).toBe(1);
+    expect(prior.tvalidEnd).toBe(kind === "explicit" ? end : start);
+    const restored = await receiver.kv.get<GraphEdge>(KV.graphEdges, "first");
+    expect(restored?.tvalidEnd).toBe(kind === "explicit" ? end : undefined);
+  });
+
   it("keeps one current edge when a batch repairs competing histories", async () => {
     const r = await rig();
     await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
@@ -541,7 +579,7 @@ describe("mesh raw graph reconciliation", () => {
     },
   );
 
-  it.each(["receive", "paged", "local successor", "later successor", "native closure", "replayed pull", "local replacement", "future replacement", "explicit end"])(
+  it.each(["receive", "paged", "local successor", "later successor", "native closure", "native offset", "offset", "precision", "replayed pull", "local replacement", "future replacement", "explicit end"])(
     "reconciles temporal predecessors when mesh drops a version (%s)", async path => {
       const r = await rig();
       await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
@@ -555,9 +593,11 @@ describe("mesh raw graph reconciliation", () => {
       const localReplacement = path.endsWith("replacement") || path === "explicit end";
       if (path === "future replacement") latest.tvalid = "2026-10-14T14:00:00.000Z";
       if (path === "explicit end") prior.supersessionClosed = false;
-      if (path === "native closure") {
+      if (path === "precision") prior.tvalidEnd = "2026-10-13T12:00:00Z";
+      if (path === "offset") prior.tvalidEnd = "2026-10-13T14:00:00+02:00";
+      if (path === "native closure" || path === "native offset") {
         prior.tvalidEnd = "2026-10-13T12:00:00.007Z";
-        lost.tcommit = lost.createdAt;
+        lost.tcommit = path === "native offset" ? "2026-10-13T14:00:00+02:00" : lost.createdAt;
       }
       if (path === "replayed pull" || localReplacement) {
         await r.kv.set(KV.mesh, peer.id, peer);
