@@ -352,8 +352,18 @@ describe("snapshot-restore bounds graph provenance", () => {
     const node = { id: "node", type: "file", name: "file.ts", properties: {},
       sourceObservationIds: ["pending"], createdAt: "2026-03-01T00:00:00Z" };
     const incoming = kind === "target" ? { ...node, sourceObservationIds: ["other"] } : node;
+    const local = { id: "local", title: "live" };
+    const archived = { id: "local", title: "archive" };
+    await kv.set(KV.sessions, "local", local);
+    await kv.set(KV.memories, "local", local);
+    await kv.set(KV.observations("local"), "obs", { id: "obs", title: "live" });
+    await kv.set(KV.accessLog, "local", { memoryId: "local", count: 10 });
     const restore = () => {
-      snapshotContent.mockReturnValueOnce(JSON.stringify({ graphNodes: [incoming] }));
+      snapshotContent.mockReturnValueOnce(JSON.stringify({
+        graphNodes: [incoming], sessions: [archived], memories: [archived],
+        observations: { local: [{ id: "obs", title: "archive" }] },
+        accessLogs: [{ memoryId: "local", count: 3 }],
+      }));
       return sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
     };
     if (kind === "deleted") {
@@ -371,8 +381,14 @@ describe("snapshot-restore bounds graph provenance", () => {
         success: false, error: expect.stringMatching(/graph cleanup pending.*retry/i),
       });
       expect(await kv.get(KV.graphNodes, node.id)).toEqual(kind === "target" ? node : null);
+      expect(await kv.get(KV.sessions, "local")).toEqual(local);
+      expect(await kv.get(KV.memories, "local")).toEqual(local);
+      expect(await kv.get(KV.observations("local"), "obs")).toEqual({ id: "obs", title: "live" });
+      expect(await kv.get(KV.accessLog, "local")).toMatchObject({ count: 10 });
       await finishSelectiveForget(kv as never, "busy");
       expect(await restore()).toMatchObject({ success: true });
+      expect(await kv.get(KV.memories, "local")).toEqual(archived);
+      expect(await kv.get(KV.accessLog, "local")).toMatchObject({ count: 3 });
       const saved = await kv.get<{ sourceObservationIds: string[] }>(KV.graphNodes, node.id);
       expect(saved?.sourceObservationIds).toContain(incoming.sourceObservationIds[0]);
     } finally {

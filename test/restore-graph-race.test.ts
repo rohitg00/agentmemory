@@ -18,7 +18,10 @@ vi.mock("node:child_process", async importOriginal => ({
     cb(null, { stdout: archive(), stderr: "" }),
 }));
 
-it.each(["graph", "temporal-graph"])("keeps in-flight %s extraction only for unchanged merge inputs", async kind => {
+it.each([
+  ["graph", "merge"], ["temporal-graph", "merge"],
+  ["graph", "snapshot"], ["temporal-graph", "snapshot"],
+])("keeps in-flight %s extraction only for unchanged %s inputs", async (kind, path) => {
   vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "true");
   try {
     for (const scenario of ["same", "changed", "rejected", "lost-ack", "unreadable"]) {
@@ -26,6 +29,7 @@ it.each(["graph", "temporal-graph"])("keeps in-flight %s extraction only for unc
       const kv = mockKV() as unknown as StateKV;
       await initializeGraphIndex(kv, { status: "ready" });
       registerExportImportFunction(sdk as never, kv);
+      registerSnapshotFunction(sdk as never, kv, "unused");
       const timestamp = "2026-03-01T00:00:00Z";
       const row = { id: "a", sessionId: "s", title: "test", type: "discovery", timestamp, importance: 3,
         narrative: "SameEvidence", files: [], concepts: [], facts: [] };
@@ -52,9 +56,16 @@ it.each(["graph", "temporal-graph"])("keeps in-flight %s extraction only for unc
       };
       let failure: unknown;
       const compress = vi.fn(async () => {
-        await sdk.trigger("mem::import", { strategy: "merge", exportData: { version: "0.3.0",
-          exportedAt: timestamp, sessions: [], memories: [], summaries: [], observations: { s: [merged] } } })
-          .catch(error => { failure = error; });
+        const observations = { s: [merged] };
+        if (path === "snapshot") {
+          archive.mockReturnValueOnce(JSON.stringify({ observations }));
+          const result = await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" }) as { success: boolean; error?: string };
+          if (!result.success) failure = { message: result.error };
+        } else {
+          await sdk.trigger("mem::import", { strategy: "merge", exportData: { version: "0.3.0",
+            exportedAt: timestamp, sessions: [], memories: [], summaries: [], observations } })
+            .catch(error => { failure = error; });
+        }
         return '<entities><entity type="person" name="SameEvidence"><property key="role">dev</property></entity></entities>';
       });
       const register = kind === "graph" ? registerGraphFunction : registerTemporalGraphFunctions;
@@ -62,6 +73,7 @@ it.each(["graph", "temporal-graph"])("keeps in-flight %s extraction only for unc
       await sdk.trigger("mem::" + kind + "-extract", { observations: [row] });
       expect(compress).toHaveBeenCalledOnce();
       if (scenario !== "same" && scenario !== "changed") expect(failure).toMatchObject({ message: "write failed" });
+      else expect(failure).toBeUndefined();
       const retained = scenario === "rejected" || scenario === "unreadable";
       expect(await kv.get(KV.observations("s"), "a")).toMatchObject(retained ? row : merged);
       const nodes = await kv.list<{ name: string }>(KV.graphNodes);

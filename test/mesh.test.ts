@@ -430,14 +430,16 @@ describe("Mesh Functions", () => {
   });
 
   describe("mesh-receive", () => {
-    it.each(["older", "equal", "wrong successor time"])(
+    it.each(["older", "equal", "wrong successor time", "wrong native version", "wrong endpoint"])(
       "does not reopen a temporal edge from rejected or mismatched peer history (%s)", async scenario => {
         const prior = { id: "v1", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,
           version: 1, createdAt: "2026-10-12T12:00:00.000Z", isLatest: false, supersededBy: "v2",
           supersessionClosed: true, tvalidEnd: "2026-10-13T12:00:00.000Z", sourceObservationIds: ["live"] };
-        const mismatch = scenario === "wrong successor time";
+        const mismatch = scenario.startsWith("wrong");
         const lost = { ...prior, id: "v2", version: 2, isLatest: true, supersededBy: undefined,
           createdAt: mismatch ? "2026-10-12T13:00:00.000Z" : prior.tvalidEnd, sourceObservationIds: ["gone"] };
+        if (scenario === "wrong native version") Object.assign(lost, { tcommit: lost.createdAt, version: 5 });
+        if (scenario === "wrong endpoint") Object.assign(lost, { tcommit: lost.createdAt, targetNodeId: "c" });
         await kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
         if (!mismatch) await kv.set(KV.graphEdges, prior.id, prior);
         const peer = mismatch ? prior : { ...prior, weight: 2,

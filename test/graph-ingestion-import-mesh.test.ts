@@ -465,7 +465,7 @@ describe("mesh raw graph reconciliation", () => {
     expect((await r.kv.get<typeof peer>(KV.mesh, peer.id))?.lastSyncAt).not.toBe(checkpoint);
   });
 
-  it.each(["receive", "paged", "local successor", "later successor"])(
+  it.each(["receive", "paged", "local successor", "later successor", "native closure", "replayed pull"])(
     "reconciles temporal predecessors when mesh drops a version (%s)", async path => {
       const r = await rig();
       await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
@@ -476,6 +476,20 @@ describe("mesh raw graph reconciliation", () => {
       const latest = edge("v3", "a", "b", { version: 3, createdAt: "2026-10-14T12:00:00.000Z",
         isLatest: true, sourceObservationIds: ["live"] });
       const nodes = [node("a"), node("b")];
+      if (path === "native closure") {
+        prior.tvalidEnd = "2026-10-13T12:00:00.007Z";
+        lost.tcommit = lost.createdAt;
+      }
+      if (path === "replayed pull") {
+        await r.kv.set(KV.mesh, peer.id, peer);
+        vi.stubGlobal("fetch", vi.fn()
+          .mockResolvedValueOnce(Response.json({ graphNodes: nodes, graphEdges: [prior], nextCursor: "1" }))
+          .mockResolvedValueOnce(new Response(null, { status: 503 })));
+        const failed = await r.call("mem::mesh-sync", { peerId: peer.id, direction: "pull" });
+        expect(failed.results[0].errors).toContain("pull failed: HTTP 503");
+        expect(await r.kv.get(KV.mesh, peer.id)).toMatchObject({ lastSyncAt: checkpoint });
+        expect(await r.kv.get(KV.graphEdges, prior.id)).toMatchObject({ isLatest: false });
+      }
       if (path === "local successor") {
         await r.call("mem::mesh-receive", { graphNodes: nodes, graphEdges: [{ ...lost, sourceObservationIds: ["local"] }] });
       }
