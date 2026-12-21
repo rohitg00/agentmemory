@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import { GOOGLE_SITE_VERIFICATION, GOOGLE_TAG_ID } from "@/lib/analytics";
+import { GOOGLE_SITE_VERIFICATION, GOOGLE_TAG } from "@/lib/analytics";
 import { SITE_ICON, SITE_URL } from "@/lib/site";
 import { SITE_DESCRIPTION as description, SITE_TITLE, homeOpenGraph } from "@/lib/seo";
 
@@ -49,18 +49,15 @@ export const viewport: Viewport = {
 
 const themeScript = `document.documentElement.classList.add("js");try{var t=localStorage.getItem("am-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}`;
 
-// The snippet Google Analytics gives for the container, unchanged apart from the ID.
-const googleTagScript = "window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}gtag('js', new Date());";
-
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${sans.variable} ${mono.variable}`} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
-        {GOOGLE_TAG_ID ? (
+        {GOOGLE_TAG ? (
           <>
-            <script async src={`https://www.googletagmanager.com/gtm.js?id=${GOOGLE_TAG_ID}`} />
-            <script dangerouslySetInnerHTML={{ __html: googleTagScript }} />
+            <script async src={GOOGLE_TAG.src} />
+            <script dangerouslySetInnerHTML={{ __html: GOOGLE_TAG.init }} />
           </>
         ) : null}
         <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />

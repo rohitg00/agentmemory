@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Article, DocPage } from "@/components/site/Doc";
-import { GOOGLE_TAG_ID } from "@/lib/analytics";
+import { GOOGLE_TAG } from "@/lib/analytics";
 import { pageMetadata } from "@/lib/seo";
 
 export const metadata: Metadata = pageMetadata({
@@ -10,7 +10,7 @@ export const metadata: Metadata = pageMetadata({
 });
 
 // An array, not a fragment: Article reads its direct children to build the page index.
-const websiteSection = GOOGLE_TAG_ID
+const websiteSection = GOOGLE_TAG
   ? [
       <h2 key="heading">This website</h2>,
       <p key="collects">
@@ -46,7 +46,7 @@ export default function PrivacyPage() {
         <p>
           <em>Last updated: 21 December 2026.</em> This policy covers the agentmemory server, its plugins for coding
           agents such as the Claude Code plugin, and its MCP server.
-          {GOOGLE_TAG_ID ? " It also covers this website." : null}
+          {GOOGLE_TAG ? " It also covers this website." : null}
         </p>
 
         <h2>What agentmemory records</h2>

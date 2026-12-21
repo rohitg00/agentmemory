@@ -165,16 +165,19 @@ run `npx vercel` from this directory. No environment variables are required.
 Two optional variables connect the site to Google. Set them for the Production
 environment only, so previews and forks send no data.
 
-- `NEXT_PUBLIC_GOOGLE_TAG_ID` is the Google tag container ID that Google
-  Analytics shows under "Install manually", such as `GTM-XXXXXXXX`. When it is
-  set, every page loads that Google tag and the privacy page gains a section
-  about the website. The Google Analytics 4 property is connected to the
-  container on Google's side.
+- `NEXT_PUBLIC_GOOGLE_TAG_ID` is the ID in the snippet that Google Analytics
+  shows under "Install manually": a container ID such as `GTM-XXXXXXXX`, or a
+  Google tag or measurement ID such as `GT-XXXXXXX` or `G-XXXXXXXXXX`. When it
+  is set, every page loads the matching Google snippet and the privacy page
+  gains a section about the website. Any other value fails the build. On
+  Vercel the tag loads in the production environment only. A `GTM-` container
+  runs whatever tags are published in it, so limit who can publish there.
 - `GOOGLE_SITE_VERIFICATION` is the `content` value of the HTML tag that Google
   Search Console offers for a URL-prefix property. The production site does not
   need it: `public/google014dc95dc5ad9865.html` verifies `www.agent-memory.dev`
   by the HTML file method. Keep that file, and its entry in `lib/routes.ts`, or
-  Search Console loses the verification.
+  Search Console loses the verification. A fork that deploys its own site
+  should delete both.
 
 Both are read at build time, so redeploy after changing them. Submit
 `/sitemap.xml` in Search Console. The `/docs` pages are served by Mintlify and
