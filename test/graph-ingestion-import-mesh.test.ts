@@ -1,5 +1,6 @@
 import { onLiveEvent } from "../src/viewer/live-events.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StateKV, applyUpdateOps } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
@@ -465,7 +466,21 @@ describe("mesh raw graph reconciliation", () => {
     expect((await r.kv.get<typeof peer>(KV.mesh, peer.id))?.lastSyncAt).not.toBe(checkpoint);
   });
 
-  it.each(["receive", "paged", "local successor", "later successor", "native closure", "replayed pull"])(
+  it("keeps one current edge when a batch repairs competing histories", async () => {
+    const r = await rig();
+    await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+    const graphEdges = ["first", "second"].flatMap(id => [
+      edge(id, "a", "b", { isLatest: false, supersededBy: id + "-next", sourceObservationIds: ["live"] }),
+      edge(id + "-next", "a", "b", { isLatest: true, sourceObservationIds: ["gone"] }),
+    ]);
+    await r.call("mem::mesh-receive", { graphNodes: [node("a"), node("b")], graphEdges });
+    const current = (await r.kv.list<GraphEdge>(KV.graphEdges)).filter(row => row.isLatest);
+    expect(current).toHaveLength(1);
+    expect(await r.kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe(current[0]!.id);
+    expect(await r.kv.get(KV.graphNodeDegree, "a")).toBe(1);
+  });
+
+  it.each(["receive", "paged", "local successor", "later successor", "native closure", "replayed pull", "local replacement"])(
     "reconciles temporal predecessors when mesh drops a version (%s)", async path => {
       const r = await rig();
       await r.kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
@@ -480,7 +495,7 @@ describe("mesh raw graph reconciliation", () => {
         prior.tvalidEnd = "2026-10-13T12:00:00.007Z";
         lost.tcommit = lost.createdAt;
       }
-      if (path === "replayed pull") {
+      if (path === "replayed pull" || path === "local replacement") {
         await r.kv.set(KV.mesh, peer.id, peer);
         vi.stubGlobal("fetch", vi.fn()
           .mockResolvedValueOnce(Response.json({ graphNodes: nodes, graphEdges: [prior], nextCursor: "1" }))
@@ -489,6 +504,9 @@ describe("mesh raw graph reconciliation", () => {
         expect(failed.results[0].errors).toContain("pull failed: HTTP 503");
         expect(await r.kv.get(KV.mesh, peer.id)).toMatchObject({ lastSyncAt: checkpoint });
         expect(await r.kv.get(KV.graphEdges, prior.id)).toMatchObject({ isLatest: false });
+        if (path === "local replacement") {
+          await persistGraphRecords(r.kv, [], [{ ...latest, id: "local", version: 1 }], { localExtraction: true });
+        }
       }
       if (path === "local successor") {
         await r.call("mem::mesh-receive", { graphNodes: nodes, graphEdges: [{ ...lost, sourceObservationIds: ["local"] }] });
@@ -504,6 +522,15 @@ describe("mesh raw graph reconciliation", () => {
         await pullPages(r, pages);
       }
       const saved = await r.kv.get<GraphEdge>(KV.graphEdges, prior.id);
+      if (path === "local replacement") {
+        expect(saved).toMatchObject({ isLatest: false, supersededBy: lost.id });
+        expect(await r.kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe("local");
+        const members = JSON.stringify([KV.graphEdgeKey, "a|b|related_to"]);
+        expect(await r.kv.get(KV.graphMembership, members)).toEqual({ ids: ["local"] });
+        expect(await r.kv.get(KV.graphNodeDegree, "a")).toBe(1);
+        expect(await r.call("mem::graph-stats")).toMatchObject({ totalEdges: 1 });
+        return;
+      }
       const current = path === "local successor" ? lost : path === "later successor" ? latest : prior;
       if (current === prior) {
         expect(saved?.isLatest).toBe(true);
