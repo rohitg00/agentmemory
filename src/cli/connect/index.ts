@@ -24,6 +24,7 @@ import { adapter as omp } from "./omp.js";
 import { adapter as pi } from "./pi.js";
 import { adapter as qwen } from "./qwen.js";
 import { adapter as rex } from "./rex.js";
+import { adapter as rovoCli } from "./rovo-cli.js";
 import { adapter as warp } from "./warp.js";
 import { adapter as zed } from "./zed.js";
 
@@ -44,6 +45,7 @@ export const ADAPTERS: readonly ConnectAdapter[] = [
   zed,
   droid,
   dsh,
+  rovoCli,
   opencode,
   openclaw,
   hermes,
