@@ -69,6 +69,7 @@ export class CaptureVectors {
   private writesDisabled = false;
   private closed = false;
   readonly #key: Buffer;
+  readonly #ownerKey: Buffer;
   readonly #provider: EmbeddingProvider;
 
   private constructor(
@@ -78,6 +79,9 @@ export class CaptureVectors {
     private readonly ttl: number,
   ) {
     this.#provider = provider;
+    // Deletion ownership survives model and version changes. Decryption
+    // still requires the same embedding configuration as the writer.
+    this.#ownerKey = createHmac("sha256", secret).update(JSON.stringify(["capture-vector-owner-v1", dir])).digest();
     this.#key = createHmac("sha256", secret).update(JSON.stringify([
       "capture-vector-v1", dir, VERSION, provider.name, provider.dimensions,
       provider.name === "openai" ? [
@@ -139,15 +143,17 @@ export class CaptureVectors {
 
   // A restart can leave only the receipt and a forget intent. Keep the owner
   // check independent of the missing observation without exposing its session.
-  private ownerTag(sessionId: string, nonce: Buffer): string {
-    return createHmac("sha256", this.#key).update("receipt-owner").update(nonce).update(sessionId).digest("hex").slice(0, 32);
+  private ownerTag(sessionId: string, nonce: Buffer, key = this.#ownerKey): string {
+    return createHmac("sha256", key).update("receipt-owner").update(nonce).update(sessionId).digest("hex").slice(0, 32);
   }
 
   remove(id: string, sessionId?: string): void {
     if (!this.files.size) return;
     const key = digest(id);
     const file = this.files.get(key);
-    if (sessionId !== undefined && file?.owner && file.owner !== this.ownerTag(sessionId, file.nonce)) return;
+    // Pre-upgrade tags are verifiable only under their original model.
+    if (sessionId !== undefined && file?.owner && file.owner !== this.ownerTag(sessionId, file.nonce)
+        && file.owner !== this.ownerTag(sessionId, file.nonce, this.#key)) return;
     this.drop(key);
   }
 
