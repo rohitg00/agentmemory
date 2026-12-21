@@ -116,7 +116,7 @@ function toolCapture(raw: Json, call: Json): Json {
   const out: Json = { ...base(raw), tool_input: normalizeToolArgs(asObject(call["tool_args"])) };
   if (rawName) {
     out["tool_name"] = TOOL_NAME_MAP.get(rawName) ?? rawName;
-    // Keep the name Rovo used so observations trace back to the real tool.
+    // Keep the name Rovo used, so capture filters can name either one.
     out["native_tool_name"] = rawName;
   }
   const callId = firstString(call["tool_call_id"]);
