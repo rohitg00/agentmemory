@@ -112,19 +112,19 @@ export async function persistGraphRecords(
         };
         // Read through staged writes so two repairs in one batch cannot both
         // become current. Older indexes may only have the canonical pointer.
-        const hasOtherCurrentEdge = async (edge: GraphEdge) => {
+        const otherCurrentEdge = async (edge: GraphEdge) => {
           const key = edgeKey(edge);
           const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(KV.graphEdgeKey, key));
-          const ids = new Set(members?.ids);
           const canonical = await get<string>(KV.graphEdgeKey, key);
-          if (canonical) ids.add(canonical);
+          const ids = new Set(canonical ? [canonical] : []);
+          for (const id of members?.ids ?? []) ids.add(id);
           for (const id of ids) {
             if (id === edge.id) continue;
             const other = await get<GraphEdge>(KV.graphEdges, id);
             if (other && !other.stale && other.isLatest !== false && other.sourceNodeId === edge.sourceNodeId &&
-                other.targetNodeId === edge.targetNodeId && other.type === edge.type) return true;
+                other.targetNodeId === edge.targetNodeId && other.type === edge.type) return other;
           }
-          return false;
+          return null;
         };
         const candidates = new Map(next.topNodes.filter((n) => !n.stale).map((n) => [n.id, n]));
         const topEdges = new Map(next.topEdges.filter((e) => !e.stale).map((e) => [e.id, e]));
@@ -163,7 +163,7 @@ export async function persistGraphRecords(
         };
         for (const item of records.slice(offset, offset + BATCH_SIZE)) {
           const count = item.edge ? "edges" : "nodes";
-          const incoming = item.row;
+          let incoming = item.row;
           const timestamp = item.edge ? incoming?.createdAt : (incoming as GraphNode)?.updatedAt || incoming?.createdAt;
           if (!isValidGraphRecord(incoming, item.edge) || (mode === "lww" && (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))))) {
             result[`${count}Skipped`] += 1;
@@ -174,9 +174,20 @@ export async function persistGraphRecords(
           const keyFor = item.edge ? (r: GraphNode | GraphEdge) => edgeKey(r as GraphEdge) : (r: GraphNode | GraphEdge) => nodeKey(r as GraphNode);
           const old = await get<GraphNode | GraphEdge>(scope, incoming.id);
           if (options.meshRepair && item.edge && (incoming as GraphEdge).isLatest === true &&
-              (old as GraphEdge | null)?.isLatest === false && await hasOtherCurrentEdge(incoming as GraphEdge)) {
-            result.edgesSkipped++;
-            continue;
+              (old as GraphEdge | null)?.isLatest === false) {
+            const prior = old as GraphEdge;
+            const current = await otherCurrentEdge(prior);
+            if (current) {
+              // Temporal queries use commit time. Bridge the discarded version
+              // only to a later edge, keeping explicit validity ends intact.
+              const start = current.tcommit || current.createdAt;
+              if (!(Date.parse(start) > Date.parse(prior.tcommit || prior.createdAt))) {
+                result.edgesSkipped++;
+                continue;
+              }
+              incoming = { ...prior, supersededBy: current.id,
+                ...(prior.supersessionClosed ? { tvalidEnd: start } : {}) };
+            }
           }
           const oldTs = item.edge ? old?.createdAt : (old as GraphNode)?.updatedAt || old?.createdAt;
           const priorTime = mode === "lww" && old ? Date.parse(oldTs ?? "") : NaN;
