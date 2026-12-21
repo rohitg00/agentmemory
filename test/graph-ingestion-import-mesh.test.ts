@@ -264,20 +264,36 @@ describe("raw graph import reconciliation", () => {
     }
   });
 
-  it("retains consolidated memories when graph publication fails after preflight", async () => {
+  it.each([false, true])("retains memory history until publication (shared log key: %s)", async shared => {
     const r = await rig();
     const original = { id: "local", content: "keep" };
+    const history = { memoryId: original.id, count: 10, lastAt: timestamp, recent: [Date.parse(timestamp)] };
     await r.kv.set(KV.memories, original.id, original);
+    await r.kv.set(KV.accessLog, original.id, history);
+    const backup = () => ({
+      ...exported([node("x")]),
+      ...(shared ? {
+        sessions: [{ id: "s" }], observations: { s: [{ id: original.id }] },
+        accessLogs: [{ ...history, count: 3 }],
+      } : {}),
+    });
     const generation = await r.kv.get(KV.graphControl, "generation");
     r.intercept(async (operation, payload) => {
       if (operation === "state::set" && payload.scope === KV.graphControl && payload.key === "generation") {
         throw Error("publication unavailable");
       }
     });
-    await expect(r.call("mem::import", { strategy: "replace", exportData: exported([node("x")]) }))
+    await expect(r.call("mem::import", { strategy: "replace", exportData: backup() }))
       .rejects.toThrow("publication unavailable");
     expect(await r.kv.get(KV.memories, original.id)).toEqual(original);
+    expect(await r.kv.get(KV.accessLog, original.id)).toEqual(history);
     expect(await r.kv.get(KV.graphControl, "generation")).toBe(generation);
+    r.intercept();
+    expect(await r.call("mem::import", { strategy: "replace", exportData: backup() }))
+      .toMatchObject({ success: true });
+    expect(await r.kv.get(KV.memories, original.id)).toBeNull();
+    if (shared) expect(await r.kv.get(KV.accessLog, original.id)).toMatchObject({ count: 3 });
+    else expect(await r.kv.get(KV.accessLog, original.id)).toBeNull();
   });
 
   it.each(["omitted", "empty", "new records"])("replace clears graph history and obsolete derived state with %s", async (kind) => {

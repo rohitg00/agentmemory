@@ -16,13 +16,18 @@ vi.mock("node:child_process", async importOriginal => ({
     cb(null, { stdout: archive(), stderr: "" }),
 }));
 
-it.each(["session lookup", "observation scan", "control"])(
-  "counts distinct replacement rows without a mandatory post-delete %s", async fault => {
+it.each(["session lookup", "observation scan", "control", "deferred session lookup", "deferred observation scan"])(
+  "counts distinct replacement rows without a mandatory post-delete %s", async scenario => {
+    const fault = scenario.replace(/^deferred /, "");
     const sdk = mockSdk({ looseTrigger: true });
     const kv = mockKV() as unknown as StateKV;
     registerExportImportFunction(sdk as never, kv);
     await kv.set(KV.sessions, "old", { id: "old" });
     await kv.set(KV.observations("old"), "retired", { id: "retired", sessionId: "old" });
+    // An identical restore defers the pending intent until its write succeeds.
+    if (scenario.startsWith("deferred ")) await kv.set(KV.pendingForget, "old", {
+      sessionId: "old", ids: ["new"], versions: { new: observationVersion({ id: "new", sessionId: "old" }) },
+    });
     // Observation-only imports can leave a bucket without a registered session.
     for (const id of ["survivor", "overlap"]) {
       await kv.set(KV.observations("orphan"), id, { id, sessionId: "orphan" });
@@ -59,6 +64,7 @@ it.each(["session lookup", "observation scan", "control"])(
     } });
     expect(result).toMatchObject({ success: true });
     expect(deleting && published).toBe(true);
+    expect(await kv.get(KV.pendingForget, "old")).toBeNull();
     expect(await kv.get(KV.sessions, "old")).toMatchObject({ observationCount: 1 });
     expect(await kv.get(KV.observations("old"), "retired")).toBeNull();
     expect(await kv.get(KV.sessions, "orphan")).toMatchObject({ observationCount: 3 });
@@ -66,6 +72,25 @@ it.each(["session lookup", "observation scan", "control"])(
     expect(await kv.list(KV.observations("orphan"))).toHaveLength(3);
   },
 );
+
+it("keeps the deferred intent if the replacement write fails", async () => {
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV() as unknown as StateKV;
+  registerExportImportFunction(sdk as never, kv);
+  const row = { id: "deferred", sessionId: "restore" };
+  const intent = { sessionId: "restore", ids: [row.id], versions: { deferred: observationVersion(row) } };
+  await kv.set(KV.pendingForget, "restore", intent);
+  const set = kv.set.bind(kv);
+  kv.set = async (scope, id, value) => {
+    if (scope === KV.observations("restore")) throw Error("write unavailable");
+    return set(scope, id, value);
+  };
+  await expect(sdk.trigger("mem::import", { strategy: "replace", exportData: {
+    version: "0.3.0", exportedAt: "2026-03-01T00:00:00Z", summaries: [], memories: [],
+    sessions: [{ id: "restore" }], observations: { restore: [row] },
+  } })).rejects.toThrow("write unavailable");
+  expect(await kv.get(KV.pendingForget, "restore")).toEqual(intent);
+});
 
 it("aborts before deletion if a surviving observation bucket cannot be counted", async () => {
   const sdk = mockSdk({ looseTrigger: true });
