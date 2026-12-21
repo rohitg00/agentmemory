@@ -291,6 +291,17 @@ describe("connect: T3 Code", () => {
     expect(read().mcpServers.agentmemory).toEqual(broken);
   });
 
+  it.each([
+    ["empty", ""],
+    ["blank", " \n"],
+  ])("fills a settings file that is %s", async (_, text) => {
+    mkdirSync(join(settings, ".."), { recursive: true });
+    writeFileSync(settings, text);
+
+    expect((await (await load()).install(RUN)).kind).toBe("installed");
+    expect(Object.keys(read())).toEqual(["mcpServers"]);
+  });
+
   it("writes nothing on a dry run", async () => {
     write({ mcpGatewayEnabled: true });
     const before = readFileSync(settings, "utf-8");
@@ -339,6 +350,8 @@ describe("connect: T3 Code", () => {
     ["the settings are a string", '"mcpServers"'],
     ["mcpServers is a list", '{ "mcpGatewayEnabled": true, "mcpServers": [] }'],
     ["mcpServers is a string", '{ "mcpServers": "none" }'],
+    ["the settings are null", "null"],
+    ["mcpServers is null", '{ "mcpGatewayEnabled": true, "mcpServers": null }'],
   ])("refuses to write when %s", async (_, text) => {
     mkdirSync(join(settings, ".."), { recursive: true });
     writeFileSync(settings, text);

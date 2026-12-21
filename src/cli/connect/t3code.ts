@@ -109,9 +109,10 @@ function refreshed(entry: Record<string, unknown>, force: boolean): Record<strin
 }
 
 // T3 Code runs on default settings while it cannot read the file, so a file that is not what it
-// expects is left for the user to fix. Writing into it would hide what was there.
-function readObject(value: unknown, what: string, path: string): Record<string, unknown> {
-  if (value === null || value === undefined) return {};
+// expects is left for the user to fix. Writing into it would hide what was there. Only a value
+// that is not there at all counts as empty: `null` is a value.
+function readObject(value: unknown, missing: boolean, what: string, path: string): Record<string, unknown> {
+  if (missing) return {};
   if (isRecord(value)) return { ...value };
   throw new Error(`${what} in ${path} is not an object, so the file was left unchanged. Fix the file, then run the command again.`);
 }
@@ -136,8 +137,8 @@ export const adapter: ConnectAdapter = {
   async install(opts: ConnectOptions): Promise<ConnectResult> {
     const path = settingsPath();
     const snapshot = readText(path);
-    const next = readObject(readJsonForUpdate<unknown>(path), "The settings", path);
-    const servers = readObject(next["mcpServers"], "mcpServers", path);
+    const next = readObject(readJsonForUpdate<unknown>(path), !snapshot?.trim(), "The settings", path);
+    const servers = readObject(next["mcpServers"], !("mcpServers" in next), "mcpServers", path);
     const entry = servers["agentmemory"];
     const ours = isWired(entry) || isOutdated(entry);
     // Ours, but T3 Code would not start it as it stands.
