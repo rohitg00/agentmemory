@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
 import type { ConnectAdapter, ConnectOptions, ConnectResult } from "./types.js";
@@ -75,6 +75,10 @@ function readObject(value: unknown, what: string, path: string): Record<string, 
   throw new Error(`${what} in ${path} is not an object, so the file was left unchanged. Fix the file, then run the command again.`);
 }
 
+function readText(path: string): string | null {
+  return existsSync(path) ? readFileSync(path, "utf-8") : null;
+}
+
 export const adapter: ConnectAdapter = {
   name: "t3code",
   displayName: "T3 Code",
@@ -90,6 +94,7 @@ export const adapter: ConnectAdapter = {
 
   async install(opts: ConnectOptions): Promise<ConnectResult> {
     const path = settingsPath();
+    const snapshot = readText(path);
     const next = readObject(readJsonForUpdate<unknown>(path), "The settings", path);
     const servers = readObject(next["mcpServers"], "mcpServers", path);
     const entry = servers["agentmemory"];
@@ -136,6 +141,11 @@ export const adapter: ConnectAdapter = {
 
     servers["agentmemory"] = ours && isRecord(entry) ? refreshed(entry) : { ...AGENTMEMORY_MCP_BLOCK };
     next["mcpServers"] = servers;
+    // A running T3 Code saves this file too. What it saved since the read above would be lost
+    // under the rename, so the file is written only when it still is what was read.
+    if (readText(path) !== snapshot) {
+      throw new Error(`${path} changed while this command ran, so it was left unchanged. Run the command again.`);
+    }
     writeJsonAtomic(path, next);
 
     const verify = readJsonSafe<Settings>(path);

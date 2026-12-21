@@ -56,6 +56,7 @@ describe("connect: T3 Code", () => {
     else process.env["USERPROFILE"] = ORIG_USERPROFILE;
     if (ORIG_T3CODE_HOME === undefined) delete process.env["T3CODE_HOME"];
     else process.env["T3CODE_HOME"] = ORIG_T3CODE_HOME;
+    vi.doUnmock("../src/cli/connect/util.js");
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -226,6 +227,27 @@ describe("connect: T3 Code", () => {
     expect(result).toMatchObject({ kind: "installed", mutatedPath: settings });
     expect(readFileSync(settings, "utf-8")).toBe(before);
     expect(existsSync(join(home, ".agentmemory", "backups"))).toBe(false);
+  });
+
+  it("writes nothing when T3 Code saved the file after it was read", async () => {
+    write({ mcpGatewayEnabled: true });
+    const saved = `${JSON.stringify({ mcpGatewayEnabled: false, mcpServers: { linear: { command: "linear-mcp" } } })}\n`;
+    // The backup is the last step before the write, so a save here lands between the read and the write.
+    vi.doMock("../src/cli/connect/util.js", async (original) => {
+      const util = await original<typeof import("../src/cli/connect/util.js")>();
+      return {
+        ...util,
+        backupFile: (source: string, agent: string) => {
+          const backup = util.backupFile(source, agent);
+          writeFileSync(source, saved);
+          return backup;
+        },
+      };
+    });
+
+    await expect((await load()).install(RUN)).rejects.toThrow(/changed while this command ran/);
+
+    expect(readFileSync(settings, "utf-8")).toBe(saved);
   });
 
   it("refuses to touch a settings file it cannot read", async () => {
