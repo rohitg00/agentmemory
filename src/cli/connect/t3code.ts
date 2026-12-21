@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
 import type { ConnectAdapter, ConnectOptions, ConnectResult } from "./types.js";
@@ -186,6 +186,8 @@ export const adapter: ConnectAdapter = {
     // A running T3 Code saves this file too. What it saved since the read above would be lost
     // under the rename, so the file is written only when it still is what was read.
     if (readText(path) !== snapshot) {
+      // The backup holds settings that are no longer the latest, so it does not stay behind.
+      if (backupPath !== undefined) rmSync(backupPath, { force: true });
       throw new Error(`${path} changed while this command ran, so it was left unchanged. Run the command again.`);
     }
     writeJsonAtomic(path, next);

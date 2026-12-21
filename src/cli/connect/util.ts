@@ -117,6 +117,8 @@ export function backupFile(
   const stamp = timestampSlug();
   const target = join(backupsDir(), `${agent}-${stamp}.${ext}`);
   copyFileSync(sourcePath, target);
+  // Settings can hold tokens, and their own folder may be what kept other accounts out. The copy is for its owner only.
+  chmodSync(target, 0o600);
   return target;
 }
 

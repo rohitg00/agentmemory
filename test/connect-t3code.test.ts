@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -101,6 +101,8 @@ describe("connect: T3 Code", () => {
     expect(after.mcpServers.agentmemory.args).toContain("@agentmemory/mcp");
     const backup = "backupPath" in result ? result.backupPath : undefined;
     expect(backup && read(backup)).toEqual(before);
+    // The backup is for its owner only, wherever the settings came from. Windows has no such mode.
+    if (process.platform !== "win32") expect(statSync(backup ?? "").mode & 0o777).toBe(0o600);
   });
 
   it.each([
@@ -319,6 +321,7 @@ describe("connect: T3 Code", () => {
     await expect((await load()).install(RUN)).rejects.toThrow(/changed while this command ran/);
 
     expect(readFileSync(settings, "utf-8")).toBe(saved);
+    expect(readdirSync(join(home, ".agentmemory", "backups"))).toEqual([]);
   });
 
   it("refuses to touch a settings file it cannot read", async () => {
