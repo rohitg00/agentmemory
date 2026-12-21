@@ -292,6 +292,81 @@ describe("fetchWithTimeout bounded retry (total deadline)", () => {
     expect(q.calls()).toBe(2);
   });
 
+  // 1e. Skipping a retry must also bound the error-body read (#2042 review):
+  //     late 503 headers with a stalled body used to return under the
+  //     full-budget signal, so a caller awaiting response.text() before
+  //     throwing spent the fallback reserve reading a dead body.
+  it("bounds a stalled error body at the fallback cutoff when skipping the retry", async () => {
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(
+        () => controller.abort(new DOMException("Timed out", "TimeoutError")),
+        ms,
+      );
+      return controller.signal;
+    });
+    let primaryCalls = 0;
+    const stalledBodyFetch = ((_url: string, _init?: RequestInit) => {
+      primaryCalls++;
+      // 503 headers at 52s of a 60s deadline, Retry-After 5s, body stalls.
+      return new Promise<Response>(resolve =>
+        setTimeout(
+          () =>
+            resolve(
+              new Response(new ReadableStream<Uint8Array>({}), {
+                status: 503,
+                headers: { "Retry-After": "5" },
+              }),
+            ),
+          52000,
+        ),
+      );
+    }) as typeof fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(stalledBodyFetch);
+    vi.useFakeTimers();
+    const start = Date.now();
+
+    const primary: MemoryProvider = {
+      name: "primary",
+      compress: async () => {
+        const res = await fetchWithTimeout("https://example.com", {}, 60000);
+        // OpenRouter shape: read the error body before throwing.
+        const text = await res.text();
+        throw new Error(`primary ${res.status}: ${text}`);
+      },
+      summarize: async () => "primary",
+    };
+    let fallbackCalls = 0;
+    const fallback: MemoryProvider = {
+      name: "fallback",
+      compress: () =>
+        new Promise<string>(resolve =>
+          setTimeout(() => {
+            fallbackCalls++;
+            resolve("fallback-ok");
+          }, 2000),
+        ),
+      summarize: async () => "fallback-ok",
+    };
+    const chain = new FallbackChainProvider([primary, fallback]);
+
+    const p = withLlmDeadline(start + 60000, () =>
+      chain.compress("system", "user"),
+    );
+    // 52s to headers; reserve is half of the 8s left (cutoff 56s) and the
+    // 5s Retry-After does not fit, so the retry is skipped and the stalled
+    // body is cancelled at 56s. Fallback answers at 58s, inside deadline.
+    // Pre-fix the body read held the chain to the full 60s budget.
+    await vi.advanceTimersByTimeAsync(52000);
+    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    await expect(p).resolves.toBe("fallback-ok");
+    expect(primaryCalls).toBe(1);
+    expect(fallbackCalls).toBe(1);
+    expect(Date.now() - start).toBeLessThan(60000);
+  });
+
   // 2. 429 with a hostile Retry-After (100000s) must NOT wait that long. The
   //    delay collapses to the low per-delay cap (5000ms) so the retry fires
   //    quickly and total elapsed stays nowhere near 100000s.

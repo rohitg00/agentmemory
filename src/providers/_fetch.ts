@@ -43,6 +43,52 @@ const RETRY_STATUS = new Set([408, 429, 500, 502, 503, 504, 529]);
 // for the next provider, and cut the retry request itself off there.
 const FALLBACK_RESERVE_MIN_MS = 2000;
 
+// Hand a retryable error response back without letting a stalled body eat
+// the fallback reserve: the initial fetch signal runs to the full budget,
+// so wrap the body in a stream that is cancelled at the retry cutoff.
+// Status/headers are preserved and whatever body arrived before the cutoff
+// is still readable; after it, the caller's read resolves with that prefix
+// and the chain can advance to the fallback.
+function boundErrorBody(response: Response, cutoff: number): Response {
+  if (!response.body) return response;
+  const reader = response.body.getReader();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancelAtCutoff = () => {
+    void reader.cancel().catch(() => {});
+  };
+  const remainingMs = cutoff - Date.now();
+  if (remainingMs <= 0) {
+    cancelAtCutoff();
+  } else {
+    timer = setTimeout(cancelAtCutoff, remainingMs);
+  }
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (timer !== undefined) clearTimeout(timer);
+          controller.close();
+          return;
+        }
+        if (value) controller.enqueue(value);
+      } catch {
+        if (timer !== undefined) clearTimeout(timer);
+        controller.close();
+      }
+    },
+    cancel() {
+      if (timer !== undefined) clearTimeout(timer);
+      return reader.cancel().catch(() => {});
+    },
+  });
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -136,7 +182,14 @@ export async function fetchWithTimeout(
     // returns the last response instead of stalling the caller.
     const elapsed = Date.now() - start;
     const remaining = budgetMs - elapsed;
-    if (delay + MIN_ATTEMPT_FLOOR_MS > remaining) return response;
+    if (delay + MIN_ATTEMPT_FLOOR_MS > remaining) {
+      // Skipping the retry: if a fallback is waiting, bound the error-body
+      // read at the cutoff too — callers await response.text() before
+      // throwing, and a stalled body would otherwise spend the reserve.
+      return retryCutoff !== undefined
+        ? boundErrorBody(response, retryCutoff)
+        : response;
+    }
     // Same check against the fallback reserve: if the sleep plus a minimal
     // attempt would eat into the next provider's time, hand the retryable
     // response back now so the chain can advance while it still can.
@@ -144,7 +197,7 @@ export async function fetchWithTimeout(
       retryCutoff !== undefined &&
       delay + MIN_ATTEMPT_FLOOR_MS > retryCutoff - Date.now()
     ) {
-      return response;
+      return boundErrorBody(response, retryCutoff);
     }
 
     // This response is being discarded for a retry; release its body so the
