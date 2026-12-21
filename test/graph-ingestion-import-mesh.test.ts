@@ -361,6 +361,7 @@ describe("raw graph import reconciliation", () => {
     { graphNodes: {}, graphEdges: [] },
     { graphNodes: [], graphEdges: {} },
     { graphNodes: [], graphEdges: [{ ...edge("invalid", "a", "b"), sourceNodeId: "" }] },
+    { graphNodes: [], graphEdges: [edge("bad-clock", "a", "b", { tcommit: "not-a-date" })] },
   ])("rejects malformed graph containers and edges before replacement", async (graph) => {
     const r = await rig();
     await r.call("mem::import", { exportData: exported([node("retained")], []) });
@@ -426,7 +427,9 @@ describe("mesh raw graph reconciliation", () => {
     const sender = await rig();
     const receiver = await rig();
     const syncer = direction === "push" ? sender : receiver;
-    await syncer.kv.set(KV.mesh, peer.id, peer);
+    await syncer.kv.set(KV.mesh, peer.id, { ...peer });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-01T00:00:00Z"));
     const row = node("waiting", "waiting", { sourceObservationIds: ["pending"] });
     const mixed = node("mixed", "mixed", { sourceObservationIds: ["live", "pending"] });
     for (const n of [row, mixed]) await sender.kv.set(KV.graphNodes, n.id, n);
@@ -434,6 +437,7 @@ describe("mesh raw graph reconciliation", () => {
     await receiver.kv.set(KV.observations("busy"), "pending", { id: "pending", sessionId: "busy" });
     pendingGraphCleanup.add("busy");
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      if ((direction === "push") !== (init.method === "POST")) return Response.json({ accepted: 0 });
       if (direction === "push") return Response.json(await receiver.call("mem::mesh-receive", JSON.parse(String(init.body))));
       const since = new URL(url).searchParams.get("since")!;
       return Response.json({ graphNodes: since < row.createdAt ? [row, mixed] : [] });
@@ -451,6 +455,10 @@ describe("mesh raw graph reconciliation", () => {
       expect(await receiver.kv.get(KV.graphNodes, mixed.id)).toMatchObject({ sourceObservationIds: ["live"] });
       expect(await receiver.kv.get(KV.graphNodes, row.id)).toBeNull();
       expect(await syncer.kv.get(KV.mesh, peer.id)).toMatchObject({ lastSyncAt: checkpoint });
+      const opposite = await syncer.call("mem::mesh-sync", {
+        peerId: peer.id, direction: direction === "push" ? "pull" : "push",
+      });
+      expect(opposite.results[0].errors).toEqual([]);
       await finishSelectiveForget(receiver.kv, "busy");
       const second = await sync();
       expect(second.results[0].errors).toEqual([]);
@@ -461,6 +469,7 @@ describe("mesh raw graph reconciliation", () => {
       expect(await receiver.kv.get(KV.graphNodes, row.id)).toMatchObject({ sourceObservationIds: ["pending"] });
       expect((await syncer.kv.get<typeof peer>(KV.mesh, peer.id))?.lastSyncAt).not.toBe(checkpoint);
     } finally {
+      vi.useRealTimers();
       pendingGraphCleanup.delete("busy");
     }
   });
@@ -514,7 +523,23 @@ describe("mesh raw graph reconciliation", () => {
     },
   );
 
-  it.each(["equal", "earlier", "explicit"])("replays competing chains after the promoted row is filtered (%s)", async kind => {
+  it("skips a malformed Mesh commit time and protects historical bounds from legacy invalid rows", async () => {
+    const r = await rig();
+    const end = "2026-12-01T00:00:00Z";
+    const prior = edge("prior", "a", "b", { isLatest: false, supersededBy: "lost",
+      supersessionClosed: true, tvalidEnd: end, sourceObservationIds: ["kept"] });
+    const lost = edge("lost", "a", "b", { isLatest: true, createdAt: end, sourceObservationIds: ["gone"] });
+    const broken = edge("broken", "a", "b", { isLatest: true, tcommit: "not-a-date" });
+    Object.assign(lost, completeSources(lost));
+    await persistGraphRecords(r.kv, [node("a"), node("b")], [prior, lost], { localExtraction: true });
+    await r.call("mem::mesh-receive", { graphEdges: [broken] });
+    expect.soft(await r.kv.get(KV.graphEdges, broken.id)).toBeNull();
+    await r.kv.set(KV.graphEdges, broken.id, broken);
+    await detachForgottenSources(r.kv, new Set(["gone"]), "s");
+    expect(await r.kv.get(KV.graphEdges, prior.id)).toMatchObject({ tvalidEnd: end });
+  });
+
+  it.each(["equal", "earlier", "explicit", "expired", "partial"])("replays competing chains after the promoted row is filtered (%s)", async kind => {
     const sender = await rig();
     const receiver = await rig();
     const nodes = [node("a"), node("b")];
@@ -527,17 +552,27 @@ describe("mesh raw graph reconciliation", () => {
         tvalidEnd: end, sourceObservationIds: [id] }),
       edge(id + "-next", "a", "b", { version: 2, createdAt: end, isLatest: true, sourceObservationIds: ["gone"] }),
     ]);
+    const limited = kind === "expired" || kind === "partial";
+    if (limited) Object.assign(chains[2], { supersessionClosed: false, tvalid: "2026-10-20T00:00:00Z",
+      tvalidEnd: kind === "expired" ? "2026-10-31T00:00:00Z" : "2026-11-10T00:00:00Z" });
     for (const row of chains) Object.assign(row, completeSources(row));
     await persistGraphRecords(sender.kv, nodes, chains, { localExtraction: true });
     await detachForgottenSources(sender.kv, new Set(["gone"]), "s");
     const read = async (id: string) => (await sender.kv.get<GraphEdge>(KV.graphEdges, id))!;
     const prior = await read("first");
     expect(prior.supersededBy).toBe("second");
+    if (limited) {
+      const at = async (asOf: string) => (await sender.call("mem::temporal-query", { entityName: "a", asOf }))
+        .currentEdges.map((e: GraphEdge) => e.id);
+      expect(await at("2026-11-15T00:00:00Z")).toEqual(["first"]);
+      expect(await at("2026-12-15T00:00:00Z")).toEqual([]);
+      expect(await sender.kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe("second");
+    }
     await receiver.kv.set(KV.forgottenObservations, "second", { sessionId: "s" });
     await pullPages(receiver, [{ graphNodes: nodes, graphEdges: [prior] }, { graphEdges: [await read("second")] }]);
     expect(await receiver.kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe("first");
     expect(await receiver.kv.get(KV.graphNodeDegree, "a")).toBe(1);
-    expect(prior.tvalidEnd).toBe(kind === "explicit" ? end : start);
+    expect(prior.tvalidEnd).toBe(kind === "explicit" || limited ? end : start);
     const restored = await receiver.kv.get<GraphEdge>(KV.graphEdges, "first");
     expect(restored?.tvalidEnd).toBe(kind === "explicit" ? end : undefined);
   });

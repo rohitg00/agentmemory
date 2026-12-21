@@ -69,6 +69,30 @@ describe("pending vector log", () => {
     setIndexPersistence(null);
   });
 
+  it("retries a failed journal prune on a clean save without another checkpoint", async () => {
+    const kv = mockKV();
+    const { vector, persistence } = await boot(kv);
+    vector.add("obs_a", "s", v(1));
+    await persistence.save();
+    vector.remove("obs_a");
+    await persistence.flushPendingLog();
+    const del = kv.delete;
+    kv.delete = async (scope, key) => {
+      if (scope === PENDING_SCOPE) throw new Error("prune unavailable");
+      await del(scope, key);
+    };
+    await persistence.save();
+    expect(persistence.status()).toMatchObject({ pendingChanges: 0, pendingLog: 1 });
+    expect(persistence.status().pendingLogError).toContain("prune unavailable");
+
+    kv.delete = del;
+    kv.ops.length = 0;
+    await persistence.save();
+    expect(persistence.status()).toMatchObject({ pendingLog: 0, pendingLogError: null });
+    expect(pendingRows(kv).size).toBe(0);
+    expect(kv.ops).toEqual([{ op: "delete", scope: PENDING_SCOPE, key: "obs_a" }]);
+  });
+
   it("writes a compact entry for every added vector and a tombstone for every removal", async () => {
     const kv = mockKV();
     const vector = new VectorIndex();

@@ -156,6 +156,31 @@ function seedConversation(kv: { store: Map<string, Map<string, unknown>> }, id =
 }
 
 describe("rebuildKeywordIndex", () => {
+  it("rechecks a busy session without losing startup vector backfill", async () => {
+    const kv = mockKV();
+    seed(kv, 2, 1, () => "2026-01-01T00:00:00Z");
+    setVectorIndex(new VectorIndex());
+    setEmbeddingProvider(stubProvider());
+    let reads = 0;
+    const result = await rebuildKeywordIndex({ ...kv, list: async (scope: string) => {
+      const rows = await kv.list<CompressedObservation>(scope);
+      if (scope === KV.observations("ses_0") && ++reads === 1) {
+        await withKeyedLock("obs:ses_0", async () => {
+          await kv.set(scope, "obs_0", { ...rows[0], title: "quartzchange" });
+        });
+      }
+      return rows;
+    } } as never, "2025-01-01T00:00:00Z");
+    try {
+      expect(isBm25RebuildIncomplete()).toBe(false);
+      expect(result.vectorJobs.map(j => j.id).sort()).toEqual(["mem_1", "obs_0", "obs_1"]);
+      expect(result.vectorJobs.find(j => j.id === "obs_0")?.text).toContain("quartzchange");
+      expect(reads).toBe(2);
+    } finally {
+      for (const job of result.vectorJobs) job.revision?.release();
+    }
+  });
+
   it("does not publish a stale observation over a concurrent import", async () => {
     const kv = importKV();
     const sdk = mockSdk({ looseTrigger: true });

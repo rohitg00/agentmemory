@@ -474,6 +474,18 @@ describe("Mesh Functions", () => {
       expect(result.results[0].errors).toEqual([]);
       const peer = await authedKv.get<MeshPeer>(KV.mesh, regResult.peer.id);
       expect(peer!.lastSyncAt).toBe("2026-03-02T12:00:00.000Z");
+      expect(peer!.syncCheckpoints).toEqual({ push: peer!.lastSyncAt });
+
+      const since: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+        since.push(new URL(url).searchParams.get("since")!);
+        return Response.json({});
+      }));
+      const pull = { peerId: regResult.peer.id, direction: "pull" };
+      await authedSdk.trigger("mem::mesh-sync", { ...pull, scopes: ["memories"] });
+      await authedSdk.trigger("mem::mesh-sync", pull);
+      await authedSdk.trigger("mem::mesh-sync", pull);
+      expect(since).toEqual(["", "", "2026-03-02T12:04:00.000Z"]);
 
       vi.unstubAllGlobals();
       vi.useRealTimers();

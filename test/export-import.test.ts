@@ -384,6 +384,36 @@ describe("Export/Import Functions", () => {
     expect(getSearchIndex().search("Zanzibar", 5, "observation")).toMatchObject([{ obsId: id }]);
   });
 
+  it("retries only matching budgeted observations after a deferred search handoff", async () => {
+    const ids = [testMemory.id, "other-memory"];
+    await kv.set(KV.memories, ids[1], { ...testMemory, id: ids[1] });
+    const source = { hookType: "PostToolUse", toolOutput: "x".repeat(15900) };
+    const rows = Array.from({ length: 600 }, (_, i) => ({
+      ...testObs, id: ids[i] ?? "row-" + i, source,
+    }));
+    const exportData = { version: VERSION, exportedAt: testMemory.createdAt, sessions: [testSession],
+      observations: { [testSession.id]: rows }, memories: [], summaries: [] };
+    const write = kv.set;
+    const fault = vi.spyOn(kv, "set").mockImplementation(async (scope, key, value) => {
+      if (scope === KV.graphControl && key === "generation") throw Error("publication failed");
+      return write(scope, key, value);
+    });
+    await expect(sdk.trigger("mem::import", { strategy: "replace", exportData })).rejects.toThrow("publication failed");
+    fault.mockRestore();
+    const scope = KV.observations(testSession.id);
+    const stored = await kv.get<CompressedObservation>(scope, ids[0]);
+    expect(stored?.source?.truncated).toBe(true);
+    for (const id of ids) await kv.delete(KV.memories, id);
+    const edited = await kv.get<CompressedObservation>(scope, ids[1]);
+    await kv.set(scope, ids[1], { ...edited, source: { ...edited?.source, toolOutput: "local change" } });
+    expect(await sdk.trigger("mem::import", { strategy: "skip", exportData })).toMatchObject({
+      success: true, observations: 0, sourceTruncated: 0,
+    });
+    expect(getSearchIndex().has(ids[0])).toBe(true);
+    expect(getSearchIndex().has(ids[1])).toBe(false);
+    expect(await kv.get(scope, ids[0])).toEqual(stored);
+  });
+
   it("keeps an unlogged memory free of incoming history when publication fails", async () => {
     await kv.delete(KV.accessLog, testMemory.id);
     await search.indexRecords([], [testMemory]);

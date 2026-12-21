@@ -34,7 +34,9 @@ function edge(id: string, targetNodeId: string, ...sourceObservationIds: string[
 }
 
 describe("selective mem::forget", () => {
-  it.each(["checkpoint", "journal", "foreign", "memory", "disabled", "failed save"])(
+  it.each(["checkpoint", "journal", "foreign", "memory", "disabled", "failed save",
+    "disabled foreign", "disabled foreign journal", "disabled journal",
+    "disabled foreign retry", "disabled foreign over checkpoint journal"])(
     "finishes vector cleanup before clearing a recovered intent (%s)", async kind => {
       const { kv } = await fixture();
       const { VectorIndex } = await import("../src/state/vector-index.js");
@@ -44,8 +46,13 @@ describe("selective mem::forget", () => {
       const original = new VectorIndex();
       const first = new IndexPersistence(kv, original);
       const id = "restart-vector";
-      original.add(id, kind === "foreign" ? "other" : "s", new Float32Array([1, 2]));
-      if (kind === "journal") await first.flushPendingLog();
+      const foreign = kind.includes("foreign");
+      if (kind.includes("over checkpoint")) {
+        original.add(id, "s", new Float32Array([2, 1]));
+        await first.save();
+      }
+      original.add(id, foreign ? "other" : "s", new Float32Array([1, 2]));
+      if (kind.endsWith("journal")) await first.flushPendingLog();
       else await first.save();
       first.stop();
       if (kind === "memory") await kv.set(KV.memories, id, { id });
@@ -59,11 +66,28 @@ describe("selective mem::forget", () => {
         await p.replayPendingLog();
         return { index, p };
       };
-      const { index, p } = await boot(kind !== "disabled");
+      const { index, p } = await boot(!kind.startsWith("disabled"));
       setVectorIndex(index);
       setIndexPersistence(p);
       try {
         if (index) expect(index.has(id)).toBe(true);
+        if (kind === "disabled foreign retry") {
+          const get = kv.get.bind(kv);
+          let failed = false;
+          const fault = vi.spyOn(kv, "get").mockImplementation(async (scope, key) => {
+            if (!failed && scope === vectorBucketScope(0) && key === id) {
+              failed = true;
+              throw Error("transient owner lookup failure");
+            }
+            return get(scope, key);
+          });
+          try {
+            await resumeSelectiveForget(kv);
+            expect(failed).toBe(true);
+          } finally {
+            fault.mockRestore();
+          }
+        }
         if (kind === "failed save") {
           const del = kv.delete.bind(kv);
           const fault = vi.spyOn(kv, "delete").mockImplementation(async (scope, key) => {
@@ -81,7 +105,8 @@ describe("selective mem::forget", () => {
         expect(await kv.get(KV.pendingForget, "s")).toBeNull();
         const restarted = await boot();
         restarted.p.stop();
-        expect(restarted.index?.has(id)).toBe(kind === "foreign" || kind === "memory");
+        expect(restarted.index?.has(id)).toBe(foreign || kind === "memory");
+        if (foreign) expect(restarted.index?.get(id)?.sessionId).toBe("other");
       } finally {
         p.stop();
         setVectorIndex(null);
