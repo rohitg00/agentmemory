@@ -76,12 +76,21 @@ export function resolveZedConfigDir(home: string = homedir()): string {
   return join(process.env["APPDATA"] || join(home, "AppData", "Roaming"), "Zed");
 }
 
-export function resolveDshHome(home: string = homedir()): string {
-  const override = process.env["DSH_HOME"];
-  const value = override?.trim() ? override : join(home, ".dsh");
+// A home directory an environment variable can move, with a leading ~ read as the user's home.
+function resolveHomeOverride(override: string | undefined, fallback: string, home: string): string {
+  const value = override?.trim() ? override : fallback;
   if (value === "~") return resolve(home);
   if (value.startsWith("~/") || value.startsWith("~\\")) return resolve(join(home, value.slice(2)));
   return resolve(value);
+}
+
+export function resolveDshHome(home: string = homedir()): string {
+  return resolveHomeOverride(process.env["DSH_HOME"], join(home, ".dsh"), home);
+}
+
+// T3 Code's data directory. `t3 --base-dir` and T3CODE_HOME move it; settings live in `userdata` under it.
+export function resolveT3Home(home: string = homedir()): string {
+  return resolveHomeOverride(process.env["T3CODE_HOME"], join(home, ".t3"), home);
 }
 
 export function backupsDir(): string {

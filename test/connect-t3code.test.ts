@@ -1,0 +1,191 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// T3 Code keeps one MCP server list for the agents it runs in
+// <t3-home>/userdata/settings.json. It reads an entry the way a server's docs
+// write it and saves it back in its own { enabled, transport } shape.
+
+const EXPECTED_MCP_COMMAND = process.platform === "win32" ? "cmd" : "npx";
+const EXPECTED_MCP_ARGS =
+  process.platform === "win32" ? ["/c", "npx", "-y", "@agentmemory/mcp"] : ["-y", "@agentmemory/mcp"];
+const RUN = { dryRun: false, force: false };
+
+// What T3 Code writes for the pasted entry on its next settings save.
+const SAVED_BY_T3 = {
+  enabled: true,
+  transport: {
+    type: "stdio",
+    command: EXPECTED_MCP_COMMAND,
+    args: EXPECTED_MCP_ARGS,
+    env: [
+      { name: "AGENTMEMORY_URL", value: "${AGENTMEMORY_URL:-}", sensitive: false },
+      { name: "AGENTMEMORY_SECRET", value: "${AGENTMEMORY_SECRET:-}", sensitive: false },
+      { name: "AGENTMEMORY_TOOLS", value: "${AGENTMEMORY_TOOLS:-all}", sensitive: false },
+    ],
+  },
+};
+
+describe("connect: T3 Code", () => {
+  let home: string;
+  let settings: string;
+  const ORIG = process.env["HOME"];
+  const ORIG_USERPROFILE = process.env["USERPROFILE"];
+  const ORIG_T3CODE_HOME = process.env["T3CODE_HOME"];
+
+  const load = async () => (await import("../src/cli/connect/t3code.js")).adapter;
+  const read = (path = settings) => JSON.parse(readFileSync(path, "utf-8"));
+  const write = (value: unknown) => {
+    mkdirSync(join(settings, ".."), { recursive: true });
+    writeFileSync(settings, `${JSON.stringify(value, null, 2)}\n`);
+  };
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "am-connect-t3-"));
+    settings = join(home, ".t3", "userdata", "settings.json");
+    vi.resetModules();
+    process.env["HOME"] = home;
+    // os.homedir() on win32 reads USERPROFILE, not HOME.
+    process.env["USERPROFILE"] = home;
+    delete process.env["T3CODE_HOME"];
+  });
+  afterEach(() => {
+    process.env["HOME"] = ORIG;
+    if (ORIG_USERPROFILE === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = ORIG_USERPROFILE;
+    if (ORIG_T3CODE_HOME === undefined) delete process.env["T3CODE_HOME"];
+    else process.env["T3CODE_HOME"] = ORIG_T3CODE_HOME;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("does not detect when the T3 Code home is absent", async () => {
+    expect((await load()).detect()).toBe(false);
+  });
+
+  it("creates settings.json with the MCP entry on a fresh install", async () => {
+    mkdirSync(join(home, ".t3"), { recursive: true });
+    const adapter = await load();
+    expect(adapter.detect()).toBe(true);
+
+    const result = await adapter.install(RUN);
+
+    expect(result).toMatchObject({ kind: "installed", mutatedPath: settings });
+    expect("next" in result && result.next).toMatch(/new thread/);
+    const entry = read().mcpServers.agentmemory;
+    expect(entry.command).toBe(EXPECTED_MCP_COMMAND);
+    expect(entry.args).toEqual(EXPECTED_MCP_ARGS);
+    // T3 Code leaves a server out of the session when it names a variable that is not set and has no default.
+    for (const value of Object.values<string>(entry.env)) expect(value).toMatch(/^\$\{AGENTMEMORY_[A-Z]+:-[^}]*\}$/);
+  });
+
+  it("keeps every other setting and server, and backs the file up first", async () => {
+    const before = {
+      projectSettingsOverrides: { "c646dfe0": { mcpServers: { agentmemory: { enabled: false } } } },
+      mcpGatewayEnabled: true,
+      providerInstances: { codex: { driver: "codex" } },
+      mcpServers: {
+        notion: { enabled: true, transport: { type: "http", url: "https://mcp.notion.com/mcp", headers: [] } },
+      },
+    };
+    write(before);
+
+    const result = await (await load()).install(RUN);
+
+    expect(result.kind).toBe("installed");
+    const after = read();
+    expect(Object.keys(after)).toEqual(Object.keys(before));
+    expect(after.mcpServers.notion).toEqual(before.mcpServers.notion);
+    expect(after.projectSettingsOverrides).toEqual(before.projectSettingsOverrides);
+    expect(after.mcpServers.agentmemory.args).toContain("@agentmemory/mcp");
+    const backup = "backupPath" in result ? result.backupPath : undefined;
+    expect(backup && read(backup)).toEqual(before);
+  });
+
+  it("follows T3CODE_HOME, with a leading ~ read as the home directory", async () => {
+    process.env["T3CODE_HOME"] = "~/work/t3-home";
+    const moved = join(home, "work", "t3-home");
+    const adapter = await load();
+    expect(adapter.detect()).toBe(false);
+    mkdirSync(moved, { recursive: true });
+    expect(adapter.detect()).toBe(true);
+
+    const result = await adapter.install(RUN);
+
+    expect(result).toMatchObject({ kind: "installed", mutatedPath: join(moved, "userdata", "settings.json") });
+    expect(existsSync(settings)).toBe(false);
+  });
+
+  it("recognizes its entry after T3 Code saved it in its own shape", async () => {
+    write({ mcpServers: { agentmemory: SAVED_BY_T3 } });
+    const before = readFileSync(settings, "utf-8");
+
+    const result = await (await load()).install(RUN);
+
+    expect(result.kind).toBe("already-wired");
+    expect("next" in result && result.next).toMatch(/new thread/);
+    expect(readFileSync(settings, "utf-8")).toBe(before);
+    expect(existsSync(join(home, ".agentmemory", "backups"))).toBe(false);
+  });
+
+  it.each([
+    ["in T3 Code's shape", { ...SAVED_BY_T3, enabled: false }],
+    ["in another agent's shape", { command: EXPECTED_MCP_COMMAND, args: EXPECTED_MCP_ARGS, disabled: true }],
+  ])("leaves a switched-off entry off (%s) until --force", async (_, entry) => {
+    write({ mcpServers: { agentmemory: entry } });
+    const before = readFileSync(settings, "utf-8");
+    const adapter = await load();
+
+    const kept = await adapter.install(RUN);
+    expect(kept.kind).toBe("already-wired");
+    expect("next" in kept ? kept.next : undefined).toBeUndefined();
+    expect(readFileSync(settings, "utf-8")).toBe(before);
+
+    const forced = await adapter.install({ dryRun: false, force: true });
+    expect(forced.kind).toBe("installed");
+    const after = read().mcpServers.agentmemory;
+    expect(after.enabled).toBeUndefined();
+    expect(after.disabled).toBeUndefined();
+    expect(after.command).toBe(EXPECTED_MCP_COMMAND);
+  });
+
+  it("leaves a server the user set up another way unchanged until --force", async () => {
+    const own = { enabled: true, transport: { type: "http", url: "https://memory.example.com/mcp", headers: [] } };
+    write({ mcpServers: { agentmemory: own } });
+    const adapter = await load();
+
+    expect((await adapter.install(RUN)).kind).toBe("already-wired");
+    expect(read().mcpServers.agentmemory).toEqual(own);
+
+    expect((await adapter.install({ dryRun: false, force: true })).kind).toBe("installed");
+    expect(read().mcpServers.agentmemory.args).toContain("@agentmemory/mcp");
+  });
+
+  it("writes nothing on a dry run", async () => {
+    write({ mcpGatewayEnabled: true });
+    const before = readFileSync(settings, "utf-8");
+
+    const result = await (await load()).install({ dryRun: true, force: false });
+
+    expect(result).toMatchObject({ kind: "installed", mutatedPath: settings });
+    expect(readFileSync(settings, "utf-8")).toBe(before);
+    expect(existsSync(join(home, ".agentmemory", "backups"))).toBe(false);
+  });
+
+  it("refuses to touch a settings file it cannot read", async () => {
+    mkdirSync(join(settings, ".."), { recursive: true });
+    writeFileSync(settings, '{ "mcpServers": { ');
+
+    await expect((await load()).install(RUN)).rejects.toThrow(/not valid JSON/);
+
+    expect(readFileSync(settings, "utf-8")).toBe('{ "mcpServers": { ');
+    expect(readdirSync(join(settings, ".."))).toEqual(["settings.json"]);
+  });
+
+  it("does not warn about capture, because each agent T3 Code runs captures for itself", async () => {
+    const { mcpOnlyCaptureNotice } = await import("../src/cli/connect/capture-notice.js");
+    const adapter = await load();
+    expect(adapter.autoCapture).toBe("by-agent");
+    expect(mcpOnlyCaptureNotice(adapter, {}, { kind: "installed" })).toBeNull();
+  });
+});

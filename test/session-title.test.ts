@@ -69,6 +69,19 @@ describe("a title from a prompt", () => {
     }
   });
 
+  it("skips the instructions that T3 Code puts in front for an agent that takes them no other way", () => {
+    const instructions = "## T3 Code orchestration\n\nOrdinary coding tasks need no T3 tools.\n- Subagents: use your native tool.";
+    for (const tag of ["t3_code_instructions", "t3_code_orchestration_instructions"]) {
+      const sent = `<${tag}>${instructions}</${tag}>\n\n<user_request>\nfix the login redirect\n</user_request>`;
+      expect(title(sent), tag).toBe("fix the login redirect");
+      expect(nextFirstPrompt({}, sent, "2026-12-19T10:00:00.000Z")?.firstPrompt, tag).toBe("fix the login redirect");
+      expect(promptPreview(sent), tag).toBe("fix the login redirect");
+      // Cut off before the request, there is nothing a person typed.
+      expect(promptPreview(`<${tag}>${instructions}`), tag).toBe("");
+      expect(title(`<${tag}>${instructions}`), tag).toBeUndefined();
+    }
+  });
+
   it.each([
     ["on its own", "", ""],
     ["in the tags of a query", "<user_query>\n", "\n</user_query>"],
@@ -152,7 +165,7 @@ describe("a title from a prompt", () => {
   });
 
   it("takes no time to speak of, whatever is pasted", async () => {
-    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
+    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<t3_code_instructions>", "<user_query>", "<user_request>", "```", "https://", "https://a/", "/a", "a:\\",
       "<command-message>", "<command-message>a</command-message><command-name>/a</command-name><command-args>", "Another Claude session sent a message:", "[A"];
     const bodies = ["a", "A", "1", "a1", "a1B", " ", "\n", "/", "\\", ".", "-", "a.", "/a", "/a@", "a\\", "1 ", "A - ", ").", "\u4fee", "\u2026"];
     const fill = (text: string): string => text.repeat(Math.ceil(50_000 / text.length));
