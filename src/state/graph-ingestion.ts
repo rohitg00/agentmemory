@@ -63,11 +63,21 @@ function emptySnapshot(): GraphSnapshot {
     dirty: false, updatedAt: new Date().toISOString() };
 }
 
+function validClock(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+// Older stores and their Git snapshots can predate clock validation.
+// Use the normal creation-time fallback on copies only, never on peer input.
+export function recoverStoredClock(edge: GraphEdge): GraphEdge {
+  return edge?.tcommit !== undefined && !validClock(edge.tcommit) && validClock(edge.createdAt)
+    ? { ...edge, tcommit: edge.createdAt } : edge;
+}
+
 export function isValidGraphRecord(row: unknown, edge: boolean, localCleanup = false): row is GraphNode | GraphEdge {
   if (!row || typeof row !== "object") return false;
   const value = row as Record<string, unknown>;
-  if (edge && !localCleanup && value.tcommit !== undefined &&
-    (typeof value.tcommit !== "string" || !Number.isFinite(Date.parse(value.tcommit)))) return false;
+  if (edge && !localCleanup && value.tcommit !== undefined && !validClock(value.tcommit)) return false;
   if (value.sourceObservationIds !== undefined && (!Array.isArray(value.sourceObservationIds)
     || value.sourceObservationIds.some(id => typeof id !== "string" || !id.trim()))) return false;
   return typeof value.id === "string" && value.id.length > 0 && typeof value.type === "string" && value.type.length > 0 &&
