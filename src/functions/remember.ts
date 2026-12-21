@@ -380,7 +380,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         const ids = [...new Set(data.observationIds)];
         try {
           await withKeyedLock(`obs:${sessionId}`, async () => {
-            const finalize = () => finishSelectiveForget(kv, sessionId, undefined, undefined, () => {
+            const finalize = () => finishSelectiveForget(kv, sessionId, undefined, () => {
               deletedSummary = true;
             });
             await finalize();
@@ -531,7 +531,16 @@ export async function beginReplacementJournal(kv: StateKV) {
       if (intent) intents.set(sessionId, intent);
     }
     replacements.set(kv, intents);
-    return { intents, close: () => replacements.delete(kv) };
+    // Preflight left only identical restores. Under the observation lock,
+    // trackGraphRestore checks each version before the acknowledged write.
+    const complete = async (sessionId: string, written: readonly { id: string }[]) => {
+      const intent = intents.get(sessionId);
+      if (!intent) return;
+      const ids = new Set(written.map(row => row.id));
+      if (intent.ids.some(id => !ids.has(id))) throw Error("Incomplete pending forget restore");
+      await clearForgetIntent(kv, sessionId);
+    };
+    return { intents, complete, close: () => replacements.delete(kv) };
   });
 }
 
@@ -541,10 +550,10 @@ async function storeIntent(kv: StateKV, intent: PendingForget) {
 }
 
 export async function finishSelectiveForget(
-  kv: StateKV, sessionId: string, restoring?: { id: string }[], journal?: ReadonlyMap<string, PendingForget>,
+  kv: StateKV, sessionId: string, restoring?: { id: string }[],
   onSummaryDeleted?: () => void,
 ) {
-  const intent = journal ? journal.get(sessionId) : await kv.get<PendingForget>(KV.pendingForget, sessionId);
+  const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
   if (!intent) return false;
   let summaryDeleted = false;
   // Keep identical restores quarantined until their writes actually succeed.
@@ -601,10 +610,14 @@ export async function finishSelectiveForget(
     await storeIntent(kv, { ...intent, versions, ids: intent.ids.filter(id => deferred.has(id)) });
     return summaryDeleted;
   }
+  await clearForgetIntent(kv, sessionId);
+  return summaryDeleted;
+}
+
+async function clearForgetIntent(kv: StateKV, sessionId: string) {
   await kv.delete(KV.pendingForget, sessionId);
   replacements.get(kv)?.delete(sessionId);
   pendingGraphCleanup.delete(sessionId);
-  return summaryDeleted;
 }
 
 const scheduledForgetRecovery = new WeakSet<StateKV>();

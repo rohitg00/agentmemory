@@ -480,6 +480,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       };
 
       const logsByTarget = new Map(importData.accessLogs?.map((log) => [log.memoryId, log]));
+      const retainedHistory = new Set<string>();
+      const deferredHistory = new Map<string, () => Promise<void>>();
       let journal: Awaited<ReturnType<typeof beginReplacementJournal>> | undefined;
       const restoreTarget = async (
         scope: string,
@@ -529,6 +531,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             if (identical) await write();
             await kv.set(KV.config, key, receipt);
             if (!identical) await write();
+          }
+          // An incoming observation can share a log key with a local memory.
+          // Keep the old history and the recovery receipt until publication.
+          if (observationSession && retainedHistory.has(id)) {
+            deferredHistory.set(id, async () => {
+              await kv.set(KV.accessLog, id, history);
+              await kv.delete(KV.config, key);
+            });
+            return;
           }
           if (strategy === "skip" && await kv.get(KV.accessLog, id)) {
             if (!existing) stats.skipped++;
@@ -636,7 +647,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const semanticRows = await collectAll<{ id: string }>(kv, KV.semantic);
           const proceduralRows = await collectAll<{ id: string }>(kv, KV.procedural);
           const profiles = await kv.list<ProjectProfile>(KV.profiles);
-          const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
+          const accessLogs = await collectAll<AccessLogExport>(kv, KV.accessLog);
+          const memoryIds = new Set(replacedMemories.map(m => m.id));
+          const otherLogs = accessLogs.filter(({ memoryId }) => {
+            if (!memoryIds.has(memoryId)) return true;
+            retainedHistory.add(memoryId);
+            return false;
+          });
           // Collect observation deletes across all sessions, then run them in
           // one bounded pass: a runChunked nested inside a runChunked callback
           // multiplies in-flight deletes to chunk-size squared.
@@ -704,7 +721,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await runChunked(profiles, (profile) =>
             kv.delete(KV.profiles, profile.project),
           );
-          await runChunked(accessLogs, (a) =>
+          await runChunked(otherLogs, (a) =>
             kv.delete(KV.accessLog, a.memoryId),
           );
         }
@@ -736,8 +753,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               indexObs.push(o);
             }, importData.observations[sessionId]![index], sessionId),
           );
-          await finishSelectiveForget(state, sessionId, undefined, journal?.intents);
-          if (strategy === "replace") continue;
+          if (journal) {
+            await journal.complete(sessionId, obs);
+            continue;
+          }
+          await finishSelectiveForget(state, sessionId);
           const session = await kv.get<Session>(KV.sessions, sessionId);
           if (session) {
             const observationCount = (await collectAll(kv, KV.observations(sessionId))).length;
@@ -770,6 +790,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             await kv.delete(KV.memories, m.id);
             getSearchIndex().remove(m.id);
             vectorIndexRemove(m.id);
+            const replaceHistory = deferredHistory.get(m.id);
+            if (replaceHistory) await withKeyedLock(`mem:access:${m.id}`, replaceHistory);
+            else if (retainedHistory.has(m.id)) await kv.delete(KV.accessLog, m.id);
           });
           await flushIndexSave();
         }
