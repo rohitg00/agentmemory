@@ -485,27 +485,28 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
   if (!batch.removedVersions.size || !batch.predecessors.size) return 0;
   return withKeyedLock("graph:persist", async () => {
     const repairs: GraphEdge[] = [];
-    // A forget may have started between pull pages. Recheck candidates
-    // before loading their local counterparts for the equal-time comparison.
+    // A forget may have started between pull pages. Filter copies so source
+    // trimming cannot mutate the accepted row or the stored comparison value.
     const candidates: GraphEdge[] = [];
-    for (const { next, retry } of batch.predecessors.values()) {
-      if (retry && batch.removedVersions.has(next)) candidates.push(retry);
+    for (const { next, retry, accepted } of batch.predecessors.values()) {
+      const row = accepted ?? retry;
+      if (row && batch.removedVersions.has(next)) candidates.push({ ...row });
     }
     if (candidates.length) {
       await filterGraphSources(kv, [], candidates, undefined, undefined, [], { allowEmpty: true, mesh: batch });
     }
-    const eligible = new Set(candidates);
+    const eligible = new Map(candidates.map(row => [row.id, row]));
     const retries: GraphEdge[] = [];
-    for (const [id, { next, retry, accepted }] of batch.predecessors) {
-      if (!batch.removedVersions.has(next)) continue;
+    for (const [id, { next, accepted }] of batch.predecessors) {
+      const candidate = eligible.get(id);
+      if (!candidate) continue;
       const stored = await kv.get<GraphEdge>(KV.graphEdges, id);
-      if (!stored || stored.stale) continue;
+      if (!stored || stored.stale || candidate.createdAt !== stored.createdAt) continue;
       // Only accepted rows or exact normalized replays can authorize cleanup.
       // A later page or concurrent local change can supersede either one.
-      const repair = accepted && stored.supersededBy === next && stored.isLatest === false
-        && stableStringify(stored) === stableStringify(accepted);
-      const candidate = repair ? stored : retry;
-      if (!candidate || (!repair && (!eligible.has(candidate) || candidate.createdAt !== stored.createdAt))) continue;
+      if (accepted && (stored.supersededBy !== next || stored.isLatest !== false ||
+          candidate.sourceObservationIds.length !== accepted.sourceObservationIds.length ||
+          stableStringify(stored) !== stableStringify(accepted))) continue;
       const seen = new Set([id]);
       let successor: string | undefined = next;
       let live: GraphEdge | null = null;
@@ -536,7 +537,7 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
       // was filtered out. LWW still checks every other field and source.
       const repaired = { ...candidate };
       setTemporalSuccessor(repaired, successor, successor ? live?.createdAt : undefined);
-      if (repair) repairs.push(repaired);
+      if (accepted) repairs.push(repaired);
       else retries.push(repaired);
     }
     // Rebuild canonical membership, adjacency and degrees through native ingestion.

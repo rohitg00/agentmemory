@@ -32,6 +32,23 @@ const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
 
 const execFileAsync = promisify(execFile);
 
+// Only complete, identical restores can defer cleanup. Match the legacy
+// owner normalization used by finishSelectiveForget before it consumes IDs.
+function checkPendingRows(intent: PendingForget, rows: CompressedObservation[]) {
+  const pending = new Set(intent.ids);
+  const matched = new Set<string>();
+  const identical = rows.every(row => {
+    if (!pending.has(row.id)) return true;
+    const expected = intent.versions?.[row.id];
+    const { sessionId: _owner, ...legacy } = row;
+    if (!expected || (expected !== observationVersion({ ...row, sessionId: intent.sessionId }) &&
+        expected !== observationVersion(legacy))) return false;
+    matched.add(row.id);
+    return true;
+  });
+  if (!identical || matched.size !== pending.size) throw Error("Graph cleanup pending. Retry the import after cleanup.");
+}
+
 async function gitExec(dir: string, args: string[], maxBuffer?: number): Promise<string> {
   const { stdout } = await execFileAsync("git", args, { cwd: dir, maxBuffer });
   return stdout.trim();
@@ -199,33 +216,20 @@ export function registerSnapshotFunction(
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         await validateRestoreOwners(kv, archive.observations ?? {}, false,
           [...(archive.graphNodes ?? []), ...(archive.graphEdges ?? [])]);
-        if (archive.graphNodes?.length || archive.graphEdges?.length) {
+        const hasGraph = !!(archive.graphNodes?.length || archive.graphEdges?.length);
+        const plannedWrites = new Map(Object.entries(archive.observations ?? {}));
+        if (hasGraph || plannedWrites.size) {
           // Check existing quarantine before overwriting any destination rows.
           // Recheck at publication because new forgets can start during restore.
           await withKeyedLock("graph:persist", async () => {
-            const plannedWrites = new Map(Object.entries(archive.observations ?? {}));
             const journal = new Map<string, PendingForget>();
             for (const intent of await collectAll<PendingForget>(kv, KV.pendingForget)) {
-              const { sessionId, ids, versions } = intent;
+              const { sessionId } = intent;
               journal.set(sessionId, intent);
               const rows = plannedWrites.get(sessionId);
-              if (!rows) continue;
-              // Only a complete, identical restore can defer cleanup. Match
-              // finishSelectiveForget's normalization of legacy ownerless rows.
-              const pending = new Set(ids);
-              const matched = new Set<string>();
-              const identical = rows.every(row => {
-                if (!pending.has(row.id)) return true;
-                const expected = versions?.[row.id];
-                const { sessionId: _owner, ...legacy } = row;
-                if (!expected || (expected !== observationVersion({ ...row, sessionId }) &&
-                    expected !== observationVersion(legacy))) return false;
-                matched.add(row.id);
-                return true;
-              });
-              if (!identical || matched.size !== pending.size) plannedWrites.delete(sessionId);
+              if (rows) checkPendingRows(intent, rows);
             }
-            await filterGraphSources(
+            if (hasGraph) await filterGraphSources(
               kv, [...(archive.graphNodes ?? [])], [...(archive.graphEdges ?? [])], undefined, undefined, [],
               { allowEmpty: true, retryOnPending: true, plannedWrites, journal },
             );
@@ -258,8 +262,11 @@ export function registerSnapshotFunction(
             vectorIndexRemove(memory.id);
             memoryIds.add(memory.id);
           }
-          for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
+          for (const [sessionId, observations] of plannedWrites) {
             await withKeyedLock(`obs:${sessionId}`, async () => {
+              // A new forget could have started since the initial preview.
+              const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
+              if (intent) checkPendingRows(intent, observations);
               const rows = observations.map(row => ({ ...row, sessionId }));
               await finishSelectiveForget(state, sessionId, rows);
               for (const observation of rows) {
@@ -281,7 +288,7 @@ export function registerSnapshotFunction(
               }
             });
           }
-          if (archive.graphNodes?.length || archive.graphEdges?.length) {
+          if (hasGraph) {
             await retryPendingForget(kv);
             await withKeyedLock("graph:persist", async () => {
               const nodes = archive.graphNodes ?? [];
