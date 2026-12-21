@@ -21,7 +21,7 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
@@ -239,34 +239,37 @@ export function registerSnapshotFunction(
         const observationSessions = new Map<string, string>();
         let restoreError: unknown;
         try {
-          if (archive.sessions) {
-            for (const session of archive.sessions) {
-              await withKeyedLock(`obs:${session.id}`, () =>
-                kv.set(KV.sessions, session.id, session),
-              );
-              const project = session.project;
-              const startedAt = session.startedAt;
-              if (typeof project === "string" && typeof startedAt === "string") {
-                const agentId = session.agentId;
-                await addSessionToProjectIndex(kv, project, {
-                  id: session.id,
-                  startedAt,
-                  ...(typeof agentId === "string" ? { agentId } : {}),
-                }).catch(() => {});
-              }
-            }
-          }
-          for (const memory of archive.memories ?? []) {
-            await kv.set(KV.memories, memory.id, memory);
-            getSearchIndex().remove(memory.id);
-            vectorIndexRemove(memory.id);
-            memoryIds.add(memory.id);
-          }
-          for (const [sessionId, observations] of plannedWrites) {
-            await withKeyedLock(`obs:${sessionId}`, async () => {
-              // A new forget could have started since the initial preview.
+          // A forget can queue during preview. Check every bucket again before
+          // any restore writes, then keep the locks through observation writes.
+          // Release them before retryPendingForget acquires observation locks.
+          const sessionKeys = [...plannedWrites.keys(), ...(archive.sessions ?? []).map(s => s.id)];
+          await withKeyedLocks(sessionKeys.map(id => `obs:${id}`), async () => {
+            for (const [sessionId, observations] of plannedWrites) {
               const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
               if (intent) checkPendingRows(intent, observations);
+            }
+            if (archive.sessions) {
+              for (const session of archive.sessions) {
+                await kv.set(KV.sessions, session.id, session);
+                const project = session.project;
+                const startedAt = session.startedAt;
+                if (typeof project === "string" && typeof startedAt === "string") {
+                  const agentId = session.agentId;
+                  await addSessionToProjectIndex(kv, project, {
+                    id: session.id,
+                    startedAt,
+                    ...(typeof agentId === "string" ? { agentId } : {}),
+                  }).catch(() => {});
+                }
+              }
+            }
+            for (const memory of archive.memories ?? []) {
+              await kv.set(KV.memories, memory.id, memory);
+              getSearchIndex().remove(memory.id);
+              vectorIndexRemove(memory.id);
+              memoryIds.add(memory.id);
+            }
+            for (const [sessionId, observations] of plannedWrites) {
               const rows = observations.map(row => ({ ...row, sessionId }));
               await finishSelectiveForget(state, sessionId, rows);
               for (const observation of rows) {
@@ -286,8 +289,8 @@ export function registerSnapshotFunction(
                   await kv.set(KV.sessions, sessionId, { ...session, observationCount });
                 }
               }
-            });
-          }
+            }
+          });
           if (hasGraph) {
             await retryPendingForget(kv);
             await withKeyedLock("graph:persist", async () => {

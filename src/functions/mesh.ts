@@ -1,7 +1,7 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import { stableStringify } from "../capture/event-id.js";
-import { filterGraphSources, retryPendingForget, setTemporalSuccessor, type MeshGraphFilter, type MeshVersion } from "./graph.js";
-import { isValidGraphRecord, persistGraphRecords } from "../state/graph-ingestion.js";
+import { filterGraphSources, retryPendingForget, setTemporalSuccessor, trimmedSourceEvidence, type MeshGraphFilter, type MeshVersion } from "./graph.js";
+import { isValidGraphRecord, persistGraphRecords, temporalStart } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
@@ -504,9 +504,15 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
       if (!stored || stored.stale || candidate.createdAt !== stored.createdAt) continue;
       // Only accepted rows or exact normalized replays can authorize cleanup.
       // A later page or concurrent local change can supersede either one.
-      if (accepted && (stored.supersededBy !== next || stored.isLatest !== false ||
-          candidate.sourceObservationIds.length !== accepted.sourceObservationIds.length ||
-          stableStringify(stored) !== stableStringify(accepted))) continue;
+      if (accepted) {
+        // Completed cleanup trims both provenance and its witness. Pending
+        // sources still present on disk or any other local edit must block repair.
+        if (candidate.sourceObservationIds.length !== accepted.sourceObservationIds.length) {
+          Object.assign(candidate, trimmedSourceEvidence(accepted, candidate.sourceObservationIds));
+        }
+        if (stored.supersededBy !== next || stored.isLatest !== false ||
+            stableStringify(stored) !== stableStringify(candidate)) continue;
+      }
       const seen = new Set([id]);
       let successor: string | undefined = next;
       let live: GraphEdge | null = null;
@@ -516,27 +522,32 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
         if (seen.has(successor)) throw Error("Cycle in mesh temporal versions");
         seen.add(successor);
         live = await kv.get<GraphEdge>(KV.graphEdges, successor);
-        if (live && !live.stale) break;
-        const removed = batch.removedVersions.get(successor);
-        if (!removed) break;
+        // A local ID can collide with an unrelated version. Validate the
+        // final stored hop exactly as we validate the filtered intermediates.
+        const target: MeshVersion | undefined = live && !live.stale ? live : batch.removedVersions.get(successor);
+        if (!target) break;
         // Native extraction stamps creation and commit together, then closes
         // the predecessor after index work. Its closure is a separate clock read.
-        const nativeNext = removed.tcommit === removed.createdAt &&
-          removed.version === (previous.version || 1) + 1;
-        if (removed.sourceNodeId !== previous.sourceNodeId || removed.targetNodeId !== previous.targetNodeId ||
-            removed.type !== previous.type || (previous.supersessionClosed && previous.tvalidEnd &&
-              previous.tvalidEnd !== removed.createdAt && !nativeNext)) {
+        const nativeNext = previous.tvalidEnd && target.tcommit === target.createdAt &&
+          target.version === (previous.version || 1) + 1 &&
+          Date.parse(target.createdAt) <= Date.parse(previous.tvalidEnd);
+        const ordered = Date.parse(target.tcommit || target.createdAt) >= Date.parse(previous.tcommit || previous.createdAt);
+        if (target.sourceNodeId !== previous.sourceNodeId || target.targetNodeId !== previous.targetNodeId ||
+            target.type !== previous.type || !ordered ||
+            (previous.supersessionClosed && previous.tvalidEnd &&
+              previous.tvalidEnd !== target.createdAt && !nativeNext)) {
           mismatch = true;
           break;
         }
-        previous = removed;
-        successor = removed.supersededBy;
+        if (live && !live.stale) break;
+        previous = target;
+        successor = target.supersededBy;
       }
       if (mismatch || successor === next) continue;
       // Normalize a replay only after confirming the original successor
       // was filtered out. LWW still checks every other field and source.
       const repaired = { ...candidate };
-      setTemporalSuccessor(repaired, successor, successor ? live?.createdAt : undefined);
+      setTemporalSuccessor(repaired, successor, live && !live.stale ? temporalStart(live) : undefined);
       if (accepted) repairs.push(repaired);
       else retries.push(repaired);
     }

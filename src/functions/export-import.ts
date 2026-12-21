@@ -801,14 +801,19 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         if (strategy === "replace") {
           await reconcileGraph();
           // A late graph failure must still leave consolidated memories intact.
-          await runChunked(replacedMemories, async (m) => {
-            await kv.delete(KV.memories, m.id);
-            getSearchIndex().remove(m.id);
-            vectorIndexRemove(m.id);
-            const replaceHistory = deferredHistory.get(m.id);
-            if (replaceHistory) await withKeyedLock(`mem:access:${m.id}`, replaceHistory);
-            else if (retainedHistory.has(m.id)) await kv.delete(KV.accessLog, m.id);
-          });
+          await runChunked(replacedMemories, m =>
+            withKeyedLock(`mem:memory:${m.id}`, async () => {
+              // Mesh can publish a newer row while the graph is being replaced.
+              const live = await kv.get<Memory>(KV.memories, m.id);
+              if (!live || stableStringify(live) !== stableStringify(m)) return;
+              await kv.delete(KV.memories, m.id);
+              getSearchIndex().remove(m.id);
+              vectorIndexRemove(m.id);
+              const replaceHistory = deferredHistory.get(m.id);
+              if (replaceHistory) await withKeyedLock(`mem:access:${m.id}`, replaceHistory);
+              else if (retainedHistory.has(m.id)) await kv.delete(KV.accessLog, m.id);
+            }),
+          );
           await flushIndexSave();
         }
         return null;
@@ -824,6 +829,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         await runChunked(importData.memories, memory =>
           withKeyedLock(`mem:memory:${memory.id}`, async () => {
+            // Any row still present after retirement belongs to a concurrent writer.
+            if (strategy === "replace" && await kv.get(KV.memories, memory.id)) {
+              stats.skipped++;
+              return;
+            }
             // Older exports + hand-edited dumps can omit sessionIds.
             const restored = {
               ...memory,

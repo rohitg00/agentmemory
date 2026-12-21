@@ -1,5 +1,5 @@
 import { readObservationSession } from "../state/obs-index.js";
-import { persistGraphRecords } from "../state/graph-ingestion.js";
+import { persistGraphRecords, temporalStart } from "../state/graph-ingestion.js";
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, refreshRestorePin, resetGraphGeneration } from "../state/graph-generation.js";
@@ -1047,6 +1047,10 @@ function hasCompleteSources(row: GraphNode | GraphEdge): boolean {
     && row.sourceIdsWitness === sourceEvidence(ids, true).sourceIdsWitness;
 }
 
+export function trimmedSourceEvidence(row: GraphNode | GraphEdge, remaining: string[]) {
+  return sourceEvidence(remaining, hasCompleteSources(row));
+}
+
 export function completeSources(incoming: GraphNode | GraphEdge, existing?: GraphNode | GraphEdge) {
   const ids = incoming.sourceObservationIds ?? [];
   const all = [...(existing?.sourceObservationIds ?? []), ...ids];
@@ -1478,6 +1482,17 @@ async function cleanGraphSources(state: StateKV, removed: Set<string>, sessionId
     && !endpoints.has(row.id);
   const lostEdges = new Set(edges.filter(exclusive).map(row => row.id));
   const versions = new Map(edges.map(edge => [edge.id, edge]));
+  // Mesh can retain multiple current IDs for the same relationship. If the
+  // chain ends at a deleted row, keep history behind the latest survivor.
+  const relation = (edge: GraphEdge) => JSON.stringify([edge.sourceNodeId, edge.targetNodeId, edge.type]);
+  const survivors = new Map<string, GraphEdge>();
+  const commit = (edge: GraphEdge) => Date.parse(edge.tcommit || edge.createdAt);
+  for (const edge of edges) {
+    if (edge.stale || edge.isLatest === false || lostEdges.has(edge.id)) continue;
+    const key = relation(edge);
+    const current = survivors.get(key);
+    if (!current || commit(edge) > commit(current)) survivors.set(key, edge);
+  }
   // A single forget can remove several adjacent versions. Bypass the whole
   // deleted run, keeping the original validity interval of surviving evidence.
   const repairSuccessor = (edge: GraphEdge) => {
@@ -1488,13 +1503,23 @@ async function cleanGraphSources(state: StateKV, removed: Set<string>, sessionId
       visited.add(id);
       id = versions.get(id)?.supersededBy;
     }
-    setTemporalSuccessor(edge, id, id ? versions.get(id)?.createdAt : undefined);
+    const survivor = survivors.get(relation(edge));
+    if (!id && survivor && survivor.id !== edge.id) {
+      // An older competing row still blocks promotion, but cannot supply
+      // a new validity end before the historical row's own start.
+      const start = temporalStart(survivor);
+      setTemporalSuccessor(edge, survivor.id,
+        Date.parse(start) > Date.parse(temporalStart(edge)) ? start : undefined);
+      return;
+    }
+    const next = id && versions.get(id);
+    setTemporalSuccessor(edge, id, next ? temporalStart(next) : undefined);
   };
   const trimmed = <T extends GraphNode | GraphEdge>(row: T): T => {
     const copy = { ...row };
     if (touches(row)) {
       copy.sourceObservationIds = remaining(row);
-      Object.assign(copy, sourceEvidence(copy.sourceObservationIds, hasCompleteSources(row)));
+      Object.assign(copy, trimmedSourceEvidence(row, copy.sourceObservationIds));
     }
     if ("supersededBy" in copy && copy.supersededBy && lostEdges.has(copy.supersededBy)) repairSuccessor(copy);
     return copy;
