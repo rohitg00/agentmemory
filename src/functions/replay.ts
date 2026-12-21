@@ -16,6 +16,7 @@ import type { StateKV } from "../state/kv.js";
 import { KV, fingerprintId } from "../state/schema.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { assertObservationIdsAvailable, withObservationIds } from "../state/obs-index.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
 import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
@@ -455,7 +456,9 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           synthetic.origin = importOrigin(synthetic.origin, synthetic.timestamp, isUntyped(obs) ? UNTYPED_PROMPT : "jsonl");
           return synthetic;
         });
-        const committed = await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
+        const ids = incoming.map(obs => obs.id);
+        const commit = async () => {
+          await assertObservationIdsAvailable(kv, parsed.sessionId, ids);
           const existingRows = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
           const planned = budgetImportedObservationSources(incoming, existingRows);
           if (!planned.success) return planned;
@@ -486,7 +489,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             if (failure) throw failure.reason;
           }
           return { ...planned, sessionRow, added };
-        });
+        };
+        const committed = await withKeyedLock(`obs:${parsed.sessionId}`, () => withObservationIds(ids, commit));
         if (!committed.success) return { ...committed, imported: sessionIds.length, sessionIds, observations: observationCount };
         const { sessionRow, observations: compressed } = committed;
         // Prompts that say too little leave a session without a title. It is then named after the files it edited.

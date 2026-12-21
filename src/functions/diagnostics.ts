@@ -611,10 +611,17 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
         let meshIssues = 0;
 
         for (const peer of peers) {
-          if (
-            peer.lastSyncAt &&
-            now - new Date(peer.lastSyncAt).getTime() > ONE_HOUR_MS
-          ) {
+          // lastSyncAt is a conservative replay floor for legacy workers.
+          // Freshness follows the newest successful scope in either direction.
+          const latest = [
+            peer.lastSyncAt, peer.syncCheckpoints?.push, peer.syncCheckpoints?.pull,
+            ...Object.values(peer.scopeCheckpoints?.push ?? {}),
+            ...Object.values(peer.scopeCheckpoints?.pull ?? {}),
+          ].reduce<number>((max, time) => {
+            const stamp = time ? Date.parse(time) : NaN;
+            return stamp > max ? stamp : max;
+          }, -Infinity);
+          if (Number.isFinite(latest) && now - latest > ONE_HOUR_MS) {
             checks.push({
               name: `stale-peer:${peer.id}`,
               category: "mesh",

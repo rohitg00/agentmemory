@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { KV, generateId } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { indexObservationSession } from "../state/obs-index.js";
+import { assertObservationIdsAvailable, indexObservationSession, withObservationIds } from "../state/obs-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import type {
   Memory,
@@ -194,8 +194,11 @@ export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
             files: safeJsonParse(row.files, []),
             importance: row.importance || 5,
           };
-          await kv.set(KV.observations(sessionId), obs.id, obs);
-          await indexObservationSession(kv, obs.id, sessionId);
+          await withKeyedLock(`obs:${sessionId}`, () => withObservationIds([obs.id], async () => {
+            await assertObservationIdsAvailable(kv, sessionId, [obs.id]);
+            await kv.set(KV.observations(sessionId), obs.id, obs);
+            await indexObservationSession(kv, obs.id, sessionId);
+          }));
           obsCount++;
         }
 

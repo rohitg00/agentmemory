@@ -487,7 +487,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const logFingerprint = (value: unknown) => fingerprintId("history", stableStringify(value));
       // A memory owns its access key until retirement, even without a log.
       const retainedHistory = new Map<string, AccessLogExport | null>();
-      const deferredHistory = new Map<string, () => Promise<void>>();
+      const deferredHistory = new Map<string, { key: string; pair: string; history: AccessLogExport }>();
       let journal: Awaited<ReturnType<typeof beginReplacementJournal>> | undefined;
       const restoreTarget = async (
         scope: string,
@@ -564,10 +564,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           // An incoming observation can share a log key with a local memory.
           // Keep the old history and the recovery receipt until publication.
           if (observationSession && retainedHistory.has(id)) {
-            deferredHistory.set(id, async () => {
-              await kv.set(KV.accessLog, id, history);
-              await kv.delete(KV.config, key);
-            });
+            deferredHistory.set(id, { key, pair: receipt, history });
             return;
           }
           // Only the unchanged log of a removed memory is safe to replace.
@@ -730,8 +727,12 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey });
             await kv.delete(KV.observations(d.sessionId), d.obsId);
             await unindexObservationSession(kv, d.obsId).catch(() => {});
-            getSearchIndex().remove(d.obsId);
-            vectorIndexRemove(d.obsId);
+            // A failed replacement can leave this observation behind while
+            // the live memory still owns both search entries until retirement.
+            if (!retainedHistory.has(d.obsId)) {
+              getSearchIndex().remove(d.obsId);
+              vectorIndexRemove(d.obsId);
+            }
           });
           await runChunked(summaries, (s) => kv.delete(KV.summaries, s.sessionId));
           await runChunked(actions, (a) =>
@@ -855,20 +856,31 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await reconcileGraph();
           // A late graph failure must still leave consolidated memories intact.
           await runChunked(replacedMemories, m =>
-            withKeyedLock(`mem:memory:${m.id}`, async () => {
+            withKeyedLock(`mem:memory:${m.id}`, () => withKeyedLock(`mem:access:${m.id}`, async () => {
               // Mesh can publish a newer row while the graph is being replaced.
               const live = await kv.get<Memory>(KV.memories, m.id);
               if (!live || stableStringify(live) !== stableStringify(m)) return;
+              // A read can create or update history during publication. Pin
+              // the final owner's log for skip recovery before transferring it.
+              const transfer = deferredHistory.get(m.id);
+              if (transfer) {
+                const current = await kv.get(KV.accessLog, m.id);
+                const retained = logFingerprint(current);
+                if (retained !== logFingerprint(retainedHistory.get(m.id))) {
+                  await kv.set(KV.config, transfer.key, { pair: transfer.pair, retained });
+                }
+              }
               await kv.delete(KV.memories, m.id);
               getSearchIndex().remove(m.id);
               vectorIndexRemove(m.id);
               // Start watching the transferred key while the session is locked.
               const observation = indexObs.get(m.id);
               if (observation) observation.revision = getSearchIndex().watchRevision(m.id);
-              const replaceHistory = deferredHistory.get(m.id);
-              if (replaceHistory) await withKeyedLock(`mem:access:${m.id}`, replaceHistory);
-              else if (retainedHistory.get(m.id)) await kv.delete(KV.accessLog, m.id);
-            }),
+              if (transfer) {
+                await kv.set(KV.accessLog, m.id, transfer.history);
+                await kv.delete(KV.config, transfer.key);
+              } else await kv.delete(KV.accessLog, m.id);
+            })),
           );
           await flushIndexSave();
         }

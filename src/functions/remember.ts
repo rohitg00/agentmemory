@@ -9,7 +9,7 @@ import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { removeSessionFromProjectIndex } from "../state/session-index.js";
-import { readObservationSession, unindexObservationSession } from "../state/obs-index.js";
+import { readObservationSession, unindexObservationSession, withObservationIds } from "../state/obs-index.js";
 import { memoryToObservation, observationEmbedText, sharesMemoryScope, writeSuccessor } from "../state/memory-utils.js";
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
@@ -381,7 +381,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
               deletedSummary = true;
             });
             await finalize();
-            const found = await prepareSelectiveForget(kv, sessionId, ids, notFound);
+            const found = await withObservationIds(ids, () => prepareSelectiveForget(kv, sessionId, ids, notFound));
             for (const id of found) await attempt(id, () => forgetObservation(sessionId, id));
             await finalize();
           });
