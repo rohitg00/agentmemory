@@ -15,6 +15,8 @@ export interface GraphIngestionOptions {
   localExtraction?: boolean;
   /** Existing rows trimmed under graph:persist, including legacy lists longer than 32 IDs. */
   localCleanup?: boolean;
+  /** Mesh uses the exact rows accepted by LWW to authorize later temporal repair. */
+  acceptedEdges?: Map<string, GraphEdge>;
 }
 
 const TOP_N = 500;
@@ -181,6 +183,7 @@ export async function persistGraphRecords(
           if (newLive) await updateIndex(indexScope, keyFor(row), row.id, true);
           set(scope, row.id, row);
           if (item.edge) {
+            options.acceptedEdges?.set(row.id, row as GraphEdge);
             topEdges.delete(row.id);
             if (old) await updateAdjacency(old as GraphEdge, false);
             if (newLive) await updateAdjacency(row as GraphEdge, true);
