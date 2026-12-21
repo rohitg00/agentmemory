@@ -6,7 +6,7 @@ import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
-type TemporalBounds = Pick<GraphEdge, "createdAt" | "tcommit" | "tvalid">;
+type TemporalBounds = Pick<GraphEdge, "createdAt" | "tcommit" | "tvalid" | "tvalidEnd">;
 
 // Match the two independent lower bounds used by temporal-query asOf.
 export function temporalStart(edge: TemporalBounds): string {
@@ -19,7 +19,14 @@ export function temporalStart(edge: TemporalBounds): string {
 export function supersessionEnd(previous: TemporalBounds, successor: TemporalBounds): string {
   const start = temporalStart(previous);
   const next = temporalStart(successor);
-  return Date.parse(next) < Date.parse(start) ? start : next;
+  // A legacy invalid clock cannot supply a new cutoff. A bounded competitor
+  // may shorten history only if it covers the entire displaced interval.
+  const old = previous.tvalidEnd;
+  if (!Number.isFinite(Date.parse(next))) return old || start;
+  const cutoff = Date.parse(next) < Date.parse(start) ? start : next;
+  if (old && successor.tvalidEnd && Date.parse(cutoff) < Date.parse(old)
+    && Date.parse(successor.tvalidEnd) < Date.parse(old)) return old;
+  return cutoff;
 }
 
 // Prefer the newest version independently of page or storage iteration order.
@@ -56,9 +63,11 @@ function emptySnapshot(): GraphSnapshot {
     dirty: false, updatedAt: new Date().toISOString() };
 }
 
-export function isValidGraphRecord(row: unknown, edge: boolean): row is GraphNode | GraphEdge {
+export function isValidGraphRecord(row: unknown, edge: boolean, localCleanup = false): row is GraphNode | GraphEdge {
   if (!row || typeof row !== "object") return false;
   const value = row as Record<string, unknown>;
+  if (edge && !localCleanup && value.tcommit !== undefined &&
+    (typeof value.tcommit !== "string" || !Number.isFinite(Date.parse(value.tcommit)))) return false;
   if (value.sourceObservationIds !== undefined && (!Array.isArray(value.sourceObservationIds)
     || value.sourceObservationIds.some(id => typeof id !== "string" || !id.trim()))) return false;
   return typeof value.id === "string" && value.id.length > 0 && typeof value.type === "string" && value.type.length > 0 &&
@@ -66,9 +75,9 @@ export function isValidGraphRecord(row: unknown, edge: boolean): row is GraphNod
       : typeof value.name === "string" && typeof value.properties === "object" && value.properties !== null && !Array.isArray(value.properties));
 }
 
-export function validateGraphRecords(nodes: unknown, edges: unknown): void {
+export function validateGraphRecords(nodes: unknown, edges: unknown, localCleanup = false): void {
   if (!Array.isArray(nodes) || !Array.isArray(edges)) throw new Error("Graph nodes and edges must be arrays");
-  if (nodes.some((n) => !isValidGraphRecord(n, false)) || edges.some((e) => !isValidGraphRecord(e, true))) {
+  if (nodes.some((n) => !isValidGraphRecord(n, false)) || edges.some((e) => !isValidGraphRecord(e, true, localCleanup))) {
     throw new Error("Invalid graph node or edge");
   }
 }
@@ -114,7 +123,7 @@ export async function persistGraphRecords(
 ): Promise<{ nodesWritten: number; edgesWritten: number; nodesSkipped: number; edgesSkipped: number }> {
   const mode = options.mode ?? "merge";
   if (!Array.isArray(nodes) || !Array.isArray(edges)) throw new Error("Graph nodes and edges must be arrays");
-  if (mode !== "lww") validateGraphRecords(nodes, edges);
+  if (mode !== "lww") validateGraphRecords(nodes, edges, options.localCleanup);
   const result = { nodesWritten: 0, edgesWritten: 0, nodesSkipped: 0, edgesSkipped: 0 };
   if (!options.replace && nodes.length === 0 && edges.length === 0) return result;
   const kv = await pinGraphState(state);
@@ -194,7 +203,7 @@ export async function persistGraphRecords(
           const count = item.edge ? "edges" : "nodes";
           let incoming = item.row;
           const timestamp = item.edge ? incoming?.createdAt : (incoming as GraphNode)?.updatedAt || incoming?.createdAt;
-          if (!isValidGraphRecord(incoming, item.edge) || (mode === "lww" && (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))))) {
+          if (!isValidGraphRecord(incoming, item.edge, options.localCleanup) || (mode === "lww" && (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))))) {
             result[`${count}Skipped`] += 1;
             continue;
           }

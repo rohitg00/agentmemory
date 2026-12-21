@@ -228,9 +228,10 @@ export class IndexPersistence {
   private logSuppressed = false;
   private pendingLogUnknown = false;
   private offlineHistory?: Promise<boolean>;
-  private readonly failedOfflineRemovals = new Set<string>();
+  private readonly failedOfflineRemovals = new Map<string, string | undefined>();
   private pendingReplay?: PendingVectorRow[];
   private pendingLogError: string | null = null;
+  private pendingPrune?: { through: number; error: string };
   private earlySaveQueued = false;
   private backfillQueue: Promise<void> = Promise.resolve();
   private recoveryError: string | null = null;
@@ -300,7 +301,7 @@ export class IndexPersistence {
       vectorCountShortfall: this.vectorCountShortfall,
       pendingLog: this.vector ? this.pendingLog.size : 0,
       pendingLogAcknowledged: this.vector ? this.acknowledgedLog.size : 0,
-      pendingLogError: this.pendingLogError,
+      pendingLogError: this.pendingLogError ?? this.pendingPrune?.error ?? null,
     };
   }
 
@@ -317,7 +318,27 @@ export class IndexPersistence {
     return pending.some((row) => isPendingVectorRow(row) && row.t !== 1 && row.c !== 1);
   }
 
-  removeWhileDisabled(id: string): void {
+  private async ownsOfflineVector(id: string, sessionId: string): Promise<boolean> {
+    // Replay applies journal updates on top of the checkpoint. Inspect the
+    // pending owner first, before a tombstone can overwrite the only add.
+    const pending = await this.kv.get<PendingVectorRow>(KV.vectorPendingLog, id);
+    if (pending) return isPendingVectorRow(pending) && pending.id === id && pending.t !== 1 && pending.s === sessionId;
+    const meta = await this.kv.get<VectorMeta>(KV.bm25Index, VECTOR_META_KEY);
+    if (meta?.v === 3 && Number.isInteger(meta.bucketCount) && meta.bucketCount >= 0) {
+      for (let bucket = 0; bucket < meta.bucketCount; bucket++) {
+        const row = await this.kv.get<PersistedVector>(vectorBucketScope(bucket), id);
+        if (row) return isPersistedVector(row) && row.id === id && row.s === sessionId;
+      }
+      return false;
+    }
+    const manifest = await this.kv.get<IndexShardManifest>(KV.bm25Index, LEGACY_VECTOR_MANIFEST_KEY);
+    const data = manifest ? await this.loadManifestData(manifest, "vector")
+      : await this.kv.get<string>(KV.bm25Index, LEGACY_VECTOR_KEY);
+    if (manifest && !data) throw new Error("Cannot verify legacy vector ownership");
+    return !!data && VectorIndex.deserialize(data).get(id)?.sessionId === sessionId;
+  }
+
+  removeWhileDisabled(id: string, sessionId?: string): void {
     if (this.vector) {
       // An unread or unreplayed journal may hide an older add for this ID.
       if (this.pendingLogUnknown || this.pendingReplay?.length) this.logChange(id, null);
@@ -327,11 +348,13 @@ export class IndexPersistence {
     // A tombstone replaces an uncheckpointed add under the same key.
     void this.enqueueLog(id, async () => {
       if (!await this.offlineHistory) return;
-      await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, id, { q: this.nextSeq(), id, t: 1 });
+      if (sessionId === undefined || await this.ownsOfflineVector(id, sessionId)) {
+        await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, id, { q: this.nextSeq(), id, t: 1 });
+      }
       this.failedOfflineRemovals.delete(id);
       if (!this.failedOfflineRemovals.size) this.pendingLogError = null;
     }).catch((err) => {
-      this.failedOfflineRemovals.add(id);
+      this.failedOfflineRemovals.set(id, sessionId);
       this.pendingLogError = errorMessage(err);
       this.logFailure(err);
     });
@@ -634,6 +657,17 @@ export class IndexPersistence {
     });
   }
 
+  private async pruneCheckpointedLog(coveredSeq: number): Promise<void> {
+    try {
+      await this.clearCoveredPendingLog(coveredSeq);
+      this.pendingPrune = undefined;
+    } catch (err) {
+      // A clean retry may only prune through the last successful checkpoint.
+      this.pendingPrune = { through: coveredSeq, error: errorMessage(err) };
+      this.logFailure(err);
+    }
+  }
+
   private async clearCoveredPendingLog(coveredSeq: number): Promise<void> {
     const clearSeq = this.pendingLog.get(PENDING_CLEAR_KEY);
     if (clearSeq !== undefined ? clearSeq <= coveredSeq : this.pendingLogUnknown) {
@@ -754,7 +788,7 @@ export class IndexPersistence {
       await this.flushPendingLog();
       // Retry each failed ID once per flush, including the final shutdown save.
       if (!this.failedOfflineRemovals.size) return;
-      for (const id of this.failedOfflineRemovals) this.removeWhileDisabled(id);
+      for (const [id, sessionId] of this.failedOfflineRemovals) this.removeWhileDisabled(id, sessionId);
       return this.flushPendingLog();
     }
     if (this.isRecoveryPaused()) {
@@ -765,7 +799,10 @@ export class IndexPersistence {
       }
       return this.flushPendingLog();
     }
-    if (!vector.pendingChanges && !this.needsRecoveryCheckpoint()) return;
+    if (!vector.pendingChanges && !this.needsRecoveryCheckpoint()) {
+      if (this.pendingPrune) await this.pruneCheckpointedLog(this.pendingPrune.through);
+      return;
+    }
     const hasVectorChanges = vector.pendingChanges > 0;
     const epoch = this.dirtyEpoch;
     this.markedDuringRunAt = null;
@@ -776,10 +813,7 @@ export class IndexPersistence {
     const coveredSeq = this.seq;
     try {
       await this.writeChanges(vector);
-      await this.clearCoveredPendingLog(coveredSeq).catch((err) => {
-        this.pendingLogError = errorMessage(err);
-        this.logFailure(err);
-      });
+      await this.pruneCheckpointedLog(coveredSeq);
       this.leg.lastSavedAt = new Date(this.now()).toISOString();
       this.leg.lastError = null;
       this.leg.lastErrorAt = null;
