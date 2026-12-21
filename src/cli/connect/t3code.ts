@@ -84,10 +84,12 @@ function lacksFallbacks(entry: unknown): boolean {
   return JSON.stringify(withFallbacks(env)) !== JSON.stringify(env);
 }
 
-// What starts the bridge stays, with the options the user gave npx, such as another registry: an
-// entry is only ours while its command works. The one change is the older bare `npx` on Windows,
-// which is started through `cmd` and keeps its options too.
-function relaunched(launch: Record<string, unknown>): Record<string, unknown> {
+// What starts the bridge. A plain run keeps it, with the options the user gave npx, such as
+// another registry; only the older bare `npx` on Windows is started through `cmd`, and keeps its
+// options too. An entry counts as ours by its command and package name, which does not prove
+// that it starts, so --force writes the standard launch.
+function relaunched(launch: Record<string, unknown>, force: boolean): Record<string, unknown> {
+  if (force) return RUN;
   if (!isLegacyMcpCommand(launch.command, launch.args)) return {};
   const throughCmd = RUN.args.slice(0, RUN.args.indexOf("npx") + 1);
   return { command: RUN.command, args: [...throughCmd, ...(launch.args as string[])] };
@@ -95,10 +97,10 @@ function relaunched(launch: Record<string, unknown>): Record<string, unknown> {
 
 // Our own entry, made to start: switched on, with the fallbacks it lacks. The address, the tools
 // filter and a key that T3 Code holds in its secret store are the user's, and stay.
-function refreshed(entry: Record<string, unknown>): Record<string, unknown> {
+function refreshed(entry: Record<string, unknown>, force: boolean): Record<string, unknown> {
   const run = (launch: Record<string, unknown>) => ({
     ...launch,
-    ...relaunched(launch),
+    ...relaunched(launch, force),
     ...("env" in launch && { env: withFallbacks(launch.env) }),
   });
   if (isRecord(entry.transport)) return { ...entry, enabled: true, transport: run(entry.transport) };
@@ -156,7 +158,7 @@ export const adapter: ConnectAdapter = {
         return {
           kind: "already-wired",
           mutatedPath: path,
-          next: "Switch agentmemory on in T3 Code under Settings → Tools, or run the command again with --force. Then start a new thread.",
+          next: "Switch agentmemory on in T3 Code under Settings → Tools, then start a new thread.",
         };
       }
       if (!stale) {
@@ -179,7 +181,7 @@ export const adapter: ConnectAdapter = {
       logBackup(backupPath);
     }
 
-    servers["agentmemory"] = ours && isRecord(entry) ? refreshed(entry) : { ...AGENTMEMORY_MCP_BLOCK };
+    servers["agentmemory"] = ours && isRecord(entry) ? refreshed(entry, opts.force) : { ...AGENTMEMORY_MCP_BLOCK };
     next["mcpServers"] = servers;
     // A running T3 Code saves this file too. What it saved since the read above would be lost
     // under the rename, so the file is written only when it still is what was read.

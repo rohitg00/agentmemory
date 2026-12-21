@@ -219,7 +219,7 @@ describe("connect: T3 Code", () => {
     expect((await adapter.install(RUN)).kind).toBe("already-wired");
   });
 
-  it("keeps the options the user gave npx, also on --force", async () => {
+  it("keeps the options the user gave npx on a plain run, and writes the standard launch on --force", async () => {
     const args = [...EXPECTED_MCP_ARGS.slice(0, -2), "--registry=https://npm.example.com", "-y", "@agentmemory/mcp"];
     write({ mcpServers: { agentmemory: { command: EXPECTED_MCP_COMMAND, args, env: { AGENTMEMORY_URL: "${AGENTMEMORY_URL}" } } } });
     const adapter = await load();
@@ -228,7 +228,24 @@ describe("connect: T3 Code", () => {
     expect(read().mcpServers.agentmemory).toEqual({ command: EXPECTED_MCP_COMMAND, args, env: { AGENTMEMORY_URL: "${AGENTMEMORY_URL:-}" } });
 
     expect((await adapter.install({ dryRun: false, force: true })).kind).toBe("installed");
-    expect(read().mcpServers.agentmemory.args).toEqual(args);
+    expect(read().mcpServers.agentmemory).toEqual({ command: EXPECTED_MCP_COMMAND, args: EXPECTED_MCP_ARGS, env: { AGENTMEMORY_URL: "${AGENTMEMORY_URL:-}" } });
+  });
+
+  it.each([
+    ["as a server's docs write it", (launch: object) => launch],
+    ["as T3 Code saved it", (launch: object) => ({ enabled: true, transport: { type: "stdio", ...launch, env: [] } })],
+  ])("repairs a launch that names the package but cannot start it, on --force (%s)", async (_, shape) => {
+    // On Windows this is `cmd @agentmemory/mcp`, which starts nothing.
+    const entry = shape({ command: EXPECTED_MCP_COMMAND, args: ["@agentmemory/mcp"] });
+    write({ mcpServers: { agentmemory: entry } });
+    const adapter = await load();
+
+    expect((await adapter.install(RUN)).kind).toBe("already-wired");
+    expect(read().mcpServers.agentmemory).toEqual(entry);
+
+    expect((await adapter.install({ dryRun: false, force: true })).kind).toBe("installed");
+    const after = read().mcpServers.agentmemory;
+    expect((after.transport ?? after).args).toEqual(EXPECTED_MCP_ARGS);
   });
 
   it.runIf(process.platform === "win32").each([
