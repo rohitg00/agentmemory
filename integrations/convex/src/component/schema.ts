@@ -23,6 +23,9 @@ export default defineSchema({
     payload: v.id("payloads"),
     // Size of the text in bytes. Bounds how much text one function reads.
     bytes: v.number(),
+    // The place in a list: the creation time, then the document ID. Two
+    // documents never share it, so an index on it reads a page exactly.
+    order: v.string(),
     session: v.optional(v.string()),
     requestId: v.optional(v.string()),
     replaces: v.optional(v.id("memories")),
@@ -39,8 +42,8 @@ export default defineSchema({
     error: v.optional(v.string()),
     savedAt: v.optional(v.number()),
   })
-    .index("by_scope_status", ["scope", "status"])
-    .index("by_scope_session_status", ["scope", "session", "status"])
+    .index("by_scope_status", ["scope", "status", "order"])
+    .index("by_scope_session_status", ["scope", "session", "status", "order"])
     .index("by_scope_request", ["scope", "requestId"])
     .index("by_scope_remote", ["scope", "remoteId", "status"])
     .index("by_replaces", ["replaces"]),

@@ -23,7 +23,7 @@ import {
   TOMBSTONE_MS,
   backoffMs,
 } from "./limits.js";
-import { nextPage } from "./paging.js";
+import { nextPage, orderKey } from "./paging.js";
 import { UNREADABLE, Unanswered, explain, gone, isRecord, retryable, workspace, type Reply } from "./provider.js";
 import { assertMessages, assertOptions, scopeArgs, scopeKey, target } from "./scope.js";
 import { vDeletionStatus, vDocument, vMessage, type Document } from "./validators.js";
@@ -64,41 +64,20 @@ async function find(ctx: QueryCtx, scope: string, documentId: string): Promise<M
   return doc && doc.scope === scope ? doc : null;
 }
 
-type Created = { before?: number; at?: number };
-
 // Lists, counts and sweeps read through one status. Documents that are being
 // deleted are then never read by a list or a count, however many wait.
-function byStatus(ctx: QueryCtx, scope: string, status: Memory["status"], session?: string, created: Created = {}) {
+// `before` is a list key: only documents that come after it are read.
+function byStatus(ctx: QueryCtx, scope: string, status: Memory["status"], session?: string, before?: string) {
   if (session === undefined) {
     return ctx.db.query("memories").withIndex("by_scope_status", (q) => {
       const rows = q.eq("scope", scope).eq("status", status);
-      if (created.at !== undefined) return rows.eq("_creationTime", created.at);
-      return created.before === undefined ? rows : rows.lt("_creationTime", created.before);
+      return before === undefined ? rows : rows.lt("order", before);
     });
   }
   return ctx.db.query("memories").withIndex("by_scope_session_status", (q) => {
     const rows = q.eq("scope", scope).eq("session", session).eq("status", status);
-    if (created.at !== undefined) return rows.eq("_creationTime", created.at);
-    return created.before === undefined ? rows : rows.lt("_creationTime", created.before);
+    return before === undefined ? rows : rows.lt("order", before);
   });
-}
-
-// The newest documents of one status. The index orders equal creation times
-// in its own way, so a full result takes the whole tie at its end. The page
-// can then order that tie by document ID.
-async function newest(
-  ctx: QueryCtx,
-  scope: string,
-  status: Memory["status"],
-  session: string | undefined,
-  before: number | undefined,
-  limit: number,
-): Promise<Memory[]> {
-  const rows = await byStatus(ctx, scope, status, session, { before }).order("desc").take(limit);
-  const edge = rows.at(-1)?._creationTime;
-  if (rows.length < limit || edge === undefined) return rows;
-  const tied = await byStatus(ctx, scope, status, session, { at: edge }).collect();
-  return [...rows.filter((row) => row._creationTime !== edge), ...tied];
 }
 
 function purgeOf(ctx: QueryCtx, scope: string) {
@@ -180,7 +159,11 @@ export const add = mutation({
       queued: 1,
       answered: 0,
       uncertain: false,
+      order: "",
     });
+    // The list key holds the creation time, which exists only after the insert.
+    const created = await ctx.db.get(documentId);
+    if (created) await ctx.db.patch(documentId, { order: orderKey(created._creationTime, documentId) });
     await schedule(ctx, documentId, 1);
     return { documentId, deduplicated: false };
   },
@@ -209,19 +192,15 @@ export const list = query({
     const { session, before } = args;
     const limit = Math.min(MAX_LIST_LIMIT, positive(args.limit ?? 50, "limit"));
     if (await purgeOf(ctx, scope)) return [];
-    // The newest documents overall are among the newest of each status. With
-    // a cursor, these are the older ones and those created in its instant.
-    const candidates = await Promise.all(
-      VISIBLE.map(async (status) => {
-        const older = await newest(ctx, scope, status, session, before?.createdAt, limit);
-        if (!before) return older;
-        const tied = await byStatus(ctx, scope, status, session, { at: before.createdAt }).collect();
-        return [...tied, ...older];
-      }),
+    // The newest documents overall are among the newest of each status, so
+    // one call reads `limit` small rows per status at most.
+    const after = before && orderKey(before.createdAt, before.documentId);
+    const newest = await Promise.all(
+      VISIBLE.map((status) => byStatus(ctx, scope, status, session, after).order("desc").take(limit)),
     );
     // Only the rows of the page have their text read, so one call stays far
     // below what a query may read.
-    const page = nextPage(candidates.flat(), before, limit, LIST_BYTES);
+    const page = nextPage(newest.flat(), limit, LIST_BYTES);
     return await Promise.all(page.map((row) => toDocument(ctx, row)));
   },
 });

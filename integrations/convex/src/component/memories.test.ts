@@ -5,6 +5,7 @@ import { fakeAgentMemory } from "../testing/fake.js";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { LIST_BYTES, MAX_FORGET_ATTEMPTS, MAX_SAVE_ATTEMPTS } from "./limits.js";
+import { orderKey } from "./paging.js";
 import schema from "./schema.js";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -892,6 +893,60 @@ describe("large namespaces", () => {
     expect(await t.query(api.memories.deletionStatus, { namespace })).toEqual({ state: "idle", pending: 0, failed: 0 });
     expect(server.stored(namespace)).toEqual([]);
     expect(await rows()).toEqual([]);
+  });
+
+  test("large documents created in the same instant are listed in bounded pages", async () => {
+    const { t } = setup({ transactionLimits: true });
+    // `add` cannot create two documents with one creation time, so the rows
+    // are written here, all with the same time in their list key.
+    const instant = 1_000;
+    const written: string[] = [];
+    for (let index = 0; index < total; index++) {
+      written.push(
+        await t.run(async (ctx) => {
+          const messages = large("Memory " + index);
+          const payload = await ctx.db.insert("payloads", { messages });
+          const id = await ctx.db.insert("memories", {
+            scope: "p:" + namespace,
+            namespace,
+            status: index % 3 === 0 ? "failed" : "saved",
+            payload,
+            bytes: JSON.stringify(messages).length,
+            attempts: 1,
+            queued: 1,
+            answered: 1,
+            uncertain: false,
+            order: "",
+          });
+          await ctx.db.patch(id, { order: orderKey(instant, id) });
+          return id as string;
+        }),
+      );
+    }
+
+    const pages: string[][] = [];
+    let before: { createdAt: number; documentId: string } | undefined;
+    for (;;) {
+      const page = await t.query(api.memories.list, { namespace, limit: 100, before });
+      if (page.length === 0) break;
+      expect(page.reduce((sum, doc) => sum + JSON.stringify(doc.messages).length, 0)).toBeLessThanOrEqual(LIST_BYTES);
+      pages.push(page.map((doc) => doc.documentId));
+      before = { createdAt: instant, documentId: page.at(-1)!.documentId };
+    }
+    expect(pages.map((page) => page.length)).toEqual([8, 8, 8, 8, 8]);
+    expect(pages.flat()).toEqual([...written].sort().reverse());
+
+    // A small limit inside the tie loses and repeats nothing either.
+    const small: string[] = [];
+    let last: string | undefined;
+    for (;;) {
+      const cursor = last === undefined ? undefined : { createdAt: instant, documentId: last };
+      const page: Array<{ documentId: string }> = await t.query(api.memories.list, { namespace, limit: 3, before: cursor });
+      if (page.length === 0) break;
+      small.push(...page.map((doc) => doc.documentId));
+      last = page.at(-1)!.documentId;
+    }
+    expect(small).toEqual([...written].sort().reverse());
   });
 
   test("failed deletes of large memories do not block the namespace's functions", async () => {
