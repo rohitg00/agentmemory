@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   SnapshotMeta,
+  PendingForget,
   Session,
   Memory,
   GraphNode,
@@ -201,11 +202,34 @@ export function registerSnapshotFunction(
         if (archive.graphNodes?.length || archive.graphEdges?.length) {
           // Check existing quarantine before overwriting any destination rows.
           // Recheck at publication because new forgets can start during restore.
-          await retryPendingForget(kv);
-          await withKeyedLock("graph:persist", () => filterGraphSources(
-            kv, [...(archive.graphNodes ?? [])], [...(archive.graphEdges ?? [])], undefined, undefined, [],
-            { allowEmpty: true, retryOnPending: true, plannedWrites: new Map(Object.entries(archive.observations ?? {})) },
-          ));
+          await withKeyedLock("graph:persist", async () => {
+            const plannedWrites = new Map(Object.entries(archive.observations ?? {}));
+            const journal = new Map<string, PendingForget>();
+            for (const intent of await collectAll<PendingForget>(kv, KV.pendingForget)) {
+              const { sessionId, ids, versions } = intent;
+              journal.set(sessionId, intent);
+              const rows = plannedWrites.get(sessionId);
+              if (!rows) continue;
+              // Only a complete, identical restore can defer cleanup. Match
+              // finishSelectiveForget's normalization of legacy ownerless rows.
+              const pending = new Set(ids);
+              const matched = new Set<string>();
+              const identical = rows.every(row => {
+                if (!pending.has(row.id)) return true;
+                const expected = versions?.[row.id];
+                const { sessionId: _owner, ...legacy } = row;
+                if (!expected || (expected !== observationVersion({ ...row, sessionId }) &&
+                    expected !== observationVersion(legacy))) return false;
+                matched.add(row.id);
+                return true;
+              });
+              if (!identical || matched.size !== pending.size) plannedWrites.delete(sessionId);
+            }
+            await filterGraphSources(
+              kv, [...(archive.graphNodes ?? [])], [...(archive.graphEdges ?? [])], undefined, undefined, [],
+              { allowEmpty: true, retryOnPending: true, plannedWrites, journal },
+            );
+          });
         }
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();

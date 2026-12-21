@@ -540,7 +540,7 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
       else retries.push(repaired);
     }
     // Rebuild canonical membership, adjacency and degrees through native ingestion.
-    if (repairs.length) await persistGraphRecords(kv, [], repairs, { localCleanup: true });
+    if (repairs.length) await persistGraphRecords(kv, [], repairs, { localCleanup: true, meshRepair: true });
     if (!retries.length) return 0;
     return (await persistGraphRecords(kv, [], retries, { mode: "lww" })).edgesWritten;
   });
