@@ -9,7 +9,7 @@ import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { removeSessionFromProjectIndex } from "../state/session-index.js";
-import { unindexObservationSession } from "../state/obs-index.js";
+import { readObservationSession, unindexObservationSession } from "../state/obs-index.js";
 import { memoryToObservation, observationEmbedText, sharesMemoryScope, writeSuccessor } from "../state/memory-utils.js";
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
@@ -18,7 +18,7 @@ import { forgetInSession } from "./session-title.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
-import { MEMORY_TYPES, TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
+import { forgetSelectionError, MEMORY_TYPES, TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
 
 // Slicing by UTF-16 code unit can cut an astral character (emoji, some CJK
 // extensions) mid surrogate pair, leaving a lone high surrogate that renders
@@ -265,11 +265,8 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       observationIds?: string[];
       memoryId?: string;
     }) => {
-      if (data.observationIds !== undefined && (!Array.isArray(data.observationIds)
-        || !data.observationIds.length || typeof data.sessionId !== "string" || !data.sessionId.trim()
-        || data.observationIds.some(id => typeof id !== "string" || !id.trim()))) {
-        return { success: false, deleted: 0, failed: 1, error: "Invalid selective deletion" };
-      }
+      const error = forgetSelectionError(data);
+      if (error) return { success: false, deleted: 0, failed: 1, error };
       type ObservationRef = { id?: string; imageData?: string; imageRef?: string; captureKey?: string };
       let deleted = 0;
       const deletedMemoryIds: string[] = [];
@@ -618,6 +615,19 @@ export async function finishSelectiveForget(
     await kv.set(KV.sessions, sessionId, { ...session, observationCount: kept.length });
   }
   if (removed.size) {
+    // A crash or a lost delete acknowledgement and failed readback can skip
+    // foreground cleanup. Only remove entries owned by this absent observation.
+    const index = getSearchIndex();
+    let repairedSearch = false;
+    for (const id of removed) {
+      if (live.has(id)) continue;
+      if (index.layerOf(id) === "observation" && index.sessionOf(id) === sessionId) {
+        index.remove(id);
+        vectorIndexRemove(id);
+        repairedSearch = true;
+      }
+    }
+    if (repairedSearch) await flushIndexSave();
     await detachForgottenSources(kv, removed, sessionId);
     if (!kept.length) {
       if (await kv.get(KV.summaries, sessionId)) {
@@ -629,6 +639,13 @@ export async function finishSelectiveForget(
       await kv.delete(KV.summaryRepairs, sessionId);
     } else if (session && await kv.get(KV.summaries, sessionId)) {
       await requestSummaryRefresh(kv, sessionId);
+    }
+    // Retry a missing or failed reverse-index cleanup last so its failure
+    // cannot strand graph evidence or a stale summary.
+    for (const id of removed) {
+      if (!live.has(id) && await readObservationSession(kv, id) === sessionId) {
+        await unindexObservationSession(kv, id);
+      }
     }
   }
   if (deferred.size) {

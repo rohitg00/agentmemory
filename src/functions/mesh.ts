@@ -1,7 +1,7 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import { stableStringify } from "../capture/event-id.js";
 import { filterGraphSources, retryPendingForget, setTemporalSuccessor, trimmedSourceEvidence, type MeshGraphFilter, type MeshVersion } from "./graph.js";
-import { isValidGraphRecord, persistGraphRecords, temporalStart } from "../state/graph-ingestion.js";
+import { isValidGraphRecord, newestFirst, persistGraphRecords, temporalStart } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
@@ -481,6 +481,20 @@ function meshBatch(): MeshGraphFilter & { predecessors: Map<string, { next: stri
 
 type MeshBatch = ReturnType<typeof meshBatch>;
 
+// Cleanup can bypass any number of deleted versions. Its generated end
+// uses the same effective start as extraction and as-of reads. Older peers
+// used creation time or a separate clock read after native extraction.
+function matchesSuccessor(previous: MeshVersion, target: MeshVersion) {
+  if (target.sourceNodeId !== previous.sourceNodeId || target.targetNodeId !== previous.targetNodeId ||
+      target.type !== previous.type) return false;
+  if (!(Date.parse(target.tcommit || target.createdAt) >= Date.parse(previous.tcommit || previous.createdAt))) return false;
+  const end = previous.tvalidEnd;
+  if (!previous.supersessionClosed || !end) return true;
+  if (end === temporalStart(target) || end === target.createdAt) return true;
+  return target.tcommit === target.createdAt && target.version === (previous.version || 1) + 1 &&
+    Date.parse(target.createdAt) <= Date.parse(end);
+}
+
 async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
   if (!batch.removedVersions.size || !batch.predecessors.size) return 0;
   return withKeyedLock("graph:persist", async () => {
@@ -526,16 +540,7 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
         // final stored hop exactly as we validate the filtered intermediates.
         const target: MeshVersion | undefined = live && !live.stale ? live : batch.removedVersions.get(successor);
         if (!target) break;
-        // Native extraction stamps creation and commit together, then closes
-        // the predecessor after index work. Its closure is a separate clock read.
-        const nativeNext = previous.tvalidEnd && target.tcommit === target.createdAt &&
-          target.version === (previous.version || 1) + 1 &&
-          Date.parse(target.createdAt) <= Date.parse(previous.tvalidEnd);
-        const ordered = Date.parse(target.tcommit || target.createdAt) >= Date.parse(previous.tcommit || previous.createdAt);
-        if (target.sourceNodeId !== previous.sourceNodeId || target.targetNodeId !== previous.targetNodeId ||
-            target.type !== previous.type || !ordered ||
-            (previous.supersessionClosed && previous.tvalidEnd &&
-              previous.tvalidEnd !== target.createdAt && !nativeNext)) {
+        if (!matchesSuccessor(previous, target)) {
           mismatch = true;
           break;
         }
@@ -547,12 +552,12 @@ async function reconcileMeshVersions(kv: StateKV, batch: MeshBatch) {
       // Normalize a replay only after confirming the original successor
       // was filtered out. LWW still checks every other field and source.
       const repaired = { ...candidate };
-      setTemporalSuccessor(repaired, successor, live && !live.stale ? temporalStart(live) : undefined);
+      setTemporalSuccessor(repaired, successor, live && !live.stale ? live : undefined);
       if (accepted) repairs.push(repaired);
       else retries.push(repaired);
     }
     // Rebuild canonical membership, adjacency and degrees through native ingestion.
-    if (repairs.length) await persistGraphRecords(kv, [], repairs, { localCleanup: true, meshRepair: true });
+    if (repairs.length) await persistGraphRecords(kv, [], repairs.sort(newestFirst), { localCleanup: true, meshRepair: true });
     if (!retries.length) return 0;
     return (await persistGraphRecords(kv, [], retries, { mode: "lww" })).edgesWritten;
   });

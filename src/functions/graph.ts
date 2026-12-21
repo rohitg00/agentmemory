@@ -1,5 +1,5 @@
 import { readObservationSession } from "../state/obs-index.js";
-import { persistGraphRecords, temporalStart } from "../state/graph-ingestion.js";
+import { newestFirst, persistGraphRecords, temporalStart } from "../state/graph-ingestion.js";
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, refreshRestorePin, resetGraphGeneration } from "../state/graph-generation.js";
@@ -1276,7 +1276,7 @@ async function isolatePendingTargets(kv: StateKV, pending: Set<string>, nodes: G
 }
 
 export type MeshVersion = Pick<GraphEdge, "createdAt" | "supersededBy" | "tvalidEnd" | "supersessionClosed"
-  | "sourceNodeId" | "targetNodeId" | "type" | "version" | "tcommit">;
+  | "sourceNodeId" | "targetNodeId" | "type" | "version" | "tcommit" | "tvalid">;
 
 export interface MeshGraphFilter {
   retry: boolean;
@@ -1310,6 +1310,9 @@ export async function filterGraphSources(
       const missing = new Set<string>();
       for (const id of intent.ids) {
         if (!await kv.get(KV.observations(sessionId), id)) missing.add(id);
+        // A live ID may already belong to a different observation version.
+        // Keep its old graph payload isolated until journal recovery checks it.
+        else failed.add(id);
       }
       if (missing.size) await cleanGraphSources(kv, missing, sessionId);
     };
@@ -1414,9 +1417,9 @@ export async function filterGraphSources(
         if (!("sourceNodeId" in row)) dropped.add(row.id);
         else if (mesh && sources.length && !live.length && !sources.some(id => pending?.has(id))) {
           const { createdAt, supersededBy, tvalidEnd, supersessionClosed } = row;
-          const { sourceNodeId, targetNodeId, type, version, tcommit } = row;
+          const { sourceNodeId, targetNodeId, type, version, tcommit, tvalid } = row;
           mesh.removedVersions.set(row.id, { createdAt, supersededBy, tvalidEnd, supersessionClosed,
-            sourceNodeId, targetNodeId, type, version, tcommit });
+            sourceNodeId, targetNodeId, type, version, tcommit, tvalid });
         }
         rows.splice(i, 1);
       } else if (live.length !== sources.length) {
@@ -1435,10 +1438,10 @@ export async function filterGraphSources(
   }
 }
 
-export function setTemporalSuccessor(edge: GraphEdge, id?: string, createdAt?: string) {
+export function setTemporalSuccessor(edge: GraphEdge, id?: string, successor?: GraphEdge) {
   if (id) {
     edge.supersededBy = id;
-    if (edge.supersessionClosed && createdAt) edge.tvalidEnd = createdAt;
+    if (edge.supersessionClosed && successor) edge.tvalidEnd = temporalStart(successor);
   } else {
     delete edge.supersededBy;
     edge.isLatest = true;
@@ -1486,16 +1489,15 @@ async function cleanGraphSources(state: StateKV, removed: Set<string>, sessionId
   // chain ends at a deleted row, keep history behind the latest survivor.
   const relation = (edge: GraphEdge) => JSON.stringify([edge.sourceNodeId, edge.targetNodeId, edge.type]);
   const survivors = new Map<string, GraphEdge>();
-  const commit = (edge: GraphEdge) => Date.parse(edge.tcommit || edge.createdAt);
   for (const edge of edges) {
     if (edge.stale || edge.isLatest === false || lostEdges.has(edge.id)) continue;
     const key = relation(edge);
     const current = survivors.get(key);
-    if (!current || commit(edge) > commit(current)) survivors.set(key, edge);
+    if (!current || newestFirst(edge, current) < 0) survivors.set(key, edge);
   }
   // A single forget can remove several adjacent versions. Bypass the whole
   // deleted run, keeping the original validity interval of surviving evidence.
-  const repairSuccessor = (edge: GraphEdge) => {
+  const survivingId = (edge: GraphEdge) => {
     const visited = new Set<string>();
     let id = edge.supersededBy;
     while (id && lostEdges.has(id)) {
@@ -1503,17 +1505,31 @@ async function cleanGraphSources(state: StateKV, removed: Set<string>, sessionId
       visited.add(id);
       id = versions.get(id)?.supersededBy;
     }
-    const survivor = survivors.get(relation(edge));
+    return id;
+  };
+  // If all current versions disappear together, pick a single predecessor
+  // before writing either store. Both must agree even on an interrupted retry.
+  const promotions = new Map<string, GraphEdge>();
+  for (const edge of edges) {
+    if (edge.stale || lostEdges.has(edge.id) || !edge.supersededBy || !lostEdges.has(edge.supersededBy)) continue;
+    const key = relation(edge);
+    if (survivors.has(key) || survivingId(edge)) continue;
+    const candidate = promotions.get(key);
+    if (!candidate || newestFirst(edge, candidate) < 0) promotions.set(key, edge);
+  }
+  const repairSuccessor = (edge: GraphEdge) => {
+    const id = survivingId(edge);
+    const key = relation(edge);
+    const survivor = survivors.get(key) ?? promotions.get(key);
     if (!id && survivor && survivor.id !== edge.id) {
       // An older competing row still blocks promotion, but cannot supply
       // a new validity end before the historical row's own start.
       const start = temporalStart(survivor);
       setTemporalSuccessor(edge, survivor.id,
-        Date.parse(start) > Date.parse(temporalStart(edge)) ? start : undefined);
+        Date.parse(start) > Date.parse(temporalStart(edge)) ? survivor : undefined);
       return;
     }
-    const next = id && versions.get(id);
-    setTemporalSuccessor(edge, id, next ? temporalStart(next) : undefined);
+    setTemporalSuccessor(edge, id, id ? versions.get(id) : undefined);
   };
   const trimmed = <T extends GraphNode | GraphEdge>(row: T): T => {
     const copy = { ...row };

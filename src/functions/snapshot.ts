@@ -218,6 +218,11 @@ export function registerSnapshotFunction(
           [...(archive.graphNodes ?? []), ...(archive.graphEdges ?? [])]);
         const hasGraph = !!(archive.graphNodes?.length || archive.graphEdges?.length);
         const plannedWrites = new Map(Object.entries(archive.observations ?? {}));
+        // Snapshot creation omits empty buckets. A session write still needs
+        // the same journal checks and live count as an explicit empty bucket.
+        for (const { id } of archive.sessions ?? []) {
+          if (!plannedWrites.has(id)) plannedWrites.set(id, []);
+        }
         if (hasGraph || plannedWrites.size) {
           // Check existing quarantine before overwriting any destination rows.
           // Recheck at publication because new forgets can start during restore.
@@ -242,8 +247,8 @@ export function registerSnapshotFunction(
           // A forget can queue during preview. Check every bucket again before
           // any restore writes, then keep the locks through observation writes.
           // Release them before retryPendingForget acquires observation locks.
-          const sessionKeys = [...plannedWrites.keys(), ...(archive.sessions ?? []).map(s => s.id)];
-          await withKeyedLocks(sessionKeys.map(id => `obs:${id}`), async () => {
+          const sessionKeys = [...plannedWrites.keys()].map(id => `obs:${id}`);
+          await withKeyedLocks(sessionKeys, async () => {
             for (const [sessionId, observations] of plannedWrites) {
               const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
               if (intent) checkPendingRows(intent, observations);
@@ -271,7 +276,7 @@ export function registerSnapshotFunction(
             }
             for (const [sessionId, observations] of plannedWrites) {
               const rows = observations.map(row => ({ ...row, sessionId }));
-              await finishSelectiveForget(state, sessionId, rows);
+              if (rows.length) await finishSelectiveForget(state, sessionId, rows);
               for (const observation of rows) {
                 await withKeyedLock("graph:persist", async () => {
                   await trackGraphRestore(kv, observation.id, sessionId, observationVersion(observation),
@@ -281,7 +286,7 @@ export function registerSnapshotFunction(
                 vectorIndexRemove(observation.id);
                 observationSessions.set(observation.id, sessionId);
               }
-              await finishSelectiveForget(state, sessionId);
+              if (rows.length) await finishSelectiveForget(state, sessionId);
               const session = await kv.get<Session>(KV.sessions, sessionId);
               if (session) {
                 const observationCount = (await collectAll(kv, KV.observations(sessionId))).length;

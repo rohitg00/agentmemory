@@ -482,7 +482,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const logsByTarget = new Map(importData.accessLogs?.map((log) => [log.memoryId, log]));
       type AccessReceipt = string | { pair: string; retained: string };
       const logFingerprint = (value: unknown) => fingerprintId("history", stableStringify(value));
-      const retainedHistory = new Map<string, AccessLogExport>();
+      // A memory owns its access key until retirement, even without a log.
+      const retainedHistory = new Map<string, AccessLogExport | null>();
       const deferredHistory = new Map<string, () => Promise<void>>();
       let journal: Awaited<ReturnType<typeof beginReplacementJournal>> | undefined;
       const restoreTarget = async (
@@ -531,8 +532,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             const previous = strategy === "skip" ? null : await kv.get(scope, id);
             const identical = previous != null && stableStringify(previous) === stableStringify(row);
             if (identical) await write();
-            const retained = observationSession && retainedHistory.get(id);
-            await kv.set(KV.config, key, retained ? { pair: receipt, retained: logFingerprint(retained) } : receipt);
+            const retained = observationSession ? retainedHistory.get(id) : undefined;
+            await kv.set(KV.config, key, retained !== undefined ? { pair: receipt, retained: logFingerprint(retained) } : receipt);
             if (!identical) await write();
           }
           // An incoming observation can share a log key with a local memory.
@@ -576,7 +577,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           return { success: false, error: error instanceof Error ? error.message : String(error) };
         }
       }
-      const indexObs: CompressedObservation[] = [];
+      const indexObs = new Map<string, { row: CompressedObservation; revision?: SearchIndexRevision }>();
       const indexMems = new Map<Memory, SearchIndexRevision>();
       const reconcileGraph = async (plannedWrites?: ReadonlyMap<string, CompressedObservation[]>) => {
         if (!journal) await retryPendingForget(kv);
@@ -663,9 +664,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const proceduralRows = await collectAll<{ id: string }>(kv, KV.procedural);
           const profiles = await kv.list<ProjectProfile>(KV.profiles);
           const accessLogs = await collectAll<AccessLogExport>(kv, KV.accessLog);
-          const memoryIds = new Set(replacedMemories.map(m => m.id));
+          for (const memory of replacedMemories) retainedHistory.set(memory.id, null);
           const otherLogs = accessLogs.filter(log => {
-            if (!memoryIds.has(log.memoryId)) return true;
+            if (!retainedHistory.has(log.memoryId)) return true;
             retainedHistory.set(log.memoryId, log);
             return false;
           });
@@ -765,7 +766,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             restoreTarget(KV.observations(sessionId), o, async () => {
               await indexObservationSession(kv, o.id, sessionId).catch(() => {});
               stats.observations++;
-              indexObs.push(o);
+              // The old memory owns both the access log and the search key
+              // until retirement. A failed publication must preserve both.
+              indexObs.get(o.id)?.revision?.release();
+              indexObs.set(o.id, { row: o,
+                revision: retainedHistory.has(o.id) ? undefined : getSearchIndex().watchRevision(o.id) });
             }, importData.observations[sessionId]![index], sessionId),
           );
           if (journal) {
@@ -809,9 +814,12 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               await kv.delete(KV.memories, m.id);
               getSearchIndex().remove(m.id);
               vectorIndexRemove(m.id);
+              // Start watching the transferred key while the session is locked.
+              const observation = indexObs.get(m.id);
+              if (observation) observation.revision = getSearchIndex().watchRevision(m.id);
               const replaceHistory = deferredHistory.get(m.id);
               if (replaceHistory) await withKeyedLock(`mem:access:${m.id}`, replaceHistory);
-              else if (retainedHistory.has(m.id)) await kv.delete(KV.accessLog, m.id);
+              else if (retainedHistory.get(m.id)) await kv.delete(KV.accessLog, m.id);
             }),
           );
           await flushIndexSave();
@@ -981,19 +989,24 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         journal?.close();
         // Keep slow embeddings behind all restore writes. runChunked settles
         // siblings before throwing, so these lists contain only committed rows.
-        if (indexObs.length || indexMems.size) {
+        if (indexObs.size || indexMems.size) {
           try {
             // A sync or deletion during the restore owns the newer search entry.
             const current: Memory[] = [];
             for (const [memory, revision] of indexMems) {
               if (revision.isCurrent()) current.push(memory);
             }
-            await indexRecords(indexObs, current);
+            const observations: CompressedObservation[] = [];
+            for (const { row, revision } of indexObs.values()) {
+              if (revision?.isCurrent()) observations.push(row);
+            }
+            await indexRecords(observations, current);
           } catch (err) {
             logger.warn("Import indexing failed; restart rebuild will recover", {
               error: err instanceof Error ? err.message : String(err),
             });
           } finally {
+            for (const { revision } of indexObs.values()) revision?.release();
             for (const revision of indexMems.values()) revision.release();
           }
         }
