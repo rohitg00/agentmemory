@@ -43,6 +43,7 @@ export function imageVersion(tags) {
 }
 
 export function surfaces(version, engine) {
+  const shim = read("packages/mcp/package.json");
   // A version used on npm or ClawHub cannot be used again, so publish only the files of the
   // release tag. The second command lists local changes and stops when there are any.
   const fromTag = (...commands) => [`git checkout v${version}`, "! git status --porcelain | grep .", ...commands].join(" && ");
@@ -65,6 +66,22 @@ export function surfaces(version, engine) {
         fix: fromTag(pack, `${test} ${file}`, `npm publish ${file} --access public --provenance=false`).replaceAll("<version>", version),
       };
     }),
+    {
+      name: "MCP Registry",
+      find: async () => {
+        const url = `https://registry.modelcontextprotocol.io/v0.1/servers/${encodeURIComponent(shim.mcpName)}/versions/latest`;
+        const { server, _meta } = await getJSON(url);
+        if (!server) return;
+        const official = _meta?.["io.modelcontextprotocol.registry/official"];
+        if (official?.status !== "active" || official.isLatest !== true) return "inactive or superseded";
+        if (server.name !== shim.mcpName) return "wrong server";
+        const matches = server.packages?.some(
+          (pkg) => pkg.registryType === "npm" && pkg.identifier === shim.name && pkg.version === server.version && pkg.transport?.type === "stdio",
+        );
+        return matches ? server.version : "package mismatch";
+      },
+      fix: "check the public listing and follow docs/mcp-registry.md after both npm packages are live",
+    },
     {
       name: "Docker Hub latest",
       find: async () => imageVersion((await getJSON(`${IMAGE}?page_size=10`)).results ?? []),
