@@ -174,6 +174,31 @@ describe("selective mem::forget", () => {
     expect(await kv.get(KV.graphNodes, "evicted")).toMatchObject({ sourceObservationIds: ["b"] });
   });
 
+  it("admits fresh graph work only after the prior durable ID has finished cleanup", async () => {
+    const { kv, sdk } = await fixture();
+    const { registerObserveFunction } = await import("../src/functions/observe.js");
+    registerObserveFunction(sdk as never, kv);
+    const id = "obs_pending123";
+    const capture = () => sdk.trigger("mem::observe", {
+      observationId: id, hookType: "post_tool_use", sessionId: "s", timestamp: createdAt,
+      data: { tool_name: "Bash", tool_input: { command: "echo fresh" } },
+    });
+    await persistGraphDelta(kv, [node("previous", id)], []);
+    await kv.set(KV.pendingForget, "s", { sessionId: "s", ids: [id] });
+    await expect(capture()).rejects.toThrow(/deletion still pending/);
+    await resumeSelectiveForget(kv);
+    expect(await kv.get(KV.graphNodes, "previous")).toBeNull();
+    await expect(capture()).resolves.toMatchObject({ observationId: id });
+    const work = beginGraphWork([(await kv.get<{ id: string }>(KV.observations("s"), id))!]);
+    try {
+      await resumeSelectiveForget(kv);
+      await persistGraphDelta(kv, [node("successor", id)], [], work);
+      expect(await kv.get(KV.graphNodes, "successor")).toMatchObject({ sourceObservationIds: [id] });
+    } finally {
+      work.finish();
+    }
+  });
+
   it("isolates old graph payloads when an observation ID was reused before recovery", async () => {
     const { kv } = await fixture();
     await persistGraphDelta(kv, [{ ...node("private", "a"), properties: { role: "old" } }], []);

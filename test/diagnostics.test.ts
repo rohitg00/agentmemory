@@ -459,6 +459,22 @@ describe("Diagnostics Functions", () => {
       expect(check!.fixable).toBe(false);
     });
 
+    it("uses the latest successful Mesh scope independently of the rollback cutoff", async () => {
+      const old = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      const recent = new Date().toISOString();
+      const peers = [
+        makePeer({ id: "push-only", syncCheckpoints: { push: old } }),
+        makePeer({ id: "partial", scopeCheckpoints: { push: {}, pull: { memories: old } } }),
+        makePeer({ id: "fresh", lastSyncAt: old, syncCheckpoints: { pull: old },
+          scopeCheckpoints: { push: { memories: recent, actions: old }, pull: { memories: old } } }),
+      ];
+      for (const peer of peers) await kv.set(KV.mesh, peer.id, peer);
+      const result = (await sdk.trigger("mem::diagnose", {
+        categories: ["mesh"],
+      })) as { checks: DiagnosticCheck[] };
+      expect(result.checks.map(c => c.name).sort()).toEqual(["stale-peer:partial", "stale-peer:push-only"]);
+    });
+
     it("error mesh peer produces warn", async () => {
       const peer = makePeer({ status: "error" });
       await kv.set(KV.mesh, peer.id, peer);

@@ -116,6 +116,20 @@ describe("vector recovery before the iii file store flush", () => {
     expect(index.captureVectors!.restore(index, obs, provider)).toBe(sessionId !== obs.sessionId);
   });
 
+  it("retains receipt ownership across restarts with a different embedding model", async () => {
+    const { obs, controller } = await firstCapture();
+    controller.stop();
+    vi.stubEnv("OPENAI_EMBEDDING_MODEL", "model-b");
+    const { kv, index } = boot();
+    expect(index.has(obs.id)).toBe(false);
+    for (const sessionId of ["other", obs.sessionId]) {
+      await kv.set(KV.pendingForget, sessionId, { sessionId, ids: [obs.id] });
+      await finishSelectiveForget(kv as never, sessionId);
+      expect(await kv.get(KV.pendingForget, sessionId)).toBeNull();
+      expect(receipts()).toHaveLength(sessionId === obs.sessionId ? 0 : 1);
+    }
+  });
+
   it("honors a pending tombstone even when the first vector checkpoint never landed", async () => {
     const { obs } = await firstCapture();
     const kv = { ...mockKV(), backend: "file" };
