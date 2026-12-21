@@ -306,17 +306,25 @@ const shared = new AgentMemory(components.agentmemory, { team: "atlas" });
 ```
 
 The component needs `read` to search, `write` to add and `forget` to remove or
-replace. A delete of a memory whose save got no answer also needs `write`: it
-sends the save again to learn the record's ID. Let such deletes finish before
-you take `write` away.
+replace. A principal with only `read` on the team, such as a dashboard, can
+then search what the app saved and cannot change it. Team records and the
+token's private records are separate scopes.
+
+A delete of a memory whose save got no answer also needs `write`: it sends the
+save again to learn the record's ID. Let such deletes finish before you take
+`write` away.
 
 A replacement saves the new text first and forgets the old text afterwards.
 If `forget` is missing at that moment, the new text is saved and the old text
 stays on the server, where other readers of the team still find it. This
 component keeps the old text out of its own recall and counts the open delete
-in `deletionStatus` until `retryDeletes` succeeds with the grant restored. A principal with only `read` on the team, such as a dashboard, can
-then search what the app saved and cannot change it. Team records and the
-token's private records are separate scopes.
+in `deletionStatus` until `retryDeletes` succeeds with the grant restored.
+
+The component replaces only its own documents, and it does not see what other
+clients do to their records on the server. If another client corrects a record
+that this component saved, a later `replaces` here adds a second correction,
+and both stay searchable until one of them is removed. Let one writer own the
+edits of a record.
 
 ## How it handles failure
 
@@ -324,10 +332,10 @@ token's private records are separate scopes.
 | --- | --- |
 | Timeout, network error, 408, 429 or 5xx on a save | Up to 5 attempts with backoff, each with the same event ID |
 | The server refuses a save (4xx) | `failed` at once, with a short error such as the status and the setting to check. Response bodies are never stored |
-| A setting is missing or the URL is not `https` | `failed` without sending anything. The token never crosses the network in clear text |
+| A setting is missing, or the URL is neither `https` nor `http` on a loopback address | `failed` without sending anything. The token crosses the network in clear text only to a loopback address |
 | The action that delivers a memory never starts, or is lost in flight | Each delivery is queued together with a check. About 4 minutes after the delivery was due, the check finds that no result was recorded and queues it again |
 | A success status without the server's own result, such as a proxy page or a cut answer | Not trusted. A save is asked again and the event ID returns the same record. A delete stays open. `search`, `window` and `check` report the unreadable answer |
-| `remove` while a save is in flight, or after its answer was lost | The save is sent once more to learn the record's ID, then the record is forgotten. Between those two requests the server holds the text, also when the first send never arrived, and other readers of a team can find it for that moment |
+| `remove` while a save is in flight, or after its answer was lost | The save is sent once more to learn the record's ID, then the record is forgotten. From the resend on the server holds the text, also when the first send never arrived, and other readers of a team can find it until the server confirms the delete. After failed attempts that takes a successful `retryDeletes` |
 | The server refuses a delete, or 8 attempts fail | The delete stays counted in `deletionStatus` until `retryDeletes` succeeds |
 | A 404 or a 200 from a proxy or a wrong URL during a delete | Not treated as deleted. Only the server's own answers end a delete: the confirmation with the record's ID, or "Record not found" |
 | A replacement fails, or is removed before it is saved | The earlier memory stays in place and stays searchable. Removing the replacement leaves the earlier memory alone. After a timeout the server can hold the new text as well, so recall can return both until you retry or remove the replacement |
