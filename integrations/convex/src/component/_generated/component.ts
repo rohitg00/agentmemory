@@ -95,7 +95,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          before?: number;
+          before?: { createdAt: number; documentId: string };
           limit?: number;
           namespace: string;
           session?: string;

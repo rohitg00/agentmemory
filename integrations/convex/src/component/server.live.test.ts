@@ -188,7 +188,11 @@ describe.skipIf(!url || !token)("against a real agentmemory server", () => {
 
     const page = await t.query(api.memories.list, { namespace, session: "large", limit: 2 });
     expect(page.map((doc) => doc.documentId)).toEqual([ids[2], ids[1]]);
-    const rest = await t.query(api.memories.list, { namespace, session: "large", before: page[1].createdAt });
+    const rest = await t.query(api.memories.list, {
+      namespace,
+      session: "large",
+      before: { createdAt: page[1].createdAt, documentId: page[1].documentId },
+    });
     expect(rest.map((doc) => doc.documentId)).toEqual([ids[0]]);
 
     for (const documentId of ids) await t.mutation(api.memories.remove, { namespace, documentId });

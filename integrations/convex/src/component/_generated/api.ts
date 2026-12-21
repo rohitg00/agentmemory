@@ -10,6 +10,7 @@
 
 import type * as limits from "../limits.js";
 import type * as memories from "../memories.js";
+import type * as paging from "../paging.js";
 import type * as provider from "../provider.js";
 import type * as recall from "../recall.js";
 import type * as scope from "../scope.js";
@@ -25,6 +26,7 @@ import { anyApi, componentsGeneric } from "convex/server";
 const fullApi: ApiFromModules<{
   limits: typeof limits;
   memories: typeof memories;
+  paging: typeof paging;
   provider: typeof provider;
   recall: typeof recall;
   scope: typeof scope;

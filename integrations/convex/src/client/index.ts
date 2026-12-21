@@ -148,15 +148,25 @@ export class AgentMemory {
   /**
    * Newest first, 50 by default and at most 100. One call returns about 4 MiB
    * of text at most, so it can hold fewer documents than the limit. For the
-   * next page, pass the `createdAt` of the last document as `before`. An empty
-   * list means there are no more.
+   * next page, pass the last document as `before`. An empty list means there
+   * are no more.
    */
   async list(
     ctx: QueryCtx,
-    args: { namespace: string; session?: string; limit?: number; before?: number },
+    args: {
+      namespace: string;
+      session?: string;
+      limit?: number;
+      before?: Pick<Document, "documentId" | "createdAt">;
+    },
   ): Promise<Document[]> {
-    const { namespace, ...options } = args;
-    return await ctx.runQuery(this.component.memories.list, { ...options, ...this.scope(namespace) });
+    const { namespace, before, ...options } = args;
+    return await ctx.runQuery(this.component.memories.list, {
+      ...options,
+      // A whole document is accepted here. Only its place in the list is sent.
+      ...(before && { before: { createdAt: before.createdAt, documentId: before.documentId } }),
+      ...this.scope(namespace),
+    });
   }
 
   /** Documents in the namespace, counted up to max (1,000 at most). */

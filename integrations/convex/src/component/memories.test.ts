@@ -570,9 +570,14 @@ describe("scopes", () => {
     expect(contents(await t.query(api.memories.list, { namespace, session: "a" }))).toEqual(["Third", "First"]);
     const [newest] = await t.query(api.memories.list, { namespace, limit: 1 });
     expect(contents([newest])).toEqual(["Third"]);
-    const older = await t.query(api.memories.list, { namespace, before: newest.createdAt });
+    const after = ({ createdAt, documentId }: { createdAt: number; documentId: string }) => ({ createdAt, documentId });
+    const older = await t.query(api.memories.list, { namespace, before: after(newest) });
     expect(contents(older)).toEqual(["Second", "First"]);
-    expect(await t.query(api.memories.list, { namespace, before: older[1].createdAt })).toEqual([]);
+    expect(await t.query(api.memories.list, { namespace, before: after(older[1]) })).toEqual([]);
+    // A page that is full in every status still pages through all documents.
+    const one = await t.query(api.memories.list, { namespace, limit: 1, before: after(newest) });
+    expect(contents(one)).toEqual(["Second"]);
+    expect(contents(await t.query(api.memories.list, { namespace, limit: 1, before: after(one[0]) }))).toEqual(["First"]);
   });
 
   test("list orders documents of every status together", async () => {
@@ -810,14 +815,14 @@ describe("large namespaces", () => {
     expect(await t.query(api.memories.count, { namespace })).toBe(total);
 
     const seen: string[] = [];
-    let before: number | undefined;
+    let before: { createdAt: number; documentId: string } | undefined;
     for (;;) {
       const page = await t.query(api.memories.list, { namespace, limit: 100, before });
       if (page.length === 0) break;
       const bytes = page.reduce((sum, doc) => sum + JSON.stringify(doc.messages).length, 0);
       expect(bytes).toBeLessThanOrEqual(LIST_BYTES);
       seen.push(...page.map((doc) => doc.messages[0].content));
-      before = page.at(-1)!.createdAt;
+      before = { createdAt: page.at(-1)!.createdAt, documentId: page.at(-1)!.documentId };
     }
     expect(seen).toEqual(Array.from({ length: total }, (_, index) => "Memory " + (total - 1 - index)));
 

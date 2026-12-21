@@ -176,7 +176,7 @@ returns `{ ok, status, message }` and names the setting to fix.
 | `add(ctx, { namespace, content, role?, timestamp?, session?, summary?, requestId?, replaces? })` | mutation | Queues one text. Returns `{ documentId, deduplicated }`. A repeated `requestId` returns the first document. `replaces` takes the ID of a saved document |
 | `add(ctx, { namespace, messages, session?, summary?, requestId?, replaces? })` | mutation | Queues a conversation as `{ role, content, timestamp? }` messages |
 | `get(ctx, { namespace, documentId })` | query | One document, or `null` if the namespace does not hold it |
-| `list(ctx, { namespace, session?, limit?, before? })` | query | Newest first, 50 by default, at most 100. `before` takes the `createdAt` of the last document for the next page |
+| `list(ctx, { namespace, session?, limit?, before? })` | query | Newest first, 50 by default, at most 100. `before` takes the last document of the previous page |
 | `count(ctx, { namespace, max? })` | query | Documents in the namespace, counted up to `max` (1,000 at most) |
 | `remove(ctx, { namespace, documentId })` | mutation | Hides the document now and forgets it on the server in the background |
 | `retry(ctx, { namespace, documentId })` | mutation | Sends a `failed` document again |
@@ -198,16 +198,16 @@ subject such as `auth0|6520f1` fits. A memory holds up to 512 messages and
 512 KiB.
 
 One `list` call returns about 4 MiB of text at most, so a page of long
-memories can hold fewer documents than `limit`. A page never ends between two
-documents created in the same instant. Page until the list is empty:
+memories can hold fewer documents than `limit`. Pass the last document of a
+page as `before` to get the next one, and page until the list is empty:
 
 ```ts
-let before: number | undefined;
+let before: Document | undefined;
 for (;;) {
   const page = await memory.list(ctx, { namespace, before });
   if (page.length === 0) break;
   // use the page
-  before = page[page.length - 1].createdAt;
+  before = page[page.length - 1];
 }
 ```
 
