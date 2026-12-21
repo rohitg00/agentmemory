@@ -18,7 +18,7 @@ import {
   type GraphObservationAuthorization,
 } from "../functions/graph-retrieval.js";
 import { extractEntitiesFromQuery } from "../functions/query-expansion.js";
-import { rerank, rerankTimeoutMs } from "./reranker.js";
+import { rerank, rerankSearchBudgetMs } from "./reranker.js";
 import { logger } from "../logger.js";
 
 const RRF_K = 60;
@@ -42,6 +42,8 @@ export interface HybridSearchRequest {
   graphSkipped?: boolean;
   graphSpentMs?: number;
   rerankDeadline?: number;
+  rerankDeadlineIsHard?: boolean;
+  authorizeExternalRerank?: (result: HybridSearchResult) => Promise<boolean>;
 }
 
 export class HybridSearch {
@@ -62,7 +64,16 @@ export class HybridSearch {
   }
 
   async search(query: string, limit = 20, targetLayer: SearchLayer = "all", authorizeGraph?: GraphObservationAuthorization, request?: HybridSearchRequest): Promise<HybridSearchResult[]> {
-    const rerankRequest = request ?? (this.rerankEnabled ? { rerankDeadline: Date.now() + rerankTimeoutMs() } : undefined);
+    const rerankRequest = request ?? (this.rerankEnabled ? { rerankDeadline: Date.now() + rerankSearchBudgetMs() } : undefined);
+    if (rerankRequest && this.rerankEnabled) rerankRequest.rerankDeadline ??= Date.now() + rerankSearchBudgetMs();
+    if (rerankRequest && authorizeGraph && !rerankRequest.authorizeExternalRerank) {
+      rerankRequest.authorizeExternalRerank = async (result) => {
+        const record = result.layer === "memory"
+          ? await this.kv.get<Memory>(KV.memories, result.observation.id)
+          : result.observation;
+        return Boolean(record && await authorizeGraph(record, result.sessionId, <T>(scope: string, id: string) => this.kv.get<T>(scope, id)));
+      };
+    }
     return this.tripleStreamSearch(query, limit, targetLayer, this.graphRetrieval.createQuery(authorizeGraph), undefined, true, rerankRequest);
   }
 
@@ -88,8 +99,16 @@ export class HybridSearch {
     const graphQuery = this.graphRetrieval.createQuery(authorizeGraph);
     const retrievalLimit = this.rerankEnabled ? Math.max(limit, 20) : limit;
     const rerankRequest = request ?? (this.rerankEnabled
-      ? { rerankDeadline: Date.now() + rerankTimeoutMs() }
+      ? { rerankDeadline: Date.now() + rerankSearchBudgetMs() }
       : {});
+    if (authorizeGraph && !rerankRequest.authorizeExternalRerank) {
+      rerankRequest.authorizeExternalRerank = async (result) => {
+        const record = result.layer === "memory"
+          ? await this.kv.get<Memory>(KV.memories, result.observation.id)
+          : result.observation;
+        return Boolean(record && await authorizeGraph(record, result.sessionId, <T>(scope: string, id: string) => this.kv.get<T>(scope, id)));
+      };
+    }
     const resultSets = await Promise.all(
       allQueries.map((q) => this.tripleStreamSearch(q, retrievalLimit, targetLayer, graphQuery, allEntities, false, rerankRequest)),
     );
@@ -351,8 +370,25 @@ export class HybridSearch {
   ): Promise<HybridSearchResult[]> {
     if (this.rerankEnabled && results.length > 1) {
       try {
-        if (request) request.rerankDeadline ??= Date.now() + rerankTimeoutMs();
-        return (await rerank(query, results, 20, request?.rerankDeadline)).slice(0, limit);
+        if (request && this.rerankEnabled) request.rerankDeadline ??= Date.now() + rerankSearchBudgetMs();
+        const authorize = request?.authorizeExternalRerank;
+        let externalAllowed = results;
+        if (authorize) {
+          const candidates = results.slice(0, 20);
+          const decisions = await Promise.all(candidates.map(async (result) =>
+            await authorize(result),
+          ));
+          externalAllowed = candidates.filter((_, index) => decisions[index]);
+        }
+        const ranked = await rerank(
+          query,
+          results,
+          20,
+          request?.rerankDeadline,
+          this.rerankEnabled,
+          externalAllowed,
+        );
+        return ranked.slice(0, limit);
       } catch {
         return results.slice(0, limit);
       }

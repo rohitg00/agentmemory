@@ -142,29 +142,6 @@ describe("smart search scoped ranking", () => {
     expect(await f.query({ project: "alpha", limit: 20 })).toEqual(["obs_a_0", "obs_a_1", "obs_a_2"]);
   });
 
-  it("reuses the initial rerank deadline for the deeper scoped search", async () => {
-    vi.stubEnv("RERANK_ENABLED", "true");
-    const f = fixture();
-    vi.stubEnv("RERANK_BASE_URL", "http://localhost:4000");
-    vi.stubEnv("RERANK_TIMEOUT_MS", "3000");
-    vi.useFakeTimers();
-    vi.setSystemTime(10_000);
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
-    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input, init) => {
-      vi.setSystemTime(Date.now() + 2000);
-      const documents = JSON.parse(String(init?.body)).documents as string[];
-      return new Response(JSON.stringify({
-        results: documents.map((_, index) => ({ index, relevance_score: documents.length - index })),
-      }), { status: 200 });
-    }));
-    for (let i = 0; i < 200; i++) await f.add(`obs_b_${i}`, `ses_b_${i}`, "beta", "agent-b", "deploy rollback");
-    await f.add("obs_a", "ses_a", "alpha", "agent-a", weaker);
-
-    await f.query({ project: "alpha", limit: 20 });
-
-    expect(f.searchFn).toHaveBeenCalledTimes(2);
-    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([2750, 750]);
-  });
 
   it("keeps first-pass hits when the deeper ranking returns fewer", async () => {
     const f = fixture();

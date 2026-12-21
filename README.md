@@ -1499,7 +1499,8 @@ EMBEDDING_PROVIDER=local
 # VECTOR_WEIGHT=0.6
 # RERANK_ENABLED=false
 # RERANK_BASE_URL=http://localhost:4000
-# RERANK_API_KEY=your-reranker-key  # optional; sent only over HTTPS or loopback HTTP
+# Optional rerank bearer credential. Leave commented out when unauthenticated.
+# RERANK_API_KEY="your-reranker-key"  # sent only over HTTPS or loopback HTTP
 # RERANK_MODEL=bge-reranker-v2-m3
 # RERANK_TIMEOUT_MS=30000  # max 170000 ms; invalid or higher values use default
 

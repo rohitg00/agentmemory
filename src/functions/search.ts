@@ -1034,6 +1034,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       agentId?: string
       callerAgentId?: string
       rerankDeadline?: number
+      rerankDeadlineIsHard?: boolean
     }) => {
       const idx = getSearchIndex()
 
@@ -1174,7 +1175,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       const hybridRequest: HybridSearchRequest = {
         accepts,
         ...(typeof data.rerankDeadline === "number" && Number.isFinite(data.rerankDeadline)
-          ? { rerankDeadline: data.rerankDeadline }
+          ? { rerankDeadline: data.rerankDeadline, rerankDeadlineIsHard: data.rerankDeadlineIsHard === true }
           : {}),
       }
       if (window > hybridLimit) hybridRequest.candidateWindow = window

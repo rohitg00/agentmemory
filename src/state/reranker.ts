@@ -6,12 +6,16 @@ import { isLoopbackUrl } from "../secret-store.js";
 const MODEL = "Xenova/ms-marco-MiniLM-L-6-v2";
 const MAX_TOKENS = 512;
 const LOAD_RETRY_MS = 60_000;
-const RERANK_RETURN_RESERVE_MS = 250;
+const RERANK_RETURN_RESERVE_MS = 10_000;
+const MAX_EXTERNAL_RESPONSE_BYTES = 256 * 1024;
+const EXTERNAL_RETRY_MS = 60_000;
 type ScorePair = (query: string, document: string) => Promise<number>;
 
 let scorer: ScorePair | null = null;
 let scorerLoading: Promise<ScorePair | null> | null = null;
 let retryAfter = 0;
+let externalRetryUrl = "";
+let externalRetryAfter = 0;
 
 type ExternalRerankItem = {
   index?: unknown;
@@ -19,10 +23,47 @@ type ExternalRerankItem = {
   score?: unknown;
 };
 
+async function readExternalRerankPayload(response: Response): Promise<unknown> {
+  const contentLength = response.headers.get("content-length");
+  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > MAX_EXTERNAL_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("External reranker response exceeds the byte limit");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("External reranker response has no body");
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > MAX_EXTERNAL_RESPONSE_BYTES - total) {
+        void reader.cancel();
+        throw new Error("External reranker response exceeds the byte limit");
+      }
+      total += value.byteLength;
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+}
+
+function recordExternalFailure(baseUrl: string): void {
+  externalRetryUrl = baseUrl;
+  externalRetryAfter = Date.now() + EXTERNAL_RETRY_MS;
+}
+
 async function rerankExternal(
   query: string,
   results: HybridSearchResult[],
-  topK: number,
   deadline?: number,
 ): Promise<HybridSearchResult[] | null> {
   const configuredBaseUrl = getEnvVar("RERANK_BASE_URL")?.trim();
@@ -49,8 +90,18 @@ async function rerankExternal(
   }
   const baseUrl = configuredBaseUrl.replace(/\/+$/, "");
 
+  if (externalRetryUrl !== baseUrl) {
+    externalRetryUrl = baseUrl;
+    externalRetryAfter = 0;
+  }
+  if (Date.now() < externalRetryAfter) return null;
+
   const configuredApiKey = getEnvVar("RERANK_API_KEY")?.trim();
-  let apiKey = parsedBaseUrl.protocol === "https:" || isLoopbackUrl(baseUrl) ? configuredApiKey : undefined;
+  if (configuredApiKey && parsedBaseUrl.protocol !== "https:" && !isLoopbackUrl(baseUrl)) {
+    logger.warn("External reranker configuration is invalid", { reason: "API keys require HTTPS except on loopback" });
+    return null;
+  }
+  let apiKey = configuredApiKey;
   if (parsedBaseUrl.protocol === "https:" && !apiKey) {
     const openaiBaseUrl = (getEnvVar("OPENAI_BASE_URL") || "https://api.openai.com")
       .trim()
@@ -64,8 +115,9 @@ async function rerankExternal(
     configuredTimeout <= 170_000
       ? configuredTimeout
       : 30_000;
-  const candidates = results.slice(0, topK);
-  const remaining = deadline === undefined ? timeout : Math.min(timeout, deadline - Date.now() - RERANK_RETURN_RESERVE_MS);
+  const candidates = results.slice(0, 20);
+  const deadlineReserve = deadline === undefined ? 0 : Math.min(RERANK_RETURN_RESERVE_MS, Math.max(0, deadline - Date.now() - timeout));
+  const remaining = deadline === undefined ? timeout : Math.min(timeout, deadline - Date.now() - deadlineReserve);
   if (remaining <= 0) return null;
 
   try {
@@ -86,28 +138,31 @@ async function rerankExternal(
       }),
       signal: AbortSignal.timeout(remaining),
     });
-    if (deadline !== undefined && Date.now() >= deadline - RERANK_RETURN_RESERVE_MS) {
+    if (deadline !== undefined && Date.now() >= deadline - deadlineReserve) {
       await response.body?.cancel().catch(() => {});
       return null;
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       logger.warn("External reranker request failed", { status: response.status });
+      if (response.status === 429 || response.status >= 500) recordExternalFailure(baseUrl);
       return null;
     }
 
-    const payload = (await response.json()) as { results?: unknown };
+    const payload = await readExternalRerankPayload(response) as { results?: unknown };
     const providerResults = payload?.results;
     const scores = new Map<number, number>();
     if (!Array.isArray(providerResults) || providerResults.length !== candidates.length) {
       logger.warn("External reranker returned invalid results", {
         resultCount: Array.isArray(providerResults) ? providerResults.length : 0,
       });
+      recordExternalFailure(baseUrl);
       return null;
     }
     for (const value of providerResults) {
       if (!value || typeof value !== "object" || Array.isArray(value)) {
         logger.warn("External reranker returned invalid results", { resultCount: providerResults.length });
+        recordExternalFailure(baseUrl);
         return null;
       }
       const item = value as ExternalRerankItem;
@@ -123,10 +178,13 @@ async function rerankExternal(
         !Number.isFinite(score)
       ) {
         logger.warn("External reranker returned invalid results", { resultCount: providerResults.length });
+        recordExternalFailure(baseUrl);
         return null;
       }
       scores.set(index, score);
     }
+    externalRetryAfter = 0;
+
     const reranked: HybridSearchResult[] = candidates
       .map((result, position) => ({ result, score: scores.get(position)!, position }))
       .sort((a, b) => b.score - a.score || a.position - b.position)
@@ -135,11 +193,12 @@ async function rerankExternal(
         rerankScore: score,
         rerankPosition: position + 1,
       }));
-    return reranked.concat(results.slice(candidates.length));
+    return reranked;
   } catch (error) {
     logger.warn("External reranker request failed", {
       error: error instanceof Error ? error.name : "Unknown error",
     });
+    recordExternalFailure(baseUrl);
     return null;
   }
 }
@@ -199,6 +258,10 @@ async function loadScorer(): Promise<ScorePair | null> {
   return scorerLoading;
 }
 
+export function rerankSearchBudgetMs(): number {
+  return rerankTimeoutMs() + RERANK_RETURN_RESERVE_MS;
+}
+
 export function rerankTimeoutMs(): number {
   const configuredTimeout = Number(getEnvVar("RERANK_TIMEOUT_MS"));
   return Number.isSafeInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 170_000
@@ -211,13 +274,19 @@ export async function rerank(
   results: HybridSearchResult[],
   topK = 20,
   deadline?: number,
+  allowExternalRerank = true,
+  externalCandidates = results,
 ): Promise<HybridSearchResult[]> {
   if (results.length <= 1 || !query.trim() || !Number.isSafeInteger(topK) || topK <= 1) return results;
 
-  const hasExternalEndpoint = Boolean(getEnvVar("RERANK_BASE_URL")?.trim());
-  const external = await rerankExternal(query, results, topK, deadline);
-  if (external) return external;
-  if (deadline !== undefined && hasExternalEndpoint) return results;
+  const remoteCandidates = results.slice(0, topK).filter((result) => externalCandidates.includes(result));
+  const external = allowExternalRerank && remoteCandidates.length > 1
+    ? await rerankExternal(query, remoteCandidates, deadline)
+    : null;
+  if (external) {
+    const reranked = new Map(remoteCandidates.map((result, index) => [result, external[index]!]));
+    return results.map((result) => reranked.get(result) ?? result);
+  }
 
   const scorePair = await loadScorer();
   if (!scorePair) return results;
@@ -233,11 +302,12 @@ export async function rerank(
     return results;
   }
   scores.sort((a, b) => b.score - a.score || a.position - b.position);
-  return scores.map<HybridSearchResult>(({ result, score }, i) => ({
+  const reranked = scores.map<HybridSearchResult>(({ result, score }, i) => ({
     ...result,
     rerankScore: score,
     rerankPosition: i + 1,
-  })).concat(results.slice(candidates.length));
+  }));
+  return reranked.concat(results.slice(candidates.length));
 }
 
 export function isRerankerAvailable(): boolean {

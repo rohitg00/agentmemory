@@ -7,13 +7,13 @@ To use a Cohere-compatible external endpoint instead, set:
 ```dotenv
 RERANK_ENABLED=true
 RERANK_BASE_URL=http://localhost:4000
-RERANK_API_KEY=                         # optional for unauthenticated endpoints
+# Optional for authenticated endpoints; leave commented out to omit
+# RERANK_API_KEY="your-reranker-key"
 RERANK_MODEL=bge-reranker-v2-m3        # default model
 RERANK_TIMEOUT_MS=30000                 # optional; default: 30 seconds, maximum: 170 seconds
-# For file-context enrichment, the hook bounds its whole enrich request to 1 second.
 ```
 
-The endpoint receives the query plus the first 20 candidate titles and narratives in `POST <RERANK_BASE_URL>/rerank`, with `model`, `query`, `documents`, and `top_n`; it must return Cohere-style `results` entries with `index` and `relevance_score` (a `score` field is also accepted). `RERANK_API_KEY` is sent as a bearer token over HTTPS and loopback HTTP; non-loopback HTTP requests omit the key to avoid transmitting credentials in plaintext. HTTP and HTTPS endpoints are supported. HTTP sends queries and candidate text in plaintext, so use it only on a trusted network; use HTTPS over untrusted networks. Authenticated non-loopback endpoints require HTTPS; HTTP requests to other hosts omit the bearer key. Configure a base URL without credentials, query or fragment; any API-version path prefix is preserved and `/rerank` is appended automatically. For security, `OPENAI_API_KEY` is reused only over HTTPS, and only when `RERANK_BASE_URL` matches `OPENAI_BASE_URL` (or the default OpenAI URL when that variable is unset).
+The endpoint receives at most 20 authorized candidates’ titles and narratives in `POST <RERANK_BASE_URL>/rerank`, with `model`, `query`, `documents`, and `top_n`; it must return Cohere-style `results` entries with `index` and `relevance_score` (a `score` field is also accepted). Responses are capped at 256 KiB before JSON parsing. `RERANK_API_KEY` is sent as a bearer token over HTTPS and loopback HTTP; non-loopback HTTP requests omit the key to avoid transmitting credentials in plaintext. HTTP and HTTPS endpoints are supported. HTTP sends queries and candidate text in plaintext, so use it only on a trusted network; use HTTPS over untrusted networks. Authenticated non-loopback endpoints require HTTPS; HTTP requests to other hosts omit the bearer key. Configure a base URL without credentials, query or fragment; any API-version path prefix is preserved and `/rerank` is appended automatically. For security, `OPENAI_API_KEY` is reused only over HTTPS, and only when `RERANK_BASE_URL` matches `OPENAI_BASE_URL` (or the default OpenAI URL when that variable is unset).
 
 The local cross-encoder uses the query and document as separate BERT segments. It limits each pair to 512 tokens using longest-first content truncation while preserving both segment separators. Long queries therefore retain document tokens. This is a token limit, not a character limit.
 
