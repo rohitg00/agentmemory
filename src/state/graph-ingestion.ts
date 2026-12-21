@@ -15,6 +15,8 @@ export interface GraphIngestionOptions {
   localExtraction?: boolean;
   /** Existing rows trimmed under graph:persist, including legacy lists longer than 32 IDs. */
   localCleanup?: boolean;
+  /** A Mesh replay must not reopen history over a different current relationship. */
+  meshRepair?: boolean;
   /** Mesh may reconcile accepted rows and exact replays of interrupted pulls. */
   acceptedEdges?: Map<string, GraphEdge>;
 }
@@ -108,6 +110,22 @@ export async function persistGraphRecords(
         const set = (scope: string, key: string, value: unknown) => {
           writes.set(JSON.stringify([scope, key]), { scope, key, value });
         };
+        // Read through staged writes so two repairs in one batch cannot both
+        // become current. Older indexes may only have the canonical pointer.
+        const hasOtherCurrentEdge = async (edge: GraphEdge) => {
+          const key = edgeKey(edge);
+          const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(KV.graphEdgeKey, key));
+          const ids = new Set(members?.ids);
+          const canonical = await get<string>(KV.graphEdgeKey, key);
+          if (canonical) ids.add(canonical);
+          for (const id of ids) {
+            if (id === edge.id) continue;
+            const other = await get<GraphEdge>(KV.graphEdges, id);
+            if (other && !other.stale && other.isLatest !== false && other.sourceNodeId === edge.sourceNodeId &&
+                other.targetNodeId === edge.targetNodeId && other.type === edge.type) return true;
+          }
+          return false;
+        };
         const candidates = new Map(next.topNodes.filter((n) => !n.stale).map((n) => [n.id, n]));
         const topEdges = new Map(next.topEdges.filter((e) => !e.stale).map((e) => [e.id, e]));
         const changedDegrees = new Map<string, number>();
@@ -155,6 +173,11 @@ export async function persistGraphRecords(
           const indexScope = item.edge ? KV.graphEdgeKey : KV.graphNameIndex;
           const keyFor = item.edge ? (r: GraphNode | GraphEdge) => edgeKey(r as GraphEdge) : (r: GraphNode | GraphEdge) => nodeKey(r as GraphNode);
           const old = await get<GraphNode | GraphEdge>(scope, incoming.id);
+          if (options.meshRepair && item.edge && (incoming as GraphEdge).isLatest === true &&
+              (old as GraphEdge | null)?.isLatest === false && await hasOtherCurrentEdge(incoming as GraphEdge)) {
+            result.edgesSkipped++;
+            continue;
+          }
           const oldTs = item.edge ? old?.createdAt : (old as GraphNode)?.updatedAt || old?.createdAt;
           const priorTime = mode === "lww" && old ? Date.parse(oldTs ?? "") : NaN;
           if ((mode === "skip" && old) || (mode === "lww" && old &&
