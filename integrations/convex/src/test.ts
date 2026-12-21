@@ -4,7 +4,7 @@ import { componentsGeneric, type GenericSchema, type SchemaDefinition } from "co
 import type { ComponentApi } from "./component/_generated/component.js";
 import schema from "./component/schema.js";
 
-export { fakeAgentMemory, type FakeFailure, type FakeRequest } from "./testing/fake.js";
+export { fakeAgentMemory, type FakeFailure, type FakeOptions, type FakeRequest } from "./testing/fake.js";
 
 const modules = import.meta.glob("./component/**/*.ts");
 

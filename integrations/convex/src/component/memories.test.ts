@@ -12,9 +12,9 @@ const modules = import.meta.glob("./**/*.ts");
 const namespace = "user_1";
 const note = (content: string) => [{ role: "user", content }];
 
-function setup(options: { transactionLimits?: boolean } = {}) {
+function setup({ principals, ...options }: { transactionLimits?: boolean; principals?: Record<string, string> } = {}) {
   vi.useFakeTimers();
-  const server = fakeAgentMemory();
+  const server = fakeAgentMemory({ principals });
   vi.stubGlobal("fetch", server.fetch);
   vi.stubEnv("AGENTMEMORY_URL", server.url);
   vi.stubEnv("AGENTMEMORY_WORKSPACE_TOKEN", server.token);
@@ -898,6 +898,59 @@ describe("recall", () => {
     // One passage per session. The removed passage stood for Monday in the
     // first answer, and no other Monday passage matches without it.
     expect(await found({ groupBy: "session" })).toEqual(["Standup is cancelled"]);
+  });
+
+  test("grouped recall keeps two authors with the same session name apart", async () => {
+    const bob = "bob-workspace-token-0123456789abcdef0123";
+    const { t, server, settle } = setup({ principals: { [bob]: "bob" } });
+    const team = "atlas";
+    const add = (session: string, content: string) =>
+      t.mutation(api.memories.add, { namespace, team, session, messages: note(content) });
+    const gone = await add("standup", "Review of the standup");
+    const mine = await add("review", "Review of the launch plan");
+    await settle();
+    // Another member of the team uses the same session name.
+    await server.fetch(server.url + "/agentmemory/workspace", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + bob },
+      body: JSON.stringify({ op: "save", project: namespace, team, session: "review", messages: note("Review notes from Bob") }),
+    });
+    server.failNext(403);
+    await t.mutation(api.memories.remove, { namespace, team, documentId: gone.documentId });
+    await settle();
+
+    // The removed passage ranks first, so the search is asked again.
+    const { results } = await t.action(api.recall.search, { namespace, team, query: "review", groupBy: "session" });
+    expect(results.map((row) => [row.author, row.content, row.documentId])).toEqual([
+      ["convex-app", "Review of the launch plan", mine.documentId],
+      ["bob", "Review notes from Bob", null],
+    ]);
+  });
+
+  test("a grouped refill ranks by the last answer", async () => {
+    const { t, server, settle } = setup();
+    const add = (session: string, content: string) =>
+      t.mutation(api.memories.add, { namespace, session, messages: note(content) });
+    const first = await add("one", "alpha beta gamma one");
+    const second = await add("two", "alpha beta gamma two");
+    await add("three", "alpha beta");
+    await add("four", "alpha");
+    await settle();
+    server.failNext(403, 403);
+    await t.mutation(api.memories.remove, { namespace, documentId: first.documentId });
+    await t.mutation(api.memories.remove, { namespace, documentId: second.documentId });
+    await settle();
+
+    // The first answer holds the two removed conversations and "alpha beta"
+    // in third place. The second answer ranks "alpha beta" first.
+    const { results } = await t.action(api.recall.search, {
+      namespace,
+      query: "alpha beta gamma",
+      groupBy: "session",
+      limit: 3,
+      expand: false,
+    });
+    expect(results.map((row) => row.content)).toEqual(["alpha beta", "alpha"]);
   });
 
   test("a search is asked again a few times at most", async () => {

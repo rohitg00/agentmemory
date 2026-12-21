@@ -101,15 +101,22 @@ async function localize<T extends { sourceId: string }>(
 }
 
 // The page a caller asked for, out of passages from several answers: the
-// highest scores first, one passage per session when grouped.
-function page<T extends { session: string; score: number }>(rows: T[], limit: number, grouped: boolean): T[] {
-  const sessions = new Set<string>();
+// highest scores first, one passage per conversation when grouped. Like the
+// server, a conversation is the session of one author: two authors of a team
+// can use the same session name.
+function page<T extends { author: string; session: string; score: number }>(
+  rows: T[],
+  limit: number,
+  grouped: boolean,
+): T[] {
+  const conversations = new Set<string>();
   return [...rows]
     .sort((a, b) => b.score - a.score)
     .filter((row) => {
       if (!grouped) return true;
-      if (sessions.has(row.session)) return false;
-      sessions.add(row.session);
+      const conversation = JSON.stringify([row.author, row.session]);
+      if (conversations.has(conversation)) return false;
+      conversations.add(conversation);
       return true;
     })
     .slice(0, limit);
@@ -167,7 +174,9 @@ export const search = action({
       const done = next.length === exclude.length || round === REFILL_ROUNDS || next.length > MAX_EXCLUDE;
       // The usual case: nothing was dropped from the first answer.
       if (done && round === 0) return { results, indexedSessions: answer.indexedSessions };
-      for (const row of passages) if (kept.has(row.id) && !visible.has(row.id)) visible.set(row.id, row);
+      // A later answer scores a passage against the passages it ranks, so its
+      // score replaces the earlier one.
+      for (const row of passages) if (kept.has(row.id)) visible.set(row.id, row);
       if (done) {
         const chosen = page([...visible.values()], args.limit ?? DEFAULT_SEARCH_LIMIT, args.groupBy === "session");
         // An earlier answer was checked a moment ago. A memory removed since

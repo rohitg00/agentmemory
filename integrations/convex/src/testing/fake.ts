@@ -9,6 +9,7 @@ type Message = { role: string; content: string; timestamp?: number };
 type Stored = {
   id: string;
   scope: string;
+  author: string;
   session: string;
   fingerprint: string;
   messages: Message[];
@@ -23,15 +24,27 @@ export type FakeRequest = { op: string; project: string; team?: string } & Recor
 // lets the server handle the request and loses its answer on the way back.
 export type FakeFailure = number | "network" | "unreadable";
 
-export function fakeAgentMemory(options: { token?: string; author?: string } = {}) {
+export type FakeOptions = {
+  token?: string;
+  author?: string;
+  // More principals of the same server, as token to author. They share the
+  // team scopes with the first one and have private scopes of their own.
+  principals?: Record<string, string>;
+};
+
+export function fakeAgentMemory(options: FakeOptions = {}) {
   const token = options.token ?? "test-workspace-token-0123456789abcdef";
   const author = options.author ?? "convex-app";
+  const authors = new Map([[token, author], ...Object.entries(options.principals ?? {})]);
   const records = new Map<string, Stored>();
   const requests: FakeRequest[] = [];
   const failures: FakeFailure[] = [];
   let created = 0;
 
-  const scopeOf = (request: FakeRequest) => JSON.stringify([request.team ?? null, request.project]);
+  const scopeOf = (request: { project: string; team?: string }, writer: string) =>
+    JSON.stringify(request.team === undefined ? [null, request.project, writer] : [request.team, request.project]);
+  // Like the server: a conversation is the session of one author.
+  const conversation = (row: { author: string; session: string }) => JSON.stringify([row.author, row.session]);
   const key = (scope: string, id: string) => scope + "\n" + id;
   const reply = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -45,7 +58,7 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
       id: [row.id, index, 0].join("."),
       sourceId: row.id,
       session: row.session,
-      author,
+      author: row.author,
       role: message.role,
       message: index,
       start: 0,
@@ -56,10 +69,12 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
     }));
   }
 
-  function save(request: FakeRequest, scope: string) {
+  function save(request: FakeRequest, scope: string, writer: string) {
     const messages = request.messages as Message[];
     const eventId = request.eventId as string | undefined;
-    const id = eventId === undefined ? "note_" + ++created : "evt_" + eventId;
+    // The server derives the ID from the author as well.
+    const event = writer === author ? eventId : writer + ":" + eventId;
+    const id = eventId === undefined ? "note_" + ++created : "evt_" + event;
     const session = (request.session as string | undefined) ?? id;
     const summary = request.summary as string | undefined;
     const fingerprint = JSON.stringify([session, messages, summary]);
@@ -70,7 +85,7 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
         ? reply(200, { id, replay: true })
         : reply(409, { error: "Event conflicts with an earlier write" });
     }
-    records.set(key(scope, id), { id, scope, session, fingerprint, messages, summary, forgotten: false });
+    records.set(key(scope, id), { id, scope, author: writer, session, fingerprint, messages, summary, forgotten: false });
     return reply(201, { id, replay: false });
   }
 
@@ -101,7 +116,7 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
     // neighbors either.
     if (request.expand !== false) {
       for (const seed of [...found.values()]) {
-        const timeline = candidates.filter((row) => row.session === seed.session);
+        const timeline = candidates.filter((row) => conversation(row) === conversation(seed));
         const at = timeline.findIndex((row) => row.id === seed.id);
         for (const neighbor of [timeline[at - 1], timeline[at + 1]]) {
           if (neighbor && !found.has(neighbor.id)) {
@@ -110,16 +125,22 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
         }
       }
     }
+    const grouped = request.groupBy === "session";
     const hits = [...found.values()]
       .sort((a, b) => b.score - a.score)
       .filter((row) => {
-        if (request.groupBy !== "session") return true;
-        if (sessions.has(row.session)) return false;
-        sessions.add(row.session);
+        if (!grouped) return true;
+        if (sessions.has(conversation(row))) return false;
+        sessions.add(conversation(row));
         return true;
-      })
-      .slice(0, (request.limit as number | undefined) ?? 10);
-    return reply(200, { indexedSessions: new Set(current(scope).map((row) => row.session)).size, results: hits });
+      });
+    // Like the server: the score of a grouped result comes from its place in
+    // this answer, so it changes when another answer ranks other passages.
+    if (grouped && hits.length > 1) for (const [rank, hit] of hits.entries()) hit.score = 1 / (61 + rank);
+    return reply(200, {
+      indexedSessions: new Set(current(scope).map(conversation)).size,
+      results: hits.slice(0, (request.limit as number | undefined) ?? 10),
+    });
   }
 
   function get(request: FakeRequest, scope: string) {
@@ -128,7 +149,7 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
     const window = request.window as { message: number; start?: number; before?: number; after?: number } | undefined;
     if (!window) return reply(200, { record: row });
     const timeline = current(scope)
-      .filter((other) => other.session === row.session)
+      .filter((other) => conversation(other) === conversation(row))
       .flatMap(passages);
     const anchor = [row.id, window.message, window.start ?? 0].join(".");
     const at = timeline.findIndex((entry) => entry.id === anchor);
@@ -149,11 +170,12 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
   }
 
   function handle(request: FakeRequest, authorization: string | null): Response {
-    if (authorization !== "Bearer " + token) return reply(401, { error: "Unauthorized" });
-    const scope = scopeOf(request);
+    const writer = authorization?.startsWith("Bearer ") ? authors.get(authorization.slice(7)) : undefined;
+    if (writer === undefined) return reply(401, { error: "Unauthorized" });
+    const scope = scopeOf(request, writer);
     switch (request.op) {
       case "save":
-        return save(request, scope);
+        return save(request, scope, writer);
       case "search":
         return search(request, scope);
       case "get":
@@ -189,7 +211,7 @@ export function fakeAgentMemory(options: { token?: string; author?: string } = {
     failNext: (...next: FakeFailure[]) => void failures.push(...next),
     // What a search of the scope can return.
     stored: (project: string, team?: string) =>
-      current(JSON.stringify([team ?? null, project])).map(({ id, session, messages, summary }) => ({
+      current(scopeOf({ project, team }, author)).map(({ id, session, messages, summary }) => ({
         id,
         session,
         messages,

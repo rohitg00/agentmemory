@@ -421,7 +421,9 @@ vi.stubEnv("AGENTMEMORY_WORKSPACE_TOKEN", server.token);
 forget. Search is a plain word match that follows `limit`, `session`, `from`,
 `until`, `exclude`, `groupBy` and `expand`: a match also brings the passages
 next to it in its session. It ignores `ranking`.
-`server.failNext(503, "network")` makes the next requests fail, and
+`fakeAgentMemory({ principals: { [token]: "bob" } })` adds members of a team
+who write with a token of their own. `server.failNext(503, "network")` makes
+the next requests fail, and
 `server.requests` lists what was sent. `"unreadable"` lets the server handle a
 request and loses its answer. Use fake timers and
 `t.finishAllScheduledFunctions(vi.runAllTimers)` to run the background sends.
