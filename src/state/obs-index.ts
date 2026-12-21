@@ -5,6 +5,14 @@ import type { PendingForget } from "../types.js";
 
 const OBS_INDEX_SHARDS = 64;
 
+// Replacement stages observations before retiring the memories that still
+// own their access keys. Read owners AFTER loading candidate observations,
+// including when a failed publication has left both rows on disk.
+export async function memoryAccessOwners(kv: StateKV): Promise<Set<string>> {
+  if (typeof kv.listKeys === "function") return new Set(await kv.listKeys(KV.memories));
+  return new Set((await collectAll<{ id: string }>(kv, KV.memories)).map(row => row.id));
+}
+
 function shardFor(obsId: string): number {
   let hash = 5381;
   for (let i = 0; i < obsId.length; i++) {
