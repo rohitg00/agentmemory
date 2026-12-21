@@ -8,6 +8,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerRememberFunction } from "../src/functions/remember.js";
+import { normalizeObservationSource } from "../src/functions/observation-source.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { nameSession } from "../src/functions/session-title.js";
 import { parseJsonlText } from "../src/replay/jsonl-parser.js";
@@ -360,6 +361,32 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     expect(await kv.get(scope, id)).toMatchObject({ narrative: "original" });
     expect(await kv.list(scope)).toHaveLength(2);
     expect(await kv.get(KV.sessions, sessionId)).toMatchObject({ observationCount: 2 });
+  });
+
+  it("matches budget-shortened legacy sources by retained content and original size", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const sessionId = "budget";
+    const scope = KV.observations(sessionId);
+    const path = join(tmpRoot, "budget.jsonl");
+    const load = (content: string) => {
+      writeFileSync(path, JSON.stringify({ type: "user", sessionId, message: { role: "user", content } }));
+      return sdk.trigger("mem::replay::import-jsonl", { path });
+    };
+    const original = "a".repeat(1500);
+    await load(original);
+    const [row] = await kv.list<{ id: string; source: unknown }>(scope);
+    const id = fingerprintId("obs", "budget:0:0");
+    const source = normalizeObservationSource(row.source, 900);
+    expect(source?.truncated).toBe(true);
+    await kv.delete(scope, row.id);
+    await kv.set(scope, id, { ...row, id, source });
+    expect(await load(original.slice(0, 500) + "b" + original.slice(501))).toMatchObject({ observations: 1 });
+    expect(await load(original + "x")).toMatchObject({ observations: 1 });
+    expect(await load(original)).toMatchObject({ observations: 0 });
+    expect(await kv.list(scope)).toHaveLength(3);
+    expect(await kv.get(KV.sessions, sessionId)).toMatchObject({ observationCount: 3 });
   });
 
   it("reuses a pre-upgrade positional ID only in its existing session", async () => {
