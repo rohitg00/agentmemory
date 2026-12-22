@@ -337,17 +337,6 @@ export function registerObserveFunction(
             payload: { deltaBytes: bytesWritten },
             action: TriggerAction.Void(),
           });
-          if (process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
-            sdk.trigger({
-              function_id: "mem::vision-embed",
-              payload: {
-                imageRef: filePath,
-                sessionId: payload.sessionId,
-                observationId: obsId,
-              },
-              action: TriggerAction.Void(),
-            });
-          }
         }
 
         const finalizeIdleMs = getFinalizeIdleMs();
@@ -396,6 +385,18 @@ export function registerObserveFunction(
             }
           }
           throw error;
+        }
+        // The embedding names only a capture that is stored.
+        if (raw.imageData && process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
+          sdk.trigger({
+            function_id: "mem::vision-embed",
+            payload: {
+              imageRef: raw.imageData,
+              sessionId: payload.sessionId,
+              observationId: obsId,
+            },
+            action: TriggerAction.Void(),
+          });
         }
 
         let evictedCount = 0;

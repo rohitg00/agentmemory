@@ -1,12 +1,22 @@
 import type { IIIClient } from "iii-sdk";
-import type { EmbeddingProvider } from "../types.js";
+import type { CompressedObservation, EmbeddingProvider } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit } from "./audit.js";
-import { getImageRefCount, imageOwners, withImageOwner, type StoredEmbedding } from "./image-refs.js";
+import { getImageRefCount, imageOwners, imageRefsOf, withImageOwner, type ImageOwner, type StoredEmbedding } from "./image-refs.js";
 import { logger } from "../logger.js";
+
+// A capture can be forgotten while the model runs, and must not come back into the search.
+// Without an observation ID, forgetting could not take the capture off the list.
+async function storedCapture(kv: StateKV, imageRef: string, { sessionId, observationId }: ImageOwner): Promise<ImageOwner> {
+  if (!sessionId) return { observationId };
+  const scope = KV.observations(sessionId);
+  if (observationId) return await kv.get(scope, observationId) ? { sessionId, observationId } : {};
+  const rows = await kv.list<CompressedObservation>(scope);
+  return { sessionId, observationId: rows.filter((row) => imageRefsOf(row).has(imageRef)).at(-1)?.id };
+}
 
 export function registerVisionSearchFunctions(
   sdk: IIIClient,
@@ -39,13 +49,14 @@ export function registerVisionSearchFunctions(
           // The last capture can have been forgotten while the model ran.
           if (await getImageRefCount(kv, data.imageRef) < 1) return null;
           const previous = await kv.get<StoredEmbedding>(KV.imageEmbeddings, data.imageRef);
+          const capture = await storedCapture(kv, data.imageRef, data);
           return kv.set<StoredEmbedding>(KV.imageEmbeddings, data.imageRef, {
             imageRef: data.imageRef,
             vector: Array.from(vec),
             modelName: imageProvider.name,
             dimensions: imageProvider.dimensions,
             updatedAt: new Date().toISOString(),
-            owners: withImageOwner(previous ? imageOwners(previous) : [], data),
+            owners: withImageOwner(previous ? imageOwners(previous) : [], capture),
           });
         });
         if (!stored) return { success: false, error: "imageRef not registered in mem:image-refs" };

@@ -6,7 +6,7 @@ import { deleteImage, isManagedImagePath, touchImage } from "../utils/image-stor
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
 
-interface ImageOwner {
+export interface ImageOwner {
   sessionId?: string;
   observationId?: string;
 }

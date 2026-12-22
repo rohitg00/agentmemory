@@ -177,12 +177,19 @@ describe("vision-search", () => {
     const found = async (sessionId?: string) =>
       ((await visionSearch({ queryText: "login", sessionId })) as { results: Array<{ sessionId?: string; observationId?: string }> })
         .results.map((row) => row.observationId);
-    const forget = (id: string) => decrementImageRef(kv as never, { trigger: vi.fn() } as never, LOGIN_REF, id);
+    const forget = async (sessionId: string, id: string) => {
+      await kv.delete(KV.observations(sessionId), id);
+      await decrementImageRef(kv as never, { trigger: vi.fn() } as never, LOGIN_REF, id);
+    };
+    const capture = async (sessionId: string, observationId: string) => {
+      await kv.set(KV.observations(sessionId), observationId, { id: observationId, sessionId, imageRef: LOGIN_REF });
+      await visionEmbed({ imageRef: LOGIN_REF, sessionId, observationId });
+    };
 
     beforeEach(async () => {
       await kv.set(KV.imageRefs, LOGIN_REF, 2);
-      await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_a", observationId: "obs_a" });
-      await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_b", observationId: "obs_b" });
+      await capture("sess_a", "obs_a");
+      await capture("sess_b", "obs_b");
     });
 
     it("is found in both", async () => {
@@ -190,23 +197,39 @@ describe("vision-search", () => {
     });
 
     it.each([["sess_a", "obs_a", "sess_b", "obs_b"], ["sess_b", "obs_b", "sess_a", "obs_a"]])("is no longer found in %s after it is forgotten there", async (session, id, other, left) => {
-      await forget(id);
+      await forget(session, id);
       expect([await found(session), await found(other), await found()]).toEqual([[], [left], [left]]);
-      await forget(left);
+      await forget(other, left);
       expect(await found()).toEqual([]);
     });
 
     it("keeps the capture that an older version stored when another one is added", async () => {
       await kv.set(KV.imageEmbeddings, LOGIN_REF, { imageRef: LOGIN_REF, vector: [1, 0, 0], modelName: "fake-clip", dimensions: 3, updatedAt: "", sessionId: "old", observationId: "obs_old" });
       expect(await found("old")).toEqual(["obs_old"]);
-      await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_b", observationId: "obs_b" });
+      await capture("sess_b", "obs_b");
       expect([await found("old"), await found("sess_b")]).toEqual([["obs_old"], ["obs_b"]]);
-      await forget("obs_old");
+      await forget("old", "obs_old");
       expect([await found("old"), await found()]).toEqual([[], ["obs_b"]]);
     });
 
+    it("does not bring back a capture that was forgotten while the model ran", async () => {
+      vi.spyOn(fakeProvider, "embedImage").mockImplementationOnce(async () => {
+        await forget("sess_a", "obs_a");
+        return unit([1, 0, 0]);
+      });
+      expect(await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_a", observationId: "obs_a" })).toMatchObject({ success: true });
+      expect([await found("sess_a"), await found("sess_b")]).toEqual([[], ["obs_b"]]);
+    });
+
+    it("can forget a capture that was embedded with its session only", async () => {
+      await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_a" });
+      expect(await found("sess_a")).toEqual(["obs_a"]);
+      await forget("sess_a", "obs_a");
+      expect([await found("sess_a"), await found("sess_b")]).toEqual([[], ["obs_b"]]);
+    });
+
     it("names the newest 500 captures at most", async () => {
-      for (let i = 0; i < 502; i++) await visionEmbed({ imageRef: LOGIN_REF, sessionId: `s${i}`, observationId: `o${i}` });
+      for (let i = 0; i < 502; i++) await capture(`s${i}`, `o${i}`);
       expect([await found("s1"), await found("s2"), await found("s501")]).toEqual([[], ["o2"], ["o501"]]);
     });
   });

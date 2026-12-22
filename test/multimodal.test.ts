@@ -116,6 +116,24 @@ describe("End-to-End Multimodal Flow", () => {
     expect(deltaCalls[0][0].payload.deltaBytes).toBeGreaterThan(0);
   });
 
+  it("embeds a screenshot only after its observation is stored", async () => {
+    vi.stubEnv("AGENTMEMORY_IMAGE_EMBEDDINGS", "true");
+    const store = mockKV();
+    let observe: any = null;
+    const embedded: unknown[] = [];
+    const trigger = vi.fn(async ({ function_id, payload }: any) => {
+      if (function_id !== "mem::vision-embed") return;
+      const row = store.getStore().get(`mem:obs:${payload.sessionId}`)?.get(payload.observationId) as RawObservation | undefined;
+      embedded.push(row?.imageData === payload.imageRef);
+    });
+    registerObserveFunction({ trigger, registerFunction: (id: string, cb: unknown) => { if (id === "mem::observe") observe = cb; } } as any, store as any);
+    await observe({
+      hookType: "post_tool_use", sessionId: "embed-session", timestamp: new Date().toISOString(),
+      data: { tool_name: "screenshot", tool_output: { image_data: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z/C/HgAGgwJ/lK3Q6wAAAABJRU5ErkJggg==" } },
+    });
+    expect(embedded).toEqual([true]);
+  });
+
   it("Step 2 & 3: mem::compress should call the vision model and store compressed observation in KV", async () => {
     const mockProvider: MemoryProvider = {
       name: "mock-vision",
