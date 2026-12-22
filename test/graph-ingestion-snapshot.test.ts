@@ -546,9 +546,10 @@ describe("Git snapshot ingestion", () => {
         await r.kv.set(KV.sessions, "late", { id: "late", project: "p", cwd: "/p", startedAt: at, status: "active", observationCount: 1 });
         await r.kv.set(KV.observations("late"), "obs-late", { ...observation("obs-late", "late"), sessionId: "late", imageRef: shared });
       });
-      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" })).toMatchObject({ success: true });
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace", force: true })).toMatchObject({ success: true });
       r.intercept();
       expect(captured).toBe(true);
+      if (forgotten) expect(listed).toBeGreaterThanOrEqual(2);
       expect(await r.kv.get(KV.observations("late"), "obs-late")).not.toBeNull();
       expect(await r.kv.get(KV.imageRefs, shared)).toBe(2);
     });
